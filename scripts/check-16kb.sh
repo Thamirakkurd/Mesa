@@ -26,7 +26,7 @@ if (( ${#libs[@]} == 0 )); then
     exit 1
 fi
 
-for required in libmesa_daemon.so libproot.so libproot_loader.so; do
+for required in libmesa_daemon.so libproot.so libproot_loader.so libwhisper-cli.so; do
     if [[ ! -f "$TMP/lib/arm64-v8a/$required" ]]; then
         echo "ERROR: APK is missing lib/arm64-v8a/$required" >&2
         exit 1

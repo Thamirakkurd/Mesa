@@ -1,6 +1,7 @@
 name: Native ARM64 payload
 description: >-
-  Build libmesa_daemon.so (arm64-v8a, 16 KB pages) and the PRoot libraries,
+  Build libmesa_daemon.so (arm64-v8a, 16 KB pages), the PRoot libraries and the
+  pinned whisper.cpp CLI (libwhisper-cli.so),
   gate their ELF alignment and JNI symbols, stage them into
   android/app/src/main/jniLibs and stamp a provenance-checked copy under
   payload/native. Runs in the native-payload lane and, on an artifact-service
@@ -47,6 +48,18 @@ runs:
       shell: bash
       run: bash scripts/build-proot.sh .proot-cache
 
+    - name: Cache whisper.cpp build
+      id: whisper-cache
+      uses: actions/cache@v4
+      with:
+        path: .whisper-cache
+        key: whisper-${{ hashFiles('scripts/build-whisper.sh', 'scripts/whisper-pins.env', 'scripts/check-elf-align.sh') }}-ndk-${{ inputs.ndk-version }}
+
+    - name: Build whisper.cpp CLI (16 KB)
+      if: steps.whisper-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-whisper.sh .whisper-cache
+
     - name: Set up cargo-binstall
       uses: cargo-bins/cargo-binstall@main
 
@@ -73,11 +86,13 @@ runs:
       shell: bash
       run: |
         cp .proot-cache/libproot.so .proot-cache/libproot_loader.so \
+          .whisper-cache/libwhisper-cli.so \
           android/app/src/main/jniLibs/arm64-v8a/
         bash scripts/check-elf-align.sh \
           android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot.so \
-          android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so
+          android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so \
+          android/app/src/main/jniLibs/arm64-v8a/libwhisper-cli.so
         bash scripts/check-jni-symbols.sh \
           android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so
         rm -rf payload/native
@@ -85,6 +100,7 @@ runs:
         cp android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so \
+          android/app/src/main/jniLibs/arm64-v8a/libwhisper-cli.so \
           payload/native/arm64-v8a/
         bash scripts/payload-manifest.sh write payload/native native
         bash scripts/ci-timing.sh mark "native: stage and gate"

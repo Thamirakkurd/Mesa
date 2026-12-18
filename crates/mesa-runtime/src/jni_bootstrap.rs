@@ -48,6 +48,8 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeBundledRootfsNeeded
 
 /// Run the Rust bootstrap and install the resulting launcher into the daemon.
 fn bootstrap_shell(dirs: &HostDirs) -> String {
+    // The native speech engine ships beside libproot.so in the same library dir.
+    crate::speech::set_native_lib_dir(dirs.native_lib_dir.clone());
     let mut report = |msg: &str| {
         log::info!("shell setup: {msg}");
         if let Some(daemon) = global::current() {

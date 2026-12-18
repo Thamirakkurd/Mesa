@@ -38,6 +38,9 @@ mod shell_ops;
 mod skill_ops;
 mod table_ops;
 mod tools_ops;
+
+/// Guest command helpers, shared with the speech setup probe.
+pub(crate) use tools_ops::{guest_output, guest_output_full};
 mod turn_target;
 mod ubuntu_ops;
 mod ui_draft_ops;
@@ -48,6 +51,7 @@ mod ui_draft_revision_tests;
 #[cfg(test)]
 mod ui_draft_watch_tests;
 mod update_ops;
+mod speech_ops;
 mod voice_ops;
 
 use std::collections::{HashMap, HashSet};
@@ -304,8 +308,8 @@ struct VoiceState {
     /// Engine selection (`speech` default, `whisper` opt-in), persisted
     /// under the `voice_engine` meta key.
     engine: String,
-    /// Whether the latest guest probe found `whisper-cli`.
-    whisper_available: bool,
+    /// Speech setup: the engine, the model and the microphone answer.
+    speech: speech_ops::SpeechState,
     /// Whether a voice capture is currently running.
     listening: bool,
     /// Host WAV being recorded for the Whisper path, if any.
@@ -316,7 +320,7 @@ impl Default for VoiceState {
     fn default() -> Self {
         Self {
             engine: mesa_proto::VOICE_ENGINE_SPEECH.to_owned(),
-            whisper_available: false,
+            speech: speech_ops::SpeechState::default(),
             listening: false,
             recording: None,
         }
@@ -594,8 +598,18 @@ pub(crate) enum AuxEvent {
         result: Result<Vec<CiRun>, String>,
         previous_failures: usize,
     },
-    /// Guest `whisper-cli` detection result for the voice engine toggle.
-    VoiceWhisperProbed(bool),
+    /// One speech probe answer. Only the newest probe counts.
+    SpeechProbed {
+        probe: u64,
+        outcome: Box<crate::speech::probe::Outcome>,
+    },
+    /// Bytes on disk for the running speech install.
+    SpeechProgress { job: u64, done: u64, total: u64 },
+    /// The one result of a speech install job.
+    SpeechInstalled {
+        job: u64,
+        result: Result<(), crate::speech::download::FetchError>,
+    },
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
     /// A background local-LLM task finished; carries the fresh status to
@@ -1080,8 +1094,8 @@ impl Session {
         self.refresh_dev_tools().await;
         // Restore persisted Draft UI metadata from Schema V18.
         self.restore_persisted_ui_draft().await;
-        // The Whisper toggle exists only when the guest has `whisper-cli`.
-        self.refresh_whisper_detection();
+        // Speech setup: the engine, the model and the microphone answer.
+        self.start_speech_probe();
         // Shizuku may already be connected on a cold start; one background
         // probe lets the built-in server auto-enable without a manual check.
         self.check_shizuku();

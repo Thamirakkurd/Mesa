@@ -28,6 +28,11 @@ impl AppModel {
         self.pilot_session = view;
     }
 
+    /// Replace the speech setup state with the daemon's latest view.
+    pub fn apply_speech_setup(&mut self, view: mesa_proto::SpeechSetupView) {
+        self.speech_setup = view;
+    }
+
     /// Picker rows for a Live session: every model the chat picker offers.
     /// CLI harness rows stay visible, marked unavailable.
     pub fn session_model_options(&self) -> Vec<SessionModelOption> {

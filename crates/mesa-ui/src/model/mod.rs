@@ -377,6 +377,9 @@ pub struct AppModel {
     /// Settings → Phone control → Live session state, pushed by the daemon.
     /// Its task text is a panel draft, never a chat draft.
     pub pilot_session: mesa_proto::PilotSessionView,
+    /// Speech setup for Hands-free and voice input, pushed by the daemon. It
+    /// holds plain status only; the stage ids decide what Settings offers.
+    pub speech_setup: mesa_proto::SpeechSetupView,
     /// Live Full Device Self-Test step rows (Diagnostics timeline), in
     /// first-report order; upserted by step name as verdicts land.
     pub device_selftest_steps: Vec<DeviceSelfTestStep>,

@@ -17,16 +17,16 @@ use mesa_core::now_ms;
 use mesa_proto::{normalize_voice_engine, ClientBody, DaemonBody, VOICE_ENGINE_WHISPER};
 use tokio::sync::oneshot;
 
-use super::tools_ops::{guest_output, guest_output_full};
+use super::tools_ops::guest_output_full;
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::devtools;
 use crate::shell::ShellLauncher;
+use crate::speech::engine::{self, Backend};
 
 /// Characters kept per relayed transcript fragment.
 const MAX_TRANSCRIPT_CHARS: usize = 4096;
 
-const DETECT_TIMEOUT: Duration = Duration::from_secs(20);
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Map one shim `kind` (`partial` | `final` | `error`) to the wire triple
@@ -85,44 +85,14 @@ impl Session {
         let value_json = serde_json::to_string(&self.voice.engine).unwrap_or_default();
         self.emit_setting_patch("voice_engine", value_json).await;
         if self.voice.engine == VOICE_ENGINE_WHISPER {
-            self.refresh_whisper_detection();
+            self.start_speech_probe();
         }
-    }
-
-    /// Probe `command -v whisper-cli` in the guest off the actor thread.
-    pub(super) fn refresh_whisper_detection(&self) {
-        let Some(launcher) = self.shared.launcher() else {
-            return;
-        };
-        let tx = self.aux_tx.clone();
-        tokio::spawn(async move {
-            let raw = guest_output(
-                &launcher,
-                &devtools::whisper_detect_script(),
-                DETECT_TIMEOUT,
-                None,
-            )
-            .await;
-            let available = raw
-                .map(|bytes| devtools::parse_whisper_detection(&String::from_utf8_lossy(&bytes)))
-                .unwrap_or(false);
-            let _ = tx.send(AuxEvent::VoiceWhisperProbed(available));
-        });
-    }
-
-    /// Apply a detection result and republish the snapshot flag.
-    pub(super) async fn on_whisper_probed(&mut self, available: bool) {
-        self.voice.whisper_available = available;
-        // The Live session readiness rows show the speech model too.
-        self.emit_pilot_session().await;
-        self.emit_setting_patch("voice_whisper_available", available.to_string())
-            .await;
     }
 
     /// Whether the Whisper recording path serves this start: selected in
     /// Settings and detected in the guest. Anything else is the shim.
     fn whisper_active(&self) -> bool {
-        self.voice.engine == VOICE_ENGINE_WHISPER && self.voice.whisper_available
+        self.voice.engine == VOICE_ENGINE_WHISPER && self.voice.speech.ready()
     }
 
     /// Start listening. Whisper mode asks the host shim to record WAV;
@@ -194,6 +164,11 @@ impl Session {
             self.on_recent_media(&text).await;
             return;
         }
+        // The microphone permission answer for speech setup.
+        if kind == "mic_status" {
+            self.on_mic_status(&text).await;
+            return;
+        }
         // `recorded` is the Whisper shim's "WAV finished" signal, not a
         // transcript: consume the staging slot and transcribe off-actor.
         if kind == "recorded" {
@@ -252,25 +227,55 @@ impl Session {
             .join(format!("voice-{}-{}.wav", now_ms(), seq))
     }
 
-    /// Stage the host WAV at guest `/tmp/mesa-voice.wav` and transcribe it
-    /// in PRoot (`whisper-cli -m <model> -f /tmp/mesa-voice.wav -nt`).
+    /// Transcribe the host WAV with the engine speech setup chose. Without a
+    /// ready engine the recording is discarded and the composer is told why.
     fn spawn_whisper_transcription(&self, host_wav: PathBuf) {
-        let Some(launcher) = self.shared.launcher() else {
-            let tx = self.aux_tx.clone();
-            tokio::spawn(async move {
-                let _ = std::fs::remove_file(&host_wav);
-                let _ = tx.send(AuxEvent::VoiceTranscribed(Err(
-                    "Whisper needs the Ubuntu guest".to_owned(),
-                )));
-            });
-            return;
-        };
+        let backend = self.voice.speech.backend();
+        let launcher = self.shared.launcher();
         let data_dir = self.shared.data_dir().to_path_buf();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            let result = transcribe_recording(&launcher, &data_dir, &host_wav).await;
+            let result = match backend {
+                Some(backend) => {
+                    transcribe_with(&backend, launcher.as_ref(), &data_dir, &host_wav).await
+                }
+                None => {
+                    let _ = std::fs::remove_file(&host_wav);
+                    Err("Speech is not ready. Set it up in Settings.".to_owned())
+                }
+            };
             let _ = tx.send(AuxEvent::VoiceTranscribed(result));
         });
+    }
+}
+
+/// Transcribe one recording with the engine speech setup chose. The native
+/// engine reads the host file directly; the guest engine stages a copy in PRoot.
+/// The host recording is removed on every path.
+pub(super) async fn transcribe_with(
+    backend: &Backend,
+    launcher: Option<&ShellLauncher>,
+    data_dir: &Path,
+    host_wav: &Path,
+) -> Result<String, String> {
+    match backend {
+        Backend::Native { binary, model } => {
+            let result = engine::run_native(binary, model, host_wav, engine::NATIVE_TIMEOUT).await;
+            let _ = std::fs::remove_file(host_wav);
+            let text = result?;
+            if text.is_empty() {
+                Err("No speech recognized".to_owned())
+            } else {
+                Ok(text)
+            }
+        }
+        Backend::Guest => match launcher {
+            Some(launcher) => transcribe_recording(launcher, data_dir, host_wav).await,
+            None => {
+                let _ = std::fs::remove_file(host_wav);
+                Err("Whisper needs the Ubuntu guest".to_owned())
+            }
+        },
     }
 }
 

@@ -7,6 +7,7 @@
 //! may update the state. Presses name their run, so a stale press is dropped.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mesa_core::pilot_live_session::PlannerRoute;
@@ -15,12 +16,12 @@ use mesa_core::pilot_speech::{
 };
 use mesa_proto::{
     ClientBody, DaemonBody, HarnessId, PilotReadiness, PilotSessionPhase, PilotSessionView,
-    LOCAL_GGUF_PROVIDER_ID,
+    SpeechSetupView, LOCAL_GGUF_PROVIDER_ID, MIC_ALLOWED,
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
-use super::voice_ops::transcribe_recording;
+use super::voice_ops::transcribe_with;
 use super::{AuxEvent, Session};
 use crate::local_llm::models as llm_models;
 use crate::pilot::live::{admit_live_run, owner_tag, LiveHostSink, LivePlan};
@@ -28,8 +29,9 @@ use crate::pilot::session_planner::{planner_client, GenerationPlanner};
 use crate::pilot::session_prompt::MAX_TASK_CHARS;
 use crate::pilot::session_run::{
     SessionCommand, SessionEnd, SessionEvent, SessionPlanner, SessionSetup, SessionWorker,
-    HOST_SESSION_HIDE, HOST_SESSION_MIC_START, HOST_SESSION_MIC_STOP,
+    HOST_SESSION_HIDE, HOST_SESSION_MIC_PREPARE, HOST_SESSION_MIC_STOP,
 };
+use crate::speech::engine::Backend;
 use crate::pilot::stage_server::new_stage_token;
 use crate::pilot::PilotService;
 use crate::shell::ShellLauncher;
@@ -41,8 +43,6 @@ const MIC_FAILED_REASON: &str =
     "The microphone stopped, so the session stopped. Nothing else will be tapped.";
 const MIC_DENIED_REASON: &str =
     "Microphone access is off for Mesa. Allow it, then start Hands-free again.";
-const NO_WHISPER_REASON: &str =
-    "Hands-free needs the speech model. Set up whisper-cli and its model, then recheck.";
 /// One audio chunk from the microphone: 16-bit samples, little-endian.
 const MAX_AUDIO_BYTES: usize = MAX_CHUNK_SAMPLES * 2;
 
@@ -51,6 +51,9 @@ struct SessionRun {
     run_id: String,
     /// Cancels the whole run: Settings Stop, Pill Off and teardown use it.
     token: CancellationToken,
+    /// Open only while the worker has the recorder running. Every chunk is
+    /// dropped while it is closed, so no audio is heard before the start.
+    capture: Arc<AtomicBool>,
     commands: UnboundedSender<SessionCommand>,
     /// The pill's first-draw confirmations for this run's outlines.
     draws: UnboundedSender<String>,
@@ -218,6 +221,8 @@ fn session_command(verb: &str) -> Option<SessionCommand> {
         "pill_failed" => SessionCommand::PillFailed,
         "locked" => SessionCommand::Locked,
         "mic_failed" | "mic_denied" => SessionCommand::MicFailed,
+        "mic_ready" => SessionCommand::MicReady,
+        "mic_started" => SessionCommand::MicStarted,
         _ => return None,
     })
 }
@@ -273,14 +278,15 @@ fn endpoint_host(url: &str) -> String {
 }
 
 /// The readiness rows Settings shows, in order, each with its one-line fix.
-/// Shizuku, Pill On and the speech model are checked here. The microphone is
-/// asked for when Hands-free starts, so its row never blocks a start.
-fn readiness_rows(shizuku: bool, pill: bool, speech_model: bool) -> Vec<PilotReadiness> {
+/// Shizuku, Pill On and the speech model gate a Start. The microphone row shows
+/// the real permission and never gates one: Android asks when Hands-free starts.
+fn readiness_rows(shizuku: bool, pill: bool, speech: &SpeechSetupView) -> Vec<PilotReadiness> {
     let row = |item: &str, ready: bool, fix: &str| PilotReadiness {
         item: item.to_owned(),
         ready,
         fix: if ready { String::new() } else { fix.to_owned() },
     };
+    let speech_fix = format!("{} {}", speech.message, speech.fix);
     vec![
         row("Shizuku", shizuku, "Use Check Shizuku above, then recheck."),
         row(
@@ -288,15 +294,21 @@ fn readiness_rows(shizuku: bool, pill: bool, speech_model: bool) -> Vec<PilotRea
             pill,
             "Turn on Pill On above. If the pill does not appear, allow Mesa to draw over other apps.",
         ),
+        row("Speech model", speech.is_ready(), speech_fix.trim()),
         row(
-            "Speech model",
-            speech_model,
-            "Set up whisper-cli and its model in the Ubuntu environment, then recheck.",
+            "Microphone",
+            speech.mic == MIC_ALLOWED,
+            "Android asks for the microphone when Hands-free starts.",
         ),
-        // Android asks for the microphone when Hands-free starts, so this row
-        // is not a readiness check. It stays ready and never blocks a start.
-        row("Microphone", true, ""),
     ]
+}
+
+/// The refusal for a Hands-free start while speech is not ready. It repeats the
+/// state's own message and fix, so Settings and the refusal say the same thing.
+fn speech_refusal(view: &SpeechSetupView) -> String {
+    format!("Hands-free needs speech set up. {} {}", view.message, view.fix)
+        .trim()
+        .to_owned()
 }
 
 /// The refusal for a CLI harness route. Each harness has its own reason: its
@@ -338,7 +350,7 @@ impl Session {
             ClientBody::PilotSessionRefresh => {
                 // Recheck the speech setup too. The probe answers later, and
                 // its answer refreshes the rows again.
-                self.refresh_whisper_detection();
+                self.start_speech_probe();
                 self.emit_pilot_session().await;
             }
             _ => {}
@@ -349,9 +361,8 @@ impl Session {
     /// the readiness rows checked now.
     pub(super) async fn emit_pilot_session(&mut self) {
         let shizuku = self.shared.pilot().status().state.connected();
-        let speech_model = self.voice.whisper_available;
         self.pilot_session.view.readiness =
-            readiness_rows(shizuku, self.pilot.overlay, speech_model);
+            readiness_rows(shizuku, self.pilot.overlay, self.voice.speech.view());
         self.emit(DaemonBody::PilotSession(self.pilot_session.view.clone()))
             .await;
     }
@@ -396,8 +407,9 @@ impl Session {
                 .await;
             return;
         }
-        if hands_free && !self.voice.whisper_available {
-            self.pilot_session_note(NO_WHISPER_REASON).await;
+        if hands_free && !self.voice.speech.ready() {
+            let message = speech_refusal(self.voice.speech.view());
+            self.pilot_session_note(&message).await;
             return;
         }
         let pilot = self.shared.pilot();
@@ -440,6 +452,7 @@ impl Session {
         };
         let (commands_tx, commands_rx) = unbounded_channel();
         let (draws_tx, draws_rx) = unbounded_channel();
+        let capture = Arc::new(AtomicBool::new(false));
         let spoken = Arc::new(Mutex::new(None));
         let (events_tx, mut events_rx) = unbounded_channel();
         let transport = self.shared.transport.clone();
@@ -468,6 +481,8 @@ impl Session {
             events: events_tx,
             draws: draws_rx,
             spoken: spoken.clone(),
+            hands_free,
+            capture: capture.clone(),
         };
         // Held until this run's `PilotSessionEnded` (see `on_pilot_session_ended`).
         self.keepalive_begin();
@@ -494,18 +509,20 @@ impl Session {
         self.pilot_session.run = Some(SessionRun {
             run_id: run_id.clone(),
             token,
+            capture,
             commands: commands_tx,
             draws: draws_tx,
             hearing,
             reason: None,
         });
         if hands_free {
-            // The Kotlin shim starts the microphone for this run and streams
-            // its audio back as `nativePilotAudio`.
+            // Prepare only, while Mesa is visible: the permission and the
+            // foreground service. The worker starts recording after the bind
+            // and consent, and only then does audio reach the actor.
             let _ = self
                 .shared
                 .transport
-                .host_request(HOST_SESSION_MIC_START, &run_id);
+                .host_request(HOST_SESSION_MIC_PREPARE, &run_id);
         }
         // Closed until the worker's first view opens it.
         self.pilot_session.press = PressGate::default();
@@ -625,6 +642,26 @@ impl Session {
             }
             return;
         }
+        // The phone's microphone answers name their run and are not presses, so
+        // they bypass the press gate. Each goes only to the run it names.
+        if matches!(session_verb(verb), "mic_ready" | "mic_started") {
+            if let Some(run) = self
+                .pilot_session
+                .run
+                .as_ref()
+                .filter(|run| run.run_id == run_id)
+            {
+                let command = if session_verb(verb) == "mic_ready" {
+                    SessionCommand::MicReady
+                } else {
+                    SessionCommand::MicStarted
+                };
+                let _ = run.commands.send(command);
+            } else {
+                log::debug!("ignoring a microphone answer for another run");
+            }
+            return;
+        }
         let Some(command) = session_command(session_verb(verb)) else {
             log::debug!("ignoring an unknown pilot session press");
             return;
@@ -663,6 +700,18 @@ impl Session {
             SessionCommand::Stop | SessionCommand::Locked | SessionCommand::MicFailed
         ) {
             run.token.cancel();
+        }
+        // Pause, Stop and every end close the microphone at once, before the
+        // worker has acted on the press.
+        if matches!(
+            command,
+            SessionCommand::Pause
+                | SessionCommand::Stop
+                | SessionCommand::PillFailed
+                | SessionCommand::Locked
+                | SessionCommand::MicFailed
+        ) {
+            run.capture.store(false, Ordering::Release);
         }
         let _ = run.commands.send(command);
     }
@@ -734,6 +783,13 @@ impl Session {
         let Some(hearing) = run.hearing.as_mut() else {
             return;
         };
+        // Capture is closed: this audio is stale. Drop it and forget any speech
+        // half-heard, so nothing from before a pause or stop is ever transcribed.
+        if !run.capture.load(Ordering::Acquire) {
+            hearing.detector = UtteranceDetector::new();
+            hearing.speaking = false;
+            return;
+        }
         let Ok(events) = hearing.detector.push(&samples) else {
             return;
         };
@@ -760,11 +816,13 @@ impl Session {
             return;
         }
         let run_id = run_id.to_owned();
+        let backend = self.voice.speech.backend();
         let launcher = self.shared.launcher();
         let data_dir = self.shared.data_dir().to_path_buf();
         for (id, speech) in utterances {
             tokio::spawn(transcribe_utterance(
                 self.aux_tx.clone(),
+                backend.clone(),
                 launcher.clone(),
                 data_dir.clone(),
                 run_id.clone(),
@@ -822,6 +880,7 @@ impl Session {
     /// Stop the session on teardown or Pill Off. The worker ends and reports.
     pub(super) fn cancel_pilot_session(&self) {
         if let Some(run) = self.pilot_session.run.as_ref() {
+            run.capture.store(false, Ordering::Release);
             run.token.cancel();
         }
     }
@@ -930,17 +989,28 @@ mod tests {
 
     #[test]
     fn readiness_names_each_missing_item_with_its_fix() {
-        let rows = readiness_rows(false, true, false);
+        let mut speech = SpeechSetupView::default();
+        speech.stage = mesa_proto::STAGE_MISSING_MODEL.to_owned();
+        speech.message = "Whisper turns speech into text.".to_owned();
+        speech.fix = "Press Install Whisper.".to_owned();
+        speech.mic = mesa_proto::MIC_ASK_ON_START.to_owned();
+        let rows = readiness_rows(false, true, &speech);
         let shizuku = rows.iter().find(|row| row.item == "Shizuku").expect("row");
         assert!(!shizuku.ready);
         assert!(shizuku.fix.contains("Check Shizuku"));
         let pill = rows.iter().find(|row| row.item == "Pill On").expect("row");
         assert!(pill.ready && pill.fix.is_empty(), "a ready item has no fix");
-        assert!(
-            rows.iter()
-                .any(|row| row.item == "Microphone" && row.ready && row.fix.is_empty()),
-            "the microphone row never blocks a start"
-        );
+        let model = rows.iter().find(|row| row.item == "Speech model").expect("row");
+        assert!(!model.ready);
+        assert!(model.fix.contains("Install Whisper"), "{}", model.fix);
+        let mic = rows.iter().find(|row| row.item == "Microphone").expect("row");
+        assert!(!mic.ready, "ask on start is not a granted permission");
+
+        speech.stage = mesa_proto::STAGE_READY.to_owned();
+        speech.mic = mesa_proto::MIC_ALLOWED.to_owned();
+        let rows = readiness_rows(true, true, &speech);
+        assert!(rows.iter().all(|row| row.ready), "every row ready");
+        assert!(speech_refusal(&speech).starts_with("Hands-free needs speech set up."));
     }
 
     #[test]
@@ -980,6 +1050,7 @@ fn pcm_samples(pcm: &[u8]) -> Option<Vec<i16>> {
 /// the guest, and report the text for `run_id`. The host file is always removed.
 async fn transcribe_utterance(
     tx: UnboundedSender<AuxEvent>,
+    backend: Option<Backend>,
     launcher: Option<ShellLauncher>,
     data_dir: PathBuf,
     run_id: String,
@@ -988,9 +1059,9 @@ async fn transcribe_utterance(
 ) {
     let voice_dir = data_dir.join("voice");
     let host_wav = voice_dir.join(format!("pilot-{run_id}-{id}.wav"));
-    let result = match launcher {
-        None => Err("Whisper needs the Ubuntu guest".to_owned()),
-        Some(launcher) => {
+    let result = match backend {
+        None => Err("Speech is not ready. Set it up in Settings.".to_owned()),
+        Some(backend) => {
             let written = std::fs::create_dir_all(&voice_dir)
                 .and_then(|()| std::fs::write(&host_wav, encode_wav_16k_mono(&speech)));
             match written {
@@ -998,7 +1069,7 @@ async fn transcribe_utterance(
                 Ok(()) => {
                     let gate = whisper_gate();
                     let _turn = gate.lock().await;
-                    transcribe_recording(&launcher, &data_dir, &host_wav).await
+                    transcribe_with(&backend, launcher.as_ref(), &data_dir, &host_wav).await
                 }
             }
         }

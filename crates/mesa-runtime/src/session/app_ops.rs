@@ -82,7 +82,7 @@ impl Session {
             quota_settings: self.quota_settings.clone(),
             voice_engine: self.voice.engine.clone(),
             local_llm,
-            voice_whisper_available: self.voice.whisper_available,
+            voice_whisper_available: self.voice.speech.ready(),
             ui_drafts: self.ui_draft.snapshot_list(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
@@ -314,6 +314,11 @@ impl Session {
             | ClientBody::PilotSessionAction { .. }
             | ClientBody::PilotSessionRefresh) => {
                 self.on_pilot_session_command(command).await;
+            }
+            command @ (ClientBody::SpeechRecheck
+            | ClientBody::SpeechInstall
+            | ClientBody::SpeechCancel) => {
+                self.on_speech_command(command).await;
             }
             command @ (ClientBody::CheckShizuku
             | ClientBody::StopPilot

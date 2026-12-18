@@ -242,8 +242,14 @@ impl Session {
             } => {
                 self.on_ci_fetched(result, previous_failures).await;
             }
-            AuxEvent::VoiceWhisperProbed(available) => {
-                self.on_whisper_probed(available).await;
+            AuxEvent::SpeechProbed { probe, outcome } => {
+                self.on_speech_probed(probe, *outcome).await;
+            }
+            AuxEvent::SpeechProgress { job, done, total } => {
+                self.on_speech_progress(job, done, total).await;
+            }
+            AuxEvent::SpeechInstalled { job, result } => {
+                self.on_speech_installed(job, result).await;
             }
             AuxEvent::VoiceTranscribed(result) => {
                 self.on_voice_transcribed(result).await;

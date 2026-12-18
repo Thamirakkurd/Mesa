@@ -25,6 +25,7 @@ fi
 required=(
     "lib/arm64-v8a/libproot.so"
     "lib/arm64-v8a/libproot_loader.so"
+    "lib/arm64-v8a/libwhisper-cli.so"
     "lib/arm64-v8a/libmesa_daemon.so"
     "assets/$ASSET"
     "assets/index.html"

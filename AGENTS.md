@@ -410,6 +410,17 @@ recorded here, and it stays inside these limits:
   remains the only app transport, and no new transport or cleartext is added.
 - Builds, lints and tests stay on GitHub Actions, per the phone-first rule.
 
+### Mesa 15.4 — Hands-free without a Whisper install
+
+- `libwhisper-cli.so` (pinned whisper.cpp `v1.9.6`, built in CI by `scripts/build-whisper.sh`)
+  ships in `jniLibs/arm64-v8a`, as a native executable beside `libproot.so`. It is a built engine, not
+  a model.
+- The Whisper Base model (`ggml-base.bin`) is **never bundled**. It is downloaded on a user's request
+  from the pinned HTTPS URL, size- and SHA-256-verified, then installed atomically.
+- Speech setup is user-initiated and never runs autonomously. Setup is independent of the Local, API
+  and CLI planners. The microphone is requested and prepared while visible, and recording starts only
+  after the app is bound and any required Share has passed (`ARCHITECTURE.md` §25 N).
+
 ### Still excluded
 
 - Skills Hub (Phase 4 item 8 above) is a permanent first-class feature with

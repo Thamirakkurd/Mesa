@@ -73,7 +73,7 @@ impl Session {
         // `whisper-cli` may have been installed by hand in the guest since
         // the last probe; the Whisper voice toggle only appears once the
         // detection says it is there.
-        self.refresh_whisper_detection();
+        self.start_speech_probe();
     }
 
     /// Apply a detached install result on the actor thread.
@@ -82,7 +82,7 @@ impl Session {
             self.emit_notice("devtools", true, format!("{id} installed or updated"))
                 .await;
             self.refresh_dev_tools().await;
-            self.refresh_whisper_detection();
+            self.start_speech_probe();
         } else {
             self.emit_notice("devtools", false, format!("{id} install failed"))
                 .await;
@@ -109,7 +109,7 @@ async fn run_install(launcher: &ShellLauncher, script: &str) -> bool {
 ///
 /// `workspace` bind-mounts the tree at `/workspace` when the script reads
 /// guest paths there (attachments); dev-tool probes need no bind.
-pub(super) async fn guest_output(
+pub(crate) async fn guest_output(
     launcher: &ShellLauncher,
     script: &str,
     timeout: Duration,
@@ -122,7 +122,7 @@ pub(super) async fn guest_output(
 
 /// Like [`guest_output`] but keeps stderr too, for installers whose failure
 /// diagnostics (apt, curl) land there. Returns `(stdout, stderr)`.
-pub(super) async fn guest_output_full(
+pub(crate) async fn guest_output_full(
     launcher: &ShellLauncher,
     script: &str,
     timeout: Duration,

@@ -36,6 +36,7 @@ pub mod session;
 pub mod shared;
 pub mod shell;
 pub mod skills;
+pub mod speech;
 pub mod stats;
 pub mod table;
 pub mod transport;

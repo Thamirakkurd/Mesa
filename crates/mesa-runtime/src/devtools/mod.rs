@@ -219,6 +219,15 @@ pub fn whisper_detect_script() -> String {
     )
 }
 
+/// Probe the guest for `whisper-cli` alone. The model is inspected from the host,
+/// so the probe only answers whether the binary is on the guest PATH.
+pub fn whisper_cli_probe_script() -> String {
+    format!(
+        "command -v {WHISPER_BINARY} >/dev/null 2>&1 \
+         && echo MESA_WHISPER_OK || echo MESA_WHISPER_MISSING\n"
+    )
+}
+
 /// Parse detection output: true only for the OK sentinel or a resolved
 /// `whisper-cli` path line; the MISSING sentinel and junk never match.
 pub fn parse_whisper_detection(raw: &str) -> bool {
@@ -384,6 +393,15 @@ mod tests {
             whisper_detect_script().contains("test -f"),
             "the model file is part of readiness"
         );
+    }
+
+    #[test]
+    fn whisper_cli_probe_checks_only_the_binary_on_the_guest_path() {
+        let script = super::whisper_cli_probe_script();
+        assert!(script.contains("command -v whisper-cli"));
+        assert!(!script.contains("test -f"), "the model is checked from the host");
+        assert!(parse_whisper_detection("MESA_WHISPER_OK\n"));
+        assert!(!parse_whisper_detection("MESA_WHISPER_MISSING\n"));
     }
 
     #[test]

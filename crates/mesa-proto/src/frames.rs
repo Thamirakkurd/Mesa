@@ -688,6 +688,17 @@ pub enum ClientBody {
         provider_id: String,
         model_id: String,
     },
+    /// Speech setup: run a fresh probe of the engine, the model and the
+    /// microphone permission. Each answer is a [`DaemonBody::SpeechSetup`].
+    /// Appended last.
+    SpeechRecheck,
+    /// Speech setup: install the speech model for the engine on this phone.
+    /// Downloads only the model, verifies it and then runs the smoke test.
+    /// Appended last.
+    SpeechInstall,
+    /// Speech setup: cancel the running download. The partial file is kept so
+    /// the next install resumes it. Appended last.
+    SpeechCancel,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -879,6 +890,8 @@ pub enum DaemonBody {
     PilotLive(PilotLiveView),
     /// Pilot Live session state. Sent after every change; append-only.
     PilotSession(crate::pilot_session::PilotSessionView),
+    /// Speech setup state. Sent after every change; append-only.
+    SpeechSetup(crate::speech_setup::SpeechSetupView),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

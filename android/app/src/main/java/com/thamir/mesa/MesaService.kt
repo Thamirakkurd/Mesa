@@ -45,6 +45,8 @@ class MesaService : Service() {
     /** The run whose Hands-free microphone is recording, or null when idle. */
     @Volatile
     private var micRunId: String? = null
+    /** The run the microphone may be prepared for. A late grant for another run is ignored. */
+    private var sessionMicRun: String? = null
 
     /** Screen-off receiver for the Hands-free run; null when no run listens. */
     private var lockReceiver: BroadcastReceiver? = null
@@ -142,8 +144,8 @@ class MesaService : Service() {
             promoteForeground(activeSessions)
         }
         when (action) {
-            // The Activity asked for the permission and got it; start the mic.
-            ACTION_SESSION_MIC_START -> startSessionMic(
+            // The Activity asked for the permission and got it: prepare only.
+            ACTION_SESSION_MIC_PREPARE -> prepareSessionMic(
                 intent?.getStringExtra(EXTRA_RUN_ID).orEmpty(),
             )
             ACTION_STOP -> {
@@ -244,8 +246,15 @@ class MesaService : Service() {
             "pilot_session_hide" -> PilotOverlay.hideSession(this, payload)
             "pilot_session_outline" -> PilotOverlay.drawSessionOutline(this, payload)
             "pilot_session_outline_clear" -> PilotOverlay.clearSessionOutline(this, payload)
-            "pilot_session_mic_start" -> requestSessionMic(payload)
+            // Hands-free microphone, in the order Rust drives it: prepare (permission
+            // and service, no audio), start (recorder, after binding and consent),
+            // release (recorder only, on Pause) and stop (everything, on run end).
+            "pilot_session_mic_prepare" -> requestSessionMic(payload)
+            "pilot_session_mic_start" -> beginSessionMic(payload)
+            "pilot_session_mic_release" -> PilotSessionMic.stop()
             "pilot_session_mic_stop" -> stopSessionMic()
+            // Settings asks whether Android already allows the microphone. It never prompts.
+            "speech_mic_status" -> MesaNative.nativeSpeechEvent("mic_status", micStatusAnswer())
             // Full Device Self-Test Keystore probe: handled here (like
             // notify) so it survives a destroyed Activity; the crypto runs
             // on a background thread (see runKeystoreSelfTest).
@@ -320,14 +329,15 @@ class MesaService : Service() {
     }
 
     /**
-     * Hands-free microphone request from Rust. Without the permission, the
-     * Activity is asked to prompt; with no Activity, the run is refused.
+     * Hands-free microphone prepare from Rust. Without the permission, the
+     * Activity is asked to prompt; with no Activity, the run is refused. The run
+     * becomes the only one a late grant may prepare.
      */
     private fun requestSessionMic(run: String) {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            startSessionMic(run)
+        if (run.isEmpty()) return
+        sessionMicRun = run
+        if (PilotSessionMic.permitted(this)) {
+            prepareSessionMic(run)
             return
         }
         val activity = sink
@@ -338,23 +348,43 @@ class MesaService : Service() {
         }
     }
 
-    /** Foreground-promote with the microphone type, then start capture. */
-    private fun startSessionMic(run: String) {
-        if (run.isEmpty()) return
+    /**
+     * Promote the service with the microphone type, register the screen-off
+     * receiver and report readiness. Records nothing. A grant for any run other
+     * than the current one changes nothing.
+     */
+    private fun prepareSessionMic(run: String) {
+        if (run.isEmpty() || run != sessionMicRun) {
+            Log.i(TAG, "ignoring a microphone grant for a run that is not current")
+            return
+        }
         micRunId = run
         if (!promoteForeground(activeSessions)) {
             micRunId = null
             MesaNative.nativePilotAction("session_mic_failed:$run")
             return
         }
-        if (!PilotSessionMic.start(this, run)) {
-            // The capture reported its own cause to Rust.
+        if (!PilotSessionMic.prepare(this, run)) {
             releaseSessionMic()
             return
         }
+        registerLockReceiver(run)
+    }
+
+    /** Start the recorder for a prepared run. Stale or unprepared runs are refused. */
+    private fun beginSessionMic(run: String) {
+        if (run.isEmpty() || run != sessionMicRun || micRunId != run) {
+            Log.i(TAG, "ignoring a microphone start for a run that is not prepared")
+            return
+        }
+        if (!PilotSessionMic.begin(this, run)) releaseSessionMic()
+    }
+
+    /** A locked screen ends a Hands-free run, so it never keeps listening. */
+    private fun registerLockReceiver(run: String) {
+        if (lockReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                // A locked screen ends a Hands-free run, so it never keeps listening.
                 if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                     MesaNative.nativePilotAction("session_locked:$run")
                 }
@@ -369,6 +399,10 @@ class MesaService : Service() {
         lockReceiver = receiver
     }
 
+    /** Microphone permission as the speech setup reads it. Never prompts. */
+    private fun micStatusAnswer(): String =
+        if (PilotSessionMic.permitted(this)) "allowed" else "ask_on_start"
+
     private fun stopSessionMic() {
         val wasActive = micRunId != null
         releaseSessionMic()
@@ -379,6 +413,7 @@ class MesaService : Service() {
     /** Release the microphone and its screen receiver without promoting. */
     private fun releaseSessionMic() {
         micRunId = null
+        sessionMicRun = null
         lockReceiver?.let { receiver ->
             try {
                 unregisterReceiver(receiver)
@@ -538,7 +573,7 @@ class MesaService : Service() {
         const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
         const val ACTION_PILOT_STOP = "com.thamir.mesa.PILOT_STOP"
         const val ACTION_PILOT_BACK = "com.thamir.mesa.PILOT_BACK"
-        const val ACTION_SESSION_MIC_START = "com.thamir.mesa.SESSION_MIC_START"
+        const val ACTION_SESSION_MIC_PREPARE = "com.thamir.mesa.SESSION_MIC_PREPARE"
         const val EXTRA_RUN_ID = "com.thamir.mesa.RUN_ID"
         const val HOST_EVENT_SESSIONS = 1
         const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2

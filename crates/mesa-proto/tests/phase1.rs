@@ -1581,3 +1581,48 @@ fn phase5_ui_draft_frames_round_trip() {
     snapshot.ui_drafts.push(info);
     roundtrip_daemon(DaemonBody::AppSnapshot(snapshot));
 }
+
+#[test]
+fn speech_setup_variants_round_trip() {
+    roundtrip_client(ClientBody::SpeechRecheck);
+    roundtrip_client(ClientBody::SpeechInstall);
+    roundtrip_client(ClientBody::SpeechCancel);
+    roundtrip_daemon(DaemonBody::SpeechSetup(mesa_proto::SpeechSetupView {
+        stage: mesa_proto::STAGE_DOWNLOADING.to_owned(),
+        engine: mesa_proto::ENGINE_NATIVE.to_owned(),
+        message: "Downloading Whisper Base".to_owned(),
+        fix: String::new(),
+        download_bytes: mesa_proto::WHISPER_MODEL_DOWNLOAD_BYTES,
+        done: 1024,
+        total: mesa_proto::WHISPER_MODEL_DOWNLOAD_BYTES,
+        mic: mesa_proto::MIC_ASK_ON_START.to_owned(),
+    }));
+    roundtrip_daemon(DaemonBody::SpeechSetup(
+        mesa_proto::SpeechSetupView::default(),
+    ));
+}
+
+#[test]
+fn preparing_phase_is_a_distinct_wire_phase() {
+    let view = mesa_proto::PilotSessionView {
+        run_id: "0123456789abcdef".to_owned(),
+        phase: mesa_proto::PilotSessionPhase::Preparing,
+        ..Default::default()
+    };
+    roundtrip_daemon(DaemonBody::PilotSession(view.clone()));
+    assert_ne!(
+        mesa_proto::PilotSessionPhase::Preparing,
+        mesa_proto::PilotSessionPhase::Listening
+    );
+}
+
+#[test]
+fn speech_setup_view_readiness_follows_the_stage_ids() {
+    let mut view = mesa_proto::SpeechSetupView::default();
+    assert!(!view.is_ready());
+    view.stage = mesa_proto::STAGE_READY.to_owned();
+    assert!(view.is_ready());
+    assert!(!view.offers_install());
+    view.stage = mesa_proto::STAGE_MISSING_MODEL.to_owned();
+    assert!(view.offers_install());
+}

@@ -337,10 +337,11 @@ class MainActivity : ComponentActivity() {
             val run = pendingSessionMicRun ?: return
             pendingSessionMicRun = null
             if (granted) {
+                // Prepare only: the service checks the run is still current.
                 ContextCompat.startForegroundService(
                     this,
                     Intent(this, MesaService::class.java)
-                        .setAction(MesaService.ACTION_SESSION_MIC_START)
+                        .setAction(MesaService.ACTION_SESSION_MIC_PREPARE)
                         .putExtra(MesaService.EXTRA_RUN_ID, run),
                 )
             } else {

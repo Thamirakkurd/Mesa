@@ -3178,6 +3178,9 @@ Built on top of J. Nothing here is compiled, linted, formatted or run.
 
 ### M. Mesa 15.3 final pass: Hands-free, route checks, composite press ids, focus (simulated; CI and phone pending)
 
+> **Superseded by N:** the permission and start text in A (`ACTION_SESSION_MIC_START`, mic start at
+> run start) is replaced by the prepare / start / release split in N.B.
+
 Supersedes the open lists in K and L. Nothing here has run on a phone. Every result is
 **simulated** (host tests and CI) until the phone check in M.6 is done.
 
@@ -3276,3 +3279,126 @@ Supersedes the open lists in K and L. Nothing here has run on a phone. Every res
    talking.
 5. Turn the screen off during a Hands-free run: the run ends with the locked-phone reason.
 6. Switch to another app during Review: the run ends with the app-changed text and sends no tap.
+
+### N. Mesa 15.4: Hands-free works with no Whisper installed; early capture fixed (static only; CI and phone pending)
+
+Scope: a user-initiated Whisper setup for Hands-free, and a capture gate so no microphone audio
+exists before the user has approved the run. Nothing here has run. The Local, API and CLI planners
+do not depend on speech. No new autonomous loop, transport or cleartext is added.
+
+**N.A Speech setup states (`mesa-proto/src/speech_setup.rs`, `mesa-runtime/src/speech/`)**
+
+- One view, `SpeechSetupView`, sent as `DaemonBody::SpeechSetup` after every change. Decisions use
+  the stable stage ids: `checking`, `missing_engine`, `missing_guest`, `missing_model`,
+  `invalid_model`, `downloading` (with `done` / `total`), `failed` and `ready`. Engine ids are
+  `native` and `guest`; microphone ids are `allowed`, `ask_on_start` and `unknown`. The view carries
+  plain status only: no audio, no transcript, no path and no URL.
+- **Engine choice (`speech/probe.rs`, `speech/mod.rs` `plan`).** A complete existing Ubuntu install
+  (`whisper-cli` on the guest PATH and `/root/.local/share/whisper/ggml-base.bin`) is used first, so
+  existing installs keep working. Otherwise the native engine, `libwhisper-cli.so` in the app's native
+  library directory, is used. It needs no Ubuntu. If only the model is missing, only the model is
+  downloaded, into whichever engine is present. The native model store is `<data_dir>/speech/`.
+- **Probe.** `SpeechRecheck`, the startup probe and every `PilotSessionRefresh` run a fresh probe.
+  Each probe has an id, and a result for an older probe is ignored. A probe smoke-tests the selected
+  backend: it loads the model and transcribes the bundled 1-second fixture
+  (`speech/fixtures/smoke-16k-mono.wav`, synthetic, no speech in it). `ready` is set only after that
+  passes.
+- **Install (`SpeechInstall`, `SpeechCancel`).** One user action. It shows the size first
+  (`WHISPER_MODEL_DOWNLOAD_BYTES`, about 148 MB), then runs the restricted download in
+  `speech/download.rs`:
+  - HTTPS only; the host must be `huggingface.co` or `hf.co`; at most 5 redirects; no auth header
+    and no proxy; the pinned URL only, with a loopback allowance under `cfg!(test)`.
+  - Resumable through `.part`; a `206` continues a range, a `200` restarts, a `416` re-checks.
+  - Retries transient errors twice (1 s, 2.5 s); a `404` is not retried. Cancel keeps the partial file.
+  - A free-space check runs first, with a 64 MiB margin; it fails closed when space cannot be read.
+  - The size and SHA-256 are checked before the atomic rename. A corrupt or partial file is set aside
+    as `.invalid` and never run. A valid existing file is kept, not downloaded again.
+  - The model pin is `ggml-base.bin` at `ggerganov/whisper.cpp` commit
+    `0b364b566045a405be7225ee1e415a073e04da77`, SHA-256
+    `60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe`, 147 951 465 bytes. The magic
+    bytes are checked too (`lmgg`).
+- **Native engine build (`scripts/build-whisper.sh`, `scripts/whisper-pins.env`).** whisper.cpp
+  `v1.9.6` at peeled commit `96ec4d9823e9d0211944172da35f9f29134af990`, cross-built with the NDK
+  for `android-29` arm64, static C++ runtime, no OpenMP, 16 KB `PT_LOAD` alignment. The target
+  `whisper-cli` ships as `jniLibs/arm64-v8a/libwhisper-cli.so`, which Android extracts because
+  `useLegacyPackaging` is on, as it is for `libproot.so`. The native-payload action builds it,
+  `check-elf-align.sh` gates it, and `check-apk-contents.sh` and `check-16kb.sh` require it in the APK.
+  A prebuilt guest CLI was not used as the default, because no build of it is pinned or trusted.
+- **Readiness (`pilot_session_ops.rs`).** The Hands-free readiness rows are Shizuku, Pill On,
+  Speech model and Microphone. Only the first three gate a start. The Microphone row reports the
+  permission (`allowed`, or `Ask on start`) and never blocks.
+- **Settings (`mesa-ui/src/ui/menu/settings.rs`).** `SpeechSetupCard` sits above the Start buttons. It
+  says what Whisper does, shows Install Whisper (Retry install after a failure) with the download size,
+  shows progress and Cancel, and has Recheck speech. Each Start button names why it is off
+  (`live_start_reason`, `hands_free_start_reason`). Typed Start still needs a task; Hands-free never
+  asks for one. The voice panel names the same install place.
+
+**N.B Early capture fix (`session/pilot_session_ops.rs`, `pilot/session_run.rs`, Kotlin shims)**
+
+- **Three host steps, in this order.** `pilot_session_mic_prepare` (requested when Hands-free
+  starts): the permission is checked, or the activity prompts for it (request code 9). The service
+  promotes its foreground type with the microphone and registers the screen-off receiver. It
+  reports `session_mic_ready:<run>`. No `AudioRecord` exists yet. `pilot_session_mic_start`
+  (requested by the worker only after the app is bound and any remote Share has passed): the
+  recorder starts, and `session_mic_started:<run>` is sent before the reader thread runs.
+  `pilot_session_mic_release` (Pause): only the recorder stops; the service stays prepared.
+  `pilot_session_mic_stop` (every run end): everything stops and the foreground type is dropped.
+- **Late grants.** The service keeps `sessionMicRun`. A grant for any run other than the current
+  one changes nothing (`prepareSessionMic`), and `beginSessionMic` also refuses a run that was not
+  prepared. Rust still checks the run id on every answer.
+- **Rust gate.** `SessionRun.capture` is an `AtomicBool` shared with the actor. The actor drops
+  every PCM chunk while it is false. The worker opens it only after `MicStarted` for its own run. It
+  is closed on Pause, Stop, a lost binding, a permission failure, a lock, Pill Off, and at the end of
+  every run. Late `MicReady` and `MicStarted` answers for another run are dropped.
+- **Worker order.** Hands-free: `Preparing` (Stop only) until the phone reports ready. Then the
+  worker confirms the bound app, posts `start`, and waits up to 5 s for `MicStarted`. Only then does
+  `Listening` show. A typed task never reaches this path.
+- **Physical approval is unchanged.** Run still needs one press on the reviewed plan. No audio is
+  sent to any planner; only the transcript text goes to the planner, as before.
+- **Supersedes the start text in M.A.** `ACTION_SESSION_MIC_START` is replaced by
+  `ACTION_SESSION_MIC_PREPARE`, and `PilotSessionMic.start` is split into `prepare` and `begin`.
+  The JNI symbols are unchanged; `speech_mic_status` reuses the existing `nativeSpeechEvent`.
+
+**N.C Tests (written statically; CI runs them, none has run yet)**
+
+- Proto (`mesa-proto/tests/phase1.rs`): round trips for `SpeechRecheck`, `SpeechInstall`,
+  `SpeechCancel`, `DaemonBody::SpeechSetup` and the `Preparing` phase; readiness and install
+  follow the stage ids.
+- Speech (`mesa-runtime/src/speech/`): the engine plan precedence; model inspection (size, magic,
+  `.invalid` set-aside); space check; download tests against a loopback server (fresh install,
+  resume, a server that ignores the range, a corrupt partial, 503 retry, 404 without retry, cancel
+  keeping the partial, an out-of-pin URL refused); the native engine run with `#!/bin/sh` stand-ins.
+- Worker (`pilot/session_run_tests.rs`): a Hands-free run listens after MicReady, Use, Preparing and
+  MicStarted; no `AudioRecord` start before Use or Share, including a late grant and a stop before
+  Use; a remote route opens the microphone only after Share; a Stop during the start leaves the gate
+  closed; Pause releases the recorder and Resume asks again; the earlier spoken-task, correction,
+  lock, speech-onset and app-change tests use the new flow.
+- Browser (`mesa-ui/tests/browser/web_smoke.mjs`): a clean phone shows the speech card as checking,
+  with no install action and the microphone as checking. **Not covered:** the install button,
+  progress, retry and ready states. The smoke harness has no daemon and the bundle has no test hooks,
+  so those stages are covered only by the Rust tests above.
+
+**N.D Gaps that remain**
+
+1. **Device validation is not done.** No phone run has happened. CI evidence is not device evidence.
+2. **Model-only repair on a guest install** is planned but not exercised on a device.
+3. **Frame-fed browser states** (install progress, retry, ready, Typed with an empty and a nonempty
+   task beside a chosen model) need a fake daemon in the browser harness. It is not built.
+4. **Restart mid-download** is covered by the resume unit tests only.
+5. **Chat voice** still shares the guest WAV path (see M.E.3). The native engine writes its own WAV
+   under `voice/` and removes it after each transcript.
+
+**N.E Clean-phone checklist (run after CI is green and an ARM64 APK is installed)**
+
+1. Fresh install, no Whisper: Settings → Live session shows the speech card as checking, then
+   "Install Whisper" with "Download about 148 MB". Start Hands-free is disabled with a reason.
+2. Tap Install Whisper: progress moves; Cancel stops it; the file is not used until it passes SHA-256.
+3. Retry after cancel: the download resumes from the partial file.
+4. Ready: Start Hands-free enables once Shizuku and Pill On are ready. Typed Start stays disabled
+   until a task is typed.
+5. Hands-free start: Android asks for the microphone only if it is not granted. Deny it: the run ends
+   with the denial reason, and no tap happens. Allow it: the pill shows Preparing, then Listening.
+6. Before Use is pressed, no microphone indicator shows. Lock the phone or switch apps during
+   Preparing: the run ends and the indicator clears.
+7. Pause during a run: the microphone indicator clears until Resume.
+8. Stop at any point: the indicator clears and the foreground service stops.

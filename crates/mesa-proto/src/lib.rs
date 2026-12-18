@@ -32,6 +32,7 @@ mod pilot_live;
 mod pilot_review;
 mod pilot_session;
 mod review;
+mod speech_setup;
 mod strict_json;
 
 pub use codec::*;
@@ -44,3 +45,4 @@ pub use pilot_live::*;
 pub use pilot_review::*;
 pub use pilot_session::*;
 pub use review::*;
+pub use speech_setup::*;

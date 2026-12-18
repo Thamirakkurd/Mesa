@@ -4,6 +4,7 @@
 //! clock is paused, so idle and total limits fire without waiting.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use std::future::Future;
@@ -17,7 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     pill_payload, remap_tap, PlannerFuture, SessionCommand, SessionEnd, SessionEvent,
-    SessionPlanner, SessionSetup, SessionWorker, HOST_SESSION_OUTLINE, HOST_SESSION_SHOW,
+    SessionPlanner, SessionSetup, SessionWorker, HOST_SESSION_MIC_PREPARE,
+    HOST_SESSION_MIC_RELEASE, HOST_SESSION_MIC_START, HOST_SESSION_OUTLINE, HOST_SESSION_SHOW,
 };
 use crate::pilot::live::{
     admit_live_run, parse_live_tree, LiveFingerprint, LiveHostSink, LivePlan,
@@ -323,6 +325,8 @@ struct Harness {
     events: UnboundedReceiver<SessionEvent>,
     /// The transcript slot the actor writes; `say` fills it and sends `Heard`.
     spoken: Arc<Mutex<Option<String>>>,
+    /// The audio gate the actor reads. The worker alone opens and closes it.
+    capture: Arc<AtomicBool>,
 }
 
 fn local_route() -> PlannerRoute {
@@ -358,6 +362,28 @@ fn start_with_pill(
     task: &str,
     confirm: bool,
 ) -> Harness {
+    start_full(device, planner, route, consent, task, confirm, false)
+}
+
+/// A Hands-free run: no typed task, and the microphone is part of the flow.
+fn start_hands_free(
+    device: Arc<Device>,
+    planner: Arc<ScriptedPlanner>,
+    route: PlannerRoute,
+    consent: &str,
+) -> Harness {
+    start_full(device, planner, route, consent, "", true, true)
+}
+
+fn start_full(
+    device: Arc<Device>,
+    planner: Arc<ScriptedPlanner>,
+    route: PlannerRoute,
+    consent: &str,
+    task: &str,
+    confirm: bool,
+    hands_free: bool,
+) -> Harness {
     let dir = tempdir().expect("tempdir");
     let pilot = Arc::new(PilotService::with_runner(
         dir.path(),
@@ -388,6 +414,7 @@ fn start_with_pill(
     };
     let call = admit_live_run(&pilot, &plan, &token).expect("admitted");
     let spoken = Arc::new(Mutex::new(None));
+    let capture = Arc::new(AtomicBool::new(false));
     let setup = SessionSetup {
         run_id: RUN.to_owned(),
         task: task.to_owned(),
@@ -402,6 +429,8 @@ fn start_with_pill(
         events: events_tx,
         draws,
         spoken: spoken.clone(),
+        hands_free,
+        capture: capture.clone(),
     };
     tokio::spawn(SessionWorker::new(setup).run());
     Harness {
@@ -410,6 +439,7 @@ fn start_with_pill(
         commands,
         events,
         spoken,
+        capture,
     }
 }
 
@@ -447,6 +477,20 @@ impl Harness {
         self.commands
             .send(command)
             .expect("the worker is listening");
+    }
+
+    /// How many host requests of `kind` the worker has sent so far.
+    fn count(&self, kind: &str) -> usize {
+        self.host
+            .lock()
+            .expect("host log")
+            .iter()
+            .filter(|(sent, _)| sent == kind)
+            .count()
+    }
+
+    fn capture_open(&self) -> bool {
+        self.capture.load(Ordering::Acquire)
     }
 
     fn pill_actions(&self) -> Vec<String> {
@@ -1069,10 +1113,14 @@ fn an_unreadable_read_is_refused_by_the_identity_rule() {
 async fn a_hands_free_run_listens_then_plans_the_spoken_task() {
     let device = Device::new(vec![start_screen(), downloads_screen()]);
     let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
-    let mut h = start_with_pill(device.clone(), planner.clone(), local_route(), "", "", true);
+    let mut h = start_hands_free(device.clone(), planner.clone(), local_route(), "");
+    h.send(SessionCommand::MicReady);
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Preparing).await;
+    h.send(SessionCommand::MicStarted);
     h.view(PilotSessionPhase::Listening).await;
+    assert!(h.capture_open(), "listening starts only after the phone confirms");
     h.say("Open Library");
     h.view(PilotSessionPhase::Review).await;
     assert!(
@@ -1175,6 +1223,113 @@ async fn the_press_id_names_the_plan_its_phase_and_its_view() {
     assert_eq!(parts[2], "review", "the phase");
     h.send(SessionCommand::Stop);
     h.ended().await;
+}
+
+/// A permission that arrives while the app is not bound yet opens nothing, and a
+/// stray start confirmation is ignored until the worker asks for the recorder.
+#[tokio::test(start_paused = true)]
+async fn a_late_grant_before_use_never_starts_the_microphone() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![]);
+    let mut h = start_hands_free(device.clone(), planner.clone(), local_route(), "");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::MicReady);
+    h.send(SessionCommand::MicStarted);
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+    assert_eq!(h.count(HOST_SESSION_MIC_START), 0, "no start before Use");
+    assert!(!h.capture_open(), "no audio before Use");
+    assert!(planner.requests().is_empty(), "nothing reached the planner");
+    assert!(device.inputs().is_empty(), "nothing was tapped");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_before_use_never_starts_the_microphone() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![]);
+    let mut h = start_hands_free(device, planner, local_route(), "");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+    assert_eq!(h.count(HOST_SESSION_MIC_START), 0);
+    assert_eq!(h.count(HOST_SESSION_MIC_PREPARE), 0, "the actor prepares it, not the worker");
+    assert!(!h.capture_open());
+}
+
+/// A remote route waits for Share before the microphone is asked for.
+#[tokio::test(start_paused = true)]
+async fn a_remote_route_opens_the_microphone_only_after_share() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![]);
+    let mut h = start_hands_free(device.clone(), planner.clone(), remote_route(), "Share?");
+    h.send(SessionCommand::MicReady);
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::WaitingForConsent).await;
+    assert_eq!(h.count(HOST_SESSION_MIC_START), 0, "no microphone before Share");
+    assert!(!h.capture_open());
+    h.send(SessionCommand::Share);
+    h.view(PilotSessionPhase::Preparing).await;
+    assert!(!h.capture_open(), "audio stays closed until the phone confirms");
+    h.send(SessionCommand::MicStarted);
+    h.view(PilotSessionPhase::Listening).await;
+    assert_eq!(h.count(HOST_SESSION_MIC_START), 1);
+    assert!(h.capture_open());
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+    assert!(!h.capture_open(), "the gate closes when the run ends");
+    assert!(planner.requests().is_empty(), "no planner request before a task");
+}
+
+/// Stop while the recorder is being started: the late confirmation changes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_the_recorder_starts_leaves_the_gate_closed() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![]);
+    let mut h = start_hands_free(device, planner, local_route(), "");
+    h.send(SessionCommand::MicReady);
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Preparing).await;
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+    assert_eq!(h.count(HOST_SESSION_MIC_START), 1);
+    assert!(!h.capture_open(), "a start that never confirmed never opens");
+}
+
+/// Pause releases the recorder, and Resume asks for it again after a fresh read.
+#[tokio::test(start_paused = true)]
+async fn pause_releases_the_microphone_and_resume_asks_again() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Hang,
+        Scripted::Hang,
+    ]);
+    let mut h = start_hands_free(device.clone(), planner, local_route(), "");
+    h.send(SessionCommand::MicReady);
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Preparing).await;
+    h.send(SessionCommand::MicStarted);
+    h.view(PilotSessionPhase::Listening).await;
+    h.say("Open Library");
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    h.view(PilotSessionPhase::Running).await;
+    h.send(SessionCommand::SpeechOnset);
+    h.view(PilotSessionPhase::Paused).await;
+    assert_eq!(h.count(HOST_SESSION_MIC_RELEASE), 1, "pause releases the recorder");
+    assert!(!h.capture_open(), "no audio while paused");
+    h.send(SessionCommand::Resume);
+    h.view(PilotSessionPhase::Preparing).await;
+    h.send(SessionCommand::MicStarted);
+    h.view(PilotSessionPhase::Running).await;
+    assert_eq!(h.count(HOST_SESSION_MIC_START), 2, "resume asks for the recorder again");
+    assert!(h.capture_open());
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+    assert!(!h.capture_open());
 }
 
 #[test]

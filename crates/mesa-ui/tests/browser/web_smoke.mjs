@@ -336,6 +336,25 @@ async function main() {
     });
     log('ok   Live session shows readiness, Hands-free off, Recheck and a disabled Start Hands-free');
 
+    // Speech card on a clean phone. No daemon answers in this smoke, so the card
+    // shows the checking stage: no install button, the microphone as checking,
+    // and the Start reason. Frame-fed stages are covered by the Rust tests.
+    await run('pilot-session-speech', async () => {
+      const card = page.locator('.pilot-speech');
+      await waitFor('pilot-session-speech', STEP_TIMEOUT_MS, () => visible(card));
+      await waitFor('pilot-session-speech', STEP_TIMEOUT_MS, () =>
+        visible(card.getByText('Checking speech setup')),
+      );
+      await waitFor('pilot-session-speech', STEP_TIMEOUT_MS, () =>
+        visible(card.getByText('Microphone: checking')),
+      );
+      const install = await page.getByRole('button', { name: 'Install Whisper' }).count();
+      if (install !== 0) {
+        throw new Error('a clean phone must not offer an install before the probe answers');
+      }
+    });
+    log('ok   Clean phone speech card shows checking, no install action, and the Start reason');
+
     throwIfFatal();
     log('web smoke passed');
   } finally {

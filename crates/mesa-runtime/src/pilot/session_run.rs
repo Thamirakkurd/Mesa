@@ -13,6 +13,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,8 +49,15 @@ pub const HOST_SESSION_HIDE: &str = "pilot_session_hide";
 pub const HOST_SESSION_OUTLINE: &str = "pilot_session_outline";
 /// Remove the outline. Payload: the run id.
 pub const HOST_SESSION_OUTLINE_CLEAR: &str = "pilot_session_outline_clear";
-/// Start the Hands-free microphone for a run. Payload: the run id.
+/// Prepare the Hands-free microphone while Mesa is visible: the permission and
+/// the foreground service. Nothing is recorded. Payload: the run id.
+pub const HOST_SESSION_MIC_PREPARE: &str = "pilot_session_mic_prepare";
+/// Start recording for a run, after the bind and consent. Kotlin answers with
+/// `session_mic_started` once the recorder runs. Payload: the run id.
 pub const HOST_SESSION_MIC_START: &str = "pilot_session_mic_start";
+/// Release the recorder (Pause). The permission and service stay prepared.
+/// Payload: the run id.
+pub const HOST_SESSION_MIC_RELEASE: &str = "pilot_session_mic_release";
 /// Stop the Hands-free microphone for a run. Payload: the run id.
 pub const HOST_SESSION_MIC_STOP: &str = "pilot_session_mic_stop";
 
@@ -98,6 +106,10 @@ fn consent_question(app: &str, disclosure: &str) -> String {
 /// Longest status line put on the pill, in characters.
 const MAX_MESSAGE_CHARS: usize = 240;
 const PILL_FAILED: &str = "The pill could not be shown. Check Pill On and the overlay permission.";
+/// How long the phone has to confirm that the recorder started.
+const MIC_START_WAIT: Duration = Duration::from_secs(5);
+const MIC_NOT_STARTED: &str =
+    "The microphone did not start, so the session stopped. Nothing else will be tapped.";
 
 /// The future a planner returns. It resolves to the reply text, or to a short
 /// failure text that never contains the reply.
@@ -145,6 +157,11 @@ pub enum SessionCommand {
     SpeechEnd,
     /// The actor stored a transcript in the spoken slot. Take it with `take_spoken`.
     Heard,
+    /// The phone has the microphone permission and service ready for this run.
+    /// Recording has not started; nothing is heard yet.
+    MicReady,
+    /// The phone started the recorder for this run. Audio counts from here.
+    MicStarted,
 }
 
 /// How the session ended. Sent once, as the last event.
@@ -190,6 +207,10 @@ pub struct SessionSetup {
     /// The latest final transcript, written by the actor and taken by the
     /// worker on `Heard`. An empty task means the task is spoken.
     pub spoken: Arc<std::sync::Mutex<Option<String>>>,
+    /// Hands-free: the microphone opens only after the bind and any consent.
+    pub hands_free: bool,
+    /// Shared with the actor, which drops every audio chunk while it is false.
+    pub capture: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +261,17 @@ pub struct SessionWorker {
     events: UnboundedSender<SessionEvent>,
     draws: UnboundedReceiver<String>,
     spoken: Arc<std::sync::Mutex<Option<String>>>,
+    hands_free: bool,
+    /// Shared with the actor's audio gate. Only the worker opens it.
+    capture: Arc<AtomicBool>,
+    /// The phone reported the permission and service ready for this run.
+    mic_ready: bool,
+    /// A start was requested and its confirmation is awaited.
+    mic_expect: bool,
+    /// The phone confirmed the recorder started for the current request.
+    mic_started: bool,
+    /// An end found while the microphone was being started. Reported on return.
+    pending_end: Option<SessionEnd>,
     /// Set once the foreground app is bound. Only then does the worker watch it.
     watch_on: bool,
     /// Counts the reviewed plans, so each press id names its plan.
@@ -288,6 +320,12 @@ impl SessionWorker {
             events: setup.events,
             draws: setup.draws,
             spoken: setup.spoken,
+            hands_free: setup.hands_free,
+            capture: setup.capture,
+            mic_ready: false,
+            mic_expect: false,
+            mic_started: false,
+            pending_end: None,
             watch_on: false,
             plan_no: 0,
             press_seq: 0,
@@ -337,6 +375,8 @@ impl SessionWorker {
         self.steps.clear();
         self.check = None;
         self.task.clear();
+        // Whatever the cause, no audio is accepted once the run has ended.
+        self.capture.store(false, Ordering::Release);
         let _ = self.events.send(SessionEvent::Ended(end.clone()));
         end
     }
@@ -346,6 +386,9 @@ impl SessionWorker {
             return end;
         }
         if let Err(end) = self.consent_step().await {
+            return end;
+        }
+        if let Err(end) = self.start_capture().await {
             return end;
         }
         if let Err(end) = self.listen_step().await {
@@ -374,7 +417,9 @@ impl SessionWorker {
             let now = self.now_ms();
             self.gate.complete_task(now);
             let message = match outcome {
-                TaskEnd::Ended => return self.session_over(),
+                TaskEnd::Ended => {
+                    return self.pending_end.take().unwrap_or_else(|| self.session_over());
+                }
                 TaskEnd::Finished(message) | TaskEnd::Stopped(message) => message,
             };
             self.show(PilotSessionPhase::Finished, &message);
@@ -529,6 +574,64 @@ impl SessionWorker {
                 Some(_) => {}
             }
         }
+    }
+
+    /// Hands-free: open the microphone once the app is bound and any consent is
+    /// given. The permission and service were prepared while Mesa was visible.
+    /// This waits for that answer, rechecks the bound app, asks the phone to
+    /// start the recorder and waits for its confirmation. Only then is audio
+    /// accepted, and only then does Listening show. A typed task never gets here.
+    async fn start_capture(&mut self) -> Result<(), SessionEnd> {
+        if !self.hands_free {
+            return Ok(());
+        }
+        self.show(
+            PilotSessionPhase::Preparing,
+            "Starting the microphone. Allow it if Android asks.",
+        );
+        while !self.mic_ready {
+            match self.next_command().await {
+                Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
+                Some(SessionCommand::Stop) | None => return Err(self.stopped()),
+                Some(_) => {}
+            }
+        }
+        if let Err(unread) = self.confirm_binding().await {
+            if unread == Unread::Foreign {
+                self.leave();
+            }
+            return Err(self.failed(unread_text(unread)));
+        }
+        self.mic_started = false;
+        self.mic_expect = true;
+        post(&self.host, HOST_SESSION_MIC_START, &self.run_id);
+        let deadline = Instant::now() + MIC_START_WAIT;
+        while !self.mic_started {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(left, self.next_command()).await {
+                Err(_) => {
+                    self.mic_expect = false;
+                    return Err(self.failed(MIC_NOT_STARTED));
+                }
+                Ok(Some(SessionCommand::PillFailed)) => return Err(self.failed(PILL_FAILED)),
+                Ok(Some(SessionCommand::Stop)) | Ok(None) => return Err(self.stopped()),
+                Ok(Some(_)) => {}
+            }
+        }
+        self.mic_expect = false;
+        Ok(())
+    }
+
+    /// Release the microphone. The recorder stops and nothing is heard until the
+    /// next start. The permission and service stay prepared.
+    fn release_capture(&mut self) {
+        if !self.hands_free {
+            return;
+        }
+        self.mic_expect = false;
+        self.mic_started = false;
+        self.capture.store(false, Ordering::Release);
+        post(&self.host, HOST_SESSION_MIC_RELEASE, &self.run_id);
     }
 
     /// Hands-free start: with no typed task, listen for the spoken one after
@@ -940,6 +1043,7 @@ impl SessionWorker {
     /// read of the same app and display.
     async fn paused_flow(&mut self) -> Flow {
         self.gate.pause();
+        self.release_capture();
         self.show(
             PilotSessionPhase::Paused,
             "Paused. Nothing is sent until you press Resume.",
@@ -958,6 +1062,10 @@ impl SessionWorker {
                     }
                     self.read = Some(fresh);
                     self.interrupt = self.call.token.child_token();
+                    if let Err(end) = self.start_capture().await {
+                        self.pending_end = Some(end);
+                        return Flow::Task(TaskEnd::Ended);
+                    }
                     self.show(PilotSessionPhase::Running, "Resumed.");
                     return Flow::Continue;
                 }
@@ -1114,6 +1222,17 @@ impl SessionWorker {
             };
             let command = received?;
             match command {
+                SessionCommand::MicReady => {
+                    self.mic_ready = true;
+                    return Some(command);
+                }
+                SessionCommand::MicStarted => {
+                    if self.mic_expect {
+                        self.mic_started = true;
+                        self.capture.store(true, Ordering::Release);
+                    }
+                    return Some(command);
+                }
                 SessionCommand::SpeechEnd => continue,
                 SessionCommand::SpeechOnset => {
                     self.last_activity = Instant::now();
@@ -1477,7 +1596,9 @@ fn actions_for(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static str, 
             actions.push(("stop", "Stop"));
             actions
         }
-        PilotSessionPhase::Listening => vec![("stop", "Stop")],
+        PilotSessionPhase::Listening | PilotSessionPhase::Preparing => {
+            vec![("stop", "Stop")]
+        }
         PilotSessionPhase::Idle | PilotSessionPhase::Ended => Vec::new(),
     }
 }
@@ -1495,6 +1616,7 @@ fn phase_name(phase: PilotSessionPhase) -> &'static str {
         PilotSessionPhase::Finished => "finished",
         PilotSessionPhase::Ended => "ended",
         PilotSessionPhase::Listening => "listening",
+        PilotSessionPhase::Preparing => "preparing",
     }
 }
 

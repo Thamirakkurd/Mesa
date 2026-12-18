@@ -10,9 +10,11 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 
 /**
- * The Hands-free microphone: 16 kHz mono PCM16 read in 3200-sample chunks and
- * handed to Rust, which decides what the audio means. Kotlin keeps no audio
- * state beyond the recorder, and never interprets the samples.
+ * The Hands-free microphone, in two steps that Rust drives. [prepare] only checks
+ * the permission and reports it; nothing is recorded. [begin] starts the recorder
+ * and reports `session_mic_started`, and only Rust calls it, after the app is
+ * bound and any consent passed. Audio is 16 kHz mono PCM16 in 3200-sample chunks.
+ * Kotlin keeps no audio state beyond the recorder, and never interprets samples.
  */
 object PilotSessionMic {
     private const val TAG = "PilotSessionMic"
@@ -24,16 +26,34 @@ object PilotSessionMic {
     @Volatile private var recorder: AudioRecord? = null
     private var reader: Thread? = null
 
+    /** Whether Android already lets Mesa record. Never starts anything. */
+    fun permitted(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
     /**
-     * Start capture for [run]. Returns false after reporting the cause to Rust
-     * (`session_mic_denied` or `session_mic_failed`), so the run ends there.
+     * Prepare [run] only: report `session_mic_ready` when the permission is held,
+     * or `session_mic_denied` when it is not. The recorder is not touched.
+     */
+    fun prepare(context: Context, run: String): Boolean {
+        if (!permitted(context)) {
+            MesaNative.nativePilotAction("session_mic_denied:$run")
+            return false
+        }
+        MesaNative.nativePilotAction("session_mic_ready:$run")
+        return true
+    }
+
+    /**
+     * Start the recorder for [run]. Returns false after reporting the cause to
+     * Rust (`session_mic_denied` or `session_mic_failed`), so the run ends there.
+     * `session_mic_started` is sent before the reader thread runs, so no audio
+     * can reach Rust ahead of the confirmation.
      */
     @Synchronized
-    fun start(context: Context, run: String): Boolean {
+    fun begin(context: Context, run: String): Boolean {
         stop()
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!permitted(context)) {
             MesaNative.nativePilotAction("session_mic_denied:$run")
             return false
         }
@@ -69,11 +89,12 @@ object PilotSessionMic {
         }
         runId = run
         recorder = record
+        MesaNative.nativePilotAction("session_mic_started:$run")
         reader = Thread({ pump(record, run) }, "mesa-pilot-mic").apply { start() }
         return true
     }
 
-    /** Stop capture and release the recorder. Safe to call when idle. */
+    /** Stop the recorder and release it. Safe to call when idle; keeps no run. */
     @Synchronized
     fun stop() {
         runId = null

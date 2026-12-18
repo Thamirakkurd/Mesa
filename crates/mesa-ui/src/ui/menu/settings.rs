@@ -9,7 +9,7 @@ use gloo_timers::future::TimeoutFuture;
 use mesa_proto::{
     describe_live_outcome, interpret_live_target, match_live_label, validate_live_label,
     AppearanceMode, ClientBody, LiveCandidate, LiveMatch, PilotLiveOutcome, PilotLiveTone,
-    PilotSessionPhase, ProviderInfo, QuotaSettings,
+    PilotSessionPhase, ProviderInfo, QuotaSettings, SpeechSetupView,
 };
 
 use crate::bridge;
@@ -642,6 +642,7 @@ fn PilotLivePanel(app: Signal<AppModel>) -> Element {
 fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
     let options = app.read().session_model_options();
     let view = app.read().pilot_session.clone();
+    let speech = app.read().speech_setup.clone();
     // The choice is the option's stable key (provider and model ids), never a
     // list position. It starts on the chat's model when that one can run here.
     let seed = {
@@ -687,6 +688,7 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
     let readiness_lines: Vec<String> = view
         .readiness
         .iter()
+        .filter(|row| row.item != "Speech model" && row.item != "Microphone")
         .map(|row| {
             if row.ready {
                 format!("{}: ready", row.item)
@@ -695,25 +697,28 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
             }
         })
         .collect();
-    // Hands-free needs Shizuku, Pill On and the speech model. Android asks for
-    // the microphone itself when the run starts, so that row never blocks it.
-    let hands_free_ready = !view.readiness.is_empty()
-        && ["Shizuku", "Pill On", "Speech model"].iter().all(|item| {
+    // Hands-free needs Shizuku, Pill On and a ready speech setup. The microphone
+    // never blocks it: Android asks for it when the run starts.
+    let rows_ready = !view.readiness.is_empty()
+        && ["Shizuku", "Pill On"].iter().all(|item| {
             view.readiness
                 .iter()
                 .any(|row| row.item == *item && row.ready)
         });
+    let hands_free_ready = rows_ready && speech.is_ready();
     let hands_free_state = if hands_free_ready {
         "on. Android asks for the microphone when it starts."
     } else {
-        "off. Fix the items below first."
+        "off. Fix the items above first."
     };
+    let live_reason = live_start_reason(active, model_ready, !task_text.trim().is_empty());
+    let hands_free_reason = hands_free_start_reason(active, model_ready, &speech, rows_ready);
     rsx! {
         div { class: "pilot-live pilot-session",
             p { class: "menu-note",
-                "Type one task and pick a model. Mesa reads the screen only after you press \
-                 Use this app on the pill. You review the plan, then press Run once. Nothing \
-                 else is tapped."
+                "Type a task or use Hands-free and speak it, then pick a model. Mesa reads the \
+                 screen only after you press Use this app on the pill. You review the plan, \
+                 then press Run once. Nothing else is tapped."
             }
             label { class: "pilot-live-field",
                 span { "Task" }
@@ -755,6 +760,7 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                     "Recheck"
                 }
             }
+            SpeechSetupCard { speech: speech.clone() }
             div { class: "row",
                 if active {
                     SessionButton {
@@ -805,6 +811,12 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                         danger: false,
                     }
                 }
+            }
+            if !active && !live_reason.is_empty() {
+                p { class: "menu-note", "Start live session: {live_reason}" }
+            }
+            if !active && !hands_free_reason.is_empty() {
+                p { class: "menu-note", "Start Hands-free: {hands_free_reason}" }
             }
             if !view.message.is_empty() {
                 p { class: "menu-note pilot-live-status", role: "status", "{view.message}" }
@@ -868,12 +880,133 @@ fn session_buttons(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static s
             buttons.push(("replan", "Plan again"));
             buttons
         }
-        // Listening has only Stop, which the panel always shows while a run is live.
+        // Preparing and Listening have only Stop, which the panel always shows while a run is live.
         PilotSessionPhase::Idle
         | PilotSessionPhase::WaitingForApp
         | PilotSessionPhase::Planning
+        | PilotSessionPhase::Preparing
         | PilotSessionPhase::Listening
         | PilotSessionPhase::Ended => Vec::new(),
+    }
+}
+
+/// Why the typed Start is off, or empty when it can start. A typed task is
+/// the only thing it needs beyond a model; Hands-free never asks for one.
+fn live_start_reason(active: bool, model_ready: bool, has_task: bool) -> &'static str {
+    if active {
+        "A live session is already running."
+    } else if !model_ready {
+        "Pick a model first."
+    } else if !has_task {
+        "Type a task to start, or use Hands-free."
+    } else {
+        ""
+    }
+}
+
+/// Why Hands-free is off, or empty when it can start. Speech comes before the
+/// readiness rows because its install action sits above the Start buttons.
+fn hands_free_start_reason(
+    active: bool,
+    model_ready: bool,
+    speech: &SpeechSetupView,
+    rows_ready: bool,
+) -> &'static str {
+    if active {
+        "A live session is already running."
+    } else if !model_ready {
+        "Pick a model first."
+    } else if speech.stage == mesa_proto::STAGE_CHECKING {
+        "Speech is still being checked."
+    } else if speech.stage == mesa_proto::STAGE_DOWNLOADING {
+        "Whisper is downloading. Hands-free starts when it is ready."
+    } else if speech.offers_install() {
+        "Install Whisper above first."
+    } else if !speech.is_ready() {
+        "Speech is not ready. See the note above."
+    } else if !rows_ready {
+        "Fix Shizuku or Pill On above first."
+    } else {
+        ""
+    }
+}
+
+/// Speech setup for Hands-free: what Whisper does, the one install action with
+/// the download size shown first, live progress, cancel, retry and recheck, and
+/// the microphone permission. Every stage is named by its stable id.
+#[component]
+fn SpeechSetupCard(speech: SpeechSetupView) -> Element {
+    let downloading = speech.stage == mesa_proto::STAGE_DOWNLOADING;
+    let ready = speech.is_ready();
+    let offer = speech.offers_install();
+    let megabytes = |bytes: u64| (bytes as f64 / 1_000_000.0).round() as u64;
+    let size = megabytes(speech.download_bytes);
+    let done_mb = megabytes(speech.done);
+    let total_mb = megabytes(speech.total);
+    let percent = if speech.total > 0 {
+        (speech.done.min(speech.total) * 100) / speech.total
+    } else {
+        0
+    };
+    let bar = format!("width: {percent}%");
+    let install_label = if speech.stage == mesa_proto::STAGE_FAILED {
+        "Retry install"
+    } else {
+        "Install Whisper"
+    };
+    let mic = match speech.mic.as_str() {
+        mesa_proto::MIC_ALLOWED => "Microphone: allowed",
+        mesa_proto::MIC_ASK_ON_START => "Microphone: Ask on start",
+        _ => "Microphone: checking",
+    };
+    rsx! {
+        div { class: "pilot-speech",
+            p { class: "menu-note",
+                "Whisper turns your speech into text on this phone. The AI model you pick \
+                 still plans the task. Typed tasks work without speech."
+            }
+            p { class: "menu-note pilot-live-status", role: "status", "{speech.message}" }
+            if !speech.fix.is_empty() {
+                p { class: "menu-note", "{speech.fix}" }
+            }
+            if offer {
+                p { class: "menu-note", "Download about {size} MB once. It is checked before use." }
+            }
+            if downloading {
+                div { class: "pilot-speech-bar",
+                    div { class: "pilot-speech-fill", style: "{bar}" }
+                }
+                p { class: "menu-note", "Downloading Whisper Base: {done_mb} of {total_mb} MB" }
+            }
+            if ready {
+                p { class: "menu-note", "Whisper Base is ready on this phone." }
+            }
+            p { class: "menu-note", "{mic}" }
+            div { class: "row",
+                if offer {
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::SpeechInstall),
+                        "{install_label}"
+                    }
+                }
+                if downloading {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::SpeechCancel),
+                        "Cancel download"
+                    }
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::SpeechRecheck),
+                    "Recheck speech"
+                }
+            }
+        }
     }
 }
 
@@ -1070,9 +1203,9 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
                     sub: if !available {
                         "Not installed".to_owned()
                     } else if whisper {
-                        "Active · records on-device, transcribes in the Ubuntu guest".to_owned()
+                        "Active · records on-device, transcribes on this phone".to_owned()
                     } else {
-                        "Installed · records on-device, transcribes in the Ubuntu guest".to_owned()
+                        "Installed · records on-device, transcribes on this phone".to_owned()
                     },
                     on_tap: move |_| {
                         if available {
@@ -1083,8 +1216,8 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
             }
             if !available {
                 p { class: "menu-note",
-                    "whisper-cli is not installed in the Ubuntu guest. Android Speech stays \
-                     active; this row switches on once whisper-cli is installed."
+                    "Whisper is not installed. Install it in Live session, under Hands-free. \
+                     Android Speech stays active until then."
                 }
             }
         }
