@@ -715,10 +715,21 @@ impl LiveSession {
         if run != self.run {
             return Err(Refusal::StaleObservation);
         }
-        self.pending
+        let pending = self
+            .pending
             .take_if(|pending| pending.request == request)
-            .map(|_| ())
-            .ok_or(Refusal::StaleObservation)
+            .ok_or(Refusal::StaleObservation)?;
+        // The decision was never sent, so it is not an attempt. Only one decision
+        // is pending at a time, and it is the last one recorded as seen, so the
+        // same step on this screen can be decided again after Resume.
+        if self
+            .seen
+            .last()
+            .is_some_and(|(signature, _)| *signature == pending.signature_before)
+        {
+            self.seen.pop();
+        }
+        Ok(())
     }
 
     pub fn record(
