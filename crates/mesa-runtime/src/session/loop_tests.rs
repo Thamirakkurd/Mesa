@@ -1401,7 +1401,7 @@ mod assistant_path {
                 if requests.len() == self.seen {
                     return;
                 }
-                for (kind, payload) in requests[self.seen..].to_vec() {
+                for (kind, payload) in &requests[self.seen..] {
                     self.answer(rig, &kind, &payload);
                 }
                 self.seen = requests.len();

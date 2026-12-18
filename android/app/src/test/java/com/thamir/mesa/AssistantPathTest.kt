@@ -5,11 +5,11 @@ import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -95,10 +95,9 @@ class AssistantPathTest {
         }
         val manager = shadowOf(app.packageManager)
         manager.installPackage(info)
-        manager.addOrUpdateActivity(activity)
-        manager.addIntentFilterForActivity(
-            ComponentName(pkg, cls),
-            IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) },
+        manager.addResolveInfoForIntent(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+            ResolveInfo().apply { activityInfo = activity },
         )
     }
 

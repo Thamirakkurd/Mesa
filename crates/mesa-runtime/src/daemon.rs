@@ -386,6 +386,28 @@ async fn pump_loop(shared: Arc<Shared>, mut outbound_rx: mpsc::Receiver<Vec<u8>>
     }
 }
 
+/// Queue one microphone chunk the way the daemon does: bounded, never blocking.
+/// A full queue drops the chunk and tells the actor once, so speech cut by the
+/// gap is never transcribed. Both the daemon and the actor-loop tests enter here.
+pub(crate) fn enqueue_mic_chunk(
+    audio_tx: &mpsc::Sender<MicChunk>,
+    mic: &MicLink,
+    cmd_tx: &mpsc::UnboundedSender<SessionCmd>,
+    chunk: MicChunk,
+) {
+    match audio_tx.try_send(chunk) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(lost)) => {
+            if mic.mark_overflow() {
+                let _ = cmd_tx.send(SessionCmd::PilotAudioDropped {
+                    run_id: lost.run_id,
+                });
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -432,27 +454,5 @@ mod tests {
         assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::HealthNow)));
         assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::PublishApp)));
         assert!(cmd_rx.try_recv().is_err());
-    }
-}
-
-/// Queue one microphone chunk the way the daemon does: bounded, never blocking.
-/// A full queue drops the chunk and tells the actor once, so speech cut by the
-/// gap is never transcribed. Both the daemon and the actor-loop tests enter here.
-pub(crate) fn enqueue_mic_chunk(
-    audio_tx: &mpsc::Sender<MicChunk>,
-    mic: &MicLink,
-    cmd_tx: &mpsc::UnboundedSender<SessionCmd>,
-    chunk: MicChunk,
-) {
-    match audio_tx.try_send(chunk) {
-        Ok(()) => {}
-        Err(mpsc::error::TrySendError::Full(lost)) => {
-            if mic.mark_overflow() {
-                let _ = cmd_tx.send(SessionCmd::PilotAudioDropped {
-                    run_id: lost.run_id,
-                });
-            }
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => {}
     }
 }

@@ -71,7 +71,6 @@ const SPEECH_WAIT: Duration = Duration::from_secs(8);
 const MIC_START_WAIT: Duration = Duration::from_secs(8);
 const LISTEN_LIMIT: Duration = Duration::from_secs(12);
 
-const TYPE_INSTEAD: &str = "Type your command instead.";
 const SPEECH_NOT_READY: &str =
     "Speech is not ready on this phone. Set it up in Settings, or type your command.";
 const MIC_DENIED: &str =
