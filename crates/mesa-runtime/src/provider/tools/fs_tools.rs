@@ -27,7 +27,9 @@ pub(super) fn tool_list_dir(call: &ParsedToolCall, workspace: &ToolWorkspace) ->
         if name == ".mesa" {
             continue;
         }
-        if entry.path().is_dir() {
+        // `file_type()` comes from the directory entry itself: a symlink to a
+        // directory must not be listed as one (it is not followed).
+        if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
             lines.push(format!("{name}/"));
         } else {
             lines.push(name);
@@ -121,15 +123,22 @@ pub(super) fn slice_line_range(
         return Ok(text.to_owned());
     }
     let lines: Vec<&str> = text.lines().collect();
+    // Reject impossible windows before clamping: clamping would silently
+    // turn `end_line=0` or an inverted range into a plausible-looking slice.
+    if end_arg == Some(0) {
+        return Err(err(call, "end_line must be >= 1"));
+    }
+    if let (Some(start), Some(end)) = (start_arg, end_arg) {
+        if end < start {
+            return Err(err(call, "end_line must be >= start_line"));
+        }
+    }
     let start = usize::try_from(start_arg.unwrap_or(1))
         .unwrap_or(usize::MAX)
         .max(1);
     let end = usize::try_from(end_arg.unwrap_or(lines.len() as u64))
         .unwrap_or(usize::MAX)
         .min(lines.len());
-    if end < start && end != 0 && start <= lines.len() {
-        return Err(err(call, "end_line must be >= start_line"));
-    }
     if start > lines.len() || lines.is_empty() || end == 0 {
         return Ok(String::new());
     }

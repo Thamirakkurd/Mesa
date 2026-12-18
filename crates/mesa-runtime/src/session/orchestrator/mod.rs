@@ -228,7 +228,8 @@ fn planned_sections_and_pending(
         .iter()
         .filter_map(|id| planned.iter().find(|section| &section.id == id))
         .collect();
-    let ordered = if ordered.len() == planned.len() {
+    let has_cycle = ordered.len() != planned.len();
+    let ordered = if !has_cycle {
         ordered
     } else {
         planned.iter().collect()
@@ -251,12 +252,19 @@ fn planned_sections_and_pending(
         let Some(row) = rows_by_planner.get(&planned_section.id).cloned() else {
             continue;
         };
-        let depends_on = planned_section
-            .depends_on
-            .iter()
-            .filter_map(|dep| rows_by_planner.get(dep))
-            .map(|dep_row| dep_row.id.clone())
-            .collect();
+        let depends_on = if has_cycle {
+            // A cyclic dependency graph would deadlock every section in
+            // `Running` waiting for a prerequisite that never finishes, so
+            // the order falls back to the planner's listing.
+            Vec::new()
+        } else {
+            planned_section
+                .depends_on
+                .iter()
+                .filter_map(|dep| rows_by_planner.get(dep))
+                .map(|dep_row| dep_row.id.clone())
+                .collect()
+        };
         let mut prompt = planned_section.standalone_prompt.clone();
         if !planned_section.scope_files.is_empty() {
             prompt.push_str(&format!(
@@ -319,6 +327,14 @@ fn stage_row(
         provider_id: resolved.provider_id,
         model_id: resolved.model,
     }
+}
+
+/// A section the user dropped (after a merge conflict or at plan approval):
+/// cancelled on purpose, not a real cancel or failure.
+pub(super) fn is_dropped_section(row: &SectionSummary) -> bool {
+    row.status == SectionStatus::Cancelled
+        && (row.error.starts_with("dropped after merge")
+            || row.error.starts_with("dropped at plan approval"))
 }
 
 /// Stage of a sequential row, recovered from its title.

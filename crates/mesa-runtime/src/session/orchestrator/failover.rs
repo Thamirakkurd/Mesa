@@ -16,7 +16,7 @@ impl Session {
         if self.section.fallback_used.contains(section_id) {
             return false;
         }
-        let (Some(job), Some(context)) = (
+        let (Some(mut job), Some(context)) = (
             self.section.jobs.get(section_id).cloned(),
             self.section.contexts.get(run_id).cloned(),
         ) else {
@@ -28,6 +28,10 @@ impl Session {
             return false;
         };
         self.section.fallback_used.insert(section_id.to_owned());
+        // The job clone feeds `spawn_section`, so it must carry the fallback
+        // too: otherwise the respawn reuses the quota-exhausted model.
+        job.row.provider_id.clone_from(&fallback.provider_id);
+        job.row.model_id.clone_from(&fallback.model);
         if let Some(run) = self.section.runs.get_mut(run_id) {
             if let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) {
                 row.provider_id.clone_from(&fallback.provider_id);

@@ -182,8 +182,25 @@ impl ServerState {
         }
     }
 
-    fn alive(&self) -> bool {
-        self.pid > 0 && unsafe { libc::kill(self.pid, 0) } == 0
+    /// Whether the managed child is still running.
+    ///
+    /// Only the child we own is probed: `kill(pid, 0)` would also report a
+    /// recycled PID as alive, and after a crash it would keep pointing at a
+    /// process that is no longer ours. `try_wait` reaps the exit instead and
+    /// clears the handle so a restart starts from a clean state.
+    fn alive(&mut self) -> bool {
+        let Some(child) = self.child.as_mut() else {
+            self.pid = 0;
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) | Err(_) => {
+                self.child = None;
+                self.pid = 0;
+                false
+            }
+        }
     }
 }
 
@@ -238,7 +255,7 @@ impl LocalLlmService {
 
     /// Model file of the running server (empty when stopped).
     pub fn running_model(&self) -> String {
-        let state = self.lock_state();
+        let mut state = self.lock_state();
         if state.alive() {
             state.model.clone()
         } else {
@@ -267,7 +284,7 @@ impl LocalLlmService {
         let ctx = normalize_ctx(request.ctx);
         let threads = normalize_threads(request.threads);
         {
-            let state = self.lock_state();
+            let mut state = self.lock_state();
             if state.alive()
                 && state.model == request.model_file
                 && state.ctx == ctx

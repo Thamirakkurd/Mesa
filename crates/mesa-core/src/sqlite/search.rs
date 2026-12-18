@@ -98,16 +98,38 @@ fn like_escape(term: &str) -> String {
     out
 }
 
+/// Map a byte offset in `text.to_lowercase()` back to a char boundary of
+/// `text` (the start of the character that offset falls in), or `None` past
+/// the end.
+fn lowered_offset_to_boundary(text: &str, offset: usize) -> Option<usize> {
+    let mut lowered_len = 0usize;
+    for (index, ch) in text.char_indices() {
+        if lowered_len >= offset {
+            return Some(index);
+        }
+        lowered_len += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+    }
+    (lowered_len >= offset).then_some(text.len())
+}
+
 /// Build a `[term]`-marked snippet window around the first match of any
 /// term (case-insensitive); falls back to the content head.
 fn like_snippet(content: &str, terms: &[String]) -> String {
     let lowered = content.to_lowercase();
     let mut best: Option<(usize, String)> = None;
     for term in terms {
-        if let Some(index) = lowered.find(term.as_str()) {
-            if best.as_ref().is_none_or(|(at, _)| index < *at) {
-                best = Some((index, term.clone()));
-            }
+        let lowered_term = term.to_lowercase();
+        let Some(rel) = lowered.find(&lowered_term) else {
+            continue;
+        };
+        // A lowered byte offset is meaningless in `content` when lowercasing
+        // changes the byte length (e.g. "İ" → "i̇"): map it back to a real
+        // char boundary before slicing.
+        let Some(index) = lowered_offset_to_boundary(content, rel) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(at, _)| index < *at) {
+            best = Some((index, term.clone()));
         }
     }
     let Some((at, term)) = best else {
@@ -118,6 +140,8 @@ fn like_snippet(content: &str, terms: &[String]) -> String {
         }
         return text;
     };
+    // `at` is a real char boundary of `content`; the window around it is
+    // clamped back onto boundaries by `floor_char` / `ceil_char`.
     let start = floor_char(content, at.saturating_sub(60));
     let end = ceil_char(content, (at + term.len() + 120).min(content.len()));
     let slice = &content[start..end];
@@ -495,6 +519,24 @@ mod tests {
             &["beta".to_owned(), "alpha".to_owned()],
         );
         assert_eq!(earliest, "[alpha] first, beta second");
+    }
+
+    #[test]
+    fn like_snippet_slices_multibyte_content_on_char_boundaries() {
+        // Lowercasing "İ" changes the byte length, so byte offsets taken from
+        // `to_lowercase()` would land mid-character and panic when slicing.
+        let content = format!("{}İstanbul parser here", "ü".repeat(80));
+        let marked = like_snippet(&content, &["parser".to_owned()]);
+        // No panic, and the window still ends where the content does.
+        assert!(marked.ends_with("here"), "{marked}");
+        // A term matching only after lowercasing still finds a real boundary.
+        let dotted = like_snippet("İstanbul Ünïcode", &["stanbul".to_owned()]);
+        // Marking only ever inserts brackets; it never drops text.
+        let stripped: String = dotted
+            .chars()
+            .filter(|ch| !matches!(ch, '[' | ']'))
+            .collect();
+        assert_eq!(stripped, "İstanbul Ünïcode");
     }
 
     #[test]

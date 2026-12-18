@@ -4,14 +4,15 @@
 //! byte appended to the `.part` file is verified against the published SHA256
 //! before the file is promoted to its final name.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{self, File};
+use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use reqwest::header::CONTENT_RANGE;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use super::state::{decide_staging, pick_ubuntu_entry, StagingPlan};
 
@@ -52,13 +53,6 @@ fn generate_range_plan(
     decide_staging(part_len, expected_sha, meta_sha, range_accepted, total)
 }
 
-/// Append one response chunk and advance the byte counter.
-fn write_chunk(file: &mut File, chunk: &[u8], done: &mut u64) -> std::io::Result<()> {
-    file.write_all(chunk)?;
-    *done = (*done).saturating_add(chunk.len() as u64);
-    Ok(())
-}
-
 /// Persist the expected checksum after a successful flush.
 fn checkpoint_meta(path: &Path, version: &str, sha256: &str) -> Result<(), String> {
     let meta = Checkpoint {
@@ -74,6 +68,16 @@ fn load_meta(path: &Path, version: &str) -> Option<Checkpoint> {
     let text = fs::read_to_string(path).ok()?;
     let meta: Checkpoint = serde_json::from_str(&text).ok()?;
     (meta.version == version).then_some(meta)
+}
+
+/// Hash a file off the async runtime: a ~30 MB tarball read blocks for tens
+/// of milliseconds and would stall every other task on the worker thread.
+pub async fn verify_sha256_async(path: &Path, expected: &str) -> Result<(), String> {
+    let path = path.to_path_buf();
+    let expected = expected.to_owned();
+    tokio::task::spawn_blocking(move || verify_sha256(&path, &expected))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 /// Stream a file through SHA-256 without loading it into memory.
@@ -171,7 +175,7 @@ where
         )
         .await?;
     }
-    verify_sha256(&part, sha256)?;
+    verify_sha256_async(&part, sha256).await?;
     let _ = checkpoint_meta(&meta, version, sha256);
     fs::rename(&part, archive).map_err(|err| err.to_string())
 }
@@ -229,24 +233,29 @@ where
     } else {
         response.content_length().unwrap_or(0)
     };
-    let mut file = OpenOptions::new()
+    let mut file = tokio::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(*from == 0)
         .open(part)
+        .await
         .map_err(|err| err.to_string())?;
     file.seek(SeekFrom::Start(*from))
+        .await
         .map_err(|err| err.to_string())?;
     // Persist the resume checkpoint before streaming the first chunk: an
     // interrupted download must be able to continue from the partial bytes.
     let _ = checkpoint_meta(meta, version, sha256);
     let mut done = *from;
     while let Some(chunk) = response.chunk().await.map_err(|err| err.to_string())? {
-        write_chunk(&mut file, &chunk, &mut done).map_err(|err| err.to_string())?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|err| err.to_string())?;
+        done = done.saturating_add(chunk.len() as u64);
         progress(done, total);
     }
-    file.flush().map_err(|err| err.to_string())?;
-    file.sync_all().map_err(|err| err.to_string())?;
+    file.flush().await.map_err(|err| err.to_string())?;
+    file.sync_all().await.map_err(|err| err.to_string())?;
     Ok(())
 }
 
@@ -262,7 +271,7 @@ where
     F: FnMut(u64, u64),
 {
     let (sha256, file) = ubuntu_manifest(client, base).await?;
-    if archive.exists() && verify_sha256(archive, &sha256).is_ok() {
+    if archive.exists() && verify_sha256_async(archive, &sha256).await.is_ok() {
         return Ok(file);
     }
     let url = format!("{}/{}", base.trim_end_matches('/'), file);

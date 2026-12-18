@@ -68,6 +68,8 @@ pub(crate) struct RefSession {
     /// `true` once `commit` or `abort` was sent: closing stdin then needs no
     /// further `abort`.
     terminal_sent: bool,
+    /// `true` once [`RefSession::shutdown`] ran, so `Drop` never re-runs it.
+    closed: bool,
 }
 
 impl RefSession {
@@ -126,6 +128,7 @@ impl RefSession {
             stderr,
             exit_code: None,
             terminal_sent: false,
+            closed: false,
         }
     }
 
@@ -193,6 +196,10 @@ impl RefSession {
     }
 
     fn shutdown(&mut self, limit: Duration) -> bool {
+        if self.closed {
+            return true;
+        }
+        self.closed = true;
         if let Some(mut stdin) = self.stdin.take() {
             if !self.terminal_sent {
                 let _ = stdin.write_all(b"abort\n");
@@ -204,6 +211,13 @@ impl RefSession {
         if self.wait_exit(limit) {
             return true;
         }
+        if let Ok(pid) = i32::try_from(self.child.id()) {
+            if pid > 0 {
+                unsafe {
+                    libc::killpg(pid, libc::SIGKILL);
+                }
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         false
@@ -214,6 +228,13 @@ impl RefSession {
         loop {
             match self.child.try_wait() {
                 Ok(Some(_)) => return true,
+                Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {
+                    return self.exit_code.is_some()
+                        || matches!(
+                            self.lines.try_recv(),
+                            Err(std::sync::mpsc::TryRecvError::Disconnected)
+                        );
+                }
                 Ok(None) => {}
                 Err(_) => return false,
             }

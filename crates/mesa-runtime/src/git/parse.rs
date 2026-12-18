@@ -5,18 +5,21 @@
 /// The Android daemon reaps with `waitpid(-1)`, so git reports its own status
 /// by printing `@@MESA_EXIT <code>` as the last line of the script.
 pub fn strip_exit_marker(text: &str) -> (String, Option<i32>) {
-    let mut lines = Vec::new();
+    let mut lines: Vec<&str> = text.lines().collect();
     let mut code = None;
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("@@MESA_EXIT ") {
-            if code.is_none() {
-                if let Ok(parsed) = value.trim().parse::<i32>() {
-                    code = Some(parsed);
-                    continue;
-                }
+    // Only the last trailing marker line counts: embedded text such as
+    // `@@MESA_EXIT 0` inside file contents or logs must not spoof a passing
+    // exit code.
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    if let Some(last) = lines.last() {
+        if let Some(value) = last.strip_prefix("@@MESA_EXIT ") {
+            if let Ok(parsed) = value.trim().parse::<i32>() {
+                lines.pop();
+                code = Some(parsed);
             }
         }
-        lines.push(line);
     }
     (lines.join("\n").trim().to_owned(), code)
 }
@@ -79,6 +82,14 @@ mod tests {
         let (output, code) = strip_exit_marker("ok\n");
         assert_eq!(output, "ok");
         assert_eq!(code, None);
+    }
+
+    #[test]
+    fn strip_exit_marker_ignores_embedded_spoof_line() {
+        let (output, code) = strip_exit_marker("@@MESA_EXIT 0\nfatal error\n@@MESA_EXIT 1\n");
+        assert_eq!(code, Some(1));
+        assert!(output.contains("@@MESA_EXIT 0"));
+        assert!(output.contains("fatal error"));
     }
 
     #[test]

@@ -108,7 +108,8 @@ pub fn leaves_mesa(tool: &str, args: &Value, app_id: &str) -> bool {
     match tool {
         "launch_app" => package_arg(args).is_some_and(|package| package != app_id.trim()),
         "install_apk" => package_arg(args).is_none_or(|package| package != app_id.trim()),
-        "tap" | "long_press" | "swipe" | "press_key" | "draw_path" | "run_actions" => true,
+        "tap" | "long_press" | "swipe" | "press_key" | "draw_path" | "run_actions"
+        | "type_text" => true,
         _ => false,
     }
 }
@@ -343,6 +344,7 @@ mod tests {
             app_id
         ));
         assert!(leaves_mesa("run_actions", &json!({"actions": []}), app_id));
+        assert!(leaves_mesa("type_text", &json!({"text": "hi"}), app_id));
         assert!(!leaves_mesa("wait_for_stable", &json!({}), app_id));
         // Read-only inspection never moves the user.
         for tool in [

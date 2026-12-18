@@ -291,6 +291,11 @@ impl GitContext {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         command
             .spawn()
             .map_err(|err| GitRunError::LauncherUnavailable(err.to_string()))
@@ -617,8 +622,10 @@ pub(crate) fn validate_ref_name(ref_name: &str) -> Result<(), String> {
 pub(crate) fn validate_tracked_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
-        && !path.starts_with(".git/")
-        && !path.split('/').any(|part| part == ".." || part.is_empty())
+        && !path.contains('\0')
+        && !path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == ".." || part == ".git")
 }
 
 /// Snapshot the working tree into a commit and store it under a checkpoint ref.
@@ -969,11 +976,20 @@ pub fn revert_to_checkpoint(
         ],
     )?;
     for path in added.split('\0') {
-        let path = path.trim();
+        if path.is_empty() {
+            continue;
+        }
         if !validate_tracked_path(path) {
             continue;
         }
-        match fs::remove_file(repo_dir.join(path)) {
+        let Ok(target) = crate::files::safe_join(repo_dir, path) else {
+            continue;
+        };
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if !meta.file_type().is_symlink() && !meta.is_dir() => {}
+            Ok(_) | Err(_) => continue,
+        }
+        match fs::remove_file(&target) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(format!("failed to remove {path}: {err}")),

@@ -346,7 +346,7 @@ pub(super) fn confined_arg(
 /// Wrap one confined shell body with `cd` into the project and an exit marker.
 pub(super) fn confined_script(workspace: &ToolWorkspace, body: &str) -> String {
     format!(
-        "set +e\ncd {} || exit 0\n{}\ncode=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n",
+        "set +e\ncd {} || {{ code=1; printf '\\n@@MESA_EXIT %d\\n' \"$code\"; exit \"$code\"; }}\n{}\ncode=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n",
         shell_quote(&workspace.guest_cwd()),
         body
     )

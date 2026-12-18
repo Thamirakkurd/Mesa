@@ -67,12 +67,17 @@ const WARM_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
 const WARM_FAILURE_BACKOFF: Duration = Duration::from_millis(300);
 /// Host-side grace past the caller's timeout before the shell is killed.
 const HOST_GRACE: Duration = Duration::from_secs(2);
+/// Cap on captured stdout/stderr per framed command: a runaway command
+/// must fail the call (and recycle the shell) instead of growing the
+/// buffer until the host OOMs.
+const MAX_CAPTURE_BUF_BYTES: usize = 16 * 1024 * 1024;
 /// Sentinel exit code `timeout` reports when it kills its command.
 const DEVICE_TIMEOUT_EXIT: i32 = 124;
 /// Exit code when the wrapper's `timeout -s KILL` actually lands the
 /// kill: coreutils/toybox `timeout` then reports 128+9 instead of
-/// 124. At the device deadline either code means the wrapper fired
-/// (an inner `timeout` reports plain 124 well before it).
+/// 124. 137 always means a wrapper kill (SIGKILL), so the shell is
+/// recycled regardless of elapsed time; an inner `timeout` reports
+/// plain 124 well before the deadline.
 const DEVICE_KILL_EXIT: i32 = 137;
 
 /// Live host-state source installed by `PilotService` (fgs, ui foreground).
@@ -334,7 +339,8 @@ impl ShellProc {
                 if let Some((stdout, code)) = split_stdout(&stdout_buf, &marker) {
                     let wrapper_fired = code == DEVICE_TIMEOUT_EXIT || code == DEVICE_KILL_EXIT;
                     if wrapper_fired
-                        && started.elapsed() >= Duration::from_secs(u64::from(device_secs))
+                        && (code == DEVICE_KILL_EXIT
+                            || started.elapsed() >= Duration::from_secs(u64::from(device_secs)))
                     {
                         return Err(pilot_error(
                             PilotPhase::CommandTimeout,
@@ -369,7 +375,17 @@ impl ShellProc {
                     ));
                 }
                 chunk = self.stdout_rx.recv() => match chunk {
-                    Some(bytes) => stdout_buf.extend_from_slice(&bytes),
+                    Some(bytes) => {
+                        if stdout_buf.len().saturating_add(bytes.len()) > MAX_CAPTURE_BUF_BYTES {
+                            return Err(pilot_error(
+                                PilotPhase::ReadEof,
+                                started,
+                                "persistent rish output exceeded 16 MiB buffer cap".to_owned(),
+                                String::new(),
+                            ));
+                        }
+                        stdout_buf.extend_from_slice(&bytes);
+                    }
                     None => {
                         return Err(pilot_error(
                             PilotPhase::ReadEof,
@@ -380,7 +396,17 @@ impl ShellProc {
                     }
                 },
                 chunk = self.stderr_rx.recv() => match chunk {
-                    Some(bytes) => stderr_buf.extend_from_slice(&bytes),
+                    Some(bytes) => {
+                        if stderr_buf.len().saturating_add(bytes.len()) > MAX_CAPTURE_BUF_BYTES {
+                            return Err(pilot_error(
+                                PilotPhase::ReadEof,
+                                started,
+                                "persistent rish output exceeded 16 MiB buffer cap".to_owned(),
+                                String::new(),
+                            ));
+                        }
+                        stderr_buf.extend_from_slice(&bytes);
+                    }
                     None => {
                         return Err(pilot_error(
                             PilotPhase::ReadEof,

@@ -245,24 +245,37 @@ pub fn tool_schemas(set: &ToolSet, dialect: Dialect) -> Value {
 /// nullable single type reads as that type to the model), and uppercase
 /// the scalar form as before.
 pub(super) fn gemini_schema(schema: &Value) -> Value {
+    gemini_schema_inner(schema, false)
+}
+
+/// `in_properties`: `true` while walking the values of a `properties` map,
+/// where the keys are property names rather than schema keywords, so a
+/// property literally named `additionalProperties` must survive.
+fn gemini_schema_inner(schema: &Value, in_properties: bool) -> Value {
     match schema {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (key, value) in map {
-                // Gemini's parameters schema rejects `additionalProperties`.
-                if key == "additionalProperties" {
+                // Gemini's parameters schema rejects `additionalProperties`,
+                // but only as a schema keyword.
+                if key == "additionalProperties" && !in_properties {
                     continue;
                 }
-                let converted = if key == "type" {
+                let converted = if key == "type" && !in_properties {
                     gemini_type_value(value)
                 } else {
-                    gemini_schema(value)
+                    gemini_schema_inner(value, key == "properties")
                 };
                 out.insert(key.clone(), converted);
             }
             Value::Object(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(gemini_schema).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| gemini_schema_inner(item, in_properties))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }

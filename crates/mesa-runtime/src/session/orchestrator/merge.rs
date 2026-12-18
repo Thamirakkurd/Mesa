@@ -99,7 +99,11 @@ impl Session {
         // (`Cancelled` + reason) but must not fail the run or skip review:
         // the remaining sections are already merged.
         let (all_ok, dropped) = self.section.runs.get(run_id).map_or((false, 0), |run| {
-            let dropped = run.sections.iter().filter(|row| is_dropped(row)).count();
+            let dropped = run
+                .sections
+                .iter()
+                .filter(|row| is_dropped_section(row))
+                .count();
             let landed = run
                 .sections
                 .iter()
@@ -108,7 +112,7 @@ impl Session {
             let rest_ok = run
                 .sections
                 .iter()
-                .all(|row| row.status == SectionStatus::Completed || is_dropped(row));
+                .all(|row| row.status == SectionStatus::Completed || is_dropped_section(row));
             (rest_ok && landed > 0, dropped)
         });
         if all_ok && dropped > 0 {
@@ -405,8 +409,9 @@ impl Session {
             return job.worktree_dir.clone();
         }
         // `section.git` maps **run id** → (GitContext, main-checkout dir)
-        // for every live run; the job's section row names its run. Prefer
-        // that run's repo; never fall back to the section worktree.
+        // for every live run; the job's section row names its run. Never
+        // fall back to another run's repo (that would resolve conflicts in
+        // the wrong checkout) or to the section worktree.
         for (run_id, run) in &self.section.runs {
             if run.sections.iter().any(|row| row.id == job.row.id) {
                 if let Some((_, repo_dir)) = self.section.git.get(run_id) {
@@ -414,10 +419,6 @@ impl Session {
                 }
             }
         }
-        if let Some((_, repo_dir)) = self.section.git.values().next() {
-            return repo_dir.clone();
-        }
-        // Fall back to the job's own dir rather than guessing a repo.
         job.worktree_dir.clone()
     }
 
@@ -528,6 +529,12 @@ impl Session {
         };
         // Replay the merge (it was aborted to keep the checkout clean) so
         // the resolver edits real conflict markers in the main checkout.
+        // The stored prompt is cleared first: a second tap while the replay
+        // runs then hits the "already used" guard above instead of spawning
+        // a duplicate resolver. It is restored only if the replay fails.
+        if let Some(stored) = self.section.jobs.get_mut(section_id) {
+            stored.prompt.clear();
+        }
         let branch = worktree::section_branch(run_id, index);
         let begun = tokio::task::spawn_blocking(move || {
             worktree::begin_resolver_merge(&git, &repo_dir, &branch)
@@ -536,6 +543,9 @@ impl Session {
         match begun {
             Ok(Ok(_)) => {}
             Ok(Err(err)) => {
+                if let Some(stored) = self.section.jobs.get_mut(section_id) {
+                    stored.prompt = job.prompt.clone();
+                }
                 let detail: String = err.chars().take(160).collect();
                 self.emit_notice(
                     "sections",
@@ -545,7 +555,12 @@ impl Session {
                 .await;
                 return;
             }
-            Err(_) => return,
+            Err(_) => {
+                if let Some(stored) = self.section.jobs.get_mut(section_id) {
+                    stored.prompt = job.prompt.clone();
+                }
+                return;
+            }
         }
         // The run's own snapshot, not the live settings the user may have
         // changed since the run started.
@@ -554,9 +569,4 @@ impl Session {
         let fixer = pipeline::resolve_role(&settings, autofix::fix_role(&settings), &active);
         self.spawn_section(job, &context, Some(fixer)).await;
     }
-}
-
-/// A section the user dropped after a merge conflict (not a real cancel).
-fn is_dropped(row: &SectionSummary) -> bool {
-    row.status == SectionStatus::Cancelled && row.error.starts_with("dropped after merge")
 }

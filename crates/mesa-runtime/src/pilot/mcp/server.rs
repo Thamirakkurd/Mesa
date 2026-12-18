@@ -976,7 +976,10 @@ impl PilotServer {
         if !shot_after {
             return Ok(ToolOutcome::text(text));
         }
-        let width = optional_u32(args, "max_width");
+        let width = Some(vision::screenshot_width(
+            optional_u32(args, "max_width"),
+            optional_bool(args, "high_res").unwrap_or(false),
+        ));
         let quality = optional_u32(args, "quality").map(|quality| quality.clamp(40, 90) as u8);
         let grid = optional_bool(args, "grid").unwrap_or(false);
         let capture =

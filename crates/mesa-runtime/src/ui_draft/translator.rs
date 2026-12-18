@@ -36,12 +36,15 @@ pub fn refresh_translator(
 
 fn collect_kotlin_sources(root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    walk_sources(root, root, &mut out);
+    walk_sources(root, root, &mut out, 0);
     out
 }
 
-fn walk_sources(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-    if out.len() >= MAX_FILES {
+/// Recursion cap for the source walk (symlink loops are skipped anyway).
+const MAX_WALK_DEPTH: usize = 64;
+
+fn walk_sources(root: &Path, dir: &Path, out: &mut Vec<(String, String)>, depth: usize) {
+    if out.len() >= MAX_FILES || depth > MAX_WALK_DEPTH {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -54,12 +57,16 @@ fn walk_sources(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
         let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        // Never follow symlinks: they may escape the draft dir or loop.
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             if !is_skipped_dir(&name_str) {
-                walk_sources(root, &path, out);
+                walk_sources(root, &path, out, depth + 1);
             }
         } else if meta.is_file() && meta.len() <= MAX_FILE_BYTES {
             let is_relevant = name_str.ends_with(".kt") || name_str.ends_with(".xml");

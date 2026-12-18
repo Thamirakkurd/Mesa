@@ -35,16 +35,18 @@ pub fn spawn_watcher(
     tx: mpsc::Sender<WatchEvent>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut prev = scan_mtimes(&draft_dir);
+        // Directory walks are blocking syscalls: keep them off the async
+        // worker threads.
+        let mut prev = scan_mtimes_blocking(draft_dir.clone()).await;
         loop {
             tokio::time::sleep(POLL_INTERVAL).await;
-            let next = scan_mtimes(&draft_dir);
+            let next = scan_mtimes_blocking(draft_dir.clone()).await;
             let changed = diff_mtimes(&prev, &next);
             if changed.is_empty() {
                 continue;
             }
             tokio::time::sleep(DEBOUNCE_WINDOW).await;
-            let settled = scan_mtimes(&draft_dir);
+            let settled = scan_mtimes_blocking(draft_dir.clone()).await;
             let all_changed = diff_mtimes(&prev, &settled);
             prev = settled;
             let refs: Vec<&str> = all_changed.iter().map(String::as_str).collect();
@@ -62,14 +64,28 @@ pub fn spawn_watcher(
     })
 }
 
+/// Run one directory walk on the blocking pool.
+async fn scan_mtimes_blocking(root: PathBuf) -> HashMap<String, SystemTime> {
+    tokio::task::spawn_blocking(move || scan_mtimes(&root))
+        .await
+        .unwrap_or_default()
+}
+
 /// Snapshot relative path → mtime for all regular files under `root`.
 pub fn scan_mtimes(root: &Path) -> HashMap<String, SystemTime> {
     let mut out = HashMap::new();
-    walk_mtimes(root, root, &mut out);
+    walk_mtimes(root, root, &mut out, 0);
     out
 }
 
-fn walk_mtimes(root: &Path, dir: &Path, out: &mut HashMap<String, SystemTime>) {
+/// Recursion cap: a symlink loop or a pathological tree must never hang the
+/// watcher.
+const MAX_SCAN_DEPTH: usize = 64;
+
+fn walk_mtimes(root: &Path, dir: &Path, out: &mut HashMap<String, SystemTime>, depth: usize) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -77,12 +93,17 @@ fn walk_mtimes(root: &Path, dir: &Path, out: &mut HashMap<String, SystemTime>) {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
         let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        // `symlink_metadata` never follows a link: a symlinked directory
+        // could point outside the draft dir (or loop back into it).
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             if !is_skipped_dir(&name_str) {
-                walk_mtimes(root, &path, out);
+                walk_mtimes(root, &path, out, depth + 1);
             }
         } else if meta.is_file() && !DRAFT_META_FILES.contains(&name_str.as_ref()) {
             if let Ok(mtime) = meta.modified() {

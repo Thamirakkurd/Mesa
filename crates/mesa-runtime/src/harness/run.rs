@@ -45,7 +45,7 @@ const AGY_EXEC_SCRIPT: &str = "export AGY_CLI_DISABLE_AUTO_UPDATE=1 \
 /// `dsh` runs with its home/telemetry pinned; the API key itself comes from
 /// the mode-0600 `.credentials.yaml` written from the vault, never argv/env.
 const DSH_EXEC_SCRIPT: &str = "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED=1; \
-     unset ANTHROPIC_API_KEY; exec \"$@\"";
+     unset ANTHROPIC_API_KEY; \"$@\"; rc=$?; printf '\\n@@MESA_EXIT %d\\n' \"$rc\"; exit \"$rc\"";
 
 fn exec_script(id: HarnessId) -> &'static str {
     match id {
@@ -358,6 +358,7 @@ pub fn dsh_args(
     ];
     extend_permission_args(&mut args, HarnessId::Deepseek, mode, read_only);
     push_model(&mut args, model);
+    args.push("--".to_owned());
     args.push(prompt.to_owned());
     args
 }
@@ -637,6 +638,8 @@ struct Outcome {
     saw_tool_since_thinking: bool,
     emitted_text: bool,
     cli_session_id: Option<String>,
+    /// In-band exit code printed by the wrapper script (`@@MESA_EXIT <code>`).
+    marker_exit_code: Option<i32>,
     /// A guest launch that never produced evidence its CLI started.
     unproven_start: bool,
 }
@@ -808,6 +811,16 @@ async fn pump_line(
     outcome: &mut Outcome,
     line: &str,
 ) -> LineTerminal {
+    // The wrapper's trailing exit marker is bookkeeping, not CLI output: it
+    // would otherwise pollute the tail and be re-stripped by the caller.
+    if run.id == HarnessId::Deepseek {
+        if let Some(rest) = line.strip_prefix("@@MESA_EXIT ") {
+            if let Ok(code) = rest.trim().parse::<i32>() {
+                outcome.marker_exit_code = Some(code);
+                return LineTerminal::None;
+            }
+        }
+    }
     // Keep CLI diagnostics that were not NDJSON so a failed turn can show
     // the real reason instead of a generic "no result" message.
     if !line.trim_start().starts_with('{') {
@@ -853,7 +866,7 @@ async fn finish_pump(
 /// harnesses keep requiring their authoritative NDJSON result.
 fn mark_clean_exit_done(id: HarnessId, outcome: &mut Outcome) {
     if id == HarnessId::Deepseek
-        && outcome.exit.as_deref() == Some("exit code 0")
+        && (outcome.marker_exit_code == Some(0) || outcome.exit.as_deref() == Some("exit code 0"))
         && outcome.error.is_none()
         && outcome.auth.is_none()
     {
@@ -1621,6 +1634,7 @@ mod tests {
                 "headless",
                 "--permission-mode",
                 "read-only",
+                "--",
                 "hi",
             ]
         );
@@ -1656,6 +1670,8 @@ mod tests {
                 .position(|arg| arg == "--permission-mode")
                 .unwrap();
             assert_eq!(args[position + 1], "read-only", "dsh {mode:?}");
+            let terminator = args.iter().position(|arg| arg == "--").unwrap();
+            assert_eq!(args[terminator + 1], "hi", "dsh {mode:?}");
             assert!(
                 !args.iter().any(|arg| arg == "danger-full-access"),
                 "dsh {mode:?}"
@@ -1686,6 +1702,24 @@ mod tests {
         assert!(!outcome.done);
         let mut failed = Outcome {
             exit: Some("exit code 1".to_owned()),
+            ..Outcome::default()
+        };
+        mark_clean_exit_done(HarnessId::Deepseek, &mut failed);
+        assert!(!failed.done);
+    }
+
+    #[test]
+    fn dsh_marker_exit_zero_counts_as_done_even_when_exit_was_already_reaped() {
+        let mut outcome = Outcome {
+            exit: Some("exit status already reaped".to_owned()),
+            marker_exit_code: Some(0),
+            ..Outcome::default()
+        };
+        mark_clean_exit_done(HarnessId::Deepseek, &mut outcome);
+        assert!(outcome.done);
+        let mut failed = Outcome {
+            exit: Some("exit status already reaped".to_owned()),
+            marker_exit_code: Some(1),
             ..Outcome::default()
         };
         mark_clean_exit_done(HarnessId::Deepseek, &mut failed);

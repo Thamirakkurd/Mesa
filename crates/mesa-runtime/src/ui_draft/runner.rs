@@ -179,9 +179,16 @@ async fn run_streaming_setup(
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Toolchain spawn failed: {e}"))?;
+    // Same group teardown as `dx serve`: an aborted install must not leave
+    // curl/unzip children behind.
+    let mut group = ProcessGroupGuard::new(&child);
     let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
     if let Some(out) = child.stdout.take() {
         spawn_pipe_reader(out, line_tx.clone());
@@ -227,6 +234,7 @@ async fn run_streaming_setup(
         .wait()
         .await
         .map_err(|e| format!("Toolchain wait failed: {e}"))?;
+    group.disarm();
     if status.success() && saw_sentinel {
         Ok(())
     } else {
@@ -300,6 +308,10 @@ async fn run_dioxus_process(
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
@@ -308,6 +320,9 @@ async fn run_dioxus_process(
             return;
         }
     };
+    // `dx` spawns rustc/wasm-bindgen children: killing only the direct child
+    // would leave them running. The guard kills the whole process group.
+    let mut group = ProcessGroupGuard::new(&child);
     send_progress(
         aux_tx,
         project_id,
@@ -351,6 +366,7 @@ async fn run_dioxus_process(
         }
     }
     if let Ok(status) = child.wait().await {
+        group.disarm();
         if !status.success() {
             let msg = if last_line.is_empty() {
                 format!("dx serve exited ({})", status.code().unwrap_or(-1))
@@ -477,9 +493,16 @@ async fn run_gradle_build(
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Gradle spawn failed: {e}"))?;
+    // The Gradle daemon and JVM children live in this group: a cancelled
+    // build must take them all down.
+    let mut group = ProcessGroupGuard::new(&child);
     let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
     if let Some(out) = child.stdout.take() {
         spawn_pipe_reader(out, line_tx.clone());
@@ -506,6 +529,7 @@ async fn run_gradle_build(
         .wait()
         .await
         .map_err(|e| format!("Gradle wait failed: {e}"))?;
+    group.disarm();
     if status.success() {
         Ok(())
     } else {
@@ -663,6 +687,43 @@ fn spawn_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(reader: R, tx: mpsc:
             }
         }
     });
+}
+
+/// Kills a child's whole process group on drop unless disarmed.
+///
+/// `kill_on_drop` only signals the direct child; the toolchain scripts, the
+/// Gradle daemon and `dx` all fork grandchildren that would otherwise keep
+/// running after a cancelled draft build.
+struct ProcessGroupGuard {
+    pgid: i32,
+}
+
+impl ProcessGroupGuard {
+    fn new(child: &tokio::process::Child) -> Self {
+        // `process_group(0)` makes the child the leader, so its pid is the id.
+        Self {
+            pgid: i32::try_from(child.id().unwrap_or(0)).unwrap_or(0),
+        }
+    }
+
+    /// Called once the child exited normally: nothing is left to kill.
+    fn disarm(&mut self) {
+        self.pgid = 0;
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if self.pgid > 0 {
+            // SAFETY: plain syscall on a group we created ourselves.
+            unsafe {
+                libc::killpg(self.pgid, libc::SIGKILL);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = self.pgid;
+    }
 }
 
 fn command_from_plan(plan: &crate::shell::ExecPlan) -> Command {

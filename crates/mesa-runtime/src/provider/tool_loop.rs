@@ -37,6 +37,17 @@ pub const DEFAULT_AUTO_CONTINUE_LIMIT: usize = 3;
 /// Consecutive identical failing tool calls that trip the runaway guard.
 pub const RUNAWAY_FAILURE_THRESHOLD: u32 = 3;
 
+/// Sliding window of recent tool outcomes inspected by the runaway guard:
+/// alternating failures never build a consecutive streak, so the window
+/// catches them instead.
+pub const RUNAWAY_WINDOW_SIZE: usize = 8;
+
+/// Failed outcomes inside [`RUNAWAY_WINDOW_SIZE`] that trip the guard.
+pub const RUNAWAY_WINDOW_FAILURES: usize = 6;
+
+/// Absolute ceiling on tool iterations in one turn, whatever the model does.
+pub const HARD_MAX_TOOL_ITERATIONS: usize = 80;
+
 /// Text separator before the first chunk of a later tool-loop iteration.
 ///
 /// When an iteration after the first emits text and a previous iteration
@@ -107,18 +118,27 @@ pub fn loop_verdict(
 /// Safety valve against a model looping forever on one failing call: the
 /// identical (name + arguments) call failing [`RUNAWAY_FAILURE_THRESHOLD`]
 /// times consecutively pauses the turn for the Continue chip. Any success
-/// or different call resets the streak. This is the only iteration bound
-/// besides Stop and fatal errors.
+/// or different call resets the streak. Alternating failures never build a
+/// streak, so a sliding window of the last [`RUNAWAY_WINDOW_SIZE`] outcomes
+/// trips after [`RUNAWAY_WINDOW_FAILURES`] failures, and
+/// [`HARD_MAX_TOOL_ITERATIONS`] caps the turn absolutely.
 #[derive(Debug, Default)]
 pub struct RunawayGuard {
     last_fingerprint: Option<String>,
     consecutive_failures: u32,
+    recent_outcomes: std::collections::VecDeque<bool>,
+    total_iterations: usize,
 }
 
 impl RunawayGuard {
     /// Fold one executed iteration's calls/results into the streak.
     pub fn record(&mut self, calls: &[ParsedToolCall], results: &[ToolResultData]) {
+        self.total_iterations = self.total_iterations.saturating_add(1);
         for (call, result) in calls.iter().zip(results.iter()) {
+            if self.recent_outcomes.len() >= RUNAWAY_WINDOW_SIZE {
+                self.recent_outcomes.pop_front();
+            }
+            self.recent_outcomes.push_back(result.is_error);
             if !result.is_error {
                 self.last_fingerprint = None;
                 self.consecutive_failures = 0;
@@ -134,9 +154,16 @@ impl RunawayGuard {
         }
     }
 
-    /// Whether the streak reached the threshold and the turn must pause.
+    /// Whether the streak, the failure window or the hard ceiling tripped.
     pub fn tripped(&self) -> bool {
         self.consecutive_failures >= RUNAWAY_FAILURE_THRESHOLD
+            || self
+                .recent_outcomes
+                .iter()
+                .filter(|&&failed| failed)
+                .count()
+                >= RUNAWAY_WINDOW_FAILURES
+            || self.total_iterations >= HARD_MAX_TOOL_ITERATIONS
     }
 }
 
@@ -581,7 +608,8 @@ mod tests {
         append_tool_turns, classify_http_400, execute_tool_calls, is_truncation_stop, loop_verdict,
         mcp_result_images, redact_env_token, separator_for, thinking_disabled_notice,
         tools_disabled_notice, CancellationToken, Http400Retry, LoopVerdict, RunawayGuard,
-        DEFAULT_AUTO_CONTINUE_LIMIT, RUNAWAY_FAILURE_THRESHOLD,
+        DEFAULT_AUTO_CONTINUE_LIMIT, HARD_MAX_TOOL_ITERATIONS, RUNAWAY_FAILURE_THRESHOLD,
+        RUNAWAY_WINDOW_FAILURES,
     };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::{PilotOwner, PilotService};
@@ -713,6 +741,59 @@ mod tests {
             fine.record(std::slice::from_ref(&call), std::slice::from_ref(&ok));
         }
         assert!(!fine.tripped());
+    }
+
+    #[test]
+    fn runaway_guard_trips_on_failure_window_with_alternating_calls() {
+        let first = ParsedToolCall {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: json!({ "path": "missing.txt" }),
+            thought_signature: None,
+        };
+        let second = ParsedToolCall {
+            id: "c2".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: json!({ "path": "other.txt" }),
+            thought_signature: None,
+        };
+        let mut guard = RunawayGuard::default();
+        // Alternating calls never build a consecutive streak.
+        for turn in 0..RUNAWAY_WINDOW_FAILURES - 1 {
+            let call = if turn % 2 == 0 { &first } else { &second };
+            guard.record(std::slice::from_ref(call), &[failing(call)]);
+            assert!(
+                !guard.tripped(),
+                "{} failures must not trip a window of {RUNAWAY_WINDOW_FAILURES}",
+                turn + 1
+            );
+        }
+        guard.record(std::slice::from_ref(&first), &[failing(&first)]);
+        assert!(guard.tripped());
+    }
+
+    #[test]
+    fn runaway_guard_trips_at_hard_iteration_ceiling() {
+        let call = ParsedToolCall {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: json!({ "path": "fine.txt" }),
+            thought_signature: None,
+        };
+        let ok = ToolResultData {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            content: "fine".to_owned(),
+            is_error: false,
+            images: Vec::new(),
+        };
+        let mut guard = RunawayGuard::default();
+        for _ in 0..HARD_MAX_TOOL_ITERATIONS - 1 {
+            guard.record(std::slice::from_ref(&call), std::slice::from_ref(&ok));
+        }
+        assert!(!guard.tripped());
+        guard.record(std::slice::from_ref(&call), std::slice::from_ref(&ok));
+        assert!(guard.tripped());
     }
 
     #[test]

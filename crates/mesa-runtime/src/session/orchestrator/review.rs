@@ -144,7 +144,12 @@ impl Session {
             .map(|run| {
                 run.sections
                     .iter()
-                    .filter(|row| row.title.starts_with("Execute") || row.title.starts_with("Fix"))
+                    .filter(|row| {
+                        matches!(
+                            stage_of_title(&row.title),
+                            pipeline::Stage::Execute | pipeline::Stage::Fix
+                        )
+                    })
                     .map(|row| format!("## {}\n\n{}", row.title, row.output))
                     .collect::<Vec<_>>()
                     .join("\n\n")
@@ -208,6 +213,14 @@ impl Session {
         };
         let text = banner.unwrap_or_else(|| default.to_owned());
         self.emit_notice("sections", ok, text).await;
+        if status != SectionedRunStatus::Cancelled && !self.shared.host_status().ui_foreground {
+            let body = if ok {
+                "Orchestrator finished"
+            } else {
+                "Orchestrator failed"
+            };
+            self.post_notification("Mesa", body).await;
+        }
         self.send_app_snapshot().await;
         self.drain_session(&final_run.session_id).await;
     }
@@ -222,7 +235,12 @@ impl Session {
             .runs
             .get(run_id)
             .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
-            .is_some_and(|row| row.title.starts_with("Review") || row.title.starts_with("Fix"));
+            .is_some_and(|row| {
+                matches!(
+                    stage_of_title(&row.title),
+                    pipeline::Stage::Review | pipeline::Stage::Fix
+                )
+            });
         started && stage_row
     }
 
@@ -404,10 +422,25 @@ impl Session {
     /// Whether every non-Review section (executors and fixes) completed.
     pub(super) fn all_non_review_completed(&self, run_id: &str) -> bool {
         self.section.runs.get(run_id).is_some_and(|run| {
-            run.sections
+            let mut live = 0usize;
+            let all_done = run
+                .sections
                 .iter()
-                .filter(|row| !row.title.starts_with("Review"))
-                .all(|row| row.status == SectionStatus::Completed)
+                .filter(|row| stage_of_title(&row.title) != pipeline::Stage::Review)
+                .all(|row| {
+                    // A dropped section is done on purpose; it must not keep
+                    // the run from finishing, but at least one real section
+                    // has to have completed.
+                    if is_dropped_section(row) {
+                        return true;
+                    }
+                    if row.status == SectionStatus::Completed {
+                        live += 1;
+                        return true;
+                    }
+                    false
+                });
+            all_done && live > 0
         })
     }
 
@@ -424,7 +457,7 @@ impl Session {
             .map(|run| {
                 run.sections
                     .iter()
-                    .filter(|row| !row.title.starts_with("Review"))
+                    .filter(|row| stage_of_title(&row.title) != pipeline::Stage::Review)
                     .cloned()
                     .collect()
             })

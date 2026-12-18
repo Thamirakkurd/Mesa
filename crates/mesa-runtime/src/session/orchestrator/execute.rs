@@ -507,11 +507,14 @@ impl Session {
                         run.sections
                             .iter()
                             .filter(|row| {
+                                let stage = stage_of_title(&row.title);
                                 if post_merge {
-                                    !(row.title.starts_with("Review")
-                                        || row.title.starts_with("Plan"))
+                                    !matches!(
+                                        stage,
+                                        pipeline::Stage::Review | pipeline::Stage::Plan
+                                    )
                                 } else {
-                                    row.title.starts_with("Execute") || row.title.starts_with("Fix")
+                                    matches!(stage, pipeline::Stage::Execute | pipeline::Stage::Fix)
                                 }
                             })
                             .map(|row| row.output.as_str())
@@ -1062,7 +1065,10 @@ impl Session {
     ) -> (Option<ToolSet>, Option<ToolWorkspace>) {
         let inspect_only = job.inspect_only
             || (context.pipeline != OrchestratorPipeline::Sectioned
-                && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review")));
+                && matches!(
+                    stage_of_title(&job.row.title),
+                    pipeline::Stage::Plan | pipeline::Stage::Review
+                ));
         let mut set = if inspect_only || context.read_only {
             ToolSet::read_only()
         } else {
@@ -1075,9 +1081,19 @@ impl Session {
         // conflict sits), not the section worktree: `resolver_working_dir`
         // retargets only resolver prompts, a no-op otherwise.
         let effective_dir = self.resolver_working_dir(job);
-        let root_path = effective_dir
-            .strip_prefix(&workspace)
-            .unwrap_or(&effective_dir)
+        // Both sides are canonicalized before `strip_prefix`: worktrees under
+        // `/var/...` vs `/private/var/...` (or a trailing symlink) would
+        // otherwise never match and the root would leak an absolute path.
+        // Raw paths remain the fallback when either side cannot resolve.
+        let canonical_workspace = workspace
+            .canonicalize()
+            .unwrap_or_else(|_| workspace.clone());
+        let canonical_effective = effective_dir
+            .canonicalize()
+            .unwrap_or_else(|_| effective_dir.clone());
+        let root_path = canonical_effective
+            .strip_prefix(&canonical_workspace)
+            .unwrap_or(&canonical_effective)
             .to_string_lossy()
             .trim_matches('/')
             .to_owned();
@@ -1478,7 +1494,12 @@ impl Session {
                 .runs
                 .get(run_id)
                 .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
-                .is_some_and(|row| row.title.starts_with("Plan") || row.title.starts_with("Review"))
+                .is_some_and(|row| {
+                    matches!(
+                        stage_of_title(&row.title),
+                        pipeline::Stage::Plan | pipeline::Stage::Review
+                    )
+                })
     }
 }
 
@@ -1486,14 +1507,22 @@ impl Session {
 fn is_inspect_job(job: &SectionJob, context: &SectionContext) -> bool {
     job.inspect_only
         || (context.pipeline != OrchestratorPipeline::Sectioned
-            && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review")))
+            && matches!(
+                stage_of_title(&job.row.title),
+                pipeline::Stage::Plan | pipeline::Stage::Review
+            ))
 }
 
 /// Build the stage prompt: inspect stages stay self-contained (with an
 /// explicit read-only guard when headless `agy` runs in `auto`), while
 /// Executor/Fix stages carry the Planner's `verify_cmd` or a default hint.
 fn section_stage_prompt(job: &SectionJob, inspect_only: bool, agy_auto_inspect: bool) -> String {
-    if inspect_only || job.row.title.starts_with("Plan") || job.row.title.starts_with("Review") {
+    if inspect_only
+        || matches!(
+            stage_of_title(&job.row.title),
+            pipeline::Stage::Plan | pipeline::Stage::Review
+        )
+    {
         if agy_auto_inspect {
             format!(
                 "Read-only stage: inspect files and git status/diff only; \

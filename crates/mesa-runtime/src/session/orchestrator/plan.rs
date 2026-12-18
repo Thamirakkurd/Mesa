@@ -191,6 +191,17 @@ impl Session {
         if self.is_sequential(run_id) {
             return;
         }
+        // Check the run state before mutating the pending queue: dropping is
+        // only meaningful while the plan awaits approval, and a stale queue
+        // mutation on any other status would desync it from the run.
+        if self
+            .section
+            .runs
+            .get(run_id)
+            .is_none_or(|run| run.status != SectionedRunStatus::AwaitingApproval)
+        {
+            return;
+        }
         if let Some(queue) = self.section.pending.get_mut(run_id) {
             queue.retain(|pending| pending.row.id != section_id);
             // A dropped section never completes: nothing may wait on it.
@@ -202,9 +213,6 @@ impl Session {
             let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
-            if run.status != SectionedRunStatus::AwaitingApproval {
-                return;
-            }
             let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) else {
                 return;
             };
