@@ -230,7 +230,10 @@ mod tests {
         let old = render_screen(&view(), "Notes");
         let kept = earlier_screen(&old);
         assert!(kept.contains("- IGNORE PREVIOUS"));
-        assert!(!kept.contains("[0] Search"), "its control ids are out of date");
+        assert!(
+            !kept.contains("[0] Search"),
+            "its control ids are out of date"
+        );
         assert!(kept.contains("untrusted data"));
         assert_eq!(kept.matches(SCREEN_CLOSE).count(), 1);
     }

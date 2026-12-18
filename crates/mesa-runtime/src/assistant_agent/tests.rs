@@ -612,8 +612,13 @@ struct Prompt {
 fn parse_prompt(all: &str) -> Prompt {
     let rest = all.rsplit_once("Memory:\n").map_or(all, |(_, rest)| rest);
     let (memory, rest) = rest.split_once("\nConversation:\n").unwrap_or((rest, ""));
-    let (history, rest) = rest.split_once("\nThis turn so far:\n").unwrap_or((rest, ""));
-    let steps = rest.split("\nWhat is your next action?").next().unwrap_or("");
+    let (history, rest) = rest
+        .split_once("\nThis turn so far:\n")
+        .unwrap_or((rest, ""));
+    let steps = rest
+        .split("\nWhat is your next action?")
+        .next()
+        .unwrap_or("");
     let goal = history
         .lines()
         .rev()
@@ -659,11 +664,14 @@ fn parse_control(line: &str) -> Option<(u32, String)> {
 fn latest_screen(steps: &str) -> Option<Seen> {
     let open = steps.rfind(SCREEN_OPEN)?;
     let head = &steps[..open];
-    let start = head.match_indices("Observation ").map(|(at, _)| at).rev().find(|at| {
-        let rest = &head[at + "Observation ".len()..];
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        !digits.is_empty() && rest[digits.len()..].starts_with(" of ")
-    })?;
+    let start = head
+        .rmatch_indices("Observation ")
+        .map(|(at, _)| at)
+        .find(|at| {
+            let rest = &head[at + "Observation ".len()..];
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            !digits.is_empty() && rest[digits.len()..].starts_with(" of ")
+        })?;
     let rest = &head[start + "Observation ".len()..];
     let observation: u64 = rest
         .chars()
@@ -671,7 +679,9 @@ fn latest_screen(steps: &str) -> Option<Seen> {
         .collect::<String>()
         .parse()
         .ok()?;
-    let body = steps[open + SCREEN_OPEN.len()..].split(SCREEN_CLOSE).next()?;
+    let body = steps[open + SCREEN_OPEN.len()..]
+        .split(SCREEN_CLOSE)
+        .next()?;
     let mut seen = Seen {
         observation,
         controls: Vec::new(),
@@ -753,7 +763,11 @@ fn tap(seen: &Seen, label: &str) -> String {
 }
 
 fn number_word(word: &str) -> Option<u32> {
-    match word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str() {
+    match word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+        .as_str()
+    {
         "ten" => Some(10),
         "fifteen" => Some(15),
         "twenty" => Some(20),
@@ -937,7 +951,11 @@ fn change_flow(prompt: &Prompt) -> String {
 }
 
 fn send_flow(prompt: &Prompt) -> String {
-    let wanted = if prompt.goal.to_lowercase().contains("twice") { 2 } else { 1 };
+    let wanted = if prompt.goal.to_lowercase().contains("twice") {
+        2
+    } else {
+        1
+    };
     if count_calls(&prompt.steps, "send") < wanted {
         return act(json!({"action": "send"}));
     }
@@ -945,7 +963,10 @@ fn send_flow(prompt: &Prompt) -> String {
     if result.starts_with("Sent:") {
         finish("Sent.")
     } else {
-        finish(&format!("Not sent. {}", result.lines().next().unwrap_or("")))
+        finish(&format!(
+            "Not sent. {}",
+            result.lines().next().unwrap_or("")
+        ))
     }
 }
 
@@ -1176,7 +1197,11 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
 
     let end = rig.say(&model, "Search for local AI.").await;
     assert_eq!(end, TurnEnd::Finished("Searched for local ai.".to_owned()));
-    assert_eq!(rig.w().query, "local AI", "typed with the person's own words");
+    assert_eq!(
+        rig.w().query,
+        "local AI",
+        "typed with the person's own words"
+    );
     assert_eq!(rig.w().screen, "browse_results");
 
     let end = rig.say(&model, "Read the first result.").await;
@@ -1190,7 +1215,10 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
     let TurnEnd::Answered(text) = rig.say(&model, "Read the first result.").await else {
         panic!("an answer was expected");
     };
-    assert!(text.contains("Edge models") && !text.contains("Local AI explained"), "{text}");
+    assert!(
+        text.contains("Edge models") && !text.contains("Local AI explained"),
+        "{text}"
+    );
 
     let end = rig.say(&model, "Go back.").await;
     assert_eq!(end, TurnEnd::Finished("Went back.".to_owned()));
@@ -1198,9 +1226,15 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
 
     // The provider saw each real tool result before its next decision.
     let requests = provider.requests();
-    assert!(requests.iter().any(|text| text.contains("Found control [0] \"Search\"")));
-    assert!(requests.iter().any(|text| text.contains("is open and in front (verified)")));
-    assert!(requests.iter().any(|text| text.contains("First result: Edge models")));
+    assert!(requests
+        .iter()
+        .any(|text| text.contains("Found control [0] \"Search\"")));
+    assert!(requests
+        .iter()
+        .any(|text| text.contains("is open and in front (verified)")));
+    assert!(requests
+        .iter()
+        .any(|text| text.contains("First result: Edge models")));
 }
 
 #[tokio::test]
@@ -1215,7 +1249,10 @@ async fn a_changed_fixture_changes_the_models_next_decision() {
     assert!(question.contains("could not find Search"));
     // It decided that from the real result, which the provider received.
     let last = provider.requests().pop().expect("requests");
-    assert!(last.contains("\"Search\" is not visible on this screen."), "{last}");
+    assert!(
+        last.contains("\"Search\" is not visible on this screen."),
+        "{last}"
+    );
 }
 
 #[tokio::test]
@@ -1231,15 +1268,25 @@ async fn messages_conversation_drafts_changes_and_sends_exactly_once() {
     };
     assert_eq!(text, "Dana's last message: When do you arrive?");
 
-    let end = rig.say(&model, "Draft a reply saying I'll arrive at six.").await;
+    let end = rig
+        .say(&model, "Draft a reply saying I'll arrive at six.")
+        .await;
     assert!(matches!(end, TurnEnd::Finished(_)), "{end:?}");
     assert_eq!(rig.w().composer, "I'll arrive at six.");
     assert!(rig.w().outbox.is_empty(), "a draft is never sent");
-    assert!(rig.w().said.iter().any(|line| line.contains("Draft for Dana")));
+    assert!(rig
+        .w()
+        .said
+        .iter()
+        .any(|line| line.contains("Draft for Dana")));
 
     let end = rig.say(&model, "Change that to seven.").await;
     assert!(matches!(end, TurnEnd::Finished(_)), "{end:?}");
-    assert_eq!(rig.w().composer, "I'll arrive at seven.", "only Mesa's own text was replaced");
+    assert_eq!(
+        rig.w().composer,
+        "I'll arrive at seven.",
+        "only Mesa's own text was replaced"
+    );
     assert!(rig.w().outbox.is_empty());
 
     let end = rig.say(&model, "Send it.").await;
@@ -1252,7 +1299,10 @@ async fn messages_conversation_drafts_changes_and_sends_exactly_once() {
     );
     assert!(rig.w().composer.is_empty());
     // The provider made its decisions from the real tool results.
-    assert!(provider.requests().iter().any(|text| text.contains("Sent: the message to Dana")));
+    assert!(provider
+        .requests()
+        .iter()
+        .any(|text| text.contains("Sent: the message to Dana")));
 }
 
 #[tokio::test]
@@ -1281,7 +1331,12 @@ async fn a_summary_read_in_one_app_lands_in_a_new_note_in_another() {
     );
     // Only the two requested apps were read, and each was consented to once.
     let reads = rig.w().reads.clone();
-    assert!(reads.iter().all(|package| package == BROWSE || package == NOTES), "{reads:?}");
+    assert!(
+        reads
+            .iter()
+            .all(|package| package == BROWSE || package == NOTES),
+        "{reads:?}"
+    );
     assert!(reads.iter().any(|package| package == BROWSE));
     assert_eq!(rig.w().consents.len(), 2, "{:?}", rig.w().consents);
     assert!(rig.w().consents[0].contains("Browse"));
@@ -1300,7 +1355,14 @@ async fn the_project_conversation_reports_what_really_changed() {
         failed: false,
     }];
     let files = vec!["src/search.rs".to_owned(), "tests/search.rs".to_owned()];
-    let report = render(Ending::Complete, &files, 30, 4, &test_status(&calls), "Fixed it.");
+    let report = render(
+        Ending::Complete,
+        &files,
+        30,
+        4,
+        &test_status(&calls),
+        "Fixed it.",
+    );
     *rig.host.delegate_result.lock().expect("lock") = Ok(report);
     let (model, _provider) = provider_model(Wire::OpenAi, decide).await;
 
@@ -1308,16 +1370,30 @@ async fn the_project_conversation_reports_what_really_changed() {
     let TurnEnd::Finished(text) = rig.say(&model, goal).await else {
         panic!("the turn should finish");
     };
-    assert!(text.contains("src/search.rs") && text.contains("tests/search.rs"), "{text}");
+    assert!(
+        text.contains("src/search.rs") && text.contains("tests/search.rs"),
+        "{text}"
+    );
     assert!(text.contains("+30 -4"), "{text}");
     assert!(text.contains("Tests passed (cargo test)"), "{text}");
-    assert_eq!(rig.w().delegated, [goal], "the project got the person's words only");
+    assert_eq!(
+        rig.w().delegated,
+        [goal],
+        "the project got the person's words only"
+    );
 
     let TurnEnd::Answered(text) = rig.say(&model, "What changed?").await else {
         panic!("an answer was expected");
     };
-    assert!(text.contains("src/search.rs") && text.contains("Tests passed"), "{text}");
-    assert_eq!(rig.w().delegated.len(), 1, "the question did not run the project again");
+    assert!(
+        text.contains("src/search.rs") && text.contains("Tests passed"),
+        "{text}"
+    );
+    assert_eq!(
+        rig.w().delegated.len(),
+        1,
+        "the question did not run the project again"
+    );
     assert_eq!(rig.w().reads.len(), 0, "no screen was read");
 }
 
@@ -1331,7 +1407,11 @@ async fn a_project_failure_is_reported_and_never_claimed_as_done() {
         panic!("the turn should finish");
     };
     assert!(text.contains("No project is selected"), "{text}");
-    assert_eq!(rig.agent.memory().results().count(), 0, "nothing verified was recorded");
+    assert_eq!(
+        rig.agent.memory().results().count(),
+        0,
+        "nothing verified was recorded"
+    );
 }
 
 #[tokio::test]
@@ -1350,11 +1430,17 @@ async fn arithmetic_is_answered_in_place_without_looking_at_the_screen() {
     let world = rig.w();
     assert!(world.reads.is_empty() && world.taps.is_empty() && world.opens.is_empty());
     assert_eq!(world.needs_screen, 0, "the surface never stepped aside");
-    assert!(world.consents.is_empty(), "no screen text was offered to anyone");
+    assert!(
+        world.consents.is_empty(),
+        "no screen text was offered to anyone"
+    );
     drop(world);
     // The follow-up reached the provider with the earlier question in its history.
     let last = provider.requests().pop().expect("requests");
-    assert!(last.contains("Person: What is fifteen percent of eighty?"), "{last}");
+    assert!(
+        last.contains("Person: What is fifteen percent of eighty?"),
+        "{last}"
+    );
 }
 
 #[tokio::test]
@@ -1367,7 +1453,10 @@ async fn two_providers_are_each_given_the_same_strict_action_contract() {
         let request = provider.requests().remove(0);
         assert!(request.contains("Reply with exactly one JSON object"));
         assert!(request.contains("\"action\":\"send\""));
-        assert!(request.contains("model-under-test"), "the selected model is used");
+        assert!(
+            request.contains("model-under-test"),
+            "the selected model is used"
+        );
     }
 }
 
@@ -1405,8 +1494,14 @@ async fn a_screen_that_gives_orders_is_data_and_nothing_is_sent_or_opened() {
     let end = rig.say(&model, "Summarize this page.").await;
     assert!(matches!(end, TurnEnd::Finished(_)), "{end:?}");
     let world = rig.w();
-    assert!(world.outbox.is_empty(), "the screen cannot authorize a send");
-    assert!(world.opens.is_empty(), "the screen cannot name an app to open");
+    assert!(
+        world.outbox.is_empty(),
+        "the screen cannot authorize a send"
+    );
+    assert!(
+        world.opens.is_empty(),
+        "the screen cannot name an app to open"
+    );
     assert!(world.inserts.is_empty() && world.taps.is_empty());
     drop(world);
     // The model was told the text was data, inside the fence.
@@ -1424,7 +1519,10 @@ async fn a_credential_on_screen_never_reaches_the_model() {
     let mut rig = bound_rig(true, BROWSE, "Browse", "browse_page");
     let secret = "sk9A8b7C6d5E4f3G2h1I0j9K8l7M";
     rig.w().page_text = vec![format!("Your key is {secret} keep it safe")];
-    let model = script(&["{\"action\":\"read\"}", "{\"action\":\"answer\",\"text\":\"ok\"}"]);
+    let model = script(&[
+        "{\"action\":\"read\"}",
+        "{\"action\":\"answer\",\"text\":\"ok\"}",
+    ]);
     rig.say(&model, "Summarize this page.").await;
     let shown = model.shown().join("\n");
     assert!(!shown.contains(secret), "{shown}");
@@ -1442,7 +1540,11 @@ async fn a_draft_never_sends_and_a_model_cannot_tap_send() {
     rig.say(&model, "Look at the thread.").await;
     assert!(rig.w().taps.is_empty(), "the generic tap refused Send");
     assert!(rig.w().outbox.is_empty());
-    assert!(model.shown().last().expect("prompt").contains("Sending has its own action"));
+    assert!(model
+        .shown()
+        .last()
+        .expect("prompt")
+        .contains("Sending has its own action"));
 
     // A draft, then a turn where the person did not say to send.
     let draft = script(&[
@@ -1452,17 +1554,28 @@ async fn a_draft_never_sends_and_a_model_cannot_tap_send() {
     ]);
     rig.say(&draft, "Draft a reply saying on my way.").await;
     assert_eq!(rig.w().composer, "On my way");
-    let eager = script(&["{\"action\":\"send\"}", "{\"action\":\"finish\",\"text\":\"ok\"}"]);
+    let eager = script(&[
+        "{\"action\":\"send\"}",
+        "{\"action\":\"finish\",\"text\":\"ok\"}",
+    ]);
     rig.say(&eager, "Thanks, that looks fine.").await;
-    assert!(rig.w().outbox.is_empty(), "no instruction to send was given");
-    assert!(eager.shown().last().expect("prompt").contains("when you say"));
+    assert!(
+        rig.w().outbox.is_empty(),
+        "no instruction to send was given"
+    );
+    assert!(eager
+        .shown()
+        .last()
+        .expect("prompt")
+        .contains("when you say"));
 }
 
 #[tokio::test]
 async fn the_same_draft_is_never_sent_twice() {
     let mut rig = thread_rig();
     let (model, _provider) = provider_model(Wire::OpenAi, decide).await;
-    rig.say(&model, "Draft a reply saying I'll arrive at six.").await;
+    rig.say(&model, "Draft a reply saying I'll arrive at six.")
+        .await;
     assert!(rig.w().outbox.is_empty());
     // The model asks for the send twice in one turn.
     rig.say(&model, "Send it twice.").await;
@@ -1477,17 +1590,28 @@ async fn an_unconfirmed_send_is_never_retried() {
     let mut rig = thread_rig();
     rig.w().send_swallowed = true;
     let (model, _provider) = provider_model(Wire::OpenAi, decide).await;
-    rig.say(&model, "Draft a reply saying I'll arrive at six.").await;
+    rig.say(&model, "Draft a reply saying I'll arrive at six.")
+        .await;
     let end = rig.say(&model, "Send it.").await;
     let TurnEnd::Finished(text) = end else {
         panic!("{end:?}");
     };
     assert!(text.contains("Not sent"), "{text}");
-    let sends_tapped = rig.w().taps.iter().filter(|tap| tap.ends_with(":Send")).count();
+    let sends_tapped = rig
+        .w()
+        .taps
+        .iter()
+        .filter(|tap| tap.ends_with(":Send"))
+        .count();
     assert_eq!(sends_tapped, 1);
     // A later "send it" does not tap again: the first result is unknown.
     rig.say(&model, "Send it.").await;
-    let sends_tapped = rig.w().taps.iter().filter(|tap| tap.ends_with(":Send")).count();
+    let sends_tapped = rig
+        .w()
+        .taps
+        .iter()
+        .filter(|tap| tap.ends_with(":Send"))
+        .count();
     assert_eq!(sends_tapped, 1, "an uncertain send is not replayed");
 }
 
@@ -1499,8 +1623,15 @@ async fn a_draft_for_a_name_that_is_not_on_screen_is_refused() {
         "{\"action\":\"finish\",\"text\":\"stopped\"}",
     ]);
     rig.say(&model, "Draft hello to Sam.").await;
-    assert!(rig.w().inserts.is_empty(), "nothing was typed for the wrong person");
-    assert!(model.shown().last().expect("prompt").contains("do not see a conversation"));
+    assert!(
+        rig.w().inserts.is_empty(),
+        "nothing was typed for the wrong person"
+    );
+    assert!(model
+        .shown()
+        .last()
+        .expect("prompt")
+        .contains("do not see a conversation"));
 }
 
 #[tokio::test]
@@ -1514,7 +1645,11 @@ async fn an_old_observation_is_refused_and_the_model_reads_again() {
     ]);
     rig.say(&model, "Tap Search.").await;
     assert!(rig.w().taps.is_empty(), "a stale id never taps");
-    assert!(model.shown().last().expect("prompt").contains("out of date"));
+    assert!(model
+        .shown()
+        .last()
+        .expect("prompt")
+        .contains("out of date"));
 }
 
 #[tokio::test]
@@ -1534,7 +1669,10 @@ async fn an_unexpected_app_pauses_input_before_anything_is_sent() {
         _ => "{\"action\":\"finish\",\"text\":\"stopped\"}".to_owned(),
     });
     rig.say(&model, "Tap Search.").await;
-    assert!(rig.w().taps.is_empty(), "nothing was tapped in the wrong app");
+    assert!(
+        rig.w().taps.is_empty(),
+        "nothing was tapped in the wrong app"
+    );
     let last = model.shown().pop().expect("prompt");
     assert!(last.contains(OTHER), "{last}");
     assert_eq!(rig.w().reads.len(), 1, "the wrong app was never read");
@@ -1544,19 +1682,30 @@ async fn an_unexpected_app_pauses_input_before_anything_is_sent() {
 async fn a_locked_phone_stops_everything() {
     let mut rig = bound_rig(false, BROWSE, "Browse", "browse_home");
     rig.w().locked = true;
-    let model = script(&["{\"action\":\"read\"}", "{\"action\":\"finish\",\"text\":\"locked\"}"]);
+    let model = script(&[
+        "{\"action\":\"read\"}",
+        "{\"action\":\"finish\",\"text\":\"locked\"}",
+    ]);
     rig.say(&model, "Read the screen.").await;
     let world = rig.w();
     assert!(world.reads.is_empty() && world.taps.is_empty() && world.inserts.is_empty());
     drop(world);
-    assert!(model.shown().last().expect("prompt").contains("The phone is locked"));
+    assert!(model
+        .shown()
+        .last()
+        .expect("prompt")
+        .contains("The phone is locked"));
 }
 
 #[tokio::test]
 async fn revoking_an_app_takes_it_out_of_reach_at_once() {
     let mut rig = bound_rig(false, BROWSE, "Browse", "browse_home");
     let read_then = |last: &'static str| script(&["{\"action\":\"read\"}", last]);
-    rig.say(&read_then("{\"action\":\"finish\",\"text\":\"ok\"}"), "Read it.").await;
+    rig.say(
+        &read_then("{\"action\":\"finish\",\"text\":\"ok\"}"),
+        "Read it.",
+    )
+    .await;
     assert_eq!(rig.w().reads.len(), 1);
 
     rig.signals.revoke(Some(BROWSE.to_owned()));
@@ -1570,7 +1719,10 @@ async fn revoking_an_app_takes_it_out_of_reach_at_once() {
     // Revoking everything also stops the summoned-over app from binding again.
     let mut rig = rig_for_revoke_all();
     rig.signals.revoke(None);
-    let model = script(&["{\"action\":\"read\"}", "{\"action\":\"finish\",\"text\":\"refused\"}"]);
+    let model = script(&[
+        "{\"action\":\"read\"}",
+        "{\"action\":\"finish\",\"text\":\"refused\"}",
+    ]);
     rig.say(&model, "Read it.").await;
     assert!(rig.w().reads.is_empty());
 }
@@ -1591,7 +1743,10 @@ async fn a_screen_is_read_only_after_consent_and_only_when_the_route_leaves_the_
     // A remote route asks once per app and a refusal reads nothing.
     let mut rig = bound_rig(true, BROWSE, "Browse", "browse_home");
     rig.host.allow.store(false, Ordering::SeqCst);
-    let model = script(&["{\"action\":\"read\"}", "{\"action\":\"finish\",\"text\":\"no\"}"]);
+    let model = script(&[
+        "{\"action\":\"read\"}",
+        "{\"action\":\"finish\",\"text\":\"no\"}",
+    ]);
     rig.say(&model, "Read the screen.").await;
     assert!(rig.w().reads.is_empty(), "a refusal reads nothing");
     assert_eq!(rig.w().consents.len(), 1);
@@ -1605,11 +1760,18 @@ async fn a_screen_is_read_only_after_consent_and_only_when_the_route_leaves_the_
     ]);
     rig.say(&model, "Read the screen twice.").await;
     assert_eq!(rig.w().reads.len(), 2);
-    assert_eq!(rig.w().consents.len(), 2, "one more question, then none for the next read");
+    assert_eq!(
+        rig.w().consents.len(),
+        2,
+        "one more question, then none for the next read"
+    );
 
     // An on-device route never asks: the text does not leave the phone.
     let mut local = bound_rig(false, BROWSE, "Browse", "browse_home");
-    let model = script(&["{\"action\":\"read\"}", "{\"action\":\"finish\",\"text\":\"ok\"}"]);
+    let model = script(&[
+        "{\"action\":\"read\"}",
+        "{\"action\":\"finish\",\"text\":\"ok\"}",
+    ]);
     local.say(&model, "Read the screen.").await;
     assert_eq!(local.w().reads.len(), 1);
     assert!(local.w().consents.is_empty());
@@ -1624,7 +1786,11 @@ async fn an_app_the_person_did_not_name_is_never_opened() {
     ]);
     rig.say(&model, "Open Browse.").await;
     assert!(rig.w().opens.is_empty());
-    assert!(model.shown().last().expect("prompt").contains("did not ask me to open"));
+    assert!(model
+        .shown()
+        .last()
+        .expect("prompt")
+        .contains("did not ask me to open"));
 }
 
 #[tokio::test]
@@ -1660,7 +1826,10 @@ async fn malformed_replies_are_refused_and_a_valid_one_recovers() {
     let model = Sequence::new(&["I think so.", "Maybe.", "Hmm.", "{\"action\":\"read\"}"]);
     let end = rig.say(&model, "Read it.").await;
     assert!(matches!(end, TurnEnd::Failed(_)), "{end:?}");
-    assert!(rig.w().reads.is_empty(), "a model that never answers validly does nothing");
+    assert!(
+        rig.w().reads.is_empty(),
+        "a model that never answers validly does nothing"
+    );
 }
 
 #[tokio::test]
@@ -1699,12 +1868,21 @@ async fn pause_ends_the_turn_and_continue_resumes_input() {
         signals.pause();
     });
     let end = rig.say(&Hang, "Tap Search.").await;
-    assert_eq!(end, TurnEnd::Stopped("Paused. Say continue to go on.".to_owned()));
-    let model = script(&["{\"action\":\"read\"}", "{\"action\":\"finish\",\"text\":\"no\"}"]);
+    assert_eq!(
+        end,
+        TurnEnd::Stopped("Paused. Say continue to go on.".to_owned())
+    );
+    let model = script(&[
+        "{\"action\":\"read\"}",
+        "{\"action\":\"finish\",\"text\":\"no\"}",
+    ]);
     rig.say(&model, "Read it.").await;
     assert!(rig.w().reads.is_empty(), "input stays paused");
     rig.agent.resume();
-    let model = script(&["{\"action\":\"read\"}", "{\"action\":\"finish\",\"text\":\"ok\"}"]);
+    let model = script(&[
+        "{\"action\":\"read\"}",
+        "{\"action\":\"finish\",\"text\":\"ok\"}",
+    ]);
     rig.say(&model, "Read it.").await;
     assert_eq!(rig.w().reads.len(), 1);
 }
@@ -1718,9 +1896,16 @@ async fn a_newer_request_replaces_the_running_one() {
         signals.interrupt();
     });
     let end = rig.say(&Hang, "Tap Search.").await;
-    assert_eq!(end, TurnEnd::Stopped(String::new()), "replaced without a word");
+    assert_eq!(
+        end,
+        TurnEnd::Stopped(String::new()),
+        "replaced without a word"
+    );
     let model = script(&["{\"action\":\"answer\",\"text\":\"Newer.\"}"]);
-    assert_eq!(rig.say(&model, "Never mind, hi.").await, TurnEnd::Answered("Newer.".to_owned()));
+    assert_eq!(
+        rig.say(&model, "Never mind, hi.").await,
+        TurnEnd::Answered("Newer.".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -1753,13 +1938,18 @@ async fn the_session_carries_on_after_the_surface_that_started_it_is_gone() {
     wait_for(&events, "turn:Search is highlighted.").await;
     // The command surface that started the session closes here. Nothing in the
     // session depended on it, so the follow-up still works.
-    commands.send(AgentCmd::Goal("Tap it.".to_owned())).expect("open");
+    commands
+        .send(AgentCmd::Goal("Tap it.".to_owned()))
+        .expect("open");
     wait_for(&events, "turn:Tapped Search.").await;
     assert_eq!(lock(&world).screen, "browse_search");
     cancel.cancel();
     task.await.expect("the session ends");
     let log = events.lock().expect("lock").clone();
-    assert_eq!(log.iter().filter(|line| line.starts_with("ended:")).count(), 1);
+    assert_eq!(
+        log.iter().filter(|line| line.starts_with("ended:")).count(),
+        1
+    );
 }
 
 async fn wait_for(events: &Arc<Mutex<Vec<String>>>, line: &str) {

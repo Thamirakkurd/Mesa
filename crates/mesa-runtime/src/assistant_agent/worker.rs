@@ -94,8 +94,9 @@ impl AgentHost for SinkHost {
             });
             match tokio::time::timeout(OPEN_WAIT, answer).await {
                 Ok(Ok(result)) => result,
-                _ => Err("I did not get an answer to the open request, so I stopped there."
-                    .to_owned()),
+                _ => Err(
+                    "I did not get an answer to the open request, so I stopped there.".to_owned(),
+                ),
             }
         })
     }
@@ -107,7 +108,10 @@ impl AgentHost for SinkHost {
                 ask: ask.clone(),
                 reply,
             });
-            matches!(tokio::time::timeout(CONSENT_WAIT, answer).await, Ok(Ok(true)))
+            matches!(
+                tokio::time::timeout(CONSENT_WAIT, answer).await,
+                Ok(Ok(true))
+            )
         })
     }
 

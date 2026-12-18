@@ -648,8 +648,8 @@ mod tests {
     use super::{
         clear_field_command, clipboard_set_command, draw_stroke_command, input_failed,
         is_plain_ascii, long_press_command, needs_clipboard, parse_strokes, press_key_code,
-        press_key_command, press_key_repeat_command, resolve_tap, swipe_command, tap_command,
-        safe_type_plan, type_text_commands, type_text_plan, TypePlan, MAX_STROKE_POINTS,
+        press_key_command, press_key_repeat_command, resolve_tap, safe_type_plan, swipe_command,
+        tap_command, type_text_commands, type_text_plan, TypePlan, MAX_STROKE_POINTS,
     };
     use crate::pilot::rish::RishOutput;
     use crate::pilot::ui_tree::parse_ui_xml;

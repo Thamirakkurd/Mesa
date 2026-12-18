@@ -197,7 +197,11 @@ impl Agent {
                 Some(package) => {
                     self.memory.revoke(&package);
                     self.consented.retain(|known| *known != package);
-                    if self.target.as_ref().is_some_and(|app| app.package == package) {
+                    if self
+                        .target
+                        .as_ref()
+                        .is_some_and(|app| app.package == package)
+                    {
                         self.target = None;
                         self.screen = None;
                     }
@@ -518,8 +522,11 @@ impl Agent {
         };
         match visible(&view, wanted) {
             Seen::Yes => {
-                self.memory.record_result(&format!("\"{wanted}\" is visible"));
-                Outcome::good(format!("Verified: \"{wanted}\" is visible on a fresh read."))
+                self.memory
+                    .record_result(&format!("\"{wanted}\" is visible"));
+                Outcome::good(format!(
+                    "Verified: \"{wanted}\" is visible on a fresh read."
+                ))
             }
             Seen::No => Outcome::bad(format!("Not verified: \"{wanted}\" is not visible.")),
             Seen::Unknown => Outcome::bad("Not verified: the screen was only partly read."),
@@ -642,7 +649,9 @@ impl Agent {
             Err(DriverError::Failed(why)) => {
                 self.memory.mark_uncertain(&signature);
                 self.screen = None;
-                Outcome::bad(format!("The tap on \"{label}\" may not have gone through: {why}"))
+                Outcome::bad(format!(
+                    "The tap on \"{label}\" may not have gone through: {why}"
+                ))
             }
             Err(error) => self.driver_failed(&error),
         }
@@ -691,7 +700,9 @@ impl Agent {
         }
         let view = self.observe().await.map_err(Outcome::bad)?;
         if view.has_password {
-            return Err(Outcome::bad("This screen has a password field. I do not type here."));
+            return Err(Outcome::bad(
+                "This screen has a password field. I do not type here.",
+            ));
         }
         if !view.editors.iter().any(|editor| editor.focused) {
             return Err(Outcome::bad(

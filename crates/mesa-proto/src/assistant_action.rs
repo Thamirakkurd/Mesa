@@ -468,7 +468,10 @@ mod tests {
     fn each_action_parses() {
         let cases = [
             (r#"{"action":"answer","text":"Twelve."}"#, "answer"),
-            (r#"{"action":"clarify","question":"Which Dana?"}"#, "clarify"),
+            (
+                r#"{"action":"clarify","question":"Which Dana?"}"#,
+                "clarify",
+            ),
             (r#"{"action":"read"}"#, "read"),
             (r#"{"action":"find","text":"Search"}"#, "find"),
             (r#"{"action":"open","app":"Notes"}"#, "open"),

@@ -580,7 +580,10 @@ impl Session {
 
     /// Whether the command surface is on screen.
     pub(super) fn assistant_surface_open(&self) -> bool {
-        self.assistant.live.as_ref().is_some_and(|live| live.surface)
+        self.assistant
+            .live
+            .as_ref()
+            .is_some_and(|live| live.surface)
     }
 
     /// The live invocation id, surface open or not.

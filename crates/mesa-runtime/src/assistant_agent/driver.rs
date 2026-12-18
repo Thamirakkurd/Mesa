@@ -43,7 +43,8 @@ const SETTLE: Duration = Duration::from_millis(350);
 const NO_SHIZUKU: &str = "Reading and tapping other apps needs Shizuku, and it is not connected. \
                           Connect it in Settings, Phone control. I can still answer questions and \
                           open apps.";
-const NO_SHELL: &str = "The Shizuku shell did not start, so I cannot read or tap. Check Shizuku in \
+const NO_SHELL: &str =
+    "The Shizuku shell did not start, so I cannot read or tap. Check Shizuku in \
                         Settings, Phone control.";
 const LOCK_COMMAND: &str = "dumpsys window | grep -E \
                             \"mShowingLockscreen|mDreamingLockscreen|isKeyguardShowing\"";
@@ -123,8 +124,8 @@ impl PilotDriver {
             generation_id: self.generation_id,
             label: String::new(),
         };
-        let call = admit_live_run(&self.pilot, &plan, &self.token)
-            .map_err(DriverError::Unavailable)?;
+        let call =
+            admit_live_run(&self.pilot, &plan, &self.token).map_err(DriverError::Unavailable)?;
         if self.pilot.warm_up_for(&call).await.is_err() {
             return Err(DriverError::Unavailable(NO_SHELL.to_owned()));
         }
@@ -202,9 +203,15 @@ impl PilotDriver {
     }
 
     async fn input(&self, call: &PilotCall, command: &str) -> Result<(), DriverError> {
-        match self.pilot.run_with_timeout(call, command, INPUT_LIMIT).await {
+        match self
+            .pilot
+            .run_with_timeout(call, command, INPUT_LIMIT)
+            .await
+        {
             Ok(output) if !input_failed(&output) => Ok(()),
-            Ok(_) => Err(DriverError::Failed("The phone rejected the input.".to_owned())),
+            Ok(_) => Err(DriverError::Failed(
+                "The phone rejected the input.".to_owned(),
+            )),
             Err(why) if crate::pilot::rish::is_not_sent(&why) => Err(DriverError::Cancelled),
             Err(_) => Err(DriverError::Failed("The input did not finish.".to_owned())),
         }
@@ -424,9 +431,13 @@ pub fn pretty_label(package: &str) -> String {
 pub fn is_locked(output: &str) -> bool {
     output.lines().any(|line| {
         let line = line.trim();
-        ["mShowingLockscreen", "mDreamingLockscreen", "isKeyguardShowing"]
-            .iter()
-            .any(|key| line.contains(key) && line.contains("=true"))
+        [
+            "mShowingLockscreen",
+            "mDreamingLockscreen",
+            "isKeyguardShowing",
+        ]
+        .iter()
+        .any(|key| line.contains(key) && line.contains("=true"))
     })
 }
 
@@ -464,9 +475,13 @@ mod tests {
 
     #[test]
     fn a_locked_phone_is_read_from_the_keyguard_flags() {
-        assert!(is_locked("  mShowingLockscreen=true\n  mDreamingLockscreen=false"));
+        assert!(is_locked(
+            "  mShowingLockscreen=true\n  mDreamingLockscreen=false"
+        ));
         assert!(is_locked("isKeyguardShowing=true"));
-        assert!(!is_locked("mShowingLockscreen=false\nmDreamingLockscreen=false"));
+        assert!(!is_locked(
+            "mShowingLockscreen=false\nmDreamingLockscreen=false"
+        ));
         assert!(!is_locked(""));
     }
 

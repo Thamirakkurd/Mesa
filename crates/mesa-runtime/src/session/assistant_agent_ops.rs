@@ -50,7 +50,8 @@ const KEY_POLL: Duration = Duration::from_millis(250);
 /// A standalone launch is remembered this long, for "tap it" a moment later.
 const LAUNCH_MEMORY_MS: u64 = 5 * 60 * 1000;
 
-pub(super) const NO_MODEL: &str = "Pick a model in Mesa chat first, then ask again. I did not read \
+pub(super) const NO_MODEL: &str =
+    "Pick a model in Mesa chat first, then ask again. I did not read \
                                    your screen.";
 const GONE: &str = "That session ended. Ask again.";
 
@@ -104,10 +105,6 @@ pub(super) struct AgentState {
 impl AgentState {
     pub(super) fn active(&self) -> bool {
         self.run.is_some()
-    }
-
-    pub(super) fn busy(&self) -> bool {
-        self.run.as_ref().is_some_and(|run| run.busy)
     }
 
     pub(super) fn selection(&self) -> Option<&Selection> {
@@ -207,9 +204,7 @@ impl Session {
                     .to_owned(),
             );
         } else {
-            lines.push(
-                "Connect Shizuku in Settings to let me read and tap other apps.".to_owned(),
-            );
+            lines.push("Connect Shizuku in Settings to let me read and tap other apps.".to_owned());
         }
         let world = self.target_world("").await;
         if world.active_project_id.is_some() {
@@ -343,7 +338,11 @@ impl Session {
             self.assistant_end_step(NO_MODEL);
             return;
         };
-        self.assistant_ui("working", "Getting the model ready…", json!({"agent": true}));
+        self.assistant_ui(
+            "working",
+            "Getting the model ready…",
+            json!({"agent": true}),
+        );
         self.wait_for_key(&selection.provider_id).await;
         let effort = ThinkingLevel::parse(&selection.effort).unwrap_or_default();
         let bound = match self
@@ -459,7 +458,11 @@ impl Session {
             }
             AgentEvent::NeedScreen => {
                 // The command surface steps aside so the app underneath is in front.
-                self.assistant_ui("working", "Looking at the screen…", json!({"dismiss": true}));
+                self.assistant_ui(
+                    "working",
+                    "Looking at the screen…",
+                    json!({"dismiss": true}),
+                );
             }
             AgentEvent::Consent { ask, reply } => self.agent_ask_consent(&ask, reply),
             AgentEvent::Open { name, reply } => self.agent_open_begin(name, reply),
@@ -774,6 +777,9 @@ mod tests {
         assert!(!state.active());
         state.remember_launch("com.fake.browse", "Browse");
         let (package, label, _) = state.launch.expect("remembered");
-        assert_eq!((package.as_str(), label.as_str()), ("com.fake.browse", "Browse"));
+        assert_eq!(
+            (package.as_str(), label.as_str()),
+            ("com.fake.browse", "Browse")
+        );
     }
 }

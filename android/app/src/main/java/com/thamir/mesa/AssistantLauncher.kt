@@ -1,6 +1,5 @@
 package com.thamir.mesa
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
@@ -111,9 +110,9 @@ object AssistantLauncher {
      * request. Returns the answer Rust expects: `sent`, `blocked` or `error`. A
      * sent intent does not prove the app is in front, and nothing here claims it.
      */
-    fun send(surface: Activity, pkg: String, cls: String): String =
+    fun send(from: Context, pkg: String, cls: String): String =
         try {
-            surface.startActivity(launcherIntent(pkg, cls))
+            from.startActivity(launcherIntent(pkg, cls))
             "sent"
         } catch (_: ActivityNotFoundException) {
             "error"

@@ -489,7 +489,10 @@ mod tests {
             ..AppModel::default()
         };
         model.mirror_assistant_selection();
-        assert_eq!(model.assistant_mirrored, "", "an unset selection is not sent");
+        assert_eq!(
+            model.assistant_mirrored, "",
+            "an unset selection is not sent"
+        );
         select(&mut model, "openai", "gpt-x");
         model.ensure_selection();
         assert_eq!(model.assistant_mirrored, "openai\tgpt-x\thigh");

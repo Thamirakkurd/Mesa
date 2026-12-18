@@ -1671,7 +1671,10 @@ mod assistant_path {
         phone.serve(&mut rig).await;
         // It went to the model route, which has no model yet: the person is told
         // so. It was not turned into a launch and no screen was read.
-        assert_eq!(phone.last_text(), crate::session::assistant_agent_ops::NO_MODEL);
+        assert_eq!(
+            phone.last_text(),
+            crate::session::assistant_agent_ops::NO_MODEL
+        );
         assert!(phone.launches.is_empty());
         assert_eq!(phone.queries, 0, "no app list was needed");
         assert_eq!(runner.calls(), 0);
@@ -1690,7 +1693,10 @@ mod assistant_path {
             phone.launches.is_empty(),
             "the rest of the request is not dropped by opening the app alone"
         );
-        assert_eq!(phone.last_text(), crate::session::assistant_agent_ops::NO_MODEL);
+        assert_eq!(
+            phone.last_text(),
+            crate::session::assistant_agent_ops::NO_MODEL
+        );
         assert_eq!(runner.calls(), 0);
         rig.stop();
     }
