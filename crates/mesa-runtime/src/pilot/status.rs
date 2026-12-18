@@ -344,6 +344,7 @@ mod tests {
             app_id
         ));
         assert!(leaves_mesa("run_actions", &json!({"actions": []}), app_id));
+        // Typing goes to whatever app has focus, so it can leave Mesa too.
         assert!(leaves_mesa("type_text", &json!({"text": "hi"}), app_id));
         assert!(!leaves_mesa("wait_for_stable", &json!({}), app_id));
         // Read-only inspection never moves the user.
@@ -356,7 +357,6 @@ mod tests {
             "get_current_activity",
             "wait_for_ui",
             "return_to_mesa",
-            "type_text",
             "force_stop",
             "uninstall_app",
         ] {

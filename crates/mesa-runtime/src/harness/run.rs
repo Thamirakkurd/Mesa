@@ -1895,7 +1895,7 @@ mod tests {
     }
 
     #[test]
-    fn guest_start_script_resolves_the_cli_but_prints_nothing_before_its_exec() {
+    fn guest_start_script_resolves_the_cli_but_prints_nothing_before_it_runs() {
         for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
             for token in [None, Some("0123456789abcdef0123456789abcdef")] {
                 let script = guest_start_script(exec_script(id), token);
@@ -1903,12 +1903,16 @@ mod tests {
                 assert!(script.contains("command -v \"$1\""), "{script}");
                 assert!(script.contains("command not found"), "{script}");
                 assert!(script.contains("exit 127"), "{script}");
-                // ... but resolving, and anything before the `exec`, is not
+                // ... but resolving, and anything before the CLI runs, is not
                 // evidence: nothing is printed to stdout and no marker exists.
                 assert!(!script.contains("printf '%s\\n'"), "{script}");
                 assert!(!script.contains("__MESA_CLI_START"), "{script}");
                 assert!(script.ends_with(exec_script(id)), "{script}");
-                assert_eq!(script.matches("exec \"$@\"").count(), 1, "{script}");
+                // The CLI runs exactly once: `dsh` keeps its wrapper (to print
+                // the exit marker) but must still run the CLI a single time.
+                let runs = script.matches("exec \"$@\"").count()
+                    + script.matches("\"$@\"; rc=$?").count();
+                assert_eq!(runs, 1, "{script}");
             }
         }
     }
