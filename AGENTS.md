@@ -447,6 +447,16 @@ The user authorized an opt-in Android assistant for launching named installed ap
 - **Builds stay on GitHub Actions**, per the phone-first rule. Nothing is tagged or released by this
   work.
 
+### Mesa 16.1 — assistant repair (same scope, no new capability)
+
+Mesa 16.1 implements the §26 assistant inside the Mesa 16 limits above (`ARCHITECTURE.md` §26 F):
+a Rust controller that bypasses the Pilot Live planner, the Settings → Assistant surface, a
+non-exported command activity, the opt-in floating mic, and a protected VoiceInteractionService. It
+adds no autonomous capability: a launch is one user-initiated MAIN + LAUNCHER intent, sent once from a
+visible surface on an unlocked phone. Rust mints microphone capture ids; the cold start no longer runs
+network or Shizuku probes before a screen attaches. "Hey Mesa" wake detection, screen tools and
+compound requests remain unbuilt and need their own tests before they ship.
+
 ### Still excluded
 
 - Skills Hub (Phase 4 item 8 above) is a permanent first-class feature with

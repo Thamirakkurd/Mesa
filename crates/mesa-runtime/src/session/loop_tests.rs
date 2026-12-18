@@ -1402,7 +1402,7 @@ mod assistant_path {
                     return;
                 }
                 for (kind, payload) in &requests[self.seen..] {
-                    self.answer(rig, &kind, &payload);
+                    self.answer(rig, kind, payload);
                 }
                 self.seen = requests.len();
             }

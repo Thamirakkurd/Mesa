@@ -3886,10 +3886,11 @@ app selection, optional local wake detection, and direct launch of named install
 recorded in `AGENTS.md` (Mesa 16). §25 stays the device-input path, and §24 Preview stays read-only.
 Opening an app gives no screen access and no permission to tap.
 
-**Status of this pass.** Only the pure Rust core for the request step ("understand the request
-before opening a Live session", §26 A) is built, in `mesa-core/src/assistant_launch.rs`. The Android
-assistant, the floating mic, wake detection, the controller wiring and the screen tools are **not**
-built (§26 F). Nothing here is compiled, linted or run on a phone. CI is the only compiler (AGENTS.md).
+**Status.** §26 A (the pure request core) landed in Mesa 16. **Mesa 16.1** (§26 F) adds the Rust
+controller, the host-request protocol, the command surface, the floating mic, the protected
+VoiceInteractionService and the CI evidence. "Hey Mesa" wake detection, screen tools and
+compound requests are **not** built (§26 F "Still missing"). Nothing is compiled or run locally; CI is
+the only compiler (AGENTS.md), and nothing here has been run on a phone.
 
 ### A. Launch request core (`mesa-core/src/assistant_launch.rs`, built)
 
@@ -3989,3 +3990,80 @@ uninstall; and verdicts that never count dispatch alone as success.
 **Phone checklist (not run):** from Home, summon Mesa and say "Open Twitter": X opens once, with no
 Mesa chat, Phone control, model picker, Use this app, Share or Run; after local speech setup it works
 offline with no AI provider, Shizuku or WebView; other installed apps work too.
+
+### F. Mesa 16.1: "Open Twitter" from anywhere (built; CI-tested; not run on a phone)
+
+**Production call chain, tap to `startActivity`.**
+1. Entrance: the floating mic (`FloatingMic.kt`), the assistant surface (`AssistantCommandActivity`,
+   opened by the VoiceInteractionSession or the Settings "Try assistant" button), or typed text.
+   Each reports `nativeAssistantEvent(kind, invocation, payload)`; events raised before the daemon
+   exists are queued in order by `AssistantEvents` and flushed when `MesaService` is running.
+2. `jni_host.rs` → `Daemon::assistant_event` → `SessionCmd::Assistant`. The actor's controller
+   (`session/assistant_ops.rs`) is separate from `pilot_session_start`, `GenerationPlanner` and
+   `SessionWorker::bind`; it never plans with a model.
+3. Voice: Rust mints a capture id (`MicLink::mint`) before recording, sends
+   `session_mic_prepare` then `session_mic_start` with `"{invocation}\t{capture}"`, and carries the
+   id through `PilotSessionMic`, `nativePilotAudio(run, capture, pcm)` and the bounded mic queue
+   (`enqueue_mic_chunk`). A chunk whose capture is not the live one is dropped, so late audio never
+   inherits a newer capture. The `UtteranceDetector` ends the phrase, the recorder is released, and
+   the local Whisper backend transcribes it. Speech readiness is awaited from `on_speech_probed`
+   under an 8 s deadline; there is no idle recording and no idle wake lock.
+4. Text: `mesa_core::assistant_launch::parse_launch` first. A non-launch, refused or how-to request
+   asks for no inventory and is answered with "ask in Mesa chat". For a launch the controller sends
+   `assistant_inventory`; Kotlin runs the MAIN + LAUNCHER `PackageManager` query on a worker thread
+   (grouped by package, bounded to 2000 apps) and replies through `assistant_event("inventory")`
+   keyed to the query. `plan` returns `Launch`, `Choose`, `Missing`, `Disabled`, `Refused` or
+   `NotLaunch`; each has a visible line. Duplicates become buttons and nothing opens until one is picked.
+5. Right before dispatch the controller queries again and requires `still_launchable` plus the same
+   component, then sends `assistant_launch` with a single-use request id.
+6. `AssistantCommandActivity.launch()` re-checks the invocation, consumes the request id, refuses on a
+   locked keyguard ("locked") or when the surface is not resumed ("blocked"), and otherwise calls
+   `startActivity(Intent.makeMainActivity(component).addFlags(FLAG_ACTIVITY_NEW_TASK))` on the main
+   thread. No auto-retry: a definite block offers one explicit "Open X" button, and a second block
+   is an error.
+7. The verdict never claims the app is in front. Foreground cannot be verified without a permission
+   outside this scope, so a sent launch says "Sent the open request to X, but I can't confirm it is in
+   front." Opening an app confers no screen access, no tap permission and no Share.
+
+**Surfaces.** Settings → Assistant (`mesa-ui`, independent of Shizuku and Pilot readiness) has Try
+assistant, a Floating mic switch, overlay / microphone / role / speech state, one-tap recovery and
+Recheck. `AssistantView` and the `Assistant*` client bodies are append-only frames on the existing
+`WebMessagePort`. The command activity is non-exported, has its own task affinity and is excluded
+from Recents. The floating mic is a 36 to 40 dp circle with a 48 dp touch area, touch slop, edge snap,
+saved edge and height, safe insets, rotation, RTL and a close action; it expands while speaking with
+the real level, a short result and Stop, hides while another Pilot surface owns the overlay, and
+survives closing the chat (`FloatingMic.wanted` is checked by `MainActivity.onDestroy` and
+`MesaService.onTaskRemoved`). Permission is rechecked on return from Settings.
+
+**Cold start.** `cold_start_init` no longer runs the update check, Shizuku check, harness probes or
+`agy models` before a screen attaches; they run once from `run_cold_probes()` on the first
+`on_reattach`. A voice command at cold start therefore does no unrelated network or Shizuku work.
+The loop test asserts zero HTTP client creation for the whole launch.
+
+**Tests (CI).**
+- `session/loop_tests.rs` `assistant_path`: the real actor, the mic queue, a fake Whisper (a real
+  shell backend) and a recording phone host. Asserts one launch and zero screen reads, zero planner
+  calls and zero network for typed and voice "Open Twitter"; zero launches for Stop, lock, close,
+  stale-capture audio, a duplicate final, ambiguity, a missing app, negation, how-to, a vanished or
+  changed component, a speech-setup timeout, a mic conflict and "Test voice only"; a blocked dispatch
+  offers once; another app; cold and warm start.
+- `mesa-proto` roundtrips, `Inventory` and `MicLink` unit tests.
+- `android/app/src/test/.../AssistantPathTest.kt` (Robolectric 4.14.1, fake JNI boundary through an
+  application-supplied `AssistantHost`, no test hook in release): surface and invocation, typed
+  submit, inventory grouping, exactly one MAIN/LAUNCHER intent, locked and not-resumed, choice and
+  dismiss, a stray invocation, floating-mic prefs and the manifest limits. CI job `android-tests`.
+- `scripts/check-jni-signatures.py` (Kotlin `external fun` ↔ Rust exports) and
+  `scripts/check-apk-manifest.py` (packaged manifest through `aapt2 dump xmltree`: no
+  `QUERY_ALL_PACKAGES`, command activity not exported, protected voice services).
+
+**Still missing (not built, not stubbed).**
+1. **"Hey Mesa" wake detection.** No spotter and no positive or negative audio tests exist; the
+   Settings note says so. It stays default off and unbuilt.
+2. **Screen tools and compound requests** ("open Twitter and show me Search"): only the app launch is
+   handled. The rest of the request is not executed.
+3. **Q&A routing.** A non-launch request is told to ask in Mesa chat; it is not answered here.
+4. **Foreground verification** of the launched app.
+5. **Device verification.** Robolectric does not exercise overlay drag or touch, the
+   VoiceInteractionSession, or the assistant role flow. Nothing has been run on a phone; a successful
+   build is not a phone test.
+
