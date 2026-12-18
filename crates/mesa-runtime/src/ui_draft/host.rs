@@ -140,6 +140,8 @@ impl Drop for DraftHostHandle {
 
 /// Deadline for reading a request and writing its response.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Hard cap on the request head read from a preview client.
+const MAX_HEAD_BYTES: usize = 8192;
 
 /// Cookie carrying the session token once `/` has been opened with `?t=`.
 const SESSION_COOKIE: &str = "mesa_draft_session";
@@ -166,15 +168,28 @@ async fn handle_conn(
     content: Arc<Mutex<DraftHostContent>>,
     token: Arc<str>,
 ) -> std::io::Result<()> {
-    let mut buf = [0u8; 4096];
-    let n = match tokio::time::timeout(IO_TIMEOUT, stream.read(&mut buf)).await {
-        Ok(read) => read?,
-        Err(_) => return Ok(()),
-    };
-    if n == 0 {
+    // Read the full request head (up to the blank line) with a hard 8192-byte
+    // cap, so a header block larger than one read cannot be silently truncated
+    // into a forged first request.
+    let mut head = Vec::new();
+    let mut buf = [0u8; MAX_HEAD_BYTES];
+    loop {
+        if head.windows(4).any(|w| w == b"\r\n\r\n") || head.len() >= MAX_HEAD_BYTES {
+            break;
+        }
+        let n = match tokio::time::timeout(IO_TIMEOUT, stream.read(&mut buf)).await {
+            Ok(read) => read?,
+            Err(_) => return Ok(()),
+        };
+        if n == 0 {
+            break;
+        }
+        head.extend_from_slice(&buf[..n]);
+    }
+    if head.is_empty() {
         return Ok(());
     }
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let req = String::from_utf8_lossy(&head[..head.len().min(MAX_HEAD_BYTES)]);
     let first_line = req.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -435,7 +450,9 @@ async fn write_response_full(
         .map(|c| format!("Set-Cookie: {c}\r\n"))
         .unwrap_or_default();
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{cookie}Connection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+         X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n{cookie}\
+         Connection: close\r\n\r\n",
         body.len()
     );
     // Bound the write side too: a stalled client must not pin the task.

@@ -339,6 +339,8 @@ class MainActivity : ComponentActivity() {
         val parts = payload.split("\t")
         val url = parts.firstOrNull().orEmpty()
         val desktop = parts.getOrNull(1) == "1"
+        // Optional third field: the single Dioxus live-reload port.
+        val livePort = parts.getOrNull(2)?.toIntOrNull() ?: -1
         val uri = try {
             Uri.parse(url)
         } catch (err: Exception) {
@@ -346,7 +348,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         val host = uri.host ?: ""
-        if (uri.scheme != "http" || (host != "localhost" && host != "127.0.0.1") || uri.port == -1) {
+        if (uri.scheme != "http" || (host != "localhost" && host != "127.0.0.1") ||
+            uri.port !in 1..65535
+        ) {
             Log.w(TAG, "open_preview blocked: $host")
             return
         }
@@ -354,7 +358,10 @@ class MainActivity : ComponentActivity() {
             startActivity(
                 Intent(this, PreviewActivity::class.java)
                     .putExtra(PreviewActivity.EXTRA_URL, url)
-                    .putExtra(PreviewActivity.EXTRA_DESKTOP, desktop),
+                    .putExtra(PreviewActivity.EXTRA_DESKTOP, desktop)
+                    .apply {
+                        if (livePort in 1..65535) putExtra(PreviewActivity.EXTRA_LIVE_PORT, livePort)
+                    },
             )
         } catch (err: Exception) {
             Log.w(TAG, "open_preview could not start: ${err.javaClass.simpleName}")

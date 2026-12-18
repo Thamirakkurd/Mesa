@@ -45,7 +45,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 const BRIDGE_TOKEN_BYTES: usize = 32;
 
 /// HTTP verbs a browser or scanner would send; such a socket is never ours.
-const HTTP_VERBS: [&str; 6] = ["GET", "POST", "PUT", "HEAD", "OPTIONS", "DELETE"];
+const HTTP_VERBS: [&str; 7] = ["GET", "POST", "PUT", "HEAD", "OPTIONS", "DELETE", "PATCH"];
 
 /// Mint a per-boot bridge token: 32 bytes from `/dev/urandom`, hex encoded.
 ///
@@ -380,6 +380,7 @@ mod tests {
             "HEAD / HTTP/1.0",
             "OPTIONS * HTTP/1.1",
             "DELETE /x",
+            "PATCH /mcp HTTP/1.1",
             "  GET /",
             "GET",
         ] {
