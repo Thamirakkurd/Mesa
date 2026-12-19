@@ -481,7 +481,7 @@ impl Session {
     /// and clears the live notification / pill. Safe to repeat; it never
     /// depends on a call being in flight. The separate Android stop-all-sessions
     /// action (`SessionCmd::StopSessions`) is intentionally not this.
-    async fn apply_user_stop(&mut self) -> bool {
+    pub(super) async fn apply_user_stop(&mut self) -> bool {
         let pilot = self.shared.pilot();
         let stopped = pilot.user_stop();
         pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());

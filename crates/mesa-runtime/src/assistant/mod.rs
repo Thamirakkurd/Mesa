@@ -189,8 +189,12 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         model: model_id,
     } = labels;
     tokio::spawn(async move {
-        let device =
-            PilotPlannerDevice::new(pilot).with_run(run_id, ring.clone(), worker_tx.clone(), cancel.clone());
+        let device = PilotPlannerDevice::new(pilot).with_run(
+            run_id,
+            ring.clone(),
+            worker_tx.clone(),
+            cancel.clone(),
+        );
         let mut state = PlannerState::with_vision(supports_vision);
         state.confirmations_enabled = confirmations;
         let mode_label = mode.label();
@@ -237,7 +241,10 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 log::debug!("assistant event run={run_id} task={task_id}: {event:?}");
                 use PlannerEvent as E;
                 match event {
-                    E::Reply(text) | E::Say(text) | E::Done(text) | E::Finished(text) => {
+                    E::Reply(ref text)
+                    | E::Say(ref text)
+                    | E::Done(ref text)
+                    | E::Finished(ref text) => {
                         let cleaned = text.trim().to_owned();
                         if !cleaned.is_empty() && cleaned != last_emitted {
                             let final_turn =

@@ -112,7 +112,10 @@ impl PlannerModel for ProviderPlannerModel {
         Box::pin(async move {
             let mut request = self.request.clone();
             let staged_path = match frame {
-                Some(f) => Some(crate::assistant::grounding::stage_frame(f.jpeg, &mut request)?),
+                Some(f) => Some(crate::assistant::grounding::stage_frame(
+                    f.jpeg,
+                    &mut request,
+                )?),
                 None => None,
             };
             // The planner sends the whole instruction each turn.

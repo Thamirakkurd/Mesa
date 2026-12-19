@@ -184,8 +184,11 @@ impl super::Session {
                 if let Some(run) = self.assistant.active_run.as_mut() {
                     run.task_id = task_id;
                 }
-                self.assistant
-                    .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
+                self.assistant.transition(
+                    AssistantLifecycleState::Thinking,
+                    Some(String::new()),
+                    None,
+                );
                 self.emit_assistant_status().await;
             }
             AssistantWorkerEvent::Reply {
@@ -232,8 +235,11 @@ impl super::Session {
                     );
                     self.emit_assistant_status().await;
                 } else if label == "Paused" || self.assistant.denial_latch {
-                    self.assistant
-                        .transition(AssistantLifecycleState::Paused, err_opt, Some(summary));
+                    self.assistant.transition(
+                        AssistantLifecycleState::Paused,
+                        err_opt,
+                        Some(summary),
+                    );
                     self.emit_assistant_status().await;
                 } else {
                     self.assistant.transition(
@@ -465,12 +471,12 @@ impl super::Session {
                 self.start_capture_loop();
                 self.show_assistant_dock().await;
                 let has_initial = initial_task.is_some();
-                let supports_vision = !crate::provider::is_local_provider(
-                    &self.assistant_provider_label,
-                ) && crate::assistant::model::harness_for_provider(
-                    &self.assistant_provider_label,
-                )
-                .is_none();
+                let supports_vision =
+                    !crate::provider::is_local_provider(&self.assistant_provider_label)
+                        && crate::assistant::model::harness_for_provider(
+                            &self.assistant_provider_label,
+                        )
+                        .is_none();
                 let handle = crate::assistant::spawn_planner_task(PlannerSpawnArgs {
                     run_id,
                     pilot: self.shared.pilot(),
@@ -1024,10 +1030,7 @@ impl super::Session {
             .shared
             .transport
             .host_request("assistant_audio_flush", "");
-        let _ = self
-            .shared
-            .transport
-            .host_request("assistant_tts_stop", "");
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
         let _ = self
             .shared
             .transport
@@ -1150,8 +1153,11 @@ impl super::Session {
                 } else {
                     self.assistant.mic = true;
                 }
-                self.assistant
-                    .transition(AssistantLifecycleState::Listening, Some(String::new()), None);
+                self.assistant.transition(
+                    AssistantLifecycleState::Listening,
+                    Some(String::new()),
+                    None,
+                );
                 let _ = self
                     .shared
                     .transport
@@ -1471,10 +1477,7 @@ mod tests {
 
         /// Every emitted daemon body, in order.
         fn bodies(&mut self) -> Vec<mesa_proto::DaemonBody> {
-            self.frames()
-                .into_iter()
-                .map(|frame| frame.body)
-                .collect()
+            self.frames().into_iter().map(|frame| frame.body).collect()
         }
 
         /// Host requests the transport received: `(kind, payload)`.
@@ -1640,10 +1643,7 @@ mod tests {
                 )
             })
             .await;
-        assert!(matches!(
-            status,
-            mesa_proto::DaemonBody::AssistantStatus(_)
-        ));
+        assert!(matches!(status, mesa_proto::DaemonBody::AssistantStatus(_)));
         assert!(rig
             .host_requests()
             .iter()
@@ -1990,7 +1990,10 @@ mod tests {
             .expect("assistant_status is pushed");
         let json: serde_json::Value =
             serde_json::from_str(&status).expect("assistant_status is structured JSON");
-        assert_eq!(json.get("label").and_then(|v| v.as_str()), Some("Listening"));
+        assert_eq!(
+            json.get("label").and_then(|v| v.as_str()),
+            Some("Listening")
+        );
         assert_eq!(json.get("running").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(
             json.get("last_result").and_then(|v| v.as_str()),
@@ -2111,7 +2114,9 @@ mod tests {
         let (run_id, _cancel) = session
             .assistant
             .begin_run(AssistantMode::Act, AssistantBackendKind::Planner);
-        session.emit_assistant_transcript("assistant", "Hello user".to_owned(), true).await;
+        session
+            .emit_assistant_transcript("assistant", "Hello user".to_owned(), true)
+            .await;
         let (tx, _rx) = tokio::sync::oneshot::channel();
         session
             .assistant
@@ -2146,9 +2151,10 @@ mod tests {
     #[tokio::test]
     async fn repeated_stop_is_idempotent_and_clears_run_id() {
         let (mut session, _transport, _dir) = live_rig();
-        let (run_id, _cancel) = session
-            .assistant
-            .begin_run(mesa_proto::AssistantMode::Guide, mesa_proto::AssistantBackendKind::Planner);
+        let (run_id, _cancel) = session.assistant.begin_run(
+            mesa_proto::AssistantMode::Guide,
+            mesa_proto::AssistantBackendKind::Planner,
+        );
         session.shared.set_assistant_run_id(run_id);
         session.stop_assistant().await;
         assert_eq!(session.shared.active_assistant_run_id(), 0);
@@ -2230,7 +2236,11 @@ mod tests {
             .await;
         assert!(!session.assistant.is_recording());
         assert_eq!(session.assistant.status.label, "Ready");
-        assert!(session.assistant.status.error.contains("RECORD_AUDIO denied"));
+        assert!(session
+            .assistant
+            .status
+            .error
+            .contains("RECORD_AUDIO denied"));
         session.stop_assistant().await;
     }
 }

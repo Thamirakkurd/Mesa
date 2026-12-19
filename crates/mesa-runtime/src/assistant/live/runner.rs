@@ -165,7 +165,12 @@ impl SessionLiveTools {
                 _ => (0, 0),
             }
         };
-        if self.draw_sink.send(draw_cmd_to_item(&cmd, anchor)).await.is_err() {
+        if self
+            .draw_sink
+            .send(draw_cmd_to_item(&cmd, anchor))
+            .await
+            .is_err()
+        {
             return "the overlay is gone".to_owned();
         }
         "drawn".to_owned()
@@ -450,6 +455,7 @@ mod tests {
 
     #[test]
     fn a_label_becomes_a_wire_ready_item() {
+        use mesa_core::assistant::draw::{DrawCmd, DrawKind};
         let cmd = DrawCmd {
             id: Some("a1".to_owned()),
             kind: DrawKind::Label,
@@ -458,7 +464,7 @@ mod tests {
             color: "red".to_owned(),
             keep: false,
         };
-        let item = draw_item(&cmd, (5, 6));
+        let item = draw_cmd_to_item(&cmd, (5, 6));
         assert_eq!(item.kind, "label");
         assert_eq!((item.x, item.y), (5, 6));
         assert_eq!(item.text, "here");

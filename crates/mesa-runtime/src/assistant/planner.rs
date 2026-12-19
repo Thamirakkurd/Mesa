@@ -465,7 +465,7 @@ pub async fn run_planner(
     };
     let mut feedback = String::new();
     // The task is the instruction for this turn; nothing else is.
-    let mut task: String = match ctx.task {
+    let task: String = match ctx.task {
         Some(text) if !text.trim().is_empty() => text.trim().to_owned(),
         _ => {
             return RunOutcome::Listening(finish(status, "Listening"));
@@ -546,14 +546,22 @@ pub async fn run_planner(
             Ok(reply) => reply,
             // Only retry as text-only when an image was actually attached and
             // the provider credibly rejected the image (never on 401/403/429/5xx).
-            Err(err) if had_frame && state.supports_vision() && looks_like_image_rejection(&err) => {
+            Err(err)
+                if had_frame && state.supports_vision() && looks_like_image_rejection(&err) =>
+            {
                 state.disable_vision();
                 on_event(PlannerEvent::Notice(
                     "This model cannot see images; switching to the UI tree.".to_owned(),
                 ));
                 let text_screen = describe_screen(&state.grounder, &activity, None);
-                let retry =
-                    build_prompt(ctx.mode, turn, &text_screen, false, &feedback, &[task.clone()]);
+                let retry = build_prompt(
+                    ctx.mode,
+                    turn,
+                    &text_screen,
+                    false,
+                    &feedback,
+                    &[task.clone()],
+                );
                 match stream_turn(&ctx, retry, None, on_event).await {
                     Ok(reply) => reply,
                     Err(err) => {
@@ -829,8 +837,7 @@ async fn dispatch_lines(
 ) -> TurnResult {
     let mut note = String::new();
     let mut acted = false;
-    let mut last_seq = seq_before;
-    let _ = &mut last_seq;
+    let _ = seq_before;
     let mut no_change = false;
     // What the run actually did / failed to do, for the closing summary.
     let mut done: Vec<String> = Vec::new();
@@ -882,17 +889,15 @@ async fn dispatch_lines(
                 continue;
             }
             let anchor = match draw.anchor {
-                Some(DrawAnchor::Element { index }) => {
-                    match state.grounder.by_index(index) {
-                        Some(el) => (el.cx, el.cy),
-                        None => {
-                            on_event(PlannerEvent::Notice(format!(
-                                "draw skipped: element #{index} is not on screen"
-                            )));
-                            continue;
-                        }
+                Some(DrawAnchor::Element { index }) => match state.grounder.by_index(index) {
+                    Some(el) => (el.cx, el.cy),
+                    None => {
+                        on_event(PlannerEvent::Notice(format!(
+                            "draw skipped: element #{index} is not on screen"
+                        )));
+                        continue;
                     }
-                }
+                },
                 _ => (0, 0),
             };
             on_event(PlannerEvent::Draw(vec![draw_cmd_to_item(draw, anchor)]));
@@ -996,7 +1001,6 @@ async fn dispatch_lines(
             ExecOutcome::Executed => {
                 // Settle: wait for the screen to react relative to pre-action seq.
                 let changed = ctx.device.wait_screen_change(seq_before_action).await;
-                last_seq = ctx.device.frame_seq();
                 no_change = !changed;
                 if !changed {
                     note.push_str("The screen did not change after the last action.\n");

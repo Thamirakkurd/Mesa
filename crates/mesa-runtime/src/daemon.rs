@@ -453,6 +453,8 @@ mod tests {
             cmd_tx,
             inbound_tx: mpsc::channel(INBOUND_CAPACITY).0,
             writer_tx: std_mpsc::channel().0,
+            assistant_audio_tx: mpsc::channel(ASSISTANT_AUDIO_CAPACITY).0,
+            assistant_frame_slot: Arc::new(LatestFrameSlot::default()),
             last_os_exit_at: AtomicU64::new(0),
             runtime: Mutex::new(None),
             session: Mutex::new(None),

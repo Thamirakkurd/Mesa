@@ -116,7 +116,7 @@ impl PendingConfirm {
         let remaining = self.deadline.saturating_duration_since(now).as_secs();
         AssistantConfirmPrompt {
             confirm_id: self.confirm_id.clone(),
-            countdown_s: remaining.max(1),
+            countdown_s: u32::try_from(remaining.max(1)).unwrap_or(u32::MAX),
             summary: self.summary.clone(),
             reason: self.reason.clone(),
         }
@@ -482,7 +482,7 @@ impl AssistantActor {
         let deadline = Instant::now() + Duration::from_secs(countdown_s.max(1));
         let prompt = AssistantConfirmPrompt {
             confirm_id: confirm_id.clone(),
-            countdown_s: countdown_s.max(1),
+            countdown_s: u32::try_from(countdown_s.max(1)).unwrap_or(u32::MAX),
             summary: summary.clone(),
             reason: reason.clone(),
         };
@@ -517,7 +517,10 @@ impl AssistantActor {
             }
             self.transition(
                 AssistantLifecycleState::Paused,
-                Some("Action denied. Assistant is paused; stop and start again to resume.".to_owned()),
+                Some(
+                    "Action denied. Assistant is paused; stop and start again to resume."
+                        .to_owned(),
+                ),
                 None,
             );
         } else if self.is_running() {

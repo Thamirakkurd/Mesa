@@ -283,16 +283,18 @@ impl PlannerDevice for PilotPlannerDevice {
                         Err(err) => return ExecOutcome::Failed(err),
                     }
                 }
-                AssistantCmd::PressKey { key } => match input::press_key_repeat_command(key, 1, None) {
-                    Ok(c) => vec![c],
-                    Err(err) => return ExecOutcome::Failed(err),
-                },
-                AssistantCmd::Open { target } => {
-                    let (expected_pkg, commands) = match self.open_package_and_commands(target).await
-                    {
-                        Ok(pair) => pair,
+                AssistantCmd::PressKey { key } => {
+                    match input::press_key_repeat_command(key, 1, None) {
+                        Ok(c) => vec![c],
                         Err(err) => return ExecOutcome::Failed(err),
-                    };
+                    }
+                }
+                AssistantCmd::Open { target } => {
+                    let (expected_pkg, commands) =
+                        match self.open_package_and_commands(target).await {
+                            Ok(pair) => pair,
+                            Err(err) => return ExecOutcome::Failed(err),
+                        };
                     if let Some(pkg) = expected_pkg.as_deref() {
                         let before = self.read_activity().await;
                         if before.contains(pkg) {
@@ -315,7 +317,7 @@ impl PlannerDevice for PilotPlannerDevice {
                     return ExecOutcome::Executed;
                 }
                 AssistantCmd::Wait { ms } => {
-                    let delay = Duration::from_millis((*ms).min(10_000));
+                    let delay = Duration::from_millis(u64::from((*ms).min(10_000)));
                     let cancelled = tokio::select! {
                         biased;
                         () = self.cancel.cancelled() => true,
@@ -327,7 +329,7 @@ impl PlannerDevice for PilotPlannerDevice {
                         ExecOutcome::Executed
                     };
                 }
-                AssistantCmd::Inspect => {
+                AssistantCmd::Inspect { .. } => {
                     let _ = self.read_elements().await;
                     return ExecOutcome::Executed;
                 }
@@ -365,7 +367,9 @@ impl PlannerDevice for PilotPlannerDevice {
         Box::pin(async move {
             let Some(worker_tx) = self.worker_tx.as_ref() else {
                 // Fail closed when no session actor is attached.
-                log::warn!("assistant confirmation {confirm_id} refused: no session worker channel");
+                log::warn!(
+                    "assistant confirmation {confirm_id} refused: no session worker channel"
+                );
                 return false;
             };
             let (reply_tx, reply_rx) = oneshot::channel();
@@ -401,9 +405,7 @@ impl PlannerDevice for PilotPlannerDevice {
     }
 
     fn frame_seq(&self) -> u64 {
-        self.ring
-            .as_ref()
-            .map_or(0, FrameRing::newest_seq)
+        self.ring.as_ref().map_or(0, FrameRing::newest_seq)
     }
 
     fn wait_screen_change(&self, after_seq: u64) -> BoxFuture<'_, bool> {
