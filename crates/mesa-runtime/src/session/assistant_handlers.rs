@@ -162,8 +162,6 @@ impl super::Session {
         }
         let cancel = self.assistant.begin(mode, backend);
         self.assistant.status.error.clear();
-        // Capture starts with the run and is cancelled by any Stop.
-        self.start_capture_loop();
         self.emit_assistant_status().await;
         self.emit(DaemonBody::AssistantTranscript {
             role: "user".to_owned(),
@@ -190,6 +188,9 @@ impl super::Session {
         let utterance = prompt.clone();
         match self.planner_model().await {
             Ok((model, width, height)) => {
+                // Capture starts only once the run is actually going, and is
+                // cancelled by any Stop; a refused start never captures.
+                self.start_capture_loop();
                 crate::assistant::spawn_planner_task(
                     pilot, mode, cancel, utterance, model, width, height,
                 );
