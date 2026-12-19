@@ -468,10 +468,12 @@ mod tests {
     use super::*;
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
 
-    /// Records every shell command the device adapter issues.
+    /// Records every shell command the device adapter issues and simulates the
+    /// launched package becoming foreground so post-launch verification passes.
     #[derive(Default)]
     struct RecordingRunner {
         calls: Mutex<Vec<String>>,
+        foreground: Mutex<String>,
     }
 
     impl RecordingRunner {
@@ -492,6 +494,29 @@ mod tests {
                       package:com.twitter.android\n\
                       package:com.zhiliaoapp.musically\n"
                         .to_vec()
+                } else if cmd.contains("am start") {
+                    for pkg in [
+                        "com.google.android.youtube",
+                        "com.spotify.music",
+                        "com.facebook.katana",
+                        "com.facebook.orca",
+                        "com.twitter.android",
+                        "com.zhiliaoapp.musically",
+                    ] {
+                        if cmd.contains(pkg) {
+                            *self.foreground.lock().expect("fg") = pkg.to_owned();
+                            break;
+                        }
+                    }
+                    Vec::new()
+                } else if cmd == apps::CURRENT_ACTIVITY_COMMAND {
+                    let pkg = self.foreground.lock().expect("fg").clone();
+                    if pkg.is_empty() {
+                        Vec::new()
+                    } else {
+                        format!("mResumedActivity: ActivityRecord{{0 u0 {pkg}/.Main t1}}")
+                            .into_bytes()
+                    }
                 } else {
                     Vec::new()
                 };

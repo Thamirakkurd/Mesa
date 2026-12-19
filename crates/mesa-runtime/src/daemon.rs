@@ -25,9 +25,17 @@ use crate::writer::{spawn_writer, WriterCmd};
 /// Bounded PCM chunk buffer: high-rate mic audio never starves control commands.
 const ASSISTANT_AUDIO_CAPACITY: usize = 32;
 
+/// One unconsumed MediaProjection frame awaiting delivery to `Session`.
+pub struct PendingMediaFrame {
+    pub run_id: u64,
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Latest-frame-wins slot for MediaProjection screenshots.
 pub struct LatestFrameSlot {
-    pub slot: Mutex<Option<(u64, Vec<u8>, u32, u32)>>,
+    pub slot: Mutex<Option<PendingMediaFrame>>,
     pub notify: tokio::sync::Notify,
 }
 
@@ -280,7 +288,12 @@ impl MesaDaemon {
             .slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *guard = Some((run_id, jpeg, width, height));
+        *guard = Some(PendingMediaFrame {
+            run_id,
+            jpeg,
+            width,
+            height,
+        });
         drop(guard);
         self.assistant_frame_slot.notify.notify_one();
         true

@@ -560,7 +560,7 @@ pub async fn run_planner(
                     &text_screen,
                     false,
                     &feedback,
-                    &[task.clone()],
+                    std::slice::from_ref(&task),
                 );
                 match stream_turn(&ctx, retry, None, on_event).await {
                     Ok(reply) => reply,
@@ -750,10 +750,6 @@ fn clean_reply(text: &str) -> String {
 ///
 /// Reuses [`parse_command_line`] so every declared verb and alias is handled
 /// identically and ordinary prose never masquerades as a command.
-fn has_command_lines(lines: &[String]) -> bool {
-    has_command_lines_for(lines, 1080, 2400)
-}
-
 fn has_command_lines_for(lines: &[String], width: i32, height: i32) -> bool {
     lines.iter().any(|line| {
         let trimmed = line.trim();
@@ -1252,6 +1248,15 @@ mod tests {
     async fn a_text_only_model_retries_the_turn_from_the_ui_tree() {
         let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
         device.with_screen([true]);
+        let ring = FrameRing::default();
+        ring.push_with_thumb(
+            vec![0xff, 0xd8, 0xff],
+            1080,
+            2400,
+            vec![1; (crate::assistant::frame_ring::THUMB_WIDTH
+                * crate::assistant::frame_ring::THUMB_HEIGHT) as usize],
+            "com.example/.Main".to_owned(),
+        );
         let model = RejectingModel {
             inner: MockModel::new(["tap #1\ndone \"finished\"\n"]),
             rejections: StdMutex::new(1),
@@ -1262,7 +1267,7 @@ mod tests {
             mode: AssistantMode::Act,
             device: &device,
             model: &model,
-            ring: None,
+            ring: Some(&ring),
             cancel,
             width: 1080,
             height: 2400,
@@ -1275,7 +1280,7 @@ mod tests {
         let status = run_planner(ctx, &mut state, &mut sink).await.status();
         // The run continues instead of dying on the 400, and remembers it.
         assert!(!state.supports_vision());
-        assert_eq!(device.executed(), vec!["tap #1".to_owned()]);
+        assert_eq!(device.executed(), vec!["tap 100 100".to_owned()]);
         assert_eq!(status.label, "Done");
         assert!(events.iter().any(|event| matches!(
             event,
@@ -1358,7 +1363,7 @@ mod tests {
         let (events, status) = run(AssistantMode::Act, &device, &model).await;
         assert_eq!(
             device.executed(),
-            vec!["tap #1".to_owned(), "tap 10 20".to_owned()]
+            vec!["tap 100 100".to_owned(), "tap 10 20".to_owned()]
         );
         assert_eq!(commands(&events), vec!["tap #1", "tap 10 20"]);
         assert_eq!(status.label, "Done");
@@ -1721,10 +1726,10 @@ mod tests {
         assert!(prompts[0].contains("com.example/.Main"));
         assert!(prompts[0].contains("#1"));
         assert!(prompts[0].contains("say \"description\""));
-        // Both `say` and `done` land in Recent as assistant turns.
+        // Both `say` and `done` land once without duplicate `Reply` events.
         let replies = events
             .iter()
-            .filter(|event| matches!(event, PlannerEvent::Reply(_)))
+            .filter(|event| matches!(event, PlannerEvent::Say(_) | PlannerEvent::Done(_)))
             .count();
         assert_eq!(replies, 2, "{events:?}");
         assert_eq!(outcome.status().label, "Done");

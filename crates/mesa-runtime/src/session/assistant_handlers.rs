@@ -1255,10 +1255,7 @@ impl super::Session {
             locked.spoken_replies = settings.spoken_replies;
             self.assistant.settings = locked;
             if !self.assistant.settings.spoken_replies {
-                let _ = self
-                    .shared
-                    .transport
-                    .host_request("assistant_tts_stop", "");
+                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
                 let _ = self
                     .shared
                     .transport

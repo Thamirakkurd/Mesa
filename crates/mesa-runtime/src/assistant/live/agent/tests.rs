@@ -187,7 +187,18 @@ async fn duplicate_call_ids_run_once() {
         args: "{\"target\":\"Send\"}".to_owned(),
     };
     let (agent, mut rx, _cancel) = agent(vec![call.clone(), call]);
-    let actions = drive(&agent, &mut rx).await;
+    let mut actions = drive(&agent, &mut rx).await;
+    // Tool calls run on a spawned task so Stop stays non-blocking; wait briefly
+    // for the single permitted call to finish and publish its result.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while agent.backend.lock().await.tool_results.is_empty()
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    while let Ok(action) = rx.try_recv() {
+        actions.push(action);
+    }
     assert_eq!(
         agent.tools.ran.lock().unwrap().len(),
         1,

@@ -975,9 +975,10 @@ impl Session {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .take();
-                        if let Some((run_id, jpeg, width, height)) = next {
-                            if run_id == self.assistant.active_run_id() && run_id != 0 {
-                                self.on_assistant_frame(jpeg, width, height).await;
+                        if let Some(frame) = next {
+                            if frame.run_id == self.assistant.active_run_id() && frame.run_id != 0 {
+                                self.on_assistant_frame(frame.jpeg, frame.width, frame.height)
+                                    .await;
                             }
                         }
                     }

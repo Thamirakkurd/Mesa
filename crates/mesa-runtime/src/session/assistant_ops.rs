@@ -124,6 +124,7 @@ impl PendingConfirm {
 }
 
 /// All mutable state belonging to one active Assistant run.
+#[allow(dead_code)]
 pub struct AssistantRun {
     pub run_id: u64,
     pub task_id: u64,
@@ -389,6 +390,7 @@ impl AssistantActor {
     }
 
     /// Compatibility wrapper returning only the cancellation token.
+    #[cfg(test)]
     pub fn begin(
         &mut self,
         mode: AssistantMode,
@@ -444,6 +446,7 @@ impl AssistantActor {
     }
 
     /// Stop the run with a terminal label (`"Idle"`, `"Paused"`, `"Error"`).
+    #[cfg(test)]
     pub fn stop(&mut self, label: &str) -> bool {
         let target = match label {
             "Error" => AssistantLifecycleState::Error,
