@@ -27,6 +27,7 @@ use crate::shell::ShellLauncher;
 const MAX_TRANSCRIPT_CHARS: usize = 4096;
 
 const DETECT_TIMEOUT: Duration = Duration::from_secs(20);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Map one shim `kind` (`partial` | `final` | `error`) to the wire triple
@@ -55,6 +56,7 @@ impl Session {
             ClientBody::StartVoice { lang } => self.start_voice(lang).await,
             ClientBody::StopVoice => self.stop_voice().await,
             ClientBody::SetVoiceEngine { engine } => self.set_voice_engine(engine).await,
+            ClientBody::InstallWhisper => self.install_whisper().await,
             _ => {}
         }
     }
@@ -115,6 +117,67 @@ impl Session {
         self.voice.whisper_available = available;
         self.emit_setting_patch("voice_whisper_available", available.to_string())
             .await;
+    }
+
+    /// Build `whisper-cli` and download `ggml-base.bin` in the guest behind
+    /// the serialized guest job mutex.
+    async fn install_whisper(&mut self) {
+        if self.voice.whisper_installing {
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            self.emit_notice("voice", false, "Ubuntu guest is not ready")
+                .await;
+            return;
+        };
+        self.voice.whisper_installing = true;
+        self.emit_setting_patch("voice_whisper_installing", "true".to_owned())
+            .await;
+        self.emit_notice(
+            "voice",
+            true,
+            "Installing whisper-cli and ggml-base.bin (~148 MB)…",
+        )
+        .await;
+        let jobs = self.shared.guest_jobs();
+        let tx = self.aux_tx.clone();
+        let script = devtools::whisper_install_script();
+        tokio::spawn(async move {
+            let _guard = jobs.lock().await;
+            let result = match guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None).await {
+                Some((stdout, stderr)) => {
+                    if String::from_utf8_lossy(&stdout).contains(devtools::WHISPER_INSTALL_SENTINEL)
+                    {
+                        Ok(())
+                    } else {
+                        Err(whisper_install_tail(&stdout, &stderr))
+                    }
+                }
+                None => Err("Install timed out or failed to launch".to_owned()),
+            };
+            let _ = tx.send(AuxEvent::VoiceWhisperInstalled(result));
+        });
+    }
+
+    /// Apply a finished Whisper install result on the actor thread.
+    pub(super) async fn on_whisper_installed(&mut self, result: Result<(), String>) {
+        self.voice.whisper_installing = false;
+        self.emit_setting_patch("voice_whisper_installing", "false".to_owned())
+            .await;
+        match result {
+            Ok(()) => {
+                self.voice.whisper_available = true;
+                self.emit_setting_patch("voice_whisper_available", "true".to_owned())
+                    .await;
+                self.emit_notice("voice", true, "Local Whisper installed")
+                    .await;
+                self.refresh_whisper_detection();
+            }
+            Err(err) => {
+                self.emit_notice("voice", false, format!("Whisper install failed: {err}"))
+                    .await;
+            }
+        }
     }
 
     /// Whether the Whisper recording path serves this start: selected in
@@ -319,6 +382,24 @@ fn first_line(text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or_default();
     line.chars().take(200).collect()
+}
+
+/// Bounded tail of Whisper installer output (stderr first, else stdout).
+fn whisper_install_tail(stdout: &[u8], stderr: &[u8]) -> String {
+    let stderr_text = String::from_utf8_lossy(stderr);
+    let source = if stderr_text.trim().is_empty() {
+        String::from_utf8_lossy(stdout).into_owned()
+    } else {
+        stderr_text.into_owned()
+    };
+    let mut tail = source.trim().to_owned();
+    crate::local_llm::server::trim_tail(&mut tail, 512);
+    let tail = tail.trim().to_owned();
+    if tail.is_empty() {
+        "no output captured".to_owned()
+    } else {
+        tail
+    }
 }
 
 /// Guest `/tmp` on the host (the rootfs's own `tmp` directory).

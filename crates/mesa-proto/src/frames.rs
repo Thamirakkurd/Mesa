@@ -658,6 +658,9 @@ pub enum ClientBody {
     AcceptAssistantDisclosure {
         providers: Vec<String>,
     },
+    /// Build `whisper-cli` and download `ggml-base.bin` inside the Ubuntu
+    /// guest for the optional local Whisper voice engine.
+    InstallWhisper,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

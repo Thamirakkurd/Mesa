@@ -396,8 +396,10 @@ pub struct AppModel {
     pub preview_console: Vec<String>,
     /// Voice-to-prompt engine selection (`speech` default, `whisper`).
     pub voice_engine: String,
-    /// True when `whisper-cli` was detected in the guest (toggle visible).
+    /// True when `whisper-cli` and its model were detected in the guest.
     pub voice_whisper_available: bool,
+    /// True while the daemon is installing `whisper-cli` and its model.
+    pub voice_whisper_installing: bool,
     /// Whether voice capture is currently running (mic pulses).
     pub voice_listening: bool,
     /// Latest interim transcript shown as the composer ghost line.
@@ -552,6 +554,7 @@ impl AppModel {
         self.quota_settings = snapshot.quota_settings.normalized();
         self.voice_engine = mesa_proto::normalize_voice_engine(&snapshot.voice_engine);
         self.voice_whisper_available = snapshot.voice_whisper_available;
+        self.voice_whisper_installing = false;
         self.local_llm = snapshot.local_llm;
         self.ui_draft.apply_snapshot(snapshot.ui_drafts);
         // Keep a still-valid local selection on an unchanged session; on a
@@ -729,6 +732,11 @@ impl AppModel {
             "voice_whisper_available" => {
                 if let Some(value) = patch_bool(value_json) {
                     self.voice_whisper_available = value;
+                }
+            }
+            "voice_whisper_installing" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.voice_whisper_installing = value;
                 }
             }
             "pilot_overlay" => {

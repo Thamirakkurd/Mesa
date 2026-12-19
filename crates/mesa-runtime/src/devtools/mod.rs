@@ -199,19 +199,90 @@ echo MESA_DEVTOOLS_OK
 pub const WHISPER_BINARY: &str = "whisper-cli";
 
 /// Guest model path used by the Whisper transcription script. The binary
-/// and model are user-installed inside PRoot (Developer Tools), never
-/// bundled into the APK.
+/// and model are user-installed inside PRoot on demand, never bundled into
+/// the APK.
 pub const WHISPER_MODEL_PATH: &str = "/root/.local/share/whisper/ggml-base.bin";
+
+/// Official `whisper.cpp` source repository and pinned tag built on demand.
+pub const WHISPER_CPP_REPO: &str = "https://github.com/ggml-org/whisper.cpp.git";
+pub const WHISPER_CPP_TAG: &str = "v1.9.6";
+
+/// Multilingual `ggml-base.bin` weights (~148 MiB) and verified SHA-256.
+pub const WHISPER_MODEL_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+pub const WHISPER_MODEL_SHA256: &str =
+    "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
+
+/// Success sentinel printed by [`whisper_install_script`].
+pub const WHISPER_INSTALL_SENTINEL: &str = "MESA_WHISPER_INSTALL_OK";
 
 /// Guest-side scratch WAV the recorder output is staged at before
 /// transcription (guest `/tmp` maps into the PRoot rootfs on the host).
 pub const WHISPER_GUEST_WAV_PATH: &str = "/tmp/mesa-voice.wav";
 
-/// Build the detection script: `command -v whisper-cli` picks the sentinel.
+/// Build the detection script: `command -v whisper-cli` and a non-empty
+/// model file at [`WHISPER_MODEL_PATH`] pick the OK sentinel.
 pub fn whisper_detect_script() -> String {
     format!(
         "command -v {WHISPER_BINARY} >/dev/null 2>&1 \
-         && echo MESA_WHISPER_OK || echo MESA_WHISPER_MISSING\n"
+         && [ -s {} ] \
+         && echo MESA_WHISPER_OK || echo MESA_WHISPER_MISSING\n",
+        shell_quote(WHISPER_MODEL_PATH),
+    )
+}
+
+/// Build the idempotent guest installer for `whisper-cli` and
+/// `ggml-base.bin`. Compiles a static `whisper-cli` into `/root/.local/bin`
+/// only when missing, and downloads/verifies the model only when missing or
+/// mismatched (resuming interrupted transfers).
+pub fn whisper_install_script() -> String {
+    let model = shell_quote(WHISPER_MODEL_PATH);
+    format!(
+        "set -e\n\
+         export DEBIAN_FRONTEND=noninteractive\n\
+         if ! command -v {WHISPER_BINARY} >/dev/null 2>&1; then\n\
+         \x20 apt-get -o DPkg::Lock::Timeout=60 update\n\
+         \x20 apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \\\n\
+         \x20   git cmake build-essential curl ca-certificates\n\
+         \x20 rm -rf /tmp/mesa-whisper-cpp\n\
+         \x20 git clone --depth 1 --branch {WHISPER_CPP_TAG} \\\n\
+         \x20   '{WHISPER_CPP_REPO}' /tmp/mesa-whisper-cpp\n\
+         \x20 jobs=$(nproc 2>/dev/null || echo 2)\n\
+         \x20 if [ \"$jobs\" -gt 4 ] 2>/dev/null; then jobs=4; fi\n\
+         \x20 cmake -S /tmp/mesa-whisper-cpp -B /tmp/mesa-whisper-cpp/build \\\n\
+         \x20   -DCMAKE_BUILD_TYPE=Release \\\n\
+         \x20   -DBUILD_SHARED_LIBS=OFF \\\n\
+         \x20   -DWHISPER_BUILD_TESTS=OFF \\\n\
+         \x20   -DWHISPER_BUILD_EXAMPLES=ON \\\n\
+         \x20   -DWHISPER_BUILD_SERVER=OFF\n\
+         \x20 cmake --build /tmp/mesa-whisper-cpp/build --target {WHISPER_BINARY} -j\"$jobs\"\n\
+         \x20 mkdir -p /root/.local/bin\n\
+         \x20 cp /tmp/mesa-whisper-cpp/build/bin/{WHISPER_BINARY} \\\n\
+         \x20   /root/.local/bin/{WHISPER_BINARY}\n\
+         \x20 chmod 0755 /root/.local/bin/{WHISPER_BINARY}\n\
+         \x20 rm -rf /tmp/mesa-whisper-cpp\n\
+         \x20 hash -r\n\
+         fi\n\
+         model={model}\n\
+         if [ ! -s \"$model\" ] || ! printf '%s  %s\\n' '{WHISPER_MODEL_SHA256}' \"$model\" \
+         \x20 | sha256sum -c - >/dev/null 2>&1; then\n\
+         \x20 if ! command -v curl >/dev/null 2>&1; then\n\
+         \x20   apt-get -o DPkg::Lock::Timeout=60 update\n\
+         \x20   apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \\\n\
+         \x20     curl ca-certificates\n\
+         \x20 fi\n\
+         \x20 mkdir -p \"$(dirname \"$model\")\"\n\
+         \x20 part=\"${{model}}.part\"\n\
+         \x20 curl -fL -C - -o \"$part\" '{WHISPER_MODEL_URL}'\n\
+         \x20 if ! printf '%s  %s\\n' '{WHISPER_MODEL_SHA256}' \"$part\" | sha256sum -c -; then\n\
+         \x20   rm -f \"$part\"\n\
+         \x20   exit 1\n\
+         \x20 fi\n\
+         \x20 mv \"$part\" \"$model\"\n\
+         fi\n\
+         command -v {WHISPER_BINARY} >/dev/null\n\
+         [ -s \"$model\" ]\n\
+         echo {WHISPER_INSTALL_SENTINEL}\n"
     )
 }
 
@@ -255,8 +326,9 @@ pub fn install_script(id: &str) -> Option<String> {
 mod tests {
     use super::{
         install_script, parse_probe_output, parse_whisper_detection, probe_all_script, tool_specs,
-        whisper_detect_script, whisper_transcribe_script, DevToolSpec, SENTINEL,
-        WHISPER_GUEST_WAV_PATH, WHISPER_MODEL_PATH,
+        whisper_detect_script, whisper_install_script, whisper_transcribe_script, DevToolSpec,
+        SENTINEL, WHISPER_CPP_TAG, WHISPER_GUEST_WAV_PATH, WHISPER_INSTALL_SENTINEL,
+        WHISPER_MODEL_PATH, WHISPER_MODEL_SHA256, WHISPER_MODEL_URL,
     };
 
     #[test]
@@ -376,6 +448,27 @@ mod tests {
         assert!(!parse_whisper_detection("whisper-cli not found\n"));
         assert!(!parse_whisper_detection(""));
         assert!(whisper_detect_script().contains("command -v whisper-cli"));
+        assert!(whisper_detect_script().contains(WHISPER_MODEL_PATH));
+    }
+
+    #[test]
+    fn whisper_install_script_is_idempotent_verified_and_sentinel_terminated() {
+        let script = whisper_install_script();
+        assert!(script.starts_with("set -e\n"));
+        assert!(script.contains("export DEBIAN_FRONTEND=noninteractive"));
+        assert!(script.contains("DPkg::Lock::Timeout=60"));
+        assert!(script.contains(WHISPER_CPP_TAG));
+        assert!(script.contains("-DBUILD_SHARED_LIBS=OFF"));
+        assert!(script.contains("--target whisper-cli"));
+        assert!(script.contains("/root/.local/bin/whisper-cli"));
+        assert!(script.contains(WHISPER_MODEL_PATH));
+        assert!(script.contains(WHISPER_MODEL_URL));
+        assert!(script.contains(WHISPER_MODEL_SHA256));
+        assert!(script.contains("sha256sum -c -"));
+        assert!(script.contains("curl -fL -C -"));
+        assert!(script
+            .trim_end()
+            .ends_with(&format!("echo {WHISPER_INSTALL_SENTINEL}")));
     }
 
     #[test]

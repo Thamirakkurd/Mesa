@@ -92,6 +92,10 @@ impl Session {
             self.emit_queue(session_id).await;
         }
         self.emit_attachments().await;
+        if self.voice.whisper_installing {
+            self.emit_setting_patch("voice_whisper_installing", "true".to_owned())
+                .await;
+        }
     }
 
     /// Emit one targeted `AppPatch` instead of a full snapshot replay.
@@ -425,7 +429,8 @@ impl Session {
             }
             command @ (ClientBody::StartVoice { .. }
             | ClientBody::StopVoice
-            | ClientBody::SetVoiceEngine { .. }) => {
+            | ClientBody::SetVoiceEngine { .. }
+            | ClientBody::InstallWhisper) => {
                 self.on_voice_command(command).await;
                 Ok(())
             }

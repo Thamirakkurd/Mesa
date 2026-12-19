@@ -125,6 +125,9 @@ impl Session {
             AuxEvent::VoiceWhisperProbed(available) => {
                 self.on_whisper_probed(available).await;
             }
+            AuxEvent::VoiceWhisperInstalled(result) => {
+                self.on_whisper_installed(result).await;
+            }
             AuxEvent::VoiceTranscribed(result) => {
                 self.on_voice_transcribed(result).await;
             }

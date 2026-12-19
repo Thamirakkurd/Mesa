@@ -586,7 +586,13 @@ fn PilotSelfTestView(app: Signal<AppModel>) -> Element {
 #[component]
 fn VoicePanel(app: Signal<AppModel>) -> Element {
     let available = app.read().voice_whisper_available;
+    let installing = app.read().voice_whisper_installing;
     let whisper = available && app.read().voice_engine_is_whisper();
+    let voice_notice = app
+        .read()
+        .notice
+        .clone()
+        .filter(|note| note.scope == "voice");
     rsx! {
         div { class: "menu-group",
             div { class: "menu-group-title", "Voice Input" }
@@ -602,7 +608,9 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
                 }
                 Row {
                     label: "Local Whisper".to_owned(),
-                    sub: if !available {
+                    sub: if installing {
+                        "Installing whisper-cli and model…".to_owned()
+                    } else if !available {
                         "Not installed".to_owned()
                     } else if whisper {
                         "Active · records on-device, transcribes in the Ubuntu guest".to_owned()
@@ -617,9 +625,28 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
                 }
             }
             if !available {
+                div { class: "row",
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        disabled: installing,
+                        onclick: move |_| bridge::send_body(ClientBody::InstallWhisper),
+                        if installing { "Downloading…" } else { "Download Whisper" }
+                    }
+                    if installing {
+                        span { class: "status-badge", "Installing" }
+                    }
+                }
                 p { class: "menu-note",
-                    "whisper-cli is not installed in the Ubuntu guest. Android Speech stays \
-                     active; this row switches on once whisper-cli is installed."
+                    "Builds whisper-cli (whisper.cpp) and downloads ggml-base.bin \
+                     (~148 MB) inside the Ubuntu guest. Android Speech stays \
+                     active until Local Whisper is installed and selected."
+                }
+            }
+            if let Some(note) = voice_notice {
+                p {
+                    class: if note.ok { "status-badge ok" } else { "field-warn" },
+                    "{note.text}"
                 }
             }
         }
