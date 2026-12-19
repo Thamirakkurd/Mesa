@@ -249,3 +249,32 @@ The single failure is `teardown_kills_nested_jobs_and_reaps_the_leader`, which f
 in this sandbox because there is no init process to reap zombies, so a killed group
 leader stays `<defunct>` and the group probe never sees ESRCH. Its own assertions
 (0 survivors, >= 1 signalled, < 1500 ms) hold, and it is unrelated to the assistant.
+
+## Phase 5 - Handoff close-out (capture lifecycle, grounding fallback, LiveAgent)
+
+### Item 1 - Shizuku capture loop owned by the assistant run
+- `assistant/capture.rs`: `spawn_shizuku_capture_loop` now takes a `CancellationToken`
+  and exits the moment it fires, so no `screencap` can outlive a Stop. The
+  MediaProjection freshness stamp and the post-action burst are process-wide
+  atomics (`LAST_EXTERNAL_MS` / `LAST_ACTION_MS`, `note_external_frame`,
+  `external_frame_age`, `note_assistant_action`) instead of a per-call `Instant`,
+  so any caller can feed them; idle poll 1.0 s, burst poll 500 ms for 2 s.
+- `assistant/mod.rs`: `push_projection_frame` stamps `note_external_frame`.
+- `session/assistant_ops.rs`: `AssistantActor.capture_cancel`; `stop()` cancels and
+  drops it on every Stop path (Stop button, spoken stop, user stop, completion/error).
+- `session/assistant_handlers.rs`: `Session::start_capture_loop` cancels any stale
+  loop, then spawns a fresh one when `capture_source` polls Shizuku and Shizuku is
+  connected; called from `start_assistant` after the disclosure gate.
+- `mesa-proto`: `AssistantCaptureSource::captures_shizuku`.
+- Tests: `capture_loop_fills_the_ring_and_stops_on_cancel` (ring fills from a fake
+  runner, and no further runner calls after cancel),
+  `fresh_external_frames_suppress_shizuku_polling`, and
+  `stopping_the_run_cancels_the_capture_loop`.
+
+Gates: `cargo fmt --check` 0, `cargo clippy --workspace --all-targets -- -D warnings` 0,
+`bash scripts/check-core-purity.sh` 0, `cargo test --workspace` green except the two
+pre-existing sandbox flakes (see below).
+
+Known sandbox failures (reproduce on a clean tree, unrelated to the assistant):
+`shell_host::teardown_kills_nested_jobs_and_reaps_the_leader` (no init to reap zombies)
+and `stress_suite::run_command_cancel_latency_no_survivors` (cancel-latency timing).

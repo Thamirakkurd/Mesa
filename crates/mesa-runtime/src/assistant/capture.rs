@@ -4,11 +4,14 @@
 //! loopback port. Fallback: the existing Shizuku screenshot path. External
 //! MediaProjection frames can also be pushed in directly.
 
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, ImageFormat};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 use crate::pilot::bridge::mint_bridge_token;
 use crate::pilot::PilotService;
@@ -30,6 +33,30 @@ const BURST_POLL: Duration = Duration::from_millis(500);
 const BURST_WINDOW: Duration = Duration::from_secs(2);
 /// Do not poll Shizuku while MediaProjection is delivering frames.
 const EXTERNAL_FRESH: Duration = Duration::from_secs(3);
+/// Epoch-millisecond stamp of the last frame any source delivered.
+///
+/// The Shizuku loop reads it to stand down while MediaProjection is flowing;
+/// `0` means "nothing has ever arrived".
+static LAST_EXTERNAL_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Record that an external (MediaProjection) frame just arrived.
+pub fn note_external_frame() {
+    LAST_EXTERNAL_MS.store(epoch_millis(), Ordering::SeqCst);
+}
+
+/// Milliseconds since the last external frame, or `None` when none ever came.
+pub fn external_frame_age() -> Option<Duration> {
+    let stamp = LAST_EXTERNAL_MS.load(Ordering::SeqCst);
+    (stamp != 0).then(|| Duration::from_millis(epoch_millis().saturating_sub(stamp)))
+}
+
+/// Wall-clock milliseconds; only differences are meaningful.
+fn epoch_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
 
 /// Constant-time byte comparison of two secrets of any length.
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -170,27 +197,56 @@ pub async fn push_external_frame(
     ring.push_with_thumb(jpeg, width, height, thumb, activity)
 }
 
+/// Epoch-millisecond stamp of the last acting command (drives the burst poll).
+static LAST_ACTION_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Mark that the assistant just acted, so capture polls faster for a moment.
+pub fn note_assistant_action() {
+    LAST_ACTION_MS.store(epoch_millis(), Ordering::SeqCst);
+}
+
+/// Whether a burst poll is still wanted (an action happened < 2s ago).
+fn burst_active() -> bool {
+    let stamp = LAST_ACTION_MS.load(Ordering::SeqCst);
+    let window = u64::try_from(BURST_WINDOW.as_millis()).unwrap_or(u64::MAX);
+    stamp != 0 && epoch_millis().saturating_sub(stamp) < window
+}
+
+/// Sleep for `period`, waking early (and returning `false`) when cancelled.
+async fn sleep_unless_cancelled(period: Duration, cancel: &CancellationToken) -> bool {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => false,
+        () = tokio::time::sleep(period) => true,
+    }
+}
+
 /// Feed the ring from Shizuku capture, backing off while external frames flow.
+///
+/// The loop owns nothing: it exits as soon as `cancel` fires (assistant Stop,
+/// a user Stop, session shutdown) so no `screencap` call can outlive the run,
+/// and it stands down while MediaProjection frames are fresh.
 pub async fn spawn_shizuku_capture_loop(
-    pilot: std::sync::Arc<PilotService>,
+    pilot: Arc<PilotService>,
     ring: FrameRing,
-    activity: std::sync::Arc<std::sync::Mutex<String>>,
-    last_external: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
+    activity: Arc<Mutex<String>>,
+    cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut last_action: Option<Instant> = None;
-        loop {
-            if crate::assistant::frame_ring::FrameRing::is_held(&ring).is_some() {
-                tokio::time::sleep(IDLE_POLL).await;
+        while !cancel.is_cancelled() {
+            if FrameRing::is_held(&ring).is_some() {
+                if !sleep_unless_cancelled(IDLE_POLL, &cancel).await {
+                    break;
+                }
                 continue;
             }
-            let external_recent = last_external
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .map(|at| at.elapsed() < EXTERNAL_FRESH)
+            let external_recent = external_frame_age()
+                .map(|age| age < EXTERNAL_FRESH)
                 .unwrap_or(false);
             if external_recent {
-                tokio::time::sleep(IDLE_POLL).await;
+                if !sleep_unless_cancelled(IDLE_POLL, &cancel).await {
+                    break;
+                }
                 continue;
             }
             match capture_frame(&pilot).await {
@@ -205,18 +261,16 @@ pub async fn spawn_shizuku_capture_loop(
                     log::debug!("assistant capture failed: {err}");
                 }
             }
-            let poll = match last_action {
-                Some(at) if at.elapsed() < BURST_WINDOW => BURST_POLL,
-                _ => IDLE_POLL,
+            let poll = if burst_active() {
+                BURST_POLL
+            } else {
+                IDLE_POLL
             };
-            if last_action
-                .map(|at| at.elapsed() >= BURST_WINDOW)
-                .unwrap_or(false)
-            {
-                last_action = None;
+            if !sleep_unless_cancelled(poll, &cancel).await {
+                break;
             }
-            tokio::time::sleep(poll).await;
         }
+        log::debug!("assistant capture loop stopped");
     })
 }
 
@@ -279,5 +333,140 @@ mod tests {
         connect(addr, "good-token", b"\x89PNG-bytes").await;
         let body = server.await.expect("join").expect("accepted");
         assert_eq!(body, b"\x89PNG-bytes");
+    }
+
+    /// Serializes the loop tests: the external-frame stamp is process-wide.
+    static CAPTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn lock_capture_tests() -> tokio::sync::MutexGuard<'static, ()> {
+        let guard = CAPTURE_LOCK.lock().await;
+        LAST_EXTERNAL_MS.store(0, Ordering::SeqCst);
+        LAST_ACTION_MS.store(0, Ordering::SeqCst);
+        guard
+    }
+
+    /// Fake `rish` that records every command and answers a screencap pull by
+    /// connecting back to the loopback socket that command names.
+    struct LoopRunner {
+        commands: Mutex<Vec<String>>,
+        payload: Vec<u8>,
+    }
+
+    impl LoopRunner {
+        fn commands(&self) -> Vec<String> {
+            self.commands.lock().expect("commands").clone()
+        }
+    }
+
+    /// `(token, port)` out of `(printf '%s\n' '<token>'; screencap -p) | nc 127.0.0.1 <port>`.
+    fn capture_target(command: &str) -> Option<(String, u16)> {
+        let token = command
+            .split('\'')
+            .find(|part| part.len() == 64 && part.chars().all(|c| c.is_ascii_hexdigit()))?
+            .to_owned();
+        let port = command.rsplit(' ').next()?.trim().parse().ok()?;
+        Some((token, port))
+    }
+
+    impl crate::pilot::rish::RishRunner for LoopRunner {
+        fn run_shell<'a>(
+            &'a self,
+            cmd: &'a str,
+            _cancel: &'a CancellationToken,
+        ) -> crate::pilot::rish::RishFuture<'a> {
+            self.commands.lock().expect("commands").push(cmd.to_owned());
+            let payload = self.payload.clone();
+            let target = capture_target(cmd);
+            Box::pin(async move {
+                if let Some((token, port)) = target {
+                    tokio::spawn(async move {
+                        let addr = format!("127.0.0.1:{port}").parse().expect("loopback addr");
+                        connect(addr, &token, &payload).await;
+                    });
+                }
+                Ok(crate::pilot::rish::RishOutput {
+                    code: 0,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    fn loop_rig() -> (tempfile::TempDir, Arc<PilotService>, Arc<LoopRunner>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runner = Arc::new(LoopRunner {
+            commands: Mutex::new(Vec::new()),
+            payload: png(120, 80),
+        });
+        let pilot = Arc::new(PilotService::with_runner(
+            dir.path(),
+            crate::pilot::rish::DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        pilot.set_status(mesa_proto::ShizukuStatus {
+            state: mesa_proto::ShizukuState::Connected,
+            uid: 2000,
+            message: String::new(),
+            rish_path: String::new(),
+            dex_path: String::new(),
+        });
+        (dir, pilot, runner)
+    }
+
+    #[tokio::test]
+    async fn capture_loop_fills_the_ring_and_stops_on_cancel() {
+        let _lock = lock_capture_tests().await;
+        let (_dir, pilot, runner) = loop_rig();
+        let ring = FrameRing::default();
+        let cancel = CancellationToken::new();
+        let handle = spawn_shizuku_capture_loop(
+            pilot,
+            ring.clone(),
+            Arc::new(Mutex::new("test".to_owned())),
+            cancel.clone(),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ring.newest().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a captured frame reaches the ring");
+        let seen = runner.commands().len();
+        assert!(seen >= 1, "the loop pulled a screencap");
+        cancel.cancel();
+        let _ = handle.await;
+        // More than one idle poll: a live loop would have captured again.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(
+            runner.commands().len(),
+            seen,
+            "a cancelled loop must not reach the runner again"
+        );
+    }
+
+    #[tokio::test]
+    async fn fresh_external_frames_suppress_shizuku_polling() {
+        let _lock = lock_capture_tests().await;
+        let (_dir, pilot, runner) = loop_rig();
+        note_external_frame();
+        let cancel = CancellationToken::new();
+        let handle = spawn_shizuku_capture_loop(
+            pilot,
+            FrameRing::default(),
+            Arc::new(Mutex::new("test".to_owned())),
+            cancel.clone(),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            runner.commands().is_empty(),
+            "fresh MediaProjection frames must suppress Shizuku polling: {:?}",
+            runner.commands()
+        );
+        cancel.cancel();
+        let _ = handle.await;
     }
 }

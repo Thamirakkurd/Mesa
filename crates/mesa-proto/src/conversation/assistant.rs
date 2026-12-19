@@ -73,6 +73,17 @@ pub enum AssistantCaptureSource {
     MediaProjection,
 }
 
+impl AssistantCaptureSource {
+    /// Whether this source polls the screen over Shizuku.
+    ///
+    /// MediaProjection-only setups never spawn the Shizuku loop; the default
+    /// (`Shizuku`) keeps the fallback available, which the loop itself
+    /// suppresses while MediaProjection frames are fresh.
+    pub fn captures_shizuku(self) -> bool {
+        matches!(self, Self::Shizuku)
+    }
+}
+
 /// Persisted assistant preferences (`app_meta["assistant_settings"]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantSettings {

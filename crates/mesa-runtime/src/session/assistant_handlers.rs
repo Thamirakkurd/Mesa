@@ -8,7 +8,9 @@ use crate::assistant::device::{screen_size_from, PilotPlannerDevice};
 use crate::assistant::model::ProviderPlannerModel;
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, SETTINGS_KEY};
+use mesa_proto::ShizukuState;
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use mesa_proto::{
     AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem, AssistantMode,
@@ -116,6 +118,31 @@ impl super::Session {
             .host_request("assistant_confirm", &payload);
     }
 
+    /// Spawn the Shizuku capture loop for the current assistant run.
+    ///
+    /// Any previous loop is cancelled first, so a restart can never leave two
+    /// loops (or an orphan) behind. The loop holds its own cancel token, which
+    /// `AssistantActor::stop` cancels on every Stop path.
+    pub(super) fn start_capture_loop(&mut self) {
+        if let Some(previous) = self.assistant.capture_cancel.take() {
+            previous.cancel();
+        }
+        let captures_shizuku = self.assistant.settings.capture_source.captures_shizuku();
+        // MediaProjection frames (when fresh) suppress Shizuku polling anyway;
+        // without Shizuku as a source there is nothing to spawn.
+        if !captures_shizuku || self.shared.pilot().status().state != ShizukuState::Connected {
+            return;
+        }
+        let token = CancellationToken::new();
+        let _loop = crate::assistant::capture::spawn_shizuku_capture_loop(
+            self.shared.pilot(),
+            crate::assistant::projection_ring().clone(),
+            std::sync::Arc::new(std::sync::Mutex::new(String::from("assistant"))),
+            token.clone(),
+        );
+        self.assistant.capture_cancel = Some(token);
+    }
+
     /// Start a run, after the disclosure gate.
     pub(super) async fn start_assistant(
         &mut self,
@@ -135,6 +162,8 @@ impl super::Session {
         }
         let cancel = self.assistant.begin(mode, backend);
         self.assistant.status.error.clear();
+        // Capture starts with the run and is cancelled by any Stop.
+        self.start_capture_loop();
         self.emit_assistant_status().await;
         self.emit(DaemonBody::AssistantTranscript {
             role: "user".to_owned(),

@@ -44,6 +44,8 @@ pub struct AssistantActor {
     pub status: AssistantStatus,
     /// Cancels the running planner task, if any.
     pub active_cancel: Option<CancellationToken>,
+    /// Cancels the background Shizuku capture loop, if one is running.
+    pub capture_cancel: Option<CancellationToken>,
     /// The risky action awaiting an answer.
     pub pending_confirm: Option<PendingConfirm>,
     /// Set once the user has denied something; further actions pause.
@@ -112,6 +114,10 @@ impl AssistantActor {
         let was_running = self.active_cancel.is_some();
         if let Some(cancel) = self.active_cancel.take() {
             cancel.cancel();
+        }
+        // Never let a background capture loop outlive the run.
+        if let Some(capture) = self.capture_cancel.take() {
+            capture.cancel();
         }
         if let Some(pending) = self.pending_confirm.take() {
             // Fail closed: an unanswered risky action is a "no".
@@ -221,5 +227,16 @@ mod tests {
         });
         assert_eq!(actor.answer_confirm("c1", false), Some(false));
         assert!(actor.denial_latch);
+    }
+
+    #[tokio::test]
+    async fn stopping_the_run_cancels_the_capture_loop() {
+        let mut actor = AssistantActor::default();
+        let _run = actor.begin(AssistantMode::Act, AssistantBackendKind::Planner);
+        let capture = CancellationToken::new();
+        actor.capture_cancel = Some(capture.clone());
+        assert!(actor.stop("Paused"));
+        assert!(capture.is_cancelled(), "the capture loop is cancelled");
+        assert!(actor.capture_cancel.is_none(), "and forgotten");
     }
 }

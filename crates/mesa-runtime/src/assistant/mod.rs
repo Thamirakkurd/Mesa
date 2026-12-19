@@ -159,6 +159,8 @@ pub fn projection_ring() -> &'static FrameRing {
 /// The thumbnail is computed synchronously here because this runs on the
 /// daemon's blocking-friendly command thread, not inside an async lock.
 pub fn push_projection_frame(jpeg: Vec<u8>, width: u32, height: u32, activity: String) -> bool {
+    // Lets the Shizuku capture loop stand down while these frames flow.
+    crate::assistant::capture::note_external_frame();
     let Ok(thumb) = FrameRing::compute_thumb_96x60(&jpeg) else {
         log::error!("cannot decode MediaProjection frame");
         return false;
