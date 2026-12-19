@@ -4,6 +4,8 @@
 //! task and is reached only through its [`CancellationToken`] and the pending
 //! confirmation channel.
 
+use crate::assistant::device::{screen_size_from, PilotPlannerDevice};
+use crate::assistant::model::ProviderPlannerModel;
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, SETTINGS_KEY};
 use tokio::sync::oneshot;
@@ -157,7 +159,72 @@ impl super::Session {
         // The planner runs on its own task, driven by the live pilot service.
         let pilot = self.shared.pilot();
         let utterance = prompt.clone();
-        crate::assistant::spawn_planner_task(pilot, mode, cancel, utterance);
+        match self.planner_model().await {
+            Ok((model, width, height)) => {
+                crate::assistant::spawn_planner_task(
+                    pilot, mode, cancel, utterance, model, width, height,
+                );
+            }
+            Err(err) => {
+                self.assistant.status.error = err;
+                self.assistant.status.running = false;
+                self.assistant.active_cancel = None;
+                self.emit_assistant_status().await;
+            }
+        }
+    }
+
+    /// Build the planner model from the active chat provider.
+    ///
+    /// Returns the model plus the screen size, or an error naming what is
+    /// missing (no chat session, no key, unreadable screen).
+    async fn planner_model(
+        &mut self,
+    ) -> Result<(Box<dyn crate::assistant::planner::PlannerModel>, i32, i32), String> {
+        // The most recent in-flight turn names the provider/model to reuse.
+        let (provider_id, model_id) = self
+            .gens
+            .values()
+            .max_by_key(|gen| gen.generation_id)
+            .map(|gen| (gen.provider_id.clone(), gen.model_id.clone()))
+            .ok_or_else(|| {
+                "Send a chat message once so the assistant knows which model to use".to_owned()
+            })?;
+        if !self.shared.has_provider_key(&provider_id) {
+            return Err(format!("No API key set for {provider_id}"));
+        }
+        let api_key = self.shared.provider_key(&provider_id).unwrap_or_default();
+        let provider = self
+            .load_provider_config(&provider_id)
+            .await
+            .ok_or_else(|| format!("Unknown provider {provider_id}"))?;
+        let request = crate::provider::GenerationRequest {
+            provider_id,
+            base_url: provider.base_url,
+            api_key,
+            model: model_id,
+            thinking: mesa_core::ThinkingLevel::Off,
+            turns: Vec::new(),
+            session_id: String::new(),
+            extra_headers: Vec::new(),
+            attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: 1,
+            quota: self.quota_settings.clone(),
+        };
+        let (adapter, routed) = crate::provider::resolve_adapter(&request)
+            .ok_or_else(|| "Unknown provider for the assistant".to_owned())?;
+        let device = PilotPlannerDevice::new(self.shared.pilot());
+        let elements = device.read_screen_elements().await;
+        let (width, height) = screen_size_from(&elements);
+        if width <= 0 || height <= 0 {
+            return Err("Cannot read the screen size".to_owned());
+        }
+        Ok((
+            Box::new(ProviderPlannerModel::new(adapter, routed)),
+            width,
+            height,
+        ))
     }
 
     /// Stop the run, fail-closing any pending confirmation.

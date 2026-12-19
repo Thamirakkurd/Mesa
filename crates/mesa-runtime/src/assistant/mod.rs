@@ -5,6 +5,7 @@ pub mod device;
 pub mod frame_ring;
 pub mod grounder;
 pub mod live;
+pub mod model;
 pub mod planner;
 
 pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop};
@@ -28,10 +29,13 @@ pub fn spawn_planner_task(
     mode: mesa_proto::AssistantMode,
     cancel: tokio_util::sync::CancellationToken,
     utterance: String,
+    model: Box<dyn planner::PlannerModel>,
+    width: i32,
+    height: i32,
 ) {
     tokio::spawn(async move {
         let device = PilotPlannerDevice::new(pilot);
-        let model = UnavailablePlannerModel;
+        let model = model;
         let ring = projection_ring();
         let ctx = crate::assistant::PlannerContext {
             mode,
@@ -39,8 +43,8 @@ pub fn spawn_planner_task(
             model: &model,
             ring: Some(ring),
             cancel,
-            width: 0,
-            height: 0,
+            width,
+            height,
             utterance: (!utterance.is_empty()).then_some(utterance.as_str()),
         };
         let mut state = crate::assistant::PlannerState::new();
@@ -50,20 +54,6 @@ pub fn spawn_planner_task(
         let status = crate::assistant::run_planner(ctx, &mut state, &mut sink).await;
         log::info!("assistant run finished: {}", status.label);
     });
-}
-
-/// Placeholder model: no provider is bound to the planner task yet, so a
-/// model turn fails cleanly instead of hanging (instant commands still run).
-struct UnavailablePlannerModel;
-
-impl planner::PlannerModel for UnavailablePlannerModel {
-    fn stream<'a>(
-        &'a self,
-        _prompt: String,
-        _on_delta: &'a mut (dyn FnMut(&str) + Send),
-    ) -> planner::BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Err("no planner model is bound".to_owned()) })
-    }
 }
 
 /// Confirmations waiting for the user's answer, keyed by confirm id.

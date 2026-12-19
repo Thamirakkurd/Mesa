@@ -105,6 +105,18 @@ pub trait PlannerModel: Send + Sync {
     ) -> BoxFuture<'a, Result<(), String>>;
 }
 
+// A boxed model is still a model: the planner is generic over the trait and
+// the session hands it a `Box<dyn PlannerModel>`.
+impl PlannerModel for Box<dyn PlannerModel> {
+    fn stream<'a>(
+        &'a self,
+        prompt: String,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        (**self).stream(prompt, on_delta)
+    }
+}
+
 /// Everything one planner run needs.
 pub struct PlannerContext<'a> {
     pub mode: AssistantMode,

@@ -231,7 +231,7 @@ impl Session {
     }
 
     /// One provider config read off the writer thread.
-    async fn load_provider_config(&self, provider_id: &str) -> Option<ProviderConfig> {
+    pub(super) async fn load_provider_config(&self, provider_id: &str) -> Option<ProviderConfig> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetProviderConfig {
             id: provider_id.to_owned(),

@@ -39,6 +39,11 @@ impl PilotPlannerDevice {
             .map_err(|err| err.to_string())
     }
 
+    /// Public element read for callers that only need the screen size.
+    pub async fn read_screen_elements(&self) -> Vec<ElementNode> {
+        PlannerDevice::elements(self).await
+    }
+
     /// Foreground activity, or an empty string when it cannot be read.
     async fn read_activity(&self) -> String {
         match self.run(apps::CURRENT_ACTIVITY_COMMAND).await {
@@ -193,6 +198,21 @@ impl PlannerDevice for PilotPlannerDevice {
                 .is_some()
         })
     }
+}
+
+/// Screen size from the UI dump root bounds (`(left, top, right, bottom)`).
+///
+/// The root node spans the display, so its right/bottom edges are the size.
+pub fn screen_size_from(elements: &[ElementNode]) -> (i32, i32) {
+    elements
+        .iter()
+        .map(|element| {
+            (
+                element.cx * 2 + element.width,
+                element.cy * 2 + element.height,
+            )
+        })
+        .fold((0, 0), |(w, h), (ew, eh)| (w.max(ew), h.max(eh)))
 }
 
 /// Text of a dialog/sheet/alert surrounding the elements, if the screen has one.
