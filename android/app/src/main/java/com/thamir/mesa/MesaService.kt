@@ -180,7 +180,7 @@ class MesaService : Service() {
         if (instance === this) instance = null
         AssistantAudioShim.stopAll()
         AssistantTtsShim.shutdown()
-        ScreenCaptureShim.stop()
+        ScreenCaptureShim.stop(this)
         AssistantDrawOverlay.get(this).hide()
         AssistantDockOverlay.get(this).hide()
         PilotOverlay.hide(this)
@@ -263,7 +263,7 @@ class MesaService : Service() {
             "assistant_tts_speak" -> AssistantTtsShim.speak(this, payload)
             "assistant_tts_stop" -> AssistantTtsShim.stop()
             "assistant_capture_stop" -> {
-                ScreenCaptureShim.stop()
+                ScreenCaptureShim.stop(this)
                 setProjectionActive(false)
             }
             // Base64: the host channel is String-only, so raw bytes would be
@@ -624,7 +624,6 @@ class MesaService : Service() {
         @Volatile
         var liveRunActive = false
 
-        @Volatile
         @Volatile
         var running = false
         @Volatile
