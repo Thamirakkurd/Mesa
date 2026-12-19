@@ -1,9 +1,12 @@
 //! Live voice/vision backends.
 
 pub mod agent;
+pub mod factory;
 pub mod gemini_duplex;
 pub mod gemini_live;
 pub mod openai_realtime;
+pub mod runner;
+pub mod session;
 pub mod socket;
 pub mod tools;
 pub mod traits;

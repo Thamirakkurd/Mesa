@@ -48,6 +48,8 @@ pub struct AssistantActor {
     pub active_cancel: Option<CancellationToken>,
     /// Cancels the background Shizuku capture loop, if one is running.
     pub capture_cancel: Option<CancellationToken>,
+    /// The live backend for this run, when the run is a live one.
+    pub live: Option<crate::assistant::live::session::LiveSession>,
     /// The risky action awaiting an answer.
     pub pending_confirm: Option<PendingConfirm>,
     /// Set once the user has denied something; further actions pause.
@@ -120,6 +122,10 @@ impl AssistantActor {
         // Never let a background capture loop outlive the run.
         if let Some(capture) = self.capture_cancel.take() {
             capture.cancel();
+        }
+        // Closing the live backend stops audio; `Close` cancels its tasks.
+        if let Some(mut live) = self.live.take() {
+            live.close();
         }
         if let Some(pending) = self.pending_confirm.take() {
             // Fail closed: an unanswered risky action is a "no".

@@ -5,6 +5,7 @@
 //! confirmation channel.
 
 use crate::assistant::device::{screen_size_from, PilotPlannerDevice};
+use crate::assistant::live::agent::AgentAction;
 use crate::assistant::model::ProviderPlannerModel;
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, SETTINGS_KEY};
@@ -16,6 +17,38 @@ use mesa_proto::{
     AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem, AssistantMode,
     AssistantSettings, ClientBody, DaemonBody,
 };
+
+/// One thing the live agent produced.
+///
+/// Audio is the only high-rate variant: it is base64 because the host
+/// channel is String-only (raw bytes would be corrupted by UTF-16), and
+/// the Kotlin shim decodes it before queueing playback.
+pub enum LiveAction {
+    /// Play this audio now (24 kHz PCM16).
+    Audio(Vec<u8>),
+    /// Drop queued audio (barge-in, stop, spoken stop).
+    FlushAudio,
+    /// Show this text in the transcript.
+    Transcript { role: &'static str, text: String },
+    /// The user said stop.
+    SpokenStop,
+}
+
+impl From<AgentAction> for LiveAction {
+    fn from(action: AgentAction) -> Self {
+        match action {
+            AgentAction::Audio(pcm) => Self::Audio(pcm),
+            AgentAction::FlushAudio => Self::FlushAudio,
+            AgentAction::Transcript { role, text } => Self::Transcript { role, text },
+            // Tool results already went back to the model inside the agent.
+            AgentAction::ToolResult { .. } => Self::Transcript {
+                role: "tool",
+                text: String::new(),
+            },
+            AgentAction::SpokenStop => Self::SpokenStop,
+        }
+    }
+}
 
 impl super::Session {
     /// Route every assistant command.
@@ -156,6 +189,17 @@ impl super::Session {
             self.emit_assistant_status().await;
             return;
         }
+        // Refuse a live start before any microphone or capture work happens.
+        // Only whether a key exists is consulted here; the key itself never
+        // leaves the provider vault except into the backend's endpoint.
+        let settings = self.assistant.settings.clone();
+        let has_key = |id: &str| self.shared.provider_key(id).is_some();
+        if let Err(refusal) = crate::assistant::live::factory::check(backend, &settings, has_key) {
+            self.assistant.status.error = refusal.message(backend);
+            self.assistant.status.running = false;
+            self.emit_assistant_status().await;
+            return;
+        }
         if self.assistant.is_running() {
             // A second start replaces the first: stop it cleanly.
             self.stop_assistant().await;
@@ -169,18 +213,18 @@ impl super::Session {
             final_turn: true,
         })
         .await;
-        // The planner task itself is spawned by the assistant runtime; the
-        // session only keeps its cancel handle so any Stop can end it.
-        // Live backends get their key from the provider vault; a missing key
-        // is reported instead of silently starting a deaf session.
+        // A live run connects the backend first: nothing (mic, capture,
+        // overlay) starts unless the socket is actually up.
         if backend != AssistantBackendKind::Planner {
-            let vendor = backend.vendor();
-            if self.shared.provider_key(vendor).is_none() {
-                self.assistant.status.error = format!("No API key for {vendor}");
-                self.assistant.status.running = false;
-                self.assistant.active_cancel = None;
-                self.emit_assistant_status().await;
-                return;
+            match self.start_live(backend, cancel.clone()).await {
+                Ok(()) => return,
+                Err(err) => {
+                    self.assistant.status.error = err;
+                    self.assistant.status.running = false;
+                    self.assistant.active_cancel = None;
+                    self.emit_assistant_status().await;
+                    return;
+                }
             }
         }
         // The planner runs on its own task, driven by the live pilot service.
@@ -201,6 +245,115 @@ impl super::Session {
                 self.assistant.active_cancel = None;
                 self.emit_assistant_status().await;
             }
+        }
+    }
+
+    /// Connect, spawn and start a live backend.
+    ///
+    /// Order matters and is the whole point: connect first, and only then
+    /// announce `assistant_audio_start` (so the microphone never opens for a
+    /// backend that failed), start capture, and begin pumping actions.
+    async fn start_live(
+        &mut self,
+        backend: AssistantBackendKind,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
+        let required = crate::assistant::live::factory::requirement(backend)
+            .ok_or_else(|| "not a live backend".to_owned())?;
+        let key = self.shared.provider_key(required.key);
+        let Some(mut live_backend) =
+            crate::assistant::live::factory::backend(backend, key.as_deref())
+        else {
+            return Err(crate::assistant::live::factory::LiveRefusal::MissingKey.message(backend));
+        };
+        live_backend
+            .connect()
+            .await
+            .map_err(|err| format!("could not connect: {err}"))?;
+        // Connected: now the microphone may open.
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_audio_start", "");
+        self.start_capture_loop();
+        let pilot = self.shared.pilot();
+        // The live tool surface parses commands on the real pixel grid.
+        let device = crate::assistant::device::PilotPlannerDevice::new(pilot.clone());
+        let (width, height) = screen_size_from(&device.read_screen_elements().await);
+        let tools = std::sync::Arc::new(crate::assistant::live::runner::SessionLiveTools {
+            width,
+            height,
+            grounder: std::sync::Arc::new(tokio::sync::RwLock::new(std::mem::take(
+                &mut self.assistant.grounder,
+            ))),
+            device: std::sync::Arc::new(device),
+            pilot: pilot.clone(),
+            cancel: cancel.clone(),
+        });
+        let live = crate::assistant::live::session::LiveSession::spawn(live_backend, tools, cancel);
+        self.assistant.live = Some(live);
+        self.assistant.status.label = "Listening".to_owned();
+        self.emit_assistant_status().await;
+        Ok(())
+    }
+
+    /// Drain everything the live agent has produced so far.
+    ///
+    /// Called from the session tick, so the pump never blocks the loop: audio
+    /// goes out immediately, a spoken stop tears the run down like the Stop
+    /// button, and transcripts land in the chat.
+    pub(super) async fn pump_live_actions(&mut self) {
+        // Collect first so the borrow of `self.assistant.live` ends before
+        // anything below needs `&mut self` (transcripts, stop).
+        let mut actions = Vec::new();
+        let mut closed = false;
+        if let Some(live) = self.assistant.live.as_mut() {
+            while let Some(action) = live.try_next_action() {
+                actions.push(action);
+            }
+            // The agent cancels this token when the backend reports `Closed`
+            // or a fatal error, so a closed session tears down like a Stop.
+            closed = live.is_closed();
+        }
+        let mut stop = false;
+        let mut flushed = false;
+        for action in actions {
+            match LiveAction::from(action) {
+                LiveAction::Audio(pcm) => {
+                    use base64::{engine::general_purpose::STANDARD, Engine as _};
+                    let _ = self
+                        .shared
+                        .transport
+                        .host_request("assistant_audio_out", &STANDARD.encode(pcm));
+                }
+                LiveAction::FlushAudio => {
+                    if !flushed {
+                        flushed = true;
+                        let _ = self
+                            .shared
+                            .transport
+                            .host_request("assistant_audio_flush", "");
+                    }
+                }
+                LiveAction::Transcript { role, text } => {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    self.emit(DaemonBody::AssistantTranscript {
+                        role: role.to_owned(),
+                        text,
+                        final_turn: true,
+                    })
+                    .await;
+                }
+                LiveAction::SpokenStop => stop = true,
+            }
+        }
+        if closed {
+            stop = true;
+        }
+        if stop {
+            self.stop_assistant().await;
         }
     }
 
@@ -267,7 +420,16 @@ impl super::Session {
 
     /// Stop the run, fail-closing any pending confirmation.
     pub(super) async fn stop_assistant(&mut self) {
+        let was_live = self.assistant.live.is_some();
         let was_running = self.assistant.stop("Paused");
+        // A live run owns the microphone: close it first so no audio arrives
+        // after the backend is gone.
+        if was_live {
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_audio_stop", "");
+        }
         // Every Stop surface (button, tile, spoken stop) lands here: clear the
         // annotations and the confirmation card on the overlay too, not just
         // in the UI stream.
@@ -343,7 +505,15 @@ impl super::Session {
         if !self.assistant.is_running() {
             return;
         }
-        crate::assistant::send_audio(pcm);
+        // A live run consumes audio itself; the planner path uses the static
+        // queue. Microphone audio is dropped silently when no live session is
+        // active, never buffered.
+        match self.assistant.live.as_ref() {
+            Some(live) => {
+                live.feed_audio(pcm);
+            }
+            None => crate::assistant::send_audio(pcm),
+        }
     }
 
     /// One MediaProjection frame; pushed into the shared ring.
@@ -352,6 +522,10 @@ impl super::Session {
             return;
         }
         let activity = self.assistant.status.label.clone();
+        // A live backend sees frames directly; the ring always gets them.
+        if let Some(live) = self.assistant.live.as_ref() {
+            live.feed_frame(jpeg.clone(), width, height);
+        }
         crate::assistant::push_projection_frame(jpeg, width, height, activity);
     }
 
@@ -384,6 +558,10 @@ impl super::Session {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use tokio_util::sync::CancellationToken;
+
     use crate::session::assistant_ops::{AssistantActor, StartRefusal};
 
     #[test]
@@ -398,5 +576,100 @@ mod tests {
             StartRefusal::ProviderNotDisclosed("google".to_owned())
         );
         assert!(refusal.message().contains("google"));
+    }
+
+    /// A session over a recording transport and a fake rish runner.
+    fn live_rig() -> (
+        crate::session::Session,
+        Arc<crate::transport::RecordingTransport>,
+        tempfile::TempDir,
+    ) {
+        use std::sync::mpsc as std_mpsc;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = Arc::new(crate::transport::RecordingTransport::new());
+        let shared = Arc::new(crate::shared::Shared::new(
+            transport.clone(),
+            dir.path().to_path_buf(),
+        ));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = tokio::sync::mpsc::channel(64);
+        let session = crate::session::Session::new(shared, writer_tx, outbound_tx);
+        (session, transport, dir)
+    }
+
+    #[tokio::test]
+    async fn a_live_start_without_a_key_is_refused_before_anything_starts() {
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, transport, _dir) = live_rig();
+        session.assistant.settings.disclosure_accepted = true;
+        session.assistant.settings.disclosed_providers = vec!["google".to_owned()];
+        // No key is configured in this rig.
+        session
+            .start_assistant(
+                AssistantMode::Act,
+                AssistantBackendKind::GeminiLive1,
+                "hi".to_owned(),
+            )
+            .await;
+        let requests = transport.host_requests();
+        assert!(
+            !requests
+                .iter()
+                .any(|(kind, _)| kind == "assistant_audio_start"),
+            "the microphone must not open for a refused start: {requests:?}"
+        );
+        assert!(!session.assistant.is_running());
+        assert!(session.assistant.capture_cancel.is_none());
+        assert!(session.assistant.live.is_none());
+        assert!(session.assistant.status.error.contains("Gemini"));
+    }
+
+    #[tokio::test]
+    async fn a_live_start_without_disclosure_is_refused() {
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, transport, _dir) = live_rig();
+        session.assistant.settings.disclosure_accepted = false;
+        session
+            .start_assistant(
+                AssistantMode::Act,
+                AssistantBackendKind::OpenAiRealtime,
+                "hi".to_owned(),
+            )
+            .await;
+        let requests = transport.host_requests();
+        assert!(!requests
+            .iter()
+            .any(|(kind, _)| kind == "assistant_audio_start"));
+        assert!(!session.assistant.is_running());
+    }
+
+    #[tokio::test]
+    async fn stopping_a_run_closes_the_live_session_and_the_microphone() {
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, transport, _dir) = live_rig();
+        session.assistant.settings.disclosure_accepted = true;
+        session.assistant.settings.disclosed_providers = vec!["google".to_owned()];
+        // A live session that never connected: only its teardown matters here.
+        let token = CancellationToken::new();
+        session
+            .assistant
+            .begin(AssistantMode::Act, AssistantBackendKind::GeminiLive1);
+        session.assistant.capture_cancel = Some(token.clone());
+        session.stop_assistant().await;
+        assert!(token.is_cancelled(), "capture must stop with the run");
+        assert!(session.assistant.capture_cancel.is_none());
+        assert!(!session.assistant.is_running());
+        assert!(
+            transport
+                .host_requests()
+                .iter()
+                .any(|(kind, _)| kind == "assistant_draw"),
+            "the overlay is cleared on Stop"
+        );
     }
 }

@@ -235,6 +235,63 @@ impl<T> Outbox<T> {
     }
 }
 
+// A boxed backend is a backend: the factory returns `Box<dyn LiveBackend>`
+// and the session's generic `LiveSession::spawn` takes it as-is.
+impl LiveBackend for Box<dyn LiveBackend> {
+    fn name(&self) -> &'static str {
+        self.as_ref().name()
+    }
+
+    fn max_fps(&self) -> f32 {
+        self.as_ref().max_fps()
+    }
+
+    fn full_duplex(&self) -> bool {
+        self.as_ref().full_duplex()
+    }
+
+    fn prefers_crops(&self) -> bool {
+        self.as_ref().prefers_crops()
+    }
+
+    fn connect(&mut self) -> BoxFuture<'_, Result<(), String>> {
+        self.as_mut().connect()
+    }
+
+    fn send_audio(&mut self, pcm_16k: Vec<u8>) -> BoxFuture<'_, Result<(), String>> {
+        self.as_mut().send_audio(pcm_16k)
+    }
+
+    fn send_frame(
+        &mut self,
+        jpeg: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        self.as_mut().send_frame(jpeg, width, height)
+    }
+
+    fn send_text(&mut self, text: String) -> BoxFuture<'_, Result<(), String>> {
+        self.as_mut().send_text(text)
+    }
+
+    fn send_tool_result(
+        &mut self,
+        call_id: String,
+        output: String,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        self.as_mut().send_tool_result(call_id, output)
+    }
+
+    fn take_events(&mut self) -> Vec<LiveEvent> {
+        self.as_mut().take_events()
+    }
+
+    fn close(&mut self) -> BoxFuture<'_, ()> {
+        self.as_mut().close()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
