@@ -86,6 +86,41 @@ impl PilotPlannerDevice {
             Err(err) => ExecOutcome::Failed(err),
         }
     }
+
+    /// Resolve `open <target>` to real shell commands.
+    ///
+    /// URLs go to the VIEW intent, package ids straight to `monkey`, and
+    /// friendly names through the built-in map first, then a `pm list packages`
+    /// search. An unresolvable name is a clear failure, never a silent no-op.
+    async fn open_commands(&self, target: &str) -> Result<Vec<String>, String> {
+        let target = target.trim();
+        if target.is_empty() {
+            return Err("open: empty target".to_owned());
+        }
+        if apps::looks_like_url(target) {
+            return apps::view_url_command(target).map(|command| vec![command]);
+        }
+        let installed = |package: String| {
+            apps::launch_app_command(&package, None, None).map(|command| vec![command])
+        };
+        if apps::looks_like_package(target) {
+            return installed(target.to_owned());
+        }
+        if let Some(package) = apps::known_app_package(target) {
+            return installed(package.to_owned());
+        }
+        let listing = self
+            .run(apps::LIST_PACKAGES_COMMAND)
+            .await
+            .unwrap_or_default();
+        let packages = apps::parse_packages(&listing, None);
+        match apps::best_package_match(&packages, target) {
+            Some(package) => installed(package),
+            None => Err(format!(
+                "Could not find an installed app matching '{target}'."
+            )),
+        }
+    }
 }
 
 impl PlannerDevice for PilotPlannerDevice {
@@ -153,6 +188,10 @@ impl PlannerDevice for PilotPlannerDevice {
                 AssistantCmd::PressKey { key } => input::press_key_repeat_command(key, 1, None)
                     .map(|c| vec![c])
                     .unwrap_or_default(),
+                AssistantCmd::Open { target } => match self.open_commands(target).await {
+                    Ok(commands) => commands,
+                    Err(err) => return ExecOutcome::Failed(err),
+                },
                 // Element/target forms are resolved by the planner before they
                 // reach here; anything else has no device action.
                 _ => Vec::new(),
@@ -237,7 +276,118 @@ fn dialog_text_of(elements: &[UiElement]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tempfile::TempDir;
+    use tokio_util::sync::CancellationToken;
+
     use super::*;
+    use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
+
+    /// Records every shell command the device adapter issues.
+    #[derive(Default)]
+    struct RecordingRunner {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl RecordingRunner {
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl RishRunner for RecordingRunner {
+        fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+            Box::pin(async move {
+                self.calls.lock().expect("calls").push(cmd.to_owned());
+                let stdout: Vec<u8> = if cmd == "pm list packages" {
+                    b"package:com.google.android.youtube\npackage:com.spotify.music\n".to_vec()
+                } else {
+                    Vec::new()
+                };
+                Ok(RishOutput {
+                    code: 0,
+                    stdout,
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    fn rig() -> (PilotPlannerDevice, Arc<RecordingRunner>, TempDir) {
+        let dir = TempDir::new().expect("temp dir");
+        let runner = Arc::new(RecordingRunner::default());
+        let pilot = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        (PilotPlannerDevice::new(pilot), runner, dir)
+    }
+
+    #[tokio::test]
+    async fn act_mode_resolves_youtube_and_launches_it() {
+        let (device, runner, _dir) = rig();
+        let outcome = device
+            .execute(AssistantCmd::Open {
+                target: "YouTube".to_owned(),
+            })
+            .await;
+        assert!(
+            !matches!(outcome, ExecOutcome::Failed(_)),
+            "open YouTube must not fail: {outcome:?}"
+        );
+        let calls = runner.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.contains("com.google.android.youtube")),
+            "YouTube must resolve to its real package: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call.contains("monkey -p YouTube")),
+            "the friendly name must never reach monkey: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_app_lists_packages_and_reports_when_missing() {
+        let (device, runner, _dir) = rig();
+        // Installed: matched through `pm list packages`.
+        device
+            .execute(AssistantCmd::Open {
+                target: "Spotify".to_owned(),
+            })
+            .await;
+        assert!(runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("com.spotify.music")));
+        // Not installed: a clear message, never a silent no-op.
+        let outcome = device
+            .execute(AssistantCmd::Open {
+                target: "Zzznothing".to_owned(),
+            })
+            .await;
+        match outcome {
+            ExecOutcome::Failed(message) => {
+                assert!(message.contains("Could not find an installed app matching 'Zzznothing'"))
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn urls_open_through_the_view_intent() {
+        let (device, runner, _dir) = rig();
+        device
+            .execute(AssistantCmd::Open {
+                target: "https://example.com/watch?v=1".to_owned(),
+            })
+            .await;
+        assert!(runner.calls().iter().any(|call| call
+            == "am start -a android.intent.action.VIEW -d 'https://example.com/watch?v=1'"));
+    }
 
     fn element(class_name: &str, text: &str) -> UiElement {
         UiElement {

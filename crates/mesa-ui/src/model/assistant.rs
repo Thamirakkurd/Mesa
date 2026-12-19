@@ -107,6 +107,13 @@ impl AssistantUiState {
         self.settings.capture_source
     }
 
+    /// Drop a stale error after the user changes Model, Backend or accepts a
+    /// disclosure, so "No key for Gemini" cannot outlive the pick that raised
+    /// it.
+    pub fn clear_error(&mut self) {
+        self.status.error.clear();
+    }
+
     /// One-line status for the dock.
     pub fn status_line(&self) -> String {
         if !self.status.error.is_empty() {
@@ -187,6 +194,20 @@ mod tests {
         assert!(state.can_start());
         state.settings.backend = AssistantBackendKind::GeminiLiveDuplex1;
         assert!(!state.can_start(), "google is still undisclosed");
+    }
+
+    #[test]
+    fn changing_the_pick_clears_a_stale_error() {
+        let mut state = AssistantUiState::default();
+        state.apply_status(AssistantStatus {
+            running: false,
+            label: "Listening".to_owned(),
+            error: "No key for Gemini".to_owned(),
+            ..AssistantStatus::default()
+        });
+        assert_eq!(state.status_line(), "No key for Gemini");
+        state.clear_error();
+        assert_eq!(state.status_line(), "Listening");
     }
 
     #[test]

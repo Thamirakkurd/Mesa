@@ -75,6 +75,9 @@ impl MesaDaemon {
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
         let shared = Arc::new(Shared::new(transport, data_dir));
+        // The Assistant planner runs detached from the session loop; hand it
+        // the transport so a finished task can always report to the dock.
+        crate::assistant::install_transport(shared.transport.clone());
         // Seed the HUD before the store moves to the writer thread. Kotlin
         // re-forwards the same record on every cold start; the timestamp gate
         // in `record_os_exit_reason` keeps it from being persisted twice.

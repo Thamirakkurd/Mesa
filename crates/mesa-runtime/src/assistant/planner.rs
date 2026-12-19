@@ -166,6 +166,20 @@ impl PlannerState {
         self.supports_vision
     }
 
+    /// Whether the next turn can be planned from the live UI tree alone.
+    ///
+    /// A text-only model never receives the screenshot, so there is nothing to
+    /// wait for; a vision model still waits for a frame to settle.
+    pub fn plans_from_text(&self) -> bool {
+        self.plans_from_text_with(true)
+    }
+
+    /// As [`Self::plans_from_text`], for a caller that knows whether a UI tree
+    /// is actually available.
+    pub fn plans_from_text_with(&self, has_ui_tree: bool) -> bool {
+        plans_from_text_only(self.supports_vision, has_ui_tree)
+    }
+
     /// Remember that the model cannot take images for the rest of the run.
     pub fn disable_vision(&mut self) {
         self.supports_vision = false;
@@ -230,6 +244,17 @@ pub fn looks_like_image_rejection(err: &str) -> bool {
             || lower.contains("multimodal")
             || lower.contains("jpeg")
             || lower.contains("content type"))
+}
+
+/// Whether a turn can be planned from the UI tree alone, without waiting for
+/// a screenshot.
+///
+/// Text-only models (local GGUF, DeepSeek, CLI harnesses) never receive the
+/// image, so blocking on the frame ring would only add a timeout before the
+/// same text-only prompt. When a screenshot-capable model is used the frame is
+/// still awaited for a short settle window.
+fn plans_from_text_only(supports_vision: bool, has_ui_tree: bool) -> bool {
+    !supports_vision && has_ui_tree
 }
 
 pub fn build_prompt(
@@ -306,6 +331,16 @@ pub async fn run_planner(
                 // Fully handled without a model, so the run ends here.
                 TurnResult::Continue(_) => finish(status, "Done"),
             };
+        }
+    } else if let Some(cmd) = instant_command(&ctx, state).await {
+        // Guide mode must never silently swallow "open YouTube": say why it
+        // did nothing and go back to listening.
+        let parsed = parse_command_line(&cmd, ctx.width, ctx.height, CoordSpace::Pixels)
+            .ok()
+            .flatten();
+        if parsed.as_ref().is_some_and(|cmd| cmd.is_acting()) {
+            on_event(PlannerEvent::Finished(GUIDE_MODE_REFUSAL.to_owned()));
+            return finish(status, "Listening");
         }
     }
     for turn in 1..=max_turns(ctx.mode) {
@@ -467,6 +502,13 @@ async fn stream_turn(
     stream_result.map(|()| collected)
 }
 
+/// What the dock says when a run ends back at Listening without a summary.
+pub const LISTENING_FALLBACK: &str = "Listening - no reply was produced. Send the task again.";
+
+/// Shown when Guide mode is asked to act: it points and explains, nothing more.
+pub const GUIDE_MODE_REFUSAL: &str =
+    "Guide mode only points and explains - switch Mode to Act to perform actions.";
+
 /// What one turn's line batch produced.
 enum TurnResult {
     Done,
@@ -503,7 +545,7 @@ async fn dispatch_lines(
         // Guide mode never injects input, whatever the model wrote.
         if ctx.mode == AssistantMode::Guide && cmd.is_acting() {
             note.push_str(&format!("Guide mode cannot run {line:?}.\n"));
-            on_event(PlannerEvent::Notice("Guide mode cannot act".to_owned()));
+            on_event(PlannerEvent::Notice(GUIDE_MODE_REFUSAL.to_owned()));
             continue;
         }
         if let AssistantCmd::Say { text } = &cmd {
@@ -577,7 +619,7 @@ async fn dispatch_lines(
             ExecOutcome::Denied => return TurnResult::Denied,
             ExecOutcome::Failed(err) => {
                 note.push_str(&format!("Action failed: {err}\n"));
-                on_event(PlannerEvent::Notice(err));
+                on_event(PlannerEvent::Notice(format!("Action failed: {err}")));
             }
         }
     }
@@ -834,6 +876,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guide_mode_explains_instead_of_silently_dropping_open() {
+        let device = MockDevice::new(vec![node(1, "Button", "YouTube")]);
+        let model = MockModel::new(["done \"nothing to do\"\n"]);
+        let cancel = CancellationToken::new();
+        let ctx = PlannerContext {
+            mode: AssistantMode::Guide,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel,
+            width: 1080,
+            height: 2400,
+            utterance: Some("open YouTube"),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let status = run_planner(ctx, &mut state, &mut sink).await;
+        assert!(device.executed().is_empty(), "Guide must never launch apps");
+        // The user always gets an answer: never a silent return to Listening.
+        assert!(
+            events.iter().any(
+                |event| matches!(event, PlannerEvent::Finished(text) if text == GUIDE_MODE_REFUSAL)
+            ),
+            "guide mode must explain why nothing happened: {events:?}"
+        );
+        assert_eq!(status.label, "Listening");
+    }
+
+    #[tokio::test]
     async fn guide_mode_refuses_acting_lines() {
         let device = MockDevice::new(vec![node(1, "Button", "Send")]);
         let model =
@@ -1027,5 +1099,21 @@ mod tests {
         assert_eq!(max_turns(AssistantMode::Guide), 3);
         assert_eq!(max_turns(AssistantMode::DryRun), 6);
         assert_eq!(max_turns(AssistantMode::Act), 10);
+    }
+
+    #[test]
+    fn text_only_models_plan_without_waiting_for_a_screenshot() {
+        // Local GGUF / DeepSeek / CLI harnesses get the UI tree only.
+        assert!(plans_from_text_only(false, true));
+        // A vision model keeps the frame path.
+        assert!(!plans_from_text_only(true, true));
+        // Without a UI tree there is nothing to plan from, so the frame is
+        // still awaited even for a text-only model.
+        assert!(!plans_from_text_only(false, false));
+        let mut state = PlannerState::new();
+        assert!(!state.plans_from_text(), "vision is on by default");
+        state.disable_vision();
+        assert!(state.plans_from_text());
+        assert!(!state.plans_from_text_with(false));
     }
 }

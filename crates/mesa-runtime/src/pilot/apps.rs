@@ -23,6 +23,92 @@ pub fn valid_package(package: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_')
 }
 
+/// Common Android packages for friendly app names the user is likely to say.
+///
+/// Keys are lowercase and matched case-insensitively against the spoken name
+/// (`"YouTube"`, `"Play Store"`, ...); values are real package ids. Anything
+/// not listed falls back to a `pm list packages` substring search.
+pub const KNOWN_APP_PACKAGES: &[(&str, &str)] = &[
+    ("youtube", "com.google.android.youtube"),
+    ("youtube music", "com.google.android.apps.youtube.music"),
+    ("settings", "com.android.settings"),
+    ("chrome", "com.android.chrome"),
+    ("whatsapp", "com.whatsapp"),
+    ("telegram", "org.telegram.messenger"),
+    ("instagram", "com.instagram.android"),
+    ("camera", "com.android.camera"),
+    ("files", "com.google.android.documentsui"),
+    ("play store", "com.android.vending"),
+    ("gmail", "com.google.android.gm"),
+    ("maps", "com.google.android.apps.maps"),
+    ("calculator", "com.google.android.calculator"),
+];
+
+/// The package a spoken app name maps to, when it is a well-known app.
+pub fn known_app_package(name: &str) -> Option<&'static str> {
+    let name = name.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    KNOWN_APP_PACKAGES
+        .iter()
+        .find(|(app, _)| *app == name)
+        .map(|(_, package)| *package)
+}
+
+/// Whether `target` is already a package id (`com.google.android.youtube`)
+/// rather than a human app name (`"YouTube"`).
+pub fn looks_like_package(target: &str) -> bool {
+    let target = target.trim();
+    !target.contains(' ') && target.contains('.') && valid_package(target)
+}
+
+/// Whether `target` is a web URL to hand to the VIEW intent.
+pub fn looks_like_url(target: &str) -> bool {
+    let target = target.trim().to_ascii_lowercase();
+    target.starts_with("http://") || target.starts_with("https://")
+}
+
+/// Best installed package matching a friendly app name.
+///
+/// Tries the whole name, then each word of it, as a case-insensitive
+/// substring of the package id. Ties prefer the shortest package id, so the
+/// app itself wins over a plugin of it (`com.spotify.music` over
+/// `com.spotify.music.widget`).
+pub fn best_package_match(packages: &[String], name: &str) -> Option<String> {
+    let name = name.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let mut needles: Vec<String> = vec![name.clone()];
+    needles.extend(
+        name.split_whitespace()
+            .filter(|word| word.len() >= 3 && *word != name)
+            .map(str::to_owned),
+    );
+    for needle in needles {
+        let hit = packages
+            .iter()
+            .filter(|package| package.to_ascii_lowercase().contains(&needle))
+            .min_by_key(|package| package.len());
+        if let Some(package) = hit {
+            return Some(package.clone());
+        }
+    }
+    None
+}
+
+/// `am start -a android.intent.action.VIEW -d <url>` for a web link.
+pub fn view_url_command(url: &str) -> Result<String, String> {
+    if !looks_like_url(url) {
+        return Err(format!("not a web URL: {url}"));
+    }
+    Ok(format!(
+        "am start -a android.intent.action.VIEW -d {}",
+        shell_quote(url.trim())
+    ))
+}
+
 /// Trim and validate a package name.
 fn require_package(package: &str) -> Result<&str, String> {
     let package = package.trim();
@@ -331,6 +417,9 @@ pub fn force_stop_command(package: &str) -> Result<String, String> {
     Ok(format!("am force-stop {}", shell_quote(package)))
 }
 
+/// `pm list packages`; filtering happens in Rust via [`parse_packages`].
+pub const LIST_PACKAGES_COMMAND: &str = "pm list packages";
+
 /// Parse `pm list packages` output, filtering in Rust (never in the shell).
 pub fn parse_packages(output: &str, filter: Option<&str>) -> Vec<String> {
     let filter = filter
@@ -441,13 +530,14 @@ pub fn log_output(output: &RishOutput) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_log, crash_only_command, dumpsys_package_command, force_stop_command,
-        install_apk_stdin_command, install_apk_stdin_command_at, install_staged_command,
-        install_staging_path, is_update_incompatible, launch_app_command, log_output,
-        parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
-        parse_pids, parse_resumed_activity, pidof_command, return_to_mesa_command,
-        return_to_mesa_component, uninstall_command, valid_package, validate_apk_path,
-        watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
+        best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
+        force_stop_command, install_apk_stdin_command, install_apk_stdin_command_at,
+        install_staged_command, install_staging_path, is_update_incompatible, known_app_package,
+        launch_app_command, log_output, looks_like_package, looks_like_url, parse_dumpsys_version,
+        parse_incompatible_package, parse_installed_package, parse_packages, parse_pids,
+        parse_resumed_activity, pidof_command, return_to_mesa_command, return_to_mesa_component,
+        uninstall_command, valid_package, validate_apk_path, view_url_command, watch_logs_command,
+        CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
     };
     use crate::pilot::rish::RishOutput;
     use crate::util::shell::shell_quote;
@@ -747,5 +837,54 @@ mod tests {
             &text[text.len().saturating_sub(60)..]
         );
         assert!(text.contains("5000 lines total"), "{:.200}", text);
+    }
+
+    #[test]
+    fn friendly_names_map_to_real_packages() {
+        assert_eq!(
+            known_app_package("YouTube"),
+            Some("com.google.android.youtube")
+        );
+        assert_eq!(
+            known_app_package("  settings "),
+            Some("com.android.settings")
+        );
+        assert_eq!(known_app_package("Play Store"), Some("com.android.vending"));
+        assert_eq!(known_app_package("WhatsApp"), Some("com.whatsapp"));
+        assert_eq!(known_app_package("Zzz"), None);
+        assert!(!looks_like_package("YouTube"));
+        assert!(looks_like_package("com.google.android.youtube"));
+        assert!(looks_like_url("https://youtube.com"));
+        assert!(!looks_like_url("youtube.com"));
+    }
+
+    #[test]
+    fn best_package_match_prefers_the_shortest_hit() {
+        let installed = vec![
+            "com.spotify.music".to_owned(),
+            "com.spotify.music.widget".to_owned(),
+            "com.android.settings".to_owned(),
+        ];
+        assert_eq!(
+            best_package_match(&installed, "Spotify").as_deref(),
+            Some("com.spotify.music")
+        );
+        assert_eq!(
+            best_package_match(&installed, "Settings").as_deref(),
+            Some("com.android.settings")
+        );
+        assert_eq!(best_package_match(&installed, "Nope"), None);
+    }
+
+    #[test]
+    fn view_url_command_quotes_the_url() {
+        assert_eq!(
+            view_url_command("https://example.com/a b").expect("url"),
+            format!(
+                "am start -a android.intent.action.VIEW -d {}",
+                shell_quote("https://example.com/a b")
+            )
+        );
+        assert!(view_url_command("YouTube").is_err());
     }
 }

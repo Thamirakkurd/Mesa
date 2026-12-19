@@ -44,12 +44,16 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     let can_start = state.can_start();
     // The vendors the current pick still needs consent for. When the user
     // switches to another cloud provider the sheet re-shows the consent card
-    // for it instead of letting Start stall.
+    // for it instead of letting Start stall. The id comes from the same helper
+    // the start gate uses, so consent can never be recorded for a vendor the
+    // daemon does not check.
     let pending_vendors: Vec<String> =
         mesa_proto::required_disclosed_providers(&state.settings, "")
             .into_iter()
             .filter(|vendor| !state.settings.disclosed_providers.contains(vendor))
             .collect();
+    let pending_allowed =
+        mesa_proto::assistant_provider_disclosure_id(&state.settings, &pending_vendors.join(", "));
     let running = state.status.running;
     let mut task_text = use_signal(String::new);
     let status_line = state.status_line();
@@ -109,15 +113,17 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                         div { class: "assistant-disclosure",
                             FieldLabel { text: "New provider".to_owned() }
                             p { class: "menu-note",
-                                "The model you picked is hosted by {pending_vendors.join(\", \")}. \\\n                                 Your screen text, typed tasks and voice still go to it while the \\\n                                 assistant runs."
+                                "The model you picked is hosted by {pending_allowed}. \
+                                 Your screen text, typed tasks and voice still go to it while the \
+                                 assistant runs."
                             }
                             button {
                                 class: "btn primary",
                                 r#type: "button",
                                 onclick: move |_| bridge::send_body(ClientBody::AcceptAssistantDisclosure {
-                                    providers: DATA_RECEIVERS.iter().map(|(id, _)| (*id).to_owned()).collect(),
+                                    providers: pending_vendors.clone(),
                                 }),
-                                "I understand - allow {pending_vendors.join(\", \")}"
+                                "I understand - allow {pending_allowed}"
                             }
                         }
                     }
@@ -369,7 +375,7 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
 /// pair means "follow the active chat session", which the daemon resolves.
 #[allow(clippy::too_many_arguments)]
 fn send_settings(
-    app: Signal<AppModel>,
+    mut app: Signal<AppModel>,
     mode: AssistantMode,
     backend: AssistantBackendKind,
     capture: AssistantCaptureSource,
@@ -386,6 +392,13 @@ fn send_settings(
     settings.confirmations = confirmations;
     settings.provider_id = provider_id;
     settings.model_id = model_id;
+    // Changing Model/Backend invalidates whatever error the previous pick
+    // raised ("No key for Gemini"), so drop it before the daemon echoes the
+    // new status back.
+    {
+        let mut model = app.write();
+        model.assistant.clear_error();
+    }
     bridge::send_body(ClientBody::SetAssistantSettings(settings));
 }
 

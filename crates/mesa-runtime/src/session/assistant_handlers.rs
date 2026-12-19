@@ -6,7 +6,7 @@
 
 use crate::assistant::device::{screen_size_from, PilotPlannerDevice};
 use crate::assistant::live::agent::AgentAction;
-use crate::assistant::model::ProviderPlannerModel;
+use crate::assistant::model::{CliPlannerModel, ProviderPlannerModel};
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, SETTINGS_KEY};
 use mesa_proto::ShizukuState;
@@ -587,6 +587,9 @@ impl super::Session {
         if crate::provider::is_local_provider(provider_id) {
             return self.local_llm_settings.model.clone();
         }
+        if let Some(harness) = crate::assistant::model::harness_for_provider(provider_id) {
+            return crate::assistant::model::default_harness_model(harness);
+        }
         provider_id.to_owned()
     }
 
@@ -606,21 +609,68 @@ impl super::Session {
     async fn planner_model(
         &mut self,
     ) -> Result<(Box<dyn crate::assistant::planner::PlannerModel>, i32, i32), String> {
-        let (adapter, routed) = self.routed_chat_request().await?;
-        // Tiers 2/3 reuse the same routed request; without a key they stay off.
-        if let Some(grounding) = Self::grounding_client(&routed) {
-            self.assistant.grounder.set_grounding(Some(grounding));
-        }
+        let (provider_id, model_id) = self.resolve_assistant_model()?;
         let device = PilotPlannerDevice::new(self.shared.pilot());
         let elements = device.read_screen_elements().await;
         // Unknown size is survivable (Listening can still accept a task and
         // retry later); a missing model or key is not, so those stay errors.
         let (width, height) = screen_size_from(&elements);
+
+        // CLI harnesses authenticate inside the signed-in PRoot CLI, so they
+        // are planned by the harness launcher and never need an HTTP key.
+        if let Some(harness) = crate::assistant::model::harness_for_provider(&provider_id) {
+            let launcher = self
+                .shared
+                .launcher()
+                .ok_or_else(|| "The terminal is not available for the CLI harness".to_owned())?;
+            let model =
+                CliPlannerModel::new(harness, launcher, Some(self.shared.pilot()), model_id)
+                    .with_workspace(None, None);
+            return Ok((Box::new(model), width, height));
+        }
+
+        // A local GGUF pick with no reachable llama-server would otherwise wait
+        // out the whole generation timeout and answer nothing: start it when a
+        // model is installed and explain the failure on the first task (never
+        // refuse to listen, so the dock still opens and the reason is visible).
+        if crate::provider::is_local_provider(&provider_id) {
+            if let Err(err) = self.ensure_local_llm_for_assistant().await {
+                self.assistant.status.error = err;
+            }
+        }
+
+        let (adapter, routed) = self.routed_chat_request().await?;
+        // Tiers 2/3 reuse the same routed request; without a key they stay off.
+        if let Some(grounding) = Self::grounding_client(&routed) {
+            self.assistant.grounder.set_grounding(Some(grounding));
+        }
         Ok((
             Box::new(ProviderPlannerModel::new(adapter, routed)),
             width,
             height,
         ))
+    }
+
+    /// Start `llama-server` for the Assistant's local pick, or explain why not.
+    async fn ensure_local_llm_for_assistant(&mut self) -> Result<(), String> {
+        let service = self.shared.local_llm();
+        if service.is_running() {
+            self.touch_local_llm();
+            return Ok(());
+        }
+        let (provider_id, model_id) = self.resolve_assistant_model()?;
+        let Some(model_file) = self.resolve_local_model(&model_id) else {
+            return Err(format!(
+                "No local GGUF model is installed for {provider_id}. Download one in Settings → Local Models."
+            ));
+        };
+        let ensure = self.local_llm_ensure(model_file).ok_or_else(|| {
+            "Local LLM server is not running. Start it in Settings → Local Models.".to_owned()
+        })?;
+        ensure
+            .ensure()
+            .await
+            .map_err(|err| format!("Local LLM server could not start: {err}"))
     }
 
     /// Stop the run, fail-closing any pending confirmation.
@@ -671,6 +721,12 @@ impl super::Session {
             final_turn: true,
         })
         .await;
+        // Announce the task straight away: the dock must leave "Listening"
+        // for "Thinking" even if the model is slow or never answers.
+        self.assistant.status.running = true;
+        self.assistant.status.label = "Thinking".to_owned();
+        self.assistant.status.error.clear();
+        self.emit_assistant_status().await;
     }
 
     /// Answer a risky-action confirmation.
@@ -745,6 +801,9 @@ impl super::Session {
         self.assistant.settings = settings;
         self.assistant.status.mode = self.assistant.settings.mode;
         self.assistant.status.backend = self.assistant.settings.backend;
+        // The pick just changed: a stale refusal ("No key for Gemini") would
+        // otherwise outlive the backend/model it was raised for.
+        self.assistant.status.error.clear();
         let json = self.assistant.settings_json();
         self.conv(ConvCmd::SetMeta {
             key: SETTINGS_KEY.to_owned(),
@@ -756,9 +815,19 @@ impl super::Session {
     }
 
     /// Record an accepted disclosure.
+    ///
+    /// Vendors are merged, never replaced, so consenting to a new provider
+    /// keeps the earlier ones valid. Both the session's cached settings and
+    /// the live [`AssistantActor`] are updated, then the merged blob is
+    /// persisted and pushed back to the UI.
     async fn accept_assistant_disclosure(&mut self, providers: Vec<String>) {
+        let merged = mesa_proto::merge_disclosed_providers(
+            &self.assistant.settings.disclosed_providers,
+            &providers,
+        );
+        self.assistant.settings.disclosed_providers = merged;
         self.assistant.settings.disclosure_accepted = true;
-        self.assistant.settings.disclosed_providers = providers;
+        self.assistant.status.error = String::new();
         let json = self.assistant.settings_json();
         self.conv(ConvCmd::SetMeta {
             key: SETTINGS_KEY.to_owned(),
@@ -766,6 +835,7 @@ impl super::Session {
         });
         self.emit_setting_patch(SETTINGS_KEY, json).await;
         self.send_app_snapshot().await;
+        self.emit_assistant_status().await;
     }
 }
 
@@ -881,6 +951,58 @@ mod tests {
         assert!(!session.assistant.is_running());
     }
 
+    #[tokio::test]
+    async fn sending_a_task_announces_thinking_and_echoes_it() {
+        use mesa_proto::{AssistantBackendKind, AssistantMode, DaemonBody};
+
+        let (mut session, mut outbound, _dir) = live_rig_with_outbound();
+        session
+            .assistant
+            .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+        session.assistant.settings.mode = AssistantMode::Act;
+        session.assistant.settings.backend = AssistantBackendKind::Planner;
+
+        session.send_assistant_text("open YouTube".to_owned()).await;
+        let bodies = drain_bodies(&mut outbound);
+
+        // The user's line is echoed so it shows up in Recent.
+        assert!(
+            bodies.iter().any(|body| matches!(
+                body,
+                DaemonBody::AssistantTranscript { role, text, .. }
+                    if role == "user" && text == "open YouTube"
+            )),
+            "the task must be echoed: {bodies:?}"
+        );
+        // The dock leaves Listening immediately.
+        assert_eq!(session.assistant.status.label, "Thinking");
+        assert!(session.assistant.status.running);
+        assert!(bodies.iter().any(|body| matches!(
+            body,
+            DaemonBody::AssistantStatus(status) if status.label == "Thinking"
+        )));
+        // The text reaches the planner queue, not the void.
+        let queued = crate::assistant::take_user_texts();
+        assert!(
+            queued.iter().any(|text| text == "open YouTube"),
+            "{queued:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sending_a_task_while_stopped_explains_instead_of_dropping_it() {
+        use mesa_proto::DaemonBody;
+
+        let (mut session, mut outbound, _dir) = live_rig_with_outbound();
+        session.send_assistant_text("open YouTube".to_owned()).await;
+        let bodies = drain_bodies(&mut outbound);
+        assert!(bodies.iter().any(|body| matches!(
+            body,
+            DaemonBody::Notice(notice) if !notice.ok && notice.scope == "assistant"
+        )));
+        assert_eq!(session.assistant.status.error, "Assistant is not running");
+    }
+
     /// Drain everything a session emitted, decoded back into daemon bodies.
     fn drain_bodies(
         outbound: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
@@ -936,6 +1058,52 @@ mod tests {
             "the snapshot must carry the accepted disclosure, not the default"
         );
         assert_eq!(snapshot_settings.disclosed_providers, ["openai"]);
+    }
+
+    #[tokio::test]
+    async fn accepting_a_second_provider_merges_and_unlocks_start() {
+        use mesa_proto::{AssistantBackendKind, AssistantSettings};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        session.assistant.settings = AssistantSettings {
+            backend: AssistantBackendKind::Planner,
+            provider_id: "opencode".to_owned(),
+            disclosure_accepted: false,
+            ..AssistantSettings::default()
+        };
+        session
+            .accept_assistant_disclosure(vec!["opencode".to_owned()])
+            .await;
+        // Switching to the CLI harness must not revoke the earlier consent.
+        session.assistant.settings.provider_id = "cli-agy".to_owned();
+        session
+            .accept_assistant_disclosure(vec!["cli-agy".to_owned()])
+            .await;
+
+        assert_eq!(
+            session.assistant.settings.disclosed_providers,
+            ["opencode", "cli-agy"]
+        );
+        assert!(session.assistant.settings.disclosure_accepted);
+        // Both picks now pass the gate the daemon uses on Start.
+        for provider in ["opencode", "cli-agy"] {
+            session.assistant.settings.provider_id = provider.to_owned();
+            assert_eq!(
+                session
+                    .assistant
+                    .check_disclosure(AssistantBackendKind::Planner, ""),
+                Ok(()),
+                "{provider} must be startable after its disclosure"
+            );
+        }
+        // Accepting the same vendor twice does not duplicate it.
+        session
+            .accept_assistant_disclosure(vec!["cli-agy".to_owned(), "cli-agy".to_owned()])
+            .await;
+        assert_eq!(
+            session.assistant.settings.disclosed_providers,
+            ["opencode", "cli-agy"]
+        );
     }
 
     #[tokio::test]

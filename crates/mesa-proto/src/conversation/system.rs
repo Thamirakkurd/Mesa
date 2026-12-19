@@ -215,6 +215,9 @@ pub struct QuotaSettings {
     #[serde(default = "default_tool_output_cap_bytes")]
     pub tool_output_cap_bytes: u32,
     /// Tool turns kept verbatim; older results replay as one-line digests.
+    /// `0` is NOT "off": it means "keep only the newest tool turn", because
+    /// `apply_tool_digest` enforces `keep.max(1)` so a tool result that just
+    /// executed is always delivered verbatim. Values pass through unchanged.
     #[serde(default = "default_digest_after_tool_turns")]
     pub digest_after_tool_turns: u32,
     /// Use a prompt-derived commit message instead of the deterministic
@@ -243,7 +246,11 @@ impl Default for QuotaSettings {
 
 impl QuotaSettings {
     /// Clamp the tool-output cap into its supported range; other fields pass
-    /// through verbatim (zero prune/digest keeps are meaningful). The
+    /// through verbatim, since zero prune keeps and zero digest keeps are
+    /// meaningful. `digest_after_tool_turns == 0` is NOT "digesting off": it
+    /// means "keep only the newest tool turn", matching the runtime's
+    /// `apply_tool_digest(turns, keep)`, which enforces `keep.max(1)` so the
+    /// just-executed tool result always reaches the model verbatim. The
     /// tool-loop cap normalizes `0` to the default and clamps the rest.
     pub fn normalized(mut self) -> Self {
         self.tool_output_cap_bytes = self

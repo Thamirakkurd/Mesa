@@ -153,6 +153,36 @@ pub fn assistant_vendor_for(provider_id: &str) -> &str {
     }
 }
 
+/// Merge freshly accepted vendors into an existing disclosure list.
+///
+/// Appends each provider (trimmed, empty entries skipped) that is not already
+/// present, so accepting a new vendor never revokes consent for older ones.
+pub fn merge_disclosed_providers(existing: &[String], incoming: &[String]) -> Vec<String> {
+    let mut merged: Vec<String> = existing.to_vec();
+    for provider in incoming {
+        let provider = provider.trim();
+        if !provider.is_empty() && !merged.iter().any(|seen| seen == provider) {
+            merged.push(provider.to_owned());
+        }
+    }
+    merged
+}
+
+/// The vendor id the consent button must send for the current pick.
+///
+/// Both the sheet's "New provider" button and the start gate go through this
+/// helper, so the id the user accepted is exactly the id checked in
+/// `check_disclosure`. Local vendors need no consent and yield `""`.
+pub fn assistant_provider_disclosure_id(
+    settings: &AssistantSettings,
+    fallback_provider_id: &str,
+) -> String {
+    required_disclosed_providers(settings, fallback_provider_id)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
 /// Vendors that must be disclosed before an Assistant run may start.
 ///
 /// The live backend's vendor always comes first; a Planner run adds the

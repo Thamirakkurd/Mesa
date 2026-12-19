@@ -110,8 +110,11 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
     fun updateStatus(label: String, modeLabel: String, running: Boolean) {
         status = label
         mode = modeLabel
-        active = running || showing
-        if (running) show() else hide()
+        active = running
+        // A finished task keeps its final line on screen instead of vanishing:
+        // only an idle "Listening" with no error hides the dock.
+        val idle = !running && label.startsWith("Listening") && !label.contains("error", true)
+        if (idle && !typing) hide() else show()
         main.post { view?.invalidate() }
     }
 
@@ -265,6 +268,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         private var dotPhase = 0f
 
         private val pill = RectF()
+        private val modeRect = RectF()
         private val micRect = RectF()
         private val typeRect = RectF()
         private val stopRect = RectF()
@@ -300,34 +304,53 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             canvas.drawCircle(52f, 65f, 16f, paint)
             paint.alpha = 255
 
-            // Status line + mode badge.
-            text.color = Color.WHITE
-            canvas.drawText(status.take(38), 92f, 76f, text)
-            paint.color = Color.parseColor("#2A2B29")
-            canvas.drawRoundRect(RectF(500f, 34f, 560f, 96f), 16f, 16f, paint)
+            // Right-hand controls are fixed, so they are laid out first and
+            // everything else shares the space that is left: the badge grows
+            // leftwards from the type button and the status line ellipsizes
+            // into whatever remains. This keeps "Guide" from ever colliding
+            // with "T" on a narrow pill.
+            typeRect.set(568f, 34f, 600f, 96f)
+            micRect.set(608f, 34f, 672f, 96f)
+            stopRect.set(680f, 34f, 744f, 96f)
+
+            // Mode badge, sized to its label.
             text.color = Color.parseColor("#8AA27F")
             text.textSize = 26f
-            canvas.drawText(mode, 512f, 74f, text)
+            val modeText = modeLabel()
+            val modeTextWidth = text.measureText(modeText)
+            val modeWidth = maxOf(60f, modeTextWidth + 28f)
+            modeRect.set(typeRect.left - 8f - modeWidth, 34f, typeRect.left - 8f, 96f)
+            paint.color = Color.parseColor("#2A2B29")
+            canvas.drawRoundRect(modeRect, 16f, 16f, paint)
+            canvas.drawText(modeText, modeRect.centerX() - modeTextWidth / 2f, 74f, text)
+
+            // Status line fills the gap between the dot and the badge.
+            text.color = Color.WHITE
             text.textSize = 30f
+            val statusLeft = 92f
+            val statusRight = modeRect.left - 12f
+            canvas.drawText(
+                ellipsize(status, statusRight - statusLeft),
+                statusLeft,
+                76f,
+                text,
+            )
 
             // Type button: focuses the inline input for a text task.
-            typeRect.set(568f, 34f, 600f, 96f)
             paint.color = if (typing) Color.parseColor("#8AA27F") else Color.parseColor("#2A2B29")
             canvas.drawRoundRect(typeRect, 16f, 16f, paint)
             text.color = if (typing) Color.parseColor("#1E1F1D") else Color.WHITE
             text.textSize = 24f
-            canvas.drawText("T", 578f, 74f, text)
+            canvas.drawText("T", typeRect.centerX() - text.measureText("T") / 2f, 74f, text)
             text.textSize = 30f
 
             // Mic toggle.
-            micRect.set(608f, 34f, 672f, 96f)
             paint.color = if (micOn) Color.parseColor("#8AA27F") else Color.parseColor("#2A2B29")
             canvas.drawRoundRect(micRect, 16f, 16f, paint)
             text.color = if (micOn) Color.parseColor("#1E1F1D") else Color.WHITE
             canvas.drawText(if (micOn) "\u25CF" else "\u25CB", 628f, 76f, text)
 
             // Stop button.
-            stopRect.set(680f, 34f, 744f, 96f)
             paint.color = Color.parseColor("#E5574C")
             canvas.drawRoundRect(stopRect, 16f, 16f, paint)
             paint.color = Color.WHITE
@@ -362,6 +385,27 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             val left = ((card.countdown - elapsed) / card.countdown).coerceIn(0f, 1f)
             paint.color = Color.parseColor("#E5574C")
             canvas.drawRect(24f, cardTop + 186f, 24f + 712f * left, cardTop + 194f, paint)
+        }
+
+        private fun modeLabel(): String {
+            // Mirror AssistantMode::label so the badge and the dock's status
+            // payload agree: Guide / Dry / Act.
+            return when {
+                mode.equals("DryRun", ignoreCase = true) || mode.equals("Dry", ignoreCase = true) ->
+                    "Dry"
+                mode.equals("Act", ignoreCase = true) -> "Act"
+                else -> "Guide"
+            }
+        }
+
+        /** Shorten `value` with an ellipsis so it fits in `width` at 30f. */
+        private fun ellipsize(value: String, width: Float): String {
+            if (text.measureText(value) <= width) return value
+            var end = value.length
+            while (end > 1 && text.measureText(value.substring(0, end) + "\u2026") > width) {
+                end -= 1
+            }
+            return value.substring(0, end) + "\u2026"
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {

@@ -46,6 +46,10 @@ fn local_gguf_is_a_known_keyless_provider() {
     ));
     assert!(!super::provider_needs_api_key("custom"));
     assert!(super::provider_needs_api_key("anthropic"));
+    // CLI harnesses authenticate inside their own signed-in CLI.
+    for harness in super::HARNESS_PROVIDER_IDS {
+        assert!(!super::provider_needs_api_key(harness), "{harness}");
+    }
     assert_eq!(super::LOCAL_LLM_PORT, 9931);
     assert_eq!(super::LOCAL_LLM_BASE_URL, "http://127.0.0.1:9931/v1");
 }

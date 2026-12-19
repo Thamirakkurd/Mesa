@@ -9,12 +9,15 @@ pub mod live;
 pub mod model;
 pub mod planner;
 
+use std::sync::{Arc, Mutex};
+
 pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop};
 pub use device::PilotPlannerDevice;
 pub use frame_ring::{FrameRing, ScreenFrame};
 pub use grounder::{match_fuzzy, ui_element_to_node, Grounder};
 pub use planner::{
-    run_planner, PlannerContext, PlannerEvent, PlannerState, SETTLE_TIMEOUT, WALL_CAP,
+    run_planner, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL,
+    LISTENING_FALLBACK, SETTLE_TIMEOUT, WALL_CAP,
 };
 #[cfg(test)]
 mod mod_tests;
@@ -49,13 +52,73 @@ pub fn spawn_planner_task(
             utterance: (!utterance.is_empty()).then_some(utterance.as_str()),
         };
         let mut state = crate::assistant::PlannerState::new();
+        // Every event reaches Android over the host bridge, so `Recent` and
+        // the dock always show what happened: a task can never end silently.
+        let mut said = String::new();
         let mut sink = |event: crate::assistant::PlannerEvent| {
             log::debug!("assistant event: {event:?}");
+            match event {
+                crate::assistant::PlannerEvent::Say(text)
+                | crate::assistant::PlannerEvent::Notice(text)
+                | crate::assistant::PlannerEvent::Finished(text) => {
+                    if !text.is_empty() {
+                        if !said.is_empty() {
+                            said.push(' ');
+                        }
+                        said.push_str(&text);
+                    }
+                }
+                _ => {}
+            }
         };
+        let mode = ctx.mode.label();
         let status = crate::assistant::run_planner(ctx, &mut state, &mut sink).await;
         log::info!("assistant run finished: {}", status.label);
+        // The dock may be the only surface the user sees, so the final line is
+        // pushed to it as well: the summary when there is one, otherwise the
+        // status (and its error) that explains why the run stopped.
+        let summary = if !said.trim().is_empty() {
+            said.trim().to_owned()
+        } else if !status.error.trim().is_empty() {
+            status.error.trim().to_owned()
+        } else if status.label == "Listening" {
+            crate::assistant::LISTENING_FALLBACK.to_owned()
+        } else {
+            status.label.clone()
+        };
+        let mut request = serde_json::Map::new();
+        request.insert("label".to_owned(), status.label.clone().into());
+        request.insert("text".to_owned(), summary.clone().into());
+        if !status.error.trim().is_empty() {
+            request.insert("error".to_owned(), status.error.clone().into());
+        }
+        // `assistant_status` is the channel the dock already listens on:
+        // "<label>\t<mode>\t<running>". The summary rides along as the label
+        // so a finished task stays readable instead of blinking away.
+        let payload = format!("{summary}\t{mode}\t0");
+        if let Some(transport) = transport() {
+            let _ = transport.host_request("assistant_status", &payload);
+        }
     });
 }
+
+/// Transport handle for the detached planner task.
+///
+/// The planner runs outside the session loop, so it needs its own way to push
+/// a final status line to the dock. `install_transport` is called once at
+/// daemon start.
+pub fn install_transport(transport: Arc<dyn crate::transport::Transport>) {
+    if let Ok(mut slot) = TRANSPORT.lock() {
+        *slot = Some(transport);
+    }
+}
+
+/// The installed transport, if the daemon has started.
+fn transport() -> Option<Arc<dyn crate::transport::Transport>> {
+    TRANSPORT.lock().ok().and_then(|slot| slot.clone())
+}
+
+static TRANSPORT: Mutex<Option<Arc<dyn crate::transport::Transport>>> = Mutex::new(None);
 
 /// Confirmations waiting for the user's answer, keyed by confirm id.
 ///

@@ -76,7 +76,12 @@ pub const LOCAL_LLM_PORT: u16 = 9931;
 /// Custom OpenAI-compatible endpoints and the keyless local GGUF runtime are
 /// the only exemptions; every other built-in provider must have a key.
 pub fn provider_needs_api_key(provider_id: &str) -> bool {
-    provider_id != "custom" && provider_id != LOCAL_GGUF_PROVIDER_ID
+    // Keyless picks: `custom` may point at any endpoint, the local GGUF server
+    // is loopback-only, and the CLI harnesses authenticate inside their own
+    // signed-in CLI.
+    provider_id != "custom"
+        && provider_id != LOCAL_GGUF_PROVIDER_ID
+        && !is_harness_provider(provider_id)
 }
 
 /// Provider ids used by the hosted CLI harnesses in chat sessions.
