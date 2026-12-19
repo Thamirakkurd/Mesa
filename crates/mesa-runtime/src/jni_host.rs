@@ -9,7 +9,7 @@
 
 use std::panic::AssertUnwindSafe;
 
-use jni::objects::{JClass, JString};
+use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -346,7 +346,7 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantAudioIn(
         Ok(Ok(true)) => JNI_TRUE,
         Ok(Ok(false)) => JNI_FALSE,
         Ok(Err(err)) => {
-            take_exception(&mut env);
+            clear_exc(&mut env);
             log::error!("nativeAssistantAudioIn failed: {err}");
             JNI_FALSE
         }
@@ -383,7 +383,7 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantFrame(
         Ok(Ok(true)) => JNI_TRUE,
         Ok(Ok(false)) => JNI_FALSE,
         Ok(Err(err)) => {
-            take_exception(&mut env);
+            clear_exc(&mut env);
             log::error!("nativeAssistantFrame failed: {err}");
             JNI_FALSE
         }
