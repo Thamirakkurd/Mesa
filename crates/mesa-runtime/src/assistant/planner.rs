@@ -1253,8 +1253,11 @@ mod tests {
             vec![0xff, 0xd8, 0xff],
             1080,
             2400,
-            vec![1; (crate::assistant::frame_ring::THUMB_WIDTH
-                * crate::assistant::frame_ring::THUMB_HEIGHT) as usize],
+            vec![
+                1;
+                (crate::assistant::frame_ring::THUMB_WIDTH
+                    * crate::assistant::frame_ring::THUMB_HEIGHT) as usize
+            ],
             "com.example/.Main".to_owned(),
         );
         let model = RejectingModel {
