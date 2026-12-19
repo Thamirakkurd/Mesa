@@ -20,6 +20,24 @@ use crate::pilot::{apps, PilotService};
 /// Host-side bound for a UI dump (the device side is `timeout 6`).
 pub const UI_DUMP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Whether a launcher command's output reports a failure despite exit code 0.
+///
+/// `am start` and `monkey` print `Error: Activity not started` /
+/// `No activities found` and still exit successfully, so the text decides.
+pub fn launch_output_failed(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    [
+        "error:",
+        "no activities found",
+        "activity not started",
+        "exception",
+        "unable to resolve intent",
+        "does not exist",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
 /// [`PlannerDevice`] backed by the live pilot service.
 pub struct PilotPlannerDevice {
     pilot: Arc<PilotService>,
@@ -80,8 +98,15 @@ impl PilotPlannerDevice {
     }
 
     /// Run one input command, mapping success to [`ExecOutcome`].
+    ///
+    /// A zero exit code is not enough: `am` and `monkey` report failures like
+    /// `Error: Activity not started` on stdout while still exiting 0, so the
+    /// output is checked for the known error markers too.
     async fn run_action(&self, command: String) -> ExecOutcome {
         match self.run(&command).await {
+            Ok(output) if launch_output_failed(&output) => {
+                ExecOutcome::Failed(output.trim().to_owned())
+            }
             Ok(_) => ExecOutcome::Executed,
             Err(err) => ExecOutcome::Failed(err),
         }
@@ -89,9 +114,11 @@ impl PilotPlannerDevice {
 
     /// Resolve `open <target>` to real shell commands.
     ///
-    /// URLs go to the VIEW intent, package ids straight to `monkey`, and
-    /// friendly names through the built-in map first, then a `pm list packages`
-    /// search. An unresolvable name is a clear failure, never a silent no-op.
+    /// URLs go to the VIEW intent, package ids straight to the launcher, and
+    /// friendly names through the curated alias map first (a label search over
+    /// `pm list packages` matched `com.facebook.orca` for "Facebook"), then the
+    /// installed-launcher listing. An unresolvable name is a clear failure,
+    /// never a silent no-op.
     async fn open_commands(&self, target: &str) -> Result<Vec<String>, String> {
         let target = target.trim();
         if target.is_empty() {
@@ -100,25 +127,41 @@ impl PilotPlannerDevice {
         if apps::looks_like_url(target) {
             return apps::view_url_command(target).map(|command| vec![command]);
         }
-        let installed = |package: String| {
-            apps::launch_app_command(&package, None, None).map(|command| vec![command])
-        };
-        if apps::looks_like_package(target) {
-            return installed(target.to_owned());
-        }
-        if let Some(package) = apps::known_app_package(target) {
-            return installed(package.to_owned());
-        }
         let listing = self
             .run(apps::LIST_PACKAGES_COMMAND)
             .await
             .unwrap_or_default();
         let packages = apps::parse_packages(&listing, None);
-        match apps::best_package_match(&packages, target) {
-            Some(package) => installed(package),
-            None => Err(format!(
-                "Could not find an installed app matching '{target}'."
-            )),
+        // The host's PackageManager knows the real launcher labels, so its
+        // answer wins when it finds one, but only if it is really installed.
+        let host_hit = self.resolve_app_on_host(target).await;
+        let package = match host_hit {
+            Some(package) if packages.iter().any(|installed| installed == &package) => package,
+            _ => apps::resolve_open_target(target, &packages)?,
+        };
+        apps::launch_app_command(&package, None, None).map(|command| vec![command])
+    }
+
+    /// Ask the host `PackageManager` for the launcher package of `target`.
+    ///
+    /// The request is fire-and-forget (the host answers asynchronously), so the
+    /// answer comes back through [`apps::complete_label_lookup`]; a slow or
+    /// absent host simply times out and the caller falls back to the curated
+    /// map. Nothing is launched from a guess.
+    async fn resolve_app_on_host(&self, target: &str) -> Option<String> {
+        let receiver = apps::register_label_lookup(target);
+        let request = format!("{} {target}", apps::RESOLVE_APP_HOST_REQUEST);
+        if self.run(&request).await.is_err() {
+            apps::forget_label_lookup(target);
+            return None;
+        }
+        match tokio::time::timeout(apps::LABEL_LOOKUP_TIMEOUT, receiver).await {
+            Ok(Ok(package)) if apps::looks_like_package(&package) => Some(package),
+            Ok(_) => None,
+            Err(_) => {
+                apps::forget_label_lookup(target);
+                None
+            }
         }
     }
 }
@@ -301,7 +344,13 @@ mod tests {
             Box::pin(async move {
                 self.calls.lock().expect("calls").push(cmd.to_owned());
                 let stdout: Vec<u8> = if cmd == "pm list packages" {
-                    b"package:com.google.android.youtube\npackage:com.spotify.music\n".to_vec()
+                    b"package:com.google.android.youtube\n\
+                      package:com.spotify.music\n\
+                      package:com.facebook.katana\n\
+                      package:com.facebook.orca\n\
+                      package:com.twitter.android\n\
+                      package:com.zhiliaoapp.musically\n"
+                        .to_vec()
                 } else {
                     Vec::new()
                 };
@@ -371,9 +420,63 @@ mod tests {
             .await;
         match outcome {
             ExecOutcome::Failed(message) => {
-                assert!(message.contains("Could not find an installed app matching 'Zzznothing'"))
+                assert!(message.contains("App 'Zzznothing' is not installed."))
             }
             other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn facebook_opens_katana_not_messenger() {
+        let (device, runner, _dir) = rig();
+        let outcome = device
+            .execute(AssistantCmd::Open {
+                target: "Facebook".to_owned(),
+            })
+            .await;
+        assert!(
+            !matches!(outcome, ExecOutcome::Failed(_)),
+            "open Facebook must not fail: {outcome:?}"
+        );
+        let calls = runner.calls();
+        let launch = calls
+            .iter()
+            .find(|call| call.contains("am start"))
+            .unwrap_or_else(|| panic!("Facebook must launch something: {calls:?}"));
+        assert!(
+            launch.contains("com.facebook.katana"),
+            "Facebook must launch com.facebook.katana: {calls:?}"
+        );
+        assert!(
+            !launch.contains("com.facebook.orca"),
+            "Facebook must never launch Messenger: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn x_and_tiktok_launch_their_real_packages() {
+        let (device, runner, _dir) = rig();
+        for (target, package) in [
+            ("X", "com.twitter.android"),
+            ("TikTok", "com.zhiliaoapp.musically"),
+        ] {
+            let outcome = device
+                .execute(AssistantCmd::Open {
+                    target: target.to_owned(),
+                })
+                .await;
+            assert!(
+                !matches!(outcome, ExecOutcome::Failed(_)),
+                "open {target} must not fail: {outcome:?}"
+            );
+            assert!(
+                runner
+                    .calls()
+                    .iter()
+                    .any(|call| call.contains(package) && call.contains("am start")),
+                "open {target} must launch {package}: {:?}",
+                runner.calls()
+            );
         }
     }
 

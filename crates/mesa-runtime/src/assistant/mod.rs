@@ -8,6 +8,7 @@ pub mod grounding;
 pub mod live;
 pub mod model;
 pub mod planner;
+pub mod voice;
 
 use std::sync::{Arc, Mutex};
 
@@ -92,6 +93,7 @@ pub fn spawn_planner_task(
             let mut sink = |event: crate::assistant::PlannerEvent| {
                 log::debug!("assistant event: {event:?}");
                 use crate::assistant::PlannerEvent as E;
+                let final_turn = matches!(event, E::Finished(_) | E::Done(_));
                 let text = match event {
                     E::Reply(text)
                     | E::Say(text)
@@ -103,17 +105,20 @@ pub fn spawn_planner_task(
                 // `say` and `done` report the same words twice (once for the
                 // transcript, once for the run), so adjacent repeats collapse.
                 if !text.is_empty() && said.last() != Some(&text) {
-                    said.push(text);
+                    said.push(text.clone());
+                }
+                // Every reply, notice and finish also lands in the sheet's
+                // `Recent` list, so a run is never silent there.
+                if !text.is_empty() {
+                    push_transcript(&text, final_turn);
                 }
             };
             let outcome = crate::assistant::run_planner(ctx, &mut state, &mut sink).await;
-            let status = outcome.status();
-            // One guaranteed transition after every task: the dock leaves
-            // "Thinking" and comes back to "Listening" whatever the ending was
-            // (done, prose, refusal, error, turn limit), so it can never hang
-            // there. Both surfaces are updated: the daemon frame for the
-            // sheet, and the dock's own `assistant_dock_status` channel.
-            push_status(&status, mode_label, &said.join(" "));
+            // One guaranteed transition after every task: the dock and the
+            // sheet both leave "Thinking" whatever the ending was (done, prose,
+            // refusal, error, turn limit), so they can never disagree.
+            let (status, summary) = outcome.end_status();
+            push_status(&status, mode_label, &summary);
             if !outcome.keeps_listening() {
                 break;
             }
@@ -170,7 +175,7 @@ fn push_status(status: &mesa_proto::AssistantStatus, mode: &str, said: &str) {
     };
     let mut request = serde_json::Map::new();
     request.insert("label".to_owned(), status.label.clone().into());
-    request.insert("text".to_owned(), summary.into());
+    request.insert("text".to_owned(), summary.clone().into());
     if !status.error.trim().is_empty() {
         request.insert("error".to_owned(), status.error.clone().into());
     }
@@ -183,6 +188,48 @@ fn push_status(status: &mesa_proto::AssistantStatus, mode: &str, said: &str) {
         "assistant_status",
         &format!("{}\t{mode}\t{running}", status.label),
     );
+    // The sheet gets the same words as the dock, so its status line can never
+    // stay on `Thinking` while the dock already says `Done`.
+    push_status_body(status, &summary);
+}
+
+/// Push the sheet's `AssistantStatus` frame for the dock's current state.
+fn push_status_body(status: &mesa_proto::AssistantStatus, summary: &str) {
+    let Some(transport) = transport() else {
+        return;
+    };
+    let body = mesa_proto::DaemonBody::AssistantStatus(mesa_proto::AssistantStatus {
+        running: status.running,
+        label: status.label.clone(),
+        mode: status.mode,
+        backend: status.backend,
+        error: if status.error.trim().is_empty() {
+            summary.to_owned()
+        } else {
+            status.error.clone()
+        },
+    });
+    if let Ok(payload) = serde_json::to_string(&body) {
+        let _ = transport.host_request("daemon_body", &payload);
+    }
+}
+
+/// Push one assistant line into the sheet's `Recent` list.
+///
+/// The daemon frame is what the sheet renders, so a run's reply, its notices
+/// and its ending all appear there, not only on the floating dock.
+fn push_transcript(text: &str, final_turn: bool) {
+    let Some(transport) = transport() else {
+        return;
+    };
+    let body = mesa_proto::DaemonBody::AssistantTranscript {
+        role: "assistant".to_owned(),
+        text: text.trim().to_owned(),
+        final_turn,
+    };
+    if let Ok(payload) = serde_json::to_string(&body) {
+        let _ = transport.host_request("daemon_body", &payload);
+    }
 }
 
 /// Transport handle for the detached planner task.

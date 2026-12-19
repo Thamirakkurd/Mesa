@@ -8,6 +8,8 @@ use mesa_proto::{AssistantBackendKind, AssistantMode, AssistantSettings, Assista
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::assistant::voice::VoiceCapture;
+
 /// SQLite `app_meta` key holding the JSON settings blob.
 pub const SETTINGS_KEY: &str = "assistant_settings";
 
@@ -56,6 +58,19 @@ pub struct AssistantActor {
     pub denial_latch: bool,
     /// Microphone toggle from the dock.
     pub mic: bool,
+    /// The in-flight push-to-talk recording, when the mic is actually open.
+    pub capture: Option<VoiceCapture>,
+}
+
+/// What a finished recording should be transcribed into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceOutcome {
+    /// The recording was sent to a transcriber and produced this text.
+    Text(String),
+    /// Nothing usable was recorded.
+    Silent,
+    /// Transcription failed for this reason.
+    Failed(String),
 }
 
 impl AssistantActor {
@@ -159,6 +174,33 @@ impl AssistantActor {
             self.denial_latch = true;
         }
         Some(approved)
+    }
+
+    /// Whether the microphone is actually recording right now.
+    pub fn is_recording(&self) -> bool {
+        self.mic && self.capture.is_some()
+    }
+
+    /// Start a push-to-talk recording. Returns the capture that is now open.
+    pub fn start_recording(&mut self) -> &mut VoiceCapture {
+        self.mic = true;
+        self.capture.get_or_insert_with(VoiceCapture::default)
+    }
+
+    /// One frame of microphone audio; returns the finished recording when the
+    /// capture ended (endpoint silence after speech, or the time cap).
+    pub fn push_audio(&mut self, frame: &[u8], now: std::time::Instant) -> Option<VoiceCapture> {
+        let capture = self.capture.as_mut()?;
+        if capture.push(frame, now) {
+            return self.finish_recording();
+        }
+        None
+    }
+
+    /// Close the recording and hand it back for transcription.
+    pub fn finish_recording(&mut self) -> Option<VoiceCapture> {
+        self.mic = false;
+        self.capture.take()
     }
 }
 
@@ -284,5 +326,40 @@ mod tests {
         assert!(actor.stop("Paused"));
         assert!(capture.is_cancelled(), "the capture loop is cancelled");
         assert!(actor.capture_cancel.is_none(), "and forgotten");
+    }
+
+    #[test]
+    fn mic_state_only_claims_recording_while_capturing() {
+        let mut actor = AssistantActor::default();
+        assert!(!actor.is_recording(), "idle is never 'listening'");
+        actor.start_recording();
+        assert!(actor.is_recording());
+        let capture = actor.finish_recording().expect("a capture");
+        assert!(!actor.is_recording(), "a finished capture stops listening");
+        assert!(!capture.voiced);
+        assert!(
+            actor.finish_recording().is_none(),
+            "nothing is captured twice"
+        );
+    }
+
+    #[test]
+    fn captured_audio_endpoints_into_a_finished_recording() {
+        use std::time::{Duration, Instant};
+        let mut actor = AssistantActor::default();
+        actor.start_recording();
+        let now = Instant::now();
+        // A loud frame, then 1.5 s of silence, ends the capture.
+        let loud: Vec<u8> = (0..320)
+            .flat_map(|i| {
+                let value: i16 = if i % 2 == 0 { 8000 } else { -8000 };
+                value.to_le_bytes()
+            })
+            .collect();
+        assert!(actor.push_audio(&loud, now).is_none());
+        assert!(actor
+            .push_audio(&vec![0u8; 640], now + Duration::from_millis(1600))
+            .is_some());
+        assert!(!actor.is_recording());
     }
 }

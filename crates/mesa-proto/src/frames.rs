@@ -645,6 +645,8 @@ pub enum ClientBody {
     AssistantSendText {
         text: String,
     },
+    /// Toggle push-to-talk: start recording, or stop and transcribe.
+    AssistantToggleMic,
     /// Answer a pending risky-action confirmation.
     AssistantConfirmReply {
         confirm_id: String,

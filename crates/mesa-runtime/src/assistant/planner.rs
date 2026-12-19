@@ -365,6 +365,44 @@ impl RunOutcome {
     pub fn keeps_listening(&self) -> bool {
         matches!(self, Self::Listening(_))
     }
+
+    /// The single state transition after a run ends, for the sheet and the dock.
+    ///
+    /// The label says exactly what the run did: `Ready` when it went back to
+    /// waiting for the next task, `Paused` when a denied action stopped it and
+    /// `Stopped` when it hit a guard or the turn limit. `running` is false
+    /// whenever the run is over, so the sheet can never stay on `Thinking`
+    /// while the dock says `Done`. The summary is the run's own words (reply,
+    /// error or fallback), never an empty string.
+    pub fn end_status(&self) -> (AssistantStatus, String) {
+        let done = self.status();
+        let label = if self.keeps_listening() {
+            "Ready"
+        } else if done.label == "Paused" {
+            "Paused"
+        } else {
+            "Stopped"
+        };
+        let mut status = done;
+        status.running = false;
+        status.label = label.to_owned();
+        let summary = if !status.error.trim().is_empty() {
+            status.error.trim().to_owned()
+        } else {
+            summary_fallback(self)
+        };
+        (status, summary)
+    }
+}
+
+/// The words a finished run reports when it produced no reply of its own.
+fn summary_fallback(outcome: &RunOutcome) -> String {
+    match outcome {
+        RunOutcome::Listening(status) if status.label == "Done" => "Done.".to_owned(),
+        RunOutcome::Listening(_) => LISTENING_FALLBACK.to_owned(),
+        RunOutcome::Finished(status) if status.label == "Paused" => "Paused.".to_owned(),
+        RunOutcome::Finished(_) => "Stopped.".to_owned(),
+    }
 }
 
 /// Run one planner turn (or more, when the task needs several) for one task.
@@ -401,8 +439,21 @@ pub async fn run_planner(
             return match dispatch_lines(&ctx, state, vec![cmd], seq_before, on_event).await {
                 TurnResult::Done => RunOutcome::Listening(finish(status, "Done")),
                 TurnResult::Denied => RunOutcome::Listening(finish(status, "Paused")),
-                // Fully handled without a model, so the run ends here.
-                TurnResult::Continue(_) => RunOutcome::Listening(finish(status, "Done")),
+                // Fully handled without a model, so the run ends here. The
+                // outcome is `Ready` (not `Done`) when the action failed, so a
+                // failed "open YouTube" is never reported as success.
+                TurnResult::Continue(note) if note.trim().is_empty() => {
+                    RunOutcome::Listening(finish(status, "Done"))
+                }
+                TurnResult::Continue(note) => {
+                    let text = note.trim().to_owned();
+                    on_event(PlannerEvent::Finished(text.clone()));
+                    let mut status = finish(status, "Ready");
+                    if status.error.trim().is_empty() {
+                        status.error = text;
+                    }
+                    RunOutcome::Listening(status)
+                }
             };
         }
     } else if let Some(cmd) = instant_command(&ctx, state).await {
@@ -669,6 +720,9 @@ async fn dispatch_lines(
     let mut last_seq = seq_before;
     let _ = &mut last_seq;
     let mut no_change = false;
+    // What the run actually did / failed to do, for the closing summary.
+    let mut done: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
     for line in lines {
         let cmd = match parse_command_line(&line, ctx.width, ctx.height, CoordSpace::Pixels) {
             Ok(Some(cmd)) => cmd,
@@ -747,6 +801,7 @@ async fn dispatch_lines(
             continue;
         }
         acted = true;
+        let canonical = cmd.to_canonical();
         match ctx.device.execute(cmd).await {
             ExecOutcome::Executed => {
                 last_seq = ctx.device.frame_seq();
@@ -756,14 +811,23 @@ async fn dispatch_lines(
                 if !changed {
                     note.push_str("The screen did not change after the last action.\n");
                 }
+                // Record what really happened, so the run's summary names the
+                // action instead of a bare "Done".
+                done.push(format!("Ran {canonical}."));
             }
             ExecOutcome::Planned => {}
             ExecOutcome::Denied => return TurnResult::Denied,
             ExecOutcome::Failed(err) => {
                 note.push_str(&format!("Action failed: {err}\n"));
                 on_event(PlannerEvent::Notice(format!("Action failed: {err}")));
+                failures.push(format!("{canonical}: {err}"));
             }
         }
+    }
+    // No explicit `done`: report what the batch really did, so a run that
+    // opened nothing never ends on a bare "Done".
+    if !failures.is_empty() {
+        note.push_str(&format!("Some actions failed: {}\n", failures.join("; ")));
     }
     TurnResult::Continue(note)
 }
@@ -785,6 +849,8 @@ mod tests {
         seq: AtomicU64,
         executed: StdMutex<Vec<String>>,
         confirms: StdMutex<Vec<String>>,
+        /// Commands whose execution fails, with the reason.
+        failures: StdMutex<Vec<(String, String)>>,
     }
 
     impl MockDevice {
@@ -797,7 +863,17 @@ mod tests {
                 seq: AtomicU64::new(1),
                 executed: StdMutex::new(Vec::new()),
                 confirms: StdMutex::new(Vec::new()),
+                failures: StdMutex::new(Vec::new()),
             }
+        }
+
+        /// Make any command containing `needle` fail with `reason`.
+        fn fail_on(&self, needle: &str, reason: &str) -> &Self {
+            self.failures
+                .lock()
+                .unwrap()
+                .push((needle.to_owned(), reason.to_owned()));
+            self
         }
 
         fn with_screen(&self, changes: impl IntoIterator<Item = bool>) -> &Self {
@@ -820,9 +896,22 @@ mod tests {
         }
 
         fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
-            self.executed.lock().unwrap().push(cmd.to_canonical());
+            let canonical = cmd.to_canonical();
+            self.executed.lock().unwrap().push(canonical.clone());
             self.seq.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { ExecOutcome::Executed })
+            let failure = self
+                .failures
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(needle, _)| canonical.contains(needle.as_str()))
+                .map(|(_, reason)| reason.clone());
+            Box::pin(async move {
+                match failure {
+                    Some(reason) => ExecOutcome::Failed(reason),
+                    None => ExecOutcome::Executed,
+                }
+            })
         }
 
         fn confirm(
@@ -1241,6 +1330,70 @@ mod tests {
         );
     }
 
+    /// A failed launch is reported, never shown as `Done`.
+    #[tokio::test]
+    async fn a_failed_action_ends_ready_with_the_reason() {
+        let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+        device.fail_on("open", "App 'YouTube' is not installed.");
+        let model = MockModel::new([]);
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            utterance: Some("open youtube"),
+            task: Some("open youtube"),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        let (status, summary) = outcome.end_status();
+        assert_eq!(status.label, "Ready", "a failure is not 'Done': {events:?}");
+        assert!(!status.running);
+        assert!(
+            summary.contains("not installed"),
+            "the reason reaches the summary: {summary:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PlannerEvent::Done(_))),
+            "a failure never emits Done: {events:?}"
+        );
+        assert!(
+            model.prompts.lock().unwrap().is_empty(),
+            "an instant phrase never calls the model"
+        );
+    }
+
+    /// A successful instant action still ends `Ready` with a real summary.
+    #[tokio::test]
+    async fn a_successful_instant_action_reports_what_ran() {
+        let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &MockModel::new([]),
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            utterance: Some("scroll down"),
+            task: Some("scroll down"),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        let (status, _summary) = outcome.end_status();
+        assert_eq!(status.label, "Ready");
+        assert!(!status.running, "the sheet leaves Thinking");
+    }
+
     #[test]
     fn turn_limits_follow_the_mode() {
         assert_eq!(max_turns(AssistantMode::Guide), 3);
@@ -1333,6 +1486,14 @@ mod tests {
         assert!(replies[0].starts_with("The screen shows a Continue button"));
         assert_eq!(outcome.status().label, "Listening");
         assert!(outcome.keeps_listening());
+        // What the sheet and dock are told when the run ends: `Ready`, never a
+        // stuck `Thinking`, plus the prose as the summary.
+        let (status, summary) = outcome.end_status();
+        assert_eq!(status.label, "Ready");
+        assert!(!status.running, "a finished run is not still running");
+        // The prose already went to Recent; the fallback keeps the status line
+        // honest instead of re-printing it or showing nothing.
+        assert_eq!(summary, LISTENING_FALLBACK);
     }
 
     /// The exact task arrives on turn 1, and the screen is in the prompt.

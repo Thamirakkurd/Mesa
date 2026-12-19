@@ -236,7 +236,7 @@ impl Session {
     /// Unique per recording via a monotonic counter as well as the clock:
     /// two recordings inside the same millisecond must never share a file,
     /// or the second one would append onto the first one's bytes.
-    fn voice_wav_path(&self) -> PathBuf {
+    pub(super) fn voice_wav_path(&self) -> PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.shared
@@ -269,7 +269,7 @@ impl Session {
 
 /// Copy the recorded WAV into the guest rootfs `/tmp`, run `whisper-cli`
 /// there and return the trimmed transcript. Runs off the actor thread.
-async fn transcribe_recording(
+pub(super) async fn transcribe_recording(
     launcher: &ShellLauncher,
     data_dir: &Path,
     host_wav: &Path,

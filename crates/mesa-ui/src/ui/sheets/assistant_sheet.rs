@@ -58,6 +58,7 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     let mut task_text = use_signal(String::new);
     // Closed until the user asks for it.
     let mut model_picker = use_signal(ModelPicker::default);
+    let mut backend_picker = use_signal(ModelPicker::default);
     let status_line = state.status_line();
     let mode_label = mode.label().to_owned();
     let backend_label = backend.label().to_owned();
@@ -196,6 +197,16 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                 },
                                 "Send"
                             }
+                            // Push-to-talk: the same toggle the floating dock's
+                            // mic button uses, so both surfaces share one flow.
+                            button {
+                                class: "btn ghost",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    bridge::send_body(ClientBody::AssistantToggleMic);
+                                },
+                                "Mic"
+                            }
                         }
                     }
                     if !transcript.is_empty() {
@@ -245,23 +256,38 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                 }
                             },
                         }
+                        // Engine: a real picker (not a dead chevron). Tapping
+                        // expands the four backends; picking one applies it,
+                        // closes the list and clears stale errors.
                         Row {
-                            label: "Backend".to_owned(),
-                            sub: backend_label.clone(),
-                            end: RowEnd::Chevron,
-                            on_tap: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| {
-                                    let next = match backend {
-                                        AssistantBackendKind::Planner => AssistantBackendKind::GeminiLive1,
-                                        AssistantBackendKind::GeminiLive1 => AssistantBackendKind::GeminiLiveDuplex1,
-                                        AssistantBackendKind::GeminiLiveDuplex1 => AssistantBackendKind::OpenAiRealtime,
-                                        AssistantBackendKind::OpenAiRealtime => AssistantBackendKind::Planner,
-                                    };
-                                    send_settings(app, mode, next, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
-                                }
+                            label: "Engine".to_owned(),
+                            sub: format!("{}{}", backend_label.clone(), backend_hint(backend)),
+                            // The label carries the open/closed arrow (▾/▸).
+                            end: RowEnd::None,
+                            on_tap: move |_| {
+                                let mut picker = backend_picker();
+                                picker.toggle();
+                                backend_picker.set(picker);
                             },
+                        }
+                        if backend_picker.read().open {
+                            for kind in BACKEND_ORDER {
+                                Row {
+                                    label: kind.label().to_owned(),
+                                    sub: backend_hint(kind).trim().to_owned(),
+                                    end: if backend == kind { RowEnd::Check } else { RowEnd::None },
+                                    on_tap: {
+                                        let provider_id = picked_provider.clone();
+                                        let model_id = picked_model.clone();
+                                        move |_| {
+                                            let mut picker = backend_picker();
+                                            picker.picked();
+                                            backend_picker.set(picker);
+                                            send_settings(app, mode, kind, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
+                                        }
+                                    },
+                                }
+                            }
                         }
                         // One compact row instead of dozens of model rows: the
                         // picker is closed by default, so a fast swipe can
@@ -367,6 +393,24 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     }
 }
 
+/// Every backend, in the order the picker lists them.
+pub const BACKEND_ORDER: [AssistantBackendKind; 4] = [
+    AssistantBackendKind::Planner,
+    AssistantBackendKind::GeminiLive1,
+    AssistantBackendKind::GeminiLiveDuplex1,
+    AssistantBackendKind::OpenAiRealtime,
+];
+
+/// A short note on what a backend does, shown under its name.
+pub fn backend_hint(kind: AssistantBackendKind) -> &'static str {
+    match kind {
+        AssistantBackendKind::Planner => " · text planner, push-to-talk mic",
+        AssistantBackendKind::GeminiLive1 => " · realtime voice",
+        AssistantBackendKind::GeminiLiveDuplex1 => " · realtime voice, duplex",
+        AssistantBackendKind::OpenAiRealtime => " · realtime voice",
+    }
+}
+
 /// Collapsible model picker state.
 ///
 /// Closed by default: the sheet shows one compact row, so the dozens of
@@ -448,6 +492,18 @@ mod tests {
                 backend.vendor()
             );
         }
+    }
+
+    #[test]
+    fn every_backend_is_in_the_picker_once() {
+        let mut seen = Vec::new();
+        for kind in BACKEND_ORDER {
+            assert!(!seen.contains(&kind), "{kind:?} is listed twice");
+            seen.push(kind);
+            assert!(!kind.label().is_empty());
+            assert!(!backend_hint(kind).is_empty());
+        }
+        assert_eq!(seen.len(), 4, "all four backends are pickable");
     }
 
     #[test]

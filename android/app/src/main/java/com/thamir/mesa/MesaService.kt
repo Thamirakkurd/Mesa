@@ -227,7 +227,22 @@ class MesaService : Service() {
             // Assistant audio is owned by the service, so it survives the
             // Activity being stopped or destroyed mid-turn.
             "assistant_audio_start" -> onAssistantAudioStart()
-            "assistant_audio_stop" -> AssistantAudioShim.stopAll()
+            // Push-to-talk from the dock/sheet mic button: the reply tells
+            // Rust whether the microphone really opened ("granted"/"denied").
+            "assistant_audio" -> onAssistantAudioRequest(payload)
+            "assistant_dock_mic_state" ->
+                AssistantDockOverlay.get(this).setMic(payload.trim() == "1")
+            // Resolve a spoken app name against the real launcher labels and
+            // hand the package back, so "Facebook" is never Messenger.
+            "resolve_app" -> run {
+                val packageName = HostStatusProbe.resolveLauncherPackage(this, payload)
+                MesaNative.nativePilotAction("resolve_app_reply\t$payload\t$packageName")
+            }
+            "assistant_audio_stop" -> {
+                AssistantAudioShim.stopAll()
+                microphoneActive = false
+                promoteForeground(activeSessions)
+            }
             "assistant_audio_flush" -> AssistantAudioShim.flushPlayback()
             // Base64: the host channel is String-only, so raw bytes would be
             // corrupted by the UTF-16 conversion.
@@ -336,6 +351,45 @@ class MesaService : Service() {
         if (!AssistantAudioShim.startCapture(this)) {
             microphoneActive = false
             promoteForeground(activeSessions)
+        }
+    }
+
+    /**
+     * Push-to-talk start/stop from the dock or sheet mic button.
+     *
+     * Always answers `granted` or `denied` so Rust can show the real state
+     * instead of a false "Listening": a missing RECORD_AUDIO permission is
+     * reported, never swallowed.
+     */
+    private fun onAssistantAudioRequest(payload: String) {
+        when (payload.trim()) {
+            "start" -> {
+                val granted =
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    Log.w(TAG, "push-to-talk denied: RECORD_AUDIO not granted")
+                    sink?.onHostRequest(
+                        "assistant_audio_reply",
+                        "denied",
+                    )
+                    return
+                }
+                microphoneActive = true
+                promoteForeground(activeSessions)
+                if (!AssistantAudioShim.startCapture(this)) {
+                    microphoneActive = false
+                    promoteForeground(activeSessions)
+                    sink?.onHostRequest("assistant_audio_reply", "unavailable")
+                    return
+                }
+                sink?.onHostRequest("assistant_audio_reply", "granted")
+            }
+            "stop" -> {
+                AssistantAudioShim.stopAll()
+                microphoneActive = false
+                promoteForeground(activeSessions)
+            }
         }
     }
 

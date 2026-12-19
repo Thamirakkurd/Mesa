@@ -112,8 +112,9 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         mode = modeLabel
         active = running
         // A finished task keeps its final line on screen instead of vanishing:
-        // only an idle "Listening" with no error hides the dock.
-        val idle = !running && label.startsWith("Listening") && !label.contains("error", true)
+        // only an idle "Ready"/"Listening" with no error hides the dock.
+        val quiet = label.startsWith("Ready") || label.startsWith("Listening")
+        val idle = !running && quiet && !label.contains("error", true)
         if (idle && !typing) hide() else show()
         main.post { view?.invalidate() }
     }
@@ -146,7 +147,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         }, card.countdown * 1000L)
     }
 
-    /** Mirror the microphone state. */
+    /** Mirror the microphone state (true only while actually recording). */
     fun setMic(on: Boolean) {
         micOn = on
         main.post { view?.invalidate() }
@@ -344,10 +345,14 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             canvas.drawText("T", typeRect.centerX() - text.measureText("T") / 2f, 74f, text)
             text.textSize = 30f
 
-            // Mic toggle.
-            paint.color = if (micOn) Color.parseColor("#8AA27F") else Color.parseColor("#2A2B29")
+            // Mic toggle: bright red while the mic is really recording.
+            paint.color = when {
+                micOn && active -> Color.parseColor("#E5574C")
+                micOn -> Color.parseColor("#8AA27F")
+                else -> Color.parseColor("#2A2B29")
+            }
             canvas.drawRoundRect(micRect, 16f, 16f, paint)
-            text.color = if (micOn) Color.parseColor("#1E1F1D") else Color.WHITE
+            text.color = Color.WHITE
             canvas.drawText(if (micOn) "\u25CF" else "\u25CB", 628f, 76f, text)
 
             // Stop button.

@@ -343,6 +343,7 @@ impl Session {
             command @ (ClientBody::StartAssistant { .. }
             | ClientBody::StopAssistant
             | ClientBody::AssistantSendText { .. }
+            | ClientBody::AssistantToggleMic
             | ClientBody::AssistantConfirmReply { .. }
             | ClientBody::SetAssistantSettings(_)
             | ClientBody::AcceptAssistantDisclosure { .. }) => {

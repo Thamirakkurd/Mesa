@@ -67,6 +67,9 @@ impl super::Session {
             ClientBody::AssistantSendText { text } => {
                 self.send_assistant_text(text).await;
             }
+            ClientBody::AssistantToggleMic => {
+                self.toggle_assistant_mic().await;
+            }
             ClientBody::AssistantConfirmReply {
                 confirm_id,
                 approved,
@@ -127,7 +130,8 @@ impl super::Session {
     /// `assistant_status` update the floating dock, so neither can be left
     /// showing a stale "Thinking".
     pub(super) async fn post_assistant_task_status(&mut self, label: &str, text: &str) {
-        self.assistant.status.running = true;
+        // `Ready` is the idle state: the run is over, not still in flight.
+        self.assistant.status.running = label != "Ready";
         self.assistant.status.label = label.to_owned();
         self.assistant.status.error.clear();
         let payload = serde_json::json!({ "label": label, "text": text }).to_string();
@@ -261,9 +265,10 @@ impl super::Session {
                 }
             }
         }
-        // An interactive Planner run (empty prompt) just listens: it keeps the
-        // dock open and waits for `AssistantSendText` / voice instead of
-        // running a task right away.
+        // An interactive Planner run (empty prompt) just waits: it keeps the
+        // dock open and accepts `AssistantSendText` / voice instead of running
+        // a task right away. The label is `Ready`, not `Listening`: the
+        // microphone is not open until the user taps the mic button.
         if prompt.is_empty() {
             match self.planner_model().await {
                 Ok((model, width, height)) => {
@@ -284,7 +289,7 @@ impl super::Session {
                             model: self.assistant_model_label.clone(),
                         },
                     );
-                    self.assistant.status.label = "Listening".to_owned();
+                    self.assistant.status.label = "Ready".to_owned();
                     self.emit_assistant_status().await;
                 }
                 Err(err) => self.refuse_assistant_start(backend, err).await,
@@ -805,6 +810,20 @@ impl super::Session {
         if !self.assistant.is_running() {
             return;
         }
+        // Planner push-to-talk: the dock's mic button opened a capture, and this
+        // is the 16 kHz PCM16 the host shim recorded. Endpoint silence after
+        // speech (or the time cap) ends the recording and transcribes it.
+        if self.assistant.is_recording() {
+            let ended = self.assistant.push_audio(&pcm, std::time::Instant::now());
+            if ended.is_some() {
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_dock_mic_state", "0");
+                self.stop_planner_voice().await;
+            }
+            return;
+        }
         // A live run consumes audio itself; the planner path uses the static
         // queue. Microphone audio is dropped silently when no live session is
         // active, never buffered.
@@ -1281,7 +1300,7 @@ mod tests {
             session.assistant.status.error
         );
         assert!(session.assistant.is_running());
-        assert_eq!(session.assistant.status.label, "Listening");
+        assert_eq!(session.assistant.status.label, "Ready");
         let requests = transport.host_requests();
         assert!(requests
             .iter()
