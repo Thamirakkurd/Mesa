@@ -524,6 +524,26 @@ async fn recover_mid_stream_drop(
     }
 }
 
+/// Self-correction nudge appended to the last failing result: once the same
+/// call has failed identically twice, tell the model so on its next turn
+/// instead of silently repeating until the guard trips.
+fn nudge_repeated_failure(
+    guard: &crate::provider::tool_loop::RunawayGuard,
+    results: &mut [crate::provider::ToolResultData],
+) {
+    if guard.tripped() || guard.streak() < 2 {
+        return;
+    }
+    if let Some(result) = results.iter_mut().rev().find(|result| result.is_error) {
+        result.content.push_str(REPEATED_FAILURE_NUDGE);
+    }
+}
+
+/// Text appended to a repeated identical failure.
+const REPEATED_FAILURE_NUDGE: &str =
+    "\n\n[Mesa: this exact call failed identically multiple times. \
+     Do not repeat the same arguments\u{2014}read the error above and change your approach.]";
+
 /// Execute one iteration's tool calls, update history/guard, and pause or cancel if needed.
 #[allow(clippy::too_many_arguments)]
 async fn run_tool_step(
@@ -551,8 +571,10 @@ async fn run_tool_step(
     // Group boundary for the persisted trace: this iteration's text
     // precedes its tool-call deltas (see `GenEventKind::IterationText`).
     sink.send(GenEventKind::IterationText(collected.text.clone()));
-    let results = execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
+    let mut results =
+        execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
     guard.record(calls, &results);
+    nudge_repeated_failure(guard, &mut results);
     append_tool_turns(
         turns,
         &collected.text,
@@ -928,12 +950,14 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        append_mid_stream_recovery_turns, classify_pump_outcome, retry_turn, tool_loop_ceiling,
-        CollectedTurn, CollectedUsage, Failure, PumpTurnError, RetryOutcome,
-        UNATTENDED_AUTO_CONTINUES,
+        append_mid_stream_recovery_turns, classify_pump_outcome, nudge_repeated_failure,
+        retry_turn, tool_loop_ceiling, CollectedTurn, CollectedUsage, Failure, PumpTurnError,
+        RetryOutcome, REPEATED_FAILURE_NUDGE, UNATTENDED_AUTO_CONTINUES,
     };
+    use crate::provider::tool_loop::{RunawayGuard, RUNAWAY_FAILURE_THRESHOLD};
     use crate::provider::{
-        pump_sse, ChunkSource, PumpOutcome, SseEvent, StreamEvent, StreamParser,
+        pump_sse, ChunkSource, ParsedToolCall, PumpOutcome, SseEvent, StreamEvent, StreamParser,
+        ToolResultData,
     };
 
     type FnSource = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String> + Send>;
@@ -1110,5 +1134,50 @@ mod tests {
         assert_eq!(tool_loop_ceiling(1), 1_000);
         let chat_continues = crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT;
         assert!(UNATTENDED_AUTO_CONTINUES > chat_continues);
+    }
+
+    #[test]
+    fn repeated_failure_nudge_starts_at_streak_two_and_never_trips_before_six() {
+        let call = ParsedToolCall {
+            id: "c1".to_owned(),
+            name: "run_command".to_owned(),
+            arguments: serde_json::json!({ "command": "cargo test" }),
+            thought_signature: None,
+        };
+        let failing = || ToolResultData {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: "error: cannot find crate".to_owned(),
+            is_error: true,
+            images: Vec::new(),
+        };
+        let mut guard = RunawayGuard::default();
+        // First identical failure: no nudge yet.
+        guard.record(std::slice::from_ref(&call), &[failing()]);
+        let mut results = [failing()];
+        nudge_repeated_failure(&guard, &mut results);
+        assert_eq!(results[0].content, "error: cannot find crate");
+        // Second identical failure: nudge, guard still open.
+        guard.record(std::slice::from_ref(&call), &[failing()]);
+        assert_eq!(guard.streak(), 2);
+        assert!(!guard.tripped());
+        let mut results = [failing()];
+        nudge_repeated_failure(&guard, &mut results);
+        assert!(results[0].content.ends_with(REPEATED_FAILURE_NUDGE));
+        // Nudges keep coming, and the guard only trips on the sixth.
+        for streak in 3..RUNAWAY_FAILURE_THRESHOLD {
+            guard.record(std::slice::from_ref(&call), &[failing()]);
+            assert_eq!(guard.streak(), streak);
+            assert!(!guard.tripped(), "streak {streak} must not trip");
+            let mut results = [failing()];
+            nudge_repeated_failure(&guard, &mut results);
+            assert!(results[0].content.ends_with(REPEATED_FAILURE_NUDGE));
+        }
+        guard.record(std::slice::from_ref(&call), &[failing()]);
+        assert!(guard.tripped());
+        // Once tripped the turn pauses, so no nudge is appended.
+        let mut results = [failing()];
+        nudge_repeated_failure(&guard, &mut results);
+        assert_eq!(results[0].content, "error: cannot find crate");
     }
 }
