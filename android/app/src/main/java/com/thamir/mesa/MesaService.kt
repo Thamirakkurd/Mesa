@@ -246,6 +246,10 @@ class MesaService : Service() {
                 AssistantDrawOverlay.get(this).apply(payload)
                 sink?.onHostRequest(kind, payload)
             }
+            // The dock must exist before any status/draw line can land on it,
+            // so these come from the same channel the overlays use.
+            "assistant_dock_show" -> AssistantDockOverlay.get(this).show()
+            "assistant_dock_hide" -> AssistantDockOverlay.get(this).hide()
             "assistant_confirm" -> {
                 AssistantDockOverlay.get(this).applyConfirm(payload)
                 sink?.onHostRequest(kind, payload)

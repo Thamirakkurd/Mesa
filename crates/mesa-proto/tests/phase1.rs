@@ -212,6 +212,8 @@ fn sample_snapshot() -> AppSnapshot {
             confirmations: true,
             disclosure_accepted: true,
             disclosed_providers: vec!["google".to_owned()],
+            provider_id: "gemini".to_owned(),
+            model_id: "gemini-2.5-flash".to_owned(),
         },
         is_dev_flavor: false,
         mcp_servers: sample_mcp_servers(),
@@ -514,6 +516,11 @@ fn assistant_client_variants_round_trip() {
     roundtrip_client(ClientBody::SetAssistantSettings(
         AssistantSettings::default(),
     ));
+    roundtrip_client(ClientBody::SetAssistantSettings(AssistantSettings {
+        provider_id: "local".to_owned(),
+        model_id: "qwen2.5-3b-instruct-q4_k_m.gguf".to_owned(),
+        ..AssistantSettings::default()
+    }));
     roundtrip_client(ClientBody::AcceptAssistantDisclosure {
         providers: vec!["google".to_owned(), "openai".to_owned()],
     });

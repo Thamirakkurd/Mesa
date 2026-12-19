@@ -122,6 +122,10 @@ object MesaNative {
     @JvmStatic
     external fun nativeAssistantConfirm(confirmId: String, approved: Boolean)
 
+    /** Text typed or dictated in the floating dock; true when it was queued. */
+    @JvmStatic
+    external fun nativeAssistantText(text: String): Boolean
+
     /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
     @JvmStatic
     external fun nativeStopSessions(): Int

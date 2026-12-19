@@ -24,9 +24,9 @@ impl StartRefusal {
     pub fn message(&self) -> String {
         match self {
             Self::DisclosureRequired => "Assistant disclosure not accepted".to_owned(),
-            Self::ProviderNotDisclosed(vendor) => {
-                format!("Disclosure for {vendor} not accepted")
-            }
+            Self::ProviderNotDisclosed(vendor) => format!(
+                "Accept the disclosure for {vendor} first: switch to the Assistant sheet to review it"
+            ),
         }
     }
 }
@@ -76,18 +76,25 @@ impl AssistantActor {
     }
 
     /// Enforce the disclosure gate before a run may start.
-    pub fn check_disclosure(&self, backend: AssistantBackendKind) -> Result<(), StartRefusal> {
+    ///
+    /// Uses the shared [`mesa_proto::required_disclosed_providers`] helper so
+    /// the gate here and the consent prompt in the UI agree on every provider
+    /// id: local GGUF needs no cloud consent, cloud models need their vendor,
+    /// and live backends need the vendor of their socket.
+    pub fn check_disclosure(
+        &self,
+        backend: AssistantBackendKind,
+        active_provider_id: &str,
+    ) -> Result<(), StartRefusal> {
         if !self.settings.disclosure_accepted {
             return Err(StartRefusal::DisclosureRequired);
         }
-        let vendor = backend.vendor();
-        if !self
-            .settings
-            .disclosed_providers
-            .iter()
-            .any(|known| known == vendor)
-        {
-            return Err(StartRefusal::ProviderNotDisclosed(vendor.to_owned()));
+        let mut settings = self.settings.clone();
+        settings.backend = backend;
+        for vendor in mesa_proto::required_disclosed_providers(&settings, active_provider_id) {
+            if !self.settings.disclosed_providers.contains(&vendor) {
+                return Err(StartRefusal::ProviderNotDisclosed(vendor));
+            }
         }
         Ok(())
     }
@@ -163,21 +170,52 @@ mod tests {
     fn disclosure_gate_requires_acceptance_and_vendor() {
         let mut actor = AssistantActor::default();
         assert_eq!(
-            actor.check_disclosure(AssistantBackendKind::Planner),
+            actor.check_disclosure(AssistantBackendKind::Planner, "deepseek"),
             Err(StartRefusal::DisclosureRequired)
         );
         actor.settings.disclosure_accepted = true;
         assert_eq!(
-            actor.check_disclosure(AssistantBackendKind::OpenAiRealtime),
+            actor.check_disclosure(AssistantBackendKind::OpenAiRealtime, ""),
             Err(StartRefusal::ProviderNotDisclosed("openai".to_owned()))
         );
         actor.settings.disclosed_providers.push("openai".to_owned());
         assert!(actor
-            .check_disclosure(AssistantBackendKind::OpenAiRealtime)
+            .check_disclosure(AssistantBackendKind::OpenAiRealtime, "")
             .is_ok());
         // A different vendor is still gated.
         assert!(actor
-            .check_disclosure(AssistantBackendKind::GeminiLive1)
+            .check_disclosure(AssistantBackendKind::GeminiLive1, "")
+            .is_err());
+    }
+
+    #[test]
+    fn disclosure_gate_covers_planner_provider_and_skips_local() {
+        let mut actor = AssistantActor::default();
+        actor.settings.disclosure_accepted = true;
+        actor.settings.disclosed_providers = vec!["deepseek".to_owned()];
+        // The explicitly picked provider is the one that must be disclosed.
+        actor.settings.provider_id = "deepseek".to_owned();
+        assert!(actor
+            .check_disclosure(AssistantBackendKind::Planner, "openai")
+            .is_ok());
+        // Switching to another cloud provider re-arms the gate.
+        actor.settings.provider_id = "gemini".to_owned();
+        assert_eq!(
+            actor.check_disclosure(AssistantBackendKind::Planner, "deepseek"),
+            Err(StartRefusal::ProviderNotDisclosed("google".to_owned()))
+        );
+        // Local GGUF stays on-device and never needs cloud consent.
+        actor.settings.provider_id = "local-gguf".to_owned();
+        assert!(actor
+            .check_disclosure(AssistantBackendKind::Planner, "gemini")
+            .is_ok());
+        // An empty picker falls back to the active session's provider.
+        actor.settings.provider_id.clear();
+        assert!(actor
+            .check_disclosure(AssistantBackendKind::Planner, "deepseek")
+            .is_ok());
+        assert!(actor
+            .check_disclosure(AssistantBackendKind::Planner, "anthropic")
             .is_err());
     }
 

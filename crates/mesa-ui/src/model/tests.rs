@@ -324,6 +324,81 @@ fn malformed_assistant_settings_patch_is_ignored() {
 }
 
 #[test]
+fn assistant_status_error_reaches_the_banner() {
+    use mesa_proto::{AssistantBackendKind, AssistantStatus};
+
+    let mut model = AppModel::default();
+    model.assistant.apply_status(AssistantStatus {
+        running: false,
+        label: "Error".to_owned(),
+        mode: Default::default(),
+        backend: AssistantBackendKind::Planner,
+        error: "No API key set for deepseek".to_owned(),
+    });
+    assert_eq!(model.assistant.status.error, "No API key set for deepseek");
+    assert!(!model.assistant.status.running);
+    // A fresh start clears the old error.
+    model.assistant.apply_status(AssistantStatus {
+        running: true,
+        label: "Listening".to_owned(),
+        mode: Default::default(),
+        backend: AssistantBackendKind::Planner,
+        error: String::new(),
+    });
+    assert!(model.assistant.status.error.is_empty());
+}
+
+#[test]
+fn assistant_disclosure_matches_daemon_provider_ids() {
+    use mesa_proto::{AssistantBackendKind, AssistantSettings};
+
+    let mut model = AppModel::default();
+    model.assistant.settings = AssistantSettings {
+        disclosure_accepted: true,
+        disclosed_providers: vec!["deepseek".to_owned()],
+        backend: AssistantBackendKind::Planner,
+        provider_id: "deepseek".to_owned(),
+        ..AssistantSettings::default()
+    };
+    assert!(model.assistant.can_start(), "cloud model disclosed");
+    // Local GGUF stays on-device: no cloud consent is needed.
+    model.assistant.settings.provider_id = "local-gguf".to_owned();
+    assert!(model.assistant.can_start());
+    // A realtime backend still needs its vendor.
+    model.assistant.settings.backend = AssistantBackendKind::GeminiLive1;
+    assert!(!model.assistant.can_start());
+    model
+        .assistant
+        .settings
+        .disclosed_providers
+        .push("google".to_owned());
+    assert!(model.assistant.can_start());
+}
+
+#[test]
+fn assistant_model_pick_is_carried_by_the_settings_patch() {
+    use mesa_proto::{AppPatch, AssistantBackendKind, AssistantSettings};
+
+    let mut model = AppModel::default();
+    let picked = AssistantSettings {
+        backend: AssistantBackendKind::Planner,
+        provider_id: "local-gguf".to_owned(),
+        model_id: "qwen2.5-3b.gguf".to_owned(),
+        ..AssistantSettings::default()
+    };
+    model.apply_patch(AppPatch::SettingChanged {
+        key: "assistant_settings".to_owned(),
+        value_json: serde_json::to_string(&picked).expect("serialize settings"),
+    });
+    assert_eq!(
+        model.assistant.settings.backend,
+        AssistantBackendKind::Planner
+    );
+    assert_eq!(model.assistant.settings.provider_id, "local-gguf");
+    assert_eq!(model.assistant.settings.model_id, "qwen2.5-3b.gguf");
+}
+
+#[test]
 fn voice_final_appends_without_clearing_and_partial_only_ghosts() {
     let mut model = AppModel {
         draft: "hello ".to_owned(),

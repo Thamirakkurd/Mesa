@@ -58,6 +58,8 @@ pub enum PlannerEvent {
     },
     /// Feedback for the next prompt (rejected line, no visible change, ...).
     Notice(String),
+    /// Text the user typed or dictated while the run was active.
+    UserText(String),
     /// The run ended for this reason.
     Finished(String),
 }
@@ -138,11 +140,35 @@ pub struct PlannerState {
     pub budget: DrawBudget,
     last_turn: String,
     streak: u32,
+    /// Cleared when the provider rejects images: the rest of the run then
+    /// works from the numbered UI tree alone instead of failing every turn.
+    supports_vision: bool,
 }
 
 impl PlannerState {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            supports_vision: true,
+            ..Self::default()
+        }
+    }
+
+    /// Build state for a run whose model may be text-only from the start.
+    pub fn with_vision(supports_vision: bool) -> Self {
+        Self {
+            supports_vision,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this run may still send screenshots to the model.
+    pub fn supports_vision(&self) -> bool {
+        self.supports_vision
+    }
+
+    /// Remember that the model cannot take images for the rest of the run.
+    pub fn disable_vision(&mut self) {
+        self.supports_vision = false;
     }
 }
 
@@ -194,7 +220,26 @@ fn describe_screen(grounder: &Grounder, activity: &str) -> String {
 }
 
 /// The per-turn instruction block.
-pub fn build_prompt(mode: AssistantMode, turn: u32, screen: &str, feedback: &str) -> String {
+/// Whether a provider error is an image rejection, which a text-only model
+/// answers with a 400 rather than a specific reason.
+pub fn looks_like_image_rejection(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("400")
+        && (lower.contains("image")
+            || lower.contains("vision")
+            || lower.contains("multimodal")
+            || lower.contains("jpeg")
+            || lower.contains("content type"))
+}
+
+pub fn build_prompt(
+    mode: AssistantMode,
+    turn: u32,
+    screen: &str,
+    supports_vision: bool,
+    feedback: &str,
+    user_text: &[String],
+) -> String {
     let rules = match mode {
         AssistantMode::Guide => {
             "You cannot act in Guide mode. Explain and annotate only: use say, draw, inspect."
@@ -213,10 +258,24 @@ pub fn build_prompt(mode: AssistantMode, turn: u32, screen: &str, feedback: &str
          {screen}",
         width_hint = "the screen size",
     );
+    if !supports_vision {
+        prompt.push_str(
+            "\nYou are operating from the live Android UI element tree (no screenshot). \
+             Prefer #N element commands (`tap #N`, `type #N \"...\"`) and \
+             `key`/`open`/`swipe`.\n",
+        );
+    }
     if !feedback.is_empty() {
         prompt.push_str("\nFeedback from the last turn:\n");
         prompt.push_str(feedback);
         prompt.push('\n');
+    }
+    if !user_text.is_empty() {
+        prompt.push_str("\nThe user says:\n");
+        for text in user_text {
+            prompt.push_str(text);
+            prompt.push('\n');
+        }
     }
     prompt
 }
@@ -263,11 +322,41 @@ pub async fn run_planner(
         let elements = ctx.device.elements().await;
         state.grounder.update(&activity, elements);
         let screen = describe_screen(&state.grounder, &activity);
-        let prompt = build_prompt(ctx.mode, turn, &screen, &feedback);
+        // Anything the user typed (or dictated) while the last turn ran becomes
+        // this turn's instruction; without it the queue would never be read.
+        let queued = crate::assistant::take_user_texts();
+        if !queued.is_empty() {
+            on_event(PlannerEvent::UserText(queued.join(" ")));
+        }
+        let prompt = build_prompt(
+            ctx.mode,
+            turn,
+            &screen,
+            state.supports_vision(),
+            &feedback,
+            &queued,
+        );
         feedback.clear();
         let seq_before = ctx.device.frame_seq();
-        let lines = match stream_turn(&ctx, prompt, on_event).await {
+        let lines = match stream_turn(&ctx, prompt.clone(), on_event).await {
             Ok(lines) => lines,
+            // A text-only model rejects the screenshot with a 400. Retry the
+            // same turn without it, remember that for the rest of the run, and
+            // keep going instead of ending the session.
+            Err(err) if state.supports_vision() && looks_like_image_rejection(&err) => {
+                state.disable_vision();
+                on_event(PlannerEvent::Notice(
+                    "This model cannot see images; switching to the UI tree.".to_owned(),
+                ));
+                let retry = build_prompt(ctx.mode, turn, &screen, false, &feedback, &queued);
+                match stream_turn(&ctx, retry, on_event).await {
+                    Ok(lines) => lines,
+                    Err(err) => {
+                        on_event(PlannerEvent::Finished(format!("model error: {err}")));
+                        return finish(status, "Error");
+                    }
+                }
+            }
             Err(err) => {
                 on_event(PlannerEvent::Finished(format!("model error: {err}")));
                 return finish(status, "Error");
@@ -615,6 +704,32 @@ mod tests {
         }
     }
 
+    /// Fails the first N turns the way a text-only provider rejects images.
+    struct RejectingModel {
+        inner: MockModel,
+        rejections: StdMutex<usize>,
+        seen: StdMutex<Vec<String>>,
+    }
+
+    impl PlannerModel for RejectingModel {
+        fn stream<'a>(
+            &'a self,
+            prompt: String,
+            on_delta: &'a mut (dyn FnMut(&str) + Send),
+        ) -> BoxFuture<'a, Result<(), String>> {
+            self.seen.lock().unwrap().push(prompt.clone());
+            let mut rejections = self.rejections.lock().unwrap();
+            if *rejections > 0 {
+                *rejections -= 1;
+                return Box::pin(async move {
+                    Err("400 Bad Request: image input is not supported".to_owned())
+                });
+            }
+            drop(rejections);
+            self.inner.stream(prompt, on_delta)
+        }
+    }
+
     fn node(index: u32, role: &str, text: &str) -> ElementNode {
         ElementNode {
             ref_id: format!("e{index}"),
@@ -663,6 +778,59 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_text_only_model_retries_the_turn_from_the_ui_tree() {
+        let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+        device.with_screen([true]);
+        let model = RejectingModel {
+            inner: MockModel::new(["tap #1\ndone \"finished\"\n"]),
+            rejections: StdMutex::new(1),
+            seen: StdMutex::new(Vec::new()),
+        };
+        let cancel = CancellationToken::new();
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel,
+            width: 1080,
+            height: 2400,
+            utterance: None,
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let status = run_planner(ctx, &mut state, &mut sink).await;
+        // The run continues instead of dying on the 400, and remembers it.
+        assert!(!state.supports_vision());
+        assert_eq!(device.executed(), vec!["tap #1".to_owned()]);
+        assert_eq!(status.label, "Done");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            PlannerEvent::Notice(note) if note.contains("UI tree")
+        )));
+        // The retry prompt tells the model to work from #N elements.
+        let prompts = model.seen.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("no screenshot"));
+        assert!(prompts[1].contains("#1"));
+    }
+
+    #[test]
+    fn image_rejections_are_recognised_from_provider_errors() {
+        assert!(looks_like_image_rejection(
+            "400 Bad Request: image input is not supported by this model"
+        ));
+        assert!(looks_like_image_rejection(
+            "HTTP 400 invalid content type image/jpeg"
+        ));
+        assert!(!looks_like_image_rejection("401 Unauthorized"));
+        assert!(!looks_like_image_rejection(
+            "400 Bad Request: unknown model"
+        ));
     }
 
     #[tokio::test]

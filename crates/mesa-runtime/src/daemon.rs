@@ -260,6 +260,12 @@ impl MesaDaemon {
         });
     }
 
+    /// Text typed (or dictated) in the floating dock. Returns false when the
+    /// daemon is gone, so the dock can clear its input only on success.
+    pub fn assistant_text(&self, text: String) -> bool {
+        self.cmd_tx.send(SessionCmd::AssistantText { text }).is_ok()
+    }
+
     /// Forward preview WebView console lines from the host shim to the actor.
     /// Plain strings only; the actor bounds and relays them to the UI.
     pub fn preview_console(&self, lines: Vec<String>) {

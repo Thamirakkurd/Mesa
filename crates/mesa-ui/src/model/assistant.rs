@@ -67,12 +67,14 @@ impl AssistantUiState {
 
     /// Whether the assistant may start: disclosure accepted for this backend.
     pub fn can_start(&self) -> bool {
-        self.settings.disclosure_accepted
-            && self
-                .settings
-                .disclosed_providers
-                .iter()
-                .any(|vendor| vendor == self.settings.backend.vendor())
+        if !self.settings.disclosure_accepted {
+            return false;
+        }
+        // Same helper as the daemon, so the two never disagree about a provider
+        // id (local GGUF needs no cloud consent at all).
+        mesa_proto::required_disclosed_providers(&self.settings, "")
+            .iter()
+            .all(|vendor| self.settings.disclosed_providers.contains(vendor))
     }
 
     /// Cycle the mode Guide -> DryRun -> Act -> Guide.

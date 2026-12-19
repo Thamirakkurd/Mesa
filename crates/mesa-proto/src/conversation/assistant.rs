@@ -100,6 +100,16 @@ pub struct AssistantSettings {
     pub disclosure_accepted: bool,
     /// Vendors named in the accepted disclosure.
     pub disclosed_providers: Vec<String>,
+    /// Explicit provider picked in the Assistant sheet (empty = fall back to
+    /// the active chat session's provider). Values mirror `ProviderKind` ids,
+    /// e.g. `"local"`, `"deepseek"`, `"gemini"`, `"anthropic"`, `"openai"`,
+    /// `"openrouter"`, `"custom"`.
+    #[serde(default)]
+    pub provider_id: String,
+    /// Explicit model picked in the Assistant sheet (empty = the provider's
+    /// default, or the active session's model). A GGUF filename for local.
+    #[serde(default)]
+    pub model_id: String,
 }
 
 fn default_true() -> bool {
@@ -117,8 +127,62 @@ impl Default for AssistantSettings {
             confirmations: true,
             disclosure_accepted: false,
             disclosed_providers: Vec::new(),
+            provider_id: String::new(),
+            model_id: String::new(),
         }
     }
+}
+
+/// Vendor that receives Assistant data for `provider_id`.
+///
+/// One mapping for the whole workspace: the runtime checks the disclosure
+/// with it and the UI lists the same vendors, so Start can never stall
+/// because the two sides spelled a provider differently.
+pub fn assistant_vendor_for(provider_id: &str) -> &str {
+    match provider_id {
+        // Local GGUF never leaves the device.
+        "local-gguf" | "local-llm" | "local" => "local",
+        "gemini" | "google" => "google",
+        "anthropic" | "claude" => "anthropic",
+        "openai" => "openai",
+        "openrouter" => "openrouter",
+        "deepseek" => "deepseek",
+        "opencode" => "opencode",
+        "custom" => "custom",
+        other => other,
+    }
+}
+
+/// Vendors that must be disclosed before an Assistant run may start.
+///
+/// The live backend's vendor always comes first; a Planner run adds the
+/// explicitly picked provider (or the active session's provider when the
+/// picker is empty). Local GGUF adds nothing: it stays on the device.
+pub fn required_disclosed_providers(
+    settings: &AssistantSettings,
+    active_provider_id: &str,
+) -> Vec<String> {
+    let mut required = Vec::new();
+    let mut push = |vendor: &str| {
+        if vendor != "local" && !required.iter().any(|seen| seen == vendor) {
+            required.push(vendor.to_owned());
+        }
+    };
+    match settings.backend {
+        AssistantBackendKind::Planner => {
+            let provider_id = if settings.provider_id.is_empty() {
+                active_provider_id
+            } else {
+                settings.provider_id.as_str()
+            };
+            push(assistant_vendor_for(provider_id));
+        }
+        AssistantBackendKind::GeminiLive1 | AssistantBackendKind::GeminiLiveDuplex1 => {
+            push("google");
+        }
+        AssistantBackendKind::OpenAiRealtime => push("openai"),
+    }
+    required
 }
 
 /// Live assistant state shown in the dock and the settings sheet.

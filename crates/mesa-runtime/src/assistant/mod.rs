@@ -134,12 +134,43 @@ pub async fn request_confirm(
     }
 }
 
-/// Queue typed text for the running planner task.
+/// Typed text waiting for the running planner task.
 ///
-/// The channel is shared by every task, so a message is delivered to whichever
-/// run is active; a stopped run never receives it.
+/// The queue is shared by every task, so a message is delivered to whichever
+/// run is active; a stopped run never receives it. The planner drains it
+/// between turns, which is what lets the sheet and the dock steer a run that
+/// is already listening.
+static USER_TEXT_QUEUE: std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<String>>> =
+    std::sync::OnceLock::new();
+
+fn user_text_queue() -> &'static std::sync::Mutex<std::collections::VecDeque<String>> {
+    USER_TEXT_QUEUE.get_or_init(Default::default)
+}
+
+/// Queue typed text for the running planner task.
 pub fn send_user_text(text: String) {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
     log::debug!("assistant user text queued: {} chars", text.len());
+    user_text_queue()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push_back(text);
+}
+
+/// Take every queued message, oldest first.
+pub fn take_user_texts() -> Vec<String> {
+    let mut queue = user_text_queue()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    queue.drain(..).collect()
+}
+
+/// Drop anything a previous run left behind.
+pub fn clear_user_texts() {
+    take_user_texts();
 }
 
 /// Queue one microphone chunk for the running live session.

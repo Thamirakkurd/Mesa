@@ -122,6 +122,10 @@ pub enum SessionCmd {
         confirm_id: String,
         approved: bool,
     },
+    /// Text typed or dictated in the floating dock or the Assistant sheet.
+    AssistantText {
+        text: String,
+    },
     /// Preview WebView console lines relayed by the host shim (plain strings).
     PreviewConsole {
         lines: Vec<String>,
@@ -862,6 +866,9 @@ impl Session {
                     }
                     Some(SessionCmd::AssistantConfirmReply { confirm_id, approved }) => {
                         self.answer_assistant_confirm(&confirm_id, approved).await;
+                    }
+                    Some(SessionCmd::AssistantText { text }) => {
+                        self.send_assistant_text(text).await;
                     }
                     Some(SessionCmd::PreviewConsole { lines }) => {
                         self.on_preview_console(lines).await;

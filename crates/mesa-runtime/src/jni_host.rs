@@ -422,6 +422,45 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantConfirm(
     }
 }
 
+/// Text typed or dictated in the floating dock; forwarded to the assistant.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantText(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    text_in: JString<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let text_in = match text(&mut env, &text_in) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        match global::current() {
+            Some(daemon) if daemon.assistant_text(text_in) => Ok(true),
+            _ => Ok(false),
+        }
+    }));
+    match result {
+        Ok(Ok(sent)) => {
+            if sent {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }
+        Ok(Err(err)) => {
+            log::error!("nativeAssistantText failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeAssistantText panicked");
+            JNI_FALSE
+        }
+    }
+}
+
 /// Forward one preview-console line from the shim WebView; the string crosses
 /// verbatim and the actor decides how to bound and relay it.
 fn preview_console(env: &mut JNIEnv<'_>, lines: &JString<'_>) -> Result<(), jni::errors::Error> {

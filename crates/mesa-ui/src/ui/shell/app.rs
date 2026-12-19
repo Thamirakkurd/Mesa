@@ -530,6 +530,24 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::TableSynthesis(synthesis) => {
             stores.app.write().apply_table_synthesis(synthesis);
         }
+        // Assistant frames update the sheet and dock state; without these arms
+        // a failed Start would never reach the error banner.
+        DaemonBody::AssistantStatus(status) => stores.app.write().assistant.apply_status(status),
+        DaemonBody::AssistantTranscript {
+            role,
+            text,
+            final_turn,
+        } => stores
+            .app
+            .write()
+            .assistant
+            .apply_transcript(role, text, final_turn),
+        DaemonBody::AssistantConfirmRequest(prompt) => {
+            stores.app.write().assistant.apply_confirm(Some(prompt));
+        }
+        // Annotations are painted by the Android overlay, which receives the
+        // same host request, so the in-app state has nothing to track.
+        DaemonBody::AssistantDraw(_) => {}
         other => apply_phase4_frame(other, stores),
     }
 }

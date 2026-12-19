@@ -184,7 +184,9 @@ impl SessionLiveTools {
         let mut state = PlannerState::new();
         let mut said: Vec<String> = Vec::new();
         let mut sink = |event: PlannerEvent| match event {
-            PlannerEvent::Say(text) | PlannerEvent::Notice(text) => said.push(text),
+            PlannerEvent::Say(text) | PlannerEvent::Notice(text) | PlannerEvent::UserText(text) => {
+                said.push(text);
+            }
             _ => {}
         };
         let status = run_planner(context, &mut state, &mut sink).await;

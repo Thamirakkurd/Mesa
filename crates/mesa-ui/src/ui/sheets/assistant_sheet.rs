@@ -42,7 +42,16 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     let confirmations = state.settings.confirmations;
     let accepted = state.settings.disclosure_accepted;
     let can_start = state.can_start();
+    // The vendors the current pick still needs consent for. When the user
+    // switches to another cloud provider the sheet re-shows the consent card
+    // for it instead of letting Start stall.
+    let pending_vendors: Vec<String> =
+        mesa_proto::required_disclosed_providers(&state.settings, "")
+            .into_iter()
+            .filter(|vendor| !state.settings.disclosed_providers.contains(vendor))
+            .collect();
     let running = state.status.running;
+    let mut task_text = use_signal(String::new);
     let status_line = state.status_line();
     let mode_label = mode.label().to_owned();
     let backend_label = backend.label().to_owned();
@@ -52,6 +61,19 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     };
     let confirm = state.confirm.clone();
     let transcript = state.transcript.clone();
+    let error = state.status.error.clone();
+    // Every model Mesa can run right now, grouped by provider, plus the
+    // realtime voice backends (which are backends, not chat models).
+    let model_groups = app.read().model_options();
+    let picked_provider = state.settings.provider_id.clone();
+    let picked_model = state.settings.model_id.clone();
+    let selected_model_label = if backend != AssistantBackendKind::Planner {
+        backend_label.clone()
+    } else if picked_provider.is_empty() {
+        "Active chat model".to_owned()
+    } else {
+        format!("{} · {}", picked_provider, picked_model)
+    };
     rsx! {
         Sheet {
             title: "Assistant".to_string(),
@@ -81,55 +103,189 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                         }
                     }
                 } else {
+                    // A vendor picked after the first consent: re-show the
+                    // compact prompt instead of silently blocking Start.
+                    if !pending_vendors.is_empty() {
+                        div { class: "assistant-disclosure",
+                            FieldLabel { text: "New provider".to_owned() }
+                            p { class: "menu-note",
+                                "The model you picked is hosted by {pending_vendors.join(\", \")}. \\\n                                 Your screen text, typed tasks and voice still go to it while the \\\n                                 assistant runs."
+                            }
+                            button {
+                                class: "btn primary",
+                                r#type: "button",
+                                onclick: move |_| bridge::send_body(ClientBody::AcceptAssistantDisclosure {
+                                    providers: DATA_RECEIVERS.iter().map(|(id, _)| (*id).to_owned()).collect(),
+                                }),
+                                "I understand - allow {pending_vendors.join(\", \")}"
+                            }
+                        }
+                    }
+                    if !error.is_empty() {
+                        div { class: "assistant-error",
+                            p { class: "field-warn", "{error}" }
+                        }
+                    }
                     Group {
+                        Row {
+                            label: "Model".to_owned(),
+                            sub: selected_model_label.clone(),
+                            end: RowEnd::Chevron,
+                            on_tap: move |_| {
+                                // Cycle to the next realtime backend, then back
+                                // to Planner with the active chat model.
+                                let (next, provider, model) = match backend {
+                                    AssistantBackendKind::Planner => (
+                                        AssistantBackendKind::GeminiLive1,
+                                        String::new(),
+                                        String::new(),
+                                    ),
+                                    AssistantBackendKind::GeminiLive1 => (
+                                        AssistantBackendKind::GeminiLiveDuplex1,
+                                        String::new(),
+                                        String::new(),
+                                    ),
+                                    AssistantBackendKind::GeminiLiveDuplex1 => (
+                                        AssistantBackendKind::OpenAiRealtime,
+                                        String::new(),
+                                        String::new(),
+                                    ),
+                                    AssistantBackendKind::OpenAiRealtime => (
+                                        AssistantBackendKind::Planner,
+                                        String::new(),
+                                        String::new(),
+                                    ),
+                                };
+                                send_settings(app, mode, next, capture, spoken, confirmations, provider, model);
+                            },
+                        }
+                        for group in model_groups.iter() {
+                            for model_name in group.models.iter() {
+                                Row { label: model_name.clone(),
+                                    sub: if group.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID { "Local".to_owned() } else { group.label.clone() },
+                                    end: if backend == AssistantBackendKind::Planner
+                                        && picked_provider == group.provider_id
+                                        && picked_model == *model_name
+                                    { RowEnd::Check } else { RowEnd::None },
+                                    on_tap: {
+                                        let provider_id = group.provider_id.clone();
+                                        let model_id = model_name.clone();
+                                        move |_| send_settings(
+                                            app,
+                                            mode,
+                                            AssistantBackendKind::Planner,
+                                            capture,
+                                            spoken,
+                                            confirmations,
+                                            provider_id.clone(),
+                                            model_id.clone(),
+                                        )
+                                    },
+                                }
+                            }
+                        }
                         Row {
                             label: "Mode".to_owned(),
                             sub: mode_label.clone(),
                             end: RowEnd::Chevron,
-                            on_tap: move |_| {
+                            on_tap: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| {
                                 let next = match mode {
                                     AssistantMode::Guide => AssistantMode::DryRun,
                                     AssistantMode::DryRun => AssistantMode::Act,
                                     AssistantMode::Act => AssistantMode::Guide,
                                 };
-                                send_settings(app, next, backend, capture, spoken, confirmations);
+                                send_settings(app, next, backend, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
+                            }
                             },
                         }
                         Row {
                             label: "Backend".to_owned(),
                             sub: backend_label.clone(),
                             end: RowEnd::Chevron,
-                            on_tap: move |_| {
+                            on_tap: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| {
                                 let next = match backend {
                                     AssistantBackendKind::Planner => AssistantBackendKind::GeminiLive1,
                                     AssistantBackendKind::GeminiLive1 => AssistantBackendKind::GeminiLiveDuplex1,
                                     AssistantBackendKind::GeminiLiveDuplex1 => AssistantBackendKind::OpenAiRealtime,
                                     AssistantBackendKind::OpenAiRealtime => AssistantBackendKind::Planner,
                                 };
-                                send_settings(app, mode, next, capture, spoken, confirmations);
+                                send_settings(app, mode, next, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
+                            }
                             },
                         }
                         Row {
                             label: "Capture".to_owned(),
                             sub: capture_label.to_owned(),
                             end: RowEnd::Chevron,
-                            on_tap: move |_| {
+                            on_tap: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| {
                                 let next = match capture {
                                     AssistantCaptureSource::Shizuku => AssistantCaptureSource::MediaProjection,
                                     AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
                                 };
-                                send_settings(app, mode, backend, next, spoken, confirmations);
+                                send_settings(app, mode, backend, next, spoken, confirmations, provider_id.clone(), model_id.clone());
+                            }
                             },
                         }
                         SwitchRow {
                             label: "Spoken replies".to_owned(),
                             on: spoken,
-                            on_toggle: move |_| send_settings(app, mode, backend, capture, !spoken, confirmations),
+                            on_toggle: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| send_settings(app, mode, backend, capture, !spoken, confirmations, provider_id.clone(), model_id.clone())
+                            },
                         }
                         SwitchRow {
                             label: "Ask before risky actions".to_owned(),
                             on: confirmations,
-                            on_toggle: move |_| send_settings(app, mode, backend, capture, spoken, !confirmations),
+                            on_toggle: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| send_settings(app, mode, backend, capture, spoken, !confirmations, provider_id.clone(), model_id.clone())
+                            },
+                        }
+                    }
+                    if running {
+                        // Steering a live run: typed text (or a dictation
+                        // transcript) goes to the same actor the dock uses.
+                        div { class: "assistant-task",
+                            input {
+                                class: "assistant-task-input",
+                                r#type: "text",
+                                placeholder: "Ask or tell the assistant...",
+                                value: "{task_text}",
+                                oninput: move |event| task_text.set(event.value()),
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Enter {
+                                        let text = task_text().trim().to_owned();
+                                        if !text.is_empty() {
+                                            bridge::send_body(ClientBody::AssistantSendText { text });
+                                            task_text.set(String::new());
+                                        }
+                                    }
+                                },
+                            }
+                            button {
+                                class: "btn ghost",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let text = task_text().trim().to_owned();
+                                    if !text.is_empty() {
+                                        bridge::send_body(ClientBody::AssistantSendText { text });
+                                        task_text.set(String::new());
+                                    }
+                                },
+                                "Send"
+                            }
                         }
                     }
                     if let Some(card) = confirm {
@@ -208,6 +364,10 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
 }
 
 /// Send the full settings blob (the daemon replaces it wholesale).
+///
+/// `provider_id`/`model_id` are the Assistant's explicit model pick; an empty
+/// pair means "follow the active chat session", which the daemon resolves.
+#[allow(clippy::too_many_arguments)]
 fn send_settings(
     app: Signal<AppModel>,
     mode: AssistantMode,
@@ -215,6 +375,8 @@ fn send_settings(
     capture: AssistantCaptureSource,
     spoken: bool,
     confirmations: bool,
+    provider_id: String,
+    model_id: String,
 ) {
     let mut settings = app.read().assistant.settings.clone();
     settings.mode = mode;
@@ -222,6 +384,8 @@ fn send_settings(
     settings.capture_source = capture;
     settings.spoken_replies = spoken;
     settings.confirmations = confirmations;
+    settings.provider_id = provider_id;
+    settings.model_id = model_id;
     bridge::send_body(ClientBody::SetAssistantSettings(settings));
 }
 

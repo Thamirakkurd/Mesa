@@ -15,6 +15,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import kotlin.math.abs
 
 /**
@@ -35,6 +37,8 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
     @Volatile private var mode: String = "Guide"
     @Volatile private var confirm: ConfirmCard? = null
     @Volatile private var micOn = false
+    @Volatile private var typing = false
+    @Volatile private var inputView: android.widget.EditText? = null
 
     private data class ConfirmCard(
         val confirmId: String,
@@ -87,6 +91,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         main.post {
             active = false
             confirm = null
+            closeTyping()
             val dock = view ?: return@post
             val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             try {
@@ -96,6 +101,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             }
             view = null
             showing = false
+            typing = false
             PilotOverlay.suppressForDock(ctx, false)
         }
     }
@@ -153,6 +159,97 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         MesaNative.nativePilotAction(name)
     }
 
+    /**
+     * Toggle the inline text input.
+     *
+     * The dock window is `FLAG_NOT_FOCUSABLE` so touches pass through to the app
+     * underneath; typing needs focus, so the flag is cleared only while the
+     * input is open and restored as soon as it closes.
+     */
+    private fun toggleTyping() {
+        if (typing) {
+            closeTyping()
+        } else {
+            openTyping()
+        }
+    }
+
+    private fun openTyping() {
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val dockParams = params ?: return
+        if (view == null) return
+        if (inputView != null) {
+            inputView?.requestFocus()
+            return
+        }
+        val edit = EditText(ctx).apply {
+            hint = "Ask or tell the assistant"
+            setSingleLine()
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setTextColor(android.graphics.Color.WHITE)
+            setHintTextColor(android.graphics.Color.parseColor("#B8B9B6"))
+            setBackgroundColor(android.graphics.Color.parseColor("#2A2B29"))
+            setPadding(24, 12, 24, 12)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    submitTyping()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            // Focusable ONLY while typing, so the keyboard can open.
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            android.graphics.PixelFormat.TRANSLUCENT,
+        )
+        lp.gravity = android.view.Gravity.BOTTOM
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        try {
+            wm.addView(edit, lp)
+        } catch (_: Exception) {
+            return
+        }
+        // The dock pill itself stays non-focusable: only the input takes focus.
+        dockParams.flags = dockParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        view?.let { dock ->
+            try {
+                wm.updateViewLayout(dock, dockParams)
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        inputView = edit
+        typing = true
+        edit.requestFocus()
+        view?.invalidate()
+    }
+
+    private fun submitTyping() {
+        val text = inputView?.text?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty()) {
+            setLastText(text)
+            MesaNative.nativeAssistantText(text)
+        }
+        closeTyping()
+    }
+
+    private fun closeTyping() {
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        inputView?.let { edit ->
+            try {
+                wm?.removeView(edit)
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        inputView = null
+        typing = false
+        view?.invalidate()
+    }
+
     /** Draggable, clickable dock. */
     private inner class DockView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -169,6 +266,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
 
         private val pill = RectF()
         private val micRect = RectF()
+        private val typeRect = RectF()
         private val stopRect = RectF()
         private val cardApprove = RectF()
         private val cardDeny = RectF()
@@ -206,10 +304,19 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             text.color = Color.WHITE
             canvas.drawText(status.take(38), 92f, 76f, text)
             paint.color = Color.parseColor("#2A2B29")
-            canvas.drawRoundRect(RectF(520f, 34f, 600f, 96f), 16f, 16f, paint)
+            canvas.drawRoundRect(RectF(500f, 34f, 560f, 96f), 16f, 16f, paint)
             text.color = Color.parseColor("#8AA27F")
             text.textSize = 26f
-            canvas.drawText(mode, 536f, 74f, text)
+            canvas.drawText(mode, 512f, 74f, text)
+            text.textSize = 30f
+
+            // Type button: focuses the inline input for a text task.
+            typeRect.set(568f, 34f, 600f, 96f)
+            paint.color = if (typing) Color.parseColor("#8AA27F") else Color.parseColor("#2A2B29")
+            canvas.drawRoundRect(typeRect, 16f, 16f, paint)
+            text.color = if (typing) Color.parseColor("#1E1F1D") else Color.WHITE
+            text.textSize = 24f
+            canvas.drawText("T", 578f, 74f, text)
             text.textSize = 30f
 
             // Mic toggle.
@@ -306,6 +413,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             }
             when {
                 stopRect.contains(x, y) -> action("stop")
+                typeRect.contains(x, y) -> toggleTyping()
                 micRect.contains(x, y) -> action("assistant_toggle_mic")
             }
         }
@@ -318,6 +426,13 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         @Synchronized
         fun get(ctx: Context): AssistantDockOverlay {
             return instance ?: AssistantDockOverlay(ctx.applicationContext).also { instance = it }
+        }
+
+        /** Typed dock text, surfaced for callers that need the last value. */
+        @Volatile var lastText: String = ""
+
+        internal fun setLastText(text: String) {
+            lastText = text
         }
     }
 }
