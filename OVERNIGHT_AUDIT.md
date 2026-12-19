@@ -93,3 +93,49 @@ Status: **PASS**
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
 | `bash scripts/check-core-purity.sh` | 0 |
 | `cargo test --workspace` | 1202 passed, 1 failed (same sandbox-only `shell_host` zombie case as Phase 0) |
+
+## Phase 2 — Assistant actor, capture, grounder & streaming planner
+
+Status: **PASS**
+
+### Implemented
+- `pilot/ui_tree.rs`: `UiElement.password` parsed from `password="true"` (default false) + test.
+- `assistant/frame_ring.rs`: `ScreenFrame`, `FrameRing` (cap 8, `Mutex` + `Notify`),
+  `compute_thumb_96x60` (pure CPU, called from `spawn_blocking`), `push_with_thumb`
+  (change / heartbeat / activity-change keep rules), privacy hold with generation bump,
+  `newest`, `newest_if_fresh`, `wait_first`, `wait_after`. 10 tests.
+- `assistant/capture.rs`: authenticated loopback `screencap -p | nc` pull
+  (one-shot hex token, constant-time compare, 8 MiB cap, 10s timeouts), PNG→JPEG
+  downscale to 1280px/q75, capture guard for overlay hiding, Shizuku screenshot
+  fallback, `push_external_frame` for MediaProjection, and the 1.0s/500ms-burst loop
+  that stands down while external frames are fresh. 5 tests.
+- `assistant/grounder.rs`: `ui_element_to_node`, `Grounder` that drops every ref on an
+  activity change, fuzzy matching with stopwords/role hints/ordinals, and
+  `verify_element_unchanged` (±16px, same role and label). 7 tests.
+- `assistant/planner.rs`: 3/6/10 turn caps by mode with a 120s wall clock, streaming
+  line dispatch while the model is still talking, Guide-mode refusal of acting lines,
+  Dry-Run planning, safety assessment with confirm pause, denial latch, `done`
+  rejection when the screen did not change, repeat-action streak stop, and cancel
+  support. 10 tests with a mock device and a mock streaming model.
+- `session/assistant_ops.rs`: `AssistantActor` (settings, status, cancel handle,
+  pending confirmation, denial latch), disclosure gate, JSON persistence under
+  `app_meta["assistant_settings"]`, and fail-closed stop/answer semantics. 5 tests.
+- `session/assistant_handlers.rs`: all six client commands wired into the session
+  dispatch; settings load on cold start; `apply_user_stop` now also stops the
+  assistant, so every Stop button ends the run.
+
+### Notes
+- The session keeps only the cancel handle; the planner task is spawned separately
+  and the live device/model adapters land in Phase 3.
+- Clippy here is stricter than upstream (it flags `impl Default` that could be
+  derived and `assert_eq!` on bools), so both were fixed rather than suppressed.
+
+### Verification
+| Command | Exit |
+|---|---|
+| `cargo fmt --check` | 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
+| `bash scripts/check-core-purity.sh` | 0 (passed) |
+| `cargo test -p mesa-runtime --lib` | 0 (1001 passed) |
+| `cargo test -p mesa-proto` | 0 (82 passed) |
+| `cargo test -p mesa-core --lib` | 0 |

@@ -282,7 +282,13 @@ impl Session {
         let stopped = pilot.user_stop();
         pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
         self.emit_pilot_status().await;
-        stopped
+        // The assistant shares this Stop button: cancel the run, fail-close
+        // any pending confirmation and clear the annotations.
+        let assistant_was_running = self.assistant.is_running();
+        if assistant_was_running || self.assistant.pending_confirm.is_some() {
+            self.stop_assistant().await;
+        }
+        stopped || assistant_was_running
     }
 
     /// Foreground Stop: stop the automation and tell the user what happened.

@@ -1,6 +1,8 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
 mod app_ops;
+mod assistant_handlers;
+mod assistant_ops;
 mod attach_ops;
 mod backup_ops;
 mod checkpoint_ops;
@@ -197,6 +199,8 @@ pub struct Session {
     pilot: PilotSessionState,
     /// Phase 5 Draft UI session state (at most one active draft at a time).
     ui_draft: ui_draft_ops::UiDraftSessionState,
+    /// Assistant (Skydive) settings, status and the running task's cancel handle.
+    assistant: assistant_ops::AssistantActor,
     /// Full Device Self-Test run state (see `selftest`): the
     /// single-flight flag, live step rows behind the Diagnostics timeline
     /// and the device-info lines folded into the final Markdown report.
@@ -738,6 +742,7 @@ impl Session {
                 ..PilotSessionState::default()
             },
             ui_draft: ui_draft_ops::UiDraftSessionState::default(),
+            assistant: assistant_ops::AssistantActor::default(),
             device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
             pricing_overrides: String::new(),

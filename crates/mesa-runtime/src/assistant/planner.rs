@@ -1,0 +1,783 @@
+//! Streaming Skydive planner.
+//!
+//! One turn = look at the screen, stream a model reply, dispatch every command
+//! line the instant its newline arrives. No PRoot, no shell: the model talks to
+//! Mesa's own HTTP provider adapters and to the [`PilotService`].
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
+
+use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
+use mesa_core::assistant::draw::DrawBudget;
+use mesa_core::assistant::safety::{assess_command, SafetyAction, SafetyState};
+use mesa_core::assistant::stream_guard::StreamGuard;
+use mesa_core::assistant::ElementNode;
+use mesa_proto::{AssistantMode, AssistantStatus};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::assistant::frame_ring::FrameRing;
+use crate::assistant::grounder::Grounder;
+
+/// Model turns per run, by mode.
+pub fn max_turns(mode: AssistantMode) -> u32 {
+    match mode {
+        AssistantMode::Guide => 3,
+        AssistantMode::DryRun => 6,
+        AssistantMode::Act => 10,
+    }
+}
+
+/// Wall-clock cap for one run.
+pub const WALL_CAP: Duration = Duration::from_secs(120);
+/// How long a risky action waits for the user before failing closed.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait for the screen to react to an action.
+pub const SETTLE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Identical turns in a row before we warn, then stop.
+const STREAK_WARN: u32 = 2;
+const STREAK_STOP: u32 = 3;
+/// Lines that may queue while the model is still streaming.
+const LINE_QUEUE: usize = 64;
+
+/// Where planner output goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlannerEvent {
+    /// Model text to show in the transcript.
+    Say(String),
+    /// One command line, already canonicalized.
+    Command(String),
+    /// The model declared the task finished.
+    Done(String),
+    /// A risky action needs the user's decision.
+    Confirm {
+        confirm_id: String,
+        summary: String,
+        reason: String,
+    },
+    /// Feedback for the next prompt (rejected line, no visible change, ...).
+    Notice(String),
+    /// The run ended for this reason.
+    Finished(String),
+}
+
+/// Outcome of executing one command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecOutcome {
+    Executed,
+    /// The command was planned but not injected (Guide/DryRun).
+    Planned,
+    /// The user declined the risky action.
+    Denied,
+    Failed(String),
+}
+
+/// A boxed, sendable future: keeps the traits object-safe without a new dep.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The device-facing side of the planner, abstracted so tests can fake it.
+pub trait PlannerDevice: Send + Sync {
+    /// Current foreground activity, e.g. `com.android.settings/.Home`.
+    fn activity(&self) -> BoxFuture<'_, String>;
+    /// Current on-screen elements.
+    fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>>;
+    /// Inject one command (only called for acting modes).
+    fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome>;
+    /// Ask the user to approve a risky action; `false` on timeout or decline.
+    fn confirm(&self, confirm_id: String, summary: String, reason: String) -> BoxFuture<'_, bool>;
+    /// Sequence number of the newest frame, used for settle detection.
+    fn frame_seq(&self) -> u64;
+    /// Wait for the screen to change after `after_seq`; false on timeout.
+    fn wait_screen_change(&self, after_seq: u64) -> BoxFuture<'_, bool>;
+}
+
+/// The model-facing side, abstracted so tests can stream canned lines.
+pub trait PlannerModel: Send + Sync {
+    /// Stream one reply for `prompt`, calling `on_delta` for every text chunk.
+    ///
+    /// `on_delta` has its own lifetime: the returned future borrows `self`,
+    /// not the callback.
+    fn stream<'a>(
+        &'a self,
+        prompt: String,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>>;
+}
+
+/// Everything one planner run needs.
+pub struct PlannerContext<'a> {
+    pub mode: AssistantMode,
+    pub device: &'a dyn PlannerDevice,
+    pub model: &'a dyn PlannerModel,
+    pub ring: Option<&'a FrameRing>,
+    pub cancel: CancellationToken,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Mutable planner state across turns.
+#[derive(Default)]
+pub struct PlannerState {
+    pub grounder: Grounder,
+    pub safety: SafetyState,
+    pub budget: DrawBudget,
+    last_turn: String,
+    streak: u32,
+}
+
+impl PlannerState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Folds streamed text into whole lines.
+#[derive(Default)]
+struct LineBuffer {
+    pending: String,
+}
+
+impl LineBuffer {
+    /// Append `chunk` and yield every completed line.
+    fn push(&mut self, chunk: &str) -> Vec<String> {
+        self.pending.push_str(chunk);
+        let mut lines = Vec::new();
+        while let Some(at) = self.pending.find('\n') {
+            let line: String = self.pending.drain(..=at).collect();
+            lines.push(line);
+        }
+        lines
+    }
+
+    /// Whatever is left when the stream ends.
+    fn finish(&mut self) -> Option<String> {
+        let rest = std::mem::take(&mut self.pending);
+        (!rest.trim().is_empty()).then_some(rest)
+    }
+}
+
+/// One-line summary of the current screen for the prompt.
+fn describe_screen(grounder: &Grounder, activity: &str) -> String {
+    let mut out = format!("activity: {activity}\n");
+    for element in grounder.elements().iter().take(60) {
+        out.push_str(&format!(
+            "#{} {} {}{}{} @({},{})\n",
+            element.index,
+            element.role,
+            if element.dialog_text.is_empty() {
+                String::new()
+            } else {
+                format!("[dialog: {}] ", element.dialog_text)
+            },
+            element.labels().join(" | "),
+            if element.password { " [password]" } else { "" },
+            element.cx,
+            element.cy,
+        ));
+    }
+    out
+}
+
+/// The per-turn instruction block.
+pub fn build_prompt(mode: AssistantMode, turn: u32, screen: &str, feedback: &str) -> String {
+    let rules = match mode {
+        AssistantMode::Guide => {
+            "You cannot act in Guide mode. Explain and annotate only: use say, draw, inspect."
+        }
+        AssistantMode::DryRun => {
+            "You are in Dry-Run: write the exact command lines you would run, but nothing is executed."
+        }
+        AssistantMode::Act => "You may act. One command per line; wait for the result before the next line.",
+    };
+    let mut prompt = format!(
+        "You are Skydive, Mesa's on-device screen assistant. {rules}\n\
+         Commands (one per line): tap X Y | tap #N | tap @\"target\" | long_press X Y [MS] | \
+         swipe X1 Y1 X2 Y2 [MS] | type \"text\" | key BACK | open <app> | wait MS | say \"...\" | \
+         done \"...\" | draw ...\n\
+         Turn {turn}. Coordinates are device pixels in 0..{width_hint}.\n\
+         {screen}",
+        width_hint = "the screen size",
+    );
+    if !feedback.is_empty() {
+        prompt.push_str("\nFeedback from the last turn:\n");
+        prompt.push_str(feedback);
+        prompt.push('\n');
+    }
+    prompt
+}
+
+/// Run one planner session, forwarding events.
+pub async fn run_planner(
+    ctx: PlannerContext<'_>,
+    state: &mut PlannerState,
+    on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+) -> AssistantStatus {
+    let started = Instant::now();
+    let status = AssistantStatus {
+        running: true,
+        label: "Thinking".to_owned(),
+        mode: ctx.mode,
+        ..AssistantStatus::default()
+    };
+    let mut feedback = String::new();
+    for turn in 1..=max_turns(ctx.mode) {
+        if ctx.cancel.is_cancelled() {
+            return finish(status, "Paused");
+        }
+        if started.elapsed() > WALL_CAP {
+            on_event(PlannerEvent::Finished(
+                "wall-clock limit reached".to_owned(),
+            ));
+            return finish(status, "Stopped");
+        }
+        let activity = ctx.device.activity().await;
+        let elements = ctx.device.elements().await;
+        state.grounder.update(&activity, elements);
+        let screen = describe_screen(&state.grounder, &activity);
+        let prompt = build_prompt(ctx.mode, turn, &screen, &feedback);
+        feedback.clear();
+        let seq_before = ctx.device.frame_seq();
+        let lines = match stream_turn(&ctx, prompt, on_event).await {
+            Ok(lines) => lines,
+            Err(err) => {
+                on_event(PlannerEvent::Finished(format!("model error: {err}")));
+                return finish(status, "Error");
+            }
+        };
+        if ctx.cancel.is_cancelled() {
+            return finish(status, "Paused");
+        }
+        // Repeat-action streak guard.
+        let turn_key = lines
+            .iter()
+            .filter(|line| !line.contains("done "))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        // `streak` counts repeats of the previous turn; `identical` counts the
+        // current turn too, so three identical turns in a row really is three.
+        if turn_key == state.last_turn && !turn_key.is_empty() {
+            state.streak += 1;
+        } else {
+            state.streak = 0;
+        }
+        state.last_turn = turn_key;
+        let identical = state.streak + 1;
+        if !state.last_turn.is_empty() && identical >= STREAK_STOP {
+            on_event(PlannerEvent::Finished(
+                "stuck repeating the same action".to_owned(),
+            ));
+            return finish(status, "Stopped");
+        }
+        if !state.last_turn.is_empty() && identical >= STREAK_WARN {
+            feedback.push_str("You repeated the same action; try a different approach.\n");
+        }
+        match dispatch_lines(&ctx, state, lines, seq_before, on_event).await {
+            TurnResult::Done => return finish(status, "Done"),
+            TurnResult::Continue(note) => feedback.push_str(&note),
+            TurnResult::Denied => {
+                let count = state.safety.record_denial();
+                on_event(PlannerEvent::Notice(format!(
+                    "action denied (denial {count})"
+                )));
+                return finish(status, "Paused");
+            }
+        }
+        // Mid-stream replan: the user went somewhere else on their own.
+        if let Some(frame) = ctx.ring.and_then(|ring| ring.newest()) {
+            if !frame.activity.is_empty() && frame.activity != activity {
+                feedback.push_str(&format!(
+                    "The screen changed to {}. Re-read it.\n",
+                    frame.activity
+                ));
+            }
+        }
+    }
+    on_event(PlannerEvent::Finished("turn limit reached".to_owned()));
+    finish(status, "Stopped")
+}
+
+fn finish(mut status: AssistantStatus, label: &str) -> AssistantStatus {
+    status.running = false;
+    status.label = label.to_owned();
+    status
+}
+
+/// Stream one model reply, returning its command lines.
+async fn stream_turn(
+    ctx: &PlannerContext<'_>,
+    prompt: String,
+    on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+) -> Result<Vec<String>, String> {
+    let (tx, mut rx) = mpsc::channel::<String>(LINE_QUEUE);
+    let mut buffer = LineBuffer::default();
+    let mut guard = StreamGuard::new();
+    let mut spoken = String::new();
+    let mut collected = Vec::new();
+    let stream_result = {
+        let mut on_delta = |chunk: &str| {
+            let text = guard.feed_plain(chunk);
+            spoken.push_str(&text);
+            for line in buffer.push(&text) {
+                let _ = tx.try_send(line);
+            }
+        };
+        ctx.model.stream(prompt, &mut on_delta).await
+    };
+    if let Some(rest) = buffer.finish() {
+        let _ = tx.try_send(rest);
+    }
+    drop(tx);
+    while let Some(line) = rx.recv().await {
+        collected.push(line);
+    }
+    if !spoken.trim().is_empty() {
+        on_event(PlannerEvent::Say(spoken));
+    }
+    stream_result.map(|()| collected)
+}
+
+/// What one turn's line batch produced.
+enum TurnResult {
+    Done,
+    Continue(String),
+    Denied,
+}
+
+/// Parse and run every line of one turn, in order.
+async fn dispatch_lines(
+    ctx: &PlannerContext<'_>,
+    state: &mut PlannerState,
+    lines: Vec<String>,
+    seq_before: u64,
+    on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+) -> TurnResult {
+    let mut note = String::new();
+    let mut acted = false;
+    let mut last_seq = seq_before;
+    let _ = &mut last_seq;
+    let mut no_change = false;
+    for line in lines {
+        let cmd = match parse_command_line(&line, ctx.width, ctx.height, CoordSpace::Pixels) {
+            Ok(Some(cmd)) => cmd,
+            Ok(None) => continue,
+            Err(err) => {
+                note.push_str(&format!("Rejected line {line:?}: {err}\n"));
+                on_event(PlannerEvent::Notice(format!("{line:?}: {err}")));
+                continue;
+            }
+        };
+        if !matches!(cmd, AssistantCmd::Done { .. }) {
+            on_event(PlannerEvent::Command(cmd.to_canonical()));
+        }
+        // Guide mode never injects input, whatever the model wrote.
+        if ctx.mode == AssistantMode::Guide && cmd.is_acting() {
+            note.push_str(&format!("Guide mode cannot run {line:?}.\n"));
+            on_event(PlannerEvent::Notice("Guide mode cannot act".to_owned()));
+            continue;
+        }
+        if let AssistantCmd::Say { text } = &cmd {
+            on_event(PlannerEvent::Say(text.clone()));
+            continue;
+        }
+        if let AssistantCmd::Done { summary } = &cmd {
+            if acted && no_change {
+                // A `done` right after an action that changed nothing is a lie.
+                note.push_str("The last action changed nothing on screen; keep working.\n");
+                on_event(PlannerEvent::Notice(
+                    "done rejected: no visible change".to_owned(),
+                ));
+                continue;
+            }
+            on_event(PlannerEvent::Done(summary.clone()));
+            return TurnResult::Done;
+        }
+        if let AssistantCmd::Draw(draw) = &cmd {
+            if let Err(err) = state.budget.check(draw, 0) {
+                on_event(PlannerEvent::Notice(err));
+            }
+            continue;
+        }
+        let target = match &cmd {
+            AssistantCmd::TapElement { index } | AssistantCmd::LongPressElement { index, .. } => {
+                state.grounder.by_index(*index).cloned()
+            }
+            AssistantCmd::TapTarget { target: name } => state.grounder.by_target(name),
+            _ => None,
+        };
+        let verdict = assess_command(&cmd, target.as_ref(), None, true);
+        match verdict.action {
+            SafetyAction::Deny => {
+                on_event(PlannerEvent::Notice(format!("denied: {}", verdict.reason)));
+                state.safety.record_denial();
+                continue;
+            }
+            SafetyAction::Confirm => {
+                let confirm_id = format!("c-{}-{}", state.budget.per_turn, state.safety.denials);
+                on_event(PlannerEvent::Confirm {
+                    confirm_id: confirm_id.clone(),
+                    summary: cmd.to_canonical(),
+                    reason: verdict.reason.clone(),
+                });
+                let approved = ctx
+                    .device
+                    .confirm(confirm_id, cmd.to_canonical(), verdict.reason.clone())
+                    .await;
+                if !approved {
+                    return TurnResult::Denied;
+                }
+            }
+            SafetyAction::Allow => {}
+        }
+        if ctx.mode == AssistantMode::DryRun {
+            continue;
+        }
+        acted = true;
+        match ctx.device.execute(cmd).await {
+            ExecOutcome::Executed => {
+                last_seq = ctx.device.frame_seq();
+                // Settle: wait for the screen to react before the next line.
+                let changed = ctx.device.wait_screen_change(last_seq).await;
+                no_change = !changed;
+                if !changed {
+                    note.push_str("The screen did not change after the last action.\n");
+                }
+            }
+            ExecOutcome::Planned => {}
+            ExecOutcome::Denied => return TurnResult::Denied,
+            ExecOutcome::Failed(err) => {
+                note.push_str(&format!("Action failed: {err}\n"));
+                on_event(PlannerEvent::Notice(err));
+            }
+        }
+    }
+    TurnResult::Continue(note)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex as StdMutex;
+
+    use super::*;
+
+    /// Scripted device: fixed activity/elements, recorded commands.
+    struct MockDevice {
+        activity: String,
+        elements: Vec<ElementNode>,
+        confirm_answer: bool,
+        screen_changes: StdMutex<VecDeque<bool>>,
+        seq: AtomicU64,
+        executed: StdMutex<Vec<String>>,
+        confirms: StdMutex<Vec<String>>,
+    }
+
+    impl MockDevice {
+        fn new(elements: Vec<ElementNode>) -> Self {
+            Self {
+                activity: "com.example/.Main".to_owned(),
+                elements,
+                confirm_answer: true,
+                screen_changes: StdMutex::new(VecDeque::new()),
+                seq: AtomicU64::new(1),
+                executed: StdMutex::new(Vec::new()),
+                confirms: StdMutex::new(Vec::new()),
+            }
+        }
+
+        fn with_screen(&self, changes: impl IntoIterator<Item = bool>) -> &Self {
+            self.screen_changes.lock().unwrap().extend(changes);
+            self
+        }
+
+        fn executed(&self) -> Vec<String> {
+            self.executed.lock().unwrap().clone()
+        }
+    }
+
+    impl PlannerDevice for MockDevice {
+        fn activity(&self) -> BoxFuture<'_, String> {
+            Box::pin(async move { self.activity.clone() })
+        }
+
+        fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+            Box::pin(async move { self.elements.clone() })
+        }
+
+        fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+            self.executed.lock().unwrap().push(cmd.to_canonical());
+            self.seq.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { ExecOutcome::Executed })
+        }
+
+        fn confirm(
+            &self,
+            confirm_id: String,
+            _summary: String,
+            _reason: String,
+        ) -> BoxFuture<'_, bool> {
+            self.confirms.lock().unwrap().push(confirm_id);
+            let answer = self.confirm_answer;
+            Box::pin(async move { answer })
+        }
+
+        fn frame_seq(&self) -> u64 {
+            self.seq.load(Ordering::SeqCst)
+        }
+
+        fn wait_screen_change(&self, _after_seq: u64) -> BoxFuture<'_, bool> {
+            let next = self
+                .screen_changes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(true);
+            Box::pin(async move { next })
+        }
+    }
+
+    /// Streams one scripted reply per turn, in small chunks.
+    struct MockModel {
+        replies: StdMutex<VecDeque<String>>,
+        prompts: StdMutex<Vec<String>>,
+        chunk: usize,
+    }
+
+    impl MockModel {
+        fn new(replies: impl IntoIterator<Item = &'static str>) -> Self {
+            Self {
+                replies: StdMutex::new(replies.into_iter().map(str::to_owned).collect()),
+                prompts: StdMutex::new(Vec::new()),
+                chunk: 4,
+            }
+        }
+    }
+
+    impl PlannerModel for MockModel {
+        fn stream<'a>(
+            &'a self,
+            prompt: String,
+            on_delta: &'a mut (dyn FnMut(&str) + Send),
+        ) -> BoxFuture<'a, Result<(), String>> {
+            self.prompts.lock().unwrap().push(prompt);
+            let reply = self.replies.lock().unwrap().pop_front().unwrap_or_default();
+            let chunk = self.chunk;
+            let reply_chars: Vec<char> = reply.chars().collect();
+            Box::pin(async move {
+                for part in reply_chars.chunks(chunk.max(1)) {
+                    let text: String = part.iter().collect();
+                    on_delta(&text);
+                }
+                Ok(())
+            })
+        }
+    }
+
+    fn node(index: u32, role: &str, text: &str) -> ElementNode {
+        ElementNode {
+            ref_id: format!("e{index}"),
+            index,
+            role: role.to_owned(),
+            text: text.to_owned(),
+            enabled: true,
+            clickable: true,
+            cx: 100,
+            cy: 100 * index as i32,
+            width: 100,
+            height: 40,
+            ..ElementNode::default()
+        }
+    }
+
+    /// Run a planner session and return (events, status).
+    async fn run(
+        mode: AssistantMode,
+        device: &MockDevice,
+        model: &MockModel,
+    ) -> (Vec<PlannerEvent>, AssistantStatus) {
+        let cancel = CancellationToken::new();
+        let ctx = PlannerContext {
+            mode,
+            device,
+            model,
+            ring: None,
+            cancel,
+            width: 1080,
+            height: 2400,
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let status = run_planner(ctx, &mut state, &mut sink).await;
+        (events, status)
+    }
+
+    fn commands(events: &[PlannerEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PlannerEvent::Command(line) => Some(line.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn guide_mode_refuses_acting_lines() {
+        let device = MockDevice::new(vec![node(1, "Button", "Send")]);
+        let model =
+            MockModel::new(["tap #1\nsay \"that is the send button\"\ndone \"explained\"\n"]);
+        let (events, status) = run(AssistantMode::Guide, &device, &model).await;
+        assert!(
+            device.executed().is_empty(),
+            "Guide must never inject input"
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PlannerEvent::Notice(n) if n.contains("Guide"))));
+        assert!(matches!(events.last(), Some(PlannerEvent::Done(_))));
+        assert_eq!(status.label, "Done");
+    }
+
+    #[tokio::test]
+    async fn act_mode_executes_each_line_in_order() {
+        let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+        device.with_screen([true, true]);
+        let model = MockModel::new(["tap #1\ntap 10 20\ndone \"finished\"\n"]);
+        let (events, status) = run(AssistantMode::Act, &device, &model).await;
+        assert_eq!(
+            device.executed(),
+            vec!["tap #1".to_owned(), "tap 10 20".to_owned()]
+        );
+        assert_eq!(commands(&events), vec!["tap #1", "tap 10 20"]);
+        assert_eq!(status.label, "Done");
+    }
+
+    #[tokio::test]
+    async fn dry_run_plans_without_executing() {
+        let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+        let model = MockModel::new(["tap #1\ndone \"planned\"\n"]);
+        let (events, _) = run(AssistantMode::DryRun, &device, &model).await;
+        assert!(device.executed().is_empty());
+        assert_eq!(commands(&events), vec!["tap #1"]);
+    }
+
+    #[tokio::test]
+    async fn risky_action_waits_for_confirmation() {
+        let device = MockDevice::new(vec![node(1, "Button", "Send")]);
+        device.with_screen([true]);
+        let model = MockModel::new(["tap #1\ndone \"sent\"\n"]);
+        let (events, status) = run(AssistantMode::Act, &device, &model).await;
+        assert_eq!(device.confirms.lock().unwrap().len(), 1);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PlannerEvent::Confirm { .. })));
+        assert!(events.iter().any(|e| matches!(e, PlannerEvent::Done(_))));
+        assert_eq!(status.label, "Done");
+    }
+
+    #[tokio::test]
+    async fn denial_stops_the_run_and_latches() {
+        let mut device = MockDevice::new(vec![node(1, "Button", "Delete")]);
+        device.confirm_answer = false;
+        let model = MockModel::new(["tap #1\ntap 10 20\ndone \"x\"\n"]);
+        let (events, status) = run(AssistantMode::Act, &device, &model).await;
+        assert!(device.executed().is_empty(), "denied action must not run");
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PlannerEvent::Notice(n) if n.contains("denied"))));
+        assert_eq!(status.label, "Paused");
+    }
+
+    #[tokio::test]
+    async fn done_after_a_no_op_action_is_rejected() {
+        let device = MockDevice::new(vec![node(1, "Button", "Open")]);
+        // The action produced no screen change.
+        device.with_screen([false]);
+        let model = MockModel::new([
+            "tap 10 20\ndone \"opened\"\n",
+            "tap 30 40\ndone \"really opened\"\n",
+        ]);
+        let (events, status) = run(AssistantMode::Act, &device, &model).await;
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PlannerEvent::Notice(n) if n.contains("no visible change"))));
+        assert!(events.iter().any(|e| matches!(e, PlannerEvent::Done(_))));
+        assert_eq!(status.label, "Done");
+    }
+
+    #[tokio::test]
+    async fn malformed_lines_are_reported_and_skipped() {
+        let device = MockDevice::new(vec![]);
+        let model = MockModel::new(["tap\nkey F13\ndone \"ok\"\n"]);
+        let (events, _) = run(AssistantMode::Act, &device, &model).await;
+        let notices = events
+            .iter()
+            .filter(|e| matches!(e, PlannerEvent::Notice(_)))
+            .count();
+        assert_eq!(notices, 2, "{events:?}");
+        assert!(device.executed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn identical_turns_stop_as_stuck() {
+        let device = MockDevice::new(vec![node(1, "Button", "Retry")]);
+        device.with_screen([true, true, true]);
+        let model = MockModel::new(["tap 10 20\n", "tap 10 20\n", "tap 10 20\n"]);
+        let (events, status) = run(AssistantMode::Act, &device, &model).await;
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PlannerEvent::Finished(r) if r.contains("stuck"))));
+        assert_eq!(status.label, "Stopped");
+    }
+
+    #[tokio::test]
+    async fn cancellation_pauses_the_run() {
+        let device = MockDevice::new(vec![]);
+        let model = MockModel::new(["say \"hi\"\n"]);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel,
+            width: 1080,
+            height: 2400,
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let status = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(status.label, "Paused");
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn line_buffer_splits_on_newlines_and_flushes_the_rest() {
+        let mut buffer = LineBuffer::default();
+        assert!(buffer.push("tap 1").is_empty());
+        assert_eq!(
+            buffer.push(" 2\ntap 3\n"),
+            vec!["tap 1 2\n".to_owned(), "tap 3\n".to_owned()]
+        );
+        assert_eq!(
+            buffer.finish(),
+            None,
+            "nothing left after a trailing newline"
+        );
+        let mut buffer = LineBuffer::default();
+        buffer.push("done \"tail\"");
+        assert_eq!(buffer.finish(), Some("done \"tail\"".to_owned()));
+    }
+
+    #[test]
+    fn turn_limits_follow_the_mode() {
+        assert_eq!(max_turns(AssistantMode::Guide), 3);
+        assert_eq!(max_turns(AssistantMode::DryRun), 6);
+        assert_eq!(max_turns(AssistantMode::Act), 10);
+    }
+}

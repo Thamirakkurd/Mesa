@@ -21,6 +21,8 @@ pub struct UiElement {
     pub enabled: bool,
     pub checked: bool,
     pub focused: bool,
+    /// Android `password="true"`: the field masks its contents.
+    pub password: bool,
     /// Screen bounds as `(left, top, right, bottom)` in display pixels.
     pub bounds: (i32, i32, i32, i32),
 }
@@ -276,6 +278,7 @@ fn parse_node(body: &str) -> UiElement {
             "enabled" => element.enabled = value == "true",
             "checked" => element.checked = value == "true",
             "focused" => element.focused = value == "true",
+            "password" => element.password = value == "true",
             "bounds" => element.bounds = parse_bounds(&value).unwrap_or_default(),
             _ => {}
         }
@@ -491,11 +494,29 @@ mod tests {
         assert!(elements[1].checked);
         assert!(elements[1].focused);
         assert!(elements[1].long_clickable);
+        // password="true" is parsed, and defaults to false elsewhere.
+        assert!(!elements[1].password);
 
         // A labelled on-screen TextView is kept as a plain-text ref.
         assert_eq!(elements[2].ref_id, "e3");
         assert_eq!(elements[2].text, "Label only");
         assert!(!elements[2].is_interactive());
+    }
+
+    #[test]
+    fn parses_the_android_password_attribute() {
+        let xml = concat!(
+            "<hierarchy>",
+            "<node text=\"PIN\" class=\"android.widget.EditText\" password=\"true\" ",
+            "clickable=\"true\" enabled=\"true\" bounds=\"[0,100][400,200]\" />",
+            "<node text=\"Name\" class=\"android.widget.EditText\" ",
+            "clickable=\"true\" enabled=\"true\" bounds=\"[0,300][400,400]\" />",
+            "</hierarchy>",
+        );
+        let elements = parse_ui_xml(xml);
+        assert_eq!(elements.len(), 2);
+        assert!(elements[0].password);
+        assert!(!elements[1].password, "missing attribute defaults to false");
     }
 
     #[test]
