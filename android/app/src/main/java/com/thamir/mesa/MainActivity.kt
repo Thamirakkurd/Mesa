@@ -196,22 +196,9 @@ class MainActivity : ComponentActivity() {
                 // Payload "<url>\t<desktop:0|1>" from Rust's preview sheet;
                 // the loopback validation itself lives in Rust.
                 "open_preview" -> runOnUiThread { openPreview(payload) }
-                // Two-layer assistant surface: the annotation layer and the dock
-                // are thin renderers, so Rust only sends flat draw lines.
-                "assistant_draw" -> runOnUiThread {
-                    AssistantDrawOverlay.get(this).apply(payload)
-                }
-                "assistant_confirm" -> runOnUiThread {
-                    AssistantDockOverlay.get(this).applyConfirm(payload)
-                }
-                "assistant_status" -> runOnUiThread {
-                    val parts = payload.split('\t')
-                    AssistantDockOverlay.get(this).updateStatus(
-                        parts.getOrNull(0).orEmpty(),
-                        parts.getOrNull(1).orEmpty().ifEmpty { "Guide" },
-                        parts.getOrNull(2) == "1",
-                    )
-                }
+                // The assistant overlays are driven by MesaService, not here:
+                // they must keep working when no Activity is attached, and
+                // applying them twice would duplicate every draw line.
                 // MediaProjection needs a fresh consent Intent per session, and
                 // only an Activity can show it.
                 "assistant_capture_start" -> runOnUiThread {

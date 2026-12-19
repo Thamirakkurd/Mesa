@@ -142,6 +142,18 @@ impl super::Session {
         .await;
         // The planner task itself is spawned by the assistant runtime; the
         // session only keeps its cancel handle so any Stop can end it.
+        // Live backends get their key from the provider vault; a missing key
+        // is reported instead of silently starting a deaf session.
+        if backend != AssistantBackendKind::Planner {
+            let vendor = backend.vendor();
+            if self.shared.provider_key(vendor).is_none() {
+                self.assistant.status.error = format!("No API key for {vendor}");
+                self.assistant.status.running = false;
+                self.assistant.active_cancel = None;
+                self.emit_assistant_status().await;
+                return;
+            }
+        }
         crate::assistant::spawn_planner_task(cancel, prompt);
     }
 

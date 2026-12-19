@@ -114,6 +114,8 @@ pub struct PlannerContext<'a> {
     pub cancel: CancellationToken,
     pub width: i32,
     pub height: i32,
+    /// The user's last utterance, if any; enables the instant matcher.
+    pub utterance: Option<&'a str>,
 }
 
 /// Mutable planner state across turns.
@@ -221,6 +223,20 @@ pub async fn run_planner(
         ..AssistantStatus::default()
     };
     let mut feedback = String::new();
+    // The instant matcher runs before any model call: a phrase it understands
+    // costs zero tokens. It only fires for acting modes, since Guide must not
+    // inject input and Dry-Run only reports what it would do.
+    if ctx.mode != AssistantMode::Guide {
+        if let Some(cmd) = instant_command(&ctx, state).await {
+            let seq_before = ctx.device.frame_seq();
+            return match dispatch_lines(&ctx, state, vec![cmd], seq_before, on_event).await {
+                TurnResult::Done => finish(status, "Done"),
+                TurnResult::Denied => finish(status, "Paused"),
+                // Fully handled without a model, so the run ends here.
+                TurnResult::Continue(_) => finish(status, "Done"),
+            };
+        }
+    }
     for turn in 1..=max_turns(ctx.mode) {
         if ctx.cancel.is_cancelled() {
             return finish(status, "Paused");
@@ -296,6 +312,18 @@ pub async fn run_planner(
     }
     on_event(PlannerEvent::Finished("turn limit reached".to_owned()));
     finish(status, "Stopped")
+}
+
+/// Try the zero-LLM path: match the last user utterance and plan it.
+///
+/// Returns the canonical command line when it matches, so it can go through
+/// the exact same dispatch (safety gate included) as a model line.
+async fn instant_command(ctx: &PlannerContext<'_>, _state: &mut PlannerState) -> Option<String> {
+    let utterance = ctx.utterance?;
+    let recent_scroll = ctx.ring.is_some();
+    let matched = mesa_core::assistant::instant::match_instant(utterance, recent_scroll)?;
+    let cmd = mesa_core::assistant::instant::plan_instant(matched, ctx.width, ctx.height, None)?;
+    Some(cmd.to_canonical())
 }
 
 fn finish(mut status: AssistantStatus, label: &str) -> AssistantStatus {
@@ -606,6 +634,7 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
+            utterance: None,
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
@@ -747,6 +776,7 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
+            utterance: None,
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
@@ -772,6 +802,44 @@ mod tests {
         let mut buffer = LineBuffer::default();
         buffer.push("done \"tail\"");
         assert_eq!(buffer.finish(), Some("done \"tail\"".to_owned()));
+    }
+
+    /// The instant path must never call the model.
+    #[tokio::test]
+    async fn an_instant_phrase_runs_without_a_model_call() {
+        let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+        device.with_screen([true]);
+        // No scripted replies: any model call would return "" and do nothing.
+        let model = MockModel::new([]);
+        let cancel = CancellationToken::new();
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel,
+            width: 1080,
+            height: 2400,
+            utterance: Some("scroll down"),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let _ = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(
+            device.executed().len(),
+            1,
+            "the instant scroll ran exactly once: {events:?}"
+        );
+        assert!(
+            device.executed()[0].starts_with("swipe"),
+            "{:?}",
+            device.executed()
+        );
+        assert!(
+            model.prompts.lock().unwrap().is_empty(),
+            "no model call for an instant phrase"
+        );
     }
 
     #[test]

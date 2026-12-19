@@ -229,9 +229,36 @@ class MesaService : Service() {
             "assistant_audio_start" -> onAssistantAudioStart()
             "assistant_audio_stop" -> AssistantAudioShim.stopAll()
             "assistant_audio_flush" -> AssistantAudioShim.flushPlayback()
-            "assistant_audio_out" -> AssistantAudioShim.enqueueAudio(payload.toByteArray(Charsets.ISO_8859_1))
-            "assistant_draw" -> sink?.onHostRequest(kind, payload)
-            "assistant_confirm" -> sink?.onHostRequest(kind, payload)
+            // Base64: the host channel is String-only, so raw bytes would be
+            // corrupted by the UTF-16 conversion.
+            "assistant_audio_out" -> run {
+                val pcm = try {
+                    android.util.Base64.decode(payload, android.util.Base64.NO_WRAP)
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+                if (pcm != null) AssistantAudioShim.enqueueAudio(pcm)
+            }
+            // Overlays are dispatched here as well as to the renderer: they
+            // must work with no Activity attached (the dock is the whole UI
+            // while the user is in another app).
+            "assistant_draw" -> {
+                AssistantDrawOverlay.get(this).apply(payload)
+                sink?.onHostRequest(kind, payload)
+            }
+            "assistant_confirm" -> {
+                AssistantDockOverlay.get(this).applyConfirm(payload)
+                sink?.onHostRequest(kind, payload)
+            }
+            "assistant_status" -> {
+                val parts = payload.split('\t')
+                AssistantDockOverlay.get(this).updateStatus(
+                    parts.getOrNull(0).orEmpty(),
+                    parts.getOrNull(1).orEmpty().ifEmpty { "Guide" },
+                    parts.getOrNull(2) == "1",
+                )
+                sink?.onHostRequest(kind, payload)
+            }
             // Full Device Self-Test Keystore probe: handled here (like
             // notify) so it survives a destroyed Activity; the crypto runs
             // on a background thread (see runKeystoreSelfTest).
