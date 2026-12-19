@@ -216,6 +216,8 @@ pub struct Session {
     ui_draft: ui_draft_ops::UiDraftSessionState,
     /// Assistant (Skydive) settings, status and the running task's cancel handle.
     assistant: assistant_ops::AssistantActor,
+    /// Overlay items the live agent drew; drained on the session tick.
+    live_draw_rx: Option<mpsc::Receiver<mesa_proto::AssistantDrawItem>>,
     /// Full Device Self-Test run state (see `selftest`): the
     /// single-flight flag, live step rows behind the Diagnostics timeline
     /// and the device-info lines folded into the final Markdown report.
@@ -758,6 +760,7 @@ impl Session {
             },
             ui_draft: ui_draft_ops::UiDraftSessionState::default(),
             assistant: assistant_ops::AssistantActor::default(),
+            live_draw_rx: None,
             device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
             pricing_overrides: String::new(),

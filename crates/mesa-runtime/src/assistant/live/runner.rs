@@ -14,12 +14,17 @@
 use std::sync::Arc;
 
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
+use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawBudget, DrawCmd, DrawKind};
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::assistant::grounder::Grounder;
 use crate::assistant::live::agent::LiveTools;
-use crate::assistant::planner::{BoxFuture, ExecOutcome, PlannerDevice};
+use crate::assistant::planner::{
+    run_planner, BoxFuture, ExecOutcome, PlannerContext, PlannerDevice, PlannerEvent, PlannerModel,
+    PlannerState,
+};
 use crate::pilot::PilotService;
 
 /// Everything a live tool call may touch, shared behind an `Arc`.
@@ -34,6 +39,12 @@ pub struct SessionLiveTools {
     pub device: Arc<dyn PlannerDevice>,
     /// Pilot service, for the owner-scoped acting context.
     pub pilot: Arc<PilotService>,
+    /// Where drawn overlay items go; the session forwards them to the host.
+    pub draw_sink: mpsc::Sender<mesa_proto::AssistantDrawItem>,
+    /// Per-run drawing budget, shared by every draw call in the run.
+    pub draw_budget: Arc<tokio::sync::Mutex<DrawBudget>>,
+    /// The planner model delegated tasks run on, when one is configured.
+    pub model: Option<Arc<dyn PlannerModel>>,
     /// Cancelled when the session stops.
     pub cancel: CancellationToken,
 }
@@ -96,11 +107,88 @@ impl SessionLiveTools {
             outcome = self.device.execute(cmd) => outcome,
         };
         drop(call);
+        // An acting command deserves a faster look at the screen right after.
+        crate::assistant::capture::note_assistant_action();
         match outcome {
             ExecOutcome::Executed | ExecOutcome::Planned => "done".to_owned(),
             ExecOutcome::Denied => "the user did not approve that action".to_owned(),
             ExecOutcome::Failed(err) => format!("failed: {err}"),
         }
+    }
+
+    /// Annotate the screen, honoring the per-run budget and the secret guard.
+    async fn draw(&self, args: &str) -> String {
+        let tokens: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+        let Some((verb, rest)) = tokens.split_first() else {
+            return "draw needs an annotation command".to_owned();
+        };
+        let cmd = match mesa_core::assistant::draw::parse_draw_line(
+            &verb.to_ascii_lowercase(),
+            rest,
+            self.width,
+            self.height,
+            CoordSpace::Pixels,
+        ) {
+            Ok(Some(cmd)) => cmd,
+            Ok(None) => return format!("unknown annotation {verb:?}"),
+            Err(err) => return format!("bad annotation: {err}"),
+        };
+        // Hard deny: an annotation asking for a secret is never painted.
+        if cmd.has_user_text() && asks_for_secret(&cmd.text) {
+            return "I won't show that: it looks like a credential".to_owned();
+        }
+        if let Err(err) = self.draw_budget.lock().await.check(&cmd, now_ms()) {
+            return err;
+        }
+        let anchor = {
+            let grounder = self.grounder.read().await;
+            match cmd.anchor {
+                Some(DrawAnchor::Element { index }) => grounder
+                    .by_index(index)
+                    .map(|element| (element.cx, element.cy))
+                    .unwrap_or((0, 0)),
+                _ => (0, 0),
+            }
+        };
+        if self.draw_sink.send(draw_item(&cmd, anchor)).await.is_err() {
+            return "the overlay is gone".to_owned();
+        }
+        "drawn".to_owned()
+    }
+
+    /// Hand a multi-step job to the planner and wait for it.
+    ///
+    /// Runs with the same device, model and stop token as the live session, so
+    /// a spoken stop ends a delegated task too.
+    async fn delegate(&self, args: &str) -> String {
+        let prompt = args.trim().to_owned();
+        if prompt.is_empty() {
+            return "task needs a description".to_owned();
+        }
+        if self.cancel.is_cancelled() {
+            return "stopped".to_owned();
+        }
+        let Some(model) = self.model.as_ref() else {
+            return "no planner model is configured for tasks".to_owned();
+        };
+        let context = PlannerContext {
+            mode: mesa_proto::AssistantMode::Act,
+            device: self.device.as_ref(),
+            model: &**model,
+            ring: Some(crate::assistant::projection_ring()),
+            cancel: self.cancel.clone(),
+            width: self.width,
+            height: self.height,
+            utterance: Some(prompt.as_str()),
+        };
+        let mut state = PlannerState::new();
+        let mut said: Vec<String> = Vec::new();
+        let mut sink = |event: PlannerEvent| match event {
+            PlannerEvent::Say(text) | PlannerEvent::Notice(text) => said.push(text),
+            _ => {}
+        };
+        let status = run_planner(context, &mut state, &mut sink).await;
+        format!("task {}: {}", status.label, said.join(" "))
     }
 
     /// Read the screen and answer with the matching element, without acting.
@@ -136,6 +224,67 @@ impl SessionLiveTools {
     }
 }
 
+impl LiveTools for SessionLiveTools {
+    fn run(&self, name: String, args: String) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            match name.as_str() {
+                "act" => self.act(&args).await,
+                "find" => self.find(&args).await,
+                "check" => self.check().await,
+                "say" => args,
+                "draw" => self.draw(&args).await,
+                "task" => self.delegate(&args).await,
+                other => format!("unknown tool {other}"),
+            }
+        })
+    }
+}
+
+/// Overlay item for one annotation, in the flat shape the host paints.
+fn draw_item(cmd: &DrawCmd, (x, y): (i32, i32)) -> mesa_proto::AssistantDrawItem {
+    let mut item = mesa_proto::AssistantDrawItem {
+        id: cmd
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("live-{}", unique_id())),
+        x,
+        y,
+        text: cmd.text.clone(),
+        color: cmd.color.clone(),
+        keep: cmd.keep,
+        ..mesa_proto::AssistantDrawItem::default()
+    };
+    match &cmd.kind {
+        DrawKind::Box { w, h } => {
+            item.kind = "box".to_owned();
+            item.w = *w;
+            item.h = *h;
+        }
+        DrawKind::Circle { r } => {
+            item.kind = "circle".to_owned();
+            item.r = *r;
+        }
+        DrawKind::Arrow { x2, y2 } => {
+            item.kind = "arrow".to_owned();
+            item.x2 = *x2;
+            item.y2 = *y2;
+        }
+        DrawKind::Step { n } => {
+            item.kind = "step".to_owned();
+            item.step = *n;
+        }
+        DrawKind::Label => item.kind = "label".to_owned(),
+        DrawKind::Card => item.kind = "card".to_owned(),
+        DrawKind::Answer => item.kind = "answer".to_owned(),
+        DrawKind::Erase { id } => {
+            item.kind = "erase".to_owned();
+            item.id = id.clone();
+        }
+        DrawKind::Clear => item.kind = "clear".to_owned(),
+    }
+    item
+}
+
 /// Human-readable one-liner for an element.
 fn describe(element: &mesa_core::assistant::ElementNode) -> String {
     let label = element.labels().join(" / ");
@@ -145,32 +294,17 @@ fn describe(element: &mesa_core::assistant::ElementNode) -> String {
     )
 }
 
-/// Process-unique-enough id for a confirmation.
-fn unique_id() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_micros() as u64)
+/// Milliseconds since the epoch, for the draw budget's sliding window.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0)
 }
 
-impl LiveTools for SessionLiveTools {
-    fn run(&self, name: String, args: String) -> BoxFuture<'_, String> {
-        Box::pin(async move {
-            match name.as_str() {
-                "act" => self.act(&args).await,
-                "find" => self.find(&args).await,
-                "check" => self.check().await,
-                // Speaking and drawing are the session's job (it owns the
-                // transport and the overlay), so they only echo here.
-                "say" | "draw" => args,
-                // Delegation needs the session's planner model and its
-                // transcript channel; the session handles it.
-                "task" => format!("task not started: {args}"),
-                other => format!("unknown tool {other}"),
-            }
-        })
-    }
+/// Process-unique-enough id for a confirmation or a shape.
+fn unique_id() -> u64 {
+    now_ms()
 }
 
 /// Route one live event to the session.
@@ -247,5 +381,21 @@ mod tests {
     fn closed_is_terminal() {
         assert!(LiveSinkEvent::Closed.is_terminal());
         assert!(!LiveSinkEvent::AudioOut(vec![1]).is_terminal());
+    }
+
+    #[test]
+    fn a_label_becomes_a_wire_ready_item() {
+        let cmd = DrawCmd {
+            id: Some("a1".to_owned()),
+            kind: DrawKind::Label,
+            anchor: Some(DrawAnchor::Point { x: 5, y: 6 }),
+            text: "here".to_owned(),
+            color: "red".to_owned(),
+            keep: false,
+        };
+        let item = draw_item(&cmd, (5, 6));
+        assert_eq!(item.kind, "label");
+        assert_eq!((item.x, item.y), (5, 6));
+        assert_eq!(item.text, "here");
     }
 }

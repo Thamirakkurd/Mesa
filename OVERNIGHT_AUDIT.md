@@ -349,3 +349,32 @@ Final gate matrix (all from this branch, at HEAD):
 All three handoff items are closed. Commits: `803257c` (capture lifecycle),
 `81c127c` (capture starts only after provider validation), `6b57c9a`
 (GroundingClient), `7dab197` (LiveAgent wiring).
+
+### Close-out of the remaining handoff sub-items
+- Capture loop also ends on a pilot user stop: it watches `pilot.stop_epoch()`
+  in addition to its own token, with `a_user_stop_also_ends_the_capture_loop`
+  proving no further `screencap` reaches the runner.
+- Burst polling is live: `note_assistant_action()` is called after every
+  injected live action, so capture polls at 500 ms for 2 s afterwards.
+- Live grounding: `start_live` attaches the same tier 2/3 `GroundingClient`
+  the planner uses (extracted into `grounding_client()`), so a spoken request
+  gets the fallback too.
+- Mock-HTTP tests for the real request/SSE path: a loopback server answers an
+  OpenAI-style stream and `choose_element` parses `#2`; a silent server proves
+  a cancelled call returns instead of hanging.
+- `draw` is real: `parse_draw_line` -> secret guard -> per-run `DrawBudget`
+  -> overlay item on the session channel, painted by `pump_live_actions`.
+- `task` delegates to the real planner (`run_planner`) with the session's
+  model, device and stop token, and returns what it said.
+- Spoken replies honour `spoken_replies` (a duplex voice backend always
+  speaks).
+- Integration tests at the live-session level with a mock `LiveBackend` and
+  recording tools: mic audio reaches the backend, `AudioOut`/`TranscriptIn`
+  come back as actions, a `ToolCall` runs through the tools and answers the
+  model, and `close()` refuses further audio and cancels the shared token.
+
+Final gates after the close-out: fmt, clippy (`-D warnings`) and core purity
+clean; `mesa-runtime` lib 1078 passed; core/proto/ui 68+2+25+6+30+8+31+27
+passed; `daemon_flow` 5, `app_flow` 8, `gen_flow`/`fake_claude_permissions` 3+3,
+`shell_flow` 7, `mesa-ui --bins` 113, node clipboard 8 passed. The only
+failures remain the two sandbox flakes noted above.

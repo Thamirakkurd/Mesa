@@ -283,6 +283,9 @@ impl GroundingClient for ProviderGroundingClient {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -300,5 +303,102 @@ mod tests {
         assert_eq!(parse_locate("```\ntap 120 900\n```"), Some((120, 900)));
         assert_eq!(parse_locate("not found"), None);
         assert_eq!(parse_locate("tap 1500 10"), None, "off-grid is dropped");
+    }
+
+    /// One-shot HTTP server that answers with `body` and records the request.
+    async fn serve_once(body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 8192];
+            let read = socket.read(&mut buf).await.expect("read");
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.expect("write");
+            request
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    /// OpenAI-compatible SSE carrying one assistant text delta.
+    const SSE_TEXT: &str =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"#2\"}}]}\n\ndata: [DONE]\n\n";
+
+    #[tokio::test]
+    async fn a_real_request_and_sse_stream_grounds_the_element() {
+        let (base_url, server) = serve_once(SSE_TEXT).await;
+        let request = GenerationRequest {
+            provider_id: "openai".to_owned(),
+            base_url,
+            api_key: "test-key".to_owned(),
+            model: "gpt-test".to_owned(),
+            thinking: mesa_core::ThinkingLevel::Off,
+            turns: Vec::new(),
+            session_id: String::new(),
+            extra_headers: Vec::new(),
+            attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: 1,
+            quota: mesa_proto::QuotaSettings::default(),
+        };
+        let client = ProviderGroundingClient::from_request(request).expect("routed");
+        let elements = vec![
+            "Button [Send] at (10, 10)".to_owned(),
+            "Button [Cancel] at (20, 20)".to_owned(),
+        ];
+        let chosen = client
+            .choose_element("cancel it", &elements, &CancellationToken::new())
+            .await
+            .expect("stream ok");
+        assert_eq!(chosen, Some(1), "#2 is the second element");
+        let sent = server.await.expect("server");
+        assert!(
+            sent.contains("chat/completions"),
+            "the provider URL was used"
+        );
+        assert!(sent.contains("cancel it"), "the target reached the model");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_grounding_call_returns_before_the_response() {
+        // A server that never answers: only cancellation can end the call.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.expect("accept");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let request = GenerationRequest {
+            provider_id: "openai".to_owned(),
+            base_url: format!("http://{addr}"),
+            api_key: "test-key".to_owned(),
+            model: "gpt-test".to_owned(),
+            thinking: mesa_core::ThinkingLevel::Off,
+            turns: Vec::new(),
+            session_id: String::new(),
+            extra_headers: Vec::new(),
+            attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: 1,
+            quota: mesa_proto::QuotaSettings::default(),
+        };
+        let client = ProviderGroundingClient::from_request(request).expect("routed");
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            token.cancel();
+        });
+        let started = std::time::Instant::now();
+        let result = client.choose_element("x", &["a".to_owned()], &cancel).await;
+        assert!(result.is_err(), "a cancelled call is an error, not a hang");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        server.abort();
     }
 }

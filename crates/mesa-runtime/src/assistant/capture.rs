@@ -232,8 +232,11 @@ pub async fn spawn_shizuku_capture_loop(
     activity: Arc<Mutex<String>>,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
+    // A user Stop (button, tile, spoken stop) must also end capture, even
+    // when the assistant token is not the one being cancelled.
+    let stop_epoch = pilot.stop_epoch();
     tokio::spawn(async move {
-        while !cancel.is_cancelled() {
+        while !cancel.is_cancelled() && pilot.stop_epoch() == stop_epoch {
             if FrameRing::is_held(&ring).is_some() {
                 if !sleep_unless_cancelled(IDLE_POLL, &cancel).await {
                     break;
@@ -468,5 +471,34 @@ mod tests {
         );
         cancel.cancel();
         let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn a_user_stop_also_ends_the_capture_loop() {
+        let _lock = lock_capture_tests().await;
+        let (_dir, pilot, runner) = loop_rig();
+        // An engaged call makes the next user stop bump the stop epoch.
+        let call = pilot.begin_call();
+        let cancel = CancellationToken::new();
+        let handle = spawn_shizuku_capture_loop(
+            pilot.clone(),
+            FrameRing::default(),
+            Arc::new(Mutex::new("test".to_owned())),
+            cancel.clone(),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(pilot.user_stop(), "the engaged call was stopped");
+        drop(call);
+        let _ = tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("a user stop ends the loop");
+        let seen = runner.commands().len();
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(
+            runner.commands().len(),
+            seen,
+            "no screencap after a user stop"
+        );
     }
 }

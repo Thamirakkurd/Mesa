@@ -280,17 +280,44 @@ impl super::Session {
         // The live tool surface parses commands on the real pixel grid.
         let device = crate::assistant::device::PilotPlannerDevice::new(pilot.clone());
         let (width, height) = screen_size_from(&device.read_screen_elements().await);
+        // Give the live grounder the same tier 2/3 fallback the planner has:
+        // a spoken "tap the blue one" needs it exactly like a typed one.
+        let mut shared_grounder =
+            tokio::sync::RwLock::new(std::mem::take(&mut self.assistant.grounder));
+        // Best effort: a live run works without a chat provider; it just
+        // loses the model fallback.
+        if let Ok((_, routed)) = self.routed_chat_request().await {
+            if let Some(grounding) = Self::grounding_client(&routed) {
+                shared_grounder.get_mut().set_grounding(Some(grounding));
+            }
+        }
+        // The overlay channel: the agent draws, the session paints and drains.
+        let (draw_sink, draw_rx) = tokio::sync::mpsc::channel(16);
         let tools = std::sync::Arc::new(crate::assistant::live::runner::SessionLiveTools {
             width,
             height,
-            grounder: std::sync::Arc::new(tokio::sync::RwLock::new(std::mem::take(
-                &mut self.assistant.grounder,
-            ))),
+            grounder: std::sync::Arc::new(shared_grounder),
             device: std::sync::Arc::new(device),
             pilot: pilot.clone(),
+            draw_sink,
+            draw_budget: std::sync::Arc::new(tokio::sync::Mutex::new(
+                mesa_core::assistant::DrawBudget::new(),
+            )),
+            // Delegated tasks reuse the planner model when one is available.
+            model: self
+                .planner_model()
+                .await
+                .ok()
+                .map(|(model, _, _)| std::sync::Arc::from(model)),
             cancel: cancel.clone(),
         });
-        let live = crate::assistant::live::session::LiveSession::spawn(live_backend, tools, cancel);
+        self.live_draw_rx = Some(draw_rx);
+        let live = crate::assistant::live::session::LiveSession::spawn(
+            live_backend,
+            tools,
+            cancel,
+            backend,
+        );
         self.assistant.live = Some(live);
         self.assistant.status.label = "Listening".to_owned();
         self.emit_assistant_status().await;
@@ -321,10 +348,22 @@ impl super::Session {
             match LiveAction::from(action) {
                 LiveAction::Audio(pcm) => {
                     use base64::{engine::general_purpose::STANDARD, Engine as _};
-                    let _ = self
-                        .shared
-                        .transport
-                        .host_request("assistant_audio_out", &STANDARD.encode(pcm));
+                    // Spoken replies are a setting; a duplex voice model is
+                    // voice-first, so its audio always plays.
+                    let backend = self
+                        .assistant
+                        .live
+                        .as_ref()
+                        .map(|live| live.backend_kind())
+                        .unwrap_or(mesa_proto::AssistantBackendKind::Planner);
+                    let speak = self.assistant.settings.spoken_replies
+                        || matches!(backend, mesa_proto::AssistantBackendKind::GeminiLiveDuplex1);
+                    if speak {
+                        let _ = self
+                            .shared
+                            .transport
+                            .host_request("assistant_audio_out", &STANDARD.encode(pcm));
+                    }
                 }
                 LiveAction::FlushAudio => {
                     if !flushed {
@@ -352,18 +391,34 @@ impl super::Session {
         if closed {
             stop = true;
         }
+        // Overlay items the agent drew: painted through the normal path.
+        let mut drawn = Vec::new();
+        if let Some(rx) = self.live_draw_rx.as_mut() {
+            while let Ok(item) = rx.try_recv() {
+                drawn.push(item);
+            }
+        }
+        if !drawn.is_empty() {
+            self.emit_assistant_draw(drawn).await;
+        }
         if stop {
             self.stop_assistant().await;
         }
     }
 
-    /// Build the planner model from the active chat provider.
+    /// The routed request for the assistant's chat provider.
     ///
-    /// Returns the model plus the screen size, or an error naming what is
-    /// missing (no chat session, no key, unreadable screen).
-    async fn planner_model(
+    /// Shared by the planner model and the grounding client so both talk to
+    /// exactly the same provider endpoint.
+    async fn routed_chat_request(
         &mut self,
-    ) -> Result<(Box<dyn crate::assistant::planner::PlannerModel>, i32, i32), String> {
+    ) -> Result<
+        (
+            Box<dyn crate::provider::ProviderAdapter>,
+            crate::provider::GenerationRequest,
+        ),
+        String,
+    > {
         // The most recent in-flight turn names the provider/model to reuse.
         let (provider_id, model_id) = self
             .gens
@@ -395,15 +450,30 @@ impl super::Session {
             auto_continue_limit: 1,
             quota: self.quota_settings.clone(),
         };
-        let (adapter, routed) = crate::provider::resolve_adapter(&request)
-            .ok_or_else(|| "Unknown provider for the assistant".to_owned())?;
+        crate::provider::resolve_adapter(&request)
+            .ok_or_else(|| "Unknown provider for the assistant".to_owned())
+    }
+
+    /// Tier 2/3 grounding for a routed request, if the provider is usable.
+    fn grounding_client(
+        request: &crate::provider::GenerationRequest,
+    ) -> Option<std::sync::Arc<dyn crate::assistant::grounding::GroundingClient>> {
+        let client =
+            crate::assistant::grounding::ProviderGroundingClient::from_request(request.clone())?;
+        Some(std::sync::Arc::new(client))
+    }
+
+    /// Build the planner model from the active chat provider.
+    ///
+    /// Returns the model plus the screen size, or an error naming what is
+    /// missing (no chat session, no key, unreadable screen).
+    async fn planner_model(
+        &mut self,
+    ) -> Result<(Box<dyn crate::assistant::planner::PlannerModel>, i32, i32), String> {
+        let (adapter, routed) = self.routed_chat_request().await?;
         // Tiers 2/3 reuse the same routed request; without a key they stay off.
-        if let Some(grounding) =
-            crate::assistant::grounding::ProviderGroundingClient::from_request(routed.clone())
-        {
-            self.assistant
-                .grounder
-                .set_grounding(Some(std::sync::Arc::new(grounding)));
+        if let Some(grounding) = Self::grounding_client(&routed) {
+            self.assistant.grounder.set_grounding(Some(grounding));
         }
         let device = PilotPlannerDevice::new(self.shared.pilot());
         let elements = device.read_screen_elements().await;
