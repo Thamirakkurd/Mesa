@@ -8,7 +8,10 @@ use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, SETTINGS_KEY};
 use tokio::sync::oneshot;
 
-use mesa_proto::{AssistantBackendKind, AssistantMode, AssistantSettings, ClientBody, DaemonBody};
+use mesa_proto::{
+    AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem, AssistantMode,
+    AssistantSettings, ClientBody, DaemonBody,
+};
 
 impl super::Session {
     /// Route every assistant command.
@@ -62,9 +65,53 @@ impl super::Session {
     }
 
     /// Emit the current assistant state.
+    ///
+    /// Besides the wire frame, the host is told directly so the dock and the
+    /// tile keep working when no renderer is attached (the same discipline
+    /// as the pilot pill).
     async fn emit_assistant_status(&self) {
-        self.emit(DaemonBody::AssistantStatus(self.assistant.status.clone()))
-            .await;
+        let status = &self.assistant.status;
+        let payload = format!(
+            "{}\t{}\t{}",
+            status.label,
+            status.mode.label(),
+            u8::from(status.running)
+        );
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_status", &payload);
+        self.emit(DaemonBody::AssistantStatus(status.clone())).await;
+    }
+
+    /// Publish annotations both to the UI and to the host overlay.
+    ///
+    /// The overlay takes the flat tab-separated lines it paints; the UI takes
+    /// the structured items it renders in the sheet.
+    pub(super) async fn emit_assistant_draw(&mut self, items: Vec<AssistantDrawItem>) {
+        let lines: Vec<String> = items.iter().map(AssistantDrawItem::to_wire_line).collect();
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_draw", &lines.join("\n"));
+        self.emit(DaemonBody::AssistantDraw(items)).await;
+    }
+
+    /// Publish the confirmation card to the dock.
+    pub(super) async fn emit_assistant_confirm(&mut self, card: Option<AssistantConfirmPrompt>) {
+        let payload = card
+            .as_ref()
+            .map(|card| {
+                format!(
+                    "{}\t{}\t{}\t{}",
+                    card.confirm_id, card.countdown_s, card.summary, card.reason
+                )
+            })
+            .unwrap_or_default();
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_confirm", &payload);
     }
 
     /// Start a run, after the disclosure gate.
@@ -101,7 +148,11 @@ impl super::Session {
     /// Stop the run, fail-closing any pending confirmation.
     pub(super) async fn stop_assistant(&mut self) {
         let was_running = self.assistant.stop("Paused");
-        self.emit(DaemonBody::AssistantDraw(Vec::new())).await;
+        // Every Stop surface (button, tile, spoken stop) lands here: clear the
+        // annotations and the confirmation card on the overlay too, not just
+        // in the UI stream.
+        self.emit_assistant_draw(Vec::new()).await;
+        self.emit_assistant_confirm(None).await;
         if was_running {
             self.emit(DaemonBody::AssistantTranscript {
                 role: "assistant".to_owned(),
