@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
                 service.setProjectionActive(true)
                 ScreenCaptureShim.start(this, result.resultCode, data, service)
             } else {
-                MesaService.sink?.onHostNotice(
+                MesaNative.nativeReportHostNotice(
                     "assistant",
                     false,
                     "Screen share declined - using Shizuku capture",
@@ -204,7 +204,7 @@ class MainActivity : ComponentActivity() {
                 "assistant_capture_start" -> runOnUiThread {
                     val intent = ScreenCaptureShim.requestIntent(this)
                     if (intent == null) {
-                        MesaService.sink?.onHostNotice(
+                        MesaNative.nativeReportHostNotice(
                             "assistant",
                             false,
                             "Screen capture is unavailable on this device",
@@ -214,7 +214,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "assistant_capture_denied" -> runOnUiThread {
-                    MesaService.sink?.onHostNotice(
+                    MesaNative.nativeReportHostNotice(
                         "assistant",
                         false,
                         "Screen share declined - using Shizuku capture",

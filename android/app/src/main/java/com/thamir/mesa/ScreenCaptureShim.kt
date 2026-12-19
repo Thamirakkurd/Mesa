@@ -57,10 +57,13 @@ object ScreenCaptureShim {
      * foreground type (step 2), which Android requires before this call.
      */
     fun start(ctx: Context, resultCode: Int, data: Intent, service: MesaService) {
-        if (running.getAndSet(true)) return
+        if (running.getAndSet(true)) {
+            // Second consent while capturing: the first session keeps the mic.
+            return
+        }
         if (resultCode != Activity.RESULT_OK) {
             running.set(false)
-            onDeclined(ctx, service)
+            onDeclined(service)
             return
         }
         val manager = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
@@ -158,14 +161,13 @@ object ScreenCaptureShim {
     }
 
     /** The user declined the consent dialog: tell Rust and fall back. */
-    private fun onDeclined(ctx: Context, service: MesaService) {
-        MesaService.sink?.onHostNotice(
+    private fun onDeclined(service: MesaService) {
+        MesaNative.nativeReportHostNotice(
             "assistant",
             false,
             "Screen share declined - using Shizuku capture",
         )
         service.setProjectionActive(false)
-        val _ = ctx
     }
 
     /** Tear everything down in reverse order. */
