@@ -61,6 +61,10 @@ class MainActivity : ComponentActivity() {
     // same millisecond) must never stage onto the same name.
     private val pickSeq = java.util.concurrent.atomic.AtomicLong(0)
     private lateinit var backCallback: OnBackPressedCallback
+    private lateinit var captureConsent: ActivityResultLauncher<Intent>
+
+    /** The running service, if attached. */
+    private var mesaService: MesaService? = null
     // Frame 0 is Dark: the palette is applied from JS before paint, and a
     // light default flashed white on every cold start.
     private var themeMode = THEME_DARK
@@ -107,6 +111,25 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        // One fresh consent Intent per capture session: Android 14+ rejects a
+        // reused Intent, so it is requested here and never cached.
+        captureConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            result ->
+            val data = result.data
+            val service = mesaService
+            if (result.resultCode == RESULT_OK && data != null && service != null) {
+                // Promote the service FIRST: getMediaProjection throws
+                // otherwise on Android 14+.
+                service.setProjectionActive(true)
+                ScreenCaptureShim.start(this, result.resultCode, data, service)
+            } else {
+                MesaService.sink?.onHostNotice(
+                    "assistant",
+                    false,
+                    "Screen share declined - using Shizuku capture",
+                )
+            }
+        }
         // Disabled until the web UI is attached, so the system (Android 16
         // predictive back) owns back whenever there is no live page to ask.
         backCallback = object : OnBackPressedCallback(false) {
@@ -173,6 +196,43 @@ class MainActivity : ComponentActivity() {
                 // Payload "<url>\t<desktop:0|1>" from Rust's preview sheet;
                 // the loopback validation itself lives in Rust.
                 "open_preview" -> runOnUiThread { openPreview(payload) }
+                // Two-layer assistant surface: the annotation layer and the dock
+                // are thin renderers, so Rust only sends flat draw lines.
+                "assistant_draw" -> runOnUiThread {
+                    AssistantDrawOverlay.get(this).apply(payload)
+                }
+                "assistant_confirm" -> runOnUiThread {
+                    AssistantDockOverlay.get(this).applyConfirm(payload)
+                }
+                "assistant_status" -> runOnUiThread {
+                    val parts = payload.split('\t')
+                    AssistantDockOverlay.get(this).updateStatus(
+                        parts.getOrNull(0).orEmpty(),
+                        parts.getOrNull(1).orEmpty().ifEmpty { "Guide" },
+                        parts.getOrNull(2) == "1",
+                    )
+                }
+                // MediaProjection needs a fresh consent Intent per session, and
+                // only an Activity can show it.
+                "assistant_capture_start" -> runOnUiThread {
+                    val intent = ScreenCaptureShim.requestIntent(this)
+                    if (intent == null) {
+                        MesaService.sink?.onHostNotice(
+                            "assistant",
+                            false,
+                            "Screen capture is unavailable on this device",
+                        )
+                    } else {
+                        captureConsent.launch(intent)
+                    }
+                }
+                "assistant_capture_denied" -> runOnUiThread {
+                    MesaService.sink?.onHostNotice(
+                        "assistant",
+                        false,
+                        "Screen share declined - using Shizuku capture",
+                    )
+                }
                 // Full Device Self-Test frame pacing: reset/snapshot the
                 // Choreographer counters on the UI thread (they are
                 // main-thread confined); counts relay to Rust as strings.
@@ -704,6 +764,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun ensureDaemonAndBridge() {
         val view = webView
+        mesaService = MesaService.instance
         if (!MesaService.running) {
             MesaService.sink = portBridge
             ContextCompat.startForegroundService(this, Intent(this, MesaService::class.java))
@@ -828,6 +889,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         SpeechShim.destroy()
+        mesaService = null
         MesaService.onKeysLoadedListener = null
         MesaService.sink = null
         portBridge.quit()
@@ -854,6 +916,8 @@ class MainActivity : ComponentActivity() {
         private const val BACK_WATCHDOG_MS = 400L
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
+        /** Launched from the Quick Settings tile: open straight into the assistant. */
+        const val EXTRA_OPEN_ASSISTANT = "mesa.openAssistant"
         private const val THEME_DARK = "dark"
         private const val THEME_LIGHT = "light"
         private const val THEME_SYSTEM = "system"

@@ -1,0 +1,229 @@
+package com.thamir.mesa
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.util.Log
+import androidx.core.content.ContextCompat
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Full-duplex audio for the assistant, owned by [MesaService].
+ *
+ * Because the service - not an Activity - holds it, navigating away or
+ * backgrounding Mesa never kills the microphone mid-turn. All this shim does is
+ * move bytes between Android's audio APIs and [MesaNative]; no policy lives
+ * here.
+ */
+object AssistantAudioShim {
+    private const val TAG = "AssistantAudio"
+    private const val SAMPLE_RATE = 16000
+    private const val OUT_RATE = 24000
+    private const val CHUNK_MS = 20
+    private const val MAX_PLAYBACK_QUEUE = 64
+
+    private val capturing = AtomicBoolean(false)
+    private val playing = AtomicBoolean(false)
+    @Volatile private var captureThread: Thread? = null
+    @Volatile private var playbackThread: Thread? = null
+    @Volatile private var record: AudioRecord? = null
+    @Volatile private var track: AudioTrack? = null
+    @Volatile private var echoCanceler: AcousticEchoCanceler? = null
+    private var playbackQueue: LinkedBlockingQueue<ByteArray>? = null
+
+    /** True while the microphone is open. */
+    fun isCapturing(): Boolean = capturing.get()
+
+    /**
+     * Open the microphone and stream 20 ms chunks to Rust.
+     *
+     * Returns false when RECORD_AUDIO is missing or the device refuses the
+     * record; the caller then leaves the assistant in text-only mode.
+     */
+    fun startCapture(ctx: Context): Boolean {
+        if (capturing.getAndSet(true)) return true
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            capturing.set(false)
+            Log.w(TAG, "RECORD_AUDIO not granted; capture stays off")
+            return false
+        }
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minBuf <= 0) {
+            capturing.set(false)
+            return false
+        }
+        val chunkBytes = SAMPLE_RATE * 2 * CHUNK_MS / 1000
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf, chunkBytes * 4),
+            )
+        } catch (err: Exception) {
+            Log.w(TAG, "AudioRecord unavailable: ${err.javaClass.simpleName}")
+            capturing.set(false)
+            return false
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            capturing.set(false)
+            return false
+        }
+        record = recorder
+        // Echo cancellation keeps the model from hearing itself.
+        if (AcousticEchoCanceler.isAvailable()) {
+            echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                enabled = true
+            }
+        }
+        recorder.startRecording()
+        startPlayback()
+        val thread = Thread {
+            val buffer = ByteArray(chunkBytes)
+            try {
+                while (capturing.get()) {
+                    val read = recorder.read(buffer, 0, buffer.size)
+                    if (read <= 0) continue
+                    // Rust returns false once the assistant stopped.
+                    if (!MesaNative.nativeAssistantAudioIn(buffer.copyOf(read))) {
+                        capturing.set(false)
+                    }
+                }
+            } catch (err: Exception) {
+                Log.w(TAG, "capture stopped: ${err.javaClass.simpleName}")
+            } finally {
+                capturing.set(false)
+            }
+        }
+        thread.name = "mesa-assistant-mic"
+        thread.start()
+        captureThread = thread
+        return true
+    }
+
+    /** Open the low-latency playback track. */
+    private fun startPlayback() {
+        if (playing.getAndSet(true)) return
+        val minBuf = AudioTrack.getMinBufferSize(
+            OUT_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val player = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(OUT_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(maxOf(minBuf, 4096) * 2)
+                .build()
+        } catch (err: Exception) {
+            Log.w(TAG, "AudioTrack unavailable: ${err.javaClass.simpleName}")
+            playing.set(false)
+            return
+        }
+        track = player
+        val queue = LinkedBlockingQueue<ByteArray>(MAX_PLAYBACK_QUEUE)
+        playbackQueue = queue
+        player.play()
+        val thread = Thread {
+            try {
+                while (playing.get()) {
+                    val chunk = queue.take()
+                    player.write(chunk, 0, chunk.size)
+                }
+            } catch (err: Exception) {
+                if (playing.get()) Log.w(TAG, "playback stopped: ${err.javaClass.simpleName}")
+            }
+        }
+        thread.name = "mesa-assistant-speaker"
+        thread.start()
+        playbackThread = thread
+    }
+
+    /** Queue model speech (24 kHz PCM16) for playback. */
+    fun enqueueAudio(pcm24k: ByteArray) {
+        val queue = playbackQueue ?: return
+        // Dropping the oldest keeps latency bounded on a slow device.
+        if (!queue.offer(pcm24k)) {
+            queue.poll()
+            queue.offer(pcm24k)
+        }
+    }
+
+    /** Barge-in: drop everything queued and everything already buffered. */
+    fun flushPlayback() {
+        playbackQueue?.clear()
+        val player = track ?: return
+        try {
+            player.pause()
+            player.flush()
+            player.play()
+        } catch (err: Exception) {
+            Log.w(TAG, "flush failed: ${err.javaClass.simpleName}")
+        }
+    }
+
+    /** Stop the microphone and playback, releasing every resource. */
+    fun stopAll() {
+        capturing.set(false)
+        captureThread?.let { thread ->
+            try {
+                thread.join(700)
+            } catch (_: InterruptedException) {
+            }
+        }
+        captureThread = null
+        record?.let { recorder ->
+            try {
+                recorder.stop()
+            } catch (_: IllegalStateException) {
+            }
+            recorder.release()
+        }
+        record = null
+        echoCanceler?.release()
+        echoCanceler = null
+        playing.set(false)
+        playbackQueue?.clear()
+        playbackThread?.interrupt()
+        playbackThread = null
+        track?.let { player ->
+            try {
+                player.stop()
+            } catch (_: IllegalStateException) {
+            }
+            player.release()
+        }
+        track = null
+    }
+
+    /** The audio mode needed for low-latency two-way voice. */
+    fun audioMode(): Int = AudioManager.MODE_IN_COMMUNICATION
+}

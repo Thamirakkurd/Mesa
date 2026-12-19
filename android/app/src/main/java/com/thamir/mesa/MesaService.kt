@@ -15,6 +15,7 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import java.io.File
 
 /** Bridge from the native daemon's outbound pump to the current renderer. */
@@ -39,6 +40,7 @@ class MesaService : Service() {
     private var taskRemovedPendingStop = false
 
     override fun onCreate() {
+        instance = this
         super.onCreate()
         val channel = NotificationChannelCompat
             .Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
@@ -175,6 +177,8 @@ class MesaService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (instance === this) instance = null
+        AssistantAudioShim.stopAll()
         PilotOverlay.hide(this)
         if (::pilotNotifier.isInitialized) pilotNotifier.clear()
         keeper.release()
@@ -220,6 +224,14 @@ class MesaService : Service() {
             "pilot_overlay_hide" -> PilotOverlay.suppressForCapture(this)
             "pilot_overlay_show" -> PilotOverlay.resumeAfterCapture(this)
             "pilot_overlay" -> onPilotOverlayToggle(payload)
+            // Assistant audio is owned by the service, so it survives the
+            // Activity being stopped or destroyed mid-turn.
+            "assistant_audio_start" -> onAssistantAudioStart()
+            "assistant_audio_stop" -> AssistantAudioShim.stopAll()
+            "assistant_audio_flush" -> AssistantAudioShim.flushPlayback()
+            "assistant_audio_out" -> AssistantAudioShim.enqueueAudio(payload.toByteArray(Charsets.ISO_8859_1))
+            "assistant_draw" -> sink?.onHostRequest(kind, payload)
+            "assistant_confirm" -> sink?.onHostRequest(kind, payload)
             // Full Device Self-Test Keystore probe: handled here (like
             // notify) so it survives a destroyed Activity; the crypto runs
             // on a background thread (see runKeystoreSelfTest).
@@ -264,10 +276,43 @@ class MesaService : Service() {
      */
     private fun foregroundServiceType(): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (microphoneActive) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            if (projectionActive) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
+            types
         } else {
             0
         }
+
+    /**
+     * Promote the service with the MICROPHONE type, but only when the
+     * permission is actually granted: Android throws otherwise, and the
+     * assistant then simply runs without the microphone.
+     */
+    private fun onAssistantAudioStart() {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            Log.w(TAG, "microphone permission missing; assistant stays text-only")
+            return
+        }
+        microphoneActive = true
+        promoteForeground(activeSessions)
+        if (!AssistantAudioShim.startCapture(this)) {
+            microphoneActive = false
+            promoteForeground(activeSessions)
+        }
+    }
+
+    /** Called when MediaProjection starts or stops. */
+    fun setProjectionActive(active: Boolean) {
+        projectionActive = active
+        promoteForeground(activeSessions)
+    }
 
     private fun promoteForeground(sessionCount: Int) {
         val notification = keeper.buildNotification(sessionCount)
@@ -427,6 +472,18 @@ class MesaService : Service() {
 
         @Volatile
         var running = false
+
+        /** The live service, if one is started (used for projection promotion). */
+        @Volatile
+        var instance: MesaService? = null
+
+        /** Microphone is open, so the FGS carries the MICROPHONE type. */
+        @Volatile
+        var microphoneActive = false
+
+        /** MediaProjection is running, so the FGS carries its type too. */
+        @Volatile
+        var projectionActive = false
 
         /**
          * True once the initial AndroidKeyStore batch reached the daemon.

@@ -371,6 +371,11 @@ fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
                 end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::Ci),
             }
+            Row {
+                label: "Assistant".to_owned(),
+                end: RowEnd::Chevron,
+                on_tap: move |_| overlay.set(Overlay::Assistant),
+            }
         }
     }
 }

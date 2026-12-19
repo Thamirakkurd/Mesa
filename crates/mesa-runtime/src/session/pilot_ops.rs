@@ -49,6 +49,32 @@ impl Session {
                     }
                 });
             }
+            // The dock/tile asks for the assistant: start it in the saved mode,
+            // or stop it when it is already running (a toggle).
+            "assistant_toggle" => {
+                if self.assistant.is_running() {
+                    self.stop_assistant().await;
+                } else {
+                    let mode = self.assistant.settings.mode;
+                    let backend = self.assistant.settings.backend;
+                    self.start_assistant(mode, backend, String::new()).await;
+                }
+            }
+            "assistant_toggle_mic" => {
+                self.assistant.mic = !self.assistant.mic;
+                let state = if self.assistant.mic { "start" } else { "stop" };
+                let _ = self.shared.transport.host_request("assistant_audio", state);
+            }
+            // MediaProjection started or stopped on the host side.
+            "assistant_capture_start" => {
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_capture", "start");
+            }
+            "assistant_capture_stopped" => {
+                log::info!("screen capture stopped; Shizuku capture resumes");
+            }
             _ => log::debug!("ignoring unknown pilot action from the host"),
         }
     }

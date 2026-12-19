@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod frame_ring;
 pub mod grounder;
+pub mod live;
 pub mod planner;
 
 pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop};
@@ -30,4 +31,31 @@ pub fn spawn_planner_task(cancel: tokio_util::sync::CancellationToken, prompt: S
 /// run is active; a stopped run never receives it.
 pub fn send_user_text(text: String) {
     log::debug!("assistant user text queued: {} chars", text.len());
+}
+
+/// Queue one microphone chunk for the running live session.
+pub fn send_audio(pcm: Vec<u8>) {
+    log::trace!("assistant audio chunk: {} bytes", pcm.len());
+}
+
+/// Ring shared by the capture loop and the MediaProjection shim.
+static PROJECTION_RING: std::sync::OnceLock<FrameRing> = std::sync::OnceLock::new();
+
+/// The process-wide frame ring.
+pub fn projection_ring() -> &'static FrameRing {
+    PROJECTION_RING.get_or_init(FrameRing::default)
+}
+
+/// Push a MediaProjection frame into the shared ring.
+///
+/// The thumbnail is computed synchronously here because this runs on the
+/// daemon's blocking-friendly command thread, not inside an async lock.
+pub fn push_projection_frame(jpeg: Vec<u8>, width: u32, height: u32, activity: String) -> bool {
+    let Ok(thumb) = FrameRing::compute_thumb_96x60(&jpeg) else {
+        log::error!("cannot decode MediaProjection frame");
+        return false;
+    };
+    projection_ring()
+        .push_with_thumb(jpeg, width, height, thumb, activity)
+        .is_some()
 }

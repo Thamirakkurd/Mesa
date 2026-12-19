@@ -24,6 +24,7 @@ use crate::ui::kit::NoticeToast;
 use crate::ui::menu::diagnostics::DiagnosticsSheet;
 use crate::ui::menu::menu_home::MenuTab;
 use crate::ui::sheets::add_to_chat::AddToChatSheet;
+use crate::ui::sheets::assistant_sheet::AssistantSheet;
 use crate::ui::sheets::backup_sheet::BackupSheet;
 use crate::ui::sheets::ci_sheet::CiSheet;
 use crate::ui::sheets::devtools_sheet::DevToolsSheet;
@@ -223,6 +224,7 @@ fn sheet_for(
         Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
         Overlay::UiDraft => rsx! { UiDraftSheet { app, overlay } },
         Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },
+        Overlay::Assistant => rsx! { AssistantSheet { app, overlay } },
         Overlay::None => rsx! {},
     }
 }

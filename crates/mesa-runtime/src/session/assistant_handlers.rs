@@ -68,7 +68,7 @@ impl super::Session {
     }
 
     /// Start a run, after the disclosure gate.
-    async fn start_assistant(
+    pub(super) async fn start_assistant(
         &mut self,
         mode: AssistantMode,
         backend: AssistantBackendKind,
@@ -130,7 +130,7 @@ impl super::Session {
     }
 
     /// Answer a risky-action confirmation.
-    async fn answer_assistant_confirm(&mut self, confirm_id: &str, approved: bool) {
+    pub(super) async fn answer_assistant_confirm(&mut self, confirm_id: &str, approved: bool) {
         match self.assistant.answer_confirm(confirm_id, approved) {
             Some(answer) => {
                 self.emit(DaemonBody::AssistantTranscript {
@@ -147,6 +147,26 @@ impl super::Session {
             // Unknown or stale id: never approve, never error loudly.
             None => log::debug!("confirmation {confirm_id} is no longer pending"),
         }
+    }
+
+    /// Microphone audio from the host shim.
+    ///
+    /// Dropped unless a run is active: a stopped assistant must never keep the
+    /// microphone busy.
+    pub(super) async fn on_assistant_audio(&mut self, pcm: Vec<u8>) {
+        if !self.assistant.is_running() {
+            return;
+        }
+        crate::assistant::send_audio(pcm);
+    }
+
+    /// One MediaProjection frame; pushed into the shared ring.
+    pub(super) async fn on_assistant_frame(&mut self, jpeg: Vec<u8>, width: u32, height: u32) {
+        if !self.assistant.is_running() {
+            return;
+        }
+        let activity = self.assistant.status.label.clone();
+        crate::assistant::push_projection_frame(jpeg, width, height, activity);
     }
 
     /// Persist and apply new settings.

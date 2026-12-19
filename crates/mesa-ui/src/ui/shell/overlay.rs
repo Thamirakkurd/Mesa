@@ -26,4 +26,5 @@ pub enum Overlay {
     Preview,
     UiDraft,
     Steps,
+    Assistant,
 }

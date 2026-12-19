@@ -23,6 +23,7 @@ use mesa_proto::{
 use crate::bridge;
 use crate::chat::StreamingDoc;
 
+pub mod assistant;
 mod chat;
 mod composer;
 mod files;
@@ -282,6 +283,8 @@ pub struct AppModel {
     pub appearance: AppearanceMode,
     /// Non-secret Shizuku/`mesa-pilot` bridge status.
     pub shizuku: ShizukuStatus,
+    /// Assistant (Skydive) status, settings, transcript and pending confirm.
+    pub assistant: assistant::AssistantUiState,
     /// Whether a `mesa-pilot` MCP tool call is running right now.
     pub pilot_active: bool,
     /// Optional floating pilot-progress pill overlay toggle.
@@ -459,6 +462,9 @@ impl AppModel {
 
     /// Replace all state from an authoritative snapshot (attach or reattach).
     pub fn apply_snapshot(&mut self, snapshot: AppSnapshot) {
+        // The assistant fields are read by reference before anything moves out
+        // of `snapshot`, so they must be applied first.
+        self.assistant.apply_snapshot(&snapshot);
         let changed = self.active_session_id != snapshot.active_session_id;
         let prev_project = self.active_project_id.clone();
         self.sessions = snapshot.sessions;

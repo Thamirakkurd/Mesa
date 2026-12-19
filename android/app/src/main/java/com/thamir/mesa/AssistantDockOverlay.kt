@@ -1,0 +1,323 @@
+package com.thamir.mesa
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import kotlin.math.abs
+
+/**
+ * Compact draggable assistant dock: status, mode badge, mic toggle, Stop
+ * button and an inline confirmation card for risky actions.
+ *
+ * Thin UI only: every button calls back into Rust, every decision (approve,
+ * deny, timeout) is made there. The dock also suppresses [PilotOverlay] while
+ * it is visible so two pills never overlap.
+ */
+class AssistantDockOverlay private constructor(private val ctx: Context) {
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var view: DockView? = null
+    private var params: WindowManager.LayoutParams? = null
+    @Volatile private var showing = false
+    @Volatile private var active = false
+    @Volatile private var status: String = ""
+    @Volatile private var mode: String = "Guide"
+    @Volatile private var confirm: ConfirmCard? = null
+    @Volatile private var micOn = false
+
+    private data class ConfirmCard(
+        val confirmId: String,
+        val countdown: Int,
+        val summary: String,
+        val reason: String,
+        val shownAt: Long,
+    )
+
+    fun isActive(): Boolean = active
+
+    /** Show the dock (idempotent). */
+    fun show() {
+        main.post {
+            if (showing) return@post
+            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+            val dock = DockView(ctx)
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+            val layout = WindowManager.LayoutParams(
+                760,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT,
+            )
+            layout.gravity = Gravity.TOP or Gravity.START
+            layout.x = 60
+            layout.y = 220
+            try {
+                wm.addView(dock, layout)
+            } catch (err: Exception) {
+                Log.w(TAG, "dock refused: ${err.javaClass.simpleName}")
+                return@post
+            }
+            view = dock
+            params = layout
+            showing = true
+            // One pill at a time.
+            PilotOverlay.suppressForDock(ctx, true)
+        }
+    }
+
+    /** Hide the dock and clear its card. */
+    fun hide() {
+        main.post {
+            active = false
+            confirm = null
+            val dock = view ?: return@post
+            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            try {
+                wm?.removeView(dock)
+            } catch (err: Exception) {
+                Log.w(TAG, "dock already gone: ${err.javaClass.simpleName}")
+            }
+            view = null
+            showing = false
+            PilotOverlay.suppressForDock(ctx, false)
+        }
+    }
+
+    /** Update the one-line status and the mode badge. */
+    fun updateStatus(label: String, modeLabel: String, running: Boolean) {
+        status = label
+        mode = modeLabel
+        active = running || showing
+        if (running) show() else hide()
+        main.post { view?.invalidate() }
+    }
+
+    /** Show (or, with an empty payload, clear) the confirmation card. */
+    fun applyConfirm(payload: String) {
+        if (payload.isBlank()) {
+            confirm = null
+            main.post { view?.invalidate() }
+            return
+        }
+        val fields = payload.split('\t')
+        val card = ConfirmCard(
+            confirmId = fields.getOrNull(0) ?: "",
+            countdown = fields.getOrNull(1)?.toIntOrNull() ?: 60,
+            summary = fields.getOrNull(2) ?: "",
+            reason = fields.getOrNull(3) ?: "",
+            shownAt = System.currentTimeMillis(),
+        )
+        confirm = card
+        show()
+        main.post { view?.invalidate() }
+        // The countdown is display only: Rust auto-denies on timeout, so a
+        // frozen UI can never approve by accident.
+        main.postDelayed({
+            if (confirm?.confirmId == card.confirmId) {
+                confirm = null
+                view?.invalidate()
+            }
+        }, card.countdown * 1000L)
+    }
+
+    /** Mirror the microphone state. */
+    fun setMic(on: Boolean) {
+        micOn = on
+        main.post { view?.invalidate() }
+    }
+
+    private fun answer(card: ConfirmCard, approved: Boolean) {
+        MesaNative.nativeAssistantConfirm(card.confirmId, approved)
+        confirm = null
+        view?.invalidate()
+    }
+
+    private fun action(name: String) {
+        MesaNative.nativePilotAction(name)
+    }
+
+    /** Draggable, clickable dock. */
+    private inner class DockView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 30f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        private var downX = 0f
+        private var downY = 0f
+        private var originX = 0
+        private var originY = 0
+        private var dragging = false
+        private var dotPhase = 0f
+
+        private val pill = RectF()
+        private val micRect = RectF()
+        private val stopRect = RectF()
+        private val cardApprove = RectF()
+        private val cardDeny = RectF()
+
+        init {
+            // Pulse the status dot.
+            main.postDelayed(object : Runnable {
+                override fun run() {
+                    dotPhase = (dotPhase + 0.15f) % 1f
+                    invalidate()
+                    if (showing) main.postDelayed(this, 100)
+                }
+            }, 100)
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val card = confirm
+            val height = if (card == null) 150 else 360
+            setMeasuredDimension(760, height)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            pill.set(0f, 0f, 760f, 130f)
+            paint.color = Color.parseColor("#1E1F1D")
+            canvas.drawRoundRect(pill, 65f, 65f, paint)
+
+            // Status dot.
+            paint.color = if (active) Color.parseColor("#8AA27F") else Color.parseColor("#6B6C6A")
+            val dotAlpha = (170 + 85 * abs(0.5f - dotPhase) * 2).toInt()
+            paint.alpha = if (active) dotAlpha else 255
+            canvas.drawCircle(52f, 65f, 16f, paint)
+            paint.alpha = 255
+
+            // Status line + mode badge.
+            text.color = Color.WHITE
+            canvas.drawText(status.take(38), 92f, 76f, text)
+            paint.color = Color.parseColor("#2A2B29")
+            canvas.drawRoundRect(RectF(520f, 34f, 600f, 96f), 16f, 16f, paint)
+            text.color = Color.parseColor("#8AA27F")
+            text.textSize = 26f
+            canvas.drawText(mode, 536f, 74f, text)
+            text.textSize = 30f
+
+            // Mic toggle.
+            micRect.set(608f, 34f, 672f, 96f)
+            paint.color = if (micOn) Color.parseColor("#8AA27F") else Color.parseColor("#2A2B29")
+            canvas.drawRoundRect(micRect, 16f, 16f, paint)
+            text.color = if (micOn) Color.parseColor("#1E1F1D") else Color.WHITE
+            canvas.drawText(if (micOn) "\u25CF" else "\u25CB", 628f, 76f, text)
+
+            // Stop button.
+            stopRect.set(680f, 34f, 744f, 96f)
+            paint.color = Color.parseColor("#E5574C")
+            canvas.drawRoundRect(stopRect, 16f, 16f, paint)
+            paint.color = Color.WHITE
+            canvas.drawRect(700f, 54f, 724f, 76f, paint)
+
+            val card = confirm ?: return
+            val cardTop = 150f
+            val box = RectF(0f, cardTop, 760f, cardTop + 200f)
+            paint.color = Color.parseColor("#2A2B29")
+            canvas.drawRoundRect(box, 24f, 24f, paint)
+            text.color = Color.WHITE
+            text.textSize = 28f
+            canvas.drawText(card.summary.take(44), 24f, cardTop + 48f, text)
+            text.color = Color.parseColor("#B8B9B6")
+            text.textSize = 24f
+            canvas.drawText(card.reason.take(52), 24f, cardTop + 88f, text)
+
+            cardDeny.set(24f, cardTop + 112f, 300f, cardTop + 176f)
+            cardApprove.set(320f, cardTop + 112f, 736f, cardTop + 176f)
+            paint.color = Color.parseColor("#3A3B39")
+            canvas.drawRoundRect(cardDeny, 18f, 18f, paint)
+            paint.color = Color.parseColor("#8AA27F")
+            canvas.drawRoundRect(cardApprove, 18f, 18f, paint)
+            text.color = Color.WHITE
+            text.textSize = 26f
+            canvas.drawText("Deny", 130f, cardTop + 152f, text)
+            text.color = Color.parseColor("#1E1F1D")
+            canvas.drawText("Approve", 470f, cardTop + 152f, text)
+
+            // Countdown bar.
+            val elapsed = (System.currentTimeMillis() - card.shownAt) / 1000f
+            val left = ((card.countdown - elapsed) / card.countdown).coerceIn(0f, 1f)
+            paint.color = Color.parseColor("#E5574C")
+            canvas.drawRect(24f, cardTop + 186f, 24f + 712f * left, cardTop + 194f, paint)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    originX = params?.x ?: 0
+                    originY = params?.y ?: 0
+                    dragging = false
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (!dragging && (abs(dx) > 16 || abs(dy) > 16)) dragging = true
+                    if (dragging) {
+                        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                        params?.let {
+                            it.x = (originX + dx).toInt()
+                            it.y = (originY + dy).toInt()
+                            try {
+                                wm?.updateViewLayout(this, it)
+                            } catch (_: IllegalArgumentException) {
+                            }
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragging) handleTap(event.x, event.y)
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun handleTap(x: Float, y: Float) {
+            val card = confirm
+            if (card != null) {
+                if (cardDeny.contains(x, y)) {
+                    answer(card, false)
+                    return
+                }
+                if (cardApprove.contains(x, y)) {
+                    answer(card, true)
+                    return
+                }
+            }
+            when {
+                stopRect.contains(x, y) -> action("stop")
+                micRect.contains(x, y) -> action("assistant_toggle_mic")
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "AssistantDock"
+        @Volatile private var instance: AssistantDockOverlay? = null
+
+        @Synchronized
+        fun get(ctx: Context): AssistantDockOverlay {
+            return instance ?: AssistantDockOverlay(ctx.applicationContext).also { instance = it }
+        }
+    }
+}

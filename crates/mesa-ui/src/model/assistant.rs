@@ -1,0 +1,250 @@
+//! UI-side assistant (Skydive) state reducer.
+//!
+//! Mirrors what the daemon owns: status, settings, a bounded transcript and the
+//! pending confirmation. Nothing here is secret, and nothing here decides
+//! policy - the daemon does.
+
+use mesa_proto::{
+    AppSnapshot, AssistantBackendKind, AssistantCaptureSource, AssistantConfirmPrompt,
+    AssistantMode, AssistantSettings, AssistantStatus,
+};
+
+/// Transcript entries kept in memory.
+pub const MAX_TRANSCRIPT: usize = 50;
+
+/// One transcript line: `(role, text)`.
+pub type TranscriptEntry = (String, String);
+
+/// Assistant state shown by the dock and the settings sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssistantUiState {
+    pub status: AssistantStatus,
+    pub settings: AssistantSettings,
+    pub transcript: Vec<TranscriptEntry>,
+    pub confirm: Option<AssistantConfirmPrompt>,
+    /// Whether the disclosure sheet is open.
+    pub disclosure_open: bool,
+}
+
+impl AssistantUiState {
+    /// Replace everything from an authoritative snapshot.
+    pub fn apply_snapshot(&mut self, snapshot: &AppSnapshot) {
+        self.status = snapshot.assistant.clone();
+        self.settings = snapshot.assistant_settings.clone();
+    }
+
+    /// Apply one `AssistantStatus` update.
+    pub fn apply_status(&mut self, status: AssistantStatus) {
+        if !status.running {
+            // A stopped run leaves no card behind.
+            self.confirm = None;
+        }
+        self.status = status;
+    }
+
+    /// Apply one transcript entry, keeping the last [`MAX_TRANSCRIPT`].
+    pub fn apply_transcript(&mut self, role: String, text: String, final_turn: bool) {
+        if text.is_empty() {
+            return;
+        }
+        let _ = final_turn;
+        self.transcript.push((role, text));
+        if self.transcript.len() > MAX_TRANSCRIPT {
+            let extra = self.transcript.len() - MAX_TRANSCRIPT;
+            self.transcript.drain(0..extra);
+        }
+    }
+
+    /// Apply one confirmation request (`None` clears it).
+    pub fn apply_confirm(&mut self, confirm: Option<AssistantConfirmPrompt>) {
+        self.confirm = confirm;
+    }
+
+    /// Whether the assistant may start: disclosure accepted for this backend.
+    pub fn can_start(&self) -> bool {
+        self.settings.disclosure_accepted
+            && self
+                .settings
+                .disclosed_providers
+                .iter()
+                .any(|vendor| vendor == self.settings.backend.vendor())
+    }
+
+    /// Cycle the mode Guide -> DryRun -> Act -> Guide.
+    pub fn cycle_mode(&mut self) -> AssistantMode {
+        self.settings.mode = match self.settings.mode {
+            AssistantMode::Guide => AssistantMode::DryRun,
+            AssistantMode::DryRun => AssistantMode::Act,
+            AssistantMode::Act => AssistantMode::Guide,
+        };
+        self.settings.mode
+    }
+
+    /// Cycle the backend.
+    pub fn cycle_backend(&mut self) -> AssistantBackendKind {
+        self.settings.backend = match self.settings.backend {
+            AssistantBackendKind::Planner => AssistantBackendKind::GeminiLive1,
+            AssistantBackendKind::GeminiLive1 => AssistantBackendKind::GeminiLiveDuplex1,
+            AssistantBackendKind::GeminiLiveDuplex1 => AssistantBackendKind::OpenAiRealtime,
+            AssistantBackendKind::OpenAiRealtime => AssistantBackendKind::Planner,
+        };
+        self.settings.backend
+    }
+
+    /// Toggle the capture source.
+    pub fn toggle_capture(&mut self) -> AssistantCaptureSource {
+        self.settings.capture_source = match self.settings.capture_source {
+            AssistantCaptureSource::Shizuku => AssistantCaptureSource::MediaProjection,
+            AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
+        };
+        self.settings.capture_source
+    }
+
+    /// One-line status for the dock.
+    pub fn status_line(&self) -> String {
+        if !self.status.error.is_empty() {
+            return self.status.error.clone();
+        }
+        if !self.status.label.is_empty() {
+            return self.status.label.clone();
+        }
+        if self.status.running {
+            "Listening".to_owned()
+        } else {
+            "Idle".to_owned()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn confirm(id: &str) -> AssistantConfirmPrompt {
+        AssistantConfirmPrompt {
+            confirm_id: id.to_owned(),
+            summary: "Tap Send".to_owned(),
+            reason: "risky action (send)".to_owned(),
+            countdown_s: 60,
+        }
+    }
+
+    #[test]
+    fn transcript_is_capped_at_fifty() {
+        let mut state = AssistantUiState::default();
+        for index in 0..60 {
+            state.apply_transcript("user".to_owned(), format!("line {index}"), true);
+        }
+        assert_eq!(state.transcript.len(), MAX_TRANSCRIPT);
+        assert_eq!(state.transcript.first().expect("first").1, "line 10");
+        assert_eq!(state.transcript.last().expect("last").1, "line 59");
+    }
+
+    #[test]
+    fn empty_transcript_entries_are_ignored() {
+        let mut state = AssistantUiState::default();
+        state.apply_transcript("user".to_owned(), String::new(), true);
+        assert!(state.transcript.is_empty());
+    }
+
+    #[test]
+    fn a_stopped_status_clears_the_confirm_card() {
+        let mut state = AssistantUiState::default();
+        state.apply_confirm(Some(confirm("c1")));
+        assert!(state.confirm.is_some());
+        state.apply_status(AssistantStatus {
+            running: false,
+            label: "Paused".to_owned(),
+            ..AssistantStatus::default()
+        });
+        assert!(state.confirm.is_none(), "no stale card after a stop");
+        assert_eq!(state.status_line(), "Paused");
+    }
+
+    #[test]
+    fn confirm_can_be_cleared_explicitly() {
+        let mut state = AssistantUiState::default();
+        state.apply_confirm(Some(confirm("c1")));
+        state.apply_confirm(None);
+        assert!(state.confirm.is_none());
+    }
+
+    #[test]
+    fn disclosure_gate_requires_the_active_vendor() {
+        let mut state = AssistantUiState::default();
+        assert!(!state.can_start(), "nothing accepted yet");
+        state.settings.disclosure_accepted = true;
+        state.settings.backend = AssistantBackendKind::OpenAiRealtime;
+        assert!(!state.can_start(), "openai was never disclosed");
+        state.settings.disclosed_providers = vec!["openai".to_owned()];
+        assert!(state.can_start());
+        state.settings.backend = AssistantBackendKind::GeminiLiveDuplex1;
+        assert!(!state.can_start(), "google is still undisclosed");
+    }
+
+    #[test]
+    fn toggles_cycle_in_a_fixed_order() {
+        let mut state = AssistantUiState::default();
+        assert_eq!(state.cycle_mode(), AssistantMode::DryRun);
+        assert_eq!(state.cycle_mode(), AssistantMode::Act);
+        assert_eq!(state.cycle_mode(), AssistantMode::Guide);
+        assert_eq!(state.cycle_backend(), AssistantBackendKind::GeminiLive1);
+        assert_eq!(
+            state.toggle_capture(),
+            AssistantCaptureSource::MediaProjection
+        );
+        assert_eq!(state.toggle_capture(), AssistantCaptureSource::Shizuku);
+    }
+
+    #[test]
+    fn snapshot_replaces_status_and_settings() {
+        let mut state = AssistantUiState::default();
+        state.apply_transcript("user".to_owned(), "kept".to_owned(), true);
+        let snapshot = AppSnapshot {
+            assistant: AssistantStatus {
+                running: true,
+                label: "Watching".to_owned(),
+                mode: AssistantMode::Act,
+                ..AssistantStatus::default()
+            },
+            assistant_settings: AssistantSettings {
+                mode: AssistantMode::Act,
+                disclosure_accepted: true,
+                ..AssistantSettings::default()
+            },
+            ..AppSnapshot::default()
+        };
+        state.apply_snapshot(&snapshot);
+        assert_eq!(state.status.label, "Watching");
+        assert!(state.settings.disclosure_accepted);
+        assert_eq!(
+            state.transcript.len(),
+            1,
+            "the live transcript survives a snapshot"
+        );
+    }
+
+    #[test]
+    fn status_line_prefers_error_then_label() {
+        let mut state = AssistantUiState::default();
+        assert_eq!(state.status_line(), "Idle");
+        state.apply_status(AssistantStatus {
+            running: true,
+            ..AssistantStatus::default()
+        });
+        assert_eq!(state.status_line(), "Listening");
+        state.apply_status(AssistantStatus {
+            running: true,
+            label: "Thinking".to_owned(),
+            ..AssistantStatus::default()
+        });
+        assert_eq!(state.status_line(), "Thinking");
+        state.apply_status(AssistantStatus {
+            running: false,
+            label: "Thinking".to_owned(),
+            error: "Disclosure required".to_owned(),
+            ..AssistantStatus::default()
+        });
+        assert_eq!(state.status_line(), "Disclosure required");
+    }
+}

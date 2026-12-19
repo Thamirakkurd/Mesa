@@ -48,6 +48,8 @@ pub struct AssistantActor {
     pub pending_confirm: Option<PendingConfirm>,
     /// Set once the user has denied something; further actions pause.
     pub denial_latch: bool,
+    /// Microphone toggle from the dock.
+    pub mic: bool,
 }
 
 impl AssistantActor {

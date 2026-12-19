@@ -107,6 +107,21 @@ pub enum SessionCmd {
     PilotAction {
         action: String,
     },
+    /// Microphone audio from the host audio shim (16 kHz PCM16).
+    AssistantAudioIn {
+        pcm: Vec<u8>,
+    },
+    /// One screen frame from MediaProjection.
+    AssistantFrame {
+        jpeg: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
+    /// The user's answer to a risky-action confirmation.
+    AssistantConfirmReply {
+        confirm_id: String,
+        approved: bool,
+    },
     /// Preview WebView console lines relayed by the host shim (plain strings).
     PreviewConsole {
         lines: Vec<String>,
@@ -835,6 +850,15 @@ impl Session {
                     }
                     Some(SessionCmd::PilotAction { action }) => {
                         self.on_pilot_action(action).await;
+                    }
+                    Some(SessionCmd::AssistantAudioIn { pcm }) => {
+                        self.on_assistant_audio(pcm).await;
+                    }
+                    Some(SessionCmd::AssistantFrame { jpeg, width, height }) => {
+                        self.on_assistant_frame(jpeg, width, height).await;
+                    }
+                    Some(SessionCmd::AssistantConfirmReply { confirm_id, approved }) => {
+                        self.answer_assistant_confirm(&confirm_id, approved).await;
                     }
                     Some(SessionCmd::PreviewConsole { lines }) => {
                         self.on_preview_console(lines).await;

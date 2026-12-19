@@ -308,6 +308,120 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePilotAction(
     }
 }
 
+/// Upper bound on one microphone chunk from the audio shim.
+const MAX_AUDIO_CHUNK_BYTES: i32 = 64 * 1024;
+/// Upper bound on one MediaProjection frame.
+const MAX_ASSISTANT_FRAME_BYTES: i32 = 4 * 1024 * 1024;
+
+/// Copy a bounded Java byte array; `None` when empty or over the cap.
+fn bounded_bytes(
+    env: &mut JNIEnv<'_>,
+    array: &JByteArray<'_>,
+    cap: i32,
+    what: &str,
+) -> Result<Option<Vec<u8>>, jni::errors::Error> {
+    let len = env.get_array_length(array)?;
+    if len <= 0 || len > cap {
+        log::error!("{what} rejected {len} bytes");
+        return Ok(None);
+    }
+    Ok(Some(env.convert_byte_array(array)?))
+}
+
+/// Microphone audio from `AssistantAudioShim`, 16 kHz PCM16.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantAudioIn(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    pcm: JByteArray<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(bytes) = bounded_bytes(&mut env, &pcm, MAX_AUDIO_CHUNK_BYTES, "assistant audio")?
+        else {
+            return Ok::<bool, jni::errors::Error>(false);
+        };
+        Ok(global::current().is_some_and(|daemon| daemon.assistant_audio_in(bytes)))
+    }));
+    match result {
+        Ok(Ok(true)) => JNI_TRUE,
+        Ok(Ok(false)) => JNI_FALSE,
+        Ok(Err(err)) => {
+            take_exception(&mut env);
+            log::error!("nativeAssistantAudioIn failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeAssistantAudioIn panicked");
+            JNI_FALSE
+        }
+    }
+}
+
+/// One screen frame from MediaProjection (JPEG).
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantFrame(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    jpeg: JByteArray<'_>,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(bytes) = bounded_bytes(
+            &mut env,
+            &jpeg,
+            MAX_ASSISTANT_FRAME_BYTES,
+            "assistant frame",
+        )?
+        else {
+            return Ok::<bool, jni::errors::Error>(false);
+        };
+        let (width, height) = (width.max(0) as u32, height.max(0) as u32);
+        Ok(global::current().is_some_and(|daemon| daemon.assistant_frame(bytes, width, height)))
+    }));
+    match result {
+        Ok(Ok(true)) => JNI_TRUE,
+        Ok(Ok(false)) => JNI_FALSE,
+        Ok(Err(err)) => {
+            take_exception(&mut env);
+            log::error!("nativeAssistantFrame failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeAssistantFrame panicked");
+            JNI_FALSE
+        }
+    }
+}
+
+/// The user's answer to a risky-action confirmation.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantConfirm(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    confirm_id: JString<'_>,
+    approved: jboolean,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let confirm_id = match text(&mut env, &confirm_id) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        if let Some(daemon) = global::current() {
+            daemon.assistant_confirm_reply(confirm_id, approved != JNI_FALSE);
+        }
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativeAssistantConfirm failed: {err}"),
+        Err(_) => log::error!("nativeAssistantConfirm panicked"),
+    }
+}
+
 /// Forward one preview-console line from the shim WebView; the string crosses
 /// verbatim and the actor decides how to bound and relay it.
 fn preview_console(env: &mut JNIEnv<'_>, lines: &JString<'_>) -> Result<(), jni::errors::Error> {

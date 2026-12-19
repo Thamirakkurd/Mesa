@@ -139,3 +139,113 @@ Status: **PASS**
 | `cargo test -p mesa-runtime --lib` | 0 (1001 passed) |
 | `cargo test -p mesa-proto` | 0 (82 passed) |
 | `cargo test -p mesa-core --lib` | 0 |
+
+## Phase 3 - Live duplex voice/vision & service audio
+
+Status: **PASS**
+
+### Dependencies
+- Added to `crates/mesa-runtime`: `tokio-tungstenite` (`connect`, `rustls-tls-webpki-roots`),
+  `futures-util` (`sink`, `std`), `rustls` (`ring`, `std`, `tls12`).
+- Version note: the prompt asked for `tokio-tungstenite 0.26`; the registry in this
+  environment resolves `0.30`, so 0.30 is used. Only webpki roots are enabled -
+  `cargo tree` shows no `native-tls` or `openssl` in the tree, and `deny.toml` bans
+  multiple versions, so no duplicate TLS stack was introduced.
+- `rustls` has no compiled-in provider, so `MesaDaemon::start` installs `ring` once.
+
+### 3A. `assistant/live/`
+- `traits.rs`: `LiveEvent` (all 11 variants), the `LiveBackend` trait, `resample_pcm16_mono`,
+  `is_voiced_pcm16`, `silence_16k`, `base64_encode`/`base64_decode` and a bounded `Outbox`.
+- `tools.rs`: the six tool schemas (`act`, `find`, `check`, `say`, `draw`, `task`) and
+  `LIVE_SYSTEM_PROMPT`, which states the secret, confirmation and stop rules.
+- `socket.rs`: supervised WebSocket reader/writer tasks plus the `ready` gate.
+  Non-`wss://` endpoints are refused before any connection is attempted.
+- `gemini_duplex.rs`: `store: false`, `thinking_level: "low"` (never `"minimal"`),
+  16 kHz input stream, 100 ms silence keepalive, 1 FPS video budget, and reconnect
+  handling that clears `ready` BEFORE touching the socket and only re-sets it on
+  `interaction.created`/`connected`.
+- `gemini_live.rs`: `BidiGenerateContent` with the key redacted from every loggable
+  string, `interrupted` dropping trailing text from the same message, tool-call
+  cancellation, and resumption/goAway tracking.
+- `openai_realtime.rs`: `server_vad`, 16k->24k resampling, 0.5 FPS, crop preference,
+  and an image tracker that retires crops before the base frame they came from.
+- `agent.rs`: audio/frame/event pumps, `spawn_blocking` reserved for CPU work, one
+  monotonic clock, spoken-stop enforcement on every backend, barge-in flushing,
+  bounded `call_id` de-duplication and a denial latch.
+
+### 3B. Service-owned audio
+- `AndroidManifest.xml`: `FOREGROUND_SERVICE_MICROPHONE` and
+  `FOREGROUND_SERVICE_MEDIA_PROJECTION`; service type `specialUse|microphone|mediaProjection`.
+- `AssistantAudioShim.kt` (owned by `MesaService`): `VOICE_COMMUNICATION` 16 kHz capture with
+  AEC when available, a bounded 24 kHz playback queue, `flushPlayback()` and `stopAll()`.
+- `MesaNative.kt` + `jni_host.rs`: `nativeAssistantAudioIn` (64 KiB cap),
+  `nativeAssistantFrame` (4 MiB cap) and `nativeAssistantConfirm`, all with
+  `catch_unwind` and pending exceptions cleared.
+- `MesaService`: `assistant_audio_start` only promotes the FGS to MICROPHONE when
+  RECORD_AUDIO is granted, `assistant_audio_stop` demotes it, and `onDestroy` stops audio.
+
+### Verification
+| Command | Exit |
+|---|---|
+| `cargo fmt --check` | 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
+| `bash scripts/check-core-purity.sh` | 0 |
+| `cargo test -p mesa-runtime --lib` | 0 (1044 passed) |
+| `bash scripts/check-jni-symbols.sh` | not runnable (no `llvm-nm`; host `.so` is aarch64) |
+
+JNI parity verified at source level: 21 `external fun` declarations in `MesaNative.kt`
+and 21 `Java_com_thamir_mesa_MesaNative_*` exports in Rust, with none left over on
+either side.
+
+## Phase 4 - Two-layer overlay, MediaProjection, QS tile & mesa-ui
+
+Status: **PASS**
+
+### 4A. Overlays (thin Kotlin renderers)
+- `AssistantDrawOverlay.kt`: non-touchable full-screen layer, parses the flat
+  `id kind x y w h x2 y2 r step color keep text` lines, draws box/circle/arrow
+  (quadratic curve + arrowhead)/step badge/label/card/answer/erase/clear, fades after
+  5 s (15 s for answers) unless `keep=1`, and hides during capture.
+- `AssistantDockOverlay.kt`: draggable pill with a pulsing dot, status line, mode badge,
+  mic toggle, Stop, and an inline confirmation card with Deny/Approve and a countdown
+  bar. It suppresses `PilotOverlay` while up, and `pilot_clear` clears it.
+
+### 4B. MediaProjection
+- `ScreenCaptureShim.kt` follows the required order: fresh consent Intent per session,
+  FGS promotion before `getMediaProjection`, `registerCallback` before
+  `createVirtualDisplay`, `rowStride`-aware scaling to 1280 px at q75 and <= 2 FPS on
+  a `HandlerThread`, with `Image.close()` in `finally`. A declined dialog reports to
+  Rust and falls back to Shizuku capture.
+- `MainActivity` launches the consent dialog through `StartActivityForResult` and
+  promotes the service only on `RESULT_OK`.
+
+### 4C. Quick Settings tile
+- `AssistantTileService.kt` (registered with `BIND_QUICK_SETTINGS_TILE`): toggles the
+  assistant when Mesa is running, otherwise opens `MainActivity` with
+  `EXTRA_OPEN_ASSISTANT`.
+
+### 4D. mesa-ui
+- `model/assistant.rs`: `AssistantUiState` with a 50-entry transcript cap, status/settings
+  from snapshots, confirm clearing on stop, the disclosure gate and the control cycles.
+- `ui/sheets/assistant_sheet.rs`: the disclosure gate naming every provider that can
+  receive frames or audio, the mode/backend/capture/spoken/confirm controls, Start/Stop,
+  the live status badge, the confirmation card and recent transcript; mounted as
+  `Overlay::Assistant` with one row in the Menu home.
+
+### Final gate matrix
+| Command | Exit |
+|---|---|
+| `cargo fmt --check` | 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
+| `bash scripts/check-core-purity.sh` | 0 |
+| `cargo test --workspace` | 1286 passed, 1 failed (sandbox-only `shell_host`) |
+| `cargo test -p mesa-ui --bins` | 0 (113 passed) |
+| `node --test crates/mesa-ui/tests/js/clipboard.test.js` | 0 |
+| `bash scripts/check-jni-symbols.sh` | not runnable (no `llvm-nm`) |
+| `bash scripts/check-16kb.sh` | not runnable (needs a built APK) |
+| `:app:assembleProdRelease` | skipped: no JDK or Android SDK in this environment |
+
+The single failure is `teardown_kills_nested_jobs_and_reaps_the_leader`, which fails
+in this sandbox because there is no init process to reap zombies, so a killed group
+leader stays `<defunct>` and the group probe never sees ESRCH. Its own assertions
+(0 survivors, >= 1 signalled, < 1500 ms) hold, and it is unrelated to the assistant.

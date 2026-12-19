@@ -50,6 +50,16 @@ impl MesaDaemon {
             }
         }
 
+        // rustls has no compiled-in default provider: the WebSocket backends
+        // would panic on their first TLS handshake without this. Installing it
+        // twice is harmless (the second call returns an error we ignore).
+        //
+        // `ring` is the provider this build targets, and it has no post-quantum
+        // key-exchange group (only X25519/P-256/P-384), so the deprecation note
+        // cannot be acted on here without switching crypto backends.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
         let mut store = SqliteStore::open(db_path)?;
         let interrupted = store.mark_stale_running_interrupted()?;
         if interrupted > 0 {
@@ -220,6 +230,33 @@ impl MesaDaemon {
     pub fn pilot_action(&self, action: &str) {
         let _ = self.cmd_tx.send(SessionCmd::PilotAction {
             action: action.to_owned(),
+        });
+    }
+
+    /// Microphone audio from the host audio shim. Returns false when the
+    /// assistant is not running (the shim then stops capturing).
+    pub fn assistant_audio_in(&self, pcm: Vec<u8>) -> bool {
+        self.cmd_tx
+            .send(SessionCmd::AssistantAudioIn { pcm })
+            .is_ok()
+    }
+
+    /// One MediaProjection frame. Returns false when it could not be queued.
+    pub fn assistant_frame(&self, jpeg: Vec<u8>, width: u32, height: u32) -> bool {
+        self.cmd_tx
+            .send(SessionCmd::AssistantFrame {
+                jpeg,
+                width,
+                height,
+            })
+            .is_ok()
+    }
+
+    /// The user's answer to a pending confirmation.
+    pub fn assistant_confirm_reply(&self, confirm_id: String, approved: bool) {
+        let _ = self.cmd_tx.send(SessionCmd::AssistantConfirmReply {
+            confirm_id,
+            approved,
         });
     }
 
