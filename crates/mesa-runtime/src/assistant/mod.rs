@@ -22,12 +22,25 @@ pub use planner::{
 #[cfg(test)]
 mod mod_tests;
 
+/// Which model a run uses, for the `assistant: started ...` line only.
+///
+/// Names and ids only: never a key or token.
+#[derive(Debug, Clone, Default)]
+pub struct RunLabels {
+    pub backend: String,
+    pub provider: String,
+    pub model: String,
+}
+
 /// Entry point for the session: run a planner session on its own task.
 ///
 /// The session keeps only the cancellation token, so a Stop from any surface
 /// (button, tile, spoken stop) ends the run without touching the session actor.
 ///
 /// `pilot` is the live device: every action goes through its admission path.
+// The pieces are independent already-built values (service, model, labels);
+// bundling them would only add a struct used once.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_planner_task(
     pilot: std::sync::Arc<crate::pilot::PilotService>,
     mode: mesa_proto::AssistantMode,
@@ -36,70 +49,140 @@ pub fn spawn_planner_task(
     model: Box<dyn planner::PlannerModel>,
     width: i32,
     height: i32,
+    labels: RunLabels,
 ) {
+    let RunLabels {
+        backend,
+        provider,
+        model: model_id,
+    } = labels;
     tokio::spawn(async move {
         let device = PilotPlannerDevice::new(pilot);
         let model = model;
         let ring = projection_ring();
-        let ctx = crate::assistant::PlannerContext {
-            mode,
-            device: &device,
-            model: &model,
-            ring: Some(ring),
-            cancel,
-            width,
-            height,
-            utterance: (!utterance.is_empty()).then_some(utterance.as_str()),
-        };
         let mut state = crate::assistant::PlannerState::new();
-        // Every event reaches Android over the host bridge, so `Recent` and
-        // the dock always show what happened: a task can never end silently.
-        let mut said = String::new();
-        let mut sink = |event: crate::assistant::PlannerEvent| {
-            log::debug!("assistant event: {event:?}");
-            match event {
-                crate::assistant::PlannerEvent::Say(text)
-                | crate::assistant::PlannerEvent::Notice(text)
-                | crate::assistant::PlannerEvent::Finished(text) => {
-                    if !text.is_empty() {
-                        if !said.is_empty() {
-                            said.push(' ');
-                        }
-                        said.push_str(&text);
-                    }
+        // The dock may be the only surface the user sees, so every event is
+        // also pushed to it: a task can never end silently.
+        let mut said: Vec<String> = Vec::new();
+        let mode_label = mode.label();
+        log::info!(
+            "assistant: started mode={mode_label} backend={backend} provider={provider} model={model_id}"
+        );
+        // The first task is the start prompt, if there was one. An empty start
+        // has none: the loop below just listens, and makes zero model calls.
+        let mut task: Option<String> = (!utterance.trim().is_empty()).then(|| utterance.clone());
+        loop {
+            // Wait for a task (typed, dictated, or the start prompt) before
+            // spending a turn. `None` means the user stopped us.
+            let Some(text) = wait_for_task(&cancel, task.take()).await else {
+                break;
+            };
+            said.clear();
+            let ctx = crate::assistant::PlannerContext {
+                mode,
+                device: &device,
+                model: &model,
+                ring: Some(ring),
+                cancel: cancel.clone(),
+                width,
+                height,
+                utterance: Some(text.as_str()),
+                task: Some(text.as_str()),
+            };
+            let mut sink = |event: crate::assistant::PlannerEvent| {
+                log::debug!("assistant event: {event:?}");
+                use crate::assistant::PlannerEvent as E;
+                let text = match event {
+                    E::Reply(text)
+                    | E::Say(text)
+                    | E::Done(text)
+                    | E::Notice(text)
+                    | E::Finished(text) => text.trim().to_owned(),
+                    _ => String::new(),
+                };
+                // `say` and `done` report the same words twice (once for the
+                // transcript, once for the run), so adjacent repeats collapse.
+                if !text.is_empty() && said.last() != Some(&text) {
+                    said.push(text);
                 }
-                _ => {}
+            };
+            let outcome = crate::assistant::run_planner(ctx, &mut state, &mut sink).await;
+            let status = outcome.status();
+            // One guaranteed transition after every task: the dock leaves
+            // "Thinking" and comes back to "Listening" whatever the ending was
+            // (done, prose, refusal, error, turn limit), so it can never hang
+            // there. Both surfaces are updated: the daemon frame for the
+            // sheet, and the dock's own `assistant_dock_status` channel.
+            push_status(&status, mode_label, &said.join(" "));
+            if !outcome.keeps_listening() {
+                break;
             }
-        };
-        let mode = ctx.mode.label();
-        let status = crate::assistant::run_planner(ctx, &mut state, &mut sink).await;
-        log::info!("assistant run finished: {}", status.label);
-        // The dock may be the only surface the user sees, so the final line is
-        // pushed to it as well: the summary when there is one, otherwise the
-        // status (and its error) that explains why the run stopped.
-        let summary = if !said.trim().is_empty() {
-            said.trim().to_owned()
-        } else if !status.error.trim().is_empty() {
+        }
+        log::info!("assistant: stopped");
+        if let Some(transport) = transport() {
+            let _ = transport.host_request("assistant_dock_status", "Stopped");
+        }
+    });
+}
+
+/// Wait until a task exists: the given one, or the next typed/dictated text.
+///
+/// Returns `None` when the run was cancelled while waiting.
+async fn wait_for_task(
+    cancel: &tokio_util::sync::CancellationToken,
+    task: Option<String>,
+) -> Option<String> {
+    if let Some(task) = task {
+        return Some(task);
+    }
+    loop {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        if let Some(next) = crate::assistant::take_user_text() {
+            return Some(next);
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return None,
+            () = tokio::time::sleep(std::time::Duration::from_millis(120)) => {}
+        }
+    }
+}
+
+/// Push the end-of-task status to the sheet and to the dock.
+///
+/// `running` follows the status, so a listening session stays "Listening"
+/// instead of freezing on "Thinking" or on the last summary.
+fn push_status(status: &mesa_proto::AssistantStatus, mode: &str, said: &str) {
+    let Some(transport) = transport() else {
+        return;
+    };
+    let summary = if said.trim().is_empty() {
+        if !status.error.trim().is_empty() {
             status.error.trim().to_owned()
         } else if status.label == "Listening" {
             crate::assistant::LISTENING_FALLBACK.to_owned()
         } else {
             status.label.clone()
-        };
-        let mut request = serde_json::Map::new();
-        request.insert("label".to_owned(), status.label.clone().into());
-        request.insert("text".to_owned(), summary.clone().into());
-        if !status.error.trim().is_empty() {
-            request.insert("error".to_owned(), status.error.clone().into());
         }
-        // `assistant_status` is the channel the dock already listens on:
-        // "<label>\t<mode>\t<running>". The summary rides along as the label
-        // so a finished task stays readable instead of blinking away.
-        let payload = format!("{summary}\t{mode}\t0");
-        if let Some(transport) = transport() {
-            let _ = transport.host_request("assistant_status", &payload);
-        }
-    });
+    } else {
+        said.trim().to_owned()
+    };
+    let mut request = serde_json::Map::new();
+    request.insert("label".to_owned(), status.label.clone().into());
+    request.insert("text".to_owned(), summary.into());
+    if !status.error.trim().is_empty() {
+        request.insert("error".to_owned(), status.error.clone().into());
+    }
+    let _ = transport.host_request(
+        "assistant_dock",
+        &serde_json::Value::Object(request).to_string(),
+    );
+    let running = u8::from(status.running);
+    let _ = transport.host_request(
+        "assistant_status",
+        &format!("{}\t{mode}\t{running}", status.label),
+    );
 }
 
 /// Transport handle for the detached planner task.
@@ -216,7 +299,7 @@ pub fn send_user_text(text: String) {
     if text.is_empty() {
         return;
     }
-    log::debug!("assistant user text queued: {} chars", text.len());
+    log::info!("assistant: task received len={}", text.len());
     user_text_queue()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -229,6 +312,17 @@ pub fn take_user_texts() -> Vec<String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     queue.drain(..).collect()
+}
+
+/// Take exactly one queued task, oldest first.
+///
+/// Unlike [`take_user_texts`] this never drops the rest: a second task typed
+/// while the first ran stays queued for the next turn.
+pub fn take_user_text() -> Option<String> {
+    user_text_queue()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .pop_front()
 }
 
 /// Drop anything a previous run left behind.

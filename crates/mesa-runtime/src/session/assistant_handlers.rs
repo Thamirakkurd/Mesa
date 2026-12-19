@@ -121,6 +121,27 @@ impl super::Session {
         self.emit(DaemonBody::AssistantStatus(status.clone())).await;
     }
 
+    /// Report the end-of-task status to both surfaces at once.
+    ///
+    /// The daemon frame updates the sheet, and `assistant_dock_status` /
+    /// `assistant_status` update the floating dock, so neither can be left
+    /// showing a stale "Thinking".
+    pub(super) async fn post_assistant_task_status(&mut self, label: &str, text: &str) {
+        self.assistant.status.running = true;
+        self.assistant.status.label = label.to_owned();
+        self.assistant.status.error.clear();
+        let payload = serde_json::json!({ "label": label, "text": text }).to_string();
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_dock", &payload);
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_dock_status", label);
+        self.emit_assistant_status().await;
+    }
+
     /// Publish annotations both to the UI and to the host overlay.
     ///
     /// The overlay takes the flat tab-separated lines it paints; the UI takes
@@ -257,6 +278,11 @@ impl super::Session {
                         model,
                         width,
                         height,
+                        crate::assistant::RunLabels {
+                            backend: self.assistant_backend_label.clone(),
+                            provider: self.assistant_provider_label.clone(),
+                            model: self.assistant_model_label.clone(),
+                        },
                     );
                     self.assistant.status.label = "Listening".to_owned();
                     self.emit_assistant_status().await;
@@ -279,6 +305,11 @@ impl super::Session {
                     model,
                     width,
                     height,
+                    crate::assistant::RunLabels {
+                        backend: self.assistant_backend_label.clone(),
+                        provider: self.assistant_provider_label.clone(),
+                        model: self.assistant_model_label.clone(),
+                    },
                 );
             }
             Err(err) => self.refuse_assistant_start(backend, err).await,
@@ -615,6 +646,10 @@ impl super::Session {
         // Unknown size is survivable (Listening can still accept a task and
         // retry later); a missing model or key is not, so those stay errors.
         let (width, height) = screen_size_from(&elements);
+        // Remembered for the start diagnostic (`assistant: started ...`).
+        self.assistant_backend_label = "planner".to_owned();
+        self.assistant_provider_label = provider_id.clone();
+        self.assistant_model_label = model_id.clone();
 
         // CLI harnesses authenticate inside the signed-in PRoot CLI, so they
         // are planned by the harness launcher and never need an HTTP key.
@@ -677,6 +712,7 @@ impl super::Session {
     pub(super) async fn stop_assistant(&mut self) {
         let was_live = self.assistant.live.is_some();
         let was_running = self.assistant.stop("Paused");
+        log::info!("assistant: stopped");
         // A live run owns the microphone: close it first so no audio arrives
         // after the backend is gone.
         if was_live {
@@ -723,10 +759,7 @@ impl super::Session {
         .await;
         // Announce the task straight away: the dock must leave "Listening"
         // for "Thinking" even if the model is slow or never answers.
-        self.assistant.status.running = true;
-        self.assistant.status.label = "Thinking".to_owned();
-        self.assistant.status.error.clear();
-        self.emit_assistant_status().await;
+        self.post_assistant_task_status("Thinking", "").await;
     }
 
     /// Answer a risky-action confirmation.
@@ -1198,6 +1231,32 @@ mod tests {
         assert!(bodies
             .iter()
             .any(|body| matches!(body, DaemonBody::Notice(notice) if !notice.ok)));
+    }
+
+    /// After a task the dock is told "Listening" on both surfaces, so it can
+    /// never be left stuck on "Thinking".
+    #[tokio::test]
+    async fn a_finished_turn_resets_the_dock_to_listening() {
+        let (mut session, transport, _dir) = live_rig();
+        session
+            .post_assistant_task_status("Listening", "described the screen")
+            .await;
+        let requests = transport.host_requests();
+        assert!(
+            requests
+                .iter()
+                .any(|(kind, payload)| kind == "assistant_dock_status" && payload == "Listening"),
+            "the dock status channel gets Listening: {requests:?}"
+        );
+        let status = requests
+            .iter()
+            .find(|(kind, _)| kind == "assistant_status")
+            .map(|(_, payload)| payload.clone())
+            .expect("assistant_status is pushed");
+        assert!(
+            status.starts_with("Listening\t") && status.ends_with("\t1"),
+            "the dock keeps running in Listening: {status}"
+        );
     }
 
     #[tokio::test]

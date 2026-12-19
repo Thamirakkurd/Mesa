@@ -56,6 +56,8 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
         mesa_proto::assistant_provider_disclosure_id(&state.settings, &pending_vendors.join(", "));
     let running = state.status.running;
     let mut task_text = use_signal(String::new);
+    // Closed until the user asks for it.
+    let mut model_picker = use_signal(ModelPicker::default);
     let status_line = state.status_line();
     let mode_label = mode.label().to_owned();
     let backend_label = backend.label().to_owned();
@@ -127,142 +129,44 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                             }
                         }
                     }
+                    // Status/Error bar first: always visible, never scrolled
+                    // away, so a stalled run can never look silent.
+                    div { class: "assistant-controls",
+                        span {
+                            class: if running { "status-badge ok" } else { "status-badge" },
+                            "{status_line}"
+                        }
+                        button {
+                            class: if running { "btn ghost" } else { "btn primary" },
+                            r#type: "button",
+                            disabled: !running && !can_start,
+                            onclick: move |_| {
+                                bridge::send_body(if running {
+                                    ClientBody::StopAssistant
+                                } else {
+                                    ClientBody::StartAssistant {
+                                        mode,
+                                        backend,
+                                        prompt: String::new(),
+                                    }
+                                });
+                            },
+                            if running { "Stop" } else { "Start" }
+                        }
+                    }
                     if !error.is_empty() {
                         div { class: "assistant-error",
                             p { class: "field-warn", "{error}" }
                         }
                     }
-                    Group {
-                        Row {
-                            label: "Model".to_owned(),
-                            sub: selected_model_label.clone(),
-                            end: RowEnd::Chevron,
-                            on_tap: move |_| {
-                                // Cycle to the next realtime backend, then back
-                                // to Planner with the active chat model.
-                                let (next, provider, model) = match backend {
-                                    AssistantBackendKind::Planner => (
-                                        AssistantBackendKind::GeminiLive1,
-                                        String::new(),
-                                        String::new(),
-                                    ),
-                                    AssistantBackendKind::GeminiLive1 => (
-                                        AssistantBackendKind::GeminiLiveDuplex1,
-                                        String::new(),
-                                        String::new(),
-                                    ),
-                                    AssistantBackendKind::GeminiLiveDuplex1 => (
-                                        AssistantBackendKind::OpenAiRealtime,
-                                        String::new(),
-                                        String::new(),
-                                    ),
-                                    AssistantBackendKind::OpenAiRealtime => (
-                                        AssistantBackendKind::Planner,
-                                        String::new(),
-                                        String::new(),
-                                    ),
-                                };
-                                send_settings(app, mode, next, capture, spoken, confirmations, provider, model);
-                            },
-                        }
-                        for group in model_groups.iter() {
-                            for model_name in group.models.iter() {
-                                Row { label: model_name.clone(),
-                                    sub: if group.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID { "Local".to_owned() } else { group.label.clone() },
-                                    end: if backend == AssistantBackendKind::Planner
-                                        && picked_provider == group.provider_id
-                                        && picked_model == *model_name
-                                    { RowEnd::Check } else { RowEnd::None },
-                                    on_tap: {
-                                        let provider_id = group.provider_id.clone();
-                                        let model_id = model_name.clone();
-                                        move |_| send_settings(
-                                            app,
-                                            mode,
-                                            AssistantBackendKind::Planner,
-                                            capture,
-                                            spoken,
-                                            confirmations,
-                                            provider_id.clone(),
-                                            model_id.clone(),
-                                        )
-                                    },
-                                }
-                            }
-                        }
-                        Row {
-                            label: "Mode".to_owned(),
-                            sub: mode_label.clone(),
-                            end: RowEnd::Chevron,
-                            on_tap: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| {
-                                let next = match mode {
-                                    AssistantMode::Guide => AssistantMode::DryRun,
-                                    AssistantMode::DryRun => AssistantMode::Act,
-                                    AssistantMode::Act => AssistantMode::Guide,
-                                };
-                                send_settings(app, next, backend, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
-                            }
-                            },
-                        }
-                        Row {
-                            label: "Backend".to_owned(),
-                            sub: backend_label.clone(),
-                            end: RowEnd::Chevron,
-                            on_tap: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| {
-                                let next = match backend {
-                                    AssistantBackendKind::Planner => AssistantBackendKind::GeminiLive1,
-                                    AssistantBackendKind::GeminiLive1 => AssistantBackendKind::GeminiLiveDuplex1,
-                                    AssistantBackendKind::GeminiLiveDuplex1 => AssistantBackendKind::OpenAiRealtime,
-                                    AssistantBackendKind::OpenAiRealtime => AssistantBackendKind::Planner,
-                                };
-                                send_settings(app, mode, next, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
-                            }
-                            },
-                        }
-                        Row {
-                            label: "Capture".to_owned(),
-                            sub: capture_label.to_owned(),
-                            end: RowEnd::Chevron,
-                            on_tap: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| {
-                                let next = match capture {
-                                    AssistantCaptureSource::Shizuku => AssistantCaptureSource::MediaProjection,
-                                    AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
-                                };
-                                send_settings(app, mode, backend, next, spoken, confirmations, provider_id.clone(), model_id.clone());
-                            }
-                            },
-                        }
-                        SwitchRow {
-                            label: "Spoken replies".to_owned(),
-                            on: spoken,
-                            on_toggle: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| send_settings(app, mode, backend, capture, !spoken, confirmations, provider_id.clone(), model_id.clone())
-                            },
-                        }
-                        SwitchRow {
-                            label: "Ask before risky actions".to_owned(),
-                            on: confirmations,
-                            on_toggle: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| send_settings(app, mode, backend, capture, spoken, !confirmations, provider_id.clone(), model_id.clone())
-                            },
-                        }
+                    if !can_start && !running {
+                        p { class: "menu-note", "Accept the disclosure for this backend first." }
                     }
+                    // Steering a live run: typed text (or a dictation
+                    // transcript) goes to the same actor the dock uses. The
+                    // session stays alive in Listening between tasks, so this
+                    // input is what starts the next turn.
                     if running {
-                        // Steering a live run: typed text (or a dictation
-                        // transcript) goes to the same actor the dock uses.
                         div { class: "assistant-task",
                             input {
                                 class: "assistant-task-input",
@@ -292,6 +196,137 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                 },
                                 "Send"
                             }
+                        }
+                    }
+                    if !transcript.is_empty() {
+                        FieldLabel { text: "Recent".to_owned() }
+                        div { class: "assistant-transcript",
+                            for (index, (role, text)) in transcript.iter().rev().take(8).enumerate().rev() {
+                                p { key: "{index}-{role}", class: "menu-note",
+                                    b { "{role}: " }
+                                    "{text}"
+                                }
+                            }
+                        }
+                    }
+                    // The whole control surface below: one screen, no long
+                    // list to swipe past.
+                    Group {
+                        Row {
+                            label: "Mode".to_owned(),
+                            sub: mode_label.clone(),
+                            end: RowEnd::Chevron,
+                            on_tap: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| {
+                                    let next = match mode {
+                                        AssistantMode::Guide => AssistantMode::DryRun,
+                                        AssistantMode::DryRun => AssistantMode::Act,
+                                        AssistantMode::Act => AssistantMode::Guide,
+                                    };
+                                    send_settings(app, next, backend, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
+                                }
+                            },
+                        }
+                        Row {
+                            label: "Capture".to_owned(),
+                            sub: capture_label.to_owned(),
+                            end: RowEnd::Chevron,
+                            on_tap: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| {
+                                    let next = match capture {
+                                        AssistantCaptureSource::Shizuku => AssistantCaptureSource::MediaProjection,
+                                        AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
+                                    };
+                                    send_settings(app, mode, backend, next, spoken, confirmations, provider_id.clone(), model_id.clone());
+                                }
+                            },
+                        }
+                        Row {
+                            label: "Backend".to_owned(),
+                            sub: backend_label.clone(),
+                            end: RowEnd::Chevron,
+                            on_tap: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| {
+                                    let next = match backend {
+                                        AssistantBackendKind::Planner => AssistantBackendKind::GeminiLive1,
+                                        AssistantBackendKind::GeminiLive1 => AssistantBackendKind::GeminiLiveDuplex1,
+                                        AssistantBackendKind::GeminiLiveDuplex1 => AssistantBackendKind::OpenAiRealtime,
+                                        AssistantBackendKind::OpenAiRealtime => AssistantBackendKind::Planner,
+                                    };
+                                    send_settings(app, mode, next, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
+                                }
+                            },
+                        }
+                        // One compact row instead of dozens of model rows: the
+                        // picker is closed by default, so a fast swipe can
+                        // never land on a hidden model.
+                        Row {
+                            label: model_picker.read().label(&selected_model_label),
+                            sub: String::new(),
+                            // The label carries the open/closed arrow (▾/▸).
+                            end: RowEnd::Chevron,
+                            on_tap: move |_| {
+                            let mut picker = model_picker();
+                            picker.toggle();
+                            model_picker.set(picker);
+                        },
+                        }
+                        if model_picker.read().open {
+                            for group in model_groups.iter() {
+                                for model_name in group.models.iter() {
+                                    Row { label: model_name.clone(),
+                                        sub: if group.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID { "Local".to_owned() } else { group.label.clone() },
+                                        end: if backend == AssistantBackendKind::Planner
+                                            && picked_provider == group.provider_id
+                                            && picked_model == *model_name
+                                        { RowEnd::Check } else { RowEnd::None },
+                                        on_tap: {
+                                            let provider_id = group.provider_id.clone();
+                                            let model_id = model_name.clone();
+                                            move |_| {
+                                                // Tapping a model closes the list again.
+                                                let mut picker = model_picker();
+                                                picker.picked();
+                                                model_picker.set(picker);
+                                                send_settings(
+                                                    app,
+                                                    mode,
+                                                    AssistantBackendKind::Planner,
+                                                    capture,
+                                                    spoken,
+                                                    confirmations,
+                                                    provider_id.clone(),
+                                                    model_id.clone(),
+                                                );
+                                            }
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                        SwitchRow {
+                            label: "Spoken replies".to_owned(),
+                            on: spoken,
+                            on_toggle: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| send_settings(app, mode, backend, capture, !spoken, confirmations, provider_id.clone(), model_id.clone())
+                            },
+                        }
+                        SwitchRow {
+                            label: "Ask before risky actions".to_owned(),
+                            on: confirmations,
+                            on_toggle: {
+                                let provider_id = picked_provider.clone();
+                                let model_id = picked_model.clone();
+                                move |_| send_settings(app, mode, backend, capture, spoken, !confirmations, provider_id.clone(), model_id.clone())
+                            },
                         }
                     }
                     if let Some(card) = confirm {
@@ -326,46 +361,38 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                             }
                         }
                     }
-                    div { class: "assistant-controls",
-                        span {
-                            class: if running { "status-badge ok" } else { "status-badge" },
-                            "{status_line}"
-                        }
-                        button {
-                            class: if running { "btn ghost" } else { "btn primary" },
-                            r#type: "button",
-                            disabled: !running && !can_start,
-                            onclick: move |_| {
-                                bridge::send_body(if running {
-                                    ClientBody::StopAssistant
-                                } else {
-                                    ClientBody::StartAssistant {
-                                        mode,
-                                        backend,
-                                        prompt: String::new(),
-                                    }
-                                });
-                            },
-                            if running { "Stop" } else { "Start" }
-                        }
-                    }
-                    if !can_start && !running {
-                        p { class: "menu-note", "Accept the disclosure for this backend first." }
-                    }
-                    if !transcript.is_empty() {
-                        FieldLabel { text: "Recent".to_owned() }
-                        div { class: "assistant-transcript",
-                            for (index, (role, text)) in transcript.iter().rev().take(8).enumerate().rev() {
-                                p { key: "{index}-{role}", class: "menu-note",
-                                    b { "{role}: " }
-                                    "{text}"
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
+    }
+}
+
+/// Collapsible model picker state.
+///
+/// Closed by default: the sheet shows one compact row, so the dozens of
+/// models are never on screen (and never under a swipe) until asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModelPicker {
+    pub open: bool,
+}
+
+impl ModelPicker {
+    /// Open or close the list.
+    pub fn toggle(&mut self) {
+        self.open = !self.open;
+    }
+
+    /// Picking a model closes the list again.
+    pub fn picked(&mut self) {
+        self.open = false;
+    }
+
+    /// The row's text, e.g. `Model: Antigravity · claude-sonnet-5-5-low ▸`.
+    pub fn label(&self, selected: &str) -> String {
+        format!(
+            "Model: {selected} {}",
+            if self.open { "\u{25be}" } else { "\u{25b8}" }
+        )
     }
 }
 
@@ -421,6 +448,26 @@ mod tests {
                 backend.vendor()
             );
         }
+    }
+
+    #[test]
+    fn the_model_list_starts_collapsed() {
+        let picker = ModelPicker::default();
+        assert!(!picker.open, "the model list is closed until asked for");
+        assert_eq!(
+            picker.label("Antigravity · claude-sonnet-5-5-low"),
+            "Model: Antigravity · claude-sonnet-5-5-low \u{25b8}"
+        );
+    }
+
+    #[test]
+    fn opening_and_picking_keeps_the_list_short() {
+        let mut picker = ModelPicker::default();
+        picker.toggle();
+        assert!(picker.open, "tapping the row expands the list");
+        assert!(picker.label("x").ends_with('\u{25be}'));
+        picker.picked();
+        assert!(!picker.open, "choosing a model collapses it again");
     }
 
     #[test]

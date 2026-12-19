@@ -180,6 +180,8 @@ impl SessionLiveTools {
             width: self.width,
             height: self.height,
             utterance: Some(prompt.as_str()),
+            // A delegated task is the whole point of this run.
+            task: Some(prompt.as_str()),
         };
         let mut state = PlannerState::new();
         let mut said: Vec<String> = Vec::new();
@@ -189,8 +191,8 @@ impl SessionLiveTools {
             }
             _ => {}
         };
-        let status = run_planner(context, &mut state, &mut sink).await;
-        format!("task {}: {}", status.label, said.join(" "))
+        let outcome = run_planner(context, &mut state, &mut sink).await;
+        format!("task {}: {}", outcome.status().label, said.join(" "))
     }
 
     /// Read the screen and answer with the matching element, without acting.

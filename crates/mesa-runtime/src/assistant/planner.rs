@@ -17,7 +17,7 @@ use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::assistant::frame_ring::FrameRing;
+use crate::assistant::frame_ring::{FrameRing, ScreenFrame};
 use crate::assistant::grounder::Grounder;
 
 /// Model turns per run, by mode.
@@ -60,6 +60,9 @@ pub enum PlannerEvent {
     Notice(String),
     /// Text the user typed or dictated while the run was active.
     UserText(String),
+    /// The model's answer as plain prose, already cleaned: it is shown in the
+    /// transcript so a reply without `say`/`done` still lands in `Recent`.
+    Reply(String),
     /// The run ended for this reason.
     Finished(String),
 }
@@ -92,6 +95,13 @@ pub trait PlannerDevice: Send + Sync {
     fn frame_seq(&self) -> u64;
     /// Wait for the screen to change after `after_seq`; false on timeout.
     fn wait_screen_change(&self, after_seq: u64) -> BoxFuture<'_, bool>;
+    /// Whether the model can accept a screenshot this turn.
+    ///
+    /// Text-only backends override this with `false`: the planner then skips
+    /// the image instead of sending one the provider would reject.
+    fn accepts_vision(&self) -> bool {
+        true
+    }
 }
 
 /// The model-facing side, abstracted so tests can stream canned lines.
@@ -130,6 +140,22 @@ pub struct PlannerContext<'a> {
     pub height: i32,
     /// The user's last utterance, if any; enables the instant matcher.
     pub utterance: Option<&'a str>,
+    /// The task this turn exists for: the `StartAssistant` prompt, or the text
+    /// that arrived later through `AssistantSendText` / push-to-talk.
+    ///
+    /// `None` means "no task yet": the run only listens, and never calls the
+    /// model until a task arrives.
+    pub task: Option<&'a str>,
+}
+
+impl PlannerContext<'_> {
+    /// Newest captured screen frame, if the ring has one.
+    ///
+    /// Never waits: a missing frame only means the turn is planned from the
+    /// numbered UI tree.
+    pub fn screen_frame(&self) -> Option<ScreenFrame> {
+        self.ring.and_then(FrameRing::newest)
+    }
 }
 
 /// Mutable planner state across turns.
@@ -211,9 +237,15 @@ impl LineBuffer {
     }
 }
 
-/// One-line summary of the current screen for the prompt.
-fn describe_screen(grounder: &Grounder, activity: &str) -> String {
+/// The per-turn instruction block.
+fn describe_screen(grounder: &Grounder, activity: &str, ctx: &PlannerContext<'_>) -> String {
     let mut out = format!("activity: {activity}\n");
+    if let Some(frame) = ctx.screen_frame() {
+        out.push_str(&format!(
+            "screenshot: attached ({}x{})\n",
+            frame.width, frame.height
+        ));
+    }
     for element in grounder.elements().iter().take(60) {
         out.push_str(&format!(
             "#{} {} {}{}{} @({},{})\n",
@@ -233,7 +265,6 @@ fn describe_screen(grounder: &Grounder, activity: &str) -> String {
     out
 }
 
-/// The per-turn instruction block.
 /// Whether a provider error is an image rejection, which a text-only model
 /// answers with a 400 rather than a specific reason.
 pub fn looks_like_image_rejection(err: &str) -> bool {
@@ -296,21 +327,56 @@ pub fn build_prompt(
         prompt.push('\n');
     }
     if !user_text.is_empty() {
-        prompt.push_str("\nThe user says:\n");
+        prompt.push_str("\nYour task (from the user):\n");
         for text in user_text {
             prompt.push_str(text);
             prompt.push('\n');
         }
     }
+    prompt.push_str(
+        "\nTo answer a question about the screen (for example \"Describe what is on the screen right now.\") \
+         reply with `say \"description\"` and then `done \"summary\"`. Plain prose is also accepted as your final answer.",
+    );
     prompt
 }
 
-/// Run one planner session, forwarding events.
+/// What one run did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// The run finished on its own; the label is `Done`, `Stopped`, `Paused`,
+    /// `Listening` or `Error`.
+    Finished(AssistantStatus),
+    /// The task is over and the session stays alive for the next one.
+    ///
+    /// The planner never decides this by itself: the caller loops back and
+    /// waits for the next typed or spoken task with the same state.
+    Listening(AssistantStatus),
+}
+
+impl RunOutcome {
+    /// The status to report for this outcome.
+    pub fn status(&self) -> AssistantStatus {
+        match self {
+            Self::Finished(status) | Self::Listening(status) => status.clone(),
+        }
+    }
+
+    /// Whether the session should wait for another task instead of ending.
+    pub fn keeps_listening(&self) -> bool {
+        matches!(self, Self::Listening(_))
+    }
+}
+
+/// Run one planner turn (or more, when the task needs several) for one task.
+///
+/// With no task in the context this makes **zero** model calls and returns
+/// [`RunOutcome::Listening`] immediately: starting the assistant must never
+/// spend a turn before the user asked for anything.
 pub async fn run_planner(
     ctx: PlannerContext<'_>,
     state: &mut PlannerState,
     on_event: &mut (dyn FnMut(PlannerEvent) + Send),
-) -> AssistantStatus {
+) -> RunOutcome {
     let started = Instant::now();
     let status = AssistantStatus {
         running: true,
@@ -319,6 +385,13 @@ pub async fn run_planner(
         ..AssistantStatus::default()
     };
     let mut feedback = String::new();
+    // The task is the instruction for this turn; nothing else is.
+    let mut task: String = match ctx.task {
+        Some(text) if !text.trim().is_empty() => text.trim().to_owned(),
+        _ => {
+            return RunOutcome::Listening(finish(status, "Listening"));
+        }
+    };
     // The instant matcher runs before any model call: a phrase it understands
     // costs zero tokens. It only fires for acting modes, since Guide must not
     // inject input and Dry-Run only reports what it would do.
@@ -326,10 +399,10 @@ pub async fn run_planner(
         if let Some(cmd) = instant_command(&ctx, state).await {
             let seq_before = ctx.device.frame_seq();
             return match dispatch_lines(&ctx, state, vec![cmd], seq_before, on_event).await {
-                TurnResult::Done => finish(status, "Done"),
-                TurnResult::Denied => finish(status, "Paused"),
+                TurnResult::Done => RunOutcome::Listening(finish(status, "Done")),
+                TurnResult::Denied => RunOutcome::Listening(finish(status, "Paused")),
                 // Fully handled without a model, so the run ends here.
-                TurnResult::Continue(_) => finish(status, "Done"),
+                TurnResult::Continue(_) => RunOutcome::Listening(finish(status, "Done")),
             };
         }
     } else if let Some(cmd) = instant_command(&ctx, state).await {
@@ -340,41 +413,40 @@ pub async fn run_planner(
             .flatten();
         if parsed.as_ref().is_some_and(|cmd| cmd.is_acting()) {
             on_event(PlannerEvent::Finished(GUIDE_MODE_REFUSAL.to_owned()));
-            return finish(status, "Listening");
+            return RunOutcome::Listening(finish(status, "Listening"));
         }
     }
     for turn in 1..=max_turns(ctx.mode) {
         if ctx.cancel.is_cancelled() {
-            return finish(status, "Paused");
+            return RunOutcome::Finished(finish(status, "Paused"));
         }
         if started.elapsed() > WALL_CAP {
             on_event(PlannerEvent::Finished(
                 "wall-clock limit reached".to_owned(),
             ));
-            return finish(status, "Stopped");
+            return RunOutcome::Finished(finish(status, "Stopped"));
         }
         let activity = ctx.device.activity().await;
         let elements = ctx.device.elements().await;
         state.grounder.update(&activity, elements);
-        let screen = describe_screen(&state.grounder, &activity);
-        // Anything the user typed (or dictated) while the last turn ran becomes
-        // this turn's instruction; without it the queue would never be read.
-        let queued = crate::assistant::take_user_texts();
-        if !queued.is_empty() {
-            on_event(PlannerEvent::UserText(queued.join(" ")));
-        }
+        let screen = describe_screen(&state.grounder, &activity, &ctx);
+        log::info!(
+            "assistant: turn {turn} elements={} has_frame={}",
+            state.grounder.elements().len(),
+            ctx.screen_frame().is_some()
+        );
         let prompt = build_prompt(
             ctx.mode,
             turn,
             &screen,
             state.supports_vision(),
             &feedback,
-            &queued,
+            std::slice::from_ref(&task),
         );
         feedback.clear();
         let seq_before = ctx.device.frame_seq();
-        let lines = match stream_turn(&ctx, prompt.clone(), on_event).await {
-            Ok(lines) => lines,
+        let turn_reply = match stream_turn(&ctx, prompt.clone(), on_event).await {
+            Ok(reply) => reply,
             // A text-only model rejects the screenshot with a 400. Retry the
             // same turn without it, remember that for the rest of the run, and
             // keep going instead of ending the session.
@@ -383,22 +455,33 @@ pub async fn run_planner(
                 on_event(PlannerEvent::Notice(
                     "This model cannot see images; switching to the UI tree.".to_owned(),
                 ));
-                let retry = build_prompt(ctx.mode, turn, &screen, false, &feedback, &queued);
+                let retry =
+                    build_prompt(ctx.mode, turn, &screen, false, &feedback, &[task.clone()]);
                 match stream_turn(&ctx, retry, on_event).await {
-                    Ok(lines) => lines,
+                    Ok(reply) => reply,
                     Err(err) => {
                         on_event(PlannerEvent::Finished(format!("model error: {err}")));
-                        return finish(status, "Error");
+                        return RunOutcome::Finished(finish(status, "Error"));
                     }
                 }
             }
             Err(err) => {
                 on_event(PlannerEvent::Finished(format!("model error: {err}")));
-                return finish(status, "Error");
+                return RunOutcome::Finished(finish(status, "Error"));
             }
         };
+        let TurnReply { lines, reply_len } = turn_reply;
         if ctx.cancel.is_cancelled() {
-            return finish(status, "Paused");
+            return RunOutcome::Finished(finish(status, "Paused"));
+        }
+        // A reply with no command line at all is prose: treat it as the final
+        // answer instead of looping until the turn limit. The text is already
+        // in the transcript through `stream_turn`.
+        if !has_command_lines(&lines) {
+            log::info!(
+                "assistant: turn {turn} finished status=Listening cmds=0 reply_len={reply_len}"
+            );
+            return RunOutcome::Listening(finish(status, "Listening"));
         }
         // Repeat-action streak guard.
         let turn_key = lines
@@ -420,20 +503,37 @@ pub async fn run_planner(
             on_event(PlannerEvent::Finished(
                 "stuck repeating the same action".to_owned(),
             ));
-            return finish(status, "Stopped");
+            return RunOutcome::Finished(finish(status, "Stopped"));
         }
         if !state.last_turn.is_empty() && identical >= STREAK_WARN {
             feedback.push_str("You repeated the same action; try a different approach.\n");
         }
         match dispatch_lines(&ctx, state, lines, seq_before, on_event).await {
-            TurnResult::Done => return finish(status, "Done"),
-            TurnResult::Continue(note) => feedback.push_str(&note),
+            TurnResult::Done => {
+                log::info!(
+                    "assistant: turn {turn} finished status=Done cmds=1 reply_len={reply_len}"
+                );
+                return RunOutcome::Listening(finish(status, "Done"));
+            }
+            TurnResult::Continue(note) => {
+                feedback.push_str(&note);
+                // A task queued while this turn ran replaces the current one.
+                // Taken only when the turn continues: a finished task leaves
+                // it in the queue for the next run instead of losing it.
+                if let Some(next) = crate::assistant::take_user_text() {
+                    on_event(PlannerEvent::UserText(next.clone()));
+                    task = next;
+                }
+            }
             TurnResult::Denied => {
                 let count = state.safety.record_denial();
                 on_event(PlannerEvent::Notice(format!(
                     "action denied (denial {count})"
                 )));
-                return finish(status, "Paused");
+                log::info!(
+                    "assistant: turn {turn} finished status=Paused cmds=1 reply_len={reply_len}"
+                );
+                return RunOutcome::Finished(finish(status, "Paused"));
             }
         }
         // Mid-stream replan: the user went somewhere else on their own.
@@ -447,7 +547,7 @@ pub async fn run_planner(
         }
     }
     on_event(PlannerEvent::Finished("turn limit reached".to_owned()));
-    finish(status, "Stopped")
+    RunOutcome::Finished(finish(status, "Stopped"))
 }
 
 /// Try the zero-LLM path: match the last user utterance and plan it.
@@ -468,12 +568,18 @@ fn finish(mut status: AssistantStatus, label: &str) -> AssistantStatus {
     status
 }
 
+/// One model turn: its command lines and how long the reply was.
+struct TurnReply {
+    lines: Vec<String>,
+    reply_len: usize,
+}
+
 /// Stream one model reply, returning its command lines.
 async fn stream_turn(
     ctx: &PlannerContext<'_>,
     prompt: String,
     on_event: &mut (dyn FnMut(PlannerEvent) + Send),
-) -> Result<Vec<String>, String> {
+) -> Result<TurnReply, String> {
     let (tx, mut rx) = mpsc::channel::<String>(LINE_QUEUE);
     let mut buffer = LineBuffer::default();
     let mut guard = StreamGuard::new();
@@ -496,10 +602,44 @@ async fn stream_turn(
     while let Some(line) = rx.recv().await {
         collected.push(line);
     }
-    if !spoken.trim().is_empty() {
-        on_event(PlannerEvent::Say(spoken));
+    // A reply with no command lines is prose: it reaches the transcript as
+    // the final answer instead of being lost. Replies that do contain `say` /
+    // `done` report those lines individually, so nothing is duplicated.
+    let reply = clean_reply(&spoken);
+    let reply_len = reply.len();
+    if !reply.is_empty() && !has_command_lines(&collected) {
+        on_event(PlannerEvent::Reply(reply));
     }
-    stream_result.map(|()| collected)
+    stream_result.map(|()| TurnReply {
+        lines: collected,
+        reply_len,
+    })
+}
+
+/// Strip the fencing and stray whitespace models add around plain prose.
+fn clean_reply(text: &str) -> String {
+    let trimmed = text.trim();
+    let body = trimmed
+        .strip_prefix("```")
+        .and_then(|rest| rest.strip_suffix("```"))
+        .unwrap_or(trimmed);
+    body.trim().to_owned()
+}
+
+/// Whether a turn's lines contain at least one real command.
+///
+/// Blank lines and plain prose do not count: a reply with none of them is an
+/// answer, not an unfinished plan.
+fn has_command_lines(lines: &[String]) -> bool {
+    lines.iter().any(|line| {
+        let line = line.trim();
+        !line.is_empty()
+            && [
+                "tap ", "open ", "say ", "done ", "type ", "scroll ", "back", "key ",
+            ]
+            .iter()
+            .any(|verb| line.starts_with(verb))
+    })
 }
 
 /// What the dock says when a run ends back at Listening without a summary.
@@ -549,6 +689,7 @@ async fn dispatch_lines(
             continue;
         }
         if let AssistantCmd::Say { text } = &cmd {
+            on_event(PlannerEvent::Reply(text.clone()));
             on_event(PlannerEvent::Say(text.clone()));
             continue;
         }
@@ -561,6 +702,7 @@ async fn dispatch_lines(
                 ));
                 continue;
             }
+            on_event(PlannerEvent::Reply(summary.clone()));
             on_event(PlannerEvent::Done(summary.clone()));
             return TurnResult::Done;
         }
@@ -804,12 +946,13 @@ mod tests {
             width: 1080,
             height: 2400,
             utterance: None,
+            task: Some("do it"),
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
         let mut sink = |event: PlannerEvent| events.push(event);
-        let status = run_planner(ctx, &mut state, &mut sink).await;
-        (events, status)
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        (events, outcome.status())
     }
 
     fn commands(events: &[PlannerEvent]) -> Vec<String> {
@@ -841,11 +984,12 @@ mod tests {
             width: 1080,
             height: 2400,
             utterance: None,
+            task: Some("continue"),
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
         let mut sink = |event: PlannerEvent| events.push(event);
-        let status = run_planner(ctx, &mut state, &mut sink).await;
+        let status = run_planner(ctx, &mut state, &mut sink).await.status();
         // The run continues instead of dying on the 400, and remembers it.
         assert!(!state.supports_vision());
         assert_eq!(device.executed(), vec!["tap #1".to_owned()]);
@@ -889,11 +1033,12 @@ mod tests {
             width: 1080,
             height: 2400,
             utterance: Some("open YouTube"),
+            task: Some("open YouTube"),
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
         let mut sink = |event: PlannerEvent| events.push(event);
-        let status = run_planner(ctx, &mut state, &mut sink).await;
+        let status = run_planner(ctx, &mut state, &mut sink).await.status();
         assert!(device.executed().is_empty(), "Guide must never launch apps");
         // The user always gets an answer: never a silent return to Listening.
         assert!(
@@ -1029,11 +1174,12 @@ mod tests {
             width: 1080,
             height: 2400,
             utterance: None,
+            task: Some("say hi"),
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
         let mut sink = |event: PlannerEvent| events.push(event);
-        let status = run_planner(ctx, &mut state, &mut sink).await;
+        let status = run_planner(ctx, &mut state, &mut sink).await.status();
         assert_eq!(status.label, "Paused");
         assert!(events.is_empty());
     }
@@ -1073,6 +1219,7 @@ mod tests {
             width: 1080,
             height: 2400,
             utterance: Some("scroll down"),
+            task: Some("scroll down"),
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
@@ -1115,5 +1262,116 @@ mod tests {
         state.disable_vision();
         assert!(state.plans_from_text());
         assert!(!state.plans_from_text_with(false));
+    }
+
+    /// Starting Planner with nothing to do must cost zero model calls.
+    #[tokio::test]
+    async fn an_empty_task_makes_no_model_call() {
+        let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+        let model = MockModel::new(["tap #1\ndone \"should not run\"\n"]);
+        let cancel = CancellationToken::new();
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel,
+            width: 1080,
+            height: 2400,
+            utterance: None,
+            // Empty prompt: the run only listens.
+            task: None,
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        assert!(model.prompts.lock().unwrap().is_empty(), "no model call");
+        assert!(device.executed().is_empty(), "nothing executed");
+        assert!(outcome.keeps_listening(), "the session stays alive");
+        assert_eq!(outcome.status().label, "Listening");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PlannerEvent::Finished(_))),
+            "listening is not an ending: {events:?}"
+        );
+    }
+
+    /// A prose answer without `say`/`done` is the final reply, not a hang.
+    #[tokio::test]
+    async fn plain_prose_ends_the_turn_and_reaches_the_transcript() {
+        let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+        let model = MockModel::new([
+            "The screen shows a Continue button on a blank page, so this is probably an onboarding step.",
+        ]);
+        let cancel = CancellationToken::new();
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel,
+            width: 1080,
+            height: 2400,
+            utterance: None,
+            task: Some("Describe what is on the screen right now."),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(model.prompts.lock().unwrap().len(), 1, "one turn only");
+        let replies: Vec<&String> = events
+            .iter()
+            .filter_map(|event| match event {
+                PlannerEvent::Reply(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.len(), 1, "the prose reply is in Recent: {events:?}");
+        assert!(replies[0].starts_with("The screen shows a Continue button"));
+        assert_eq!(outcome.status().label, "Listening");
+        assert!(outcome.keeps_listening());
+    }
+
+    /// The exact task arrives on turn 1, and the screen is in the prompt.
+    #[tokio::test]
+    async fn the_task_is_the_first_prompt_and_carries_the_screen() {
+        let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+        let model = MockModel::new(["say \"a Continue button\"\ndone \"described\"\n"]);
+        let cancel = CancellationToken::new();
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel,
+            width: 1080,
+            height: 2400,
+            utterance: None,
+            task: Some("Describe what is on the screen right now."),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        let prompts = model.prompts.lock().unwrap();
+        assert!(
+            prompts[0].contains("Describe what is on the screen right now."),
+            "turn 1 carries the exact task: {}",
+            prompts[0]
+        );
+        // Foreground activity and numbered elements are part of the prompt.
+        assert!(prompts[0].contains("com.example/.Main"));
+        assert!(prompts[0].contains("#1"));
+        assert!(prompts[0].contains("say \"description\""));
+        // Both `say` and `done` land in Recent as assistant turns.
+        let replies = events
+            .iter()
+            .filter(|event| matches!(event, PlannerEvent::Reply(_)))
+            .count();
+        assert_eq!(replies, 2, "{events:?}");
+        assert_eq!(outcome.status().label, "Done");
     }
 }
