@@ -197,6 +197,21 @@ impl super::Session {
 
     /// Answer a risky-action confirmation.
     pub(super) async fn answer_assistant_confirm(&mut self, confirm_id: &str, approved: bool) {
+        // A planner-task confirmation is parked in the registry; an
+        // actor-side one lives in `pending_confirm`. Try the registry first.
+        if crate::assistant::resolve_confirm(confirm_id, approved) {
+            self.emit(DaemonBody::AssistantTranscript {
+                role: "system".to_owned(),
+                text: if approved {
+                    "Approved".to_owned()
+                } else {
+                    "Denied".to_owned()
+                },
+                final_turn: true,
+            })
+            .await;
+            return;
+        }
         match self.assistant.answer_confirm(confirm_id, approved) {
             Some(answer) => {
                 self.emit(DaemonBody::AssistantTranscript {

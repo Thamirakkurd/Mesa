@@ -14,6 +14,8 @@ pub use grounder::{match_fuzzy, ui_element_to_node, Grounder};
 pub use planner::{
     run_planner, PlannerContext, PlannerEvent, PlannerState, SETTLE_TIMEOUT, WALL_CAP,
 };
+#[cfg(test)]
+mod mod_tests;
 
 /// Entry point for the session: run a planner session on its own task.
 ///
@@ -64,16 +66,81 @@ impl planner::PlannerModel for UnavailablePlannerModel {
     }
 }
 
+/// Confirmations waiting for the user's answer, keyed by confirm id.
+///
+/// The planner task parks here; the session resolves the entry when the dock's
+/// Approve/Deny arrives back through `nativeAssistantConfirm`.
+static PENDING_CONFIRMS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+> = std::sync::OnceLock::new();
+
+fn pending_confirms(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>
+{
+    PENDING_CONFIRMS.get_or_init(Default::default)
+}
+
+/// Park a confirmation and hand back the receiver for its answer.
+pub fn register_confirm(confirm_id: &str) -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    pending_confirms()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(confirm_id.to_owned(), tx);
+    rx
+}
+
+/// Answer a pending confirmation.
+///
+/// Returns false when the id is unknown: a late tap on a stale card must never
+/// approve anything.
+pub fn resolve_confirm(confirm_id: &str, approved: bool) -> bool {
+    let sender = pending_confirms()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(confirm_id);
+    match sender {
+        Some(tx) => tx.send(approved).is_ok(),
+        None => false,
+    }
+}
+
+/// Confirmations currently waiting (tests / diagnostics).
+pub fn pending_confirm_count() -> usize {
+    pending_confirms()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len()
+}
+
 /// Ask the user to approve one risky action and wait for the answer.
 ///
-/// Returns `Err` when no session is listening, so the caller can fail closed.
+/// The card is shown on the dock; a timeout or a dropped answer fails closed
+/// (`false`), so a lost reply can never let an action through.
 pub async fn request_confirm(
-    _confirm_id: String,
+    pilot: &crate::pilot::PilotService,
+    confirm_id: String,
     summary: String,
     reason: String,
 ) -> Result<bool, String> {
-    log::info!("assistant wants to run {summary:?} ({reason})");
-    Err("no confirmation channel attached".to_owned())
+    let countdown = planner::CONFIRM_TIMEOUT.as_secs();
+    let receiver = register_confirm(&confirm_id);
+    pilot.emit_host_request(
+        "assistant_confirm",
+        &format!("{confirm_id}\t{countdown}\t{summary}\t{reason}"),
+    );
+    let answer = tokio::time::timeout(planner::CONFIRM_TIMEOUT, receiver).await;
+    // Whatever happened, the card goes away and the entry is forgotten.
+    let _ = resolve_confirm(&confirm_id, false);
+    pilot.emit_host_request("assistant_confirm", "");
+    match answer {
+        Ok(Ok(approved)) => Ok(approved),
+        Ok(Err(_)) => Ok(false),
+        Err(_) => {
+            log::info!("confirmation {confirm_id} timed out; denied");
+            Ok(false)
+        }
+    }
 }
 
 /// Queue typed text for the running planner task.

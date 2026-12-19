@@ -168,8 +168,9 @@ impl PlannerDevice for PilotPlannerDevice {
 
     fn confirm(&self, confirm_id: String, summary: String, reason: String) -> BoxFuture<'_, bool> {
         Box::pin(async move {
-            // The session owns the user-facing card; this adapter only asks it.
-            match crate::assistant::request_confirm(confirm_id, summary, reason).await {
+            // The card is rendered by the dock; this adapter only asks.
+            match crate::assistant::request_confirm(&self.pilot, confirm_id, summary, reason).await
+            {
                 Ok(answer) => answer,
                 Err(err) => {
                     log::warn!("assistant confirmation failed: {err}");
