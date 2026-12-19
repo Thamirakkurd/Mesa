@@ -118,7 +118,7 @@ impl ProviderGroundingClient {
 static FRAME_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Write the frame to a scratch file and attach it; returns that path.
-fn stage_frame(
+pub(crate) fn stage_frame(
     jpeg: Vec<u8>,
     request: &mut GenerationRequest,
 ) -> Result<std::path::PathBuf, String> {

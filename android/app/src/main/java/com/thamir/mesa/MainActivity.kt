@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private val pickSeq = java.util.concurrent.atomic.AtomicLong(0)
     private lateinit var backCallback: OnBackPressedCallback
     private lateinit var captureConsent: ActivityResultLauncher<Intent>
+    private lateinit var assistantAudioPermission: ActivityResultLauncher<String>
 
     /** The running service, if attached. */
     private var mesaService: MesaService? = null
@@ -113,20 +114,39 @@ class MainActivity : ComponentActivity() {
             }
         // One fresh consent Intent per capture session: Android 14+ rejects a
         // reused Intent, so it is requested here and never cached.
+        assistantAudioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                MesaNative.nativeAssistantAudioState(0L, 0L, "prepared", "")
+            } else {
+                MesaNative.nativeAssistantAudioState(
+                    0L,
+                    0L,
+                    "permission_denied",
+                    "Microphone permission was denied",
+                )
+            }
+        }
         captureConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             result ->
             val data = result.data
             val service = mesaService
             if (result.resultCode == RESULT_OK && data != null && service != null) {
-                // Promote the service FIRST: getMediaProjection throws
-                // otherwise on Android 14+.
-                service.setProjectionActive(true)
-                ScreenCaptureShim.start(this, result.resultCode, data, service)
+                // Promote the service FIRST and verify success before calling
+                // getMediaProjection (Android 14+ throws otherwise).
+                if (!service.setProjectionActive(true)) {
+                    MesaNative.nativeReportHostNotice(
+                        "assistant",
+                        false,
+                        "Screen share could not start: foreground media projection promotion failed",
+                    )
+                } else {
+                    ScreenCaptureShim.start(this, result.resultCode, data, service)
+                }
             } else {
                 MesaNative.nativeReportHostNotice(
                     "assistant",
                     false,
-                    "Screen share declined - using Shizuku capture",
+                    "Screen share permission was declined",
                 )
             }
         }
@@ -213,11 +233,22 @@ class MainActivity : ComponentActivity() {
                         captureConsent.launch(intent)
                     }
                 }
+                "assistant_audio_prepare" -> runOnUiThread {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        MesaNative.nativeAssistantAudioState(0L, 0L, "prepared", "")
+                    } else {
+                        assistantAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
                 "assistant_capture_denied" -> runOnUiThread {
                     MesaNative.nativeReportHostNotice(
                         "assistant",
                         false,
-                        "Screen share declined - using Shizuku capture",
+                        "Screen share permission was declined",
                     )
                 }
                 // Full Device Self-Test frame pacing: reset/snapshot the

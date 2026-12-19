@@ -32,6 +32,7 @@ pub fn ui_element_to_node(element: &UiElement, index: u32, dialog_text: &str) ->
         dialog_text: dialog_text.to_owned(),
         clickable: element.clickable,
         enabled: element.enabled,
+        focused: element.focused,
         password: element.password,
         cx: (left + right) / 2,
         cy: (top + bottom) / 2,

@@ -59,7 +59,7 @@ impl LiveSocket {
     pub fn from_socket(socket: Socket) -> Self {
         let (to_writer, mut write_rx) = mpsc::channel::<String>(WRITE_QUEUE);
         let (read_tx, from_reader) = mpsc::channel::<String>(READ_QUEUE);
-        let (ready, _ready_rx) = watch::channel(true);
+        let (ready, _ready_rx) = watch::channel(false);
         let (mut sink, mut stream) = socket.split();
         let writer = tokio::spawn(async move {
             let mut outbox: Outbox<String> = Outbox::new(WRITE_QUEUE);
@@ -106,15 +106,25 @@ impl LiveSocket {
         *self.ready.borrow()
     }
 
-    /// Mark the handshake complete. Called only after the backend's own
-    /// "session created" event, never on TCP connect alone.
+    /// Mark the handshake complete. Uses `send_replace` so readiness updates
+    /// reliably even when no extra receiver is subscribed.
     pub fn set_ready(&self, value: bool) {
-        let _ = self.ready.send(value);
+        self.ready.send_replace(value);
     }
 
-    /// Queue a JSON text frame. Returns false when the writer is gone.
-    pub fn send_text(&self, text: String) -> bool {
+    /// Queue an initial setup/handshake JSON frame even before readiness is true.
+    pub fn send_setup_text(&self, text: String) -> bool {
         self.to_writer.try_send(text).is_ok()
+    }
+
+    /// Queue a regular JSON text frame once the handshake is acknowledged.
+    pub fn send_text(&self, text: String) -> bool {
+        self.is_ready() && self.to_writer.try_send(text).is_ok()
+    }
+
+    /// Whether the underlying reader or writer task has exited.
+    pub fn is_closed(&self) -> bool {
+        self.reader.is_finished() || self.writer.is_finished()
     }
 
     /// Queue audio as a base64 `realtimeInput`-style payload is the backend's
@@ -130,7 +140,7 @@ impl LiveSocket {
 
     /// Close the socket and stop both pumps.
     pub async fn close(mut self) {
-        let _ = self.ready.send(false);
+        self.ready.send_replace(false);
         // Dropping the writer sender ends the writer task, which closes.
         drop(self.to_writer);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut self.writer).await;

@@ -153,7 +153,7 @@ class MesaService : Service() {
         // even when the task is swiped away; the pending stop then
         // fires from the host-event edges when the last run ends
         // (stopIfTaskRemovedAndIdle), instead of stranding the service.
-        if (activeSessions == 0 && !keeper.pilotActive) {
+        if (activeSessions == 0 && !keeper.pilotActive && !assistantRunning) {
             stopSelf()
         } else {
             taskRemovedPendingStop = true
@@ -168,7 +168,7 @@ class MesaService : Service() {
      */
     private fun stopIfTaskRemovedAndIdle(): Boolean {
         if (!taskRemovedPendingStop) return false
-        if (activeSessions > 0 || keeper.pilotActive) return false
+        if (activeSessions > 0 || keeper.pilotActive || assistantRunning) return false
         taskRemovedPendingStop = false
         stopSelf()
         return true
@@ -179,11 +179,16 @@ class MesaService : Service() {
     override fun onDestroy() {
         if (instance === this) instance = null
         AssistantAudioShim.stopAll()
+        AssistantTtsShim.shutdown()
+        ScreenCaptureShim.stop()
+        AssistantDrawOverlay.get(this).hide()
+        AssistantDockOverlay.get(this).hide()
         PilotOverlay.hide(this)
         if (::pilotNotifier.isInitialized) pilotNotifier.clear()
         keeper.release()
         liveRunActive = false
         running = false
+        assistantRunning = false
         keysLoaded = false
         // nativeStop blocks until the daemon is reaped (2.5 s+); never on main.
         stopThread = Thread({ MesaNative.nativeStop() }, "mesa-native-stop").also {
@@ -232,18 +237,35 @@ class MesaService : Service() {
             "assistant_audio" -> onAssistantAudioRequest(payload)
             "assistant_dock_mic_state" ->
                 AssistantDockOverlay.get(this).setMic(payload.trim() == "1")
-            // Resolve a spoken app name against the real launcher labels and
-            // hand the package back, so "Facebook" is never Messenger.
+            // Resolve a spoken app name against the real launcher labels.
+            // Supports correlated "<req_id>\t<label>" payloads so concurrent
+            // lookups for the same name never overwrite each other.
             "resolve_app" -> run {
-                val packageName = HostStatusProbe.resolveLauncherPackage(this, payload)
-                MesaNative.nativePilotAction("resolve_app_reply\t$payload\t$packageName")
+                val sep = payload.indexOf('\t')
+                val (key, label) = if (sep > 0) {
+                    payload.substring(0, sep) to payload.substring(sep + 1)
+                } else {
+                    payload to payload
+                }
+                val packageName = HostStatusProbe.resolveLauncherPackage(this, label)
+                MesaNative.nativePilotAction("resolve_app_reply\t$key\t$packageName")
             }
             "assistant_audio_stop" -> {
                 AssistantAudioShim.stopAll()
+                AssistantTtsShim.stop()
                 microphoneActive = false
                 promoteForeground(activeSessions)
             }
-            "assistant_audio_flush" -> AssistantAudioShim.flushPlayback()
+            "assistant_audio_flush" -> {
+                AssistantAudioShim.flushPlayback()
+                AssistantTtsShim.stop()
+            }
+            "assistant_tts_speak" -> AssistantTtsShim.speak(this, payload)
+            "assistant_tts_stop" -> AssistantTtsShim.stop()
+            "assistant_capture_stop" -> {
+                ScreenCaptureShim.stop()
+                setProjectionActive(false)
+            }
             // Base64: the host channel is String-only, so raw bytes would be
             // corrupted by the UTF-16 conversion.
             "assistant_audio_out" -> run {
@@ -270,12 +292,41 @@ class MesaService : Service() {
                 sink?.onHostRequest(kind, payload)
             }
             "assistant_status" -> {
-                val parts = payload.split('\t')
-                AssistantDockOverlay.get(this).updateStatus(
-                    parts.getOrNull(0).orEmpty(),
-                    parts.getOrNull(1).orEmpty().ifEmpty { "Guide" },
-                    parts.getOrNull(2) == "1",
-                )
+                if (payload.trimStart().startsWith("{")) {
+                    try {
+                        val json = org.json.JSONObject(payload)
+                        val label = json.optString("label", "Idle")
+                        val modeLabel = json.optString("mode", "Guide")
+                        val running = json.optBoolean("running", false)
+                        val mic = json.optBoolean("mic", false)
+                        val wasAssistantRunning = assistantRunning
+                        assistantRunning = running
+                        if (wasAssistantRunning && !running) {
+                            stopIfTaskRemovedAndIdle()
+                        }
+                        val dock = AssistantDockOverlay.get(this)
+                        dock.setMic(mic)
+                        dock.updateStatus(label, modeLabel, running)
+                    } catch (_: Exception) {
+                        val parts = payload.split('\t')
+                        val running = parts.getOrNull(2) == "1"
+                        assistantRunning = running
+                        AssistantDockOverlay.get(this).updateStatus(
+                            parts.getOrNull(0).orEmpty(),
+                            parts.getOrNull(1).orEmpty().ifEmpty { "Guide" },
+                            running,
+                        )
+                    }
+                } else {
+                    val parts = payload.split('\t')
+                    val running = parts.getOrNull(2) == "1"
+                    assistantRunning = running
+                    AssistantDockOverlay.get(this).updateStatus(
+                        parts.getOrNull(0).orEmpty(),
+                        parts.getOrNull(1).orEmpty().ifEmpty { "Guide" },
+                        running,
+                    )
+                }
                 sink?.onHostRequest(kind, payload)
             }
             // Full Device Self-Test Keystore probe: handled here (like
@@ -344,22 +395,29 @@ class MesaService : Service() {
             PackageManager.PERMISSION_GRANTED
         if (!granted) {
             Log.w(TAG, "microphone permission missing; assistant stays text-only")
+            MesaNative.nativeAssistantAudioState(0L, 0L, "permission_denied", "RECORD_AUDIO permission not granted")
             return
         }
         microphoneActive = true
-        promoteForeground(activeSessions)
+        if (!promoteForeground(activeSessions)) {
+            microphoneActive = false
+            MesaNative.nativeAssistantAudioState(0L, 0L, "promotion_failed", "Foreground microphone promotion rejected by Android")
+            return
+        }
         if (!AssistantAudioShim.startCapture(this)) {
             microphoneActive = false
             promoteForeground(activeSessions)
+            MesaNative.nativeAssistantAudioState(0L, 0L, "init_failed", "AudioRecord failed to initialize")
+            return
         }
+        MesaNative.nativeAssistantAudioState(0L, 0L, "started", "")
     }
 
     /**
      * Push-to-talk start/stop from the dock or sheet mic button.
      *
-     * Always answers `granted` or `denied` so Rust can show the real state
-     * instead of a false "Listening": a missing RECORD_AUDIO permission is
-     * reported, never swallowed.
+     * Reports real state through `nativeAssistantAudioState` so it never
+     * vanishes when the Activity is detached.
      */
     private fun onAssistantAudioRequest(payload: String) {
         when (payload.trim()) {
@@ -369,52 +427,63 @@ class MesaService : Service() {
                         PackageManager.PERMISSION_GRANTED
                 if (!granted) {
                     Log.w(TAG, "push-to-talk denied: RECORD_AUDIO not granted")
-                    sink?.onHostRequest(
-                        "assistant_audio_reply",
-                        "denied",
-                    )
+                    MesaNative.nativeAssistantAudioState(0L, 0L, "permission_denied", "RECORD_AUDIO permission not granted")
                     return
                 }
                 microphoneActive = true
-                promoteForeground(activeSessions)
+                if (!promoteForeground(activeSessions)) {
+                    microphoneActive = false
+                    MesaNative.nativeAssistantAudioState(0L, 0L, "promotion_failed", "Foreground microphone promotion rejected by Android")
+                    return
+                }
                 if (!AssistantAudioShim.startCapture(this)) {
                     microphoneActive = false
                     promoteForeground(activeSessions)
-                    sink?.onHostRequest("assistant_audio_reply", "unavailable")
+                    MesaNative.nativeAssistantAudioState(0L, 0L, "init_failed", "AudioRecord failed to initialize")
                     return
                 }
-                sink?.onHostRequest("assistant_audio_reply", "granted")
+                MesaNative.nativeAssistantAudioState(0L, 0L, "started", "")
             }
             "stop" -> {
                 AssistantAudioShim.stopAll()
                 microphoneActive = false
                 promoteForeground(activeSessions)
+                MesaNative.nativeAssistantAudioState(0L, 0L, "stopped", "")
             }
         }
     }
 
-    /** Called when MediaProjection starts or stops. */
-    fun setProjectionActive(active: Boolean) {
+    /** Called when MediaProjection starts or stops. Returns whether promotion succeeded. */
+    fun setProjectionActive(active: Boolean): Boolean {
+        val previous = projectionActive
         projectionActive = active
-        promoteForeground(activeSessions)
+        val ok = promoteForeground(activeSessions)
+        if (!ok && active) {
+            // Roll back so callers never believe MediaProjection promotion succeeded.
+            projectionActive = previous
+        }
+        return ok
     }
 
-    private fun promoteForeground(sessionCount: Int) {
+    private fun promoteForeground(sessionCount: Int): Boolean {
         val notification = keeper.buildNotification(sessionCount)
-        try {
+        return try {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
                 notification,
                 foregroundServiceType(),
             )
+            true
         } catch (err: SecurityException) {
             Log.w(TAG, "cannot promote foreground: ${err.javaClass.simpleName}")
             postNotificationFallback(notification)
+            false
         } catch (err: IllegalStateException) {
             // Covers Android 12+/14+ ForegroundServiceStartNotAllowedException.
             Log.w(TAG, "cannot promote foreground: ${err.javaClass.simpleName}")
             postNotificationFallback(notification)
+            false
         }
     }
 
@@ -556,7 +625,10 @@ class MesaService : Service() {
         var liveRunActive = false
 
         @Volatile
+        @Volatile
         var running = false
+        @Volatile
+        var assistantRunning = false
 
         /** The live service, if one is started (used for projection promotion). */
         @Volatile

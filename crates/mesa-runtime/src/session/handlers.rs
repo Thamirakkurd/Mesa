@@ -177,6 +177,7 @@ impl Session {
         self.push_host_theme();
         self.send_snapshot().await;
         self.send_app_snapshot().await;
+        self.replay_assistant_state().await;
         let tail = self.pty.reattach();
         if !tail.is_empty() {
             self.emit(DaemonBody::PtyChunk(PtyChunk {

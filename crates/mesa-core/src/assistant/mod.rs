@@ -33,6 +33,8 @@ pub struct ElementNode {
     pub dialog_text: String,
     pub clickable: bool,
     pub enabled: bool,
+    /// Android `focused="true"` attribute (real target for typing/Enter checks).
+    pub focused: bool,
     /// Android `password="true"` attribute.
     pub password: bool,
     pub cx: i32,

@@ -128,8 +128,7 @@ object PilotOverlay {
             captureDepth = 0
             suppressed = false
         }
-        // `pilot_clear` also clears the dock.
-        AssistantDockOverlay.get(context).hide()
+        // Pilot cleanup must never hide an active Assistant dock.
         postToMain { hideOnMain(context) }
     }
 

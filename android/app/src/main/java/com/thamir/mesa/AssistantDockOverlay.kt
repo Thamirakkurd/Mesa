@@ -50,6 +50,21 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
 
     fun isActive(): Boolean = active
 
+    /** Density-aware dock width clamped to the current display width. */
+    private fun dockWidthPx(): Int {
+        val dm = ctx.resources.displayMetrics
+        val margin = (24f * dm.density).toInt()
+        val desired = (340f * dm.density).toInt()
+        return desired.coerceIn((240f * dm.density).toInt().coerceAtMost(dm.widthPixels), (dm.widthPixels - margin).coerceAtLeast(180))
+    }
+
+    /** Density-aware dock height matching the scaled virtual layout. */
+    private fun dockHeightPx(): Int {
+        val scale = dockWidthPx().toFloat() / 760f
+        val virtualHeight = if (confirm == null) 150f else 360f
+        return (virtualHeight * scale).toInt().coerceAtLeast(48)
+    }
+
     /** Show the dock (idempotent). */
     fun show() {
         main.post {
@@ -62,16 +77,17 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE
             }
+            val dm = ctx.resources.displayMetrics
             val layout = WindowManager.LayoutParams(
-                760,
+                dockWidthPx(),
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT,
             )
             layout.gravity = Gravity.TOP or Gravity.START
-            layout.x = 60
-            layout.y = 220
+            layout.x = (12f * dm.density).toInt()
+            layout.y = (80f * dm.density).toInt()
             try {
                 wm.addView(dock, layout)
             } catch (err: Exception) {
@@ -106,16 +122,16 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         }
     }
 
-    /** Update the one-line status and the mode badge. */
+    /** Update dock state strictly from the authoritative `running` flag. */
     fun updateStatus(label: String, modeLabel: String, running: Boolean) {
         status = label
         mode = modeLabel
         active = running
-        // A finished task keeps its final line on screen instead of vanishing:
-        // only an idle "Ready"/"Listening" with no error hides the dock.
-        val quiet = label.startsWith("Ready") || label.startsWith("Listening")
-        val idle = !running && quiet && !label.contains("error", true)
-        if (idle && !typing) hide() else show()
+        if (!running && !typing) {
+            hide()
+        } else if (running) {
+            show()
+        }
         main.post { view?.invalidate() }
     }
 
@@ -123,7 +139,10 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
     fun applyConfirm(payload: String) {
         if (payload.isBlank()) {
             confirm = null
-            main.post { view?.invalidate() }
+            main.post {
+                relayoutDock()
+                view?.invalidate()
+            }
             return
         }
         val fields = payload.split('\t')
@@ -136,15 +155,32 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         )
         confirm = card
         show()
-        main.post { view?.invalidate() }
+        main.post {
+            relayoutDock()
+            view?.invalidate()
+        }
         // The countdown is display only: Rust auto-denies on timeout, so a
         // frozen UI can never approve by accident.
         main.postDelayed({
             if (confirm?.confirmId == card.confirmId) {
                 confirm = null
+                relayoutDock()
                 view?.invalidate()
             }
         }, card.countdown * 1000L)
+    }
+
+    /** Re-measure and push updated WindowManager bounds after card or size changes. */
+    private fun relayoutDock() {
+        val dock = view ?: return
+        val layout = params ?: return
+        layout.width = dockWidthPx()
+        dock.requestLayout()
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        try {
+            wm.updateViewLayout(dock, layout)
+        } catch (_: IllegalArgumentException) {
+        }
     }
 
     /** Mirror the microphone state (true only while actually recording). */
@@ -288,12 +324,13 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val card = confirm
-            val height = if (card == null) 150 else 360
-            setMeasuredDimension(760, height)
+            setMeasuredDimension(dockWidthPx(), dockHeightPx())
         }
 
         override fun onDraw(canvas: Canvas) {
+            val scale = (width.toFloat() / 760f).coerceAtLeast(0.1f)
+            canvas.save()
+            canvas.scale(scale, scale)
             pill.set(0f, 0f, 760f, 130f)
             paint.color = Color.parseColor("#1E1F1D")
             canvas.drawRoundRect(pill, 65f, 65f, paint)
@@ -361,7 +398,11 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             paint.color = Color.WHITE
             canvas.drawRect(700f, 54f, 724f, 76f, paint)
 
-            val card = confirm ?: return
+            val card = confirm
+            if (card == null) {
+                canvas.restore()
+                return
+            }
             val cardTop = 150f
             val box = RectF(0f, cardTop, 760f, cardTop + 200f)
             paint.color = Color.parseColor("#2A2B29")
@@ -390,6 +431,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             val left = ((card.countdown - elapsed) / card.countdown).coerceIn(0f, 1f)
             paint.color = Color.parseColor("#E5574C")
             canvas.drawRect(24f, cardTop + 186f, 24f + 712f * left, cardTop + 194f, paint)
+            canvas.restore()
         }
 
         private fun modeLabel(): String {
@@ -441,7 +483,10 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!dragging) handleTap(event.x, event.y)
+                    if (!dragging) {
+                        val scale = (width.toFloat() / 760f).coerceAtLeast(0.1f)
+                        handleTap(event.x / scale, event.y / scale)
+                    }
                     return true
                 }
             }

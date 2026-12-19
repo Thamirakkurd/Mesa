@@ -26,6 +26,8 @@ use crate::assistant::live::traits::LiveBackend;
 const AUDIO_QUEUE: usize = 8;
 /// Depth of the frame queue.
 const FRAME_QUEUE: usize = 2;
+/// Depth of the typed text queue.
+const TEXT_QUEUE: usize = 16;
 /// Depth of the action queue (audio out, transcripts, tool results).
 const ACTION_QUEUE: usize = 32;
 
@@ -35,6 +37,8 @@ pub struct LiveSession {
     audio_tx: mpsc::Sender<Vec<u8>>,
     /// Screen frames for the backend.
     frames_tx: mpsc::Sender<(Vec<u8>, u32, u32)>,
+    /// Typed text tasks for the backend.
+    text_tx: mpsc::Sender<String>,
     /// What the agent reports back.
     actions_rx: mpsc::Receiver<AgentAction>,
     /// Cancelled by [`Self::close`]; stops the pumps and the socket.
@@ -67,12 +71,14 @@ impl LiveSession {
     {
         let (audio_tx, audio_rx) = mpsc::channel(AUDIO_QUEUE);
         let (frames_tx, frames_rx) = mpsc::channel(FRAME_QUEUE);
+        let (text_tx, text_rx) = mpsc::channel(TEXT_QUEUE);
         let (actions_tx, actions_rx) = action_channel(ACTION_QUEUE);
         let agent = LiveAgent::new(backend, tools, actions_tx, cancel.clone());
-        let handles = agent.spawn(audio_rx, frames_rx);
+        let handles = agent.spawn(audio_rx, frames_rx, text_rx);
         Self {
             audio_tx,
             frames_tx,
+            text_tx,
             actions_rx,
             cancel,
             backend: backend_kind,
@@ -96,6 +102,11 @@ impl LiveSession {
     /// Queue a screen frame, skipping it when the backend is behind.
     pub fn feed_frame(&self, jpeg: Vec<u8>, width: u32, height: u32) -> bool {
         !self.cancel.is_cancelled() && self.frames_tx.try_send((jpeg, width, height)).is_ok()
+    }
+
+    /// Queue typed text for the live backend. Returns false when closed or full.
+    pub fn send_text(&self, text: String) -> bool {
+        !self.cancel.is_cancelled() && self.text_tx.try_send(text).is_ok()
     }
 
     /// Take the next thing the agent reported, if anything is ready.

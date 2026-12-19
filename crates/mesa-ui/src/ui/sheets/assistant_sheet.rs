@@ -47,13 +47,19 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     // for it instead of letting Start stall. The id comes from the same helper
     // the start gate uses, so consent can never be recorded for a vendor the
     // daemon does not check.
+    let active_chat_provider = app
+        .read()
+        .active_session()
+        .map(|s| s.provider_id.clone())
+        .unwrap_or_default();
     let pending_vendors: Vec<String> =
-        mesa_proto::required_disclosed_providers(&state.settings, "")
+        mesa_proto::required_disclosed_providers(&state.settings, &active_chat_provider)
             .into_iter()
-            .filter(|vendor| !state.settings.disclosed_providers.contains(vendor))
+            .filter(|vendor| {
+                !vendor.is_empty() && !state.settings.disclosed_providers.contains(vendor)
+            })
             .collect();
-    let pending_allowed =
-        mesa_proto::assistant_provider_disclosure_id(&state.settings, &pending_vendors.join(", "));
+    let pending_allowed = pending_vendors.join(", ");
     let running = state.status.running;
     let mut task_text = use_signal(String::new);
     // Closed until the user asks for it.
@@ -86,6 +92,40 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
             title: "Assistant".to_string(),
             on_close: move |_| overlay.set(Overlay::None),
             div { class: "assistant-sheet",
+                // Status/Error bar ALWAYS first — never hidden behind disclosure
+                // copy or scrolled below long Recent replies.
+                div { class: "assistant-controls",
+                    span {
+                        class: if running { "status-badge ok" } else { "status-badge" },
+                        if state.status.label.is_empty() {
+                            "{status_line}"
+                        } else {
+                            "{state.status.label}"
+                        }
+                    }
+                    button {
+                        class: if running { "btn ghost" } else { "btn primary" },
+                        r#type: "button",
+                        disabled: !running && !can_start,
+                        onclick: move |_| {
+                            bridge::send_body(if running {
+                                ClientBody::StopAssistant
+                            } else {
+                                ClientBody::StartAssistant {
+                                    mode,
+                                    backend,
+                                    prompt: String::new(),
+                                }
+                            });
+                        },
+                        if running { "Stop" } else { "Start" }
+                    }
+                }
+                if !error.is_empty() {
+                    div { class: "assistant-error",
+                        p { class: "field-warn", "{error}" }
+                    }
+                }
                 // First-use disclosure: required before any start.
                 if !accepted {
                     div { class: "assistant-disclosure",
@@ -128,36 +168,6 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                 }),
                                 "I understand - allow {pending_allowed}"
                             }
-                        }
-                    }
-                    // Status/Error bar first: always visible, never scrolled
-                    // away, so a stalled run can never look silent.
-                    div { class: "assistant-controls",
-                        span {
-                            class: if running { "status-badge ok" } else { "status-badge" },
-                            "{status_line}"
-                        }
-                        button {
-                            class: if running { "btn ghost" } else { "btn primary" },
-                            r#type: "button",
-                            disabled: !running && !can_start,
-                            onclick: move |_| {
-                                bridge::send_body(if running {
-                                    ClientBody::StopAssistant
-                                } else {
-                                    ClientBody::StartAssistant {
-                                        mode,
-                                        backend,
-                                        prompt: String::new(),
-                                    }
-                                });
-                            },
-                            if running { "Stop" } else { "Start" }
-                        }
-                    }
-                    if !error.is_empty() {
-                        div { class: "assistant-error",
-                            p { class: "field-warn", "{error}" }
                         }
                     }
                     if !can_start && !running {
@@ -222,6 +232,11 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                     }
                     // The whole control surface below: one screen, no long
                     // list to swipe past.
+                    if running {
+                        p { class: "menu-note",
+                            "Stop the current session before changing mode, engine, capture, model, or confirmation policy. Spoken replies can be toggled live."
+                        }
+                    }
                     Group {
                         Row {
                             label: "Mode".to_owned(),
@@ -231,6 +246,9 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                 let provider_id = picked_provider.clone();
                                 let model_id = picked_model.clone();
                                 move |_| {
+                                    if running {
+                                        return;
+                                    }
                                     let next = match mode {
                                         AssistantMode::Guide => AssistantMode::DryRun,
                                         AssistantMode::DryRun => AssistantMode::Act,
@@ -248,6 +266,9 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                 let provider_id = picked_provider.clone();
                                 let model_id = picked_model.clone();
                                 move |_| {
+                                    if running {
+                                        return;
+                                    }
                                     let next = match capture {
                                         AssistantCaptureSource::Shizuku => AssistantCaptureSource::MediaProjection,
                                         AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
@@ -265,12 +286,15 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                             // The label carries the open/closed arrow (▾/▸).
                             end: RowEnd::None,
                             on_tap: move |_| {
+                                if running {
+                                    return;
+                                }
                                 let mut picker = backend_picker();
                                 picker.toggle();
                                 backend_picker.set(picker);
                             },
                         }
-                        if backend_picker.read().open {
+                        if !running && backend_picker.read().open {
                             for kind in BACKEND_ORDER {
                                 Row {
                                     label: kind.label().to_owned(),
@@ -298,14 +322,47 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                             // The label carries the open/closed arrow (▾/▸).
                             end: RowEnd::Chevron,
                             on_tap: move |_| {
-                            let mut picker = model_picker();
-                            picker.toggle();
-                            model_picker.set(picker);
-                        },
+                                if running {
+                                    return;
+                                }
+                                let mut picker = model_picker();
+                                picker.toggle();
+                                model_picker.set(picker);
+                            },
                         }
-                        if model_picker.read().open {
+                        if !running && model_picker.read().open {
+                            Row {
+                                label: "Follow Active Chat".to_owned(),
+                                sub: "Use the active chat session's model".to_owned(),
+                                end: if backend == AssistantBackendKind::Planner
+                                    && picked_provider.is_empty()
+                                {
+                                    RowEnd::Check
+                                } else {
+                                    RowEnd::None
+                                },
+                                on_tap: move |_| {
+                                    let mut picker = model_picker();
+                                    picker.picked();
+                                    model_picker.set(picker);
+                                    send_settings(
+                                        app,
+                                        mode,
+                                        AssistantBackendKind::Planner,
+                                        capture,
+                                        spoken,
+                                        confirmations,
+                                        String::new(),
+                                        String::new(),
+                                    );
+                                },
+                            }
                             for group in model_groups.iter() {
-                                for model_name in group.models.iter() {
+                                for model_name in group
+                                    .models
+                                    .iter()
+                                    .filter(|m| crate::model::assistant::AssistantUiState::is_assistant_chat_model(m))
+                                {
                                     Row { label: model_name.clone(),
                                         sub: if group.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID { "Local".to_owned() } else { group.label.clone() },
                                         end: if backend == AssistantBackendKind::Planner
@@ -351,7 +408,12 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                             on_toggle: {
                                 let provider_id = picked_provider.clone();
                                 let model_id = picked_model.clone();
-                                move |_| send_settings(app, mode, backend, capture, spoken, !confirmations, provider_id.clone(), model_id.clone())
+                                move |_| {
+                                    if running {
+                                        return;
+                                    }
+                                    send_settings(app, mode, backend, capture, spoken, !confirmations, provider_id.clone(), model_id.clone());
+                                }
                             },
                         }
                     }

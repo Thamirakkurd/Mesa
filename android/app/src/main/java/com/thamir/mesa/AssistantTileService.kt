@@ -17,7 +17,7 @@ class AssistantTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         qsTile?.let { tile ->
-            tile.state = if (MesaService.running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+            tile.state = if (MesaService.assistantRunning) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             tile.label = "Mesa Assistant"
             tile.updateTile()
         }
@@ -25,7 +25,7 @@ class AssistantTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (MesaService.running) {
+        if (MesaService.assistantRunning) {
             MesaNative.nativePilotAction("assistant_toggle")
             return
         }

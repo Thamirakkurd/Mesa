@@ -14,21 +14,28 @@
 use std::sync::Arc;
 
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
-use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawBudget, DrawCmd, DrawKind};
+use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawBudget};
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::assistant::frame_ring::FrameRing;
 use crate::assistant::grounder::Grounder;
 use crate::assistant::live::agent::LiveTools;
 use crate::assistant::planner::{
-    run_planner, BoxFuture, ExecOutcome, PlannerContext, PlannerDevice, PlannerEvent, PlannerModel,
-    PlannerState,
+    draw_cmd_to_item, run_planner, BoxFuture, ExecOutcome, PlannerContext, PlannerDevice,
+    PlannerEvent, PlannerModel, PlannerState, GUIDE_MODE_REFUSAL,
 };
 use crate::pilot::PilotService;
 
 /// Everything a live tool call may touch, shared behind an `Arc`.
 pub struct SessionLiveTools {
+    /// Effective mode enforced on every Live tool and delegated task.
+    pub mode: mesa_proto::AssistantMode,
+    /// Whether ordinary safety confirmations are enabled.
+    pub confirmations_enabled: bool,
+    /// Run-owned frame ring (never a process-global singleton).
+    pub ring: FrameRing,
     /// Screen width, used to parse normalized coordinates.
     pub width: i32,
     /// Screen height, used to parse normalized coordinates.
@@ -65,6 +72,9 @@ impl SessionLiveTools {
             Ok(cmd) => cmd,
             Err(err) => return err,
         };
+        if self.mode == mesa_proto::AssistantMode::Guide && cmd.is_acting() {
+            return GUIDE_MODE_REFUSAL.to_owned();
+        }
         // Ground element targets; raw coordinates are already exact.
         let target = {
             let grounder = self.grounder.read().await;
@@ -77,7 +87,7 @@ impl SessionLiveTools {
                 _ => None,
             }
         };
-        let verdict = assess_command(&cmd, target.as_ref(), None, true);
+        let verdict = assess_command(&cmd, target.as_ref(), None, self.confirmations_enabled);
         match verdict.action {
             SafetyAction::Allow => {}
             SafetyAction::Deny => return format!("denied: {}", verdict.reason),
@@ -95,6 +105,9 @@ impl SessionLiveTools {
                     return "the user did not approve that action".to_owned();
                 }
             }
+        }
+        if self.mode == mesa_proto::AssistantMode::DryRun {
+            return format!("dry-run: {}", cmd.to_canonical());
         }
         // Inject under the assistant's owner, honoring the stop token.
         let call = self.pilot.begin_call();
@@ -143,14 +156,16 @@ impl SessionLiveTools {
         let anchor = {
             let grounder = self.grounder.read().await;
             match cmd.anchor {
-                Some(DrawAnchor::Element { index }) => grounder
-                    .by_index(index)
-                    .map(|element| (element.cx, element.cy))
-                    .unwrap_or((0, 0)),
+                Some(DrawAnchor::Element { index }) => match grounder.by_index(index) {
+                    Some(element) => (element.cx, element.cy),
+                    None => {
+                        return format!("element #{index} is not on screen");
+                    }
+                },
                 _ => (0, 0),
             }
         };
-        if self.draw_sink.send(draw_item(&cmd, anchor)).await.is_err() {
+        if self.draw_sink.send(draw_cmd_to_item(&cmd, anchor)).await.is_err() {
             return "the overlay is gone".to_owned();
         }
         "drawn".to_owned()
@@ -172,10 +187,10 @@ impl SessionLiveTools {
             return "no planner model is configured for tasks".to_owned();
         };
         let context = PlannerContext {
-            mode: mesa_proto::AssistantMode::Act,
+            mode: self.mode,
             device: self.device.as_ref(),
             model: &**model,
-            ring: Some(crate::assistant::projection_ring()),
+            ring: Some(&self.ring),
             cancel: self.cancel.clone(),
             width: self.width,
             height: self.height,
@@ -184,6 +199,7 @@ impl SessionLiveTools {
             task: Some(prompt.as_str()),
         };
         let mut state = PlannerState::new();
+        state.confirmations_enabled = self.confirmations_enabled;
         let mut said: Vec<String> = Vec::new();
         let mut sink = |event: PlannerEvent| match event {
             PlannerEvent::Say(text) | PlannerEvent::Notice(text) | PlannerEvent::UserText(text) => {
@@ -206,7 +222,7 @@ impl SessionLiveTools {
         let mut grounder = self.grounder.write().await;
         grounder.update(&activity, elements);
         // Tier 3 needs the newest frame; without one only tiers 1 and 2 run.
-        let frame = crate::assistant::projection_ring().newest();
+        let frame = self.ring.newest();
         let found = grounder
             .resolve_target(target, frame.as_ref(), &self.cancel)
             .await;
@@ -232,61 +248,106 @@ impl LiveTools for SessionLiveTools {
     fn run(&self, name: String, args: String) -> BoxFuture<'_, String> {
         Box::pin(async move {
             match name.as_str() {
-                "act" => self.act(&args).await,
-                "find" => self.find(&args).await,
-                "check" => self.check().await,
-                "say" => args,
-                "draw" => self.draw(&args).await,
-                "task" => self.delegate(&args).await,
+                "act" => {
+                    let command = extract_json_str(&args, &["command", "cmd"])
+                        .unwrap_or_else(|| args.clone());
+                    self.act(&command).await
+                }
+                "find" => {
+                    let target = extract_json_str(&args, &["target", "query", "label"])
+                        .unwrap_or_else(|| args.clone());
+                    self.find(&target).await
+                }
+                "check" => {
+                    let reference = extract_json_str(&args, &["ref", "target", "element"]);
+                    if let Some(target) = reference.filter(|s| !s.trim().is_empty()) {
+                        self.find(&target).await
+                    } else {
+                        self.check().await
+                    }
+                }
+                "say" => extract_json_str(&args, &["text", "message"]).unwrap_or(args),
+                "draw" => {
+                    let draw_line = format_draw_json(&args).unwrap_or(args);
+                    self.draw(&draw_line).await
+                }
+                "task" => {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&args) {
+                        if let Some(obj) = value.as_object() {
+                            let op = obj
+                                .get("op")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("delegate");
+                            if op == "done" {
+                                let summary = obj
+                                    .get("summary")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("done");
+                                return format!("task done: {summary}");
+                            }
+                            let goal = obj
+                                .get("goal")
+                                .or_else(|| obj.get("task"))
+                                .or_else(|| obj.get("description"))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            if goal.trim().is_empty() {
+                                return "task needs a goal".to_owned();
+                            }
+                            return self.delegate(goal).await;
+                        }
+                    }
+                    self.delegate(&args).await
+                }
                 other => format!("unknown tool {other}"),
             }
         })
     }
 }
 
-/// Overlay item for one annotation, in the flat shape the host paints.
-fn draw_item(cmd: &DrawCmd, (x, y): (i32, i32)) -> mesa_proto::AssistantDrawItem {
-    let mut item = mesa_proto::AssistantDrawItem {
-        id: cmd
-            .id
-            .clone()
-            .unwrap_or_else(|| format!("live-{}", unique_id())),
-        x,
-        y,
-        text: cmd.text.clone(),
-        color: cmd.color.clone(),
-        keep: cmd.keep,
-        ..mesa_proto::AssistantDrawItem::default()
-    };
-    match &cmd.kind {
-        DrawKind::Box { w, h } => {
-            item.kind = "box".to_owned();
-            item.w = *w;
-            item.h = *h;
+/// Extract a string field from a JSON tool payload, returning `None` if `raw`
+/// is not a JSON object containing any of `keys`.
+fn extract_json_str(raw: &str, keys: &[&str]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let obj = value.as_object()?;
+    for key in keys {
+        if let Some(s) = obj.get(*key).and_then(serde_json::Value::as_str) {
+            return Some(s.to_owned());
         }
-        DrawKind::Circle { r } => {
-            item.kind = "circle".to_owned();
-            item.r = *r;
-        }
-        DrawKind::Arrow { x2, y2 } => {
-            item.kind = "arrow".to_owned();
-            item.x2 = *x2;
-            item.y2 = *y2;
-        }
-        DrawKind::Step { n } => {
-            item.kind = "step".to_owned();
-            item.step = *n;
-        }
-        DrawKind::Label => item.kind = "label".to_owned(),
-        DrawKind::Card => item.kind = "card".to_owned(),
-        DrawKind::Answer => item.kind = "answer".to_owned(),
-        DrawKind::Erase { id } => {
-            item.kind = "erase".to_owned();
-            item.id = id.clone();
-        }
-        DrawKind::Clear => item.kind = "clear".to_owned(),
     }
-    item
+    None
+}
+
+/// Convert a JSON `draw` tool object into the canonical draw line parser input.
+fn format_draw_json(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let obj = value.as_object()?;
+    let kind = obj.get("kind").and_then(serde_json::Value::as_str)?;
+    let mut parts = vec![kind.to_owned()];
+    if let (Some(x), Some(y)) = (
+        obj.get("x").and_then(serde_json::Value::as_i64),
+        obj.get("y").and_then(serde_json::Value::as_i64),
+    ) {
+        parts.push(x.to_string());
+        parts.push(y.to_string());
+    }
+    if let (Some(w), Some(h)) = (
+        obj.get("w").and_then(serde_json::Value::as_i64),
+        obj.get("h").and_then(serde_json::Value::as_i64),
+    ) {
+        parts.push(w.to_string());
+        parts.push(h.to_string());
+    }
+    if let Some(r) = obj.get("r").and_then(serde_json::Value::as_i64) {
+        parts.push(r.to_string());
+    }
+    if let Some(id) = obj.get("id").and_then(serde_json::Value::as_str) {
+        parts.push(id.to_owned());
+    }
+    if let Some(text) = obj.get("text").and_then(serde_json::Value::as_str) {
+        parts.push(format!("\"{text}\""));
+    }
+    Some(parts.join(" "))
 }
 
 /// Human-readable one-liner for an element.

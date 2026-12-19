@@ -223,10 +223,10 @@ async fn sleep_unless_cancelled(period: Duration, cancel: &CancellationToken) ->
 
 /// Feed the ring from Shizuku capture, backing off while external frames flow.
 ///
-/// The loop owns nothing: it exits as soon as `cancel` fires (assistant Stop,
-/// a user Stop, session shutdown) so no `screencap` call can outlive the run,
-/// and it stands down while MediaProjection frames are fresh.
-pub async fn spawn_shizuku_capture_loop(
+/// Synchronous spawn: returns the live [`tokio::task::JoinHandle`] right away
+/// so callers can never accidentally drop an un-awaited future. The loop exits
+/// as soon as `cancel` fires (Assistant Stop, user Stop, session shutdown).
+pub fn spawn_shizuku_capture_loop(
     pilot: Arc<PilotService>,
     ring: FrameRing,
     activity: Arc<Mutex<String>>,
@@ -428,8 +428,7 @@ mod tests {
             ring.clone(),
             Arc::new(Mutex::new("test".to_owned())),
             cancel.clone(),
-        )
-        .await;
+        );
         tokio::time::timeout(Duration::from_secs(5), async {
             while ring.newest().is_none() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -461,8 +460,7 @@ mod tests {
             FrameRing::default(),
             Arc::new(Mutex::new("test".to_owned())),
             cancel.clone(),
-        )
-        .await;
+        );
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(
             runner.commands().is_empty(),
@@ -485,8 +483,7 @@ mod tests {
             FrameRing::default(),
             Arc::new(Mutex::new("test".to_owned())),
             cancel.clone(),
-        )
-        .await;
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(pilot.user_stop(), "the engaged call was stopped");
         drop(call);

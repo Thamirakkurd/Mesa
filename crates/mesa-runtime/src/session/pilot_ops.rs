@@ -72,7 +72,7 @@ impl Session {
                 let _ = self
                     .shared
                     .transport
-                    .host_request("assistant_capture", "start");
+                    .host_request("assistant_capture_start", "");
             }
             "assistant_capture_stopped" => {
                 log::info!("screen capture stopped; Shizuku capture resumes");
@@ -121,20 +121,19 @@ impl Session {
             let mode = self.assistant.settings.mode;
             let backend = self.assistant.settings.backend;
             self.start_assistant(mode, backend, String::new()).await;
+            if !self.assistant.is_running() {
+                return;
+            }
         }
+        // Do NOT claim `Listening` yet: wait for Android to confirm actual
+        // recording started through `nativeAssistantAudioState("started")`.
         let _ = self
             .shared
             .transport
             .host_request("assistant_audio", "start");
-        self.assistant.start_recording();
-        self.post_assistant_status("Listening...", "").await;
-        let _ = self
-            .shared
-            .transport
-            .host_request("assistant_dock_mic_state", "1");
     }
 
-    /// Close the microphone, transcribe, and route the text onward.
+    /// Close the microphone, take the recording once, and transcribe it.
     pub(super) async fn stop_planner_voice(&mut self) {
         let _ = self
             .shared
@@ -147,30 +146,36 @@ impl Session {
         let Some(capture) = self.assistant.finish_recording() else {
             return self.post_assistant_status("Ready", "").await;
         };
+        self.finish_planner_voice_capture(capture).await;
+    }
+
+    /// Shared completion path for both manual stop and automatic silence endpoint.
+    ///
+    /// Takes ownership of the completed `VoiceCapture` so it can never be taken
+    /// or transcribed twice.
+    pub(super) async fn finish_planner_voice_capture(
+        &mut self,
+        capture: crate::assistant::voice::VoiceCapture,
+    ) {
         if !capture.is_usable() {
-            self.post_assistant_status("Ready", "").await;
-            return self
-                .report_voice_error("I did not hear anything. Try again.")
+            self.report_voice_error("No usable speech detected. Try speaking closer to the mic.")
                 .await;
+            return;
         }
-        self.post_assistant_status("Transcribing...", "").await;
+        self.post_assistant_status("Transcribing", "").await;
         match self.transcribe_voice_capture(capture.to_wav()).await {
             VoiceOutcome::Text(text) if !text.trim().is_empty() => {
                 if is_spoken_stop(&text) {
                     self.apply_user_stop().await;
                     return;
                 }
-                // Same path as typing the text: the sheet shows it and the
-                // planner runs it.
                 self.send_assistant_text(text).await;
             }
             VoiceOutcome::Text(_) | VoiceOutcome::Silent => {
-                self.post_assistant_status("Ready", "").await;
-                self.report_voice_error("I did not catch that. Try again.")
+                self.report_voice_error("Transcription returned empty text. Try again.")
                     .await;
             }
             VoiceOutcome::Failed(reason) => {
-                self.post_assistant_status("Ready", "").await;
                 self.report_voice_error(&reason).await;
             }
         }
@@ -181,9 +186,11 @@ impl Session {
         self.post_assistant_task_status(label, text).await;
     }
 
-    /// The WAV path for a dock recording (shared with the voice recorder).
+    /// Unique per-recording WAV path so dock voice captures never collide with
+    /// ordinary chat voice recordings or concurrent transcriptions.
     fn dock_wav_path(&self) -> std::path::PathBuf {
-        self.voice_wav_path()
+        let base = self.shared.data_dir().join("assistant-voice");
+        base.join(format!("{}.wav", new_id("dock-voice")))
     }
 
     /// Transcribe a 16 kHz mono PCM16 WAV with Mesa's Whisper path.
@@ -209,23 +216,44 @@ impl Session {
             );
         };
         let data_dir = self.shared.data_dir().to_path_buf();
-        match transcribe_recording(&launcher, &data_dir, &path).await {
-            Ok(text) if text.trim().is_empty() => VoiceOutcome::Silent,
-            Ok(text) => VoiceOutcome::Text(text),
-            Err(reason) => VoiceOutcome::Failed(reason),
-        }
+        let cancel = self
+            .assistant
+            .active_run
+            .as_ref()
+            .map(|r| r.cancel.clone())
+            .unwrap_or_default();
+        let outcome = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                VoiceOutcome::Failed("Voice transcription cancelled".to_owned())
+            }
+            res = transcribe_recording(&launcher, &data_dir, &path) => match res {
+                Ok(text) if text.trim().is_empty() => VoiceOutcome::Silent,
+                Ok(text) => VoiceOutcome::Text(text),
+                Err(reason) => VoiceOutcome::Failed(reason),
+            }
+        };
+        let _ = std::fs::remove_file(&path);
+        outcome
     }
 
-    /// Surface a voice failure in the sheet and on the dock, never silently.
-    async fn report_voice_error(&mut self, reason: &str) {
+    /// Surface a voice failure in the sheet, Recent and dock without erasing it.
+    pub(super) async fn report_voice_error(&mut self, reason: &str) {
         let text = format!("Voice error: {reason}");
-        self.emit(DaemonBody::AssistantTranscript {
-            role: "assistant".to_owned(),
-            text,
-            final_turn: true,
-        })
-        .await;
-        self.post_assistant_status("Ready", "").await;
+        self.emit_assistant_transcript("assistant", text.clone(), true)
+            .await;
+        self.assistant.transition(
+            crate::session::assistant_ops::AssistantLifecycleState::Ready,
+            Some(text),
+            None,
+        );
+        self.emit(DaemonBody::AssistantStatus(self.assistant.status.clone()))
+            .await;
+        let payload = self.assistant.status_host_payload();
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_status", &payload);
         log::warn!("voice: {reason}");
     }
 

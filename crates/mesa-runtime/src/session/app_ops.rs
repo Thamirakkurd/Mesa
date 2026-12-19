@@ -82,9 +82,7 @@ impl Session {
             local_llm,
             voice_whisper_available: self.voice.whisper_available,
             ui_drafts: self.ui_draft.snapshot_list(),
-            // Phase 2 wires the live actor state in; the protocol fields are
-            // already part of the snapshot so older/newer peers interoperate.
-            assistant: mesa_proto::AssistantStatus::default(),
+            assistant: self.assistant.status.clone(),
             assistant_settings: self.assistant.settings.clone(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;

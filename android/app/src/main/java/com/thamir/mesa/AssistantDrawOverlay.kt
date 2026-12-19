@@ -118,8 +118,14 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
         if (captureDepth == 0) main.post { view?.visibility = View.VISIBLE }
     }
 
-    /** Apply one `assistant_draw` payload (flat lines). */
+    /** Apply one `assistant_draw` payload (flat lines). Empty payload clears and hides. */
     fun apply(payload: String) {
+        if (payload.isBlank()) {
+            shapes.clear()
+            active = false
+            hide()
+            return
+        }
         val now = System.currentTimeMillis()
         for (line in payload.split('\n')) {
             if (line.isBlank()) continue
@@ -129,12 +135,10 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
             if (kind == "clear") {
                 shapes.clear()
                 active = false
-                view?.invalidate()
                 continue
             }
             if (kind == "erase") {
                 shapes.removeAll { it.id == fields[0] }
-                view?.invalidate()
                 continue
             }
             val shape = Shape(
@@ -156,9 +160,13 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
             shapes.add(shape)
         }
         active = shapes.isNotEmpty()
-        show()
-        main.post { view?.invalidate() }
-        scheduleFade(now)
+        if (active) {
+            show()
+            main.post { view?.invalidate() }
+            scheduleFade(now)
+        } else {
+            hide()
+        }
     }
 
     /** Repaint periodically so faded shapes disappear. */

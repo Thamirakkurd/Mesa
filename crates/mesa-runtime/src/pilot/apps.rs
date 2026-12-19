@@ -513,6 +513,19 @@ fn pending_labels() -> &'static std::sync::Mutex<
     PENDING_LABELS.get_or_init(Default::default)
 }
 
+static NEXT_LABEL_REQ_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Register a lookup for `name` under a unique correlation ID so concurrent
+/// lookups for the same app name never overwrite each other.
+pub fn register_label_lookup_correlated() -> (String, tokio::sync::oneshot::Receiver<String>) {
+    let id = format!(
+        "lr-{}",
+        NEXT_LABEL_REQ_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let rx = register_label_lookup(&id);
+    (id, rx)
+}
+
 /// Register a lookup for `name` and hand back the receiver for the answer.
 pub fn register_label_lookup(name: &str) -> tokio::sync::oneshot::Receiver<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();

@@ -7,8 +7,9 @@
 use crate::assistant::device::{screen_size_from, PilotPlannerDevice};
 use crate::assistant::live::agent::AgentAction;
 use crate::assistant::model::{CliPlannerModel, ProviderPlannerModel};
+use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels};
 use crate::conv_writer::ConvCmd;
-use crate::session::assistant_ops::{AssistantActor, SETTINGS_KEY};
+use crate::session::assistant_ops::{AssistantActor, AssistantLifecycleState, SETTINGS_KEY};
 use mesa_proto::ShizukuState;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -104,19 +105,11 @@ impl super::Session {
         self.assistant.status.backend = self.assistant.settings.backend;
     }
 
-    /// Emit the current assistant state.
-    ///
-    /// Besides the wire frame, the host is told directly so the dock and the
-    /// tile keep working when no renderer is attached (the same discipline
-    /// as the pilot pill).
+    /// Emit the current assistant state through the normal Session frame path
+    /// plus a structured, versioned `assistant_status` host request.
     async fn emit_assistant_status(&self) {
         let status = &self.assistant.status;
-        let payload = format!(
-            "{}\t{}\t{}",
-            status.label,
-            status.mode.label(),
-            u8::from(status.running)
-        );
+        let payload = self.assistant.status_host_payload();
         let _ = self
             .shared
             .transport
@@ -124,25 +117,195 @@ impl super::Session {
         self.emit(DaemonBody::AssistantStatus(status.clone())).await;
     }
 
-    /// Report the end-of-task status to both surfaces at once.
+    /// Emit one transcript line and retain it in the bounded Recent replay buffer.
+    pub(super) async fn emit_assistant_transcript(
+        &mut self,
+        role: &str,
+        text: String,
+        final_turn: bool,
+    ) {
+        let trimmed = text.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.assistant.push_recent(role, &trimmed, final_turn);
+        self.emit(DaemonBody::AssistantTranscript {
+            role: role.to_owned(),
+            text: trimmed,
+            final_turn,
+        })
+        .await;
+    }
+
+    /// Replay active status, retained Recent entries and any pending confirm card
+    /// after a renderer reattach.
+    pub(super) async fn replay_assistant_state(&self) {
+        for entry in self.assistant.recent_entries() {
+            self.emit(DaemonBody::AssistantTranscript {
+                role: entry.role,
+                text: entry.text,
+                final_turn: entry.final_turn,
+            })
+            .await;
+        }
+        if let Some(prompt) = self.assistant.pending_confirm_prompt() {
+            self.emit(DaemonBody::AssistantConfirmRequest(prompt)).await;
+        }
+        self.emit(DaemonBody::AssistantStatus(self.assistant.status.clone()))
+            .await;
+    }
+
+    /// Handle one typed event from an Assistant worker task.
     ///
-    /// The daemon frame updates the sheet, and `assistant_dock_status` /
-    /// `assistant_status` update the floating dock, so neither can be left
-    /// showing a stale "Thinking".
+    /// Events belonging to a stopped or replaced run are discarded immediately.
+    pub(super) async fn on_assistant_worker_event(&mut self, event: AssistantWorkerEvent) {
+        let active_id = self.assistant.active_run_id();
+        let ev_run = event.run_id();
+        if ev_run != active_id || active_id == 0 {
+            log::debug!("ignoring stale assistant worker event run={ev_run} active={active_id}");
+            return;
+        }
+        match event {
+            AssistantWorkerEvent::Initialized { .. } => {
+                if self.assistant.is_running() {
+                    let target = if self.assistant.is_recording() {
+                        AssistantLifecycleState::Listening
+                    } else {
+                        AssistantLifecycleState::Ready
+                    };
+                    self.assistant.transition(target, Some(String::new()), None);
+                    self.emit_assistant_status().await;
+                }
+            }
+            AssistantWorkerEvent::InitFailed { error, .. } => {
+                self.stop_assistant_with_error(error).await;
+            }
+            AssistantWorkerEvent::TaskStarted { task_id, .. } => {
+                if let Some(run) = self.assistant.active_run.as_mut() {
+                    run.task_id = task_id;
+                }
+                self.assistant
+                    .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
+                self.emit_assistant_status().await;
+            }
+            AssistantWorkerEvent::Reply {
+                text, final_turn, ..
+            } => {
+                self.emit_assistant_transcript("assistant", text.clone(), final_turn)
+                    .await;
+                if final_turn
+                    && self.assistant.settings.spoken_replies
+                    && self.assistant.settings.backend == AssistantBackendKind::Planner
+                {
+                    let _ = self
+                        .shared
+                        .transport
+                        .host_request("assistant_tts_speak", &text);
+                }
+            }
+            AssistantWorkerEvent::Notice { text, .. } => {
+                self.emit_assistant_transcript("system", text, false).await;
+            }
+            AssistantWorkerEvent::RecoverableError { error, .. } => {
+                self.emit_assistant_transcript("assistant", error.clone(), true)
+                    .await;
+                self.assistant
+                    .transition(AssistantLifecycleState::Ready, Some(error), None);
+                self.emit_assistant_status().await;
+            }
+            AssistantWorkerEvent::FatalError { error, .. } => {
+                self.stop_assistant_with_error(error).await;
+            }
+            AssistantWorkerEvent::TaskCompleted {
+                summary,
+                label,
+                error,
+                keeps_ready,
+                ..
+            } => {
+                let err_opt = (!error.trim().is_empty()).then_some(error);
+                if keeps_ready && !self.assistant.denial_latch {
+                    self.assistant.transition(
+                        AssistantLifecycleState::Ready,
+                        err_opt,
+                        (!summary.trim().is_empty()).then_some(summary),
+                    );
+                    self.emit_assistant_status().await;
+                } else if label == "Paused" || self.assistant.denial_latch {
+                    self.assistant
+                        .transition(AssistantLifecycleState::Paused, err_opt, Some(summary));
+                    self.emit_assistant_status().await;
+                } else {
+                    self.assistant.transition(
+                        AssistantLifecycleState::Ready,
+                        err_opt,
+                        (!summary.trim().is_empty()).then_some(summary),
+                    );
+                    self.emit_assistant_status().await;
+                }
+            }
+            AssistantWorkerEvent::ConfirmRequested {
+                run_id,
+                confirm_id,
+                summary,
+                reason,
+                countdown_s,
+                reply,
+            } => {
+                match self.assistant.install_confirm(
+                    run_id,
+                    confirm_id,
+                    summary,
+                    reason,
+                    countdown_s,
+                    reply,
+                ) {
+                    Ok(prompt) => {
+                        self.emit_assistant_confirm(Some(prompt.clone())).await;
+                        self.emit(DaemonBody::AssistantConfirmRequest(prompt)).await;
+                        self.emit_assistant_status().await;
+                    }
+                    Err(reply) => {
+                        let _ = reply.send(false);
+                    }
+                }
+            }
+            AssistantWorkerEvent::DrawRequested { items, .. } => {
+                self.emit_assistant_draw(items).await;
+            }
+            AssistantWorkerEvent::VoiceTranscribed { text, .. } => {
+                if mesa_core::assistant::safety::is_spoken_stop(&text) {
+                    self.apply_user_stop().await;
+                } else {
+                    self.send_assistant_text(text).await;
+                }
+            }
+            AssistantWorkerEvent::VoiceFailed { reason, .. } => {
+                self.report_voice_error(&reason).await;
+            }
+            AssistantWorkerEvent::WorkerExited { .. } => {
+                // Never overwrite an already-published result with "Stopped".
+                log::debug!("assistant worker exited cleanly for run={ev_run}");
+            }
+        }
+    }
+
+    /// Report a lifecycle transition using the authoritative enum — never by
+    /// comparing English status label strings.
     pub(super) async fn post_assistant_task_status(&mut self, label: &str, text: &str) {
-        // `Ready` is the idle state: the run is over, not still in flight.
-        self.assistant.status.running = label != "Ready";
-        self.assistant.status.label = label.to_owned();
-        self.assistant.status.error.clear();
-        let payload = serde_json::json!({ "label": label, "text": text }).to_string();
-        let _ = self
-            .shared
-            .transport
-            .host_request("assistant_dock", &payload);
-        let _ = self
-            .shared
-            .transport
-            .host_request("assistant_dock_status", label);
+        let next = match label {
+            "Starting" | "Starting..." => AssistantLifecycleState::Starting,
+            "Listening" | "Listening..." => AssistantLifecycleState::Listening,
+            "Transcribing" | "Transcribing..." => AssistantLifecycleState::Transcribing,
+            "Thinking" => AssistantLifecycleState::Thinking,
+            "Confirming" => AssistantLifecycleState::Confirming,
+            "Paused" => AssistantLifecycleState::Paused,
+            "Error" => AssistantLifecycleState::Error,
+            "Idle" | "Stopped" => AssistantLifecycleState::Idle,
+            _ => AssistantLifecycleState::Ready,
+        };
+        let last_result = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+        self.assistant.transition(next, None, last_result);
         self.emit_assistant_status().await;
     }
 
@@ -176,17 +339,14 @@ impl super::Session {
             .host_request("assistant_confirm", &payload);
     }
 
-    /// Spawn the Shizuku capture loop for the current assistant run.
+    /// Spawn the Shizuku capture loop for the active run.
     ///
     /// Any previous loop is cancelled first, so a restart can never leave two
-    /// loops (or an orphan) behind. The loop holds its own cancel token, which
-    /// `AssistantActor::stop` cancels on every Stop path.
+    /// loops behind. The handle is stored on the active run for cleanup.
     pub(super) fn start_capture_loop(&mut self) {
         if let Some(previous) = self.assistant.capture_cancel.take() {
             previous.cancel();
         }
-        // Screen Share needs a fresh consent Intent, which only an Activity can
-        // show; Shizuku capture below keeps working if the user declines.
         if self.assistant.settings.capture_source
             == mesa_proto::AssistantCaptureSource::MediaProjection
         {
@@ -196,39 +356,49 @@ impl super::Session {
                 .host_request("assistant_capture_start", "");
         }
         let captures_shizuku = self.assistant.settings.capture_source.captures_shizuku();
-        // MediaProjection frames (when fresh) suppress Shizuku polling anyway;
-        // without Shizuku as a source there is nothing to spawn.
         if !captures_shizuku || self.shared.pilot().status().state != ShizukuState::Connected {
             return;
         }
+        let Some(ring) = self.assistant.active_ring() else {
+            return;
+        };
         let token = CancellationToken::new();
-        let _loop = crate::assistant::capture::spawn_shizuku_capture_loop(
+        let handle = crate::assistant::capture::spawn_shizuku_capture_loop(
             self.shared.pilot(),
-            crate::assistant::projection_ring().clone(),
-            std::sync::Arc::new(std::sync::Mutex::new(String::from("assistant"))),
+            ring,
+            std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             token.clone(),
         );
-        self.assistant.capture_cancel = Some(token);
+        self.assistant.capture_cancel = Some(token.clone());
+        if let Some(run) = self.assistant.active_run.as_mut() {
+            run.capture_cancel = Some(token);
+            run.capture_handle = Some(handle);
+        }
     }
 
-    /// Start a run, after the disclosure gate.
+    /// Start a run, after validating configuration and disclosure consent.
     pub(super) async fn start_assistant(
         &mut self,
         mode: AssistantMode,
         backend: AssistantBackendKind,
         prompt: String,
     ) {
-        if let Err(refusal) = self.assistant.check_disclosure(
-            backend,
-            crate::provider::canonical_provider_id(&self.assistant.settings.provider_id),
-        ) {
+        let prompt = prompt.trim().to_owned();
+        // Resolve the real provider/model BEFORE checking disclosure so
+        // Follow Active Chat checks the actual session's vendor instead of "".
+        let resolved_hint = if self.assistant.settings.provider_id.is_empty() {
+            self.active_chat_provider_model()
+                .await
+                .map(|(p, _)| crate::provider::canonical_provider_id(&p).to_owned())
+                .unwrap_or_default()
+        } else {
+            crate::provider::canonical_provider_id(&self.assistant.settings.provider_id).to_owned()
+        };
+        if let Err(refusal) = self.assistant.check_disclosure(backend, &resolved_hint) {
             self.refuse_assistant_start(backend, refusal.message())
                 .await;
             return;
         }
-        // Refuse a live start before any microphone or capture work happens.
-        // Only whether a key exists is consulted here; the key itself never
-        // leaves the provider vault except into the backend's endpoint.
         let settings = self.assistant.settings.clone();
         let has_key = |id: &str| self.shared.provider_key(id).is_some();
         if let Err(refusal) = crate::assistant::live::factory::check(backend, &settings, has_key) {
@@ -237,85 +407,100 @@ impl super::Session {
             return;
         }
         if self.assistant.is_running() {
-            // A second start replaces the first: stop it cleanly.
             self.stop_assistant().await;
         }
-        // Announce the run before awaiting the network or capture, so the
-        // sheet and dock update immediately instead of freezing on Start.
-        let cancel = self.assistant.begin(mode, backend);
-        self.assistant.status.error.clear();
-        self.assistant.status.label = "Starting...".to_owned();
+        let (run_id, cancel) = self.assistant.begin_run(mode, backend);
+        self.shared.set_assistant_run_id(run_id);
         self.emit_assistant_status().await;
         if !prompt.is_empty() {
-            self.emit(DaemonBody::AssistantTranscript {
-                role: "user".to_owned(),
-                text: prompt.clone(),
-                final_turn: true,
-            })
-            .await;
+            self.emit_assistant_transcript("user", prompt.clone(), true)
+                .await;
         }
-        // A live run connects the backend first: nothing (mic, capture,
-        // overlay) starts unless the socket is actually up.
         if backend != AssistantBackendKind::Planner {
             match self.start_live(backend, cancel.clone()).await {
-                Ok(()) => return,
+                Ok(()) => {
+                    if !prompt.is_empty() {
+                        if let Some(live) = self.assistant.live.as_ref() {
+                            live.send_text(prompt);
+                        }
+                    }
+                    return;
+                }
                 Err(err) => {
                     self.refuse_assistant_start(backend, err).await;
                     return;
                 }
             }
         }
-        // An interactive Planner run (empty prompt) just waits: it keeps the
-        // dock open and accepts `AssistantSendText` / voice instead of running
-        // a task right away. The label is `Ready`, not `Listening`: the
-        // microphone is not open until the user taps the mic button.
-        if prompt.is_empty() {
-            match self.planner_model().await {
-                Ok((model, width, height)) => {
-                    self.start_capture_loop();
-                    self.show_assistant_dock().await;
-                    crate::assistant::clear_user_texts();
-                    crate::assistant::spawn_planner_task(
-                        self.shared.pilot(),
-                        mode,
-                        cancel,
-                        String::new(),
-                        model,
-                        width,
-                        height,
-                        crate::assistant::RunLabels {
-                            backend: self.assistant_backend_label.clone(),
-                            provider: self.assistant_provider_label.clone(),
-                            model: self.assistant_model_label.clone(),
-                        },
-                    );
-                    self.assistant.status.label = "Ready".to_owned();
-                    self.emit_assistant_status().await;
-                }
-                Err(err) => self.refuse_assistant_start(backend, err).await,
+        let (provider_id, model_id) = match self.routed_chat_request_pair().await {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.refuse_assistant_start(backend, err).await;
+                return;
             }
-            return;
+        };
+        if let Some(run) = self.assistant.active_run.as_mut() {
+            run.frozen_provider_id = provider_id;
+            run.frozen_model_id = model_id;
         }
-        // The planner runs on its own task, driven by the live pilot service.
-        match self.planner_model().await {
+        let initial_task = (!prompt.is_empty()).then_some(prompt);
+        match self.planner_model(cancel.clone()).await {
             Ok((model, width, height)) => {
-                // Capture starts only once the run is actually going, and is
-                // cancelled by any Stop; a refused start never captures.
+                let Some(ring) = self.assistant.active_ring() else {
+                    self.refuse_assistant_start(
+                        backend,
+                        "Assistant run state could not be initialized".to_owned(),
+                    )
+                    .await;
+                    return;
+                };
+                let Some(task_rx) = self.assistant.attach_task_channel() else {
+                    self.refuse_assistant_start(
+                        backend,
+                        "Assistant task queue could not be initialized".to_owned(),
+                    )
+                    .await;
+                    return;
+                };
                 self.start_capture_loop();
-                crate::assistant::spawn_planner_task(
-                    self.shared.pilot(),
+                self.show_assistant_dock().await;
+                let has_initial = initial_task.is_some();
+                let supports_vision = !crate::provider::is_local_provider(
+                    &self.assistant_provider_label,
+                ) && crate::assistant::model::harness_for_provider(
+                    &self.assistant_provider_label,
+                )
+                .is_none();
+                let handle = crate::assistant::spawn_planner_task(PlannerSpawnArgs {
+                    run_id,
+                    pilot: self.shared.pilot(),
                     mode,
                     cancel,
-                    prompt,
+                    initial_task,
                     model,
                     width,
                     height,
-                    crate::assistant::RunLabels {
+                    labels: RunLabels {
                         backend: self.assistant_backend_label.clone(),
                         provider: self.assistant_provider_label.clone(),
                         model: self.assistant_model_label.clone(),
                     },
-                );
+                    ring,
+                    task_rx,
+                    worker_tx: self.assistant_worker_tx.clone(),
+                    confirmations: self.assistant.settings.confirmations,
+                    supports_vision,
+                });
+                if let Some(run) = self.assistant.active_run.as_mut() {
+                    run.planner_handle = Some(handle);
+                }
+                let next = if has_initial {
+                    AssistantLifecycleState::Thinking
+                } else {
+                    AssistantLifecycleState::Ready
+                };
+                self.assistant.transition(next, None, None);
+                self.emit_assistant_status().await;
             }
             Err(err) => self.refuse_assistant_start(backend, err).await,
         }
@@ -323,12 +508,13 @@ impl super::Session {
 
     /// Report a refused start on every surface instead of failing silently.
     async fn refuse_assistant_start(&mut self, backend: AssistantBackendKind, message: String) {
-        // Stop the run `begin` just created, or `is_running` would keep
-        // saying a refused run is alive.
-        self.assistant.stop("Error");
-        self.assistant.status.error = message.clone();
+        self.shared.set_assistant_run_id(0);
+        let _ = self
+            .assistant
+            .stop_with_handles(AssistantLifecycleState::Error, Some(message.clone()));
         self.assistant.status.running = false;
         self.assistant.status.label = "Error".to_owned();
+        self.assistant.status.error = message.clone();
         self.assistant.settings.backend = backend;
         self.emit_assistant_status().await;
         self.emit(DaemonBody::Notice(Notice {
@@ -383,7 +569,11 @@ impl super::Session {
             .connect()
             .await
             .map_err(|err| format!("could not connect: {err}"))?;
-        // Connected: now the microphone may open.
+        // Connected: request Activity-side mic preparation if visible, then open.
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_audio_prepare", "");
         let _ = self
             .shared
             .transport
@@ -406,7 +596,11 @@ impl super::Session {
         }
         // The overlay channel: the agent draws, the session paints and drains.
         let (draw_sink, draw_rx) = tokio::sync::mpsc::channel(16);
+        let ring = self.assistant.active_ring().unwrap_or_default();
         let tools = std::sync::Arc::new(crate::assistant::live::runner::SessionLiveTools {
+            mode: self.assistant.settings.mode,
+            confirmations_enabled: self.assistant.settings.confirmations,
+            ring,
             width,
             height,
             grounder: std::sync::Arc::new(shared_grounder),
@@ -418,7 +612,7 @@ impl super::Session {
             )),
             // Delegated tasks reuse the planner model when one is available.
             model: self
-                .planner_model()
+                .planner_model(cancel.clone())
                 .await
                 .ok()
                 .map(|(model, _, _)| std::sync::Arc::from(model)),
@@ -532,9 +726,7 @@ impl super::Session {
         ),
         String,
     > {
-        // The Assistant's own picker wins; otherwise reuse the most recent
-        // in-flight turn's provider/model.
-        let (provider_id, model_id) = self.resolve_assistant_model()?;
+        let (provider_id, model_id) = self.resolve_assistant_model().await?;
         if crate::provider::is_local_provider(&provider_id) {
             // Local GGUF models talk to llama-server on loopback: no key.
             let provider = self
@@ -558,7 +750,45 @@ impl super::Session {
             return crate::provider::resolve_adapter(&request)
                 .ok_or_else(|| "Unknown provider for the assistant".to_owned());
         }
-        if !self.shared.has_provider_key(&provider_id) {
+        if matches!(provider_id.as_str(), "deepseek" | "openrouter") {
+            let (vault_slot, base_url, display) = if provider_id == "deepseek" {
+                (
+                    "assistant_http_deepseek",
+                    "https://api.deepseek.com/v1",
+                    "DeepSeek HTTP",
+                )
+            } else {
+                (
+                    "assistant_http_openrouter",
+                    "https://openrouter.ai/api/v1",
+                    "OpenRouter HTTP",
+                )
+            };
+            let Some(api_key) = self.shared.provider_key(vault_slot) else {
+                return Err(format!(
+                    "No API key set for {display} (vault slot {vault_slot})"
+                ));
+            };
+            let request = crate::provider::GenerationRequest {
+                provider_id: "openai".to_owned(),
+                base_url: base_url.to_owned(),
+                api_key,
+                model: model_id,
+                thinking: mesa_core::ThinkingLevel::Off,
+                turns: Vec::new(),
+                session_id: String::new(),
+                extra_headers: Vec::new(),
+                attachments: Vec::new(),
+                tool_set: None,
+                auto_continue_limit: 1,
+                quota: self.quota_settings.clone(),
+            };
+            return crate::provider::resolve_adapter(&request)
+                .ok_or_else(|| format!("Could not resolve adapter for {display}"));
+        }
+        if mesa_proto::provider_needs_api_key(&provider_id)
+            && !self.shared.has_provider_key(&provider_id)
+        {
             return Err(format!("No API key set for {provider_id}"));
         }
         let api_key = self.shared.provider_key(&provider_id).unwrap_or_default();
@@ -584,19 +814,60 @@ impl super::Session {
             .ok_or_else(|| "Unknown provider for the assistant".to_owned())
     }
 
-    /// Which provider/model the Assistant should run on.
+    /// Helper that returns the resolved `(provider_id, model_id)` pair.
+    async fn routed_chat_request_pair(&self) -> Result<(String, String), String> {
+        self.resolve_assistant_model().await
+    }
+
+    /// Active chat session's `(provider_id, model_id)` from SQLite.
+    async fn active_chat_provider_model(&self) -> Option<(String, String)> {
+        let active_id = self.load_active_session_id().await??;
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetSession {
+            id: active_id,
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(Some(session))) if !session.provider_id.is_empty() => {
+                Some((session.provider_id, session.model_id))
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve the actual `(provider_id, model_id)` for this run.
     ///
-    /// Resolution order: the Assistant's explicit pick, then the active chat
-    /// session's model, then the first provider that can actually run a turn.
-    fn resolve_assistant_model(&self) -> Result<(String, String), String> {
+    /// Strict order (never picks a random keyed provider and never substitutes
+    /// a provider ID for a model ID):
+    /// 1. Explicit frozen run config (when already started).
+    /// 2. Explicit Assistant provider + model.
+    /// 3. Explicit Assistant provider + its real configured default model.
+    /// 4. Follow Active Chat (`load_active_session_id` -> `GetSession`), or
+    ///    the most recent in-flight generation when no persisted session exists.
+    /// 5. Clear model-selection error.
+    async fn resolve_assistant_model(&self) -> Result<(String, String), String> {
+        if let Some(run) = self.assistant.active_run.as_ref() {
+            if !run.frozen_provider_id.is_empty() && !run.frozen_model_id.is_empty() {
+                return Ok((run.frozen_provider_id.clone(), run.frozen_model_id.clone()));
+            }
+        }
         let settings = &self.assistant.settings;
-        if !settings.provider_id.is_empty() {
-            let model = if settings.model_id.is_empty() {
-                self.default_model_for(&settings.provider_id)
+        if !settings.provider_id.trim().is_empty() {
+            let provider_id = settings.provider_id.trim().to_owned();
+            let model = if !settings.model_id.trim().is_empty() {
+                settings.model_id.trim().to_owned()
             } else {
-                settings.model_id.clone()
+                self.default_model_for(&provider_id).await?
             };
-            return Ok((settings.provider_id.clone(), model));
+            return Ok((provider_id, model));
+        }
+        if let Some((provider_id, model_id)) = self.active_chat_provider_model().await {
+            let model = if !model_id.trim().is_empty() {
+                model_id
+            } else {
+                self.default_model_for(&provider_id).await?
+            };
+            return Ok((provider_id, model));
         }
         if let Some((provider_id, model_id)) = self
             .gens
@@ -604,29 +875,42 @@ impl super::Session {
             .max_by_key(|gen| gen.generation_id)
             .map(|gen| (gen.provider_id.clone(), gen.model_id.clone()))
         {
-            return Ok((provider_id, model_id));
-        }
-        for provider_id in mesa_proto::PROVIDER_IDS {
-            if self.shared.has_provider_key(provider_id) {
-                let model = self.default_model_for(provider_id);
-                return Ok((provider_id.to_owned(), model));
+            if !provider_id.is_empty() && !model_id.is_empty() {
+                return Ok((provider_id, model_id));
             }
         }
         Err(
-            "Pick a model in the Assistant sheet, or add an API key, to start the assistant"
+            "Select a model in the Assistant sheet (or open a chat session with a model) before starting."
                 .to_owned(),
         )
     }
 
-    /// Model id to use when the Assistant picker named only a provider.
-    fn default_model_for(&self, provider_id: &str) -> String {
+    /// Real configured default model for `provider_id`; never returns the raw
+    /// provider ID as a fake model ID.
+    async fn default_model_for(&self, provider_id: &str) -> Result<String, String> {
         if crate::provider::is_local_provider(provider_id) {
-            return self.local_llm_settings.model.clone();
+            let model = self.local_llm_settings.model.trim();
+            if model.is_empty() {
+                return Err(
+                    "Select an installed local GGUF model in Settings → Local Models.".to_owned(),
+                );
+            }
+            return Ok(model.to_owned());
         }
         if let Some(harness) = crate::assistant::model::harness_for_provider(provider_id) {
-            return crate::assistant::model::default_harness_model(harness);
+            return Ok(crate::assistant::model::default_harness_model(harness));
         }
-        provider_id.to_owned()
+        if let Some(cfg) = self.load_provider_config(provider_id).await {
+            if !cfg.default_model.trim().is_empty() {
+                return Ok(cfg.default_model);
+            }
+            if let Some(first) = cfg.custom_models.first().filter(|m| !m.trim().is_empty()) {
+                return Ok(first.clone());
+            }
+        }
+        Err(format!(
+            "No model selected for {provider_id}. Pick a specific model in the Assistant sheet."
+        ))
     }
 
     /// Tier 2/3 grounding for a routed request, if the provider is usable.
@@ -644,8 +928,9 @@ impl super::Session {
     /// missing (no chat session, no key, unreadable screen).
     async fn planner_model(
         &mut self,
+        cancel: CancellationToken,
     ) -> Result<(Box<dyn crate::assistant::planner::PlannerModel>, i32, i32), String> {
-        let (provider_id, model_id) = self.resolve_assistant_model()?;
+        let (provider_id, model_id) = self.resolve_assistant_model().await?;
         let device = PilotPlannerDevice::new(self.shared.pilot());
         let elements = device.read_screen_elements().await;
         // Unknown size is survivable (Listening can still accept a task and
@@ -665,7 +950,8 @@ impl super::Session {
                 .ok_or_else(|| "The terminal is not available for the CLI harness".to_owned())?;
             let model =
                 CliPlannerModel::new(harness, launcher, Some(self.shared.pilot()), model_id)
-                    .with_workspace(None, None);
+                    .with_workspace(None, None)
+                    .with_cancel(cancel);
             return Ok((Box::new(model), width, height));
         }
 
@@ -685,7 +971,7 @@ impl super::Session {
             self.assistant.grounder.set_grounding(Some(grounding));
         }
         Ok((
-            Box::new(ProviderPlannerModel::new(adapter, routed)),
+            Box::new(ProviderPlannerModel::new(adapter, routed).with_cancel(cancel)),
             width,
             height,
         ))
@@ -693,17 +979,17 @@ impl super::Session {
 
     /// Start `llama-server` for the Assistant's local pick, or explain why not.
     async fn ensure_local_llm_for_assistant(&mut self) -> Result<(), String> {
+        let (provider_id, model_id) = self.resolve_assistant_model().await?;
+        let Some(model_file) = self.resolve_local_model(&model_id) else {
+            return Err(format!(
+                "Selected local GGUF model '{model_id}' is not installed for {provider_id}. Download it in Settings → Local Models."
+            ));
+        };
         let service = self.shared.local_llm();
-        if service.is_running() {
+        if service.is_running() && service.running_model() == model_file {
             self.touch_local_llm();
             return Ok(());
         }
-        let (provider_id, model_id) = self.resolve_assistant_model()?;
-        let Some(model_file) = self.resolve_local_model(&model_id) else {
-            return Err(format!(
-                "No local GGUF model is installed for {provider_id}. Download one in Settings → Local Models."
-            ));
-        };
         let ensure = self.local_llm_ensure(model_file).ok_or_else(|| {
             "Local LLM server is not running. Start it in Settings → Local Models.".to_owned()
         })?;
@@ -713,37 +999,72 @@ impl super::Session {
             .map_err(|err| format!("Local LLM server could not start: {err}"))
     }
 
-    /// Stop the run, fail-closing any pending confirmation.
+    /// Stop the run idempotently, releasing every Assistant-owned resource.
     pub(super) async fn stop_assistant(&mut self) {
-        let was_live = self.assistant.live.is_some();
-        let was_running = self.assistant.stop("Paused");
-        log::info!("assistant: stopped");
-        // A live run owns the microphone: close it first so no audio arrives
-        // after the backend is gone.
-        if was_live {
-            let _ = self
-                .shared
-                .transport
-                .host_request("assistant_audio_stop", "");
-        }
-        // Every Stop surface (button, tile, spoken stop) lands here: clear the
-        // annotations and the confirmation card on the overlay too, not just
-        // in the UI stream.
+        self.stop_assistant_inner(AssistantLifecycleState::Idle, None)
+            .await;
+    }
+
+    /// Stop the run due to a fatal error, preserving that error instead of
+    /// overwriting it with `"Stopped"`.
+    pub(super) async fn stop_assistant_with_error(&mut self, error: String) {
+        self.stop_assistant_inner(AssistantLifecycleState::Error, Some(error))
+            .await;
+    }
+
+    async fn stop_assistant_inner(
+        &mut self,
+        final_state: AssistantLifecycleState,
+        error: Option<String>,
+    ) {
+        self.shared.set_assistant_run_id(0);
+        let (was_running, handles) = self.assistant.stop_with_handles(final_state, error.clone());
+        // Always flush playback, stop TTS, stop mic, stop capture, hide dock.
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_audio_flush", "");
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_tts_stop", "");
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_audio_stop", "");
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_capture_stop", "");
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_dock_hide", "1");
         self.emit_assistant_draw(Vec::new()).await;
         self.emit_assistant_confirm(None).await;
+        if let Some(err) = error {
+            self.emit_assistant_transcript("assistant", err, true).await;
+        }
         if was_running {
-            self.emit(DaemonBody::AssistantTranscript {
-                role: "assistant".to_owned(),
-                text: "Stopped.".to_owned(),
-                final_turn: true,
-            })
-            .await;
+            log::info!("assistant: stopped");
+        }
+        // Detach bounded worker join off the Session event loop.
+        if !handles.is_empty() {
+            tokio::spawn(async move {
+                for handle in handles {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), handle).await;
+                }
+            });
         }
         self.emit_assistant_status().await;
     }
 
-    /// Feed typed text to the running assistant.
+    /// Feed typed text to the running assistant (Planner queue or Live session).
     pub(super) async fn send_assistant_text(&mut self, text: String) {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
         if !self.assistant.is_running() {
             self.assistant.status.error = "Assistant is not running".to_owned();
             self.emit_assistant_status().await;
@@ -755,112 +1076,208 @@ impl super::Session {
             .await;
             return;
         }
-        crate::assistant::send_user_text(text.clone());
-        self.emit(DaemonBody::AssistantTranscript {
-            role: "user".to_owned(),
-            text,
-            final_turn: true,
-        })
-        .await;
-        // Announce the task straight away: the dock must leave "Listening"
-        // for "Thinking" even if the model is slow or never answers.
-        self.post_assistant_task_status("Thinking", "").await;
-    }
-
-    /// Answer a risky-action confirmation.
-    pub(super) async fn answer_assistant_confirm(&mut self, confirm_id: &str, approved: bool) {
-        // A planner-task confirmation is parked in the registry; an
-        // actor-side one lives in `pending_confirm`. Try the registry first.
-        if crate::assistant::resolve_confirm(confirm_id, approved) {
-            self.emit(DaemonBody::AssistantTranscript {
-                role: "system".to_owned(),
-                text: if approved {
-                    "Approved".to_owned()
-                } else {
-                    "Denied".to_owned()
-                },
-                final_turn: true,
-            })
+        // Live backends consume text directly on their own channel.
+        if let Some(live) = self.assistant.live.as_ref() {
+            live.send_text(text.clone());
+            self.emit_assistant_transcript("user", text, true).await;
+            return;
+        }
+        if let Err(err) = self.assistant.enqueue_task(text.clone()) {
+            self.assistant.status.error = err.to_owned();
+            self.emit_assistant_status().await;
+            self.emit(DaemonBody::Notice(Notice {
+                scope: "assistant".to_owned(),
+                ok: false,
+                text: err.to_owned(),
+            }))
             .await;
             return;
         }
+        self.emit_assistant_transcript("user", text, true).await;
+        self.assistant
+            .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
+        self.emit_assistant_status().await;
+    }
+
+    /// Answer a risky-action confirmation using the single actor registry.
+    pub(super) async fn answer_assistant_confirm(&mut self, confirm_id: &str, approved: bool) {
         match self.assistant.answer_confirm(confirm_id, approved) {
             Some(answer) => {
-                self.emit(DaemonBody::AssistantTranscript {
-                    role: "system".to_owned(),
-                    text: if answer {
+                self.emit_assistant_confirm(None).await;
+                self.emit_assistant_transcript(
+                    "system",
+                    if answer {
                         "Approved".to_owned()
                     } else {
                         "Denied".to_owned()
                     },
-                    final_turn: true,
-                })
+                    true,
+                )
                 .await;
+                self.emit_assistant_status().await;
             }
-            // Unknown or stale id: never approve, never error loudly.
             None => log::debug!("confirmation {confirm_id} is no longer pending"),
         }
     }
 
-    /// Microphone audio from the host shim.
+    /// Handle real Android microphone / AudioRecord state reported via JNI.
     ///
-    /// Dropped unless a run is active: a stopped assistant must never keep the
-    /// microphone busy.
-    pub(super) async fn on_assistant_audio(&mut self, pcm: Vec<u8>) {
+    /// Guarantees `Listening` is shown only after Android confirms capture
+    /// actually started, and surfaces permission/promotion/init failures even
+    /// when the Activity is detached.
+    pub(super) async fn on_assistant_audio_state(
+        &mut self,
+        run_id: u64,
+        _request_id: u64,
+        state: String,
+        message: String,
+    ) {
+        let active_id = self.assistant.active_run_id();
+        if run_id != 0 && run_id != active_id {
+            log::debug!("ignoring stale audio state run={run_id} active={active_id}");
+            return;
+        }
         if !self.assistant.is_running() {
             return;
         }
-        // Planner push-to-talk: the dock's mic button opened a capture, and this
-        // is the 16 kHz PCM16 the host shim recorded. Endpoint silence after
-        // speech (or the time cap) ends the recording and transcribes it.
-        if self.assistant.is_recording() {
-            let ended = self.assistant.push_audio(&pcm, std::time::Instant::now());
-            if ended.is_some() {
+        match state.as_str() {
+            "prepared" => {
+                log::debug!("assistant microphone permission prepared by Activity");
+            }
+            "started" => {
+                if self.assistant.settings.backend == AssistantBackendKind::Planner {
+                    self.assistant.start_recording();
+                } else {
+                    self.assistant.mic = true;
+                }
+                self.assistant
+                    .transition(AssistantLifecycleState::Listening, Some(String::new()), None);
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_dock_mic_state", "1");
+                self.emit_assistant_status().await;
+            }
+            "stopped" => {
+                self.assistant.mic = false;
                 let _ = self
                     .shared
                     .transport
                     .host_request("assistant_dock_mic_state", "0");
-                self.stop_planner_voice().await;
+                if self.assistant.state == AssistantLifecycleState::Listening {
+                    self.assistant
+                        .transition(AssistantLifecycleState::Ready, None, None);
+                    self.emit_assistant_status().await;
+                }
             }
-            return;
-        }
-        // A live run consumes audio itself; the planner path uses the static
-        // queue. Microphone audio is dropped silently when no live session is
-        // active, never buffered.
-        match self.assistant.live.as_ref() {
-            Some(live) => {
-                live.feed_audio(pcm);
+            "permission_denied" | "promotion_failed" | "init_failed" | "read_failed" => {
+                self.assistant.finish_recording();
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_dock_mic_state", "0");
+                let reason = if message.trim().is_empty() {
+                    match state.as_str() {
+                        "permission_denied" => {
+                            "Microphone permission denied. Open Mesa to grant RECORD_AUDIO."
+                        }
+                        "promotion_failed" => {
+                            "Could not start microphone foreground service. Open Mesa and try again."
+                        }
+                        "init_failed" => "Microphone failed to initialize on this device.",
+                        _ => "Microphone read error occurred.",
+                    }
+                    .to_owned()
+                } else {
+                    message
+                };
+                self.report_voice_error(&reason).await;
             }
-            None => crate::assistant::send_audio(pcm),
+            _ => log::debug!("unhandled assistant audio state: {state}"),
         }
     }
 
-    /// One MediaProjection frame; pushed into the shared ring.
+    /// Microphone audio from the host shim.
+    pub(super) async fn on_assistant_audio(&mut self, pcm: Vec<u8>) {
+        if !self.assistant.is_running() {
+            return;
+        }
+        if self.assistant.is_recording() {
+            if let Some(capture) = self.assistant.push_audio(&pcm, std::time::Instant::now()) {
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_audio", "stop");
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_dock_mic_state", "0");
+                // Pass the finished capture directly — never take it twice!
+                self.finish_planner_voice_capture(capture).await;
+            }
+            return;
+        }
+        if let Some(live) = self.assistant.live.as_ref() {
+            live.feed_audio(pcm);
+        }
+    }
+
+    /// One MediaProjection frame; pushed into the active run's isolated ring.
     pub(super) async fn on_assistant_frame(&mut self, jpeg: Vec<u8>, width: u32, height: u32) {
         if !self.assistant.is_running() {
             return;
         }
-        let activity = self.assistant.status.label.clone();
-        // A live backend sees frames directly; the ring always gets them.
         if let Some(live) = self.assistant.live.as_ref() {
             live.feed_frame(jpeg.clone(), width, height);
         }
-        crate::assistant::push_projection_frame(jpeg, width, height, activity);
+        if let Some(ring) = self.assistant.active_ring() {
+            crate::assistant::push_projection_frame(&ring, jpeg, width, height, String::new());
+        }
     }
 
-    /// Persist and apply new settings.
-    async fn set_assistant_settings(&mut self, settings: AssistantSettings) {
-        self.assistant.settings = settings;
-        self.assistant.status.mode = self.assistant.settings.mode;
-        self.assistant.status.backend = self.assistant.settings.backend;
-        // The pick just changed: a stale refusal ("No key for Gemini") would
-        // otherwise outlive the backend/model it was raised for.
-        self.assistant.status.error.clear();
+    /// Persist and apply new settings without ever letting normal settings
+    /// writes forge, remove or replace disclosure consent.
+    async fn set_assistant_settings(&mut self, mut settings: AssistantSettings) {
+        let was_running = self.assistant.is_running();
+        let prev = self.assistant.settings.clone();
+        // Protect authoritative consent state.
+        settings.disclosure_accepted = prev.disclosure_accepted;
+        settings.disclosed_providers = prev.disclosed_providers.clone();
+        if was_running {
+            // Only `spoken_replies` may change while a run is active.
+            let mut locked = prev.clone();
+            locked.spoken_replies = settings.spoken_replies;
+            self.assistant.settings = locked;
+            if !self.assistant.settings.spoken_replies {
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_tts_stop", "");
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_audio_flush", "");
+            }
+        } else {
+            self.assistant.settings = settings;
+            self.assistant.status.mode = self.assistant.settings.mode;
+            self.assistant.status.backend = self.assistant.settings.backend;
+            self.assistant.status.error.clear();
+        }
         let json = self.assistant.settings_json();
-        self.conv(ConvCmd::SetMeta {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::SetMetaAck {
             key: SETTINGS_KEY.to_owned(),
             value: Some(json.clone()),
+            reply,
         });
+        if let Ok(Err(err)) = receiver.await {
+            log::error!("assistant settings persist failed: {err}");
+            self.assistant.settings = prev;
+            self.assistant.status.error = format!("Could not save Assistant settings: {err}");
+            self.emit_assistant_status().await;
+            return;
+        }
         self.emit_setting_patch(SETTINGS_KEY, json).await;
         self.send_app_snapshot().await;
         self.emit_assistant_status().await;
@@ -873,6 +1290,7 @@ impl super::Session {
     /// the live [`AssistantActor`] are updated, then the merged blob is
     /// persisted and pushed back to the UI.
     async fn accept_assistant_disclosure(&mut self, providers: Vec<String>) {
+        let prev = self.assistant.settings.clone();
         let merged = mesa_proto::merge_disclosed_providers(
             &self.assistant.settings.disclosed_providers,
             &providers,
@@ -881,10 +1299,19 @@ impl super::Session {
         self.assistant.settings.disclosure_accepted = true;
         self.assistant.status.error = String::new();
         let json = self.assistant.settings_json();
-        self.conv(ConvCmd::SetMeta {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::SetMetaAck {
             key: SETTINGS_KEY.to_owned(),
             value: Some(json.clone()),
+            reply,
         });
+        if let Ok(Err(err)) = receiver.await {
+            log::error!("assistant disclosure persist failed: {err}");
+            self.assistant.settings = prev;
+            self.assistant.status.error = format!("Could not save disclosure consent: {err}");
+            self.emit_assistant_status().await;
+            return;
+        }
         self.emit_setting_patch(SETTINGS_KEY, json).await;
         self.send_app_snapshot().await;
         self.emit_assistant_status().await;
@@ -955,6 +1382,291 @@ mod tests {
         (session, outbound_rx, dir)
     }
 
+    /// Bounded wait used by every fixture assertion: a missing frame fails the
+    /// test with the expected description instead of hanging it.
+    const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+    const WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(10);
+
+    /// Reusable Assistant fixture: a real Session over a real temporary
+    /// SQLite writer, a recording transport and the decoded frame stream.
+    ///
+    /// [`live_rig`] drops the writer receiver, so nothing it does is durable
+    /// and every `conv` command is lost. This fixture keeps
+    /// [`crate::writer::spawn_writer`] alive on a temporary database, feeds
+    /// real serialized [`mesa_proto::ClientBody`] commands through
+    /// [`crate::session::Session::on_inbound`], and decodes what the actor
+    /// emits with [`mesa_proto::decode_daemon_frame`].
+    struct AssistantRig {
+        session: crate::session::Session,
+        transport: Arc<crate::transport::RecordingTransport>,
+        /// Frames the actor emitted, in order, before decoding.
+        outbound: tokio::sync::mpsc::Receiver<Vec<u8>>,
+        /// Raw frames already drained from `outbound`.
+        seen: Vec<Vec<u8>>,
+        writer_tx: std::sync::mpsc::Sender<crate::writer::WriterCmd>,
+        writer: Option<std::thread::JoinHandle<()>>,
+        _dir: tempfile::TempDir,
+        /// Client epoch the fixture's frames are stamped with.
+        epoch: u64,
+        seq: u64,
+    }
+
+    impl AssistantRig {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let db_path = dir.path().join("assistant.sqlite3");
+            let store = mesa_core::SqliteStore::open(&db_path).expect("assistant store");
+            let (writer_tx, writer) =
+                crate::writer::spawn_writer(store, db_path).expect("writer thread");
+            let transport = Arc::new(crate::transport::RecordingTransport::new());
+            let shared = Arc::new(crate::shared::Shared::new(
+                transport.clone(),
+                dir.path().to_path_buf(),
+            ));
+            // The pump normally mints the epoch on attach; the fixture is its
+            // own client, so it does that here and fences every command.
+            let epoch = shared.bump_epoch();
+            let (outbound_tx, outbound) = tokio::sync::mpsc::channel(256);
+            let session = crate::session::Session::new(shared, writer_tx.clone(), outbound_tx);
+            Self {
+                session,
+                transport,
+                outbound,
+                seen: Vec::new(),
+                writer_tx,
+                writer: Some(writer),
+                _dir: dir,
+                epoch,
+                seq: 0,
+            }
+        }
+
+        /// Deliver one real client command, exactly as the pump would.
+        async fn send(&mut self, body: mesa_proto::ClientBody) {
+            self.seq += 1;
+            let frame = mesa_proto::ClientFrame {
+                client_epoch: self.epoch,
+                seq: self.seq,
+                body,
+            };
+            let bytes = mesa_proto::encode_client_frame(&frame).expect("encode client frame");
+            self.session.on_inbound(bytes).await;
+        }
+
+        /// Move every pending frame into `seen`.
+        fn drain(&mut self) {
+            while let Ok(bytes) = self.outbound.try_recv() {
+                self.seen.push(bytes);
+            }
+        }
+
+        /// Every emitted daemon frame, decoded from its real bytes.
+        fn frames(&mut self) -> Vec<mesa_proto::DaemonFrame> {
+            self.drain();
+            self.seen
+                .iter()
+                .filter_map(|bytes| mesa_proto::decode_daemon_frame(bytes).ok())
+                .collect()
+        }
+
+        /// Every emitted daemon body, in order.
+        fn bodies(&mut self) -> Vec<mesa_proto::DaemonBody> {
+            self.frames()
+                .into_iter()
+                .map(|frame| frame.body)
+                .collect()
+        }
+
+        /// Host requests the transport received: `(kind, payload)`.
+        fn host_requests(&self) -> Vec<(String, String)> {
+            self.transport.host_requests()
+        }
+
+        /// Wait for the first body matching `predicate`, or `None` when the
+        /// bounded limit expires: a failed wait can never hang the test.
+        async fn try_wait_for_body(
+            &mut self,
+            limit: std::time::Duration,
+            mut predicate: impl FnMut(&mesa_proto::DaemonBody) -> bool,
+        ) -> Option<mesa_proto::DaemonBody> {
+            let started = std::time::Instant::now();
+            loop {
+                if let Some(body) = self.bodies().into_iter().find(|body| predicate(body)) {
+                    return Some(body);
+                }
+                if started.elapsed() >= limit {
+                    return None;
+                }
+                tokio::time::sleep(WAIT_STEP).await;
+            }
+        }
+
+        /// [`Self::try_wait_for_body`] with the fixture's standard limit.
+        async fn wait_for_body(
+            &mut self,
+            what: &str,
+            predicate: impl FnMut(&mesa_proto::DaemonBody) -> bool,
+        ) -> mesa_proto::DaemonBody {
+            self.try_wait_for_body(WAIT_LIMIT, predicate)
+                .await
+                .unwrap_or_else(|| panic!("timed out waiting for {what}"))
+        }
+
+        /// Wait for the first host request of `kind`, or `None` on timeout.
+        async fn try_wait_for_host_request(
+            &self,
+            kind: &str,
+            limit: std::time::Duration,
+        ) -> Option<(String, String)> {
+            let started = std::time::Instant::now();
+            loop {
+                if let Some(request) = self
+                    .host_requests()
+                    .into_iter()
+                    .find(|(received, _)| received == kind)
+                {
+                    return Some(request);
+                }
+                if started.elapsed() >= limit {
+                    return None;
+                }
+                tokio::time::sleep(WAIT_STEP).await;
+            }
+        }
+
+        /// Stop the writer and join it: no thread outlives the test.
+        fn shutdown(&mut self) {
+            let _ = self.writer_tx.send(crate::writer::WriterCmd::Shutdown);
+            if let Some(handle) = self.writer.take() {
+                handle.join().expect("the writer thread exits");
+            }
+        }
+    }
+
+    impl Drop for AssistantRig {
+        fn drop(&mut self) {
+            let _ = self.writer_tx.send(crate::writer::WriterCmd::Shutdown);
+            if let Some(handle) = self.writer.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// A real command produces real daemon frames with the rig's epoch and
+    /// monotonic sequence numbers, plus an inspectable dock request.
+    #[tokio::test]
+    async fn the_fixture_observes_real_frames_and_host_requests() {
+        let mut rig = AssistantRig::new();
+        rig.session.assistant.settings.disclosure_accepted = true;
+        rig.session.assistant.settings.provider_id = "local-gguf".to_owned();
+        rig.session.assistant.settings.model_id = "qwen2.5-3b.gguf".to_owned();
+        rig.send(mesa_proto::ClientBody::StartAssistant {
+            mode: mesa_proto::AssistantMode::Guide,
+            backend: mesa_proto::AssistantBackendKind::Planner,
+            prompt: String::new(),
+        })
+        .await;
+        rig.wait_for_body("an AssistantStatus frame", |body| {
+            matches!(body, mesa_proto::DaemonBody::AssistantStatus(_))
+        })
+        .await;
+        let frames = rig.frames();
+        assert!(
+            frames.iter().all(|frame| frame.client_epoch == rig.epoch),
+            "every frame carries the client epoch"
+        );
+        assert!(
+            frames.windows(2).all(|pair| pair[0].seq < pair[1].seq),
+            "sequence numbers are monotonic"
+        );
+        assert!(
+            rig.try_wait_for_host_request("assistant_dock_show", WAIT_LIMIT)
+                .await
+                .is_some(),
+            "the dock request is inspectable: {:?}",
+            rig.host_requests()
+        );
+        rig.shutdown();
+    }
+
+    /// The fixture's writer is a real SQLite thread: settings written through
+    /// the actor survive a reload from the database.
+    #[tokio::test]
+    async fn the_fixture_persists_settings_through_the_real_writer() {
+        let mut rig = AssistantRig::new();
+        let settings = mesa_proto::AssistantSettings {
+            spoken_replies: true,
+            provider_id: "local-gguf".to_owned(),
+            ..mesa_proto::AssistantSettings::default()
+        };
+        rig.send(mesa_proto::ClientBody::SetAssistantSettings(settings))
+            .await;
+        rig.wait_for_body("the assistant_settings AppPatch", |body| {
+            matches!(
+                body,
+                mesa_proto::DaemonBody::AppPatch(mesa_proto::AppPatch::SettingChanged {
+                    key,
+                    ..
+                }) if key == "assistant_settings"
+            )
+        })
+        .await;
+        // Forget the cached copy, then read it back the way a cold start does.
+        rig.session.assistant.settings = mesa_proto::AssistantSettings::default();
+        rig.session.load_assistant_settings().await;
+        assert!(
+            rig.session.assistant.settings.spoken_replies,
+            "the writer thread persisted the settings"
+        );
+        assert_eq!(rig.session.assistant.settings.provider_id, "local-gguf");
+        rig.shutdown();
+    }
+
+    /// A command with no active run still yields a real status frame carrying
+    /// the error, and the matching host request.
+    #[tokio::test]
+    async fn a_command_without_a_run_reports_a_real_frame() {
+        let mut rig = AssistantRig::new();
+        rig.send(mesa_proto::ClientBody::AssistantSendText {
+            text: "open Settings".to_owned(),
+        })
+        .await;
+        let status = rig
+            .wait_for_body("the refusal status", |body| {
+                matches!(
+                    body,
+                    mesa_proto::DaemonBody::AssistantStatus(status)
+                        if status.error.contains("not running")
+                )
+            })
+            .await;
+        assert!(matches!(
+            status,
+            mesa_proto::DaemonBody::AssistantStatus(_)
+        ));
+        assert!(rig
+            .host_requests()
+            .iter()
+            .any(|(kind, _)| kind == "assistant_status"));
+        rig.shutdown();
+    }
+
+    /// A wait for something that never arrives returns in bounded time.
+    #[tokio::test]
+    async fn a_failed_wait_times_out_instead_of_hanging() {
+        let mut rig = AssistantRig::new();
+        let started = std::time::Instant::now();
+        let missed = rig
+            .try_wait_for_body(std::time::Duration::from_millis(50), |_| false)
+            .await;
+        assert!(missed.is_none());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the bounded wait gave up promptly"
+        );
+        rig.shutdown();
+    }
+
     #[tokio::test]
     async fn a_live_start_without_a_key_is_refused_before_anything_starts() {
         use mesa_proto::{AssistantBackendKind, AssistantMode};
@@ -1011,6 +1723,10 @@ mod tests {
         session
             .assistant
             .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+        let mut task_rx = session
+            .assistant
+            .attach_task_channel()
+            .expect("run task channel");
         session.assistant.settings.mode = AssistantMode::Act;
         session.assistant.settings.backend = AssistantBackendKind::Planner;
 
@@ -1033,12 +1749,8 @@ mod tests {
             body,
             DaemonBody::AssistantStatus(status) if status.label == "Thinking"
         )));
-        // The text reaches the planner queue, not the void.
-        let queued = crate::assistant::take_user_texts();
-        assert!(
-            queued.iter().any(|text| text == "open YouTube"),
-            "{queued:?}"
-        );
+        // The text reaches this run's isolated task channel.
+        assert_eq!(task_rx.try_recv().ok().as_deref(), Some("open YouTube"));
     }
 
     #[tokio::test]
@@ -1159,7 +1871,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setting_assistant_settings_broadcasts_the_updated_settings() {
+    async fn setting_assistant_settings_broadcasts_without_forging_consent() {
         use mesa_proto::{AppPatch, AssistantBackendKind, AssistantSettings, DaemonBody};
 
         let (mut session, mut outbound, _dir) = live_rig_with_outbound();
@@ -1173,7 +1885,11 @@ mod tests {
         let bodies = drain_bodies(&mut outbound);
 
         assert_eq!(session.assistant.settings.backend, settings.backend);
-        assert!(session.assistant.settings.disclosure_accepted);
+        assert!(
+            !session.assistant.settings.disclosure_accepted,
+            "normal SetAssistantSettings must never forge disclosure consent"
+        );
+        assert!(session.assistant.settings.disclosed_providers.is_empty());
 
         let patched = bodies
             .iter()
@@ -1186,7 +1902,7 @@ mod tests {
                 _ => None,
             })
             .expect("an assistant_settings AppPatch is broadcast");
-        assert!(patched.disclosure_accepted);
+        assert!(!patched.disclosure_accepted);
         assert_eq!(patched.backend, AssistantBackendKind::OpenAiRealtime);
     }
 
@@ -1252,8 +1968,8 @@ mod tests {
             .any(|body| matches!(body, DaemonBody::Notice(notice) if !notice.ok)));
     }
 
-    /// After a task the dock is told "Listening" on both surfaces, so it can
-    /// never be left stuck on "Thinking".
+    /// After a task the dock receives a structured status payload with
+    /// `running: true`, never the legacy `assistant_dock_status` string.
     #[tokio::test]
     async fn a_finished_turn_resets_the_dock_to_listening() {
         let (mut session, transport, _dir) = live_rig();
@@ -1262,19 +1978,23 @@ mod tests {
             .await;
         let requests = transport.host_requests();
         assert!(
-            requests
+            !requests
                 .iter()
-                .any(|(kind, payload)| kind == "assistant_dock_status" && payload == "Listening"),
-            "the dock status channel gets Listening: {requests:?}"
+                .any(|(kind, _)| kind == "assistant_dock_status" || kind == "daemon_body"),
+            "obsolete host requests must never be sent: {requests:?}"
         );
         let status = requests
             .iter()
             .find(|(kind, _)| kind == "assistant_status")
             .map(|(_, payload)| payload.clone())
             .expect("assistant_status is pushed");
-        assert!(
-            status.starts_with("Listening\t") && status.ends_with("\t1"),
-            "the dock keeps running in Listening: {status}"
+        let json: serde_json::Value =
+            serde_json::from_str(&status).expect("assistant_status is structured JSON");
+        assert_eq!(json.get("label").and_then(|v| v.as_str()), Some("Listening"));
+        assert_eq!(json.get("running").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            json.get("last_result").and_then(|v| v.as_str()),
+            Some("described the screen")
         );
     }
 
@@ -1356,6 +2076,161 @@ mod tests {
             first_status.is_some(),
             "a start always reports status: {bodies:?}"
         );
+        session.stop_assistant().await;
+    }
+
+    #[tokio::test]
+    async fn stale_worker_event_after_stop_is_ignored() {
+        use crate::assistant::AssistantWorkerEvent;
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, mut outbound, _dir) = live_rig_with_outbound();
+        let (run_id, _cancel) = session
+            .assistant
+            .begin_run(AssistantMode::Guide, AssistantBackendKind::Planner);
+        session.stop_assistant().await;
+        let _ = drain_bodies(&mut outbound);
+
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::Reply {
+                run_id,
+                task_id: 1,
+                text: "late reply from stopped run".to_owned(),
+                final_turn: true,
+            })
+            .await;
+        assert!(!session.assistant.is_running());
+        assert!(drain_bodies(&mut outbound).is_empty());
+    }
+
+    #[tokio::test]
+    async fn renderer_reconnect_replays_recent_and_pending_confirm() {
+        use mesa_proto::{AssistantBackendKind, AssistantMode, DaemonBody};
+
+        let (mut session, mut outbound, _dir) = live_rig_with_outbound();
+        let (run_id, _cancel) = session
+            .assistant
+            .begin_run(AssistantMode::Act, AssistantBackendKind::Planner);
+        session.emit_assistant_transcript("assistant", "Hello user".to_owned(), true).await;
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        session
+            .assistant
+            .install_confirm(
+                run_id,
+                "c-replay".to_owned(),
+                "tap #1".to_owned(),
+                "risky button".to_owned(),
+                45,
+                tx,
+            )
+            .expect("install confirm");
+        let _ = drain_bodies(&mut outbound);
+
+        session.replay_assistant_state().await;
+        let bodies = drain_bodies(&mut outbound);
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            DaemonBody::AssistantTranscript { text, .. } if text == "Hello user"
+        )));
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            DaemonBody::AssistantConfirmRequest(card) if card.confirm_id == "c-replay"
+        )));
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            DaemonBody::AssistantStatus(status) if status.running
+        )));
+        session.stop_assistant().await;
+    }
+
+    #[tokio::test]
+    async fn repeated_stop_is_idempotent_and_clears_run_id() {
+        let (mut session, _transport, _dir) = live_rig();
+        let (run_id, _cancel) = session
+            .assistant
+            .begin_run(mesa_proto::AssistantMode::Guide, mesa_proto::AssistantBackendKind::Planner);
+        session.shared.set_assistant_run_id(run_id);
+        session.stop_assistant().await;
+        assert_eq!(session.shared.active_assistant_run_id(), 0);
+        assert!(!session.assistant.is_running());
+        session.stop_assistant().await;
+        assert_eq!(session.shared.active_assistant_run_id(), 0);
+        assert!(!session.assistant.is_running());
+    }
+
+    #[tokio::test]
+    async fn immediate_start_after_stop_isolates_runs() {
+        use crate::assistant::AssistantWorkerEvent;
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, mut outbound, _dir) = live_rig_with_outbound();
+        let (run1, _) = session
+            .assistant
+            .begin_run(AssistantMode::Guide, AssistantBackendKind::Planner);
+        session.stop_assistant().await;
+        let (run2, _) = session
+            .assistant
+            .begin_run(AssistantMode::Guide, AssistantBackendKind::Planner);
+        assert_ne!(run1, run2);
+        let _ = drain_bodies(&mut outbound);
+
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::Reply {
+                run_id: run1,
+                task_id: 1,
+                text: "from run 1".to_owned(),
+                final_turn: true,
+            })
+            .await;
+        assert!(drain_bodies(&mut outbound).is_empty());
+        session.stop_assistant().await;
+    }
+
+    #[tokio::test]
+    async fn forged_settings_cannot_revoke_existing_consent() {
+        use mesa_proto::AssistantSettings;
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        session
+            .accept_assistant_disclosure(vec!["opencode".to_owned()])
+            .await;
+        let stale = AssistantSettings {
+            disclosure_accepted: false,
+            disclosed_providers: Vec::new(),
+            spoken_replies: true,
+            ..AssistantSettings::default()
+        };
+        session.set_assistant_settings(stale).await;
+        assert!(session.assistant.settings.disclosure_accepted);
+        assert_eq!(session.assistant.settings.disclosed_providers, ["opencode"]);
+        assert!(session.assistant.settings.spoken_replies);
+    }
+
+    #[tokio::test]
+    async fn audio_state_started_sets_listening_and_denied_preserves_error() {
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        let (run_id, _) = session
+            .assistant
+            .begin_run(AssistantMode::Guide, AssistantBackendKind::Planner);
+        session
+            .on_assistant_audio_state(run_id, 1, "started".to_owned(), String::new())
+            .await;
+        assert_eq!(session.assistant.status.label, "Listening");
+        assert!(session.assistant.is_recording());
+
+        session
+            .on_assistant_audio_state(
+                run_id,
+                2,
+                "permission_denied".to_owned(),
+                "RECORD_AUDIO denied".to_owned(),
+            )
+            .await;
+        assert!(!session.assistant.is_recording());
+        assert_eq!(session.assistant.status.label, "Ready");
+        assert!(session.assistant.status.error.contains("RECORD_AUDIO denied"));
         session.stop_assistant().await;
     }
 }

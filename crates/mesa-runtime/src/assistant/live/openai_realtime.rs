@@ -244,6 +244,18 @@ impl OpenAiRealtime {
         session
     }
 
+    fn write_setup(&mut self, frame: Value) -> Result<(), String> {
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or("realtime socket is not connected")?;
+        if socket.send_setup_text(frame.to_string()) {
+            Ok(())
+        } else {
+            Err("realtime writer is gone".to_owned())
+        }
+    }
+
     fn write(&mut self, frame: Value) -> Result<(), String> {
         let socket = self
             .socket
@@ -272,6 +284,10 @@ impl OpenAiRealtime {
             }
             self.events.extend(parse_server_frame(&value));
         }
+        if socket.is_closed() {
+            socket.set_ready(false);
+            self.events.push(LiveEvent::Closed);
+        }
     }
 }
 
@@ -299,7 +315,7 @@ impl LiveBackend for OpenAiRealtime {
             let socket = LiveSocket::connect(&url, &[("Authorization", auth.as_str())]).await?;
             socket.set_ready(false);
             self.socket = Some(socket);
-            self.write(session_update(&self.model, &self.system_prompt))?;
+            self.write_setup(session_update(&self.model, &self.system_prompt))?;
             Ok(())
         })
     }

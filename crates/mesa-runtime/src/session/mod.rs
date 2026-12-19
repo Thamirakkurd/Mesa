@@ -126,6 +126,13 @@ pub enum SessionCmd {
     AssistantText {
         text: String,
     },
+    /// Real Android microphone/AudioRecord state reported via JNI.
+    AssistantAudioState {
+        run_id: u64,
+        request_id: u64,
+        state: String,
+        message: String,
+    },
     /// Preview WebView console lines relayed by the host shim (plain strings).
     PreviewConsole {
         lines: Vec<String>,
@@ -220,6 +227,14 @@ pub struct Session {
     ui_draft: ui_draft_ops::UiDraftSessionState,
     /// Assistant (Skydive) settings, status and the running task's cancel handle.
     assistant: assistant_ops::AssistantActor,
+    /// Bounded producer half for Assistant worker events.
+    assistant_worker_tx: mpsc::Sender<crate::assistant::AssistantWorkerEvent>,
+    /// Receiver half taken once by `run`.
+    assistant_worker_rx: Option<mpsc::Receiver<crate::assistant::AssistantWorkerEvent>>,
+    /// Bounded microphone PCM receiver separated from priority `cmd_rx`.
+    assistant_audio_rx: Option<mpsc::Receiver<(u64, Vec<u8>)>>,
+    /// Latest-frame-wins slot for MediaProjection screenshots.
+    assistant_frame_slot: Option<Arc<crate::daemon::LatestFrameSlot>>,
     /// Backend/provider/model labels of the last Assistant start, for the
     /// `assistant: started ...` log line only (never a key or token).
     assistant_backend_label: String,
@@ -702,6 +717,8 @@ impl Session {
         let (gen_tx, gen_rx) = mpsc::unbounded_channel();
         let (permission_tx, permission_rx) = mpsc::unbounded_channel();
         let (aux_tx, aux_rx) = mpsc::unbounded_channel();
+        let (assistant_worker_tx, assistant_worker_rx) =
+            mpsc::channel(crate::assistant::ASSISTANT_WORKER_CAPACITY);
         let harness_prefs = harness_ops::HarnessPrefs::load(shared.data_dir());
         let pilot = shared.pilot();
         let shizuku = pilot.status();
@@ -769,6 +786,10 @@ impl Session {
             },
             ui_draft: ui_draft_ops::UiDraftSessionState::default(),
             assistant: assistant_ops::AssistantActor::default(),
+            assistant_worker_tx,
+            assistant_worker_rx: Some(assistant_worker_rx),
+            assistant_audio_rx: None,
+            assistant_frame_slot: None,
             assistant_backend_label: String::new(),
             assistant_provider_label: String::new(),
             assistant_model_label: String::new(),
@@ -801,6 +822,16 @@ impl Session {
             bg_cpu_permille: 0,
             last_proc_at: now,
         }
+    }
+
+    /// Attach the bounded Assistant media channels owned by the daemon.
+    pub fn set_assistant_media_channels(
+        &mut self,
+        audio_rx: mpsc::Receiver<(u64, Vec<u8>)>,
+        frame_slot: Arc<crate::daemon::LatestFrameSlot>,
+    ) {
+        self.assistant_audio_rx = Some(audio_rx);
+        self.assistant_frame_slot = Some(frame_slot);
     }
 
     /// Drive the actor until shutdown or until both channels close.
@@ -837,6 +868,12 @@ impl Session {
             .permission_rx
             .take()
             .expect("permission receiver is taken exactly once");
+        let mut assistant_worker_rx = self
+            .assistant_worker_rx
+            .take()
+            .expect("assistant worker receiver is taken exactly once");
+        let mut assistant_audio_rx = self.assistant_audio_rx.take();
+        let assistant_frame_slot = self.assistant_frame_slot.take();
 
         self.cold_start_init().await;
 
@@ -847,7 +884,8 @@ impl Session {
                     Some(SessionCmd::Reattach { epoch }) => self.on_reattach(epoch).await,
                     Some(SessionCmd::StopSessions { done }) => {
                         // The notification Stop action aborts pilot automation
-                        // first, so no `rish` child outlives the teardown.
+                        // and Assistant cleanly so no child outlives teardown.
+                        self.stop_assistant().await;
                         self.shared.pilot().stop_active();
                         let survivors = self.stop_shell("notification stop").await;
                         let _ = done.send(survivors);
@@ -878,6 +916,15 @@ impl Session {
                     Some(SessionCmd::AssistantText { text }) => {
                         self.send_assistant_text(text).await;
                     }
+                    Some(SessionCmd::AssistantAudioState {
+                        run_id,
+                        request_id,
+                        state,
+                        message,
+                    }) => {
+                        self.on_assistant_audio_state(run_id, request_id, state, message)
+                            .await;
+                    }
                     Some(SessionCmd::PreviewConsole { lines }) => {
                         self.on_preview_console(lines).await;
                     }
@@ -885,6 +932,7 @@ impl Session {
                         self.on_speech_event(kind, text).await;
                     }
                     Some(SessionCmd::Shutdown) | None => {
+                        self.stop_assistant().await;
                         self.finalize_all_generations_cancelled().await;
                         self.voice.reset();
                         self.ci.reset();
@@ -904,6 +952,36 @@ impl Session {
                 Some(ev) = gen_rx.recv() => self.on_gen_event(ev).await,
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
+                Some(ev) = assistant_worker_rx.recv() => self.on_assistant_worker_event(ev).await,
+                Some((run_id, pcm)) = async {
+                    match assistant_audio_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if run_id == self.assistant.active_run_id() && run_id != 0 {
+                        self.on_assistant_audio(pcm).await;
+                    }
+                },
+                () = async {
+                    match assistant_frame_slot.as_ref() {
+                        Some(slot) => slot.notify.notified().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(slot) = assistant_frame_slot.as_ref() {
+                        let next = slot
+                            .slot
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take();
+                        if let Some((run_id, jpeg, width, height)) = next {
+                            if run_id == self.assistant.active_run_id() && run_id != 0 {
+                                self.on_assistant_frame(jpeg, width, height).await;
+                            }
+                        }
+                    }
+                },
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;
                     self.flush_generations().await;

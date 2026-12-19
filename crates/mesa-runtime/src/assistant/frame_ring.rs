@@ -179,7 +179,9 @@ impl FrameRing {
     }
 
     /// Most recent frame, unless a privacy hold is active.
+    /// Return the newest frame only when not privacy-held and within 15 seconds.
     pub fn newest_if_fresh(&self) -> Option<ScreenFrame> {
+        const MAX_FRESH_AGE: Duration = Duration::from_secs(15);
         let state = self
             .state
             .lock()
@@ -187,7 +189,8 @@ impl FrameRing {
         if state.hold.is_some() {
             return None;
         }
-        state.frames.back().cloned()
+        let frame = state.frames.back()?;
+        (frame.captured_at.elapsed() <= MAX_FRESH_AGE).then(|| frame.clone())
     }
 
     /// Sequence number of the newest frame (0 when empty).

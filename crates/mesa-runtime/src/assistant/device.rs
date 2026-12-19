@@ -10,9 +10,13 @@ use std::time::Duration;
 
 use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::ElementNode;
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
+use crate::assistant::frame_ring::FrameRing;
 use crate::assistant::grounder::ui_element_to_node;
-use crate::assistant::planner::{BoxFuture, ExecOutcome, PlannerDevice};
+use crate::assistant::planner::{BoxFuture, ExecOutcome, PlannerDevice, CONFIRM_TIMEOUT};
+use crate::assistant::AssistantWorkerEvent;
 use crate::pilot::input;
 use crate::pilot::ui_tree::{self, UiElement};
 use crate::pilot::{apps, PilotService};
@@ -41,11 +45,36 @@ pub fn launch_output_failed(output: &str) -> bool {
 /// [`PlannerDevice`] backed by the live pilot service.
 pub struct PilotPlannerDevice {
     pilot: Arc<PilotService>,
+    run_id: u64,
+    ring: Option<FrameRing>,
+    worker_tx: Option<mpsc::Sender<AssistantWorkerEvent>>,
+    cancel: CancellationToken,
 }
 
 impl PilotPlannerDevice {
     pub fn new(pilot: Arc<PilotService>) -> Self {
-        Self { pilot }
+        Self {
+            pilot,
+            run_id: 0,
+            ring: None,
+            worker_tx: None,
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    /// Bind this device adapter to one active Assistant run.
+    pub fn with_run(
+        mut self,
+        run_id: u64,
+        ring: FrameRing,
+        worker_tx: mpsc::Sender<AssistantWorkerEvent>,
+        cancel: CancellationToken,
+    ) -> Self {
+        self.run_id = run_id;
+        self.ring = Some(ring);
+        self.worker_tx = Some(worker_tx);
+        self.cancel = cancel;
+        self
     }
 
     /// Admit one call, run `command`, and always close the call afterwards.
@@ -112,57 +141,77 @@ impl PilotPlannerDevice {
         }
     }
 
-    /// Resolve `open <target>` to real shell commands.
-    ///
-    /// URLs go to the VIEW intent, package ids straight to the launcher, and
-    /// friendly names through the curated alias map first (a label search over
-    /// `pm list packages` matched `com.facebook.orca` for "Facebook"), then the
-    /// installed-launcher listing. An unresolvable name is a clear failure,
-    /// never a silent no-op.
-    async fn open_commands(&self, target: &str) -> Result<Vec<String>, String> {
+    /// Resolve `open <target>` to `(optional_expected_package, shell_commands)`.
+    async fn open_package_and_commands(
+        &self,
+        target: &str,
+    ) -> Result<(Option<String>, Vec<String>), String> {
         let target = target.trim();
         if target.is_empty() {
             return Err("open: empty target".to_owned());
         }
         if apps::looks_like_url(target) {
-            return apps::view_url_command(target).map(|command| vec![command]);
+            let cmds = apps::view_url_command(target).map(|command| vec![command])?;
+            return Ok((None, cmds));
         }
         let listing = self
             .run(apps::LIST_PACKAGES_COMMAND)
             .await
             .unwrap_or_default();
         let packages = apps::parse_packages(&listing, None);
-        // The host's PackageManager knows the real launcher labels, so its
-        // answer wins when it finds one, but only if it is really installed.
         let host_hit = self.resolve_app_on_host(target).await;
         let package = match host_hit {
             Some(package) if packages.iter().any(|installed| installed == &package) => package,
             _ => apps::resolve_open_target(target, &packages)?,
         };
-        apps::launch_app_command(&package, None, None).map(|command| vec![command])
+        let cmds = apps::launch_app_command(&package, None, None).map(|command| vec![command])?;
+        Ok((Some(package), cmds))
     }
 
     /// Ask the host `PackageManager` for the launcher package of `target`.
     ///
-    /// The request is fire-and-forget (the host answers asynchronously), so the
-    /// answer comes back through [`apps::complete_label_lookup`]; a slow or
-    /// absent host simply times out and the caller falls back to the curated
-    /// map. Nothing is launched from a guess.
+    /// Sent as a correlated Android host request (`resolve_app`) to
+    /// `MesaService` — never interpolated into a shell command.
     async fn resolve_app_on_host(&self, target: &str) -> Option<String> {
-        let receiver = apps::register_label_lookup(target);
-        let request = format!("{} {target}", apps::RESOLVE_APP_HOST_REQUEST);
-        if self.run(&request).await.is_err() {
-            apps::forget_label_lookup(target);
-            return None;
-        }
-        match tokio::time::timeout(apps::LABEL_LOOKUP_TIMEOUT, receiver).await {
+        let (req_id, receiver) = apps::register_label_lookup_correlated();
+        let payload = format!("{req_id}\t{target}");
+        self.pilot
+            .emit_host_request(apps::RESOLVE_APP_HOST_REQUEST, &payload);
+        let result = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => {
+                apps::forget_label_lookup(&req_id);
+                return None;
+            }
+            res = tokio::time::timeout(apps::LABEL_LOOKUP_TIMEOUT, receiver) => res,
+        };
+        match result {
             Ok(Ok(package)) if apps::looks_like_package(&package) => Some(package),
             Ok(_) => None,
             Err(_) => {
-                apps::forget_label_lookup(target);
+                apps::forget_label_lookup(&req_id);
                 None
             }
         }
+    }
+
+    /// Poll the foreground activity briefly to confirm `expected_pkg` opened.
+    async fn verify_foreground_package(&self, expected_pkg: &str) -> bool {
+        for _ in 0..6 {
+            let current = self.read_activity().await;
+            if current.contains(expected_pkg) {
+                return true;
+            }
+            let cancelled = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => true,
+                () = tokio::time::sleep(Duration::from_millis(250)) => false,
+            };
+            if cancelled {
+                return false;
+            }
+        }
+        false
     }
 }
 
@@ -186,9 +235,11 @@ impl PlannerDevice for PilotPlannerDevice {
     fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
         Box::pin(async move {
             let commands: Vec<String> = match &cmd {
-                AssistantCmd::Tap { x, y } | AssistantCmd::DoubleTap { x, y } => {
-                    vec![input::tap_command(*x, *y, None)]
-                }
+                AssistantCmd::Tap { x, y } => vec![input::tap_command(*x, *y, None)],
+                AssistantCmd::DoubleTap { x, y } => vec![
+                    input::tap_command(*x, *y, None),
+                    input::tap_command(*x, *y, None),
+                ],
                 AssistantCmd::LongPress { x, y, duration_ms } => {
                     vec![input::swipe_command(
                         *x,
@@ -226,25 +277,82 @@ impl PlannerDevice for PilotPlannerDevice {
                     )]
                 }
                 AssistantCmd::TypeText { text } => {
-                    input::type_text_commands(text, None, None, None, &[]).unwrap_or_default()
+                    match input::type_text_commands(text, None, None, None, &[]) {
+                        Ok(cmds) if !cmds.is_empty() => cmds,
+                        Ok(_) => return ExecOutcome::Executed,
+                        Err(err) => return ExecOutcome::Failed(err),
+                    }
                 }
-                AssistantCmd::PressKey { key } => input::press_key_repeat_command(key, 1, None)
-                    .map(|c| vec![c])
-                    .unwrap_or_default(),
-                AssistantCmd::Open { target } => match self.open_commands(target).await {
-                    Ok(commands) => commands,
+                AssistantCmd::PressKey { key } => match input::press_key_repeat_command(key, 1, None) {
+                    Ok(c) => vec![c],
                     Err(err) => return ExecOutcome::Failed(err),
                 },
-                // Element/target forms are resolved by the planner before they
-                // reach here; anything else has no device action.
-                _ => Vec::new(),
+                AssistantCmd::Open { target } => {
+                    let (expected_pkg, commands) = match self.open_package_and_commands(target).await
+                    {
+                        Ok(pair) => pair,
+                        Err(err) => return ExecOutcome::Failed(err),
+                    };
+                    if let Some(pkg) = expected_pkg.as_deref() {
+                        let before = self.read_activity().await;
+                        if before.contains(pkg) {
+                            return ExecOutcome::Executed;
+                        }
+                    }
+                    for command in commands {
+                        let outcome = self.run_action(command).await;
+                        if matches!(outcome, ExecOutcome::Failed(_)) {
+                            return outcome;
+                        }
+                    }
+                    if let Some(pkg) = expected_pkg.as_deref() {
+                        if !self.verify_foreground_package(pkg).await {
+                            return ExecOutcome::Failed(format!(
+                                "launched {pkg}, but it did not come to the foreground"
+                            ));
+                        }
+                    }
+                    return ExecOutcome::Executed;
+                }
+                AssistantCmd::Wait { ms } => {
+                    let delay = Duration::from_millis((*ms).min(10_000));
+                    let cancelled = tokio::select! {
+                        biased;
+                        () = self.cancel.cancelled() => true,
+                        () = tokio::time::sleep(delay) => false,
+                    };
+                    return if cancelled {
+                        ExecOutcome::Denied
+                    } else {
+                        ExecOutcome::Executed
+                    };
+                }
+                AssistantCmd::Inspect => {
+                    let _ = self.read_elements().await;
+                    return ExecOutcome::Executed;
+                }
+                AssistantCmd::Say { .. } | AssistantCmd::Done { .. } | AssistantCmd::Draw(_) => {
+                    return ExecOutcome::Executed;
+                }
+                AssistantCmd::TapElement { .. }
+                | AssistantCmd::TapTarget { .. }
+                | AssistantCmd::LongPressElement { .. }
+                | AssistantCmd::TypeElement { .. } => {
+                    return ExecOutcome::Failed(
+                        "target element must be resolved to verified coordinates before execution"
+                            .to_owned(),
+                    );
+                }
             };
             if commands.is_empty() {
-                return ExecOutcome::Planned;
+                return ExecOutcome::Failed("no device command generated".to_owned());
             }
             let mut last = ExecOutcome::Executed;
-            for command in commands {
-                last = self.run_action(command).await;
+            for (idx, command) in commands.iter().enumerate() {
+                if matches!(cmd, AssistantCmd::DoubleTap { .. }) && idx > 0 {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                last = self.run_action(command.clone()).await;
                 if matches!(last, ExecOutcome::Failed(_)) {
                     return last;
                 }
@@ -255,44 +363,75 @@ impl PlannerDevice for PilotPlannerDevice {
 
     fn confirm(&self, confirm_id: String, summary: String, reason: String) -> BoxFuture<'_, bool> {
         Box::pin(async move {
-            // The card is rendered by the dock; this adapter only asks.
-            match crate::assistant::request_confirm(&self.pilot, confirm_id, summary, reason).await
-            {
-                Ok(answer) => answer,
-                Err(err) => {
-                    log::warn!("assistant confirmation failed: {err}");
-                    // Fail closed.
-                    false
+            let Some(worker_tx) = self.worker_tx.as_ref() else {
+                // Fail closed when no session actor is attached.
+                log::warn!("assistant confirmation {confirm_id} refused: no session worker channel");
+                return false;
+            };
+            let (reply_tx, reply_rx) = oneshot::channel();
+            let event = AssistantWorkerEvent::ConfirmRequested {
+                run_id: self.run_id,
+                confirm_id: confirm_id.clone(),
+                summary,
+                reason,
+                countdown_s: CONFIRM_TIMEOUT.as_secs(),
+                reply: reply_tx,
+            };
+            let sent = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => false,
+                res = worker_tx.send(event) => res.is_ok(),
+            };
+            if !sent {
+                return false;
+            }
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => false,
+                res = tokio::time::timeout(CONFIRM_TIMEOUT, reply_rx) => match res {
+                    Ok(Ok(approved)) => approved,
+                    Ok(Err(_)) => false,
+                    Err(_) => {
+                        log::info!("confirmation {confirm_id} timed out; denied");
+                        false
+                    }
                 }
             }
         })
     }
 
     fn frame_seq(&self) -> u64 {
-        crate::assistant::projection_ring().newest_seq()
+        self.ring
+            .as_ref()
+            .map_or(0, FrameRing::newest_seq)
     }
 
     fn wait_screen_change(&self, after_seq: u64) -> BoxFuture<'_, bool> {
         Box::pin(async move {
-            let ring = crate::assistant::projection_ring();
-            ring.wait_after(after_seq, true, crate::assistant::planner::SETTLE_TIMEOUT)
-                .await
-                .is_some()
+            let Some(ring) = self.ring.as_ref() else {
+                return false;
+            };
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => false,
+                res = ring.wait_after(after_seq, true, crate::assistant::planner::SETTLE_TIMEOUT) => {
+                    res.is_some()
+                }
+            }
         })
     }
 }
 
-/// Screen size from the UI dump root bounds (`(left, top, right, bottom)`).
+/// Screen size derived from element bounds (`cx + width / 2`, `cy + height / 2`).
 ///
-/// The root node spans the display, so its right/bottom edges are the size.
+/// Previously multiplied `cx * 2 + width`, which doubled actual display sizes.
 pub fn screen_size_from(elements: &[ElementNode]) -> (i32, i32) {
     elements
         .iter()
         .map(|element| {
-            (
-                element.cx * 2 + element.width,
-                element.cy * 2 + element.height,
-            )
+            let right = element.cx.saturating_add(element.width.max(0) / 2);
+            let bottom = element.cy.saturating_add(element.height.max(0) / 2);
+            (right, bottom)
         })
         .fold((0, 0), |(w, h), (ew, eh)| (w.max(ew), h.max(eh)))
 }

@@ -545,9 +545,9 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::AssistantConfirmRequest(prompt) => {
             stores.app.write().assistant.apply_confirm(Some(prompt));
         }
-        // Annotations are painted by the Android overlay, which receives the
-        // same host request, so the in-app state has nothing to track.
-        DaemonBody::AssistantDraw(_) => {}
+        DaemonBody::AssistantDraw(items) => {
+            stores.app.write().assistant.apply_draw(items);
+        }
         other => apply_phase4_frame(other, stores),
     }
 }

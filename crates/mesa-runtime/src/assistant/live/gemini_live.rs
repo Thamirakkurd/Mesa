@@ -38,6 +38,7 @@ pub fn setup_frame(model: &str, system_prompt: &str) -> Value {
                 "speech_config": { "voice_config": { "prebuilt_voice_config": { "voice_name": "Aoede" } } },
             },
             "system_instruction": { "parts": [{ "text": system_prompt }] },
+            "input_audio_transcription": {},
             "tools": [{ "function_declarations": tools }],
         }
     })
@@ -217,6 +218,15 @@ impl GeminiLive {
         redact(&endpoint(&self.api_key, &self.model))
     }
 
+    fn write_setup(&mut self, frame: Value) -> Result<(), String> {
+        let socket = self.socket.as_ref().ok_or("live socket is not connected")?;
+        if socket.send_setup_text(frame.to_string()) {
+            Ok(())
+        } else {
+            Err("live writer is gone".to_owned())
+        }
+    }
+
     fn write(&mut self, frame: Value) -> Result<(), String> {
         let socket = self.socket.as_ref().ok_or("live socket is not connected")?;
         if !socket.is_ready() {
@@ -247,6 +257,10 @@ impl GeminiLive {
             // The server will close: gate writes until the resume handshake.
             socket.set_ready(false);
         }
+        if socket.is_closed() {
+            socket.set_ready(false);
+            self.events.push(LiveEvent::Closed);
+        }
     }
 }
 
@@ -273,7 +287,7 @@ impl LiveBackend for GeminiLive {
             let socket = LiveSocket::connect(&url, &[]).await?;
             socket.set_ready(false);
             self.socket = Some(socket);
-            self.write(setup_frame(&self.model, &self.system_prompt))?;
+            self.write_setup(setup_frame(&self.model, &self.system_prompt))?;
             Ok(())
         })
     }

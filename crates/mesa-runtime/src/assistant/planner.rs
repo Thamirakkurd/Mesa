@@ -9,12 +9,11 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
-use mesa_core::assistant::draw::DrawBudget;
+use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawBudget, DrawCmd, DrawKind};
 use mesa_core::assistant::safety::{assess_command, SafetyAction, SafetyState};
 use mesa_core::assistant::stream_guard::StreamGuard;
 use mesa_core::assistant::ElementNode;
-use mesa_proto::{AssistantMode, AssistantStatus};
-use tokio::sync::mpsc;
+use mesa_proto::{AssistantDrawItem, AssistantMode, AssistantStatus};
 use tokio_util::sync::CancellationToken;
 
 use crate::assistant::frame_ring::{FrameRing, ScreenFrame};
@@ -38,8 +37,10 @@ pub const SETTLE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Identical turns in a row before we warn, then stop.
 const STREAK_WARN: u32 = 2;
 const STREAK_STOP: u32 = 3;
-/// Lines that may queue while the model is still streaming.
-const LINE_QUEUE: usize = 64;
+/// Maximum lines accumulated from one model reply.
+const MAX_REPLY_LINES: usize = 256;
+/// Maximum total characters accumulated from one model reply.
+const MAX_REPLY_CHARS: usize = 64 * 1024;
 
 /// Where planner output goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,8 @@ pub enum PlannerEvent {
     /// The model's answer as plain prose, already cleaned: it is shown in the
     /// transcript so a reply without `say`/`done` still lands in `Recent`.
     Reply(String),
+    /// Overlay annotations accepted by safety and draw budget.
+    Draw(Vec<AssistantDrawItem>),
     /// The run ended for this reason.
     Finished(String),
 }
@@ -115,6 +118,19 @@ pub trait PlannerModel: Send + Sync {
         prompt: String,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>>;
+
+    /// Stream one reply with an optional fresh screen frame attached.
+    ///
+    /// Text-only models and test fakes inherit the default, which ignores the
+    /// frame and delegates to [`Self::stream`].
+    fn stream_with_frame<'a>(
+        &'a self,
+        prompt: String,
+        _frame: Option<ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.stream(prompt, on_delta)
+    }
 }
 
 // A boxed model is still a model: the planner is generic over the trait and
@@ -126,6 +142,15 @@ impl PlannerModel for Box<dyn PlannerModel> {
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         (**self).stream(prompt, on_delta)
+    }
+
+    fn stream_with_frame<'a>(
+        &'a self,
+        prompt: String,
+        frame: Option<ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        (**self).stream_with_frame(prompt, frame, on_delta)
     }
 }
 
@@ -154,7 +179,7 @@ impl PlannerContext<'_> {
     /// Never waits: a missing frame only means the turn is planned from the
     /// numbered UI tree.
     pub fn screen_frame(&self) -> Option<ScreenFrame> {
-        self.ring.and_then(FrameRing::newest)
+        self.ring.and_then(FrameRing::newest_if_fresh)
     }
 }
 
@@ -169,12 +194,15 @@ pub struct PlannerState {
     /// Cleared when the provider rejects images: the rest of the run then
     /// works from the numbered UI tree alone instead of failing every turn.
     supports_vision: bool,
+    /// Whether ordinary confirmation prompts are enabled for this run.
+    pub confirmations_enabled: bool,
 }
 
 impl PlannerState {
     pub fn new() -> Self {
         Self {
             supports_vision: true,
+            confirmations_enabled: true,
             ..Self::default()
         }
     }
@@ -183,8 +211,16 @@ impl PlannerState {
     pub fn with_vision(supports_vision: bool) -> Self {
         Self {
             supports_vision,
+            confirmations_enabled: true,
             ..Self::default()
         }
+    }
+
+    /// Reset per-task counters while keeping session-wide safety/vision state.
+    pub fn reset_for_task(&mut self) {
+        self.last_turn.clear();
+        self.streak = 0;
+        self.budget.new_turn();
     }
 
     /// Whether this run may still send screenshots to the model.
@@ -237,10 +273,15 @@ impl LineBuffer {
     }
 }
 
-/// The per-turn instruction block.
-fn describe_screen(grounder: &Grounder, activity: &str, ctx: &PlannerContext<'_>) -> String {
+/// The per-turn instruction block. Only claims a screenshot is attached when
+/// `attached_frame` will actually be sent to the model.
+fn describe_screen(
+    grounder: &Grounder,
+    activity: &str,
+    attached_frame: Option<&ScreenFrame>,
+) -> String {
     let mut out = format!("activity: {activity}\n");
-    if let Some(frame) = ctx.screen_frame() {
+    if let Some(frame) = attached_frame {
         out.push_str(&format!(
             "screenshot: attached ({}x{})\n",
             frame.width, frame.height
@@ -480,11 +521,16 @@ pub async fn run_planner(
         let activity = ctx.device.activity().await;
         let elements = ctx.device.elements().await;
         state.grounder.update(&activity, elements);
-        let screen = describe_screen(&state.grounder, &activity, &ctx);
+        let attached_frame = if state.supports_vision() && ctx.device.accepts_vision() {
+            ctx.screen_frame()
+        } else {
+            None
+        };
+        let had_frame = attached_frame.is_some();
+        let screen = describe_screen(&state.grounder, &activity, attached_frame.as_ref());
         log::info!(
-            "assistant: turn {turn} elements={} has_frame={}",
+            "assistant: turn {turn} elements={} has_frame={had_frame}",
             state.grounder.elements().len(),
-            ctx.screen_frame().is_some()
         );
         let prompt = build_prompt(
             ctx.mode,
@@ -496,19 +542,19 @@ pub async fn run_planner(
         );
         feedback.clear();
         let seq_before = ctx.device.frame_seq();
-        let turn_reply = match stream_turn(&ctx, prompt.clone(), on_event).await {
+        let turn_reply = match stream_turn(&ctx, prompt.clone(), attached_frame, on_event).await {
             Ok(reply) => reply,
-            // A text-only model rejects the screenshot with a 400. Retry the
-            // same turn without it, remember that for the rest of the run, and
-            // keep going instead of ending the session.
-            Err(err) if state.supports_vision() && looks_like_image_rejection(&err) => {
+            // Only retry as text-only when an image was actually attached and
+            // the provider credibly rejected the image (never on 401/403/429/5xx).
+            Err(err) if had_frame && state.supports_vision() && looks_like_image_rejection(&err) => {
                 state.disable_vision();
                 on_event(PlannerEvent::Notice(
                     "This model cannot see images; switching to the UI tree.".to_owned(),
                 ));
+                let text_screen = describe_screen(&state.grounder, &activity, None);
                 let retry =
-                    build_prompt(ctx.mode, turn, &screen, false, &feedback, &[task.clone()]);
-                match stream_turn(&ctx, retry, on_event).await {
+                    build_prompt(ctx.mode, turn, &text_screen, false, &feedback, &[task.clone()]);
+                match stream_turn(&ctx, retry, None, on_event).await {
                     Ok(reply) => reply,
                     Err(err) => {
                         on_event(PlannerEvent::Finished(format!("model error: {err}")));
@@ -528,7 +574,7 @@ pub async fn run_planner(
         // A reply with no command line at all is prose: treat it as the final
         // answer instead of looping until the turn limit. The text is already
         // in the transcript through `stream_turn`.
-        if !has_command_lines(&lines) {
+        if !has_command_lines_for(&lines, ctx.width, ctx.height) {
             log::info!(
                 "assistant: turn {turn} finished status=Listening cmds=0 reply_len={reply_len}"
             );
@@ -568,13 +614,6 @@ pub async fn run_planner(
             }
             TurnResult::Continue(note) => {
                 feedback.push_str(&note);
-                // A task queued while this turn ran replaces the current one.
-                // Taken only when the turn continues: a finished task leaves
-                // it in the queue for the next run instead of losing it.
-                if let Some(next) = crate::assistant::take_user_text() {
-                    on_event(PlannerEvent::UserText(next.clone()));
-                    task = next;
-                }
             }
             TurnResult::Denied => {
                 let count = state.safety.record_denial();
@@ -625,43 +664,65 @@ struct TurnReply {
     reply_len: usize,
 }
 
-/// Stream one model reply, returning its command lines.
+/// Stream one model reply, accumulating lines safely with explicit bounds.
 async fn stream_turn(
     ctx: &PlannerContext<'_>,
     prompt: String,
+    frame: Option<ScreenFrame>,
     on_event: &mut (dyn FnMut(PlannerEvent) + Send),
 ) -> Result<TurnReply, String> {
-    let (tx, mut rx) = mpsc::channel::<String>(LINE_QUEUE);
     let mut buffer = LineBuffer::default();
     let mut guard = StreamGuard::new();
     let mut spoken = String::new();
-    let mut collected = Vec::new();
+    let mut collected: Vec<String> = Vec::new();
+    let mut overflowed = false;
     let stream_result = {
         let mut on_delta = |chunk: &str| {
+            if overflowed {
+                return;
+            }
             let text = guard.feed_plain(chunk);
+            if spoken.len().saturating_add(text.len()) > MAX_REPLY_CHARS {
+                overflowed = true;
+                return;
+            }
             spoken.push_str(&text);
             for line in buffer.push(&text) {
-                let _ = tx.try_send(line);
+                if collected.len() >= MAX_REPLY_LINES {
+                    overflowed = true;
+                    break;
+                }
+                collected.push(line);
             }
         };
-        ctx.model.stream(prompt, &mut on_delta).await
+        ctx.model
+            .stream_with_frame(prompt, frame, &mut on_delta)
+            .await
     };
+    if overflowed {
+        return Err(format!(
+            "Model reply exceeded safety limit ({MAX_REPLY_LINES} lines / {MAX_REPLY_CHARS} bytes)"
+        ));
+    }
     if let Some(rest) = buffer.finish() {
-        let _ = tx.try_send(rest);
+        if collected.len() >= MAX_REPLY_LINES {
+            return Err(format!(
+                "Model reply exceeded safety limit ({MAX_REPLY_LINES} lines)"
+            ));
+        }
+        collected.push(rest);
     }
-    drop(tx);
-    while let Some(line) = rx.recv().await {
-        collected.push(line);
-    }
+    // Never publish a partial answer after a transport/provider failure.
+    stream_result?;
     // A reply with no command lines is prose: it reaches the transcript as
-    // the final answer instead of being lost. Replies that do contain `say` /
-    // `done` report those lines individually, so nothing is duplicated.
+    // the final answer instead of being lost. Replies that do contain parsed
+    // commands report those lines individually, so nothing is duplicated.
     let reply = clean_reply(&spoken);
     let reply_len = reply.len();
-    if !reply.is_empty() && !has_command_lines(&collected) {
+    if !reply.is_empty() && !has_command_lines_for(&collected, ctx.width, ctx.height) {
         on_event(PlannerEvent::Reply(reply));
     }
-    stream_result.map(|()| TurnReply {
+    Ok(TurnReply {
         lines: collected,
         reply_len,
     })
@@ -677,20 +738,71 @@ fn clean_reply(text: &str) -> String {
     body.trim().to_owned()
 }
 
-/// Whether a turn's lines contain at least one real command.
+/// Whether a turn's lines contain at least one valid parsed command.
 ///
-/// Blank lines and plain prose do not count: a reply with none of them is an
-/// answer, not an unfinished plan.
+/// Reuses [`parse_command_line`] so every declared verb and alias is handled
+/// identically and ordinary prose never masquerades as a command.
 fn has_command_lines(lines: &[String]) -> bool {
+    has_command_lines_for(lines, 1080, 2400)
+}
+
+fn has_command_lines_for(lines: &[String], width: i32, height: i32) -> bool {
     lines.iter().any(|line| {
-        let line = line.trim();
-        !line.is_empty()
-            && [
-                "tap ", "open ", "say ", "done ", "type ", "scroll ", "back", "key ",
-            ]
-            .iter()
-            .any(|verb| line.starts_with(verb))
+        let trimmed = line.trim();
+        !trimmed.is_empty()
+            && matches!(
+                parse_command_line(trimmed, width, height, CoordSpace::Pixels),
+                Ok(Some(_))
+            )
     })
+}
+
+/// Shared conversion from a parsed [`DrawCmd`] into the wire overlay item.
+///
+/// Used by both the Planner and Live tool runners so both surfaces validate,
+/// anchor and format annotations identically.
+pub fn draw_cmd_to_item(cmd: &DrawCmd, (x, y): (i32, i32)) -> AssistantDrawItem {
+    let mut item = AssistantDrawItem {
+        id: cmd
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("draw-{}", mesa_core::now_ms())),
+        x,
+        y,
+        text: cmd.text.clone(),
+        color: cmd.color.clone(),
+        keep: cmd.keep,
+        ..AssistantDrawItem::default()
+    };
+    match &cmd.kind {
+        DrawKind::Box { w, h } => {
+            item.kind = "box".to_owned();
+            item.w = *w;
+            item.h = *h;
+        }
+        DrawKind::Circle { r } => {
+            item.kind = "circle".to_owned();
+            item.r = *r;
+        }
+        DrawKind::Arrow { x2, y2 } => {
+            item.kind = "arrow".to_owned();
+            item.x2 = *x2;
+            item.y2 = *y2;
+        }
+        DrawKind::Step { n } => {
+            item.kind = "step".to_owned();
+            item.step = *n;
+        }
+        DrawKind::Label => item.kind = "label".to_owned(),
+        DrawKind::Card => item.kind = "card".to_owned(),
+        DrawKind::Answer => item.kind = "answer".to_owned(),
+        DrawKind::Erase { id } => {
+            item.kind = "erase".to_owned();
+            item.id = id.clone();
+        }
+        DrawKind::Clear => item.kind = "clear".to_owned(),
+    }
+    item
 }
 
 /// What the dock says when a run ends back at Listening without a summary.
@@ -743,7 +855,6 @@ async fn dispatch_lines(
             continue;
         }
         if let AssistantCmd::Say { text } = &cmd {
-            on_event(PlannerEvent::Reply(text.clone()));
             on_event(PlannerEvent::Say(text.clone()));
             continue;
         }
@@ -756,24 +867,45 @@ async fn dispatch_lines(
                 ));
                 continue;
             }
-            on_event(PlannerEvent::Reply(summary.clone()));
             on_event(PlannerEvent::Done(summary.clone()));
             return TurnResult::Done;
         }
         if let AssistantCmd::Draw(draw) = &cmd {
-            if let Err(err) = state.budget.check(draw, 0) {
-                on_event(PlannerEvent::Notice(err));
+            if draw.has_user_text() && asks_for_secret(&draw.text) {
+                on_event(PlannerEvent::Notice(
+                    "I won't show that: it looks like a credential".to_owned(),
+                ));
+                continue;
             }
+            if let Err(err) = state.budget.check(draw, mesa_core::now_ms()) {
+                on_event(PlannerEvent::Notice(err));
+                continue;
+            }
+            let anchor = match draw.anchor {
+                Some(DrawAnchor::Element { index }) => {
+                    match state.grounder.by_index(index) {
+                        Some(el) => (el.cx, el.cy),
+                        None => {
+                            on_event(PlannerEvent::Notice(format!(
+                                "draw skipped: element #{index} is not on screen"
+                            )));
+                            continue;
+                        }
+                    }
+                }
+                _ => (0, 0),
+            };
+            on_event(PlannerEvent::Draw(vec![draw_cmd_to_item(draw, anchor)]));
             continue;
         }
         let target = match &cmd {
-            AssistantCmd::TapElement { index } | AssistantCmd::LongPressElement { index, .. } => {
-                state.grounder.by_index(*index).cloned()
-            }
+            AssistantCmd::TapElement { index }
+            | AssistantCmd::LongPressElement { index, .. }
+            | AssistantCmd::TypeElement { index, .. } => state.grounder.by_index(*index).cloned(),
             AssistantCmd::TapTarget { target: name } => state.grounder.by_target(name),
             _ => None,
         };
-        let verdict = assess_command(&cmd, target.as_ref(), None, true);
+        let verdict = assess_command(&cmd, target.as_ref(), None, state.confirmations_enabled);
         match verdict.action {
             SafetyAction::Deny => {
                 on_event(PlannerEvent::Notice(format!("denied: {}", verdict.reason)));
@@ -800,13 +932,71 @@ async fn dispatch_lines(
         if ctx.mode == AssistantMode::DryRun {
             continue;
         }
+        // Resolve element/target commands to concrete verified coordinates
+        // before handing them to `device.execute`.
+        let exec_cmds: Vec<AssistantCmd> = match &cmd {
+            AssistantCmd::TapElement { index } => match target.as_ref() {
+                Some(el) => vec![AssistantCmd::Tap { x: el.cx, y: el.cy }],
+                None => {
+                    let msg = format!("Element #{index} is not on screen");
+                    note.push_str(&format!("{msg}\n"));
+                    on_event(PlannerEvent::Notice(msg));
+                    continue;
+                }
+            },
+            AssistantCmd::TapTarget { target: name } => match target.as_ref() {
+                Some(el) => vec![AssistantCmd::Tap { x: el.cx, y: el.cy }],
+                None => {
+                    let msg = format!("Could not find {name:?} on screen");
+                    note.push_str(&format!("{msg}\n"));
+                    on_event(PlannerEvent::Notice(msg));
+                    continue;
+                }
+            },
+            AssistantCmd::LongPressElement { index, duration_ms } => match target.as_ref() {
+                Some(el) => vec![AssistantCmd::LongPress {
+                    x: el.cx,
+                    y: el.cy,
+                    duration_ms: *duration_ms,
+                }],
+                None => {
+                    let msg = format!("Element #{index} is not on screen");
+                    note.push_str(&format!("{msg}\n"));
+                    on_event(PlannerEvent::Notice(msg));
+                    continue;
+                }
+            },
+            AssistantCmd::TypeElement { index, text } => match target.as_ref() {
+                Some(el) => vec![
+                    AssistantCmd::Tap { x: el.cx, y: el.cy },
+                    AssistantCmd::TypeText { text: text.clone() },
+                ],
+                None => {
+                    let msg = format!("Input element #{index} is not on screen");
+                    note.push_str(&format!("{msg}\n"));
+                    on_event(PlannerEvent::Notice(msg));
+                    continue;
+                }
+            },
+            other => vec![other.clone()],
+        };
         acted = true;
         let canonical = cmd.to_canonical();
-        match ctx.device.execute(cmd).await {
+        // Record the pre-action frame sequence BEFORE executing so a fast
+        // screen change during execution is still detected by settle polling.
+        let seq_before_action = ctx.device.frame_seq();
+        let mut outcome = ExecOutcome::Executed;
+        for step_cmd in exec_cmds {
+            outcome = ctx.device.execute(step_cmd).await;
+            if !matches!(outcome, ExecOutcome::Executed) {
+                break;
+            }
+        }
+        match outcome {
             ExecOutcome::Executed => {
+                // Settle: wait for the screen to react relative to pre-action seq.
+                let changed = ctx.device.wait_screen_change(seq_before_action).await;
                 last_seq = ctx.device.frame_seq();
-                // Settle: wait for the screen to react before the next line.
-                let changed = ctx.device.wait_screen_change(last_seq).await;
                 no_change = !changed;
                 if !changed {
                     note.push_str("The screen did not change after the last action.\n");

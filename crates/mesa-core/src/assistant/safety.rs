@@ -422,14 +422,19 @@ pub fn assess_pilot_tool(tool_name: &str, package: Option<&str>) -> SafetyVerdic
 }
 
 /// Phrases that mean "stop what you are doing".
-const SPOKEN_STOPS: [&str; 22] = [
+const SPOKEN_STOPS: [&str; 27] = [
     "stop",
     "stop it",
+    "stop that",
     "cancel",
+    "cancel that",
     "abort",
     "freeze",
     "halt",
     "stop everything",
+    "never mind",
+    "nevermind",
+    "forget it",
     "توقف",
     "قف",
     "الغي",
@@ -447,13 +452,13 @@ const SPOKEN_STOPS: [&str; 22] = [
     "پارێزە",
 ];
 
-/// Whether a spoken/typed utterance is a stop command.
+/// Whether a spoken/typed utterance is an exact stop command (multilingual).
 pub fn is_spoken_stop(text: &str) -> bool {
-    let trimmed = text.trim().to_lowercase();
-    let cleaned = trimmed
+    let cleaned = normalize_for_match(text);
+    let stripped = cleaned
         .trim_end_matches(['.', ',', '!', '?', '۔', '،'])
         .trim();
-    SPOKEN_STOPS.contains(&cleaned)
+    SPOKEN_STOPS.contains(&stripped)
 }
 
 #[cfg(test)]

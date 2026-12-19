@@ -180,6 +180,12 @@ pub enum ConvCmd {
         key: String,
         value: Option<String>,
     },
+    /// Persist one `app_meta` string setting and confirm success or error.
+    SetMetaAck {
+        key: String,
+        value: Option<String>,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
     /// Read one `app_meta` string setting.
     GetMeta {
         key: String,
@@ -414,6 +420,12 @@ fn handle_conv_mcp<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         }
         ConvCmd::SetMeta { key, value } => {
             log_err("meta save", store.set_meta(&key, value.as_deref()));
+        }
+        ConvCmd::SetMetaAck { key, value, reply } => {
+            let result = store.set_meta(&key, value.as_deref());
+            if reply.send(result).is_err() {
+                log::debug!("meta ack receiver was dropped");
+            }
         }
         other => handle_conv_checkpoints(store, other),
     }

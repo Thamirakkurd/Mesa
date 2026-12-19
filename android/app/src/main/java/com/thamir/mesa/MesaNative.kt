@@ -126,6 +126,15 @@ object MesaNative {
     @JvmStatic
     external fun nativeAssistantText(text: String): Boolean
 
+    /** Report real Android microphone/AudioRecord state directly to the daemon actor. */
+    @JvmStatic
+    external fun nativeAssistantAudioState(
+        runId: Long,
+        requestId: Long,
+        state: String,
+        message: String,
+    )
+
     /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
     @JvmStatic
     external fun nativeStopSessions(): Int

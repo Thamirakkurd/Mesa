@@ -92,17 +92,60 @@ object AssistantAudioShim {
                 enabled = true
             }
         }
-        recorder.startRecording()
+        try {
+            recorder.startRecording()
+        } catch (err: Exception) {
+            Log.w(TAG, "startRecording failed: ${err.javaClass.simpleName}")
+            recorder.release()
+            record = null
+            capturing.set(false)
+            return false
+        }
+        if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            Log.w(TAG, "AudioRecord did not enter RECORDSTATE_RECORDING")
+            recorder.release()
+            record = null
+            capturing.set(false)
+            return false
+        }
         startPlayback()
         val thread = Thread {
             val buffer = ByteArray(chunkBytes)
+            var zeroReads = 0
             try {
                 while (capturing.get()) {
                     val read = recorder.read(buffer, 0, buffer.size)
-                    if (read <= 0) continue
-                    // Rust returns false once the assistant stopped.
-                    if (!MesaNative.nativeAssistantAudioIn(buffer.copyOf(read))) {
-                        capturing.set(false)
+                    when {
+                        read > 0 -> {
+                            zeroReads = 0
+                            // Rust returns false once the assistant stopped or rejected audio.
+                            if (!MesaNative.nativeAssistantAudioIn(buffer.copyOf(read))) {
+                                capturing.set(false)
+                            }
+                        }
+                        read == 0 -> {
+                            zeroReads += 1
+                            if (zeroReads >= 50) {
+                                Log.w(TAG, "AudioRecord returned 50 consecutive empty reads; stopping")
+                                MesaNative.nativeAssistantAudioState(
+                                    0L,
+                                    0L,
+                                    "read_failed",
+                                    "AudioRecord returned 50 consecutive empty reads",
+                                )
+                                capturing.set(false)
+                            }
+                        }
+                        else -> {
+                            Log.w(TAG, "AudioRecord read error code=$read; stopping")
+                            MesaNative.nativeAssistantAudioState(
+                                0L,
+                                0L,
+                                "read_failed",
+                                "AudioRecord read error (code $read)",
+                            )
+                            capturing.set(false)
+                        }
                     }
                 }
             } catch (err: Exception) {
@@ -129,7 +172,7 @@ object AssistantAudioShim {
             AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )

@@ -128,7 +128,15 @@ fn match_scroll(text: &str, has_recent_scroll: bool) -> Option<InstantMatch> {
 }
 
 fn match_open(text: &str) -> Option<InstantMatch> {
-    let rest = text.strip_prefix("open ")?.trim();
+    let raw_rest = text.strip_prefix("open ")?.trim();
+    let rest = if let Some(inner) = raw_rest.strip_prefix('"') {
+        inner.strip_suffix('"')?.trim()
+    } else if raw_rest.contains('"') {
+        // Reject malformed/unbalanced quotes safely.
+        return None;
+    } else {
+        raw_rest
+    };
     let words: Vec<&str> = rest.split_whitespace().collect();
     if words.is_empty() || words.len() > 4 {
         return None;

@@ -284,6 +284,19 @@ impl GeminiDuplex {
         session
     }
 
+    /// Write an initial handshake or reconnect frame bypassing the readiness gate.
+    fn write_setup(&mut self, frame: Value) -> Result<(), String> {
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or("duplex socket is not connected")?;
+        if socket.send_setup_text(frame.to_string()) {
+            Ok(())
+        } else {
+            Err("duplex writer is gone".to_owned())
+        }
+    }
+
     /// Write one JSON frame if the socket is ready.
     fn write(&mut self, frame: Value) -> Result<(), String> {
         let socket = self
@@ -316,11 +329,15 @@ impl GeminiDuplex {
             if requires_reconnection(&value) {
                 // Clear readiness BEFORE anything else touches the socket.
                 socket.set_ready(false);
-                if socket.send_text(reconnect_frame().to_string()) {
+                if socket.send_setup_text(reconnect_frame().to_string()) {
                     self.events.push(LiveEvent::Activity { active: false });
                 }
             }
             self.events.extend(parse_server_frame(&value));
+        }
+        if socket.is_closed() {
+            socket.set_ready(false);
+            self.events.push(LiveEvent::Closed);
         }
     }
 
@@ -396,7 +413,7 @@ impl LiveBackend for GeminiDuplex {
             // Not ready yet: the handshake answer must arrive first.
             socket.set_ready(false);
             self.socket = Some(socket);
-            self.write(handshake_frame(&self.config))?;
+            self.write_setup(handshake_frame(&self.config))?;
             Ok(())
         })
     }

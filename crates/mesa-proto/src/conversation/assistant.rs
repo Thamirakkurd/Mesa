@@ -194,7 +194,7 @@ pub fn required_disclosed_providers(
 ) -> Vec<String> {
     let mut required = Vec::new();
     let mut push = |vendor: &str| {
-        if vendor != "local" && !required.iter().any(|seen| seen == vendor) {
+        if !vendor.is_empty() && vendor != "local" && !required.iter().any(|seen| seen == vendor) {
             required.push(vendor.to_owned());
         }
     };
@@ -254,11 +254,15 @@ pub struct AssistantDrawItem {
 
 impl AssistantDrawItem {
     /// The tab-separated line `AssistantDrawOverlay` parses.
+    ///
+    /// Tabs and newlines inside text/id fields are replaced with spaces so
+    /// untrusted labels can never corrupt the flat 13-field wire format.
     pub fn to_wire_line(&self) -> String {
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
         format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            self.id,
-            self.kind,
+            clean(&self.id),
+            clean(&self.kind),
             self.x,
             self.y,
             self.w,
@@ -267,9 +271,9 @@ impl AssistantDrawItem {
             self.y2,
             self.r,
             self.step,
-            self.color,
+            clean(&self.color),
             u8::from(self.keep),
-            self.text,
+            clean(&self.text),
         )
     }
 }

@@ -422,6 +422,48 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantConfirm(
     }
 }
 
+/// Report real Android microphone / AudioRecord state directly to the session actor.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantAudioState(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    run_id: jlong,
+    request_id: jlong,
+    state: JString<'_>,
+    message: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let state = match text(&mut env, &state) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        let message = match text(&mut env, &message) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        if let Some(daemon) = global::current() {
+            daemon.assistant_audio_state(
+                run_id.max(0) as u64,
+                request_id.max(0) as u64,
+                state,
+                message,
+            );
+        }
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativeAssistantAudioState failed: {err}"),
+        Err(_) => log::error!("nativeAssistantAudioState panicked"),
+    }
+}
+
 /// Text typed or dictated in the floating dock; forwarded to the assistant.
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantText(

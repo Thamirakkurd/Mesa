@@ -12,7 +12,7 @@ use mesa_core::assistant::safety::is_spoken_stop;
 use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use super::traits::{is_voiced_pcm16, LiveBackend, LiveEvent};
+use super::traits::{LiveBackend, LiveEvent};
 
 /// How many tool call ids are remembered for de-duplication.
 pub const CALL_ID_CACHE: usize = 64;
@@ -123,11 +123,12 @@ impl<B: LiveBackend + 'static, T: LiveTools + 'static> LiveAgent<B, T> {
         }
     }
 
-    /// Run the three pumps until cancelled or the backend closes.
+    /// Run the four pumps (audio, frames, text, events) until cancelled or closed.
     pub fn spawn(
         self,
         audio: mpsc::Receiver<Vec<u8>>,
         frames: mpsc::Receiver<(Vec<u8>, u32, u32)>,
+        text: mpsc::Receiver<String>,
     ) -> AgentHandles {
         let cancel = self.cancel.clone();
         let actions = self.actions.clone();
@@ -135,10 +136,12 @@ impl<B: LiveBackend + 'static, T: LiveTools + 'static> LiveAgent<B, T> {
         let join = tokio::spawn(async move {
             let audio_pump = self.audio_pump(audio);
             let frame_pump = self.frame_pump(frames);
+            let text_pump = self.text_pump(text);
             let event_pump = self.event_pump();
             tokio::select! {
                 () = audio_pump => {}
                 () = frame_pump => {}
+                () = text_pump => {}
                 () = event_pump => {}
                 () = cancel.cancelled() => {}
             }
@@ -150,18 +153,49 @@ impl<B: LiveBackend + 'static, T: LiveTools + 'static> LiveAgent<B, T> {
         }
     }
 
-    /// Feed microphone audio to the backend.
+    /// Feed microphone audio (including silence needed for backend VAD endpointing).
     async fn audio_pump(&self, mut audio: mpsc::Receiver<Vec<u8>>) {
         while let Some(pcm) = audio.recv().await {
             if self.cancel.is_cancelled() {
                 return;
             }
-            let voiced = is_voiced_pcm16(&pcm, 300);
-            if voiced {
-                let mut backend = self.backend.lock().await;
-                if backend.send_audio(pcm).await.is_err() {
-                    return;
-                }
+            if pcm.is_empty() {
+                continue;
+            }
+            let mut backend = self.backend.lock().await;
+            if let Err(err) = backend.send_audio(pcm).await {
+                let _ = self
+                    .actions
+                    .send(AgentAction::Transcript {
+                        role: "system",
+                        text: format!("Live audio error: {err}"),
+                    })
+                    .await;
+                return;
+            }
+        }
+    }
+
+    /// Forward typed tasks straight to the live backend.
+    async fn text_pump(&self, mut text: mpsc::Receiver<String>) {
+        while let Some(msg) = text.recv().await {
+            if self.cancel.is_cancelled() {
+                return;
+            }
+            let trimmed = msg.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut backend = self.backend.lock().await;
+            if let Err(err) = backend.send_text(trimmed.to_owned()).await {
+                let _ = self
+                    .actions
+                    .send(AgentAction::Transcript {
+                        role: "system",
+                        text: format!("Live text error: {err}"),
+                    })
+                    .await;
+                return;
             }
         }
     }
@@ -239,19 +273,34 @@ impl<B: LiveBackend + 'static, T: LiveTools + 'static> LiveAgent<B, T> {
                 if !self.calls.lock().await.insert(&call_id) {
                     return true;
                 }
-                if self.flags.lock().await.heard_stop {
+                if self.flags.lock().await.heard_stop || self.cancel.is_cancelled() {
                     return true;
                 }
-                let output = self.tools.run(name, args).await;
-                let mut backend = self.backend.lock().await;
-                let _ = backend
-                    .send_tool_result(call_id.clone(), output.clone())
-                    .await;
-                drop(backend);
-                let _ = self
-                    .actions
-                    .send(AgentAction::ToolResult { call_id, output })
-                    .await;
+                // Run tool execution on its own task so Stop, SpokenStop,
+                // Interrupted and Close stay responsive during long actions.
+                let tools = Arc::clone(&self.tools);
+                let backend = Arc::clone(&self.backend);
+                let actions = self.actions.clone();
+                let cancel = self.cancel.clone();
+                let flags = Arc::clone(&self.flags);
+                tokio::spawn(async move {
+                    let output = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return,
+                        out = tools.run(name, args) => out,
+                    };
+                    if cancel.is_cancelled() || flags.lock().await.heard_stop {
+                        return;
+                    }
+                    let mut guard = backend.lock().await;
+                    let _ = guard
+                        .send_tool_result(call_id.clone(), output.clone())
+                        .await;
+                    drop(guard);
+                    let _ = actions
+                        .send(AgentAction::ToolResult { call_id, output })
+                        .await;
+                });
             }
             LiveEvent::ToolCancel { .. } | LiveEvent::Interrupted => {
                 let _ = self.actions.send(AgentAction::FlushAudio).await;

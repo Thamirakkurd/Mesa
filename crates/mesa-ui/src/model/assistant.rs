@@ -6,7 +6,7 @@
 
 use mesa_proto::{
     AppSnapshot, AssistantBackendKind, AssistantCaptureSource, AssistantConfirmPrompt,
-    AssistantMode, AssistantSettings, AssistantStatus,
+    AssistantDrawItem, AssistantMode, AssistantSettings, AssistantStatus,
 };
 
 /// Transcript entries kept in memory.
@@ -22,6 +22,8 @@ pub struct AssistantUiState {
     pub settings: AssistantSettings,
     pub transcript: Vec<TranscriptEntry>,
     pub confirm: Option<AssistantConfirmPrompt>,
+    /// Active overlay annotations synced from the daemon.
+    pub draws: Vec<AssistantDrawItem>,
     /// Whether the disclosure sheet is open.
     pub disclosure_open: bool,
 }
@@ -47,16 +49,40 @@ impl AssistantUiState {
         self.settings = settings;
     }
 
-    /// Apply one transcript entry, keeping the last [`MAX_TRANSCRIPT`].
+    /// Apply one transcript entry, collapsing adjacent duplicate replays.
     pub fn apply_transcript(&mut self, role: String, text: String, final_turn: bool) {
         if text.is_empty() {
             return;
         }
         let _ = final_turn;
+        if self
+            .transcript
+            .last()
+            .is_some_and(|(last_role, last_text)| last_role == &role && last_text == &text)
+        {
+            return;
+        }
         self.transcript.push((role, text));
         if self.transcript.len() > MAX_TRANSCRIPT {
             let extra = self.transcript.len() - MAX_TRANSCRIPT;
             self.transcript.drain(0..extra);
+        }
+    }
+
+    /// Update active overlay annotations (empty list clears all).
+    pub fn apply_draw(&mut self, items: Vec<AssistantDrawItem>) {
+        if items.is_empty() {
+            self.draws.clear();
+            return;
+        }
+        for item in items {
+            if item.kind == "clear" {
+                self.draws.clear();
+            } else if item.kind == "erase" {
+                self.draws.retain(|existing| existing.id != item.id);
+            } else {
+                self.draws.push(item);
+            }
         }
     }
 
@@ -105,6 +131,33 @@ impl AssistantUiState {
             AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
         };
         self.settings.capture_source
+    }
+
+    /// Whether a model ID is eligible for Assistant chat/planning.
+    ///
+    /// Excludes non-chat endpoints (embeddings, reranking, moderation, speech
+    /// synthesis/recognition, image generation) conservatively so valid custom
+    /// chat models are never hidden.
+    pub fn is_assistant_chat_model(model_id: &str) -> bool {
+        let lower = model_id.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        const EXCLUDED: [&str; 12] = [
+            "embedding",
+            "embed-",
+            "rerank",
+            "moderation",
+            "whisper",
+            "dall-e",
+            "imagen",
+            "text-to-speech",
+            "tts-",
+            "-tts",
+            "speech-to-text",
+            "transcribe",
+        ];
+        !EXCLUDED.iter().any(|token| lower.contains(token))
     }
 
     /// Drop a stale error after the user changes Model, Backend or accepts a

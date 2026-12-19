@@ -49,35 +49,9 @@ pub fn is_voiced_pcm16(pcm: &[u8]) -> bool {
     (total / count as f32) / 32768.0 >= VOICED_LEVEL
 }
 
-/// The first spoken word is a stop command ("stop", "cancel that", ...).
+/// Delegate to the single authoritative multilingual exact-utterance detector.
 pub fn is_spoken_stop(text: &str) -> bool {
-    const STOPS: &[&str] = &[
-        "stop",
-        "cancel",
-        "abort",
-        "halt",
-        "stop that",
-        "stop it",
-        "cancel that",
-        "never mind",
-        "nevermind",
-        "forget it",
-    ];
-    let normalized = normalize_words(text);
-    STOPS.contains(&normalized.as_str())
-}
-
-/// Lowercase, strip punctuation, collapse whitespace.
-fn normalize_words(text: &str) -> String {
-    let cleaned: String = text
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect();
-    cleaned
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
+    mesa_core::assistant::safety::is_spoken_stop(text)
 }
 
 /// One in-flight push-to-talk recording.

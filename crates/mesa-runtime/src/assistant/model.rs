@@ -31,6 +31,7 @@ pub struct ProviderPlannerModel {
     adapter: Box<dyn ProviderAdapter>,
     request: GenerationRequest,
     client: reqwest::Client,
+    cancel: CancellationToken,
 }
 
 impl ProviderPlannerModel {
@@ -40,7 +41,56 @@ impl ProviderPlannerModel {
             adapter,
             request,
             client: reqwest::Client::new(),
+            cancel: CancellationToken::new(),
         }
+    }
+
+    /// Bind this model to the active run's cancellation token.
+    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
+    }
+}
+
+/// Extract a bounded, secret-redacted diagnostic message from a non-2xx body.
+fn classify_http_error(status: reqwest::StatusCode, raw_body: &str, api_key: &str) -> String {
+    let category = match status.as_u16() {
+        401 => "Invalid credentials (HTTP 401)",
+        403 => "Permission denied (HTTP 403)",
+        404 => "Model or endpoint not found (HTTP 404)",
+        415 => "Unsupported media type (HTTP 415)",
+        422 => "Invalid request payload (HTTP 422)",
+        429 => "Rate limited (HTTP 429)",
+        400 => "Bad request (HTTP 400)",
+        500..=599 => "Provider server error",
+        _ => "Provider returned error",
+    };
+    // Parse only safe diagnostic fields (`error.message` / `message` / `error`).
+    let extracted = serde_json::from_str::<serde_json::Value>(raw_body)
+        .ok()
+        .and_then(|val| {
+            val.pointer("/error/message")
+                .or_else(|| val.get("message"))
+                .or_else(|| val.get("error"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let mut safe = extracted.trim().to_owned();
+    if !api_key.is_empty() && !safe.is_empty() {
+        safe = safe.replace(api_key, "[REDACTED]");
+    }
+    if safe.len() > 240 {
+        let mut end = 240;
+        while !safe.is_char_boundary(end) {
+            end -= 1;
+        }
+        safe.truncate(end);
+    }
+    if safe.is_empty() {
+        format!("{category} ({})", status.as_u16())
+    } else {
+        format!("{category}: {safe}")
     }
 }
 
@@ -50,46 +100,75 @@ impl PlannerModel for ProviderPlannerModel {
         prompt: String,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
+        self.stream_with_frame(prompt, None, on_delta)
+    }
+
+    fn stream_with_frame<'a>(
+        &'a self,
+        prompt: String,
+        frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let mut request = self.request.clone();
+            let staged_path = match frame {
+                Some(f) => Some(crate::assistant::grounding::stage_frame(f.jpeg, &mut request)?),
+                None => None,
+            };
             // The planner sends the whole instruction each turn.
             request
                 .turns
                 .push(ChatTurn::new(mesa_core::MessageRole::User, prompt));
-            let spec = self
+            let spec_result = self
                 .adapter
                 .build_request(&request)
-                .map_err(|err| format!("planner request rejected: {err}"))?;
+                .map_err(|err| format!("planner request rejected: {err}"));
+            // Remove the staged screenshot immediately after encoding the body,
+            // whether building succeeded or failed.
+            if let Some(path) = staged_path {
+                let _ = std::fs::remove_file(path);
+            }
+            let spec = spec_result?;
             let mut builder = self.client.post(&spec.url).json(&spec.body);
             for (name, value) in &spec.headers {
                 builder = builder.header(name, value);
             }
-            let response = builder
-                .send()
-                .await
-                .map_err(|err| format!("planner request failed: {err}"))?;
+            let response = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => {
+                    return Err("planner request cancelled".to_owned());
+                }
+                res = builder.send() => res.map_err(|err| format!("planner request failed: {err}"))?,
+            };
             if !response.status().is_success() {
-                // Never echo the body: it can contain the key or the prompt.
-                return Err(format!("planner provider returned {}", response.status()));
+                let status = response.status();
+                let bytes = response.bytes().await.unwrap_or_default();
+                let capped = &bytes[..bytes.len().min(2048)];
+                let raw = String::from_utf8_lossy(capped);
+                return Err(classify_http_error(status, &raw, &self.request.api_key));
             }
             let mut source = ReqwestByteStream::new(response);
             let mut parser = self.adapter.parser();
-            // The planner's own cancellation is checked between turns; a
-            // stream that stalls is bounded by the idle timeout.
-            let token = tokio_util::sync::CancellationToken::new();
+            let mut saw_text = false;
             let outcome = pump_sse(
                 &mut source,
                 parser.as_mut(),
-                &token,
+                &self.cancel,
                 IDLE_TIMEOUT,
                 |event| {
                     if let StreamEvent::Text(text) = event {
+                        if !text.is_empty() {
+                            saw_text = true;
+                        }
                         on_delta(&text);
                     }
                 },
             )
             .await;
             match outcome {
+                PumpOutcome::Completed if !saw_text => {
+                    Err("planner provider returned an empty response".to_owned())
+                }
                 PumpOutcome::Completed => Ok(()),
                 PumpOutcome::Cancelled => Err("planner stream cancelled".to_owned()),
                 PumpOutcome::Failed(err) => Err(format!("planner stream failed: {err}")),
@@ -150,6 +229,7 @@ pub struct CliPlannerModel {
     workspace: Option<PathBuf>,
     guest_cwd: Option<String>,
     model: String,
+    cancel: CancellationToken,
     /// Optional availability probe run before the first turn, so a missing or
     /// signed-out CLI surfaces its real stderr instead of an empty reply.
     probe: Option<Vec<String>>,
@@ -176,8 +256,15 @@ impl CliPlannerModel {
             workspace: None,
             guest_cwd: None,
             model,
+            cancel: CancellationToken::new(),
             probe,
         }
+    }
+
+    /// Bind this CLI planner to the active run's cancellation token.
+    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     /// Reuse a chat workspace / working directory for the CLI turn.
@@ -217,14 +304,19 @@ impl CliPlannerModel {
             },
         )
         .map_err(|err| format!("{} is not available: {err}", self.label()))?;
-        let output = plan
-            .into_tokio_command(&[])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .await
-            .map_err(|err| format!("{} is not available: {err}", self.label()))?;
+        let output = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => {
+                return Err(format!("{} cancelled.", self.label()));
+            }
+            res = plan
+                .into_tokio_command(&[])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .output() => res.map_err(|err| format!("{} is not available: {err}", self.label()))?,
+        };
         if output.status.success() {
             return Ok(());
         }
@@ -246,7 +338,7 @@ impl PlannerModel for CliPlannerModel {
         Box::pin(async move {
             self.check_available().await?;
             let (tx, mut rx) = unbounded_channel();
-            let token = CancellationToken::new();
+            let token = self.cancel.child_token();
             let run = HarnessRun {
                 id: self.id,
                 message_id: "assistant-planner".to_owned(),
