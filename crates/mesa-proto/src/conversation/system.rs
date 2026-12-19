@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AppearanceMode, CatalogSkill, ChatMessage, DevToolInfo, HarnessInfo, McpServerConfig,
-    PermissionPrompt, ProjectSummary, ProviderInfo, RootfsProgress, SectionedRunSummary,
-    SectionedSettings, SessionSummary, SkillSummary, TableRunSummary, UiDraftInfo,
+    AppearanceMode, AssistantSettings, AssistantStatus, CatalogSkill, ChatMessage, DevToolInfo,
+    HarnessInfo, McpServerConfig, PermissionPrompt, ProjectSummary, ProviderInfo, RootfsProgress,
+    SectionedRunSummary, SectionedSettings, SessionSummary, SkillSummary, TableRunSummary,
+    UiDraftInfo,
 };
 use crate::frames::ProcHealth;
 
@@ -377,6 +378,12 @@ pub struct AppSnapshot {
     /// Non-secret Draft UI state rows for projects with an active or saved draft.
     #[serde(default)]
     pub ui_drafts: Vec<UiDraftInfo>,
+    /// Live assistant (Skydive) state; non-secret.
+    #[serde(default)]
+    pub assistant: AssistantStatus,
+    /// Persisted assistant preferences; non-secret.
+    #[serde(default)]
+    pub assistant_settings: AssistantSettings,
 }
 
 impl Default for AppSnapshot {
@@ -420,6 +427,8 @@ impl Default for AppSnapshot {
             pending_permissions: Vec::new(),
             usage_footer: true,
             ui_drafts: Vec::new(),
+            assistant: AssistantStatus::default(),
+            assistant_settings: AssistantSettings::default(),
         }
     }
 }

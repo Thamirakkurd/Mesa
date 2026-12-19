@@ -49,3 +49,47 @@ Reproduced in isolation; unrelated to this phase's changes.
 JNI symbol parity was verified at source level instead: all 18 `external fun`
 names in `MesaNative.kt` have matching `Java_com_thamir_mesa_MesaNative_*`
 exports in Rust, with none left over.
+
+## Phase 1 — Skydive core & wire protocol (mesa-core + mesa-proto)
+
+Status: **PASS**
+
+### 1A. `mesa-core/src/assistant/`
+- `mod.rs`: `ElementNode` (+ `labels()`, `is_text_input()`) and re-exports of every submodule.
+- `commands.rs`: `CoordSpace`, `AssistantCmd` (all 18 variants), `parse_command_line` (comments,
+  quoted strings with `\"`/`\\`/`\n`/`\t`, `Norm1000` scaling, bounds checks, duration clamps,
+  key allow-list + aliases, `tap @"target"` / `tap #N` / `long_press #N` / `type #N` / `say` /
+  `done` caps, draw delegation), `is_acting()`, `to_canonical()`.
+- `instant.rs`: `InstantMatch`, `match_instant` (polite-prefix stripping, multi-clause guard
+  outside quotes, EN/AR/KU key + scroll phrases, `open` and `type "..."`), `plan_instant`.
+- `draw.rs`: `DrawAnchor`, `DrawKind`, `DrawCmd`, colour validation, Markdown-link stripping,
+  `asks_for_secret`, `DrawBudget` (`new_turn`/`clear`/`check`).
+- `safety.rs`: `SafetyAction`, `SafetyVerdict`, `SafetyState`, `normalize_for_match`
+  (invisible-char stripping before lowercasing), the multilingual term lists,
+  `fast_name_ok`, `assess_command` (hard deny → fast path → deterministic floor, credentials
+  never downgraded), `assess_pilot_tool`, `is_spoken_stop`.
+- `stream_guard.rs`: `DeltaChunk`, `StreamGuard` (`feed_plain`, `feed_delta`, duplicate drop,
+  256-chunk reorder buffer, `diverged` on conflicting or stale retries).
+- `lib.rs`: `pub mod assistant;`. 44 assistant unit tests.
+
+### 1B. Wire protocol
+- `conversation/assistant.rs`: `AssistantMode`, `AssistantBackendKind`, `AssistantCaptureSource`,
+  `AssistantSettings` (`confirmations` defaults to `true`), `AssistantStatus`,
+  `AssistantConfirmPrompt`, `AssistantDrawItem` (+ `to_wire_line`).
+- `frames.rs`: appended `StartAssistant`, `StopAssistant`, `AssistantSendText`,
+  `AssistantConfirmReply`, `SetAssistantSettings`, `AcceptAssistantDisclosure` to the end of
+  `ClientBody`; appended `AssistantStatus`, `AssistantTranscript`, `AssistantConfirmRequest`,
+  `AssistantDraw` to the end of `DaemonBody`. No existing variant moved.
+- `conversation/system.rs`: `AppSnapshot` gained `#[serde(default)] assistant` and
+  `#[serde(default)] assistant_settings` (struct + `Default` impl).
+- `tests/phase1.rs`: `sample_snapshot` fills the new fields; round-trip tests for every new
+  variant; an append-only index test; a snapshot decode test.
+- `session/app_ops.rs`: the snapshot literal fills the new fields.
+
+### Verification
+| Command | Exit |
+|---|---|
+| `cargo fmt --check` | 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
+| `bash scripts/check-core-purity.sh` | 0 |
+| `cargo test --workspace` | 1202 passed, 1 failed (same sandbox-only `shell_host` zombie case as Phase 0) |

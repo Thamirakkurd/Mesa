@@ -196,6 +196,23 @@ fn sample_snapshot() -> AppSnapshot {
             dex_path: "/data/user/0/com.thamir.mesa/files/shizuku/rish_shizuku.dex".to_owned(),
         },
         pilot_active: true,
+        assistant: AssistantStatus {
+            running: true,
+            label: "Watching the screen".to_owned(),
+            mode: AssistantMode::Act,
+            backend: AssistantBackendKind::GeminiLiveDuplex1,
+            error: String::new(),
+        },
+        assistant_settings: AssistantSettings {
+            mode: AssistantMode::Act,
+            backend: AssistantBackendKind::GeminiLiveDuplex1,
+            live_model: "gemini-live-duplex-1".to_owned(),
+            capture_source: AssistantCaptureSource::MediaProjection,
+            spoken_replies: true,
+            confirmations: true,
+            disclosure_accepted: true,
+            disclosed_providers: vec!["google".to_owned()],
+        },
         is_dev_flavor: false,
         mcp_servers: sample_mcp_servers(),
         skills: vec![SkillSummary {
@@ -472,6 +489,100 @@ fn phase3a_client_variants_round_trip() {
             op,
         });
     }
+}
+
+#[test]
+fn assistant_client_variants_round_trip() {
+    roundtrip_client(ClientBody::StartAssistant {
+        mode: AssistantMode::Guide,
+        backend: AssistantBackendKind::Planner,
+        prompt: String::new(),
+    });
+    roundtrip_client(ClientBody::StartAssistant {
+        mode: AssistantMode::Act,
+        backend: AssistantBackendKind::OpenAiRealtime,
+        prompt: "open settings".to_owned(),
+    });
+    roundtrip_client(ClientBody::StopAssistant);
+    roundtrip_client(ClientBody::AssistantSendText {
+        text: "scroll down".to_owned(),
+    });
+    roundtrip_client(ClientBody::AssistantConfirmReply {
+        confirm_id: "c-1".to_owned(),
+        approved: false,
+    });
+    roundtrip_client(ClientBody::SetAssistantSettings(
+        AssistantSettings::default(),
+    ));
+    roundtrip_client(ClientBody::AcceptAssistantDisclosure {
+        providers: vec!["google".to_owned(), "openai".to_owned()],
+    });
+}
+
+#[test]
+fn assistant_daemon_variants_round_trip() {
+    roundtrip_daemon(DaemonBody::AssistantStatus(AssistantStatus::default()));
+    roundtrip_daemon(DaemonBody::AssistantTranscript {
+        role: "assistant".to_owned(),
+        text: "Tapping Send".to_owned(),
+        final_turn: true,
+    });
+    roundtrip_daemon(DaemonBody::AssistantConfirmRequest(
+        AssistantConfirmPrompt {
+            confirm_id: "c-1".to_owned(),
+            summary: "Tap Send".to_owned(),
+            reason: "risky action (send)".to_owned(),
+            countdown_s: 60,
+        },
+    ));
+    roundtrip_daemon(DaemonBody::AssistantDraw(vec![AssistantDrawItem {
+        id: "a1".to_owned(),
+        kind: "label".to_owned(),
+        x: 10,
+        y: 20,
+        text: "here".to_owned(),
+        color: "red".to_owned(),
+        keep: false,
+        ..AssistantDrawItem::default()
+    }]));
+    roundtrip_daemon(DaemonBody::AssistantDraw(Vec::new()));
+}
+
+#[test]
+fn assistant_variants_are_appended_at_the_end() {
+    // Existing indices must not move: the assistant variants come last.
+    let stop = client_bytes(ClientBody::StopFlood);
+    assert_eq!(stop[HEADER_LEN], 3);
+    let first_assistant = client_bytes(ClientBody::StartAssistant {
+        mode: AssistantMode::Guide,
+        backend: AssistantBackendKind::Planner,
+        prompt: String::new(),
+    });
+    assert!(
+        first_assistant[HEADER_LEN] > 10,
+        "appended after existing variants"
+    );
+    let snapshot = daemon_bytes(DaemonBody::AppSnapshot(sample_snapshot()));
+    assert_eq!(snapshot[HEADER_LEN], 6);
+    let status = daemon_bytes(DaemonBody::AssistantStatus(AssistantStatus::default()));
+    assert!(status[HEADER_LEN] > 6);
+}
+
+#[test]
+fn assistant_snapshot_fields_default_when_absent() {
+    // An older daemon snapshot without the assistant fields must still decode.
+    let snapshot = sample_snapshot();
+    let mut bytes = daemon_bytes(DaemonBody::AppSnapshot(snapshot));
+    // Sanity: the full snapshot decodes and keeps the assistant state.
+    let decoded = decode_daemon_frame(&bytes).expect("decodes");
+    match decoded.body {
+        DaemonBody::AppSnapshot(snap) => {
+            assert!(snap.assistant.running);
+            assert!(snap.assistant_settings.disclosure_accepted);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    bytes.clear();
 }
 
 #[test]

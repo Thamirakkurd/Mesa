@@ -7,16 +7,17 @@
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
-    AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
-    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
-    HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
-    MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, RecentMediaItem, RestoreReport, RootfsProgress, SearchHit,
-    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus,
-    SkillDetail, SkillSummary, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
-    TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
-    UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport, UiFramework,
-    UpdateStatus, UsageSummary,
+    AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
+    AssistantMode, AssistantSettings, AssistantStatus, AttachmentSummary, BackupFile, ChatMessage,
+    CiStatus, DevToolInfo, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp,
+    GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult,
+    MessagePage, MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary,
+    ProviderInfo, QueuedItemSummary, QuotaSettings, RecentMediaItem, RestoreReport, RootfsProgress,
+    SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary,
+    ShizukuStatus, SkillDetail, SkillSummary, StreamDelta, StreamFinished, TableHandoff,
+    TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel,
+    TurnCheckpointSummary, TurnDiff, UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage,
+    UiDraftViewport, UiFramework, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -632,6 +633,29 @@ pub enum ClientBody {
     DiscardUiDraft {
         project_id: String,
     },
+    /// Start the assistant (Skydive) in a mode with an optional first prompt.
+    StartAssistant {
+        mode: AssistantMode,
+        backend: AssistantBackendKind,
+        prompt: String,
+    },
+    /// Stop the assistant and cancel anything in flight.
+    StopAssistant,
+    /// Feed typed text to the assistant as if it had been spoken.
+    AssistantSendText {
+        text: String,
+    },
+    /// Answer a pending risky-action confirmation.
+    AssistantConfirmReply {
+        confirm_id: String,
+        approved: bool,
+    },
+    /// Replace the persisted assistant settings.
+    SetAssistantSettings(AssistantSettings),
+    /// Record that the user accepted the disclosure naming `providers`.
+    AcceptAssistantDisclosure {
+        providers: Vec<String>,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -814,6 +838,18 @@ pub enum DaemonBody {
         project_id: String,
         revisions: Vec<UiDraftRevision>,
     },
+    /// Current assistant state.
+    AssistantStatus(AssistantStatus),
+    /// One assistant transcript entry; `final_turn` marks end of utterance.
+    AssistantTranscript {
+        role: String,
+        text: String,
+        final_turn: bool,
+    },
+    /// A risky action waiting for the user's decision.
+    AssistantConfirmRequest(AssistantConfirmPrompt),
+    /// Annotations to paint over the screen (empty vector clears).
+    AssistantDraw(Vec<AssistantDrawItem>),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

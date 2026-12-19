@@ -1,0 +1,222 @@
+//! Assistant (Skydive) settings, status and event payloads.
+//!
+//! Nothing here carries a secret: `disclosed_providers` lists vendor names the
+//! user has been shown, never keys.
+
+use serde::{Deserialize, Serialize};
+
+/// How much the assistant is allowed to do with the device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssistantMode {
+    /// Explain and annotate only; never injects input.
+    #[default]
+    Guide,
+    /// Plans actions and shows them without injecting input.
+    DryRun,
+    /// Executes actions behind the safety gate.
+    Act,
+}
+
+impl AssistantMode {
+    /// Short badge label used by the overlay and the UI.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Guide => "Guide",
+            Self::DryRun => "Dry",
+            Self::Act => "Act",
+        }
+    }
+}
+
+/// Which model backend drives the assistant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssistantBackendKind {
+    /// Text planner over the user's configured provider.
+    #[default]
+    Planner,
+    /// Half-duplex Gemini Live.
+    GeminiLive1,
+    /// Full-duplex Gemini Live.
+    GeminiLiveDuplex1,
+    /// OpenAI Realtime.
+    OpenAiRealtime,
+}
+
+impl AssistantBackendKind {
+    /// Vendor that receives screen frames / microphone audio.
+    pub fn vendor(self) -> &'static str {
+        match self {
+            Self::Planner => "mesa",
+            Self::GeminiLive1 | Self::GeminiLiveDuplex1 => "google",
+            Self::OpenAiRealtime => "openai",
+        }
+    }
+
+    /// Human label for the settings sheet.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Planner => "Planner",
+            Self::GeminiLive1 => "Gemini Live 1",
+            Self::GeminiLiveDuplex1 => "Gemini Live Duplex 1",
+            Self::OpenAiRealtime => "OpenAI Realtime",
+        }
+    }
+}
+
+/// Where screen frames come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssistantCaptureSource {
+    /// Raw screencap over the Shizuku bridge.
+    #[default]
+    Shizuku,
+    /// Continuous Android MediaProjection frames.
+    MediaProjection,
+}
+
+/// Persisted assistant preferences (`app_meta["assistant_settings"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantSettings {
+    pub mode: AssistantMode,
+    pub backend: AssistantBackendKind,
+    /// Overrides the backend's default live model when non-empty.
+    pub live_model: String,
+    pub capture_source: AssistantCaptureSource,
+    pub spoken_replies: bool,
+    /// Ask before risky actions. Defaults to ON.
+    #[serde(default = "default_true")]
+    pub confirmations: bool,
+    /// Whether the first-use disclosure has been accepted.
+    pub disclosure_accepted: bool,
+    /// Vendors named in the accepted disclosure.
+    pub disclosed_providers: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AssistantSettings {
+    fn default() -> Self {
+        Self {
+            mode: AssistantMode::default(),
+            backend: AssistantBackendKind::default(),
+            live_model: String::new(),
+            capture_source: AssistantCaptureSource::default(),
+            spoken_replies: false,
+            confirmations: true,
+            disclosure_accepted: false,
+            disclosed_providers: Vec::new(),
+        }
+    }
+}
+
+/// Live assistant state shown in the dock and the settings sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantStatus {
+    pub running: bool,
+    pub label: String,
+    pub mode: AssistantMode,
+    pub backend: AssistantBackendKind,
+    pub error: String,
+}
+
+/// A risky action waiting for the user's yes/no.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantConfirmPrompt {
+    pub confirm_id: String,
+    pub summary: String,
+    pub reason: String,
+    pub countdown_s: u32,
+}
+
+/// One annotation to paint, mirroring the overlay's flat draw line.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantDrawItem {
+    pub id: String,
+    pub kind: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub x2: i32,
+    pub y2: i32,
+    pub r: i32,
+    pub step: u32,
+    pub text: String,
+    pub color: String,
+    pub keep: bool,
+}
+
+impl AssistantDrawItem {
+    /// The tab-separated line `AssistantDrawOverlay` parses.
+    pub fn to_wire_line(&self) -> String {
+        format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.id,
+            self.kind,
+            self.x,
+            self.y,
+            self.w,
+            self.h,
+            self.x2,
+            self.y2,
+            self.r,
+            self.step,
+            self.color,
+            u8::from(self.keep),
+            self.text,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_default_to_confirmations_on() {
+        let settings = AssistantSettings::default();
+        assert!(settings.confirmations);
+        assert_eq!(settings.mode, AssistantMode::Guide);
+        assert_eq!(settings.backend, AssistantBackendKind::Planner);
+        assert_eq!(settings.capture_source, AssistantCaptureSource::Shizuku);
+        assert!(!settings.disclosure_accepted);
+    }
+
+    #[test]
+    fn legacy_settings_json_without_confirmations_keeps_it_on() {
+        let json = r#"{"mode":"Act","backend":"Planner","live_model":"","capture_source":"Shizuku",
+            "spoken_replies":false,"disclosure_accepted":true,"disclosed_providers":["google"]}"#;
+        let settings: AssistantSettings = serde_json::from_str(json).expect("legacy json");
+        assert!(settings.confirmations, "missing field must default to true");
+        assert_eq!(settings.mode, AssistantMode::Act);
+    }
+
+    #[test]
+    fn vendors_map_to_backends() {
+        assert_eq!(AssistantBackendKind::Planner.vendor(), "mesa");
+        assert_eq!(AssistantBackendKind::GeminiLiveDuplex1.vendor(), "google");
+        assert_eq!(AssistantBackendKind::OpenAiRealtime.vendor(), "openai");
+    }
+
+    #[test]
+    fn draw_item_wire_line_is_tab_separated() {
+        let item = AssistantDrawItem {
+            id: "a1".to_owned(),
+            kind: "label".to_owned(),
+            x: 10,
+            y: 20,
+            color: "red".to_owned(),
+            keep: true,
+            text: "hello".to_owned(),
+            ..AssistantDrawItem::default()
+        };
+        let line = item.to_wire_line();
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 13);
+        assert_eq!(fields[0], "a1");
+        assert_eq!(fields[1], "label");
+        assert_eq!(fields[11], "1");
+        assert_eq!(fields[12], "hello");
+    }
+}

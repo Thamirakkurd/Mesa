@@ -5,6 +5,7 @@
 //! value is never part of any snapshot: [`ProviderInfo`] reports only the
 //! non-secret `has_api_key` status flag.
 
+mod assistant;
 mod files;
 mod git;
 mod harness;
@@ -21,6 +22,7 @@ mod ui_draft;
 #[cfg(test)]
 mod tests;
 
+pub use assistant::*;
 pub use files::*;
 pub use git::*;
 pub use harness::*;
