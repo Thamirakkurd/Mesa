@@ -303,3 +303,49 @@ and `stress_suite::run_command_cancel_latency_no_survivors` (cancel-latency timi
 Gates: `cargo fmt --check` 0, `cargo clippy --workspace --all-targets -- -D warnings` 0,
 `bash scripts/check-core-purity.sh` 0 (passed), `cargo test -p mesa-runtime --lib assistant::`
 94 passed / 0 failed.
+
+### Item 3 - LiveAgent constructed and wired by the session
+- `assistant/live/factory.rs`: `requirement(kind)` (key name + vendor),
+  `check(kind, settings, has_key)` refusing with `MissingKey` /
+  `Undisclosed` *before* any mic or capture work, and `backend(kind, key)`
+  building `GeminiLive` / `GeminiDuplex` / `OpenAiRealtime`. Refusal text is
+  non-secret: "No key for Gemini. Add it in Providers & Models.".
+- `assistant/live/traits.rs`: `impl LiveBackend for Box<dyn LiveBackend>` so a
+  factory-built backend can be handed to the generic `LiveSession::spawn`.
+- `assistant/live/runner.rs`: `SessionLiveTools` (the `LiveTools` surface).
+  `act` grounds, runs `assess_command`, asks for a Confirmation when the gate
+  says so, then injects inside `pilot.begin_call()` raced against stop;
+  `find` runs `Grounder::resolve_target` (tiers 1-3); `check` lists the screen.
+  `LiveSinkEvent` maps backend events onto session actions.
+- `assistant/live/session.rs`: `LiveSession` owns the agent plus bounded
+  audio (8) / frame (2) / action (32) channels; `feed_audio` drops instead of
+  blocking, and `close()` cancels both tokens.
+- `session/assistant_ops.rs`: `AssistantActor.live`; `stop()` closes it.
+- `session/assistant_handlers.rs`: `start_live` connects the backend first and
+  only then emits `assistant_audio_start`, starts capture and spawns the agent;
+  `on_assistant_audio` feeds the live session (dropping when inactive) or the
+  planner queue; `on_assistant_frame` feeds it frames too; `pump_live_actions`
+  (session tick) routes audio out / flush / transcripts to the host and treats
+  a spoken stop or a closed backend as a Stop; `stop_assistant` emits
+  `assistant_audio_stop`, clears the overlay and dismisses the confirm card.
+- Tests: live start without a key is refused (no `assistant_audio_start`, no
+  capture, no session, error names the vendor); live start without disclosure
+  is refused; Stop cancels capture and clears the overlay; factory unit tests
+  for planner/no-key/undisclosed/backend construction.
+
+Final gate matrix (all from this branch, at HEAD):
+- `cargo fmt --check` - pass
+- `cargo clippy --workspace --all-targets -- -D warnings` - pass
+- `bash scripts/check-core-purity.sh` - pass
+- `cargo test --workspace` - `mesa-runtime` lib 1072 passed / 0 failed;
+  `mesa-core`/`mesa-proto`/`mesa-ui` all pass; integration suites pass except
+  the two known sandbox flakes below
+- `cargo test -p mesa-ui --bins` - 113 passed / 0 failed
+- `node --test crates/mesa-ui/tests/js/clipboard.test.js` - 8 passed / 0 failed
+- `bash scripts/check-jni-symbols.sh` - cannot run here (needs the built
+  `libmesa_core.so`; no NDK build in this sandbox)
+- `bash scripts/check-16kb.sh` - cannot run here (inspects a built APK)
+
+All three handoff items are closed. Commits: `803257c` (capture lifecycle),
+`81c127c` (capture starts only after provider validation), `6b57c9a`
+(GroundingClient), `7dab197` (LiveAgent wiring).
