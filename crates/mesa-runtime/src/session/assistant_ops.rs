@@ -42,6 +42,8 @@ pub struct PendingConfirm {
 pub struct AssistantActor {
     pub settings: AssistantSettings,
     pub status: AssistantStatus,
+    /// Resolves targets: fuzzy first, then the model when one is configured.
+    pub grounder: crate::assistant::grounder::Grounder,
     /// Cancels the running planner task, if any.
     pub active_cancel: Option<CancellationToken>,
     /// Cancels the background Shizuku capture loop, if one is running.

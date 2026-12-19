@@ -244,6 +244,14 @@ impl super::Session {
         };
         let (adapter, routed) = crate::provider::resolve_adapter(&request)
             .ok_or_else(|| "Unknown provider for the assistant".to_owned())?;
+        // Tiers 2/3 reuse the same routed request; without a key they stay off.
+        if let Some(grounding) =
+            crate::assistant::grounding::ProviderGroundingClient::from_request(routed.clone())
+        {
+            self.assistant
+                .grounder
+                .set_grounding(Some(std::sync::Arc::new(grounding)));
+        }
         let device = PilotPlannerDevice::new(self.shared.pilot());
         let elements = device.read_screen_elements().await;
         let (width, height) = screen_size_from(&elements);

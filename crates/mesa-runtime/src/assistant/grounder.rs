@@ -6,9 +6,13 @@
 //! ref is dropped, so a stale `#3` can never tap the wrong widget.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use mesa_core::assistant::ElementNode;
+use tokio_util::sync::CancellationToken;
 
+use crate::assistant::frame_ring::ScreenFrame;
+use crate::assistant::grounding::GroundingClient;
 use crate::pilot::ui_tree::UiElement;
 
 /// Convert one Android node into the assistant's element model.
@@ -148,7 +152,7 @@ pub fn match_fuzzy(target: &str, elements: &[ElementNode]) -> Option<ElementNode
 }
 
 /// Cached view of one UI tree, keyed by activity.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Grounder {
     last_activity: String,
     table_id: u64,
@@ -156,6 +160,20 @@ pub struct Grounder {
     refs: HashMap<String, (i32, i32, String)>,
     /// Refs from an earlier table; never resolvable, kept to prove they fail.
     stale_refs: HashMap<String, (i32, i32, String)>,
+    /// Tier 2/3 model grounding, when a provider key is configured.
+    grounding: Option<Arc<dyn GroundingClient>>,
+}
+
+// The grounding client is a trait object with no `Debug` state worth showing.
+impl std::fmt::Debug for Grounder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Grounder")
+            .field("last_activity", &self.last_activity)
+            .field("table_id", &self.table_id)
+            .field("elements", &self.elements.len())
+            .field("grounding", &self.grounding.is_some())
+            .finish()
+    }
 }
 
 /// Rebuild the ref table as `(index, center, role)` entries.
@@ -248,10 +266,98 @@ impl Grounder {
             && (fresh.cx - expected.cx).abs() <= 16
             && (fresh.cy - expected.cy).abs() <= 16
     }
+
+    /// Attach (or drop) the model grounding used by tiers 2 and 3.
+    pub fn set_grounding(&mut self, grounding: Option<Arc<dyn GroundingClient>>) {
+        self.grounding = grounding;
+    }
+
+    /// Whether tiers 2/3 are available.
+    pub fn has_grounding(&self) -> bool {
+        self.grounding.is_some()
+    }
+
+    /// The grounding client, if one is configured.
+    fn grounding(&self) -> Option<&dyn GroundingClient> {
+        self.grounding.as_deref()
+    }
+
+    /// Resolve `target` in three tiers, returning the matched element.
+    ///
+    /// 1. Ref id / fuzzy match over the accessibility tree (no network).
+    /// 2. Text-only choice over the numbered list, when tier 1 misses.
+    /// 3. Vision grounding on the newest frame, when tier 2 misses.
+    ///
+    /// Tiers 2/3 need a [`GroundingClient`]; without one this is exactly
+    /// [`Self::by_target`]. Cancellation and provider errors degrade to a
+    /// miss: grounding never fails a run.
+    pub async fn resolve_target(
+        &self,
+        target: &str,
+        frame: Option<&ScreenFrame>,
+        cancel: &CancellationToken,
+    ) -> Option<ElementNode> {
+        if let Some(found) = self.by_target(target) {
+            return Some(found);
+        }
+        let client = self.grounding()?;
+        if cancel.is_cancelled() || self.elements.is_empty() {
+            return None;
+        }
+        // Tier 2: text only, over the numbered list the model can reason about.
+        let numbered: Vec<String> = self
+            .elements
+            .iter()
+            .map(|element| {
+                let labels = element.labels().join(" / ");
+                format!(
+                    "{} [{}] at ({}, {})",
+                    element.role, labels, element.cx, element.cy
+                )
+            })
+            .collect();
+        match client.choose_element(target, &numbered, cancel).await {
+            Ok(Some(index)) => return self.elements.get(index).cloned(),
+            Ok(None) => {}
+            Err(err) => log::debug!("tier 2 grounding unavailable: {err}"),
+        }
+        // Tier 3: one image, asking for normalized coordinates.
+        let frame = frame?;
+        match client.locate_in_frame(target, frame, cancel).await {
+            Ok(Some((x, y))) => {
+                // Norm1000 -> pixels, clamped to the frame.
+                let px = denormalize(x, frame.width);
+                let py = denormalize(y, frame.height);
+                self.nearest_element(px, py)
+            }
+            Ok(None) => None,
+            Err(err) => {
+                log::debug!("tier 3 grounding unavailable: {err}");
+                None
+            }
+        }
+    }
+
+    /// The element whose center is closest to `(x, y)`.
+    fn nearest_element(&self, x: i32, y: i32) -> Option<ElementNode> {
+        self.elements
+            .iter()
+            .min_by_key(|element| (element.cx - x).pow(2) + (element.cy - y).pow(2))
+            .cloned()
+    }
+}
+
+/// Scale one normalized coordinate into pixels of `extent`.
+fn denormalize(value: i32, extent: u32) -> i32 {
+    let scaled = value.clamp(0, 1000) as i64 * extent as i64 / 1000;
+    i32::try_from(scaled).unwrap_or(i32::MAX)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     fn node(index: u32, role: &str, text: &str, cx: i32, cy: i32) -> ElementNode {
@@ -396,5 +502,178 @@ mod tests {
         assert!(!Grounder::verify_element_unchanged(&relabelled, &expected));
         let reroled = node(1, "EditText", "Send", 100, 100);
         assert!(!Grounder::verify_element_unchanged(&reroled, &expected));
+    }
+
+    /// Records every tier call so tests can prove a tier was skipped.
+    #[derive(Default)]
+    struct MockGrounding {
+        calls: Mutex<Vec<String>>,
+        choice: Option<usize>,
+        point: Option<(i32, i32)>,
+        delay_ms: u64,
+    }
+
+    impl MockGrounding {
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl GroundingClient for MockGrounding {
+        fn choose_element<'a>(
+            &'a self,
+            _target: &'a str,
+            numbered: &'a [String],
+            cancel: &'a CancellationToken,
+        ) -> crate::assistant::grounding::GroundingFuture<'a, Result<Option<usize>, String>>
+        {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push(format!("choose({})", numbered.len()));
+            let choice = self.choice;
+            let delay = self.delay_ms;
+            Box::pin(async move {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Err("cancelled".to_owned()),
+                    () = tokio::time::sleep(Duration::from_millis(delay)) => Ok(choice),
+                }
+            })
+        }
+
+        fn locate_in_frame<'a>(
+            &'a self,
+            _target: &'a str,
+            _frame: &'a ScreenFrame,
+            cancel: &'a CancellationToken,
+        ) -> crate::assistant::grounding::GroundingFuture<'a, Result<Option<(i32, i32)>, String>>
+        {
+            self.calls.lock().expect("calls").push("locate".to_owned());
+            let point = self.point;
+            Box::pin(async move {
+                if cancel.is_cancelled() {
+                    return Err("cancelled".to_owned());
+                }
+                Ok(point)
+            })
+        }
+    }
+
+    fn frame() -> ScreenFrame {
+        ScreenFrame {
+            seq: 1,
+            width: 1000,
+            height: 500,
+            jpeg: vec![0xff, 0xd8],
+            captured_at: Instant::now(),
+            changed: true,
+            diff_score: 1.0,
+            activity: "app".to_owned(),
+            hold_generation: 0,
+        }
+    }
+
+    fn grounded(client: Arc<MockGrounding>) -> Grounder {
+        let mut grounder = Grounder::new();
+        grounder.update(
+            "app",
+            vec![
+                node(1, "Button", "Send", 100, 100),
+                node(2, "Button", "Cancel", 300, 400),
+            ],
+        );
+        grounder.set_grounding(Some(client));
+        grounder
+    }
+
+    #[tokio::test]
+    async fn tier_one_hit_never_calls_the_model() {
+        let client = Arc::new(MockGrounding::default());
+        let grounder = grounded(client.clone());
+        let found = grounder
+            .resolve_target("send", None, &CancellationToken::new())
+            .await
+            .expect("fuzzy hit");
+        assert_eq!(found.index, 1);
+        assert!(client.calls().is_empty(), "tier 1 must short-circuit");
+    }
+
+    #[tokio::test]
+    async fn tier_two_choice_returns_the_element_without_an_image() {
+        let client = Arc::new(MockGrounding {
+            choice: Some(1),
+            ..MockGrounding::default()
+        });
+        let grounder = grounded(client.clone());
+        let found = grounder
+            .resolve_target("the dismiss thing", None, &CancellationToken::new())
+            .await
+            .expect("chosen");
+        assert_eq!(found.index, 2);
+        assert_eq!(found.cx, 300);
+        assert_eq!(client.calls(), vec!["choose(2)".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn tier_three_locates_in_the_frame_after_two_misses() {
+        let client = Arc::new(MockGrounding {
+            choice: None,
+            // Bottom-right of a 1000x500 frame -> nearest is (300, 400).
+            point: Some((800, 800)),
+            ..MockGrounding::default()
+        });
+        let grounder = grounded(client.clone());
+        let found = grounder
+            .resolve_target("weird glyph", Some(&frame()), &CancellationToken::new())
+            .await
+            .expect("located");
+        assert_eq!(found.index, 2);
+        assert_eq!(
+            client.calls(),
+            vec!["choose(2)".to_owned(), "locate".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn tier_three_not_found_is_a_clean_miss() {
+        let client = Arc::new(MockGrounding::default());
+        let grounder = grounded(client.clone());
+        assert!(grounder
+            .resolve_target("nowhere", Some(&frame()), &CancellationToken::new())
+            .await
+            .is_none());
+        assert_eq!(client.calls().len(), 2, "both tiers were tried");
+    }
+
+    #[tokio::test]
+    async fn cancellation_aborts_grounding() {
+        let client = Arc::new(MockGrounding {
+            delay_ms: 5_000,
+            ..MockGrounding::default()
+        });
+        let grounder = grounded(client.clone());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let started = Instant::now();
+        assert!(grounder
+            .resolve_target("mystery", None, &cancel)
+            .await
+            .is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a cancelled ground must not wait on the model"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_client_resolution_is_fuzzy_only() {
+        let mut grounder = Grounder::new();
+        grounder.update("app", vec![node(1, "Button", "Send", 100, 100)]);
+        assert!(!grounder.has_grounding());
+        assert!(grounder
+            .resolve_target("nope", Some(&frame()), &CancellationToken::new())
+            .await
+            .is_none());
     }
 }

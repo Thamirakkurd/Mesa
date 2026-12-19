@@ -4,6 +4,7 @@ pub mod capture;
 pub mod device;
 pub mod frame_ring;
 pub mod grounder;
+pub mod grounding;
 pub mod live;
 pub mod model;
 pub mod planner;

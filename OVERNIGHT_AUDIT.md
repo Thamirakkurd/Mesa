@@ -278,3 +278,28 @@ pre-existing sandbox flakes (see below).
 Known sandbox failures (reproduce on a clean tree, unrelated to the assistant):
 `shell_host::teardown_kills_nested_jobs_and_reaps_the_leader` (no init to reap zombies)
 and `stress_suite::run_command_cancel_latency_no_survivors` (cancel-latency timing).
+
+### Item 2 - GroundingClient vision/text fallback
+- New `assistant/grounding.rs`: `GroundingClient` trait with
+  `choose_element` (tier 2, text only) and `locate_in_frame` (tier 3, one frame),
+  plus `ProviderGroundingClient`, built from an already routed
+  `GenerationRequest` via `from_request` (reuses the planner's adapter +
+  `pump_sse`, no new HTTP stack). Calls share the run's `CancellationToken`,
+  are bounded by a 15 s timeout, strip code fences, and answer `"none"` /
+  `"not found"` / off-grid points as `Ok(None)` instead of an error.
+- `assistant/grounder.rs`: `Grounder` holds `Option<Arc<dyn GroundingClient>>`
+  (`set_grounding` / `has_grounding`) and gains
+  `resolve_target(target, frame, cancel)`: tier 1 fuzzy, tier 2 choice, tier 3
+  vision (Norm1000 -> pixels, snapped to the nearest element center). Provider
+  errors and cancellation degrade to a miss, never fail a run.
+- `session/assistant_ops.rs`: `AssistantActor.grounder`; the session attaches
+  the client in `planner_model()` when a provider key is configured.
+- Tests: tier-1 hit makes 0 model calls; tier-2 hit returns the element center
+  with no image; tier-3 runs after two misses and maps Norm1000 to the nearest
+  element; `"not found"` is a clean miss; a cancelled token returns in < 1 s;
+  no client means fuzzy-only. Parser unit tests cover `#N`/`none`/out-of-range
+  and fenced `tap X Y`/`not found`/off-grid answers.
+
+Gates: `cargo fmt --check` 0, `cargo clippy --workspace --all-targets -- -D warnings` 0,
+`bash scripts/check-core-purity.sh` 0 (passed), `cargo test -p mesa-runtime --lib assistant::`
+94 passed / 0 failed.
