@@ -42,6 +42,11 @@ impl AssistantUiState {
         self.status = status;
     }
 
+    /// Apply one settings update (e.g. an accepted disclosure).
+    pub fn apply_settings(&mut self, settings: AssistantSettings) {
+        self.settings = settings;
+    }
+
     /// Apply one transcript entry, keeping the last [`MAX_TRANSCRIPT`].
     pub fn apply_transcript(&mut self, role: String, text: String, final_turn: bool) {
         if text.is_empty() {

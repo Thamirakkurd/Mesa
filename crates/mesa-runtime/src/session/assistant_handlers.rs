@@ -607,8 +607,9 @@ impl super::Session {
         let json = self.assistant.settings_json();
         self.conv(ConvCmd::SetMeta {
             key: SETTINGS_KEY.to_owned(),
-            value: Some(json),
+            value: Some(json.clone()),
         });
+        self.emit_setting_patch(SETTINGS_KEY, json).await;
         self.send_app_snapshot().await;
         self.emit_assistant_status().await;
     }
@@ -620,8 +621,9 @@ impl super::Session {
         let json = self.assistant.settings_json();
         self.conv(ConvCmd::SetMeta {
             key: SETTINGS_KEY.to_owned(),
-            value: Some(json),
+            value: Some(json.clone()),
         });
+        self.emit_setting_patch(SETTINGS_KEY, json).await;
         self.send_app_snapshot().await;
     }
 }
@@ -667,6 +669,27 @@ mod tests {
         let (outbound_tx, _outbound_rx) = tokio::sync::mpsc::channel(64);
         let session = crate::session::Session::new(shared, writer_tx, outbound_tx);
         (session, transport, dir)
+    }
+
+    /// Like [`live_rig`], but handing back the outbound daemon-frame channel.
+    fn live_rig_with_outbound() -> (
+        crate::session::Session,
+        tokio::sync::mpsc::Receiver<Vec<u8>>,
+        tempfile::TempDir,
+    ) {
+        use std::sync::mpsc as std_mpsc;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = Arc::new(crate::transport::RecordingTransport::new());
+        let shared = Arc::new(crate::shared::Shared::new(
+            transport,
+            dir.path().to_path_buf(),
+        ));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, outbound_rx) = tokio::sync::mpsc::channel(256);
+        let session = crate::session::Session::new(shared, writer_tx, outbound_tx);
+        (session, outbound_rx, dir)
     }
 
     #[tokio::test]
@@ -715,6 +738,95 @@ mod tests {
             .iter()
             .any(|(kind, _)| kind == "assistant_audio_start"));
         assert!(!session.assistant.is_running());
+    }
+
+    /// Drain everything a session emitted, decoded back into daemon bodies.
+    fn drain_bodies(
+        outbound: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> Vec<mesa_proto::DaemonBody> {
+        let mut bodies = Vec::new();
+        while let Ok(bytes) = outbound.try_recv() {
+            if let Ok(frame) = mesa_proto::decode_daemon_frame(&bytes) {
+                bodies.push(frame.body);
+            }
+        }
+        bodies
+    }
+
+    #[tokio::test]
+    async fn accepting_disclosure_broadcasts_the_updated_settings() {
+        use mesa_proto::{AppPatch, AssistantBackendKind, DaemonBody};
+
+        let (mut session, mut outbound, _dir) = live_rig_with_outbound();
+        session.assistant.settings.backend = AssistantBackendKind::OpenAiRealtime;
+
+        session
+            .accept_assistant_disclosure(vec!["openai".to_owned()])
+            .await;
+        let bodies = drain_bodies(&mut outbound);
+
+        // The actor's cached settings are the source of truth from now on.
+        assert!(session.assistant.settings.disclosure_accepted);
+        assert_eq!(session.assistant.settings.disclosed_providers, ["openai"]);
+
+        let patched = bodies
+            .iter()
+            .find_map(|body| match body {
+                DaemonBody::AppPatch(AppPatch::SettingChanged { key, value_json })
+                    if key == "assistant_settings" =>
+                {
+                    serde_json::from_str::<mesa_proto::AssistantSettings>(value_json).ok()
+                }
+                _ => None,
+            })
+            .expect("an assistant_settings AppPatch is broadcast");
+        assert!(patched.disclosure_accepted);
+        assert_eq!(patched.disclosed_providers, ["openai"]);
+
+        let snapshot_settings = bodies
+            .iter()
+            .find_map(|body| match body {
+                DaemonBody::AppSnapshot(snapshot) => Some(snapshot.assistant_settings.clone()),
+                _ => None,
+            })
+            .expect("an AppSnapshot follows");
+        assert!(
+            snapshot_settings.disclosure_accepted,
+            "the snapshot must carry the accepted disclosure, not the default"
+        );
+        assert_eq!(snapshot_settings.disclosed_providers, ["openai"]);
+    }
+
+    #[tokio::test]
+    async fn setting_assistant_settings_broadcasts_the_updated_settings() {
+        use mesa_proto::{AppPatch, AssistantBackendKind, AssistantSettings, DaemonBody};
+
+        let (mut session, mut outbound, _dir) = live_rig_with_outbound();
+        let settings = AssistantSettings {
+            backend: AssistantBackendKind::OpenAiRealtime,
+            disclosure_accepted: true,
+            disclosed_providers: vec!["openai".to_owned()],
+            ..AssistantSettings::default()
+        };
+        session.set_assistant_settings(settings.clone()).await;
+        let bodies = drain_bodies(&mut outbound);
+
+        assert_eq!(session.assistant.settings.backend, settings.backend);
+        assert!(session.assistant.settings.disclosure_accepted);
+
+        let patched = bodies
+            .iter()
+            .find_map(|body| match body {
+                DaemonBody::AppPatch(AppPatch::SettingChanged { key, value_json })
+                    if key == "assistant_settings" =>
+                {
+                    serde_json::from_str::<mesa_proto::AssistantSettings>(value_json).ok()
+                }
+                _ => None,
+            })
+            .expect("an assistant_settings AppPatch is broadcast");
+        assert!(patched.disclosure_accepted);
+        assert_eq!(patched.backend, AssistantBackendKind::OpenAiRealtime);
     }
 
     #[tokio::test]

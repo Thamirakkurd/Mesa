@@ -85,7 +85,7 @@ impl Session {
             // Phase 2 wires the live actor state in; the protocol fields are
             // already part of the snapshot so older/newer peers interoperate.
             assistant: mesa_proto::AssistantStatus::default(),
-            assistant_settings: mesa_proto::AssistantSettings::default(),
+            assistant_settings: self.assistant.settings.clone(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay

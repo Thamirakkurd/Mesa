@@ -746,6 +746,13 @@ impl AppModel {
                     self.has_git_pat = value;
                 }
             }
+            "assistant_settings" => {
+                if let Ok(settings) =
+                    serde_json::from_str::<mesa_proto::AssistantSettings>(value_json)
+                {
+                    self.assistant.apply_settings(settings);
+                }
+            }
             _ => {}
         }
     }

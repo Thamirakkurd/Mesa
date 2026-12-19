@@ -282,6 +282,48 @@ fn app_patch_settings_provider_and_sessions_apply() {
 }
 
 #[test]
+fn assistant_settings_patch_unlocks_the_disclosure_gate() {
+    use mesa_proto::{AppPatch, AssistantBackendKind, AssistantSettings};
+
+    let mut model = AppModel::default();
+    model.assistant.settings.backend = AssistantBackendKind::OpenAiRealtime;
+    assert!(!model.assistant.can_start(), "nothing accepted yet");
+
+    // What the daemon broadcasts after AcceptAssistantDisclosure.
+    let accepted = AssistantSettings {
+        disclosure_accepted: true,
+        disclosed_providers: vec!["openai".to_owned()],
+        backend: AssistantBackendKind::OpenAiRealtime,
+        ..AssistantSettings::default()
+    };
+    model.apply_patch(AppPatch::SettingChanged {
+        key: "assistant_settings".to_owned(),
+        value_json: serde_json::to_string(&accepted).expect("serialize settings"),
+    });
+
+    assert!(model.assistant.settings.disclosure_accepted);
+    assert_eq!(model.assistant.settings.disclosed_providers, ["openai"]);
+    assert!(
+        model.assistant.can_start(),
+        "the gate must open for the current backend right after accepting"
+    );
+}
+
+#[test]
+fn malformed_assistant_settings_patch_is_ignored() {
+    use mesa_proto::{AppPatch, AssistantBackendKind};
+
+    let mut model = AppModel::default();
+    model.assistant.settings.backend = AssistantBackendKind::OpenAiRealtime;
+    model.apply_patch(AppPatch::SettingChanged {
+        key: "assistant_settings".to_owned(),
+        value_json: "not json".to_owned(),
+    });
+    assert!(!model.assistant.settings.disclosure_accepted);
+    assert!(!model.assistant.can_start());
+}
+
+#[test]
 fn voice_final_appends_without_clearing_and_partial_only_ghosts() {
     let mut model = AppModel {
         draft: "hello ".to_owned(),

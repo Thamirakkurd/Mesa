@@ -62,7 +62,7 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                     div { class: "assistant-disclosure",
                         FieldLabel { text: "Before you start".to_owned() }
                         p { class: "menu-note",
-                            "The assistant can see your screen and hear your microphone while it runs. \\
+                            "The assistant can see your screen and hear your microphone while it runs. \
                              Nothing starts until you accept who may receive that data:"
                         }
                         for (_, line) in DATA_RECEIVERS {
