@@ -1,0 +1,264 @@
+//! The real device adapter: binds [`PlannerDevice`] to Mesa's [`PilotService`].
+//!
+//! Everything goes through the pilot's normal admission path (a [`PilotCall`]),
+//! so Stop cancels it, the shell lock is respected and the foreground rules are
+//! the same as for any other tool call. No shell string is built here by hand:
+//! commands come from `pilot::input`, `pilot::apps` and `pilot::ui_tree`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use mesa_core::assistant::commands::AssistantCmd;
+use mesa_core::assistant::ElementNode;
+
+use crate::assistant::grounder::ui_element_to_node;
+use crate::assistant::planner::{BoxFuture, ExecOutcome, PlannerDevice};
+use crate::pilot::input;
+use crate::pilot::ui_tree::{self, UiElement};
+use crate::pilot::{apps, PilotService};
+
+/// Host-side bound for a UI dump (the device side is `timeout 6`).
+pub const UI_DUMP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// [`PlannerDevice`] backed by the live pilot service.
+pub struct PilotPlannerDevice {
+    pilot: Arc<PilotService>,
+}
+
+impl PilotPlannerDevice {
+    pub fn new(pilot: Arc<PilotService>) -> Self {
+        Self { pilot }
+    }
+
+    /// Admit one call, run `command`, and always close the call afterwards.
+    async fn run(&self, command: &str) -> Result<String, String> {
+        let call = self.pilot.begin_call();
+        let result = self.pilot.run(&call, command).await;
+        result
+            .map(|output| output.stdout_text())
+            .map_err(|err| err.to_string())
+    }
+
+    /// Foreground activity, or an empty string when it cannot be read.
+    async fn read_activity(&self) -> String {
+        match self.run(apps::CURRENT_ACTIVITY_COMMAND).await {
+            Ok(stdout) => apps::parse_resumed_activity(&stdout).unwrap_or_default(),
+            Err(err) => {
+                log::debug!("assistant: cannot read activity: {err}");
+                String::new()
+            }
+        }
+    }
+
+    /// Current elements, falling back to the pilot's cached snapshot.
+    async fn read_elements(&self) -> Vec<UiElement> {
+        let call = self.pilot.begin_call();
+        match self
+            .pilot
+            .run_with_timeout(&call, ui_tree::UI_DUMP_COMMAND, UI_DUMP_TIMEOUT)
+            .await
+        {
+            Ok(output) => {
+                let elements = ui_tree::parse_ui_xml(&output.stdout_text());
+                if elements.is_empty() {
+                    self.pilot.cached_snapshot().unwrap_or_default()
+                } else {
+                    self.pilot.cache_snapshot(elements.clone());
+                    elements
+                }
+            }
+            Err(err) => {
+                log::debug!("assistant: UI dump failed: {err}");
+                self.pilot.cached_snapshot().unwrap_or_default()
+            }
+        }
+    }
+
+    /// Run one input command, mapping success to [`ExecOutcome`].
+    async fn run_action(&self, command: String) -> ExecOutcome {
+        match self.run(&command).await {
+            Ok(_) => ExecOutcome::Executed,
+            Err(err) => ExecOutcome::Failed(err),
+        }
+    }
+}
+
+impl PlannerDevice for PilotPlannerDevice {
+    fn activity(&self) -> BoxFuture<'_, String> {
+        Box::pin(self.read_activity())
+    }
+
+    fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+        Box::pin(async move {
+            let elements = self.read_elements().await;
+            let dialog_text = dialog_text_of(&elements);
+            elements
+                .iter()
+                .enumerate()
+                .map(|(index, element)| ui_element_to_node(element, index as u32 + 1, &dialog_text))
+                .collect()
+        })
+    }
+
+    fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+        Box::pin(async move {
+            let commands: Vec<String> = match &cmd {
+                AssistantCmd::Tap { x, y } | AssistantCmd::DoubleTap { x, y } => {
+                    vec![input::tap_command(*x, *y, None)]
+                }
+                AssistantCmd::LongPress { x, y, duration_ms } => {
+                    vec![input::swipe_command(
+                        *x,
+                        *y,
+                        *x,
+                        *y,
+                        Some(*duration_ms),
+                        None,
+                    )]
+                }
+                AssistantCmd::Swipe {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    duration_ms,
+                } => {
+                    vec![input::swipe_command(
+                        *x1,
+                        *y1,
+                        *x2,
+                        *y2,
+                        Some(*duration_ms),
+                        None,
+                    )]
+                }
+                AssistantCmd::Scroll { x, y, dx, dy } => {
+                    vec![input::swipe_command(
+                        *x,
+                        *y,
+                        x - dx,
+                        y - dy,
+                        Some(300),
+                        None,
+                    )]
+                }
+                AssistantCmd::TypeText { text } => {
+                    input::type_text_commands(text, None, None, None, &[]).unwrap_or_default()
+                }
+                AssistantCmd::PressKey { key } => input::press_key_repeat_command(key, 1, None)
+                    .map(|c| vec![c])
+                    .unwrap_or_default(),
+                // Element/target forms are resolved by the planner before they
+                // reach here; anything else has no device action.
+                _ => Vec::new(),
+            };
+            if commands.is_empty() {
+                return ExecOutcome::Planned;
+            }
+            let mut last = ExecOutcome::Executed;
+            for command in commands {
+                last = self.run_action(command).await;
+                if matches!(last, ExecOutcome::Failed(_)) {
+                    return last;
+                }
+            }
+            last
+        })
+    }
+
+    fn confirm(&self, confirm_id: String, summary: String, reason: String) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            // The session owns the user-facing card; this adapter only asks it.
+            match crate::assistant::request_confirm(confirm_id, summary, reason).await {
+                Ok(answer) => answer,
+                Err(err) => {
+                    log::warn!("assistant confirmation failed: {err}");
+                    // Fail closed.
+                    false
+                }
+            }
+        })
+    }
+
+    fn frame_seq(&self) -> u64 {
+        crate::assistant::projection_ring().newest_seq()
+    }
+
+    fn wait_screen_change(&self, after_seq: u64) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let ring = crate::assistant::projection_ring();
+            ring.wait_after(after_seq, true, crate::assistant::planner::SETTLE_TIMEOUT)
+                .await
+                .is_some()
+        })
+    }
+}
+
+/// Text of a dialog/sheet/alert surrounding the elements, if the screen has one.
+///
+/// A dialog is a node whose class name ends in `Dialog`, `AlertDialog`,
+/// `BottomSheet` or `PopupWindow`; its text labels are joined for context.
+fn dialog_text_of(elements: &[UiElement]) -> String {
+    const DIALOG_HINTS: [&str; 4] = ["Dialog", "AlertDialog", "BottomSheet", "PopupWindow"];
+    let mut texts: Vec<&str> = Vec::new();
+    for element in elements {
+        let role = element.class_name.rsplit('.').next().unwrap_or("");
+        if DIALOG_HINTS.iter().any(|hint| role.contains(hint)) {
+            for label in [&element.text, &element.content_desc] {
+                if !label.is_empty() {
+                    texts.push(label);
+                }
+            }
+        }
+    }
+    texts.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element(class_name: &str, text: &str) -> UiElement {
+        UiElement {
+            ref_id: "e1".to_owned(),
+            text: text.to_owned(),
+            content_desc: String::new(),
+            resource_id: String::new(),
+            class_name: class_name.to_owned(),
+            clickable: true,
+            long_clickable: false,
+            scrollable: false,
+            focusable: true,
+            enabled: true,
+            checked: false,
+            focused: false,
+            password: false,
+            bounds: (0, 0, 100, 100),
+        }
+    }
+
+    #[test]
+    fn dialog_text_is_collected_from_dialog_nodes() {
+        let elements = vec![
+            element("android.widget.FrameLayout", "body"),
+            element("android.app.AlertDialog", "Delete this chat?"),
+            element("android.widget.Button", "Delete"),
+        ];
+        assert_eq!(dialog_text_of(&elements), "Delete this chat?");
+    }
+
+    #[test]
+    fn no_dialog_means_no_dialog_text() {
+        let elements = vec![element("android.widget.Button", "Send")];
+        assert!(dialog_text_of(&elements).is_empty());
+    }
+
+    #[test]
+    fn bottom_sheets_are_dialogs_too() {
+        let elements = vec![element(
+            "com.google.android.material.bottomsheet.BottomSheetDialog",
+            "Share to",
+        )];
+        assert_eq!(dialog_text_of(&elements), "Share to");
+    }
+}

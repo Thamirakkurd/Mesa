@@ -154,7 +154,10 @@ impl super::Session {
                 return;
             }
         }
-        crate::assistant::spawn_planner_task(cancel, prompt);
+        // The planner runs on its own task, driven by the live pilot service.
+        let pilot = self.shared.pilot();
+        let utterance = prompt.clone();
+        crate::assistant::spawn_planner_task(pilot, mode, cancel, utterance);
     }
 
     /// Stop the run, fail-closing any pending confirmation.
