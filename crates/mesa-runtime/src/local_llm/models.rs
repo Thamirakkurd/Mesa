@@ -185,7 +185,8 @@ fn verify_file(path: &Path, expected: Option<&str>) -> Result<(), String> {
     }
     let mut file = std::fs::File::open(path).map_err(|err| err.to_string())?;
     let mut header = [0; 4];
-    file.read_exact(&mut header).map_err(|err| err.to_string())?;
+    file.read_exact(&mut header)
+        .map_err(|err| err.to_string())?;
     if &header != b"GGUF" {
         return Err("Invalid GGUF file. Check the model link.".to_owned());
     }
