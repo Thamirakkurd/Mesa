@@ -315,7 +315,6 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 }
             };
             let outcome = run_planner(ctx, &mut state, &mut sink).await;
-            drop(sink);
             // Flush any events that overflowed try_send before TaskCompleted.
             for ev in overflow {
                 let _ = send_worker_event(&worker_tx, &cancel, ev).await;

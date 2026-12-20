@@ -579,7 +579,11 @@ impl AssistantActor {
         }
         self.capture = Some(VoiceCapture::default());
         self.mic = true;
-        self.transition(AssistantLifecycleState::Listening, Some(String::new()), None);
+        self.transition(
+            AssistantLifecycleState::Listening,
+            Some(String::new()),
+            None,
+        );
         true
     }
 }
