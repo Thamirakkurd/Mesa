@@ -276,8 +276,8 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
         };
-        assert!(match_workflow("Pula lookup", &[wf.clone()]).is_some());
-        assert!(match_workflow("run pula lookup", &[wf.clone()]).is_some());
+        assert!(match_workflow("Pula lookup", std::slice::from_ref(&wf)).is_some());
+        assert!(match_workflow("run pula lookup", std::slice::from_ref(&wf)).is_some());
         assert!(match_workflow("open youtube", &[wf]).is_none());
     }
 }

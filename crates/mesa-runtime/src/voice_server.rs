@@ -193,7 +193,7 @@ impl WhisperServerService {
             },
         )
         .map_err(|err| err.to_string())?;
-        let mut child = plan
+        let child = plan
             .into_tokio_command(&[])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
