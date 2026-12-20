@@ -926,6 +926,13 @@ pub enum DaemonBody {
     /// True when the active Assistant session has a distillable run trace ready
     /// for an explicit "Remember this workflow" save.
     AssistantWorkflowSaveable(bool),
+    /// Companion to AssistantStatus, including on reattach. Keep this last to
+    /// preserve existing postcard discriminants and the snapshot layout.
+    AssistantControls {
+        voice_on: bool,
+        input_enabled: bool,
+        confirm_id: Option<String>,
+    },
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

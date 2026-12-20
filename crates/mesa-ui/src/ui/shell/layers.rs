@@ -25,7 +25,7 @@ pub fn Layers(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
             Popup::Projects => rsx! { ProjectsPopover { app, overlay } },
             Popup::FilesMenu => rsx! { FilesMenu { app, overlay } },
             Popup::TerminalMenu => rsx! { TerminalMenu { overlay } },
-            Popup::ChatMenu => rsx! { ChatMenu { app } },
+            Popup::ChatMenu => rsx! { ChatMenu { app, overlay } },
         }
         if let Some(target) = (nav.action)() {
             ActionLayer { app, overlay, target }
@@ -283,7 +283,7 @@ fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
 }
 
 #[component]
-fn ChatMenu(app: Signal<AppModel>) -> Element {
+fn ChatMenu(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
     let Some((id, title)) = active_chat(app) else {
         return rsx! {};
@@ -299,6 +299,14 @@ fn ChatMenu(app: Signal<AppModel>) -> Element {
             band: Band::Stripes,
             title: "This chat".to_owned(),
             on_close: move |_| close_popup(nav),
+            ActionRow {
+                label: "Mesa Assistant".to_owned(),
+                danger: false,
+                on_tap: move |_| {
+                    close_popup(nav);
+                    overlay.set(Overlay::Assistant);
+                },
+            }
             ActionRow {
                 label: "Rename".to_owned(),
                 danger: false,

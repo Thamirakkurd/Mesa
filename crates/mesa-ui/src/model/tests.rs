@@ -287,7 +287,7 @@ fn assistant_settings_patch_unlocks_the_disclosure_gate() {
 
     let mut model = AppModel::default();
     model.assistant.settings.backend = AssistantBackendKind::OpenAiRealtime;
-    assert!(!model.assistant.can_start(), "nothing accepted yet");
+    assert!(!model.assistant.can_start(""), "nothing accepted yet");
 
     // What the daemon broadcasts after AcceptAssistantDisclosure.
     let accepted = AssistantSettings {
@@ -304,7 +304,7 @@ fn assistant_settings_patch_unlocks_the_disclosure_gate() {
     assert!(model.assistant.settings.disclosure_accepted);
     assert_eq!(model.assistant.settings.disclosed_providers, ["openai"]);
     assert!(
-        model.assistant.can_start(),
+        model.assistant.can_start(""),
         "the gate must open for the current backend right after accepting"
     );
 }
@@ -320,7 +320,7 @@ fn malformed_assistant_settings_patch_is_ignored() {
         value_json: "not json".to_owned(),
     });
     assert!(!model.assistant.settings.disclosure_accepted);
-    assert!(!model.assistant.can_start());
+    assert!(!model.assistant.can_start(""));
 }
 
 #[test]
@@ -360,19 +360,19 @@ fn assistant_disclosure_matches_daemon_provider_ids() {
         provider_id: "deepseek".to_owned(),
         ..AssistantSettings::default()
     };
-    assert!(model.assistant.can_start(), "cloud model disclosed");
+    assert!(model.assistant.can_start(""), "cloud model disclosed");
     // Local GGUF stays on-device: no cloud consent is needed.
     model.assistant.settings.provider_id = "local-gguf".to_owned();
-    assert!(model.assistant.can_start());
+    assert!(model.assistant.can_start(""));
     // A realtime backend still needs its vendor.
     model.assistant.settings.backend = AssistantBackendKind::GeminiLive1;
-    assert!(!model.assistant.can_start());
+    assert!(!model.assistant.can_start(""));
     model
         .assistant
         .settings
         .disclosed_providers
         .push("google".to_owned());
-    assert!(model.assistant.can_start());
+    assert!(model.assistant.can_start(""));
 }
 
 #[test]

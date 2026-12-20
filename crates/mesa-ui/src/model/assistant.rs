@@ -24,8 +24,14 @@ pub struct AssistantUiState {
     pub confirm: Option<AssistantConfirmPrompt>,
     /// Active overlay annotations synced from the daemon.
     pub draws: Vec<AssistantDrawItem>,
-    /// Whether the disclosure sheet is open.
-    pub disclosure_open: bool,
+    /// The voice switch can stay on while the assistant is thinking.
+    pub voice_on: bool,
+    pub input_enabled: bool,
+    /// Settings are replaced wholesale. Serialize edits until the daemon
+    /// echoes the setting or reports that it could not be saved.
+    pub saving: bool,
+    /// In-memory only. Closing the sheet must not lose an unsent task.
+    pub task_draft: String,
     /// User-saved procedural workflows (Schema V21).
     pub workflows: Vec<AssistantWorkflowInfo>,
     /// True when the last run trace can be saved via "Remember workflow".
@@ -35,15 +41,20 @@ pub struct AssistantUiState {
 impl AssistantUiState {
     /// Replace everything from an authoritative snapshot.
     pub fn apply_snapshot(&mut self, snapshot: &AppSnapshot) {
-        self.status = snapshot.assistant.clone();
-        self.settings = snapshot.assistant_settings.clone();
+        self.apply_status(snapshot.assistant.clone());
+        self.apply_settings(snapshot.assistant_settings.clone());
     }
 
     /// Apply one `AssistantStatus` update.
     pub fn apply_status(&mut self, status: AssistantStatus) {
+        if !status.error.is_empty() {
+            self.saving = false;
+        }
         if !status.running {
             // A stopped run leaves no card behind.
             self.confirm = None;
+            self.voice_on = false;
+            self.input_enabled = false;
         }
         self.status = status;
     }
@@ -51,6 +62,7 @@ impl AssistantUiState {
     /// Apply one settings update (e.g. an accepted disclosure).
     pub fn apply_settings(&mut self, settings: AssistantSettings) {
         self.settings = settings;
+        self.saving = false;
     }
 
     /// Apply one transcript entry, collapsing adjacent duplicate replays.
@@ -95,16 +107,51 @@ impl AssistantUiState {
         self.confirm = confirm;
     }
 
-    /// Whether the assistant may start: disclosure accepted for this backend.
-    pub fn can_start(&self) -> bool {
-        if !self.settings.disclosure_accepted {
-            return false;
+    /// A dock answer, expiry or replacement also retires the sheet prompt.
+    pub fn apply_controls(
+        &mut self,
+        voice_on: bool,
+        input_enabled: bool,
+        confirm_id: Option<&str>,
+    ) {
+        self.voice_on = self.status.running && voice_on;
+        self.input_enabled = self.status.running && input_enabled && confirm_id.is_none();
+        if self.confirm.as_ref().map(|c| c.confirm_id.as_str()) != confirm_id {
+            self.confirm = None;
         }
-        // Same helper as the daemon, so the two never disagree about a provider
-        // id (local GGUF needs no cloud consent at all).
-        mesa_proto::required_disclosed_providers(&self.settings, "")
-            .iter()
-            .all(|vendor| self.settings.disclosed_providers.contains(vendor))
+    }
+
+    /// Follow Active Chat needs the same provider fallback as the daemon.
+    pub fn missing_vendors(&self, active_provider: &str) -> Vec<String> {
+        mesa_proto::required_disclosed_providers(&self.settings, active_provider)
+            .into_iter()
+            .filter(|vendor| !self.settings.disclosed_providers.contains(vendor))
+            .collect()
+    }
+
+    pub fn can_start(&self, active_provider: &str) -> bool {
+        !self.saving
+            && self.settings.disclosure_accepted
+            && self.missing_vendors(active_provider).is_empty()
+    }
+
+    /// A short label for the Menu shortcut, without exposing task text.
+    pub fn menu_summary(&self) -> String {
+        if self.confirm.is_some() {
+            "Review an action".to_owned()
+        } else if self.status.running {
+            format!("{} · {}", self.status.mode.label(), self.status.label)
+        } else if !self.settings.disclosure_accepted {
+            "Set up screen and voice assistance".to_owned()
+        } else if !self.status.error.is_empty() {
+            "Check assistant settings".to_owned()
+        } else {
+            format!(
+                "{} · {}",
+                self.settings.mode.label(),
+                self.settings.backend.label()
+            )
+        }
     }
 
     /// Cycle the mode Guide -> DryRun -> Act -> Guide.
@@ -244,16 +291,62 @@ mod tests {
     }
 
     #[test]
+    fn settings_must_settle_before_starting() {
+        let mut state = AssistantUiState::default();
+        state.settings.disclosure_accepted = true;
+        state.saving = true;
+        assert!(!state.can_start("local"));
+        state.apply_settings(state.settings.clone());
+        assert!(state.can_start("local"));
+        state.saving = true;
+        state.apply_status(AssistantStatus {
+            error: "Could not save".to_owned(),
+            ..AssistantStatus::default()
+        });
+        assert!(!state.saving);
+    }
+
+    #[test]
+    fn active_chat_consent_follows_provider_changes() {
+        let mut state = AssistantUiState::default();
+        state.settings.disclosure_accepted = true;
+        state.settings.disclosed_providers = vec!["google".to_owned()];
+        assert!(state.can_start("gemini"));
+        assert!(!state.can_start("deepseek"));
+        assert_eq!(state.missing_vendors("deepseek"), ["deepseek"]);
+        assert!(state.can_start("local-gguf"));
+        state.settings.provider_id = "gemini".to_owned();
+        assert!(state.can_start("deepseek"));
+    }
+
+    #[test]
+    fn controls_follow_dock_answers_and_stop_without_losing_the_draft() {
+        let mut state = AssistantUiState::default();
+        state.status.running = true;
+        state.task_draft = "next task".to_owned();
+        state.apply_confirm(Some(confirm("c1")));
+        state.apply_controls(false, false, Some("c1"));
+        assert!(state.confirm.is_some());
+        assert!(!state.input_enabled);
+        state.apply_controls(true, true, None);
+        assert!(state.confirm.is_none());
+        assert!(state.voice_on && state.input_enabled);
+        state.apply_snapshot(&AppSnapshot::default());
+        assert!(!state.voice_on && !state.input_enabled);
+        assert_eq!(state.task_draft, "next task");
+    }
+
+    #[test]
     fn disclosure_gate_requires_the_active_vendor() {
         let mut state = AssistantUiState::default();
-        assert!(!state.can_start(), "nothing accepted yet");
+        assert!(!state.can_start(""), "nothing accepted yet");
         state.settings.disclosure_accepted = true;
         state.settings.backend = AssistantBackendKind::OpenAiRealtime;
-        assert!(!state.can_start(), "openai was never disclosed");
+        assert!(!state.can_start(""), "openai was never disclosed");
         state.settings.disclosed_providers = vec!["openai".to_owned()];
-        assert!(state.can_start());
+        assert!(state.can_start(""));
         state.settings.backend = AssistantBackendKind::GeminiLiveDuplex1;
-        assert!(!state.can_start(), "google is still undisclosed");
+        assert!(!state.can_start(""), "google is still undisclosed");
     }
 
     #[test]

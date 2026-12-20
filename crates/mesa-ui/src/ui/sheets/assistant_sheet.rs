@@ -1,514 +1,134 @@
-//! Assistant (Skydive) sheet: consent gate, controls and live status.
+//! Mesa Assistant. Session controls stay reachable while the sheet body scrolls.
+//! Pickers and history use the sheet's own Back stack, never a nested overlay.
+
+mod pickers;
+mod workflows;
 
 use dioxus::prelude::*;
-use mesa_proto::{AssistantBackendKind, AssistantCaptureSource, AssistantMode, ClientBody};
+use mesa_proto::{
+    AssistantBackendKind, AssistantConfirmPrompt, AssistantMode, AssistantSettings, ClientBody,
+};
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, SwitchRow};
-use crate::ui::kit::sheet::Sheet;
+use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::parts::{Group, PageHead, Row, RowEnd, Segmented, SwitchRow};
+use crate::ui::shell::nav::use_back_layer;
 use crate::ui::shell::overlay::Overlay;
 
-/// Every provider that can receive screen frames or microphone audio.
-///
-/// Named explicitly in the consent gate: the user must see exactly who can
-/// see their screen before anything starts.
-pub const DATA_RECEIVERS: [(&str, &str); 4] = [
+use self::pickers::{capture_label, Choices, Models};
+use self::workflows::Workflows;
+
+/// All potential recipients are visible at first use. Consent is recorded
+/// only for the vendor(s) required by the selected configuration.
+const DATA_RECEIVERS: [(&str, &str); 4] = [
     (
         "google",
-        "Google (Gemini Live / Duplex): screen frames, microphone audio",
+        "Google · Gemini Live can receive screen frames and microphone audio.",
     ),
     (
         "openai",
-        "OpenAI (Realtime): screen frames, microphone audio, changed-region crops",
+        "OpenAI · Realtime can receive screen frames, crops and microphone audio.",
     ),
     (
         "mesa",
-        "Mesa Planner: your configured chat provider receives screen text only",
+        "Mesa Planner · Your selected provider can receive tasks, screen text and images.",
     ),
     (
         "local",
-        "This device: frames and audio are processed locally first",
+        "This device · Mesa processes frames and audio on your phone.",
     ),
 ];
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Home,
+    Engine,
+    Model,
+    Capture,
+    History,
+    Workflows,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Home => "Mesa Assistant",
+            Self::Engine => "Choose engine",
+            Self::Model => "Planner model",
+            Self::Capture => "Screen capture",
+            Self::History => "Recent activity",
+            Self::Workflows => "Workflows",
+        }
+    }
+
+    fn visible(self, running: bool, confirming: bool) -> Self {
+        if confirming || (running && matches!(self, Self::Engine | Self::Capture | Self::Model)) {
+            Self::Home
+        } else {
+            self
+        }
+    }
+}
+
 #[component]
 pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
-    let state = app.read().assistant.clone();
-    // Refresh saved workflows once when the sheet opens.
-    use_effect(move || {
-        bridge::send_body(ClientBody::ListAssistantWorkflows);
-    });
-    let mode = state.settings.mode;
-    let backend = state.settings.backend;
-    let capture = state.settings.capture_source;
-    let spoken = state.settings.spoken_replies;
-    let confirmations = state.settings.confirmations;
-    let accepted = state.settings.disclosure_accepted;
-    let can_start = state.can_start();
-    // The vendors the current pick still needs consent for. When the user
-    // switches to another cloud provider the sheet re-shows the consent card
-    // for it instead of letting Start stall. The id comes from the same helper
-    // the start gate uses, so consent can never be recorded for a vendor the
-    // daemon does not check.
-    let active_chat_provider = app
-        .read()
-        .active_session()
-        .map(|s| s.provider_id.clone())
-        .unwrap_or_default();
-    let pending_vendors: Vec<String> =
-        mesa_proto::required_disclosed_providers(&state.settings, &active_chat_provider)
-            .into_iter()
-            .filter(|vendor| {
-                !vendor.is_empty() && !state.settings.disclosed_providers.contains(vendor)
-            })
-            .collect();
-    let pending_allowed = pending_vendors.join(", ");
-    let running = state.status.running;
-    let mut task_text = use_signal(String::new);
-    // Closed until the user asks for it.
-    let mut model_picker = use_signal(ModelPicker::default);
-    let mut backend_picker = use_signal(ModelPicker::default);
-    let status_line = state.status_line();
-    let mode_label = mode.label().to_owned();
-    let backend_label = backend.label().to_owned();
-    let capture_label = match capture {
-        AssistantCaptureSource::Shizuku => "Shizuku",
-        AssistantCaptureSource::MediaProjection => "Screen Share",
-    };
-    let confirm = state.confirm.clone();
-    let transcript = state.transcript.clone();
-    let error = state.status.error.clone();
-    // Every model Mesa can run right now, grouped by provider, plus the
-    // realtime voice backends (which are backends, not chat models).
-    let model_groups = app.read().model_options();
-    let picked_provider = state.settings.provider_id.clone();
-    let picked_model = state.settings.model_id.clone();
-    let selected_model_label = if backend != AssistantBackendKind::Planner {
-        backend_label.clone()
-    } else if picked_provider.is_empty() {
-        "Active chat model".to_owned()
+    let mut page = use_signal(Page::default);
+    use_effect(move || bridge::send_body(ClientBody::ListAssistantWorkflows));
+    let running = app.read().assistant.status.running;
+    let confirm = app.read().assistant.confirm.clone();
+    let current = page().visible(running, confirm.is_some());
+    let home = current == Page::Home;
+    let back = use_callback(move |()| page.set(Page::Home));
+    use_back_layer(!home, back);
+    // A dock-initiated run or a review may interrupt a picker. Do not reopen
+    // that picker automatically after the review or a later stop.
+    use_effect(use_reactive!(|current| {
+        if *page.peek() != current {
+            page.set(current);
+        }
+    }));
+    let body_key = if let Some(card) = &confirm {
+        format!("review-{}", card.confirm_id)
     } else {
-        format!("{} · {}", picked_provider, picked_model)
+        format!("{current:?}-{running}")
     };
     rsx! {
-        Sheet {
-            title: "Assistant".to_string(),
-            on_close: move |_| overlay.set(Overlay::None),
-            div { class: "assistant-sheet",
-                // Status/Error bar ALWAYS first — never hidden behind disclosure
-                // copy or scrolled below long Recent replies.
-                div { class: "assistant-controls",
-                    span {
-                        class: if running { "status-badge ok" } else { "status-badge" },
-                        if state.status.label.is_empty() {
-                            "{status_line}"
-                        } else {
-                            "{state.status.label}"
-                        }
+        div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
+        section {
+            class: "sheet assistant-sheet",
+            role: "dialog",
+            aria_label: current.title(),
+            span { class: "sheet-edge e1" }
+            span { class: "sheet-edge e2" }
+            div { class: "sheet-grab", div { class: "sheet-grabber" } }
+            PageHead {
+                title: current.title().to_owned(),
+                back: !home,
+                confirm: false,
+                on_close: move |_| {
+                    if home {
+                        overlay.set(Overlay::None);
+                    } else {
+                        back.call(());
                     }
-                    button {
-                        class: if running { "btn ghost" } else { "btn primary" },
-                        r#type: "button",
-                        disabled: !running && !can_start,
-                        onclick: move |_| {
-                            bridge::send_body(if running {
-                                ClientBody::StopAssistant
-                            } else {
-                                ClientBody::StartAssistant {
-                                    mode,
-                                    backend,
-                                    prompt: String::new(),
-                                }
-                            });
-                        },
-                        if running { "Stop" } else { "Start" }
-                    }
-                }
-                if !error.is_empty() {
-                    div { class: "assistant-error",
-                        p { class: "field-warn", "{error}" }
-                    }
-                }
-                // First-use disclosure: required before any start.
-                if !accepted {
-                    div { class: "assistant-disclosure",
-                        FieldLabel { text: "Before you start".to_owned() }
-                        p { class: "menu-note",
-                            "The assistant can see your screen and hear your microphone while it runs. \
-                             Nothing starts until you accept who may receive that data:"
-                        }
-                        for (_, line) in DATA_RECEIVERS {
-                            p { class: "menu-note", "{line}" }
-                        }
-                        p { class: "field-warn",
-                            "Skip password fields and payment screens: never type a secret for the assistant."
-                        }
-                        button {
-                            class: "btn primary",
-                            r#type: "button",
-                            onclick: move |_| bridge::send_body(ClientBody::AcceptAssistantDisclosure {
-                                providers: DATA_RECEIVERS.iter().map(|(id, _)| (*id).to_owned()).collect(),
-                            }),
-                            "I understand - allow the assistant"
-                        }
-                    }
+                },
+                on_confirm: move |_| {},
+            }
+            if home || running {
+                SessionBar { app }
+            }
+            div { key: "{body_key}", class: "sheet-body assistant-page",
+                if let Some(card) = confirm {
+                    Review { card }
                 } else {
-                    // A vendor picked after the first consent: re-show the
-                    // compact prompt instead of silently blocking Start.
-                    if !pending_vendors.is_empty() {
-                        div { class: "assistant-disclosure",
-                            FieldLabel { text: "New provider".to_owned() }
-                            p { class: "menu-note",
-                                "The model you picked is hosted by {pending_allowed}. \
-                                 Your screen text, typed tasks and voice still go to it while the \
-                                 assistant runs."
-                            }
-                            button {
-                                class: "btn primary",
-                                r#type: "button",
-                                onclick: move |_| bridge::send_body(ClientBody::AcceptAssistantDisclosure {
-                                    providers: pending_vendors.clone(),
-                                }),
-                                "I understand - allow {pending_allowed}"
-                            }
-                        }
-                    }
-                    if !can_start && !running {
-                        p { class: "menu-note", "Accept the disclosure for this backend first." }
-                    }
-                    // Steering a live run: typed text (or a dictation
-                    // transcript) goes to the same actor the dock uses. The
-                    // session stays alive in Listening between tasks, so this
-                    // input is what starts the next turn.
-                    if running {
-                        div { class: "assistant-task",
-                            input {
-                                class: "assistant-task-input",
-                                r#type: "text",
-                                placeholder: "Ask or tell the assistant...",
-                                value: "{task_text}",
-                                oninput: move |event| task_text.set(event.value()),
-                                onkeydown: move |event| {
-                                    if event.key() == Key::Enter {
-                                        let text = task_text().trim().to_owned();
-                                        if !text.is_empty() {
-                                            bridge::send_body(ClientBody::AssistantSendText { text });
-                                            task_text.set(String::new());
-                                        }
-                                    }
-                                },
-                            }
-                            button {
-                                class: "btn outline",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    let text = task_text().trim().to_owned();
-                                    if !text.is_empty() {
-                                        bridge::send_body(ClientBody::AssistantSendText { text });
-                                        task_text.set(String::new());
-                                    }
-                                },
-                                "Send"
-                            }
-                            // Push-to-talk: the same toggle the floating dock's
-                            // mic button uses, so both surfaces share one flow.
-                            button {
-                                class: "btn outline",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    bridge::send_body(ClientBody::AssistantToggleMic);
-                                },
-                                "Mic"
-                            }
-                        }
-                    }
-                    if !transcript.is_empty() {
-                        FieldLabel { text: "Recent".to_owned() }
-                        div { class: "assistant-transcript",
-                            for (index, (role, text)) in transcript.iter().rev().take(8).enumerate().rev() {
-                                div {
-                                    key: "{index}-{role}",
-                                    class: if role == "user" {
-                                        "assistant-msg role-user"
-                                    } else if role == "system" {
-                                        "assistant-msg role-system"
-                                    } else {
-                                        "assistant-msg role-assistant"
-                                    },
-                                    span { class: "assistant-role", "{role}" }
-                                    p { class: "assistant-text", "{text}" }
-                                }
-                            }
-                        }
-                    }
-                    // The whole control surface below: one screen, no long
-                    // list to swipe past.
-                    if running {
-                        p { class: "menu-note",
-                            "Stop the current session before changing mode, engine, capture, model, or confirmation policy. Spoken replies can be toggled live."
-                        }
-                    }
-                    Group {
-                        Row {
-                            label: "Mode".to_owned(),
-                            sub: mode_label.clone(),
-                            end: RowEnd::Chevron,
-                            on_tap: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| {
-                                    if running {
-                                        return;
-                                    }
-                                    let next = match mode {
-                                        AssistantMode::Guide => AssistantMode::DryRun,
-                                        AssistantMode::DryRun => AssistantMode::Act,
-                                        AssistantMode::Act => AssistantMode::Guide,
-                                    };
-                                    send_settings(app, next, backend, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
-                                }
-                            },
-                        }
-                        Row {
-                            label: "Capture".to_owned(),
-                            sub: capture_label.to_owned(),
-                            end: RowEnd::Chevron,
-                            on_tap: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| {
-                                    if running {
-                                        return;
-                                    }
-                                    let next = match capture {
-                                        AssistantCaptureSource::Shizuku => AssistantCaptureSource::MediaProjection,
-                                        AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
-                                    };
-                                    send_settings(app, mode, backend, next, spoken, confirmations, provider_id.clone(), model_id.clone());
-                                }
-                            },
-                        }
-                        // Engine: a real picker (not a dead chevron). Tapping
-                        // expands the four backends; picking one applies it,
-                        // closes the list and clears stale errors.
-                        Row {
-                            label: "Engine".to_owned(),
-                            sub: format!("{}{}", backend_label.clone(), backend_hint(backend)),
-                            end: RowEnd::Chevron,
-                            on_tap: move |_| {
-                                if running {
-                                    return;
-                                }
-                                let mut picker = backend_picker();
-                                picker.toggle();
-                                backend_picker.set(picker);
-                            },
-                        }
-                        if !running && backend_picker.read().open {
-                            for kind in BACKEND_ORDER {
-                                Row {
-                                    label: kind.label().to_owned(),
-                                    sub: backend_hint(kind).trim().to_owned(),
-                                    end: if backend == kind { RowEnd::Check } else { RowEnd::None },
-                                    on_tap: {
-                                        let provider_id = picked_provider.clone();
-                                        let model_id = picked_model.clone();
-                                        move |_| {
-                                            let mut picker = backend_picker();
-                                            picker.picked();
-                                            backend_picker.set(picker);
-                                            send_settings(app, mode, kind, capture, spoken, confirmations, provider_id.clone(), model_id.clone());
-                                        }
-                                    },
-                                }
-                            }
-                        }
-                        // One compact row instead of dozens of model rows: the
-                        // picker is closed by default, so a fast swipe can
-                        // never land on a hidden model.
-                        Row {
-                            label: "Model".to_owned(),
-                            sub: selected_model_label.clone(),
-                            end: RowEnd::Chevron,
-                            on_tap: move |_| {
-                                if running {
-                                    return;
-                                }
-                                let mut picker = model_picker();
-                                picker.toggle();
-                                model_picker.set(picker);
-                            },
-                        }
-                        if !running && model_picker.read().open {
-                            Row {
-                                label: "Follow Active Chat".to_owned(),
-                                sub: "Use the active chat session's model".to_owned(),
-                                end: if backend == AssistantBackendKind::Planner
-                                    && picked_provider.is_empty()
-                                {
-                                    RowEnd::Check
-                                } else {
-                                    RowEnd::None
-                                },
-                                on_tap: move |_| {
-                                    let mut picker = model_picker();
-                                    picker.picked();
-                                    model_picker.set(picker);
-                                    send_settings(
-                                        app,
-                                        mode,
-                                        AssistantBackendKind::Planner,
-                                        capture,
-                                        spoken,
-                                        confirmations,
-                                        String::new(),
-                                        String::new(),
-                                    );
-                                },
-                            }
-                            for group in model_groups.iter() {
-                                for model_name in group
-                                    .models
-                                    .iter()
-                                    .filter(|m| crate::model::assistant::AssistantUiState::is_assistant_chat_model(m))
-                                {
-                                    Row { label: model_name.clone(),
-                                        sub: if group.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID { "Local".to_owned() } else { group.label.clone() },
-                                        end: if backend == AssistantBackendKind::Planner
-                                            && picked_provider == group.provider_id
-                                            && picked_model == *model_name
-                                        { RowEnd::Check } else { RowEnd::None },
-                                        on_tap: {
-                                            let provider_id = group.provider_id.clone();
-                                            let model_id = model_name.clone();
-                                            move |_| {
-                                                // Tapping a model closes the list again.
-                                                let mut picker = model_picker();
-                                                picker.picked();
-                                                model_picker.set(picker);
-                                                send_settings(
-                                                    app,
-                                                    mode,
-                                                    AssistantBackendKind::Planner,
-                                                    capture,
-                                                    spoken,
-                                                    confirmations,
-                                                    provider_id.clone(),
-                                                    model_id.clone(),
-                                                );
-                                            }
-                                        },
-                                    }
-                                }
-                            }
-                        }
-                        SwitchRow {
-                            label: "Spoken replies".to_owned(),
-                            on: spoken,
-                            on_toggle: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| send_settings(app, mode, backend, capture, !spoken, confirmations, provider_id.clone(), model_id.clone())
-                            },
-                        }
-                        SwitchRow {
-                            label: "Ask before risky actions".to_owned(),
-                            on: confirmations,
-                            on_toggle: {
-                                let provider_id = picked_provider.clone();
-                                let model_id = picked_model.clone();
-                                move |_| {
-                                    if running {
-                                        return;
-                                    }
-                                    send_settings(app, mode, backend, capture, spoken, !confirmations, provider_id.clone(), model_id.clone());
-                                }
-                            },
-                        }
-                    }
-                    if let Some(card) = confirm {
-                        div { class: "assistant-confirm",
-                            p { class: "menu-note", "{card.summary}" }
-                            p { class: "field-warn", "{card.reason}" }
-                            div { class: "row-actions",
-                                button {
-                                    class: "btn ghost",
-                                    r#type: "button",
-                                    onclick: {
-                                        let id = card.confirm_id.clone();
-                                        move |_| bridge::send_body(ClientBody::AssistantConfirmReply {
-                                            confirm_id: id.clone(),
-                                            approved: false,
-                                        })
-                                    },
-                                    "Deny"
-                                }
-                                button {
-                                    class: "btn primary",
-                                    r#type: "button",
-                                    onclick: {
-                                        let id = card.confirm_id.clone();
-                                        move |_| bridge::send_body(ClientBody::AssistantConfirmReply {
-                                            confirm_id: id.clone(),
-                                            approved: true,
-                                        })
-                                    },
-                                    "Approve"
-                                }
-                            }
-                        }
-                    }
-                    // Saved procedural workflows (strictly explicit save only).
-                    {
-                        let workflows = app.read().assistant.workflows.clone();
-                        let saveable = app.read().assistant.workflow_saveable;
-                        if saveable || !workflows.is_empty() {
-                            rsx! {
-                                FieldLabel { text: "Saved workflows".to_owned() }
-                                if saveable {
-                                    button {
-                                        class: "btn outline",
-                                        r#type: "button",
-                                        onclick: move |_| bridge::send_body(
-                                            ClientBody::SaveLastAssistantWorkflow {
-                                                name: String::new(),
-                                            },
-                                        ),
-                                        "Remember last workflow"
-                                    }
-                                }
-                                if !workflows.is_empty() {
-                                    Group {
-                                        for wf in workflows {
-                                            {
-                                                let wf_del = wf.id.clone();
-                                                let steps_count = wf.steps.len();
-                                                let sub = format!("{steps_count} steps · used {}x", wf.use_count);
-                                                rsx! {
-                                                    div { key: "wf-{wf.id}", class: "row",
-                                                        span { class: "mcp-settings-label", "{wf.name}" }
-                                                        span { class: "status-badge", "{sub}" }
-                                                        button {
-                                                            class: "btn ghost",
-                                                            r#type: "button",
-                                                            onclick: move |_| bridge::send_body(
-                                                                ClientBody::DeleteAssistantWorkflow {
-                                                                    id: wf_del.clone(),
-                                                                },
-                                                            ),
-                                                            "Delete"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            rsx! {}
-                        }
+                    match current {
+                        Page::Home => rsx! { Home { app, page } },
+                        Page::Model => rsx! { Models { app, overlay, back } },
+                        Page::Engine | Page::Capture => rsx! { Choices { app, current, back } },
+                        Page::History => rsx! { Transcript { app, compact: false } },
+                        Page::Workflows => rsx! { Workflows { app } },
                     }
                 }
             }
@@ -516,83 +136,413 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     }
 }
 
-/// Every backend, in the order the picker lists them.
-pub const BACKEND_ORDER: [AssistantBackendKind; 4] = [
-    AssistantBackendKind::Planner,
-    AssistantBackendKind::GeminiLive1,
-    AssistantBackendKind::GeminiLiveDuplex1,
-    AssistantBackendKind::OpenAiRealtime,
+#[component]
+fn SessionBar(app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let state = &model.assistant;
+    let settings = &state.settings;
+    let running = state.status.running;
+    let active = model.active_session().map_or("", |s| s.provider_id.as_str());
+    let mode = if running {
+        state.status.mode
+    } else {
+        settings.mode
+    };
+    let backend = if running {
+        state.status.backend
+    } else {
+        settings.backend
+    };
+    let status = if state.confirm.is_some() {
+        "Review needed"
+    } else if state.saving && !running {
+        "Saving…"
+    } else if running {
+        if state.status.label.is_empty() {
+            "Running"
+        } else {
+            state.status.label.as_str()
+        }
+    } else if !state.status.error.is_empty() {
+        "Check settings"
+    } else if !state.can_start(active) {
+        "Review access"
+    } else {
+        "Idle"
+    };
+    let can_start = state.can_start(active);
+    rsx! {
+        div { class: "assistant-controls",
+            div { class: "kit-row-text", role: "status",
+                strong {
+                    if running {
+                        span { class: "assistant-live-dot" }
+                    }
+                    "{status}"
+                }
+                span { class: "assistant-caption", "{mode_name(mode)} · {backend.label()}" }
+            }
+            button {
+                class: if running { "btn danger" } else { "btn primary" },
+                r#type: "button",
+                disabled: !running && !can_start,
+                onclick: move |_| {
+                    if running {
+                        bridge::send_body(ClientBody::StopAssistant);
+                    } else if can_start {
+                        bridge::send_body(ClientBody::StartAssistant {
+                            mode,
+                            backend,
+                            prompt: String::new(),
+                        });
+                    }
+                },
+                if running { "Stop" } else { "Start" }
+            }
+        }
+    }
+}
+
+#[component]
+fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
+    let model = app.read();
+    let state = &model.assistant;
+    let settings = &state.settings;
+    let running = state.status.running;
+    let active = model.active_session().map_or("", |s| s.provider_id.as_str());
+    let workflow_count = state.workflows.len();
+    let history_count = state.transcript.len();
+    rsx! {
+        if !state.status.error.is_empty() {
+            p { class: "assistant-error", role: "alert", "{state.status.error}" }
+        }
+        if running {
+            if state.input_enabled {
+                TaskInput { app }
+            } else if state.status.error.is_empty() {
+                p { class: "assistant-caption", "Task input is unavailable while {state.status.label}." }
+            }
+            if history_count > 0 {
+                Transcript { app, compact: true }
+            } else if state.input_enabled {
+                p { class: "assistant-caption",
+                    "Type a task or tap the microphone to talk. Hold the floating button to stop."
+                }
+            }
+        } else {
+            if !settings.disclosure_accepted || !state.missing_vendors(active).is_empty() {
+                Disclosure { app }
+            }
+            Setup { app, page }
+        }
+        Group {
+            if settings.backend == AssistantBackendKind::GeminiLiveDuplex1 {
+                div { class: "kit-row static", "Spoken replies are always on in duplex mode." }
+            } else {
+                SwitchRow {
+                    label: "Spoken replies".to_owned(),
+                    on: settings.spoken_replies,
+                    on_toggle: move |_| {
+                        update_settings(app, |s| s.spoken_replies = !s.spoken_replies);
+                    },
+                }
+            }
+            if !running {
+                SwitchRow {
+                    label: "Ask before risky actions".to_owned(),
+                    on: settings.confirmations,
+                    on_toggle: move |_| {
+                        update_settings(app, |s| s.confirmations = !s.confirmations);
+                    },
+                }
+            }
+        }
+        if running {
+            p { class: "assistant-caption",
+                "Stop to change the mode, engine, capture or approval settings."
+            }
+        }
+        if workflow_count > 0 || state.workflow_saveable || history_count > 0 {
+            Group {
+                if history_count > 0 {
+                    Row {
+                        label: "Recent activity".to_owned(),
+                        value: history_count.to_string(),
+                        end: RowEnd::Chevron,
+                        on_tap: move |_| page.set(Page::History),
+                    }
+                }
+                if workflow_count > 0 || state.workflow_saveable {
+                    Row {
+                        label: "Workflows".to_owned(),
+                        value: if state.workflow_saveable {
+                            "Save last task".to_owned()
+                        } else {
+                            workflow_count.to_string()
+                        },
+                        end: RowEnd::Chevron,
+                        on_tap: move |_| page.set(Page::Workflows),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Disclosure(mut app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let state = &model.assistant;
+    let active = model.active_session().map_or("", |s| s.provider_id.as_str());
+    let vendors = state.missing_vendors(active);
+    let names = vendors.join(", ");
+    let action = if names.is_empty() {
+        "I understand".to_owned()
+    } else {
+        format!("Allow {names}")
+    };
+    rsx! {
+        div { class: "assistant-disclosure",
+            strong { "Before you start" }
+            if !state.settings.disclosure_accepted {
+                p { "Mesa can see your screen and hear your microphone during a session." }
+                for (_, line) in DATA_RECEIVERS {
+                    p { "{line}" }
+                }
+            }
+            if !names.is_empty() {
+                p { "Your selection shares screen content, tasks and voice input with {names}." }
+            }
+            strong { "Avoid passwords, payment screens and other secrets." }
+            button {
+                class: "btn primary",
+                r#type: "button",
+                disabled: state.saving,
+                onclick: move |_| {
+                    app.write().assistant.saving = true;
+                    bridge::send_body(ClientBody::AcceptAssistantDisclosure {
+                        providers: vendors.clone(),
+                    });
+                },
+                "{action}"
+            }
+        }
+    }
+}
+
+const MODES: [AssistantMode; 3] = [
+    AssistantMode::Guide,
+    AssistantMode::DryRun,
+    AssistantMode::Act,
 ];
 
-/// A short note on what a backend does, shown under its name.
-pub fn backend_hint(kind: AssistantBackendKind) -> &'static str {
-    match kind {
-        AssistantBackendKind::Planner => " · text planner, continuous voice",
-        AssistantBackendKind::GeminiLive1 => " · realtime voice",
-        AssistantBackendKind::GeminiLiveDuplex1 => " · realtime voice, duplex",
-        AssistantBackendKind::OpenAiRealtime => " · realtime voice",
+fn mode_name(mode: AssistantMode) -> &'static str {
+    match mode {
+        AssistantMode::DryRun => "Dry run",
+        _ => mode.label(),
     }
 }
 
-/// Collapsible model picker state.
-///
-/// Closed by default: the sheet shows one compact row, so the dozens of
-/// models are never on screen (and never under a swipe) until asked for.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ModelPicker {
-    pub open: bool,
+fn mode_hint(mode: AssistantMode) -> &'static str {
+    match mode {
+        AssistantMode::Guide => "Explains what’s on screen and points out where to tap.",
+        AssistantMode::DryRun => "Shows the planned steps without controlling your phone.",
+        AssistantMode::Act => "Can tap, type and navigate on your phone.",
+    }
 }
 
-impl ModelPicker {
-    /// Open or close the list.
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
-    }
-
-    /// Picking a model closes the list again.
-    pub fn picked(&mut self) {
-        self.open = false;
-    }
-
-    /// The row's text, e.g. `Model: Antigravity · claude-sonnet-5-5-low ▸`.
-    #[cfg(test)]
-    pub fn label(&self, selected: &str) -> String {
-        format!(
-            "Model: {selected} {}",
-            if self.open { "\u{25be}" } else { "\u{25b8}" }
+#[component]
+fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
+    let model = app.read();
+    let settings = &model.assistant.settings;
+    let mode = settings.mode;
+    let index = MODES.iter().position(|m| *m == mode).unwrap_or(0);
+    let selected = if settings.provider_id.is_empty() {
+        model.active_session().map_or_else(
+            || "Choose a model or open a chat".to_owned(),
+            |s| format!("Active chat · {}", s.model_id),
         )
+    } else {
+        format!("{} · {}", settings.provider_id, settings.model_id)
+    };
+    rsx! {
+        div { class: "assistant-modes", "data-index": "{index}",
+            Segmented {
+                options: MODES.iter().map(|m| mode_name(*m).to_owned()).collect::<Vec<_>>(),
+                selected: index,
+                label: "Assistant mode".to_owned(),
+                on_select: move |index: usize| {
+                    if let Some(&next) = MODES.get(index) {
+                        update_settings(app, |s| s.mode = next);
+                    }
+                },
+            }
+            p { key: "{index}", class: "assistant-caption", role: "status", "{mode_hint(mode)}" }
+        }
+        Group {
+            Row {
+                label: "Engine".to_owned(),
+                sub: settings.backend.label().to_owned(),
+                end: RowEnd::Chevron,
+                on_tap: move |_| page.set(Page::Engine),
+            }
+            if settings.backend == AssistantBackendKind::Planner {
+                Row {
+                    label: "Model".to_owned(),
+                    sub: selected,
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| page.set(Page::Model),
+                }
+            }
+            Row {
+                label: "Screen capture".to_owned(),
+                value: capture_label(settings.capture_source).to_owned(),
+                end: RowEnd::Chevron,
+                on_tap: move |_| page.set(Page::Capture),
+            }
+        }
     }
 }
 
-/// Send the full settings blob (the daemon replaces it wholesale).
-///
-/// `provider_id`/`model_id` are the Assistant's explicit model pick; an empty
-/// pair means "follow the active chat session", which the daemon resolves.
-#[allow(clippy::too_many_arguments)]
-fn send_settings(
-    mut app: Signal<AppModel>,
-    mode: AssistantMode,
-    backend: AssistantBackendKind,
-    capture: AssistantCaptureSource,
-    spoken: bool,
-    confirmations: bool,
-    provider_id: String,
-    model_id: String,
-) {
-    let mut settings = app.read().assistant.settings.clone();
-    settings.mode = mode;
-    settings.backend = backend;
-    settings.capture_source = capture;
-    settings.spoken_replies = spoken;
-    settings.confirmations = confirmations;
-    settings.provider_id = provider_id;
-    settings.model_id = model_id;
-    // Changing Model/Backend invalidates whatever error the previous pick
-    // raised ("No key for Gemini"), so drop it before the daemon echoes the
-    // new status back.
-    {
-        let mut model = app.write();
-        model.assistant.clear_error();
+#[component]
+fn TaskInput(mut app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let state = &model.assistant;
+    let voice = state.voice_on;
+    let mic_label = if voice {
+        "Mute microphone"
+    } else {
+        "Turn on microphone"
+    };
+    rsx! {
+        form {
+            class: "assistant-task",
+            onsubmit: move |event| {
+                event.prevent_default();
+                let mut model = app.write();
+                let state = &mut model.assistant;
+                let text = state.task_draft.trim().to_owned();
+                if state.input_enabled && state.confirm.is_none() && !text.is_empty() {
+                    bridge::send_body(ClientBody::AssistantSendText { text });
+                    state.task_draft.clear();
+                }
+            },
+            input {
+                class: "assistant-task-input",
+                r#type: "text",
+                aria_label: "Assistant task",
+                placeholder: "Ask or give a task",
+                "enterkeyhint": "send",
+                value: "{state.task_draft}",
+                oninput: move |event| app.write().assistant.task_draft = event.value(),
+            }
+            button {
+                class: "icon-btn assistant-mic",
+                r#type: "button",
+                title: mic_label,
+                aria_label: mic_label,
+                aria_pressed: voice.to_string(),
+                onclick: move |_| bridge::send_body(ClientBody::AssistantToggleMic),
+                Icon { name: if voice { IconName::VoiceWave } else { IconName::Mic }, size: 22 }
+            }
+            button {
+                class: "icon-btn assistant-send",
+                r#type: "submit",
+                aria_label: "Send task",
+                disabled: state.task_draft.trim().is_empty(),
+                Icon { name: IconName::ArrowUp, size: 22 }
+            }
+        }
+    }
+}
+
+#[component]
+fn Review(card: AssistantConfirmPrompt) -> Element {
+    let mut answered = use_signal(|| false);
+    let id = card.confirm_id.clone();
+    let reply = use_callback(move |approved: bool| {
+        if !answered() {
+            answered.set(true);
+            bridge::send_body(ClientBody::AssistantConfirmReply {
+                confirm_id: id.clone(),
+                approved,
+            });
+        }
+    });
+    rsx! {
+        div { class: "assistant-review",
+            div { role: "alert",
+                strong { "Allow this action?" }
+                p { dir: "auto", "{card.summary}" }
+                p { class: "assistant-caption", dir: "auto", "{card.reason}" }
+            }
+            p { class: "assistant-caption", "If you don’t answer in time, Mesa denies the action." }
+            div { class: "assistant-actions",
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    disabled: answered(),
+                    onclick: move |_| reply.call(false),
+                    "Deny"
+                }
+                button {
+                    class: "btn primary",
+                    r#type: "button",
+                    disabled: answered(),
+                    onclick: move |_| reply.call(true),
+                    "Approve"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Transcript(app: Signal<AppModel>, compact: bool) -> Element {
+    let model = app.read();
+    let entries = &model.assistant.transcript;
+    let limit = if compact { 2 } else { entries.len() };
+    rsx! {
+        div { class: if compact { "assistant-transcript compact" } else { "assistant-transcript" },
+            if !compact {
+                p { class: "assistant-caption", "Newest first · Up to 50 entries" }
+            }
+            for (role, text) in entries.iter().rev().take(limit) {
+                div {
+                    class: match role.as_str() {
+                        "user" => "assistant-msg role-user",
+                        "assistant" => "assistant-msg role-assistant",
+                        _ => "assistant-msg role-system",
+                    },
+                    strong { class: "assistant-role",
+                        match role.as_str() {
+                            "user" => "You",
+                            "assistant" => "Mesa",
+                            _ => "Activity",
+                        }
+                    }
+                    p { dir: "auto", "{text}" }
+                }
+            }
+        }
+    }
+}
+
+/// Only the daemon sets consent and decides which settings can change mid-run.
+fn update_settings(mut app: Signal<AppModel>, edit: impl FnOnce(&mut AssistantSettings)) {
+    let mut model = app.write();
+    let state = &mut model.assistant;
+    if state.saving {
+        return;
+    }
+    let mut settings = state.settings.clone();
+    edit(&mut settings);
+    if settings == state.settings {
+        return;
+    }
+    state.saving = true;
+    if !state.status.running {
+        state.clear_error();
     }
     bridge::send_body(ClientBody::SetAssistantSettings(settings));
 }
@@ -603,60 +553,36 @@ mod tests {
 
     #[test]
     fn every_backend_vendor_is_named_in_the_disclosure() {
-        let named: Vec<&str> = DATA_RECEIVERS.iter().map(|(id, _)| *id).collect();
-        for backend in [
-            AssistantBackendKind::Planner,
-            AssistantBackendKind::GeminiLive1,
-            AssistantBackendKind::GeminiLiveDuplex1,
-            AssistantBackendKind::OpenAiRealtime,
-        ] {
-            assert!(
-                named.contains(&backend.vendor()),
-                "{} is not named in the disclosure",
-                backend.vendor()
-            );
+        for kind in pickers::BACKENDS {
+            assert!(DATA_RECEIVERS.iter().any(|(id, _)| *id == kind.vendor()));
         }
-    }
-
-    #[test]
-    fn every_backend_is_in_the_picker_once() {
-        let mut seen = Vec::new();
-        for kind in BACKEND_ORDER {
-            assert!(!seen.contains(&kind), "{kind:?} is listed twice");
-            seen.push(kind);
-            assert!(!kind.label().is_empty());
-            assert!(!backend_hint(kind).is_empty());
-        }
-        assert_eq!(seen.len(), 4, "all four backends are pickable");
-    }
-
-    #[test]
-    fn the_model_list_starts_collapsed() {
-        let picker = ModelPicker::default();
-        assert!(!picker.open, "the model list is closed until asked for");
-        assert_eq!(
-            picker.label("Antigravity · claude-sonnet-5-5-low"),
-            "Model: Antigravity · claude-sonnet-5-5-low \u{25b8}"
-        );
-    }
-
-    #[test]
-    fn opening_and_picking_keeps_the_list_short() {
-        let mut picker = ModelPicker::default();
-        picker.toggle();
-        assert!(picker.open, "tapping the row expands the list");
-        assert!(picker.label("x").ends_with('\u{25be}'));
-        picker.picked();
-        assert!(!picker.open, "choosing a model collapses it again");
-    }
-
-    #[test]
-    fn disclosure_lines_name_the_data_they_receive() {
         for (_, line) in DATA_RECEIVERS {
-            assert!(
-                line.contains("screen") || line.contains("audio") || line.contains("frames"),
-                "{line}"
-            );
+            assert!(line.contains("screen") || line.contains("audio") || line.contains("frames"));
+        }
+    }
+
+    #[test]
+    fn configuration_pages_close_on_start_and_reviews_take_priority() {
+        assert_eq!(Page::default(), Page::Home);
+        for page in [Page::Model, Page::Engine, Page::Capture] {
+            assert_eq!(page.visible(false, false), page);
+            assert_eq!(page.visible(true, false), Page::Home);
+        }
+        for page in [Page::History, Page::Workflows] {
+            assert_eq!(page.visible(true, false), page);
+            assert_eq!(page.visible(true, true), Page::Home);
+        }
+    }
+
+    #[test]
+    fn mode_options_describe_every_choice() {
+        assert_eq!(
+            MODES,
+            [AssistantMode::Guide, AssistantMode::DryRun, AssistantMode::Act]
+        );
+        for mode in MODES {
+            assert!(!mode_name(mode).is_empty());
+            assert!(!mode_hint(mode).is_empty());
         }
     }
 }

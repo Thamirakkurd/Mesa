@@ -156,12 +156,43 @@ fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let version = version.split('-').next().unwrap_or("").to_owned();
     rsx! {
         div { class: "page", style: "padding: 0;",
+            AssistantShortcut { app, overlay }
             MenuSearch { app }
             ProjectsGroup { app, overlay }
             RecentsGroup { app }
             div { class: "section-label", "Tools" }
             ToolsGroup { overlay }
             div { class: "menu-version", "Mesa {version}" }
+        }
+    }
+}
+
+#[component]
+fn AssistantShortcut(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let model = app.read();
+    let assistant = &model.assistant;
+    let summary = assistant.menu_summary();
+    let tone = if assistant.confirm.is_some() {
+        "tone-butter"
+    } else {
+        "tone-sage"
+    };
+    rsx! {
+        button {
+            class: "assistant-shortcut {tone} paper-press",
+            r#type: "button",
+            onclick: move |_| overlay.set(Overlay::Assistant),
+            span { class: "assistant-shortcut-copy",
+                strong {
+                    if assistant.status.running {
+                        span { class: "assistant-live-dot" }
+                    }
+                    "Mesa Assistant"
+                }
+                span { "{summary}" }
+            }
+            Pattern { seed: "Skydive".to_owned() }
+            Icon { name: IconName::ChevronRight, size: 18 }
         }
     }
 }
@@ -341,19 +372,20 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
             }
         }
         }
-        if !show_all() && total > RECENT_LIMIT {
+        if total > RECENT_LIMIT {
             button {
                 class: "more-link",
                 r#type: "button",
-                onclick: move |_| show_all.set(true),
-                "Show more"
+                aria_expanded: show_all().to_string(),
+                onclick: move |_| show_all.set(!show_all()),
+                if show_all() { "Show less" } else { "Show all {total} chats" }
             }
         }
     }
 }
 
 #[component]
-fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
+fn ToolsGroup(mut overlay: Signal<Overlay>) -> Element {
     rsx! {
         Group {
             Row {
@@ -370,11 +402,6 @@ fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
                 label: "CI Watcher".to_owned(),
                 end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::Ci),
-            }
-            Row {
-                label: "Assistant".to_owned(),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::Assistant),
             }
         }
     }
@@ -447,6 +474,15 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
 fn MenuSearch(mut app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
     let mut query = use_signal(String::new);
+    let search = use_callback(move |()| {
+        let q = query().trim().to_owned();
+        if !q.is_empty() {
+            bridge::send_body(ClientBody::SearchSessions { q });
+        }
+    });
+    // Results can arrive after an edit or a clear. Only display current hits.
+    let searched =
+        !query.read().trim().is_empty() && app.read().search_query == query.read().trim();
     let hits: Vec<(String, String, String, String)> = app
         .read()
         .search_hits
@@ -460,12 +496,19 @@ fn MenuSearch(mut app: Signal<AppModel>) -> Element {
             )
         })
         .collect();
-    let searched = !app.read().search_query.is_empty();
     rsx! {
-        div { class: "search-field",
-            Icon { name: IconName::Search, size: 18 }
+        div { class: "search-field chat-search",
+            button {
+                class: "icon-btn",
+                r#type: "button",
+                aria_label: "Search chats",
+                disabled: query.read().trim().is_empty(),
+                onclick: move |_| search.call(()),
+                Icon { name: IconName::Search, size: 18 }
+            }
             input {
                 class: "search-input",
+                aria_label: "Search chat messages",
                 // `search`, not `text`: `.page input[type="text"]` would paint a
                 // second (beige) fill inside the pill.
                 r#type: "search",
@@ -480,12 +523,21 @@ fn MenuSearch(mut app: Signal<AppModel>) -> Element {
                 },
                 onkeydown: move |event| {
                     if event.key() == Key::Enter {
-                        let q = query().trim().to_owned();
-                        if !q.is_empty() {
-                            bridge::send_body(ClientBody::SearchSessions { q });
-                        }
+                        search.call(());
                     }
                 },
+            }
+            if !query.read().is_empty() {
+                button {
+                    class: "icon-btn",
+                    r#type: "button",
+                    aria_label: "Clear chat search",
+                    onclick: move |_| {
+                        query.set(String::new());
+                        app.write().search_query.clear();
+                    },
+                    Icon { name: IconName::Close, size: 18 }
+                }
             }
         }
         if searched {

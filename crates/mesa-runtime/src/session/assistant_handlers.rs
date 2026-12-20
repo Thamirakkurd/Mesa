@@ -124,7 +124,7 @@ impl super::Session {
 
     /// Emit the current assistant state through the normal Session frame path
     /// plus a structured, versioned `assistant_status` host request.
-    async fn emit_assistant_status(&self) {
+    pub(super) async fn emit_assistant_status(&self) {
         let status = &self.assistant.status;
         let payload = self.assistant.status_host_payload();
         let _ = self
@@ -132,6 +132,7 @@ impl super::Session {
             .transport
             .host_request("assistant_status", &payload);
         self.emit(DaemonBody::AssistantStatus(status.clone())).await;
+        self.emit(self.assistant.controls()).await;
     }
 
     /// Emit one transcript line and retain it in the bounded Recent replay buffer.
@@ -170,6 +171,7 @@ impl super::Session {
         }
         self.emit(DaemonBody::AssistantStatus(self.assistant.status.clone()))
             .await;
+        self.emit(self.assistant.controls()).await;
     }
 
     /// Handle one typed event from an Assistant worker task.
@@ -768,7 +770,9 @@ impl super::Session {
             backend,
         );
         self.assistant.live = Some(live);
-        self.assistant.status.label = "Listening".to_owned();
+        // The host's "started" event owns the transition to Listening.
+        self.assistant
+            .transition(AssistantLifecycleState::Ready, None, None);
         self.emit_assistant_status().await;
         Ok(())
     }
@@ -779,6 +783,15 @@ impl super::Session {
     /// goes out immediately, a spoken stop tears the run down like the Stop
     /// button, and transcripts land in the chat.
     pub(super) async fn pump_live_actions(&mut self) {
+        // The worker also has a timeout. Retire its prompt on both surfaces
+        // even when the user never touches either one.
+        if let Some(card) = &self.assistant.pending_confirm {
+            if card.expired() {
+                let id = card.confirm_id.clone();
+                self.answer_assistant_confirm(&id, false).await;
+            }
+        }
+
         // Collect first so the borrow of `self.assistant.live` ends before
         // anything below needs `&mut self` (transcripts, stop).
         let mut actions = Vec::new();
@@ -1536,8 +1549,8 @@ impl super::Session {
                 if self.assistant.state == AssistantLifecycleState::Listening {
                     self.assistant
                         .transition(AssistantLifecycleState::Ready, None, None);
-                    self.emit_assistant_status().await;
                 }
+                self.emit_assistant_status().await;
             }
             "permission_denied" | "promotion_failed" | "init_failed" | "read_failed" => {
                 self.assistant.voice_continuous = false;
@@ -2488,6 +2501,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expired_prompt_disables_input_and_clears_both_controls() {
+        use mesa_proto::{AssistantBackendKind, AssistantMode, DaemonBody};
+
+        let (mut session, mut outbound, _dir) = live_rig_with_outbound();
+        let (run_id, _cancel) = session
+            .assistant
+            .begin_run(AssistantMode::Act, AssistantBackendKind::Planner);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        session
+            .assistant
+            .install_confirm(
+                run_id,
+                "expired".to_owned(),
+                "tap #1".to_owned(),
+                "risky".to_owned(),
+                60,
+                tx,
+            )
+            .expect("install");
+        drop(rx);
+        session.pump_live_actions().await;
+        assert!(session.assistant.pending_confirm.is_none());
+        assert!(session.assistant.denial_latch);
+        let bodies = drain_bodies(&mut outbound);
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            DaemonBody::AssistantControls {
+                voice_on: false,
+                input_enabled: false,
+                confirm_id: None,
+            }
+        )));
+        session.stop_assistant().await;
+    }
+
+    #[tokio::test]
     async fn renderer_reconnect_replays_recent_and_pending_confirm() {
         use mesa_proto::{AssistantBackendKind, AssistantMode, DaemonBody};
 
@@ -2521,6 +2570,14 @@ mod tests {
         assert!(bodies.iter().any(|b| matches!(
             b,
             DaemonBody::AssistantConfirmRequest(card) if card.confirm_id == "c-replay"
+        )));
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            DaemonBody::AssistantControls {
+                input_enabled: false,
+                confirm_id: Some(id),
+                ..
+            } if id == "c-replay"
         )));
         assert!(bodies.iter().any(|b| matches!(
             b,

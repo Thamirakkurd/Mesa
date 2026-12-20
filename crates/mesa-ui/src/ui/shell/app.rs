@@ -533,6 +533,15 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         // Assistant frames update the sheet and dock state; without these arms
         // a failed Start would never reach the error banner.
         DaemonBody::AssistantStatus(status) => stores.app.write().assistant.apply_status(status),
+        DaemonBody::AssistantControls {
+            voice_on,
+            input_enabled,
+            confirm_id,
+        } => stores.app.write().assistant.apply_controls(
+            voice_on,
+            input_enabled,
+            confirm_id.as_deref(),
+        ),
         DaemonBody::AssistantTranscript {
             role,
             text,

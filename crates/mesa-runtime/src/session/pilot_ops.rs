@@ -103,6 +103,9 @@ impl Session {
     /// `MesaService` across turns and automatically resumes `Listening` after
     /// every task and spoken reply. Tapping Mic again mutes and stops capture.
     pub(super) async fn toggle_assistant_mic(&mut self) {
+        if self.assistant.pending_confirm.is_some() || self.assistant.denial_latch {
+            return;
+        }
         let planner = self.assistant.settings.backend == AssistantBackendKind::Planner;
         if !planner {
             self.assistant.mic = !self.assistant.mic;
@@ -162,6 +165,8 @@ impl Session {
                 | crate::session::assistant_ops::AssistantLifecycleState::Speaking
         ) {
             self.post_assistant_status("Ready", "").await;
+        } else {
+            self.emit_assistant_status().await;
         }
     }
 
@@ -299,13 +304,7 @@ impl Session {
             Some(text),
             None,
         );
-        self.emit(DaemonBody::AssistantStatus(self.assistant.status.clone()))
-            .await;
-        let payload = self.assistant.status_host_payload();
-        let _ = self
-            .shared
-            .transport
-            .host_request("assistant_status", &payload);
+        self.emit_assistant_status().await;
         log::warn!("voice: {reason}");
     }
 

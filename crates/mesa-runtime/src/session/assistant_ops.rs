@@ -113,6 +113,10 @@ pub struct PendingConfirm {
 }
 
 impl PendingConfirm {
+    pub fn expired(&self) -> bool {
+        self.deadline <= Instant::now() || self.reply.is_closed()
+    }
+
     /// Wire prompt with the remaining countdown (seconds) for reconnect replay.
     pub fn to_prompt(&self) -> AssistantConfirmPrompt {
         let now = Instant::now();
@@ -267,7 +271,27 @@ impl AssistantActor {
 
     /// Current pending confirmation prompt with remaining countdown, if any.
     pub fn pending_confirm_prompt(&self) -> Option<AssistantConfirmPrompt> {
-        self.pending_confirm.as_ref().map(PendingConfirm::to_prompt)
+        self.pending_confirm
+            .as_ref()
+            .filter(|card| !card.expired())
+            .map(PendingConfirm::to_prompt)
+    }
+
+    /// Continuous voice stays enabled between utterances. The sheet displays
+    /// that switch separately from the momentary listening state.
+    pub fn controls(&self) -> mesa_proto::DaemonBody {
+        let running = self.is_running();
+        mesa_proto::DaemonBody::AssistantControls {
+            voice_on: running && (self.voice_continuous || self.mic),
+            input_enabled: running
+                && !self.denial_latch
+                && self.pending_confirm.is_none()
+                && !matches!(
+                    self.state,
+                    AssistantLifecycleState::Starting | AssistantLifecycleState::Paused
+                ),
+            confirm_id: self.pending_confirm.as_ref().map(|p| p.confirm_id.clone()),
+        }
     }
 
     /// Create a fresh task channel for the active run and return its receiver.
@@ -331,7 +355,7 @@ impl AssistantActor {
             "mode": self.status.mode.label(),
             "backend": format!("{:?}", self.status.backend),
             "running": self.status.running,
-            "mic": self.is_recording(),
+            "mic": self.mic,
             "error": self.status.error,
             "last_result": self.last_result,
         })
@@ -520,7 +544,10 @@ impl AssistantActor {
             self.pending_confirm = Some(pending);
             return None;
         }
-        let _ = pending.reply.send(approved);
+        // A tap may race the worker timeout. Never report an approval that
+        // arrived too late or that the waiting worker could not receive.
+        let approved = approved && !pending.expired();
+        let approved = pending.reply.send(approved).is_ok() && approved;
         if !approved {
             self.denial_latch = true;
             self.voice_continuous = false;
@@ -701,6 +728,28 @@ mod tests {
         assert_eq!(actor.answer_confirm("c1", true), Some(true));
         assert!(rx.await.expect("answer"));
         assert!(!actor.denial_latch);
+    }
+
+    #[tokio::test]
+    async fn late_approval_is_a_denial_even_before_the_next_tick() {
+        let mut actor = AssistantActor::default();
+        let (run_id, _cancel) = actor.begin_run(AssistantMode::Act, AssistantBackendKind::Planner);
+        let (tx, rx) = oneshot::channel();
+        actor
+            .install_confirm(
+                run_id,
+                "late".to_owned(),
+                "tap #1".to_owned(),
+                "risky".to_owned(),
+                60,
+                tx,
+            )
+            .expect("install");
+        actor.pending_confirm.as_mut().expect("card").deadline = Instant::now();
+        assert!(actor.pending_confirm_prompt().is_none());
+        assert_eq!(actor.answer_confirm("late", true), Some(false));
+        assert!(!rx.await.expect("answer"));
+        assert!(actor.denial_latch);
     }
 
     #[tokio::test]

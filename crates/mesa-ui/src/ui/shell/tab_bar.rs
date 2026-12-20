@@ -44,7 +44,14 @@ pub fn TabBar(app: Signal<AppModel>) -> Element {
     } else {
         ""
     };
-    let menu_dot = if has_update { "accent" } else { "" };
+    let review_action = app.read().assistant.confirm.is_some();
+    let menu_dot = if review_action {
+        "info"
+    } else if has_update {
+        "accent"
+    } else {
+        ""
+    };
     rsx! {
         nav {
             class: "tabbar",
@@ -76,7 +83,11 @@ pub fn TabBar(app: Signal<AppModel>) -> Element {
                 app,
                 target: View::Menu,
                 icon: IconName::Menu,
-                label: "Menu".to_owned(),
+                label: if review_action {
+                    "Menu, assistant action waiting".to_owned()
+                } else {
+                    "Menu".to_owned()
+                },
                 dot: menu_dot.to_owned(),
             }
         }
