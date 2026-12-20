@@ -34,6 +34,37 @@ otherwise exit.
 | `ui/menu/` | Menu home (project action sheet includes **Draft UI**), Settings pages, updates, diagnostics and the Spike 1/2 views |
 | `ui/sheets/` | `model_picker/` (Single, Orchestrator and Table in one sheet with pushed pages), Add to chat, Git, Diff, Preview, Draft UI (`ui_draft_sheet.rs`), New project, Skills, MCP, Dev tools, CI, Backup and the permission approval sheet |
 
+## Mesa Assistant
+
+Open **Mesa Assistant** at the top of **Menu** or from the actions menu in an
+existing chat. Both open the same sheet. Closing the sheet leaves the session
+running. **Stop** ends it. Android Back leaves a picker before closing the sheet.
+
+- Choose **Guide** for directions, **Dry run** to preview steps or **Act** to
+  control the phone. Engine and screen capture each have a choice list. The
+  Planner model page filters by provider or model and can follow the active chat.
+- Review access for the selected provider before starting. Changing the active
+  chat can change which provider needs consent. A local model still requires
+  the first-use disclosure.
+- During a run the voice switch and task input follow the daemon. A review
+  takes priority over other pages. Answering from the dock or the sheet
+  retires the same request. Expired requests are denied.
+- **Recent activity** shows the latest 50 entries, newest first. **Workflows**
+  lets you explicitly save a task, review its steps, rename it or confirm
+  deletion. Opening a workflow never triggers replay.
+
+### Phone verification
+
+1. Try both entry points in Paper and Ink. Enable Reduce motion, switch modes,
+   search for a long model name, then use Android Back to return to setup.
+2. Follow a chat with a new provider. Check that Start waits for consent.
+   Try the same flow with a local model and with no active chat.
+3. Type a task, close and reopen the sheet, rotate with the keyboard visible,
+   and send once using the keyboard. Check the voice switch from both surfaces.
+4. Drag the floating button to each corner. Check that a prompt stays on
+   screen and that tapping between its buttons leaves the microphone alone.
+   On a test device, deny a prompt, then verify expiry and Stop in separate runs.
+
 ## Model picker and runs
 
 One sheet, `ui/sheets/model_picker`, holds the model choice and the run

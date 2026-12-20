@@ -7161,7 +7161,7 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .assistant-sheet .assistant-task input[type="text"],
-.assistant-sheet .assistant-name,
+.assistant-sheet input.assistant-name,
 .assistant-search {
   min-width: 0;
   min-height: 48px;
@@ -7259,6 +7259,30 @@ button:not(.kit-row):not(.tab):active {
 }
 
 @media (max-height: 520px) {
+  html[data-ime="open"] .sheet.assistant-sheet {
+    max-height: calc(100% - var(--sat) - var(--ime));
+  }
+
+  html[data-ime="open"] .assistant-sheet :is(.sheet-grab, .sheet-edge) {
+    display: none;
+  }
+
+  html[data-ime="open"] .assistant-sheet:has(.assistant-task) .sheet-head {
+    position: absolute;
+    right: 8px;
+    top: 2px;
+    display: block;
+    padding: 0;
+  }
+
+  html[data-ime="open"] .assistant-sheet:has(.assistant-task) .sheet-title {
+    display: none;
+  }
+
+  html[data-ime="open"] .assistant-sheet:has(.assistant-task) .assistant-controls {
+    margin-right: 60px;
+  }
+
   .assistant-sheet .sheet-head {
     padding-block: 0;
   }

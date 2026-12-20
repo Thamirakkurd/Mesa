@@ -117,11 +117,11 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                 on_confirm: move |_| {},
             }
             if home || running {
-                SessionBar { app }
+                SessionBar { app, page }
             }
             div { key: "{body_key}", class: "sheet-body assistant-page",
                 if let Some(card) = confirm {
-                    Review { card }
+                    Review { key: "{card.confirm_id}", card }
                 } else {
                     match current {
                         Page::Home => rsx! { Home { app, page } },
@@ -137,12 +137,14 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
 }
 
 #[component]
-fn SessionBar(app: Signal<AppModel>) -> Element {
+fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let model = app.read();
     let state = &model.assistant;
     let settings = &state.settings;
     let running = state.status.running;
-    let active = model.active_session().map_or("", |s| s.provider_id.as_str());
+    let active = model
+        .active_session()
+        .map_or("", |s| s.provider_id.as_str());
     let mode = if running {
         state.status.mode
     } else {
@@ -153,6 +155,12 @@ fn SessionBar(app: Signal<AppModel>) -> Element {
     } else {
         settings.backend
     };
+    let needs_model = !running
+        && backend == AssistantBackendKind::Planner
+        && settings.provider_id.is_empty()
+        && active.is_empty()
+        && !model.is_generating();
+    let can_start = state.can_start(active);
     let status = if state.confirm.is_some() {
         "Review needed"
     } else if state.saving && !running {
@@ -165,12 +173,13 @@ fn SessionBar(app: Signal<AppModel>) -> Element {
         }
     } else if !state.status.error.is_empty() {
         "Check settings"
-    } else if !state.can_start(active) {
+    } else if needs_model {
+        "Choose a model"
+    } else if !can_start {
         "Review access"
     } else {
         "Idle"
     };
-    let can_start = state.can_start(active);
     rsx! {
         div { class: "assistant-controls",
             div { class: "kit-row-text", role: "status",
@@ -185,10 +194,12 @@ fn SessionBar(app: Signal<AppModel>) -> Element {
             button {
                 class: if running { "btn danger" } else { "btn primary" },
                 r#type: "button",
-                disabled: !running && !can_start,
+                disabled: !running && (state.saving || (!needs_model && !can_start)),
                 onclick: move |_| {
                     if running {
                         bridge::send_body(ClientBody::StopAssistant);
+                    } else if needs_model {
+                        page.set(Page::Model);
                     } else if can_start {
                         bridge::send_body(ClientBody::StartAssistant {
                             mode,
@@ -197,7 +208,7 @@ fn SessionBar(app: Signal<AppModel>) -> Element {
                         });
                     }
                 },
-                if running { "Stop" } else { "Start" }
+                if running { "Stop" } else if needs_model { "Models" } else { "Start" }
             }
         }
     }
@@ -209,7 +220,9 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let state = &model.assistant;
     let settings = &state.settings;
     let running = state.status.running;
-    let active = model.active_session().map_or("", |s| s.provider_id.as_str());
+    let active = model
+        .active_session()
+        .map_or("", |s| s.provider_id.as_str());
     let workflow_count = state.workflows.len();
     let history_count = state.transcript.len();
     rsx! {
@@ -220,7 +233,7 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             if state.input_enabled {
                 TaskInput { app }
             } else if state.status.error.is_empty() {
-                p { class: "assistant-caption", "Task input is unavailable while {state.status.label}." }
+                p { class: "assistant-caption", "Waiting for the assistant to be ready." }
             }
             if history_count > 0 {
                 Transcript { app, compact: true }
@@ -293,7 +306,9 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
 fn Disclosure(mut app: Signal<AppModel>) -> Element {
     let model = app.read();
     let state = &model.assistant;
-    let active = model.active_session().map_or("", |s| s.provider_id.as_str());
+    let active = model
+        .active_session()
+        .map_or("", |s| s.provider_id.as_str());
     let vendors = state.missing_vendors(active);
     let names = vendors.join(", ");
     let action = if names.is_empty() {
@@ -476,7 +491,9 @@ fn Review(card: AssistantConfirmPrompt) -> Element {
                 p { dir: "auto", "{card.summary}" }
                 p { class: "assistant-caption", dir: "auto", "{card.reason}" }
             }
-            p { class: "assistant-caption", "If you don’t answer in time, Mesa denies the action." }
+            p { class: "assistant-caption",
+                "If you don’t answer in time, Mesa denies the action."
+            }
             div { class: "assistant-actions",
                 button {
                     class: "btn",
@@ -578,7 +595,11 @@ mod tests {
     fn mode_options_describe_every_choice() {
         assert_eq!(
             MODES,
-            [AssistantMode::Guide, AssistantMode::DryRun, AssistantMode::Act]
+            [
+                AssistantMode::Guide,
+                AssistantMode::DryRun,
+                AssistantMode::Act
+            ]
         );
         for mode in MODES {
             assert!(!mode_name(mode).is_empty());
