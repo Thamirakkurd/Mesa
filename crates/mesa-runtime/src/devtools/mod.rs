@@ -283,7 +283,8 @@ pub const WHISPER_MODELS: [WhisperModelSpec; 6] = [
         label: "Large v3 Turbo Q5_0",
         size_label: "~574 MB · best multilingual",
         path: "/root/.local/share/whisper/ggml-large-v3-turbo-q5_0.bin",
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        url:
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
         sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
     },
 ];
@@ -528,7 +529,10 @@ pub fn whisper_delete_model_script(id_or_file: &str) -> Result<String, String> {
     } else {
         return Err("Invalid Whisper model name".to_owned());
     };
-    Ok(format!("rm -f {}\necho MESA_WHISPER_DELETED\n", shell_quote(&path)))
+    Ok(format!(
+        "rm -f {}\necho MESA_WHISPER_DELETED\n",
+        shell_quote(&path)
+    ))
 }
 
 /// Parse detection output: true only for the OK sentinel or a resolved

@@ -674,18 +674,21 @@ mod tests {
     #[test]
     fn server_args_have_the_exact_pinned_shape() {
         let args = server_args("/root/.mesa/models/m.gguf", 8192, 4);
-        assert_eq!(&args[..10], [
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "9931",
-            "-m",
-            "/root/.mesa/models/m.gguf",
-            "-c",
-            "8192",
-            "-t",
-            "4",
-        ]);
+        assert_eq!(
+            &args[..10],
+            [
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "9931",
+                "-m",
+                "/root/.mesa/models/m.gguf",
+                "-c",
+                "8192",
+                "-t",
+                "4",
+            ]
+        );
         assert!(args.contains(&"--jinja".to_owned()));
         assert!(args.contains(&"--no-webui".to_owned()));
         assert!(args.contains(&"-np".to_owned()));

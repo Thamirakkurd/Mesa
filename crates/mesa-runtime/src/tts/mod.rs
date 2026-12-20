@@ -5,7 +5,7 @@
 //! English & Arabic) and Kokoro-82M (studio-grade English) voices, plus any
 //! custom HTTPS voice archive URL. Nothing large is bundled into the APK.
 
-use crate::harness::ansi::strip_ansi;
+use crate::harness::strip_ansi;
 use crate::util::shell::shell_quote;
 
 /// Guest binary name for `sherpa-onnx` offline synthesis.
@@ -200,7 +200,10 @@ pub fn tts_install_custom_url_script(url: &str) -> Result<(String, String), Stri
     }
     let voice_id = sanitize_voice_id(clean_url)
         .ok_or_else(|| "Could not derive a voice folder name from URL".to_owned())?;
-    Ok((voice_id.clone(), tts_install_archive_script(&voice_id, trimmed)))
+    Ok((
+        voice_id.clone(),
+        tts_install_archive_script(&voice_id, trimmed),
+    ))
 }
 
 fn tts_install_archive_script(voice_id: &str, url: &str) -> String {
@@ -240,7 +243,10 @@ fn tts_install_archive_script(voice_id: &str, url: &str) -> String {
 pub fn tts_delete_voice_script(voice_id: &str) -> Result<String, String> {
     let clean = sanitize_voice_id(voice_id).ok_or_else(|| "Invalid TTS voice id".to_owned())?;
     let path = format!("{TTS_VOICES_DIR}/{clean}");
-    Ok(format!("rm -rf {}\necho {TTS_DELETE_SENTINEL}\n", shell_quote(&path)))
+    Ok(format!(
+        "rm -rf {}\necho {TTS_DELETE_SENTINEL}\n",
+        shell_quote(&path)
+    ))
 }
 
 /// Build the synthesis command writing a WAV to `guest_wav`.

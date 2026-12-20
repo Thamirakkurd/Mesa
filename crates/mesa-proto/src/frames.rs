@@ -9,16 +9,15 @@ use serde::{Deserialize, Serialize};
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
     AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
-    BackupFile, ChatMessage,
-    CiStatus, DevToolInfo, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp,
-    GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult,
-    MessagePage, MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary,
-    ProviderInfo, QueuedItemSummary, QuotaSettings, RecentMediaItem, RestoreReport, RootfsProgress,
-    SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary,
-    ShizukuStatus, SkillDetail, SkillSummary, StreamDelta, StreamFinished, TableHandoff,
-    TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel,
-    TurnCheckpointSummary, TurnDiff, UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage,
-    UiDraftViewport, UiFramework, UpdateStatus, UsageSummary,
+    BackupFile, ChatMessage, CiStatus, DevToolInfo, FileContent, FilesListing, GitHubDeviceFlow,
+    GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus,
+    McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, PermissionDecision,
+    PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
+    RecentMediaItem, RestoreReport, RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary,
+    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StreamDelta,
+    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
+    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UiDraftEngine, UiDraftInfo, UiDraftRevision,
+    UiDraftStage, UiDraftViewport, UiFramework, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.

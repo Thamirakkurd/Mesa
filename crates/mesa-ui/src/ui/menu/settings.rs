@@ -623,11 +623,31 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
     let tts_installing = app.read().tts_neural_installing;
     let tts_installed = app.read().tts_installed_voices.clone();
     let tts_voices = [
-        ("piper-en-amy", "Amy (US English · Piper)", "~60 MB · fast & warm"),
-        ("piper-en-lessac", "Lessac (US English · Piper)", "~60 MB · crisp"),
-        ("piper-en-alba", "Alba (UK English · Piper)", "~60 MB · British"),
-        ("piper-ar-kareem", "Kareem (Arabic · Piper)", "~60 MB · Arabic"),
-        ("kokoro-en-v1", "Kokoro 82M (English)", "~320 MB · studio quality"),
+        (
+            "piper-en-amy",
+            "Amy (US English · Piper)",
+            "~60 MB · fast & warm",
+        ),
+        (
+            "piper-en-lessac",
+            "Lessac (US English · Piper)",
+            "~60 MB · crisp",
+        ),
+        (
+            "piper-en-alba",
+            "Alba (UK English · Piper)",
+            "~60 MB · British",
+        ),
+        (
+            "piper-ar-kareem",
+            "Kareem (Arabic · Piper)",
+            "~60 MB · Arabic",
+        ),
+        (
+            "kokoro-en-v1",
+            "Kokoro 82M (English)",
+            "~320 MB · studio quality",
+        ),
     ];
     let selected_installed = installed_models.iter().any(|item| item == &selected_model);
     let selected_label = models
@@ -642,7 +662,11 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
         .collect();
     let custom_installed_tts: Vec<String> = tts_installed
         .iter()
-        .filter(|id| !tts_voices.iter().any(|(preset, _, _)| preset == &id.as_str()))
+        .filter(|id| {
+            !tts_voices
+                .iter()
+                .any(|(preset, _, _)| preset == &id.as_str())
+        })
         .cloned()
         .collect();
     rsx! {

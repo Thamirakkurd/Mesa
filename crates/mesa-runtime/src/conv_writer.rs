@@ -726,10 +726,17 @@ fn handle_conv_ui_draft<S: ConversationStore>(store: &S, cmd: ConvCmd) {
             );
         }
         ConvCmd::UpsertAssistantWorkflow(wf) => {
-            log_err("upsert assistant workflow", store.upsert_assistant_workflow(&wf));
+            log_err(
+                "upsert assistant workflow",
+                store.upsert_assistant_workflow(&wf),
+            );
         }
         ConvCmd::ListAssistantWorkflows { reply } => {
-            reply_with("assistant workflows load", store.list_assistant_workflows(), reply);
+            reply_with(
+                "assistant workflows load",
+                store.list_assistant_workflows(),
+                reply,
+            );
         }
         ConvCmd::RenameAssistantWorkflow { id, name, now_ms } => {
             log_err(
@@ -744,7 +751,10 @@ fn handle_conv_ui_draft<S: ConversationStore>(store: &S, cmd: ConvCmd) {
             );
         }
         ConvCmd::DeleteAssistantWorkflow { id } => {
-            log_err("delete assistant workflow", store.delete_assistant_workflow(&id));
+            log_err(
+                "delete assistant workflow",
+                store.delete_assistant_workflow(&id),
+            );
         }
         _ => log::warn!("read handler received a mutating conversation command"),
     }

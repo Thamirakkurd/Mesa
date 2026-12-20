@@ -1238,7 +1238,8 @@ impl super::Session {
         if let Some(wf) =
             mesa_core::assistant::match_workflow(&text, &self.assistant.workflows).cloned()
         {
-            self.emit_assistant_transcript("user", text.clone(), true).await;
+            self.emit_assistant_transcript("user", text.clone(), true)
+                .await;
             self.run_saved_workflow(wf).await;
             return;
         }

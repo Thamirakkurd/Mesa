@@ -406,8 +406,11 @@ impl Session {
     /// Install `sherpa-onnx` (if missing) and one curated voice archive.
     async fn install_tts_voice(&mut self, voice: String) {
         let spec = crate::tts::tts_voice_spec(&voice);
-        self.spawn_tts_install(spec.id.to_owned(), crate::tts::tts_install_voice_script(spec.id))
-            .await;
+        self.spawn_tts_install(
+            spec.id.to_owned(),
+            crate::tts::tts_install_voice_script(spec.id),
+        )
+        .await;
     }
 
     /// Install `sherpa-onnx` (if missing) and a custom HTTPS voice archive URL.
@@ -575,7 +578,9 @@ impl Session {
             };
             let ok = guest_output_full(&launcher, &script, Duration::from_secs(30), None)
                 .await
-                .is_some_and(|(stdout, _)| String::from_utf8_lossy(&stdout).contains("MESA_TTS_OK"));
+                .is_some_and(|(stdout, _)| {
+                    String::from_utf8_lossy(&stdout).contains("MESA_TTS_OK")
+                });
             if !ok {
                 let _ = tx.send(AuxEvent::TtsWavReady {
                     result: Err("Neural TTS synthesis failed".to_owned()),
@@ -852,7 +857,9 @@ impl Session {
                         }
                     }
                     Err(srv_err) => {
-                        log::debug!("whisper-server unavailable ({srv_err}); falling back to whisper-cli");
+                        log::debug!(
+                            "whisper-server unavailable ({srv_err}); falling back to whisper-cli"
+                        );
                         transcribe_recording(&launcher, &data_dir, &host_wav, &model_path).await
                     }
                 }

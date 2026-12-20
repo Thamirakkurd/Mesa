@@ -47,7 +47,10 @@ pub fn parse_remember_workflow(text: &str) -> Option<String> {
     for prefix in prefixes {
         if let Some(rest) = lower.strip_prefix(prefix) {
             let offset = trimmed.len() - rest.len();
-            let raw_name = trimmed[offset..].trim().trim_matches('"').trim_matches('\'');
+            let raw_name = trimmed[offset..]
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
             if !raw_name.is_empty() {
                 return Some(cap_chars(raw_name, MAX_WORKFLOW_NAME_CHARS));
             }
