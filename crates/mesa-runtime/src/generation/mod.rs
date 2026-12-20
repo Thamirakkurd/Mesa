@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
-use crate::local_llm::LocalLlmEnsure;
+use crate::local_llm::{LocalLlmEnsure, ProviderStream};
 use crate::pilot::{PilotOwner, PilotService};
 use crate::provider::tool_loop::{
     append_tool_turns, classify_http_400, execute_tool_calls, loop_verdict, separator_for,
@@ -188,12 +188,14 @@ pub async fn run_generation(job: GenerationJob) {
         message_id: &message_id,
         generation_id,
         tx: &events,
+        local: local_llm.as_ref(),
     };
-    // Local GGUF turns auto-start the managed `llama-server` first; a
-    // startup failure finishes the turn with a readable error instead of a
-    // bare connection-refused from the first provider request.
+    // The worker lease is rechecked for each turn in a tool loop.
     let local_ready = match &local_llm {
-        Some(ensure) => ensure.ensure().await,
+        Some(ensure) => tokio::select! {
+            _ = token.cancelled() => Err("Loading cancelled".to_owned()),
+            result = ensure.ensure() => result,
+        },
         None => Ok(()),
     };
     let result = match local_ready {
@@ -211,6 +213,7 @@ pub async fn run_generation(job: GenerationJob) {
             )
             .await
         }
+        Err(_) if token.is_cancelled() => Err(Failure::Cancelled),
         Err(err) => Err(Failure::Error(format!(
             "Local model failed to start: {err}"
         ))),
@@ -228,6 +231,7 @@ pub async fn run_generation(job: GenerationJob) {
 /// Event sender bound to one immutable `(message_id, generation_id)` pair.
 #[derive(Clone, Copy)]
 struct EventSink<'a> {
+    local: Option<&'a LocalLlmEnsure>,
     message_id: &'a str,
     generation_id: u64,
     tx: &'a mpsc::UnboundedSender<GenEvent>,
@@ -717,14 +721,24 @@ async fn stream_turn(
         let adapter = adapter.as_ref();
         let spec = &spec;
         async move {
-            let response = tokio::select! {
-                biased;
-                _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
-                result = http::send(&active_client, spec) => result,
-            };
-            let response = match response {
-                Ok(response) => response,
-                Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
+            let response = if crate::provider::is_local_provider(&request.provider_id) {
+                let engine = sink.local.ok_or_else(|| {
+                    RetryOutcome::Fatal(Failure::Error("Select a local GGUF model.".to_owned()))
+                })?;
+                let stream = tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
+                    result = engine.stream(&spec.body) => result,
+                };
+                ProviderStream::Local(stream.map_err(|e| RetryOutcome::Fatal(Failure::Error(e)))?)
+            } else {
+                let response = tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
+                    result = http::send(&active_client, spec) => result,
+                };
+                let response = response.map_err(|err| RetryOutcome::from(Failure::Http(err)))?;
+                ProviderStream::Remote(http::ResponseSource(response))
             };
             pump_turn(sink, adapter, response, token, text_prefix, thinking_prefix)
                 .await
@@ -815,12 +829,11 @@ enum PumpTurnError {
 async fn pump_turn(
     sink: &EventSink<'_>,
     adapter: &dyn crate::provider::ProviderAdapter,
-    response: reqwest::Response,
+    mut source: impl crate::provider::ChunkSource + Send,
     token: &CancellationToken,
     text_prefix: &'static str,
     thinking_prefix: &'static str,
 ) -> Result<CollectedTurn, PumpTurnError> {
-    let mut source = http::ResponseSource(response);
     let mut parser = adapter.parser();
     let mut collected = CollectedTurn {
         text: String::new(),

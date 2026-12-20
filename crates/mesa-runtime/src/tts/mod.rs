@@ -16,10 +16,13 @@ pub const TTS_VOICES_DIR: &str = "/root/.local/share/mesa-tts/voices";
 pub const TTS_INSTALL_SENTINEL: &str = "MESA_TTS_INSTALL_OK";
 /// Delete sentinel printed after removing a voice directory.
 pub const TTS_DELETE_SENTINEL: &str = "MESA_TTS_DELETED";
-/// Pinned `sherpa-onnx` Linux ARM64 static release archive.
+/// Pin the ARM64 CLI with its shared libraries. The static tools bundle
+/// contains hundreds of megabytes of unrelated executables.
+const SPEECH_SHA256: &str =
+    "e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e";
 pub const SHERPA_TTS_ARCHIVE_URL: &str = concat!(
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/",
-    "v1.12.22/sherpa-onnx-v1.12.22-linux-aarch64-static.tar.bz2"
+    "v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2"
 );
 
 /// Specification for one curated Neural TTS voice.
@@ -124,7 +127,8 @@ pub fn normalize_tts_engine(raw: &str) -> String {
 /// Probe `sherpa-onnx-offline-tts` and list every installed voice subfolder.
 pub fn tts_detect_script() -> String {
     format!(
-        "if command -v {TTS_BINARY} >/dev/null 2>&1; then\n\
+        "export PATH=/root/.local/bin:$PATH\n\
+         if command -v {TTS_BINARY} >/dev/null 2>&1; then\n\
          \x20 echo MESA_TTS_BIN_OK\n\
          fi\n\
          if [ -d {TTS_VOICES_DIR} ]; then\n\
@@ -160,24 +164,39 @@ pub fn parse_tts_detection(raw: &str) -> (bool, Vec<String>) {
 /// Idempotent shell snippet installing `sherpa-onnx-offline-tts` if missing.
 fn ensure_binary_snippet() -> String {
     format!(
-        "if ! command -v {TTS_BINARY} >/dev/null 2>&1; then\n\
-         \x20 export DEBIAN_FRONTEND=noninteractive\n\
-         \x20 if ! command -v curl >/dev/null 2>&1 || ! command -v bzip2 >/dev/null 2>&1; then\n\
-         \x20   apt-get -o DPkg::Lock::Timeout=60 update\n\
-         \x20   apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \\\n\
-         \x20     curl ca-certificates tar bzip2\n\
-         \x20 fi\n\
-         \x20 rm -rf /tmp/mesa-sherpa\n\
-         \x20 mkdir -p /tmp/mesa-sherpa /root/.local/bin /root/.local/lib\n\
-         \x20 curl -fL -C - -o /tmp/mesa-sherpa/sherpa.tar.bz2 '{SHERPA_TTS_ARCHIVE_URL}'\n\
-         \x20 tar -xjf /tmp/mesa-sherpa/sherpa.tar.bz2 -C /tmp/mesa-sherpa\n\
-         \x20 bin=$(find /tmp/mesa-sherpa -type f -name '{TTS_BINARY}' | head -n 1)\n\
-         \x20 [ -n \"$bin\" ]\n\
-         \x20 cp \"$bin\" /root/.local/bin/{TTS_BINARY}\n\
-         \x20 chmod 0755 /root/.local/bin/{TTS_BINARY}\n\
-         \x20 rm -rf /tmp/mesa-sherpa\n\
-         \x20 hash -r\n\
-         fi\n"
+        r#"export PATH="/root/.local/bin:$PATH"
+export DEBIAN_FRONTEND=noninteractive
+if ! command -v curl >/dev/null || ! command -v bzip2 >/dev/null; then
+    apt-get -o DPkg::Lock::Timeout=60 update
+    apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends curl ca-certificates tar bzip2
+fi
+if ! command -v {TTS_BINARY} >/dev/null 2>&1; then
+    mkdir -p /root/.local/bin /root/.local/opt
+    work=$(mktemp -d /root/.local/opt/speech.XXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    curl -fsSL --retry 2 -o "$work/core.tar.bz2" '{SHERPA_TTS_ARCHIVE_URL}'
+    echo "{SPEECH_SHA256}  $work/core.tar.bz2" | sha256sum -c -
+    tar -xjf "$work/core.tar.bz2" -C "$work" --strip-components=1
+    test -x "$work/bin/{TTS_BINARY}"
+    mkdir "$work/engine"
+    mv "$work/lib" "$work/engine/lib"
+    mv "$work/bin/{TTS_BINARY}" "$work/engine/"
+    LD_LIBRARY_PATH="$work/engine/lib" "$work/engine/{TTS_BINARY}" --help 2>&1 | grep -q 'vits-model'
+    dest=/root/.local/opt/mesa-speech-2.0.4
+    rm -rf "$dest"
+    mv "$work/engine" "$dest"
+    cat > "$work/start" <<'MESA_RUN'
+#!/bin/sh
+dir=/root/.local/opt/mesa-speech-2.0.4
+export LD_LIBRARY_PATH="$dir/lib"
+exec "$dir/{TTS_BINARY}" "$@"
+MESA_RUN
+    chmod 755 "$work/start"
+    mv "$work/start" /root/.local/bin/{TTS_BINARY}
+    rm -rf "$work"
+    trap - EXIT
+fi
+"#
     )
 }
 
@@ -213,16 +232,10 @@ fn tts_install_archive_script(voice_id: &str, url: &str) -> String {
     format!(
         "set -e\n\
          {}\
-         if ! command -v curl >/dev/null 2>&1 || ! command -v bzip2 >/dev/null 2>&1; then\n\
-         \x20 export DEBIAN_FRONTEND=noninteractive\n\
-         \x20 apt-get -o DPkg::Lock::Timeout=60 update\n\
-         \x20 apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \\\n\
-         \x20   curl ca-certificates tar bzip2\n\
-         fi\n\
          mkdir -p {TTS_VOICES_DIR} /tmp/mesa-tts-unpack\n\
          rm -rf /tmp/mesa-tts-unpack/*\n\
          archive=/tmp/mesa-tts-unpack/voice.archive\n\
-         curl -fL -C - -o \"$archive\" {quoted_url}\n\
+         curl -fsSL --retry 2 -o \"$archive\" {quoted_url}\n\
          case {quoted_url} in\n\
          \x20 *.tar.bz2*) tar -xjf \"$archive\" -C /tmp/mesa-tts-unpack ;;\n\
          \x20 *) tar -xzf \"$archive\" -C /tmp/mesa-tts-unpack ;;\n\
@@ -265,6 +278,7 @@ pub fn tts_synthesize_script(
     let q_wav = shell_quote(guest_wav);
     Ok(format!(
         "set -e\n\
+         export PATH=/root/.local/bin:$PATH\n\
          dir={q_dir}\n\
          model=$(ls \"$dir\"/*.onnx 2>/dev/null | head -n 1)\n\
          [ -n \"$model\" ]\n\
@@ -295,6 +309,17 @@ mod tests {
         for v in TTS_VOICES {
             assert!(v.url.starts_with("https://"), "{}", v.id);
         }
+    }
+
+    #[test]
+    fn first_install_checks_the_cli_before_making_it_available() {
+        let script = tts_install_voice_script("piper-ar-kareem");
+        assert!(script.contains("linux-aarch64-shared-cpu.tar.bz2"));
+        assert!(script.contains(SPEECH_SHA256));
+        assert!(script.contains("--help"));
+        assert!(script.contains("LD_LIBRARY_PATH"));
+        assert!(script.contains("ar_JO-kareem-medium.tar.bz2"));
+        assert!(script.ends_with("echo MESA_TTS_INSTALL_OK\n"));
     }
 
     #[test]

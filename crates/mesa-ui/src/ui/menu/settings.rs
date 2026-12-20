@@ -652,26 +652,28 @@ fn VoicePanel(app: Signal<AppModel>, input: bool) -> Element {
     let tts_available = app.read().tts_neural_available;
     let tts_installing = app.read().tts_neural_installing;
     let tts_installed = app.read().tts_installed_voices.clone();
+    let tts_download = app.read().tts_download.clone();
+    let tts_error = app.read().tts_error.clone();
     let tts_voices = [
         (
             "piper-en-amy",
             "Amy (US English · Piper)",
-            "~60 MB · fast & warm",
+            "67 MB · fast & warm",
         ),
         (
             "piper-en-lessac",
             "Lessac (US English · Piper)",
-            "~60 MB · crisp",
+            "67 MB · crisp",
         ),
         (
             "piper-en-alba",
             "Alba (UK English · Piper)",
-            "~60 MB · British",
+            "67 MB · British",
         ),
         (
             "piper-ar-kareem",
             "Kareem (Arabic · Piper)",
-            "~60 MB · Arabic",
+            "67 MB · Arabic",
         ),
         (
             "kokoro-en-v1",
@@ -743,7 +745,7 @@ fn VoicePanel(app: Signal<AppModel>, input: bool) -> Element {
                             let is_selected = selected_model == id;
                             let is_installed = installed_models.iter().any(|item| item == id);
                             let sub = if is_installed && is_selected {
-                                format!("{desc} · active")
+                                format!("{desc} · selected")
                             } else if is_installed {
                                 format!("{desc} · installed")
                             } else {
@@ -881,7 +883,7 @@ fn VoicePanel(app: Signal<AppModel>, input: bool) -> Element {
                         label: "Local Neural TTS (Piper / Kokoro)".to_owned(),
                         tone: if tts_available { RowTone::Normal } else { RowTone::Dim },
                         sub: if tts_installing {
-                            "Installing sherpa-onnx voice…".to_owned()
+                            "Preparing the selected voice…".to_owned()
                         } else if tts_available {
                             format!("Natural offline voice · active: {tts_voice}")
                         } else {
@@ -898,6 +900,14 @@ fn VoicePanel(app: Signal<AppModel>, input: bool) -> Element {
                     }
                 }
                 FieldLabel { text: "Offline voices".to_owned() }
+                if !tts_available {
+                    p { class: "voice-install-note",
+                        "First download includes a 44 MB speech engine. Playback works offline."
+                    }
+                }
+                if !tts_error.is_empty() {
+                    div { class: "voice-install-note failed", role: "alert", "{tts_error}" }
+                }
                 Group {
                     for (id, label, desc) in tts_voices {
                         {
@@ -907,12 +917,14 @@ fn VoicePanel(app: Signal<AppModel>, input: bool) -> Element {
                             let id_del = id.to_owned();
                             let is_installed = tts_installed.iter().any(|v| v == id);
                             let is_selected = is_installed && tts_voice == id;
+                            let loading = tts_installing && id == tts_download;
+                            let retry = !tts_error.is_empty() && id == tts_download;
                             let sub = if is_installed && is_selected {
                                 format!("{desc} · active")
                             } else if is_installed {
                                 format!("{desc} · installed")
                             } else {
-                                format!("{desc} · not installed")
+                                desc.to_owned()
                             };
                             rsx! {
                                 div { key: "tts-{id}", class: "voice-choice",
@@ -960,7 +972,13 @@ fn VoicePanel(app: Signal<AppModel>, input: bool) -> Element {
                                                         voice: id_inst.clone(),
                                                     },
                                                 ),
-                                                if tts_installing { "Installing…" } else { "Install" }
+                                                if loading {
+                                                    "Installing…"
+                                                } else if retry {
+                                                    "Retry"
+                                                } else {
+                                                    "Install"
+                                                }
                                             }
                                         }
                                     }

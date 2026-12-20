@@ -488,7 +488,7 @@ impl Session {
         }
     }
 
-    /// Pin a local-GGUF request to the loopback `llama-server`: load the
+    /// Pin the local provider to on-device inference and load the
     /// resolved model file, refresh the idle timer and return the
     /// auto-start handle the generation task must ensure before its first
     /// stream. Remote providers pass through untouched (`None`).
@@ -496,7 +496,7 @@ impl Session {
         &mut self,
         request: &mut GenerationRequest,
     ) -> Option<crate::local_llm::LocalLlmEnsure> {
-        if request.provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+        if !crate::provider::is_local_provider(&request.provider_id) {
             return None;
         }
         request.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();

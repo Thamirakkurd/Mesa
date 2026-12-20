@@ -1110,24 +1110,16 @@ impl super::Session {
             return Ok((Box::new(model), width, height));
         }
 
-        // Local GGUF: attach the auto-ensure handle so every turn verifies
-        // `/health` and transparently restarts `llama-server` if needed.
-        let mut local_ensure = None;
-        if crate::provider::is_local_provider(&provider_id) {
-            match self.resolve_local_model(&model_id) {
-                Some(model_file) => {
-                    local_ensure = self.local_llm_ensure(model_file);
-                }
-                None => {
-                    self.assistant.status.error = format!(
-                        "Selected local GGUF model '{model_id}' is not installed. Download it in Settings → Local Models."
-                    );
-                }
-            }
-            if let Err(err) = self.ensure_local_llm_for_assistant().await {
-                self.assistant.status.error = err;
-            }
-        }
+        // Local commands (Back, scroll, open app) must not wait for weights
+        // to load. Only turns that actually need inference acquire the worker.
+        let local_ensure = if crate::provider::is_local_provider(&provider_id) {
+            let name = self.resolve_local_model(&model_id).ok_or_else(|| {
+                "Import a GGUF model in Providers & Models → Local models.".to_owned()
+            })?;
+            self.local_llm_ensure(name)
+        } else {
+            None
+        };
 
         let (adapter, routed) = self.routed_chat_request().await?;
         // Tiers 2/3 reuse the same routed request; without a key they stay off.
@@ -1143,28 +1135,6 @@ impl super::Session {
             width,
             height,
         ))
-    }
-
-    /// Start `llama-server` for the Assistant's local pick, or explain why not.
-    async fn ensure_local_llm_for_assistant(&mut self) -> Result<(), String> {
-        let (provider_id, model_id) = self.resolve_assistant_model().await?;
-        let Some(model_file) = self.resolve_local_model(&model_id) else {
-            return Err(format!(
-                "Selected local GGUF model '{model_id}' is not installed for {provider_id}. Download it in Settings → Local Models."
-            ));
-        };
-        let service = self.shared.local_llm();
-        if service.is_running() && service.running_model() == model_file {
-            self.touch_local_llm();
-            return Ok(());
-        }
-        let ensure = self.local_llm_ensure(model_file).ok_or_else(|| {
-            "Local LLM server is not running. Start it in Settings → Local Models.".to_owned()
-        })?;
-        ensure
-            .ensure()
-            .await
-            .map_err(|err| format!("Local LLM server could not start: {err}"))
     }
 
     /// Stop the run idempotently, releasing every Assistant-owned resource.

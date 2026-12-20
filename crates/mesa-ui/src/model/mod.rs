@@ -410,6 +410,8 @@ pub struct AppModel {
     pub tts_neural_available: bool,
     /// True while a Neural TTS voice/binary install is running.
     pub tts_neural_installing: bool,
+    pub tts_download: String,
+    pub tts_error: String,
     /// Installed Neural TTS voice folder names detected in the guest.
     pub tts_installed_voices: Vec<String>,
     /// Whether voice capture is currently running (mic pulses).
@@ -783,6 +785,12 @@ impl AppModel {
             "tts_neural_installing" => {
                 if let Some(value) = patch_bool(value_json) {
                     self.tts_neural_installing = value;
+                }
+            }
+            "tts_download" => {
+                if let Ok((voice, error)) = serde_json::from_str::<(String, String)>(value_json) {
+                    self.tts_download = voice;
+                    self.tts_error = error;
                 }
             }
             "tts_installed_voices" => {

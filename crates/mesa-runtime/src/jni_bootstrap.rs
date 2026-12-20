@@ -120,6 +120,7 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeBootstrapShell(
                 return Err(err);
             }
         };
+        crate::local_llm::set_native_dir(&native_lib_dir);
         let dirs = HostDirs {
             native_lib_dir,
             files_dir,

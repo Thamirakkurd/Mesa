@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::assistant::planner::{BoxFuture, PlannerModel, PlannerPrompt};
 use crate::generation::GenEventKind;
 use crate::harness::{self, HarnessRun};
+use crate::local_llm::ProviderStream;
 use crate::pilot::PilotService;
 use crate::provider::{
     apply_gateway_headers, pump_sse, ChatTurn, ChunkSource, GenerationRequest, ProviderAdapter,
@@ -55,7 +56,7 @@ impl ProviderPlannerModel {
         self
     }
 
-    /// Attach a local GGUF auto-ensure handle so every turn verifies
+    /// Attach the local GGUF worker so every turn verifies
     /// `llama-server` health and transparently restarts it if Android killed it.
     pub fn with_local_llm(mut self, ensure: Option<crate::local_llm::LocalLlmEnsure>) -> Self {
         self.local_llm = ensure;
@@ -70,12 +71,6 @@ impl ProviderPlannerModel {
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            if let Some(ensure) = self.local_llm.as_ref() {
-                ensure
-                    .ensure()
-                    .await
-                    .map_err(|err| format!("local model unavailable: {err}"))?;
-            }
             let mut request = self.request.clone();
             let staged_path = match frame {
                 Some(f) => Some(crate::assistant::grounding::stage_frame(
@@ -101,25 +96,32 @@ impl ProviderPlannerModel {
             if crate::provider::is_local_provider(&request.provider_id) {
                 spec.body["max_tokens"] = serde_json::json!(160);
             }
-            let mut builder = self.client.post(&spec.url).json(&spec.body);
-            for (name, value) in &spec.headers {
-                builder = builder.header(name, value);
-            }
-            let response = tokio::select! {
-                biased;
-                () = self.cancel.cancelled() => {
-                    return Err("planner request cancelled".to_owned());
+            let mut source = if crate::provider::is_local_provider(&request.provider_id) {
+                let engine = self.local_llm.as_ref().ok_or("Choose a local GGUF model")?;
+                let stream = tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled() => return Err("Planner stopped".to_owned()),
+                    result = engine.stream(&spec.body) => result?,
+                };
+                ProviderStream::Local(stream)
+            } else {
+                let mut builder = self.client.post(&spec.url).json(&spec.body);
+                for (name, value) in &spec.headers {
+                    builder = builder.header(name, value);
                 }
-                res = builder.send() => res.map_err(|err| format!("planner request failed: {err}"))?,
+                let response = tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled() => return Err("Planner stopped".to_owned()),
+                    res = builder.send() => res.map_err(|err| format!("planner request failed: {err}"))?,
+                };
+                if !response.status().is_success() {
+                    let status = response.status();
+                    let bytes = response.bytes().await.unwrap_or_default();
+                    let raw = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+                    return Err(classify_http_error(status, &raw, &self.request.api_key));
+                }
+                ProviderStream::Remote(ReqwestByteStream::new(response))
             };
-            if !response.status().is_success() {
-                let status = response.status();
-                let bytes = response.bytes().await.unwrap_or_default();
-                let capped = &bytes[..bytes.len().min(2048)];
-                let raw = String::from_utf8_lossy(capped);
-                return Err(classify_http_error(status, &raw, &self.request.api_key));
-            }
-            let mut source = ReqwestByteStream::new(response);
             let mut parser = self.adapter.parser();
             let mut saw_text = false;
             let outcome = pump_sse(

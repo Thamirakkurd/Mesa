@@ -465,7 +465,7 @@ pub struct LocalModelInfo {
 /// model file names ever travel on the wire.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalLlmStatus {
-    /// The `llama-server` binary is installed in the guest.
+    /// The signed native inference worker is available.
     pub installed: bool,
     pub running: bool,
     pub model: String,
@@ -495,6 +495,10 @@ pub struct LocalLlmStatus {
     /// Bounded last startup/runtime error detail (stderr tail).
     #[serde(default)]
     pub last_error: String,
+    #[serde(default)]
+    pub cpu_only: bool,
+    #[serde(default)]
+    pub backend: String,
 }
 
 fn default_cache_reuse() -> u32 {

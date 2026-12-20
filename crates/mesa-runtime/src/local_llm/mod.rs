@@ -1,7 +1,5 @@
-//! On-device local GGUF provider: a managed `llama-server` (loopback
-//! `127.0.0.1:9931`, OpenAI-compatible `/v1`) running inside the Ubuntu
-//! PRoot guest. The binary and models live in app-private storage / the
-//! rootfs only — never in the APK `jniLibs`.
+//! Local GGUF inference in a signed Android worker, with private pipes for
+//! requests and streaming results. Model files remain in app-private storage.
 //!
 //! Non-secret settings (selected model file, ctx, threads) live in the
 //! existing `app_meta` store; the `local-gguf` provider row is synthesized
@@ -10,15 +8,16 @@
 //! installed. Generations are reported as "Local" (no metered cost).
 
 pub mod models;
+pub mod native;
 pub mod server;
 
 pub use models::PRESETS;
+pub use native::{EnsureRequest, LocalLlmEnsure, LocalLlmService, ProviderStream};
 pub use server::{
     default_threads, default_threads_batch, install_script, normalize_cache_reuse, normalize_ctx,
     normalize_idle_minutes, normalize_threads, normalize_threads_batch, server_args,
-    server_args_opts, should_idle_stop, EnsureRequest, LocalLlmEnsure, LocalLlmService,
-    ServerLaunchOpts, DEFAULT_CACHE_REUSE, DEFAULT_IDLE_MINUTES, HEALTH_TIMEOUT, HEALTH_URL,
-    INSTALL_SENTINEL,
+    server_args_opts, should_idle_stop, ServerLaunchOpts, DEFAULT_CACHE_REUSE, DEFAULT_IDLE_MINUTES,
+    HEALTH_TIMEOUT, HEALTH_URL, INSTALL_SENTINEL,
 };
 
 use std::path::{Path, PathBuf};
@@ -44,6 +43,7 @@ pub struct LocalLlmSettings {
     pub threads_batch: u32,
     /// Flash Attention + Q8 KV cache (`-fa -ctk q8_0 -ctv q8_0`).
     pub flash_attn: bool,
+    pub cpu_only: bool,
     /// Prefix KV cache reuse chunk size (`--cache-reuse`, 0 = off).
     pub cache_reuse: u32,
     /// Idle shutdown timeout in minutes (0 = never stop on idle).
@@ -59,7 +59,8 @@ impl Default for LocalLlmSettings {
             ctx: 4096,
             threads: 0,
             threads_batch: 0,
-            flash_attn: true,
+            flash_attn: false,
+            cpu_only: false,
             cache_reuse: DEFAULT_CACHE_REUSE,
             idle_minutes: DEFAULT_IDLE_MINUTES as u32,
             tool_calling: "auto".to_owned(),
@@ -122,6 +123,7 @@ pub fn encode_settings(settings: &LocalLlmSettings) -> String {
         "threads": settings.threads,
         "threads_batch": settings.threads_batch,
         "flash_attn": settings.flash_attn,
+        "cpu_only": settings.cpu_only,
         "cache_reuse": settings.cache_reuse,
         "idle_minutes": settings.idle_minutes,
         "tool_calling": settings.tool_calling,
@@ -153,10 +155,8 @@ pub fn decode_settings(raw: &str) -> LocalLlmSettings {
             .get("threads_batch")
             .and_then(|entry| entry.as_u64())
             .unwrap_or(0) as u32,
-        flash_attn: value
-            .get("flash_attn")
-            .and_then(|entry| entry.as_bool())
-            .unwrap_or(true),
+        flash_attn: value["flash_attn"].as_bool().unwrap_or(false),
+        cpu_only: value["cpu_only"].as_bool().unwrap_or(false),
         cache_reuse: value
             .get("cache_reuse")
             .and_then(|entry| entry.as_u64())
@@ -191,14 +191,14 @@ pub fn host_models_dir(launcher: Option<&ShellLauncher>, data_dir: &Path) -> Pat
     models::models_host_dir(&rootfs)
 }
 
-/// Whether `llama-server` exists inside the guest rootfs tree.
-pub fn binary_installed(launcher: Option<&ShellLauncher>, data_dir: &Path) -> bool {
-    let rootfs = launcher
-        .and_then(rootfs_dir)
-        .unwrap_or_else(|| data_dir.join("ubuntu"));
-    server::BINARY_GUEST_PATHS
-        .iter()
-        .any(|guest| rootfs.join(guest.trim_start_matches('/')).is_file())
+static WORKER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_native_dir(path: &Path) {
+    let _ = WORKER.set(path.join("libmesa_compute.so"));
+}
+
+pub fn binary_installed(_launcher: Option<&ShellLauncher>, _data_dir: &Path) -> bool {
+    WORKER.get().is_some_and(|file| file.is_file())
 }
 
 /// Base URL handed to the OpenAI adapter for local generations.
@@ -241,6 +241,8 @@ pub fn build_status(
         cache_reuse: normalize_cache_reuse(settings.cache_reuse),
         idle_minutes: normalize_idle_minutes(settings.idle_minutes),
         tool_calling: normalize_tool_calling(&settings.tool_calling),
+        cpu_only: settings.cpu_only,
+        backend: service.backend(),
         rss_mb: service.rss_mb(),
         models,
         progress: progress.min(100),

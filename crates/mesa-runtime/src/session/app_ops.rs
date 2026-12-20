@@ -117,6 +117,7 @@ impl Session {
             self.voice.tts_neural_installing.to_string(),
         )
         .await;
+        self.emit_tts_download().await;
         let tts_list_json =
             serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
         self.emit_setting_patch("tts_installed_voices", tts_list_json)
@@ -480,6 +481,7 @@ impl Session {
             | ClientBody::LocalLlmDownload { .. }
             | ClientBody::LocalLlmDelete { .. }
             | ClientBody::LocalLlmRefresh
+            | ClientBody::SetLocalCpuOnly { .. }
             | ClientBody::SetLocalLlmSettings { .. }) => {
                 self.on_local_llm_command(command).await;
                 Ok(())

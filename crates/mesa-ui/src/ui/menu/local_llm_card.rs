@@ -1,8 +1,7 @@
 //! Providers & Models card for the on-device GGUF runtime.
 //!
-//! Everything here is a thin view over `LocalLlmStatus`: the `llama-server`
-//! binary and models live in the Ubuntu guest, downloads/imports run in the
-//! daemon, and the provider costs exactly $0 (no API key exists). Preset
+//! Model files stay in private storage. The bundled native worker runs
+//! on the phone with no API key. Preset
 //! download names are editable suggestions — any Hugging Face `resolve`
 //! `.gguf` URL can be pasted into the custom field instead.
 
@@ -44,69 +43,67 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
         }
     });
     let running = status.running;
-    let busy = !status.message.is_empty() && status.progress < 100;
-    // 0 is idle (or a failed attempt) and 100 is done, so only a value in
-    // between means a transfer is running.
-    let downloading = status.progress > 0 && status.progress < 100;
-    let badge = if running {
-        "Running · Local · $0"
+    let downloading = status.message.starts_with("Downloading model");
+    let starting = status.message.starts_with("Starting local");
+    let label = if running {
+        status.backend.as_str()
+    } else if starting {
+        "Loading…"
     } else if status.installed {
-        "Installed · Local · $0"
+        "Ready"
     } else {
-        "Not installed · Local · $0"
+        "Engine unavailable"
     };
     rsx! {
         div { class: "menu-group local-models",
-            div { class: "row",
-                span {
-                    class: if running { "status-badge ok" } else { "status-badge" },
-                    "{badge}"
-                }
-                if running {
-                    span { class: "status-badge", "RSS {status.rss_mb} MB" }
-                }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::LocalLlmRefresh),
-                    "Refresh"
-                }
-            }
-            if !status.message.is_empty() {
-                p { class: "menu-note", "{status.message}" }
-            }
-            if busy {
-                div { class: "row",
-                    span { class: "status-badge", "{status.progress}%" }
-                }
-            }
-            if !status.installed {
-                div { class: "row",
-                    button {
-                        class: "btn primary",
-                        r#type: "button",
-                        onclick: move |_| bridge::send_body(ClientBody::LocalLlmInstall),
-                        "Install llama-server"
+            div { class: "local-engine",
+                div { class: "engine-info", role: "status",
+                    span { class: "engine-kicker", "On this phone" }
+                    strong { "{label}" }
+                    if running {
+                        span { "{status.model}" }
+                        if status.rss_mb > 0 {
+                            small { "{status.rss_mb} MB in memory" }
+                        }
+                    } else if !status.installed {
+                        span { "Install a build with the ARM64 engine." }
+                    } else if status.cpu_only {
+                        span { "CPU only" }
+                    } else {
+                        span { "Auto · GPU when available" }
                     }
                 }
-                p { class: "menu-note",
-                    "Installs the ARM64 `llama-server` binary inside the Ubuntu \
-                     guest on demand (apt package first, pinned download \
-                     fallback). Nothing large is bundled in the APK."
-                }
-            }
-            if !status.last_error.is_empty() {
-                p { class: "field-warn", "Last error: {status.last_error}" }
-            }
-            if running {
-                div { class: "row",
-                    span { class: "status-badge ok", "{status.model} · {status.ctx / 1024}K ctx" }
+                if running || starting {
                     button {
-                        class: "btn danger",
+                        class: "btn ghost",
                         r#type: "button",
                         onclick: move |_| bridge::send_body(ClientBody::LocalLlmStop),
                         "Stop"
                     }
+                } else {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        disabled: downloading,
+                        onclick: move |_| bridge::send_body(ClientBody::LocalLlmRefresh),
+                        "Refresh"
+                    }
+                }
+            }
+            if !status.message.is_empty() && !starting && !status.message.starts_with("Local model failed to start:") {
+                p { class: "menu-note", role: "status", "{status.message}" }
+            }
+            if downloading {
+                if status.progress == 0 {
+                    progress { class: "model-progress", aria_label: "Downloading model" }
+                } else {
+                    progress { class: "model-progress", aria_label: "Downloading model", max: "100", value: "{status.progress}" }
+                }
+            }
+            if !status.last_error.is_empty() {
+                details { class: "diagnostic-details",
+                    summary { "Model stopped · Technical details" }
+                    pre { dir: "ltr", "{status.last_error}" }
                 }
             }
             Segmented {
@@ -183,7 +180,7 @@ fn LocalLlmModels(
                     button {
                         class: "btn ghost",
                         r#type: "button",
-                        disabled: !status.installed,
+                        disabled: !status.installed || status.message.starts_with("Starting local"),
                         onclick: {
                             let name = model.name.clone();
                             let chosen_ctx = *ctx.read();
@@ -291,7 +288,7 @@ fn LocalLlmDownloads(downloading: bool) -> Element {
     }
 }
 
-/// Persisted `llama-server` tuning controls (speed, reliability, tool policy).
+/// Persisted on-device tuning controls (speed, reliability, tool policy).
 #[component]
 fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
     let cur_ctx = *ctx.read();
@@ -309,8 +306,17 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
     let idle_choices: [(u32, &str); 4] = [(5, "5m"), (10, "10m"), (30, "30m"), (0, "Always")];
     let reuse_choices: [(u32, &str); 4] = [(0, "Off"), (128, "128"), (256, "256"), (512, "512")];
     rsx! {
+        Segmented {
+            label: "Processing".to_owned(),
+            options: vec!["Auto".to_owned(), "CPU only".to_owned()],
+            selected: usize::from(status.cpu_only),
+            on_select: move |index| bridge::send_body(ClientBody::SetLocalCpuOnly { enabled: index == 1 }),
+        }
+        p { class: "menu-note",
+            "Auto tries the GPU first. CPU only disables Flash Attention. Changes apply on the next load."
+        }
         div { class: "row",
-            span { class: "menu-note", "Decode threads (-t)" }
+            span { class: "menu-note", "Response threads" }
             for choice in [2_u32, 4, 6, 8] {
                 button {
                     key: "t-{choice}",
@@ -333,7 +339,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
             }
         }
         div { class: "row",
-            span { class: "menu-note", "Prefill threads (-tb)" }
+            span { class: "menu-note", "Prompt threads" }
             for choice in [4_u32, 6, 8] {
                 button {
                     key: "tb-{choice}",
@@ -356,9 +362,10 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
             }
         }
         div { class: "row",
-            span { class: "menu-note", "Flash Attn + Q8 KV" }
+            span { class: "menu-note", "Flash Attention + Q8 cache" }
             button {
-                class: if flash_attn { "level-pill on" } else { "level-pill" },
+                disabled: status.cpu_only,
+                class: if flash_attn && !status.cpu_only { "level-pill on" } else { "level-pill" },
                 r#type: "button",
                 onclick: {
                     let tc = tool_calling.clone();
@@ -372,7 +379,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                         tc.clone(),
                     )
                 },
-                if flash_attn { "On" } else { "Off" }
+                if flash_attn && !status.cpu_only { "On" } else { "Off" }
             }
         }
         div { class: "row",

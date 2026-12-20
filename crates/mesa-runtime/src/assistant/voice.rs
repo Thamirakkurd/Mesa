@@ -4,7 +4,7 @@
 //! 16 kHz mono PCM16 through the host `AssistantAudioShim` (which lives inside
 //! `MesaService`, so it keeps working over any other app and on ROMs whose
 //! `SpeechRecognizer` dies in the background), the second tap stops and
-//! transcribes. Once speech was detected, 1.5 s of silence also ends the
+//! transcribes. Once speech was detected, 600 ms of silence also ends the
 //! recording, so the user does not have to tap again.
 //!
 //! Every failure is surfaced: a missing permission, an empty recording or a
@@ -14,7 +14,7 @@
 use std::time::{Duration, Instant};
 
 /// Silence that ends a recording once speech was heard.
-pub const ENDPOINT_SILENCE: Duration = Duration::from_millis(900);
+pub const ENDPOINT_SILENCE: Duration = Duration::from_millis(600);
 
 /// Longest recording kept, so a forgotten open mic cannot grow without bound.
 pub const MAX_RECORDING: Duration = Duration::from_secs(60);
@@ -176,10 +176,10 @@ mod tests {
     fn capture_endpoints_after_silence_once_voiced() {
         let start = Instant::now();
         let mut capture = VoiceCapture::default();
-        // Speech, then silence: ends 900 ms after the last voiced frame.
+        // Speech, then silence: ends 600 ms after the last voiced frame.
         assert!(!capture.push(&pcm(320, 8000), start));
         assert!(!capture.push(&pcm(320, 0), start + Duration::from_millis(500)));
-        assert!(capture.push(&pcm(320, 0), start + Duration::from_millis(900)));
+        assert!(capture.push(&pcm(320, 0), start + Duration::from_millis(600)));
         assert!(capture.voiced);
     }
 

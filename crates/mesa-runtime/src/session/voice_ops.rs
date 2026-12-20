@@ -421,16 +421,26 @@ impl Session {
         }
     }
 
+    pub(super) async fn emit_tts_download(&self) {
+        let state = (&self.voice.tts_download, &self.voice.tts_error);
+        let json = serde_json::to_string(&state).unwrap_or_default();
+        self.emit_setting_patch("tts_download", json).await;
+    }
+
     async fn spawn_tts_install(&mut self, voice_id: String, script: String) {
         if self.voice.tts_neural_installing {
             return;
         }
+        self.voice.tts_download.clone_from(&voice_id);
+        self.voice.tts_error.clear();
         let Some(launcher) = self.shared.launcher() else {
-            self.emit_notice("voice", false, "Ubuntu guest is not ready")
-                .await;
+            self.voice.tts_error =
+                "Open Terminal and finish setting up Ubuntu, then retry.".to_owned();
+            self.emit_tts_download().await;
             return;
         };
         self.voice.tts_neural_installing = true;
+        self.emit_tts_download().await;
         self.emit_setting_patch("tts_neural_installing", "true".to_owned())
             .await;
         self.emit_notice("voice", true, format!("Installing voice {voice_id}…"))
@@ -459,6 +469,8 @@ impl Session {
             .await;
         match result {
             Ok(voice_id) => {
+                self.voice.tts_download.clear();
+                self.emit_tts_download().await;
                 self.voice.tts_neural_available = true;
                 self.voice.tts_voice = voice_id.clone();
                 if !self
@@ -486,7 +498,9 @@ impl Session {
                 self.refresh_tts_detection();
             }
             Err(err) => {
-                self.emit_notice("voice", false, format!("Voice install failed: {err}"))
+                self.voice.tts_error = voice_install_hint(&err).to_owned();
+                self.emit_tts_download().await;
+                self.emit_notice("voice", false, self.voice.tts_error.clone())
                     .await;
             }
         }
@@ -541,7 +555,12 @@ impl Session {
 
     /// Speak a short preview sentence with a chosen Neural TTS voice.
     async fn preview_tts_voice(&mut self, voice: String) {
-        let text = "Hello! I am Mesa, ready to help you hands-free.".to_owned();
+        let text = if voice == "piper-ar-kareem" {
+            "مرحباً، أنا ميسا. كيف يمكنني مساعدتك اليوم؟"
+        } else {
+            "Hello! I am Mesa, ready to help you hands-free."
+        }
+        .to_owned();
         self.spawn_neural_tts_speak(voice, text);
     }
 
@@ -921,6 +940,21 @@ fn first_line(text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or_default();
     line.chars().take(200).collect()
+}
+
+fn voice_install_hint(error: &str) -> &'static str {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("no space") {
+        "Free up storage, then retry the voice download."
+    } else if lower.contains("404") {
+        "The voice package is unavailable. Choose another voice or retry later."
+    } else if lower.contains("checksum") || lower.contains("failed open or read") {
+        "The speech engine download could not be verified. Retry to download it again."
+    } else if lower.contains("curl:") || lower.contains("timed out") {
+        "Download interrupted. Check your connection and retry."
+    } else {
+        "Speech setup failed. Check that Ubuntu is ready in Terminal and retry."
+    }
 }
 
 /// Bounded tail of Whisper installer output (stderr first, else stdout).

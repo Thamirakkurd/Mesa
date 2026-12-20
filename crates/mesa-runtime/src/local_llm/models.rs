@@ -224,8 +224,8 @@ where
     }
     let total = response
         .content_length()
-        .unwrap_or(0)
-        .saturating_add(offset);
+        .map(|remaining| offset.saturating_add(remaining))
+        .unwrap_or(0);
     // Async file I/O: a multi-GB download written with blocking std::fs
     // calls would starve the two Tokio worker threads (chat/PTY) for its
     // whole duration.
@@ -253,6 +253,22 @@ where
         .await
         .map_err(|err| err.to_string())?;
     drop(file);
+    if total > 0 && done != total {
+        return Err("Incomplete model. Retry to resume the download.".to_owned());
+    }
+    let mut header = [0; 4];
+    let mut check = tokio::fs::File::open(&part)
+        .await
+        .map_err(|err| err.to_string())?;
+    if done < 32
+        || tokio::io::AsyncReadExt::read_exact(&mut check, &mut header)
+            .await
+            .is_err()
+        || &header != b"GGUF"
+    {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err("This download is not a GGUF model. Check the model link.".to_owned());
+    }
     tokio::fs::rename(&part, &dest)
         .await
         .map_err(|err| err.to_string())?;

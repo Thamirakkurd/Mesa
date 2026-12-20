@@ -727,6 +727,10 @@ pub enum ClientBody {
     DeleteAssistantWorkflow {
         id: String,
     },
+    /// Restrict the next native GGUF load to baseline ARM64 kernels.
+    SetLocalCpuOnly {
+        enabled: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

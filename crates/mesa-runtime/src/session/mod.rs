@@ -314,6 +314,8 @@ struct VoiceState {
     tts_neural_available: bool,
     /// Whether a Neural TTS install task is currently running.
     tts_neural_installing: bool,
+    tts_download: String,
+    tts_error: String,
     /// Installed Neural TTS voice folder names detected in the guest.
     tts_installed_voices: Vec<String>,
     /// Whether a voice capture is currently running.
@@ -334,6 +336,8 @@ impl Default for VoiceState {
             tts_voice: "piper-en-amy".to_owned(),
             tts_neural_available: false,
             tts_neural_installing: false,
+            tts_download: String::new(),
+            tts_error: String::new(),
             tts_installed_voices: Vec::new(),
             listening: false,
             recording: None,
