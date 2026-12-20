@@ -144,11 +144,11 @@ fn ProvidersPage(app: Signal<AppModel>) -> Element {
     let model = app.read();
     let local = &model.local_llm;
     let local_label = if local.running {
-        format!("Running · {}", local.model)
+        format!("{} · {}", local.backend, local.model)
     } else if local.installed {
         format!("{} on device · Downloads and tuning", local.models.len())
     } else {
-        "Install llama.cpp or import a GGUF file".to_owned()
+        "Native engine unavailable in this build".to_owned()
     };
     let notice = model.notice.clone();
     rsx! {

@@ -19,6 +19,14 @@ use crate::local_llm::{
 
 const DISPLAY_NAME: &str = "Local GGUF (llama.cpp)";
 
+fn download_label(progress: u8) -> String {
+    match progress {
+        0 => "Downloading model…".to_owned(),
+        100 => "Verifying model…".to_owned(),
+        _ => format!("Downloading model… {progress}%"),
+    }
+}
+
 impl Session {
     /// Dispatch local-LLM control bodies; other commands are ignored.
     pub(super) async fn on_local_llm_command(&mut self, body: ClientBody) {
@@ -67,14 +75,19 @@ impl Session {
     /// Fresh status built from the guest scan + live service state.
     pub(super) fn local_llm_status(&self, progress: u8, message: &str) -> LocalLlmStatus {
         let launcher = self.shared.launcher();
-        local_llm::build_status(
+        let mut status = local_llm::build_status(
             launcher.as_ref(),
             self.shared.data_dir(),
             &self.shared.local_llm(),
             &self.local_llm_settings,
             progress,
             message,
-        )
+        );
+        if status.downloading && message.is_empty() {
+            status.progress = self.local_download_progress;
+            status.message = download_label(status.progress);
+        }
+        status
     }
 
     /// Emit one status frame without a full snapshot (progress ticks).
@@ -239,19 +252,22 @@ impl Session {
     /// picker gating (enabled only with models) is always current.
     pub(super) async fn on_local_llm_updated(&mut self, status: LocalLlmStatus) {
         self.local_llm_stopping = false;
-        self.emit(DaemonBody::LocalLlmStatus(status)).await;
+        // Publish the completion message last. A blank snapshot used to
+        // immediately erase download failures and stale settings from a
+        // background task could undo a user's more recent tuning changes.
         self.send_app_snapshot().await;
+        if !status.message.is_empty() {
+            self.emit_local_llm_status(status.progress, &status.message)
+                .await;
+        }
     }
 
     /// Forward one download progress tick as a status frame.
     pub(super) async fn on_local_llm_progress(&mut self, done: u64, total: u64) {
         let percent = crate::ubuntu::percent(done, total);
-        let message = if total > 0 {
-            format!("Downloading model… {percent}%")
-        } else {
-            "Downloading model…".to_owned()
-        };
-        self.emit_local_llm_status(percent, &message).await;
+        self.local_download_progress = percent;
+        self.emit_local_llm_status(percent, &download_label(percent))
+            .await;
     }
 
     /// Persist selections and warm the model outside the actor.
@@ -309,7 +325,7 @@ impl Session {
         });
     }
 
-    /// Stop the server in the background and republish the status.
+    /// Stop the worker in the background and republish the status.
     async fn stop_local_llm(&mut self) {
         let service = self.shared.local_llm();
         let tx = self.aux_tx.clone();
@@ -385,9 +401,9 @@ impl Session {
                 .await;
             return;
         };
+        self.local_download_progress = 0;
         self.emit_local_llm_status(0, "Downloading model…").await;
         tokio::spawn(async move {
-            let _download = download;
             let client = crate::generation::build_client();
             let progress_tx = tx.clone();
             let mut last_percent = 0_u8;
@@ -399,6 +415,7 @@ impl Session {
                 }
             })
             .await;
+            drop(download);
             let (progress, message) = match &result {
                 Ok(name) => (100, format!("Downloaded {name}")),
                 Err(err) => (0, format!("Model download failed: {err}")),
@@ -415,7 +432,7 @@ impl Session {
         });
     }
 
-    /// Delete one model file, stopping the server first if it is loaded.
+    /// Delete one model file, stopping the worker first if it is loaded.
     async fn delete_local_model(&mut self, name: &str) {
         let Some(file_name) = llm_models::sanitize_model_name(name) else {
             self.emit_notice("local_llm", false, "Invalid model name")

@@ -733,11 +733,12 @@ impl super::Session {
             tokio::sync::RwLock::new(std::mem::take(&mut self.assistant.grounder));
         // Best effort: a live run works without a chat provider; it just
         // loses the model fallback.
-        if let Ok((_, routed)) = self.routed_chat_request().await {
-            if let Some(grounding) = Self::grounding_client(&routed) {
-                shared_grounder.get_mut().set_grounding(Some(grounding));
-            }
-        }
+        let grounding = self
+            .routed_chat_request()
+            .await
+            .ok()
+            .and_then(|(_, routed)| Self::grounding_client(&routed));
+        shared_grounder.get_mut().set_grounding(grounding);
         // The overlay channel: the agent draws, the session paints and drains.
         let (draw_sink, draw_rx) = tokio::sync::mpsc::channel(16);
         let ring = self.assistant.active_ring().unwrap_or_default();
@@ -883,7 +884,7 @@ impl super::Session {
     > {
         let (provider_id, model_id) = self.resolve_assistant_model().await?;
         if crate::provider::is_local_provider(&provider_id) {
-            // Local GGUF models talk to llama-server on loopback: no key.
+            // Local GGUF models use the worker pipe and have no API key.
             let provider = self
                 .load_provider_config(&provider_id)
                 .await
@@ -1044,13 +1045,9 @@ impl super::Session {
     /// provider ID as a fake model ID.
     async fn default_model_for(&self, provider_id: &str) -> Result<String, String> {
         if crate::provider::is_local_provider(provider_id) {
-            let model = self.local_llm_settings.model.trim();
-            if model.is_empty() {
-                return Err(
-                    "Select an installed local GGUF model in Settings → Local Models.".to_owned(),
-                );
-            }
-            return Ok(model.to_owned());
+            return self.resolve_local_model("").ok_or_else(|| {
+                "Select a GGUF file in Providers & Models → Local models.".to_owned()
+            });
         }
         if let Some(harness) = crate::assistant::model::harness_for_provider(provider_id) {
             return Ok(crate::assistant::model::default_harness_model(harness));
@@ -1072,6 +1069,11 @@ impl super::Session {
     fn grounding_client(
         request: &crate::provider::GenerationRequest,
     ) -> Option<std::sync::Arc<dyn crate::assistant::grounding::GroundingClient>> {
+        // The fallback client posts screenshots over HTTP. Local turns use
+        // the on-device element tree and the native text worker exclusively.
+        if crate::provider::is_local_provider(&request.provider_id) {
+            return None;
+        }
         let client =
             crate::assistant::grounding::ProviderGroundingClient::from_request(request.clone())?;
         Some(std::sync::Arc::new(client))
@@ -1120,10 +1122,10 @@ impl super::Session {
         };
 
         let (adapter, routed) = self.routed_chat_request().await?;
-        // Tiers 2/3 reuse the same routed request; without a key they stay off.
-        if let Some(grounding) = Self::grounding_client(&routed) {
-            self.assistant.grounder.set_grounding(Some(grounding));
-        }
+        // Clear any earlier provider when switching to a local model.
+        self.assistant
+            .grounder
+            .set_grounding(Self::grounding_client(&routed));
         Ok((
             Box::new(
                 ProviderPlannerModel::new(adapter, routed)
@@ -2361,6 +2363,18 @@ mod tests {
             json.get("last_result").and_then(|v| v.as_str()),
             Some("described the screen")
         );
+    }
+
+    #[tokio::test]
+    async fn local_planner_never_uses_http_screen_grounding() {
+        let mut rig = AssistantRig::new();
+        for provider in ["local-gguf", "local-llm"] {
+            rig.session.assistant.settings.provider_id = provider.to_owned();
+            rig.session.assistant.settings.model_id = "selected.gguf".to_owned();
+            let (_, routed) = rig.session.routed_chat_request().await.unwrap();
+            assert!(crate::session::Session::grounding_client(&routed).is_none());
+        }
+        rig.shutdown();
     }
 
     #[tokio::test]

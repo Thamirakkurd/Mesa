@@ -320,7 +320,7 @@ pub struct AppModel {
     pub auto_commit_global: bool,
     /// Quota Saver controls mirrored from the daemon snapshot.
     pub quota_settings: QuotaSettings,
-    /// Local GGUF (`llama-server`) status mirrored from the snapshot and
+    /// Local GGUF worker status mirrored from the snapshot and
     /// live `LocalLlmStatus` frames.
     pub local_llm: LocalLlmStatus,
     /// Checkpoint summaries of the current session, keyed by message id.

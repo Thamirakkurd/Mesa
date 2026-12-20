@@ -245,6 +245,7 @@ pub fn build_status(
         backend: service.backend(),
         rss_mb: service.rss_mb(),
         models,
+        downloading: service.download.try_lock().is_err(),
         progress: progress.min(100),
         message: message.to_owned(),
         last_error: service.last_error(),

@@ -488,6 +488,9 @@ pub struct LocalLlmStatus {
     pub tool_calling: String,
     pub rss_mb: u32,
     pub models: Vec<LocalModelInfo>,
+    /// Remains true while the file is checked and promoted.
+    #[serde(default)]
+    pub downloading: bool,
     pub progress: u8,
     /// Short user-facing detail (busy step or last error); empty when idle.
     #[serde(default)]
@@ -509,14 +512,14 @@ fn default_idle_minutes() -> u32 {
     10
 }
 
-/// One curated one-tap GGUF download preset. Names are plausible public
-/// Hugging Face repos/files and are editable in the UI (custom URL field).
+/// A curated GGUF download with a pinned digest. Custom URLs are separate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModelPreset {
     pub id: &'static str,
     pub label: &'static str,
     pub repo: &'static str,
     pub file: &'static str,
+    pub sha256: &'static str,
     /// Approximate download size in megabytes, for display only.
     pub approx_size_mb: u32,
 }
@@ -535,9 +538,10 @@ impl LocalModelPreset {
 pub const LOCAL_MODEL_PRESETS: [LocalModelPreset; 5] = [
     LocalModelPreset {
         id: "llama32-1b",
-        label: "Llama 3.2 1B Q4_K_M (fastest assistant)",
+        label: "Llama 3.2 1B Q4_K_M (lightweight)",
         repo: "bartowski/Llama-3.2-1B-Instruct-GGUF",
         file: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        sha256: "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83",
         approx_size_mb: 810,
     },
     LocalModelPreset {
@@ -545,6 +549,7 @@ pub const LOCAL_MODEL_PRESETS: [LocalModelPreset; 5] = [
         label: "Qwen2.5 1.5B Q4_K_M (fast assistant)",
         repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
         file: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
         approx_size_mb: 1120,
     },
     LocalModelPreset {
@@ -552,20 +557,23 @@ pub const LOCAL_MODEL_PRESETS: [LocalModelPreset; 5] = [
         label: "Qwen2.5-Coder 3B Q4_K_M (coding)",
         repo: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
         file: "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
-        approx_size_mb: 1930,
+        sha256: "724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7",
+        approx_size_mb: 2100,
     },
     LocalModelPreset {
         id: "llama32-3b",
         label: "Llama 3.2 3B Q4_K_M (general)",
         repo: "bartowski/Llama-3.2-3B-Instruct-GGUF",
         file: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        sha256: "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff",
         approx_size_mb: 2020,
     },
     LocalModelPreset {
         id: "phi4-mini",
         label: "Phi-4-mini 3.8B Q4_K_M (general)",
-        repo: "microsoft/Phi-4-mini-instruct-GGUF",
-        file: "Phi-4-mini-instruct-Q4_K_M.gguf",
+        repo: "bartowski/microsoft_Phi-4-mini-instruct-GGUF",
+        file: "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",
+        sha256: "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2",
         approx_size_mb: 2490,
     },
 ];

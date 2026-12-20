@@ -135,16 +135,36 @@ impl AssistantUiState {
             && self.missing_vendors(active_provider).is_empty()
     }
 
+    /// Explicit selection stays fixed during a run. The active chat can
+    /// change while the planner still uses the provider it started with.
+    pub fn on_device(&self, active_provider: &str) -> bool {
+        let backend = if self.status.running {
+            self.status.backend
+        } else {
+            self.settings.backend
+        };
+        let explicit = self.settings.provider_id.as_str();
+        let provider = if explicit.is_empty() && !self.status.running {
+            active_provider
+        } else {
+            explicit
+        };
+        backend == AssistantBackendKind::Planner
+            && matches!(provider, mesa_proto::LOCAL_GGUF_PROVIDER_ID | "local-llm")
+    }
+
     /// A short label for the Menu shortcut, without exposing task text.
     pub fn menu_summary(&self) -> String {
         if self.confirm.is_some() {
-            "Review an action".to_owned()
+            "Open to approve or decline".to_owned()
         } else if self.status.running {
             format!("{} · {}", self.status.mode.label(), self.status.label)
         } else if !self.settings.disclosure_accepted {
             "Set up screen and voice assistance".to_owned()
         } else if !self.status.error.is_empty() {
             "Check assistant settings".to_owned()
+        } else if self.on_device("") {
+            format!("{} · On device", self.settings.mode.label())
         } else {
             format!(
                 "{} · {}",

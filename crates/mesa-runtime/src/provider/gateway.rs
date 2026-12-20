@@ -87,9 +87,8 @@ pub fn resolve_adapter(
     req: &GenerationRequest,
 ) -> Option<(Box<dyn ProviderAdapter>, GenerationRequest)> {
     if is_local_provider(&req.provider_id) {
-        // The managed `llama-server` is loopback-only and keyless: pin the
-        // base URL and drop any stray key so a stale provider row can never
-        // point a local turn at a remote endpoint.
+        // The adapter still expects a base URL while constructing its JSON.
+        // Only the body reaches the native pipe. Drop stale URL and key data.
         let mut routed = req.clone();
         routed.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
         routed.api_key.clear();

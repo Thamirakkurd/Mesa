@@ -67,6 +67,10 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
   providers. You can also follow the active chat. **Voice & safety** holds
   spoken replies, confirmations and approved providers. Configure voice input,
   speech output and phone control separately in **Settings**.
+- For quick on-device control, choose **Act → Planner** and select a local
+  GGUF model explicitly. **Back**, **Scroll down** and **Scroll up** use the
+  same command path as typed requests. They leave an unsent draft alone.
+  A text-only model needs readable screen text for more complex tasks.
 - Review access for the selected provider before starting. Changing the active
   chat can change which provider needs consent. A local model still requires
   the first-use disclosure.
@@ -79,12 +83,25 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
   lets you explicitly save a task, review its steps, rename it or confirm
   deletion. Opening a workflow never triggers replay.
 
+### Local models and voices
+
+1. Go to **Settings → Providers & Models → Local models**. Import a GGUF
+   or choose **Download**. Previously saved files appear under **On device**.
+2. Choose **Start** to warm the model. The header shows **CPU** or
+   **GPU + CPU** once the worker is ready. Under **Tuning**, **Auto** tries
+   GPU acceleration where available. Choose **CPU only** for compatibility,
+   then stop and start the model. A failed reply has an expandable log.
+3. For offline speech, finish Ubuntu setup in Terminal and open
+   **Settings → Voice → Speech output**. Download a voice, preview it and
+   select the neural engine. The first voice requires about 29 MB extra for
+   the engine. Voice input has a separate setting for local Whisper.
+
 ### Phone verification
 
 1. Try both entry points in Paper and Ink. Open Planner model, choose a
    provider and press Back twice quickly. Check the sheet stays open on setup.
-   Open Workflows, inspect an item and return. The front page should slide
-   away as the previous one comes forward. Drag the sheet down to close.
+   Open Workflows, inspect an item and return. The parent page should come
+   forward. Drag the sheet down to close.
 2. Follow a chat with a new provider. Check that Start waits for consent.
    Try the same flow with a local model and with no active chat.
 3. Type a task, close and reopen the sheet, rotate with the keyboard visible,
@@ -103,6 +120,16 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
 8. Verify the Menu header shows Tools and a single Settings icon. Check that
    **View all** opens Projects. Enable **Settings → Appearance → Reduce motion**,
    repeat the Assistant and Settings steps and verify the movement stops.
+9. On a Snapdragon 8 Elite device, try Llama 3.2 1B Q4_K_M at 4K with
+   airplane mode enabled after download. Send two messages and check the
+   reported backend. Stop mid-reply, then start a new chat and verify no
+   text from the first one appears. Repeat with CPU only.
+10. In Act with the local Planner selected, try Back and scrolling on a test
+    page before warming the model. Compare with a text request. Test a
+    cancelled confirmation and ensure the action never runs.
+11. Interrupt a voice download and retry. Preview Kareem and an English
+    voice with the network disabled. Check permission and storage failures
+    leave a readable message and an available retry.
 
 ## Model picker and runs
 
@@ -142,10 +169,11 @@ with Send to chat and Build with Orchestrator.
 - **Colour cards.** `--card-sage/-clay/-sand` (+ `-fg`) back run cards, seat
   cards and project cards; the tone repeats sage, clay, sand.
 - **Motion.** Menu, Assistant and model picker pages share the stack in
-  `ui/kit/stack.rs`. A page turns in over 420 ms as its parent recedes.
-  On Back the departing page is inert and slides away in 360 ms while the
-  parent returns in 400 ms. Only the active page accepts input. Tabs move
-  together over 350 ms. Sheets rise in 430 ms and dismiss in 330 ms.
+  `ui/kit/stack.rs`. Projects lifts from the card rail, Tools unfolds from
+  the header and Settings turns in from the side. The Assistant moves forward
+  in depth. History enters from the left and Workflows from the lower right.
+  Back reverses the destination's motion. Only the front page accepts input.
+  Tabs move together over 350 ms. Sheets open in 430 ms and close in 330 ms.
   `mesa-bridge.js` animates an inert copy during dismissal. It also watches
   `data-nav-depth` on single views such as Files, so filtering a list or
   streaming a reply leaves the view still. Mesa's **Reduce motion** preference

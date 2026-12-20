@@ -250,12 +250,7 @@ fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     } else {
         settings.backend
     };
-    let local = backend == AssistantBackendKind::Planner
-        && if settings.provider_id.is_empty() {
-            active == "local-gguf"
-        } else {
-            settings.provider_id == "local-gguf"
-        };
+    let local = state.on_device(active);
     let needs_model = !running
         && backend == AssistantBackendKind::Planner
         && settings.provider_id.is_empty()
@@ -561,7 +556,7 @@ fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let settings = &model.assistant.settings;
     let mode = settings.mode;
     let index = MODES.iter().position(|m| *m == mode).unwrap_or(0);
-    let selected = if settings.provider_id == "local-gguf" {
+    let selected = if model.assistant.on_device("") {
         format!("On device · {}", settings.model_id)
     } else if settings.provider_id.is_empty() {
         model.active_session().map_or_else(

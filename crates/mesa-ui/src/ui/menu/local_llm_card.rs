@@ -1,9 +1,8 @@
 //! Providers & Models card for the on-device GGUF runtime.
 //!
 //! Model files stay in private storage. The bundled native worker runs
-//! on the phone with no API key. Preset
-//! download names are editable suggestions — any Hugging Face `resolve`
-//! `.gguf` URL can be pasted into the custom field instead.
+//! on the phone with no API key. Use a verified preset or supply a
+//! Hugging Face `resolve` URL for a custom `.gguf` file.
 
 use dioxus::prelude::*;
 use mesa_proto::{ClientBody, LocalLlmStatus, LOCAL_MODEL_PRESETS};
@@ -43,7 +42,7 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
         }
     });
     let running = status.running;
-    let downloading = status.message.starts_with("Downloading model");
+    let downloading = status.downloading;
     let starting = status.message.starts_with("Starting local");
     let label = if running {
         status.backend.as_str()
@@ -94,7 +93,7 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
                 p { class: "menu-note", role: "status", "{status.message}" }
             }
             if downloading {
-                if status.progress == 0 {
+                if status.progress == 0 || status.progress == 100 {
                     progress { class: "model-progress", aria_label: "Downloading model" }
                 } else {
                     progress { class: "model-progress", aria_label: "Downloading model", max: "100", value: "{status.progress}" }
@@ -241,7 +240,7 @@ fn LocalLlmDownloads(downloading: bool) -> Element {
     rsx! {
         div { class: "menu-group-title", "Download a model" }
         if downloading {
-            p { class: "menu-note", "A download is already in progress — wait for it to finish." }
+            p { class: "menu-note", "You can leave this page while the download finishes." }
         }
         for preset in LOCAL_MODEL_PRESETS {
             div { class: "row model-file", key: "{preset.id}",

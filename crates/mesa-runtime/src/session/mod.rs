@@ -266,6 +266,7 @@ pub struct Session {
     local_llm_settings: crate::local_llm::LocalLlmSettings,
     /// Guards overlapping idle-stop tasks for the local server.
     local_llm_stopping: bool,
+    local_download_progress: u8,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -852,6 +853,7 @@ impl Session {
             voice: VoiceState::default(),
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
+            local_download_progress: 0,
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
