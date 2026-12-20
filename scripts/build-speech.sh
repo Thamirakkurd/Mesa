@@ -11,8 +11,16 @@ base=https://github.com/k2-fsa/sherpa-onnx/releases/download
 fetch() {
     curl -fLsS --retry 4 --retry-all-errors "$base/$1" -o archive.tar.bz2
     echo "$2  archive.tar.bz2" | sha256sum -c -
-    mkdir "$3"
-    tar -xjf archive.tar.bz2 -C "$3" --strip-components=1
+    mkdir extracted
+    tar -xjf archive.tar.bz2 -C extracted
+    items=(extracted/*)
+    if (( ${#items[@]} == 1 )) && [[ -d "${items[0]}" ]]; then
+        mv "${items[0]}" "$3"
+        rmdir extracted
+    else
+        mv extracted "$3"
+    fi
+    ls -A "$3"
     rm archive.tar.bz2
 }
 mkdir source
