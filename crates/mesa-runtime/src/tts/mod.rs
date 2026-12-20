@@ -16,12 +16,12 @@ pub const TTS_VOICES_DIR: &str = "/root/.local/share/mesa-tts/voices";
 pub const TTS_INSTALL_SENTINEL: &str = "MESA_TTS_INSTALL_OK";
 /// Delete sentinel printed after removing a voice directory.
 pub const TTS_DELETE_SENTINEL: &str = "MESA_TTS_DELETED";
-/// Pin the ARM64 CLI with its shared libraries. The static tools bundle
-/// contains hundreds of megabytes of unrelated executables.
-const SPEECH_SHA256: &str = "e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e";
+/// Use the ARM64 CLI with its built-in Piper phonemizer. The v2 CLI
+/// ignores --vits-data-dir and requires an external phonemizer.
+const SPEECH_SHA256: &str = "6cfdc6d905cc2a3d972b433c103c937120f6d555c233f9660b71b63941456311";
 pub const SHERPA_TTS_ARCHIVE_URL: &str = concat!(
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/",
-    "v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2"
+    "v1.12.23/sherpa-onnx-v1.12.23-linux-aarch64-shared-cpu.tar.bz2"
 );
 
 /// Specification for one curated Neural TTS voice.
@@ -175,7 +175,7 @@ if ! command -v curl >/dev/null || ! command -v bzip2 >/dev/null; then
     apt-get -o DPkg::Lock::Timeout=60 update
     apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends curl ca-certificates tar bzip2
 fi
-if ! command -v {TTS_BINARY} >/dev/null 2>&1; then
+if [ ! -x /root/.local/opt/mesa-speech-1.12.23/{TTS_BINARY} ] || [ ! -x /root/.local/bin/{TTS_BINARY} ]; then
     mkdir -p /root/.local/bin /root/.local/opt
     work=$(mktemp -d /root/.local/opt/speech.XXXXXX)
     trap 'rm -rf "$work"' EXIT
@@ -187,12 +187,12 @@ if ! command -v {TTS_BINARY} >/dev/null 2>&1; then
     mv "$work/lib" "$work/engine/lib"
     mv "$work/bin/{TTS_BINARY}" "$work/engine/"
     LD_LIBRARY_PATH="$work/engine/lib" "$work/engine/{TTS_BINARY}" --help 2>&1 | grep -q 'vits-model'
-    dest=/root/.local/opt/mesa-speech-2.0.4
+    dest=/root/.local/opt/mesa-speech-1.12.23
     rm -rf "$dest"
     mv "$work/engine" "$dest"
     cat > "$work/start" <<'MESA_RUN'
 #!/bin/sh
-dir=/root/.local/opt/mesa-speech-2.0.4
+dir=/root/.local/opt/mesa-speech-1.12.23
 export LD_LIBRARY_PATH="$dir/lib"
 exec "$dir/{TTS_BINARY}" "$@"
 MESA_RUN

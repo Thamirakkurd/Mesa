@@ -23,16 +23,16 @@ runs:
         path: .engine-checks
         key: engine-test-${{ hashFiles('scripts/check-engines.sh', 'scripts/check-worker.py', 'native/compute/**', 'scripts/build-compute.sh', 'crates/mesa-runtime/src/tts/mod.rs', 'crates/mesa-runtime/src/local_llm/native.rs') }}
 
-    - name: Check ARM64 speech synthesis
-      if: steps.checked.outputs.cache-hit != 'true'
-      shell: bash
-      run: bash scripts/check-engines.sh speech
-
-    - name: Check CPU inference and warm reuse
+    - name: Check speech synthesis, CPU inference and warm reuse
       if: steps.checked.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        bash scripts/check-engines.sh model
+        bash scripts/check-engines.sh speech &
+        speech=$!
+        status=0
+        bash scripts/check-engines.sh model || status=1
+        wait "$speech" || status=1
+        if (( status )); then exit 1; fi
         mkdir -p .engine-checks
         touch .engine-checks/verified
 

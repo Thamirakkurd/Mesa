@@ -902,7 +902,7 @@ fn VoicePanel(app: Signal<AppModel>, input: bool) -> Element {
                 FieldLabel { text: "Offline voices".to_owned() }
                 if !tts_available {
                     p { class: "voice-install-note",
-                        "First download includes a 44 MB speech engine. Playback works offline."
+                        "The first voice also downloads a 29 MB speech engine. Playback works offline."
                     }
                 }
                 if !tts_error.is_empty() {

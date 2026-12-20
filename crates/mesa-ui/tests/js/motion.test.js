@@ -74,6 +74,29 @@ async function checkMotion() {
   check(!detail.getAnimations().length, 'Reduce motion should cancel detail motion');
   check(getComputedStyle(top).visibility === 'hidden', 'Outgoing page is still visible');
   check(getComputedStyle(copy).visibility === 'hidden', 'Sheet copy is still visible');
+
+  function luminance(rgb) {
+    const [r, g, b] = rgb.match(/\d+/g).map(x => Number(x) / 255)
+      .map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const phone = document.querySelector('#narrow');
+  const log = phone.querySelector('pre');
+  log.textContent = 'signal 4 ' + 'x'.repeat(2000);
+  for (const theme of ['light', 'dark']) {
+    document.documentElement.dataset.theme = theme;
+    const paper = luminance(getComputedStyle(phone).backgroundColor);
+    for (const node of phone.querySelectorAll('.md strong, .md a, .md h2, .list-sub')) {
+      const ink = luminance(getComputedStyle(node).color);
+      const ratio = (Math.max(paper, ink) + 0.05) / (Math.min(paper, ink) + 0.05);
+      check(ratio >= 4.5, theme + ' contrast too low on ' + node.tagName);
+    }
+    check(+getComputedStyle(phone.querySelector('strong')).fontWeight >= 600, 'Weak emphasis');
+    check(phone.scrollWidth <= phone.clientWidth, theme + ' content overflows at 288px');
+    check(log.scrollHeight > log.clientHeight && log.clientHeight <= 220, 'Unbounded error log');
+    check([...phone.querySelectorAll('.assistant-quick button')].every(b => b.offsetHeight >= 48),
+      'Quick commands need finger-sized targets');
+  }
 }
 
 test('Chrome renders 3D navigation, Back and Assistant dismissal and respects reduced motion', () => {
@@ -98,6 +121,18 @@ test('Chrome renders 3D navigation, Back and Assistant dismissal and respects re
         </div></div>
       </section>
       <div data-nav-depth="0" style="width:360px"></div>
+      <div id="narrow" style="width:288px;background:var(--paper)">
+        <div class="msg-assistant"><div class="md">
+          <h2>Heading</h2><strong>Important</strong> <a href="#">Details</a>
+        </div></div>
+        <div class="recents-paper"><span class="list-sub">2h</span></div>
+        <div class="assistant-quick"><button>Back</button><button>Scroll down</button><button>Scroll up</button></div>
+        <div class="local-engine"><div class="engine-info"><strong>GPU + CPU</strong>
+          <span>Llama-3.2-1B-Instruct-Q4_K_M-LongModelName.gguf</span></div><button class="btn">Stop</button></div>
+        <div class="error-card"><div class="reply-problem"><strong>Local model stopped</strong>
+          <details open class="diagnostic-details"><summary>Technical details</summary><pre></pre></details>
+        </div></div>
+      </div>
       <script>
         ${bridge.slice(start, end + 5)}
         (${checkMotion.toString()})().then(
