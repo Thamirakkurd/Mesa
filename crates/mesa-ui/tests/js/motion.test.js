@@ -38,9 +38,21 @@ async function checkMotion() {
   check(sample(top, 0.75).m41 - sample(top, 0.25).m41 > 100, 'Back should slide the top page out');
   check(sample(under, 0.75).m43 > sample(under, 0.25).m43, 'Back should bring the parent forward');
 
+  // Projects lift out of the card rail. Tools swing from the top edge.
+  top.className = 'menu-page stack-page stack-open';
+  top.dataset.destination = 'projects';
+  const projects = sample(top, 0.18);
+  check(projects.m42 > 50 && projects.m43 < -40, 'Project shelf should lift in depth');
+  top.dataset.destination = 'tools';
+  const tools = sample(top, 0.18);
+  check(tools.m42 < 0 && Math.abs(tools.m23) > 0.1, 'Tools should unfold from above');
+  top.className = 'menu-page stack-page stack-exit';
+  check(sample(top, 0.82).m42 < sample(top, 0.18).m42, 'Tools should fold away on Back');
+
   const sheet = document.querySelector('.assistant-sheet');
   check(sheet.querySelector('.sheet-stack').clientHeight > 100, 'Assistant body collapsed');
   check(sample(sheet, 0.2).m42 > sample(sheet, 0.7).m42, 'Assistant should rise');
+  check(sample(sheet, 0.2).m43 < -80, 'Assistant should come forward from the stack');
   sheet.remove();
   await Promise.resolve();
   const copy = document.querySelector('.assistant-sheet.leaving');

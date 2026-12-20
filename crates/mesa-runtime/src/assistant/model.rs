@@ -97,7 +97,9 @@ impl ProviderPlannerModel {
                 spec.body["max_tokens"] = serde_json::json!(160);
             }
             let mut source = if crate::provider::is_local_provider(&request.provider_id) {
-                let engine = self.local_llm.as_ref().ok_or("Choose a local GGUF model")?;
+                let engine = self.local_llm.as_ref().ok_or(
+                    "Choose a downloaded GGUF file in Providers & Models → Local models.",
+                )?;
                 let stream = tokio::select! {
                     biased;
                     _ = self.cancel.cancelled() => return Err("Planner stopped".to_owned()),
@@ -576,7 +578,7 @@ mod tests {
 
     #[test]
     fn local_and_http_picks_resolve_differently() {
-        // `local-gguf` talks to llama-server on the loopback, never to a vendor.
+        // `local-gguf` uses the private worker pipe, never an HTTP provider.
         assert!(is_local_provider("local-gguf"));
         assert!(!is_local_provider("opencode"));
         assert!(!is_local_provider("cli-agy"));

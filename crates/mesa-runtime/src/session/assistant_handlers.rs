@@ -1113,10 +1113,8 @@ impl super::Session {
         // Local commands (Back, scroll, open app) must not wait for weights
         // to load. Only turns that actually need inference acquire the worker.
         let local_ensure = if crate::provider::is_local_provider(&provider_id) {
-            let name = self.resolve_local_model(&model_id).ok_or_else(|| {
-                "Import a GGUF model in Providers & Models → Local models.".to_owned()
-            })?;
-            self.local_llm_ensure(name)
+            self.resolve_local_model(&model_id)
+                .and_then(|name| self.local_llm_ensure(name))
         } else {
             None
         };
@@ -2366,7 +2364,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_local_planner_start_needs_no_api_key_and_stays_on_loopback() {
+    async fn local_planner_is_ready_for_commands_before_inference_loads() {
         use mesa_proto::{AssistantBackendKind, AssistantMode};
 
         let (mut session, transport, _dir) = live_rig();
@@ -2388,6 +2386,7 @@ mod tests {
         );
         assert!(session.assistant.is_running());
         assert_eq!(session.assistant.status.label, "Ready");
+        assert!(!session.shared.local_llm().is_running());
         let requests = transport.host_requests();
         assert!(requests
             .iter()

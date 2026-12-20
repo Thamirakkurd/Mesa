@@ -470,7 +470,7 @@ button {
 .md ul,
 .md ol {
   margin: 0 0 12px;
-  padding-left: 22px;
+  padding-inline-start: 1.5em;
 }
 
 .md li {
@@ -3265,14 +3265,69 @@ html[data-ime="open"] .tabbar {
 
 .error-card {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: 10px;
   padding: 10px 14px;
   border-radius: var(--r-card);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--warning-text);
   font: var(--t-sub);
+}
+
+.reply-problem,
+.error-card > .diagnostic-details {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+
+.reply-problem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  color: var(--ink);
+}
+
+.reply-problem strong {
+  font: 700 16px/1.25 var(--font-slab);
+  color: var(--warning-text);
+}
+
+.reply-problem .pill-btn {
+  justify-self: start;
+  min-height: 44px;
+  background: var(--sheet);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.diagnostic-details {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink-soft);
+  font: var(--t-sub);
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-details summary {
+  padding-block: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.diagnostic-details pre {
+  max-height: min(30vh, 220px);
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--paper);
+  color: var(--ink);
+  text-align: start;
+  user-select: text;
+  font: 12px/1.55 var(--font-mono);
 }
 
 .error-text {
@@ -4192,7 +4247,8 @@ button.kit-row:active {
 }
 
 .head-title-main {
-  font-size: 19px;
+  font-size: 21px;
+  letter-spacing: -0.02em;
 }
 
 .sheet-title {
@@ -4721,13 +4777,117 @@ button.kit-row:active {
   to { opacity: 1; transform: perspective(1000px) translate3d(0, 0, 0) rotateY(0); }
 }
 
+/* A destination keeps its entry pose on the way back. The underlay
+   moves straight into the stack for sheets that open along the Y axis. */
+.menu-page[data-destination="projects"] {
+  --pose: perspective(1000px) translate3d(0, 37%, -250px) rotateX(16deg) rotateZ(-3deg);
+  transform-origin: 35% 68%;
+}
+
+.menu-page[data-destination="tools"] {
+  --pose: perspective(950px) translate3d(1%, -12%, -180px) rotateX(-52deg) rotateZ(2deg);
+  transform-origin: 88% 0;
+}
+
+.assistant-sheet .stack-page {
+  --pose: perspective(850px) translate3d(0, 0, -310px) rotateX(-7deg);
+  transform-origin: center;
+}
+
+.assistant-sheet [data-panel="History"] {
+  --pose: perspective(920px) translate3d(-55%, 0, -90px) rotateY(20deg);
+  transform-origin: left center;
+}
+
+.assistant-sheet [data-panel="Workflows"] {
+  --pose: perspective(920px) translate3d(15%, 35%, -180px) rotateX(12deg) rotateZ(5deg);
+  transform-origin: right bottom;
+}
+
+:is(.menu-page[data-destination="projects"], .menu-page[data-destination="tools"],
+    .assistant-sheet:not(.leaving) .stack-page):is(.stack-open, .stack-exit) {
+  box-shadow: 0 5px 0 var(--edge), 0 18px 36px var(--cast);
+  animation-name: unfold;
+}
+
+:is(.menu-page[data-destination="projects"], .menu-page[data-destination="tools"],
+    .assistant-sheet:not(.leaving) .stack-page).stack-exit {
+  animation-direction: reverse;
+  animation-timing-function: var(--travel);
+  animation-duration: 315ms;
+}
+
+.assistant-sheet .stack-page.stack-open {
+  animation-duration: 370ms;
+}
+
+:is(.assistant-sheet, .menu-pane:has([data-destination="projects"], [data-destination="tools"]))
+    :is(.stack-recede, .stack-return) {
+  transform-origin: 50% 30%;
+  animation-name: sink;
+}
+
+:is(.assistant-sheet, .menu-pane:has([data-destination="projects"], [data-destination="tools"]))
+    .stack-return {
+  animation-direction: reverse;
+  animation-timing-function: var(--depart);
+  animation-duration: 325ms;
+}
+
+@keyframes unfold {
+  from { opacity: 0; transform: var(--pose); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes sink {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0.46; transform: perspective(1100px) translateZ(-155px) rotateX(6deg); }
+}
+
+/* The assistant lifts into focus. Keep a dismissal continuous after dragging. */
+.sheet.assistant-sheet {
+  transform-origin: 50% 72%;
+  animation-name: assistant-lift;
+}
+
+.sheet.assistant-sheet.leaving {
+  animation-name: assistant-dismiss;
+}
+
+@keyframes assistant-lift {
+  from { opacity: 0; transform: perspective(1100px) translate3d(0, 35%, -360px) rotateX(24deg); }
+  68% { opacity: 1; transform: perspective(1100px) translate3d(0, -5px, 5px) rotateX(-1deg); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes assistant-dismiss {
+  from { opacity: 1; transform: perspective(1100px) translate3d(0, var(--release-y, 0px), 0) rotateX(0); }
+  to { opacity: 0; transform: perspective(1100px) translate3d(0, calc(52% + var(--release-y, 0px)), -300px) rotateX(20deg); }
+}
+
+:root:not([data-motion="reduced"]) .menu-pane:is(.enter-right, .enter-left) .shortcut-sun {
+  animation: sunrise 440ms 45ms var(--travel) backwards;
+}
+
+:root:not([data-motion="reduced"]) .menu-pane:is(.enter-right, .enter-left) .shortcut-ridge.near {
+  animation: foothill 360ms var(--travel) backwards;
+}
+
+@keyframes sunrise {
+  from { transform: translate3d(0, 125%, 0); }
+}
+
+@keyframes foothill {
+  from { transform: translate3d(12%, 15%, 0); }
+}
+
 /* Accessibility changes take effect even in the middle of a transition. */
 :root[data-motion="reduced"] :is(.stack-recede, .stack-exit, .leaving) {
   visibility: hidden;
 }
 
 :root[data-motion="reduced"] .stack-page {
-  animation: none;
+  animation: none !important;
 }
 
 .stage > .enter-right {
@@ -5149,6 +5309,12 @@ button.kit-row:active {
   --depart: cubic-bezier(0.36, 0.08, 0.68, 0.92);
   --edge: rgba(56, 49, 34, 0.16);
   --cast: rgba(31, 27, 17, 0.21);
+  /* Strong foregrounds for small type on paper and tinted surfaces. */
+  --emphasis: #A8E1B9;
+  --reference: #A6D9FF;
+  --annotation: #FFCB9A;
+  --warning-text: #FFB8AD;
+  --secondary: #C4C4B8;
   --raised: 0 3px 0 var(--edge), 0 7px 11px rgba(31, 27, 17, 0.09), 0 13px 24px rgba(31, 27, 17, 0.055);
   --paper-ease: cubic-bezier(0.2, 0.9, 0.25, 1);
 }
@@ -5159,6 +5325,11 @@ button.kit-row:active {
 }
 
 :root[data-theme="light"] {
+  --emphasis: #23583E;
+  --reference: #204F73;
+  --annotation: #82421F;
+  --warning-text: #932F24;
+  --secondary: #5E6057;
   --paper: #FBF9F4;
   --sheet: #FFFFFF;
   --base: #F1ECE2;
@@ -5286,7 +5457,7 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .tab.on {
-  color: var(--ink, var(--text));
+  color: var(--emphasis);
 }
 
 /* ==== Phase 43: message papers, styled text, coloured code ====================
@@ -5388,43 +5559,63 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .msg-assistant .md h1 {
-  font-size: 22px;
+  font-size: 1.48em;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
 }
 
 .msg-assistant .md h2 {
-  font-size: 18px;
+  color: var(--emphasis);
+  font-size: 1.24em;
+  letter-spacing: -0.012em;
 }
 
 .msg-assistant .md h3,
 .msg-assistant .md h4 {
-  font-size: 16px;
+  font: 700 1.06em/1.35 var(--font-sans);
+}
+
+.msg-assistant .md :is(h1, h2, h3, h4):first-child {
+  margin-block-start: 0;
+}
+
+.md :is(strong, b) {
+  color: var(--emphasis);
+  font-weight: 700;
+}
+
+.md a :is(strong, b) {
+  color: inherit;
 }
 
 .md :not(pre) > code {
   padding: 0 4px;
   border-radius: 0;
   background: var(--butter-soft);
-  color: #7A5410;
+  color: var(--annotation);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 0.9em;
 }
 
 .md blockquote {
-  padding-left: 12px;
-  border-left: 3px solid var(--sage);
+  margin: 14px 0;
+  padding: 4px 14px;
+  border-left: 0;
+  border-inline-start: 3px solid var(--sage);
   color: var(--ink-soft);
   font-style: italic;
 }
 
 .md a {
-  color: var(--sky-deep);
+  color: var(--reference);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 
 .md li::marker {
-  color: var(--clay-deep);
+  font-weight: 700;
+  color: var(--annotation);
 }
 
 .md th {
@@ -5947,7 +6138,41 @@ button:not(.kit-row):not(.tab):active {
   font-size: 12px;
 }
 
+.menu-page .recents-heading {
+  justify-content: flex-start;
+  gap: 8px;
+  margin-block: 18px 10px;
+}
+
+.recents-count {
+  color: var(--secondary);
+  font: 600 13px/20px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.recents-paper .list-title {
+  font-weight: 500;
+}
+
+.recents-paper .list-sub {
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.recents-paper .list-row.active .list-title {
+  color: var(--emphasis);
+  font-weight: 700;
+}
+
+.recents-paper .menu-action-row:has(.list-row.active) {
+  background: var(--tone-body, var(--sage-soft));
+  box-shadow: inset 3px 0 0 var(--emphasis);
+}
+
 .recents-paper .recent-item .date-label {
+  color: var(--secondary);
+  font: 600 12px/18px var(--font-sans);
+  letter-spacing: 0.04em;
   margin: 0;
   padding: 10px 14px 0;
 }
@@ -5993,6 +6218,12 @@ button:not(.kit-row):not(.tab):active {
 
 .project-card .card-band {
   background: rgba(30, 31, 29, 0.08);
+}
+
+.project-card .tag.quiet {
+  color: var(--emphasis);
+  font-weight: 700;
+  opacity: 1;
 }
 
 .project-card .tag {
@@ -6912,40 +7143,88 @@ button:not(.kit-row):not(.tab):active {
 /* ---- Mesa Assistant and Menu shortcuts ------------------------------------ */
 .assistant-shortcut {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) min(28%, 128px) auto;
+  grid-template-columns: minmax(0, 1fr) min(31%, 156px) 18px;
   align-items: center;
-  gap: 8px;
-  min-height: 90px;
+  min-height: 104px;
+  gap: 10px;
   width: 100%;
-  margin: 6px 0 18px;
-  padding: 0 12px 0 16px;
+  margin: 6px 0 20px;
+  padding: 0 12px 0 18px;
   border: 0;
-  background: linear-gradient(115deg, var(--tone-body) 30%, var(--tone));
+  background: linear-gradient(110deg, var(--tone-body) 32%, var(--tone));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 0 var(--tone-ink),
     0 10px 17px var(--edge), 0 18px 30px rgba(30, 31, 29, 0.055);
-  color: var(--ink);
+  color: var(--emphasis);
   text-align: start;
   transition: transform var(--t-fast) var(--paper-ease);
 }
 
-.assistant-shortcut .pattern {
-  background: var(--tone-ink);
-  align-self: stretch;
-  height: auto;
+.assistant-shortcut.tone-butter {
+  color: var(--annotation);
 }
 
 .assistant-shortcut-copy {
   display: grid;
-  gap: 3px;
-  padding: 12px 0;
-  color: var(--ink-soft);
+  gap: 6px;
+  padding-block: 16px;
   font: var(--t-sub);
   overflow-wrap: anywhere;
 }
 
 .assistant-shortcut-copy strong {
-  color: var(--ink);
-  font: 700 18px/23px var(--font-slab);
+  font: 700 clamp(19px, 5.6vw, 24px)/1.14 var(--font-slab);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.shortcut-caption {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.assistant-state {
+  font-weight: 700;
+  font-size: 12px;
+}
+
+/* The sun rises behind two clipped layers on Menu entry. */
+.shortcut-art {
+  position: relative;
+  align-self: stretch;
+  overflow: hidden;
+  background: linear-gradient(150deg, var(--tone), var(--tone-body));
+}
+
+.shortcut-sun {
+  position: absolute;
+  top: 15%;
+  left: 18%;
+  width: min(45%, 56px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #E88354;
+  box-shadow: 0 3px 0 #AC573B;
+}
+
+.shortcut-ridge {
+  position: absolute;
+  inset: 33% -8% -2%;
+  clip-path: polygon(0 62%, 25% 46%, 36% 47%, 59% 14%, 76% 14%, 100% 0, 100% 100%, 0 100%);
+  background: var(--sage);
+}
+
+.shortcut-ridge.near {
+  inset-block-start: 58%;
+  clip-path: polygon(0 16%, 28% 36%, 48% 35%, 80% 67%, 100% 62%, 100% 100%, 0 100%);
+  background: repeating-linear-gradient(120deg, transparent 0 4px, #ffffff24 4px 5px), #356249;
+}
+
+@media (max-width: 359px) {
+  .assistant-shortcut {
+    grid-template-columns: minmax(0, 1fr) 22% 16px;
+    padding-inline: 12px 8px;
+    gap: 6px;
+  }
 }
 
 .assistant-live-dot {
@@ -7008,6 +7287,38 @@ button:not(.kit-row):not(.tab):active {
   font: var(--t-body);
 }
 
+/* Mode is always named. Colour carries through the switch, hint and status. */
+[data-mode="Guide"] {
+  --mode-color: var(--reference);
+  --mode-paper: var(--sky-soft);
+}
+
+[data-mode="Act"] {
+  --mode-color: var(--emphasis);
+  --mode-paper: var(--sage-soft);
+}
+
+[data-mode="DryRun"] {
+  --mode-color: var(--annotation);
+  --mode-paper: var(--butter-soft);
+}
+
+.assistant-modes .kit-seg::before {
+  background: var(--mode-paper);
+  box-shadow: inset 0 -3px var(--mode-color), var(--lift-1);
+}
+
+.assistant-modes .kit-seg-btn.on {
+  font-weight: 700;
+  color: var(--mode-color);
+}
+
+.assistant-modes .kit-seg-btn,
+.local-models .kit-seg-btn {
+  min-height: 48px;
+  font-size: 14px;
+}
+
 .assistant-controls {
   display: flex;
   flex: none;
@@ -7015,14 +7326,20 @@ button:not(.kit-row):not(.tab):active {
   justify-content: space-between;
   gap: 12px;
   margin: 0 16px;
-  padding: 8px 10px 8px 16px;
-  background: var(--sage-soft);
+  padding: 10px 12px;
+  background: var(--mode-paper);
+  border-inline-start: 4px solid var(--mode-color);
   overflow-wrap: anywhere;
 }
 
 .assistant-controls strong,
 .assistant-review strong {
   font: var(--t-title);
+}
+
+.assistant-controls strong {
+  color: var(--mode-color);
+  font: 700 18px/1.25 var(--font-slab);
 }
 
 .assistant-controls .btn {
@@ -7042,6 +7359,33 @@ button:not(.kit-row):not(.tab):active {
 .assistant-task .assistant-send {
   color: var(--primary-btn-text);
   background: var(--primary-btn);
+}
+
+.assistant-controls .btn.primary,
+.assistant-task .assistant-send {
+  color: var(--sheet);
+  background: var(--emphasis);
+  font-weight: 700;
+}
+
+.assistant-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.assistant-quick button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 0 auto;
+  min-height: 48px;
+  padding: 6px 8px;
+  background: var(--base);
+  color: var(--emphasis);
+  font: 600 13px/18px var(--font-sans);
+  border: 0;
 }
 
 .assistant-sheet .btn.danger {
@@ -7231,6 +7575,24 @@ button:not(.kit-row):not(.tab):active {
   font: var(--t-sub);
 }
 
+.assistant-msg.role-assistant {
+  border-inline-start-color: var(--reference);
+}
+
+.role-assistant .assistant-role,
+.assistant-library button:first-child {
+  color: var(--reference);
+}
+
+.role-system .assistant-role,
+.assistant-page .assistant-library button + button {
+  color: var(--annotation);
+}
+
+.role-user .assistant-role {
+  color: var(--emphasis);
+}
+
 .assistant-msg.role-assistant p {
   font: var(--t-prose);
 }
@@ -7359,6 +7721,9 @@ button:not(.kit-row):not(.tab):active {
 .head-tag {
   margin-top: 2px;
   transform: none;
+  color: var(--reference);
+  font-weight: 600;
+  box-shadow: none;
 }
 
 .checkbox-row {
@@ -7434,13 +7799,36 @@ button:not(.kit-row):not(.tab):active {
   to { opacity: 1; transform: none; }
 }
 
+.recents-heading,
 .projects-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 10px -4px 3px 3px;
-  font: 700 16px/22px var(--font-slab);
+  margin: 12px 0 6px 2px;
+  font: 700 18px/24px var(--font-slab);
+  letter-spacing: -0.015em;
   color: var(--ink);
+}
+
+.menu-page .projects-heading button,
+.menu-page .menu-index .section-label,
+.menu-page .settings-sheet .kit-label,
+.assistant-page .kit-label {
+  color: var(--emphasis);
+  font-weight: 700;
+}
+
+.menu-page .menu-index .section-label {
+  font-size: 12px;
+  letter-spacing: 0.055em;
+}
+
+:is(.menu-index, .assistant-page, .settings-sheet) .kit-row-label {
+  font-weight: 600;
+}
+
+.menu-page .setting-entry .kit-row-label {
+  font-weight: 700;
 }
 
 .assistant-library button {
@@ -7577,6 +7965,72 @@ button:not(.kit-row):not(.tab):active {
   max-width: 100%;
 }
 
+.local-engine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  margin-block-end: 16px;
+  color: var(--ink);
+  background: var(--sage-soft);
+  border-inline-start: 4px solid var(--emphasis);
+  box-shadow: var(--raised);
+}
+
+.engine-info {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  font: var(--t-sub);
+}
+
+.engine-info strong {
+  font: 700 20px/1.2 var(--font-slab);
+  color: var(--emphasis);
+}
+
+.engine-kicker {
+  font: 700 11px/16px var(--font-sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.engine-info small {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.local-engine .btn {
+  flex: none;
+  min-height: 48px;
+  background: var(--sheet);
+  color: var(--emphasis);
+  font-weight: 600;
+}
+
+.model-progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  accent-color: var(--emphasis);
+}
+
+.voice-install-note {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--reference);
+  background: var(--sky-soft);
+  font: var(--t-sub);
+}
+
+.voice-install-note.failed {
+  color: var(--warning-text);
+  background: var(--danger-soft);
+  overflow-wrap: anywhere;
+}
+
 .local-models .kit-seg {
   margin-block: 10px;
 }
@@ -7599,6 +8053,12 @@ button:not(.kit-row):not(.tab):active {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.local-tuning .row .menu-note,
+.local-models .model-file .mcp-settings-label {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .local-tuning .row {
@@ -7703,7 +8163,7 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .assistant-library strong {
-  font: 700 15px/20px var(--font-slab);
+  font: 700 16px/1.25 var(--font-slab);
 }
 
 .activity-filter {

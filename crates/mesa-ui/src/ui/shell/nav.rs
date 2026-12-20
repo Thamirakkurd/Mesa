@@ -134,6 +134,16 @@ pub enum MenuRoute {
 }
 
 impl MenuRoute {
+    pub fn destination(&self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Projects => "projects",
+            Self::Tools => "tools",
+            Self::Settings => "settings",
+            Self::Page(_) | Self::Provider(_) | Self::Harness(_) => "detail",
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             Self::Home => "Mesa",

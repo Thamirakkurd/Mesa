@@ -34,9 +34,10 @@ pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
             div {
                 key: "{layer.page:?}",
                 class: "menu-page stack-page {layer.class}",
+                "data-destination": layer.page.destination(),
                 aria_hidden: (!layer.active).to_string(),
                 "inert": if !layer.active { "" },
-                {match layer.page {
+                {match layer.page.clone() {
                     MenuRoute::Home => rsx! { MenuHome { app, overlay } },
                     MenuRoute::Projects => rsx! { ProjectList { app, overlay } },
                     MenuRoute::Tools => rsx! { ToolsGroup { app, overlay } },
@@ -171,6 +172,13 @@ fn AssistantShortcut(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
     let model = app.read();
     let assistant = &model.assistant;
     let summary = assistant.menu_summary();
+    let state = if assistant.confirm.is_some() {
+        "Review needed"
+    } else if assistant.status.running {
+        "In session"
+    } else {
+        ""
+    };
     let tone = if assistant.confirm.is_some() {
         "tone-butter"
     } else {
@@ -182,15 +190,20 @@ fn AssistantShortcut(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
             r#type: "button",
             onclick: move |_| overlay.set(Overlay::Assistant),
             span { class: "assistant-shortcut-copy",
-                strong {
-                    if assistant.status.running {
+                if !state.is_empty() {
+                    span { class: "assistant-state",
                         span { class: "assistant-live-dot" }
+                        "{state}"
                     }
-                    "Mesa Assistant"
                 }
-                span { "{summary}" }
+                strong { "Mesa Assistant" }
+                span { class: "shortcut-caption", "{summary}" }
             }
-            Pattern { seed: "Skydive".to_owned() }
+            span { class: "shortcut-art", aria_hidden: "true",
+                span { class: "shortcut-sun" }
+                span { class: "shortcut-ridge distant" }
+                span { class: "shortcut-ridge near" }
+            }
             Icon { name: IconName::ChevronRight, size: 18 }
         }
     }
@@ -422,7 +435,12 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
     let (now, offset) = clock();
     let items = recent_items(&sessions, now, offset, limit);
     rsx! {
-        div { class: "section-label", "Recents" }
+        div { class: "recents-heading",
+            span { "Recents" }
+            if total > 0 {
+                span { class: "recents-count", "{total}" }
+            }
+        }
         if items.is_empty() {
             p { class: "empty-note", "No chats yet." }
         }

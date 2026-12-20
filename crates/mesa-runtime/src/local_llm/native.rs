@@ -157,7 +157,10 @@ async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, St
         return Err("Invalid local response length".to_owned());
     }
     let mut data = vec![0; len];
-    reader.read_exact(&mut data).await.map_err(|e| e.to_string())?;
+    reader
+        .read_exact(&mut data)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(data)
 }
 
@@ -282,7 +285,10 @@ impl LocalLlmEnsure {
             completed: false,
         };
         let input = &mut stream.worker()?.input;
-        input.write_u32_le(payload.len() as u32).await.map_err(io_error)?;
+        input
+            .write_u32_le(payload.len() as u32)
+            .await
+            .map_err(io_error)?;
         input.write_all(&payload).await.map_err(io_error)?;
         Ok(stream)
     }
@@ -301,7 +307,9 @@ pub struct NativeStream<'a> {
 
 impl NativeStream<'_> {
     fn worker(&mut self) -> Result<&mut Worker, String> {
-        self.guard.as_mut().ok_or_else(|| "Engine stopped".to_owned())
+        self.guard
+            .as_mut()
+            .ok_or_else(|| "Engine stopped".to_owned())
     }
 }
 
@@ -341,7 +349,9 @@ impl<S: ChunkSource + Send> ChunkSource for ProviderStream<'_, S> {
         }
         if let Some(detail) = frame.strip_prefix(b"error ") {
             let text = String::from_utf8_lossy(detail);
-            return Err(crate::provider::extract_error_message(&text).unwrap_or_else(|| text.into()));
+            return Err(
+                crate::provider::extract_error_message(&text).unwrap_or_else(|| text.into())
+            );
         }
         if frame.as_slice() == b"data: [DONE]\n\n" {
             if !read_frame(reader).await?.is_empty() {

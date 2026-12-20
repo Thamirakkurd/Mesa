@@ -278,8 +278,12 @@ impl Session {
         if !self.local_llm_status(100, "").installed {
             self.emit_local_llm_status(0, "The native engine is missing from this build")
                 .await;
-            self.emit_notice("local_llm", false, "The native engine is missing from this build")
-                .await;
+            self.emit_notice(
+                "local_llm",
+                false,
+                "The native engine is missing from this build",
+            )
+            .await;
             return;
         }
         self.emit_local_llm_status(0, "Starting local model…").await;

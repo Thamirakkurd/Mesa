@@ -176,6 +176,7 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                         div {
                             key: "{layer.page:?}",
                             class: "stack-page {layer.class}",
+                            "data-panel": "{layer.page:?}",
                             aria_hidden: (!layer.active).to_string(),
                             "inert": if !layer.active { "" },
                             if layer.page == Page::Home && !running {
@@ -249,6 +250,12 @@ fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     } else {
         settings.backend
     };
+    let local = backend == AssistantBackendKind::Planner
+        && if settings.provider_id.is_empty() {
+            active == "local-gguf"
+        } else {
+            settings.provider_id == "local-gguf"
+        };
     let needs_model = !running
         && backend == AssistantBackendKind::Planner
         && settings.provider_id.is_empty()
@@ -272,10 +279,10 @@ fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     } else if !can_start {
         "Review access"
     } else {
-        "Idle"
+        "Ready"
     };
     rsx! {
-        div { class: "assistant-controls",
+        div { class: "assistant-controls", "data-mode": "{mode:?}",
             div { class: "kit-row-text", role: "status",
                 strong {
                     if running {
@@ -283,7 +290,13 @@ fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                     }
                     "{status}"
                 }
-                span { class: "assistant-caption", "{mode_name(mode)} · {backend.label()}" }
+                span { class: "assistant-caption",
+                    if local {
+                        "{mode_name(mode)} · On device"
+                    } else {
+                        "{mode_name(mode)} · {backend.label()}"
+                    }
+                }
             }
             button {
                 class: if running { "btn danger" } else { "btn primary" },
@@ -321,11 +334,35 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let history_count = state.transcript.len();
     rsx! {
         if !state.status.error.is_empty() {
-            p { class: "assistant-error", role: "alert", "{state.status.error}" }
+            if state.status.error.lines().count() > 4 || state.status.error.chars().count() > 260 {
+                details { class: "assistant-error diagnostic-details",
+                    summary { "Assistant stopped · Show details" }
+                    pre { dir: "ltr", "{state.status.error}" }
+                }
+            } else {
+                p { class: "assistant-error", role: "alert", "{state.status.error}" }
+            }
         }
         if running {
             if state.input_enabled {
                 TaskInput { app }
+                if state.status.mode == AssistantMode::Act && state.status.backend == AssistantBackendKind::Planner {
+                    div { class: "assistant-quick", role: "group", aria_label: "Quick actions",
+                        for (label, icon) in [
+                            ("Back", IconName::Back),
+                            ("Scroll down", IconName::ArrowDown),
+                            ("Scroll up", IconName::ArrowUp),
+                        ] {
+                            button {
+                                key: "{label}",
+                                r#type: "button",
+                                onclick: move |_| bridge::send_body(ClientBody::AssistantSendText { text: label.to_owned() }),
+                                Icon { name: icon, size: 16 }
+                                "{label}"
+                            }
+                        }
+                    }
+                }
             } else if state.status.error.is_empty() {
                 p { class: "assistant-caption", "Waiting for the assistant to be ready." }
             }
@@ -354,6 +391,7 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             button {
                 r#type: "button",
                 onclick: move |_| page.set(Page::History),
+                Icon { name: IconName::Chat, size: 20 }
                 strong { "Recent activity" }
                 span { class: "assistant-caption",
                     if history_count == 0 { "No activity yet" }
@@ -364,6 +402,7 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             button {
                 r#type: "button",
                 onclick: move |_| page.set(Page::Workflows),
+                Icon { name: IconName::Layers, size: 20 }
                 strong { "Workflows" }
                 span { class: "assistant-caption",
                     if state.workflow_saveable { "Save last task" }
@@ -512,7 +551,7 @@ fn mode_hint(mode: AssistantMode) -> &'static str {
     match mode {
         AssistantMode::Guide => "Explains the screen and shows where to tap.",
         AssistantMode::DryRun => "Previews each step without taking action.",
-        AssistantMode::Act => "Can tap, type and navigate on your phone.",
+        AssistantMode::Act => "Taps, types and navigates. Simple commands like scroll down run immediately.",
     }
 }
 
@@ -522,7 +561,9 @@ fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let settings = &model.assistant.settings;
     let mode = settings.mode;
     let index = MODES.iter().position(|m| *m == mode).unwrap_or(0);
-    let selected = if settings.provider_id.is_empty() {
+    let selected = if settings.provider_id == "local-gguf" {
+        format!("On device · {}", settings.model_id)
+    } else if settings.provider_id.is_empty() {
         model.active_session().map_or_else(
             || "Choose a model or open a chat".to_owned(),
             |s| format!("Active chat · {}", s.model_id),
@@ -531,7 +572,7 @@ fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
         format!("{} · {}", settings.provider_id, settings.model_id)
     };
     rsx! {
-        div { class: "assistant-modes",
+        div { class: "assistant-modes", "data-mode": "{mode:?}",
             Segmented {
                 options: MODES.iter().map(|m| mode_name(*m).to_owned()).collect::<Vec<_>>(),
                 selected: index,

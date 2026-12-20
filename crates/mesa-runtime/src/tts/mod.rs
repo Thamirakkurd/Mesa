@@ -18,8 +18,7 @@ pub const TTS_INSTALL_SENTINEL: &str = "MESA_TTS_INSTALL_OK";
 pub const TTS_DELETE_SENTINEL: &str = "MESA_TTS_DELETED";
 /// Pin the ARM64 CLI with its shared libraries. The static tools bundle
 /// contains hundreds of megabytes of unrelated executables.
-const SPEECH_SHA256: &str =
-    "e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e";
+const SPEECH_SHA256: &str = "e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e";
 pub const SHERPA_TTS_ARCHIVE_URL: &str = concat!(
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/",
     "v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2"

@@ -16,8 +16,8 @@ pub use native::{EnsureRequest, LocalLlmEnsure, LocalLlmService, ProviderStream}
 pub use server::{
     default_threads, default_threads_batch, install_script, normalize_cache_reuse, normalize_ctx,
     normalize_idle_minutes, normalize_threads, normalize_threads_batch, server_args,
-    server_args_opts, should_idle_stop, ServerLaunchOpts, DEFAULT_CACHE_REUSE, DEFAULT_IDLE_MINUTES,
-    HEALTH_TIMEOUT, HEALTH_URL, INSTALL_SENTINEL,
+    server_args_opts, should_idle_stop, ServerLaunchOpts, DEFAULT_CACHE_REUSE,
+    DEFAULT_IDLE_MINUTES, HEALTH_TIMEOUT, HEALTH_URL, INSTALL_SENTINEL,
 };
 
 use std::path::{Path, PathBuf};
