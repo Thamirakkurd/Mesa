@@ -4,6 +4,7 @@
 //! line the instant its newline arrives. No PRoot, no shell: the model talks to
 //! Mesa's own HTTP provider adapters and to the [`PilotService`].
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -41,6 +42,50 @@ const STREAK_STOP: u32 = 3;
 const MAX_REPLY_LINES: usize = 256;
 /// Maximum total characters accumulated from one model reply.
 const MAX_REPLY_CHARS: usize = 64 * 1024;
+/// Maximum remembered user/assistant turns kept across tasks in one run.
+const MAX_HISTORY_TURNS: usize = 12;
+/// Maximum characters stored per remembered history turn.
+const MAX_HISTORY_CHARS: usize = 400;
+/// Maximum age of a ring frame reused without requesting a fresh capture.
+const FAST_FRAME_FRESH: Duration = Duration::from_secs(2);
+
+/// One remembered turn from the active Assistant session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannerHistoryTurn {
+    /// `true` for a user request, `false` for an assistant reply/action summary.
+    pub is_user: bool,
+    pub text: String,
+}
+
+/// Structured planner prompt split into a cacheable system prefix, rolling
+/// conversation history, and the current turn's live screen + task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannerPrompt {
+    pub system: String,
+    pub history: Vec<PlannerHistoryTurn>,
+    pub user: String,
+}
+
+impl PlannerPrompt {
+    /// Flatten into a single prompt string for text-only fakes or harnesses
+    /// that do not accept separate message roles.
+    pub fn render_flat(&self) -> String {
+        let mut out = self.system.clone();
+        if !self.history.is_empty() {
+            out.push_str("\n\nRecent session conversation:\n");
+            for turn in &self.history {
+                let role = if turn.is_user { "User" } else { "Assistant" };
+                out.push_str(role);
+                out.push_str(": ");
+                out.push_str(&turn.text);
+                out.push('\n');
+            }
+        }
+        out.push_str("\n\n");
+        out.push_str(&self.user);
+        out
+    }
+}
 
 /// Where planner output goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +150,24 @@ pub trait PlannerDevice: Send + Sync {
     fn accepts_vision(&self) -> bool {
         true
     }
+    /// Read foreground activity and on-screen elements together.
+    ///
+    /// Implementations backed by a shell can combine both queries into one
+    /// round-trip to avoid double lock acquisition latency.
+    fn read_activity_and_elements(&self) -> BoxFuture<'_, (String, Vec<ElementNode>)> {
+        Box::pin(async move {
+            let activity = self.activity().await;
+            let elements = self.elements().await;
+            (activity, elements)
+        })
+    }
+    /// Capture one fresh frame on demand for the current turn, if supported.
+    ///
+    /// Returns `None` when the device relies on a pre-populated frame ring or
+    /// tests inject frames directly.
+    fn capture_fresh_frame(&self) -> BoxFuture<'_, Option<ScreenFrame>> {
+        Box::pin(async move { None })
+    }
 }
 
 /// The model-facing side, abstracted so tests can stream canned lines.
@@ -131,6 +194,21 @@ pub trait PlannerModel: Send + Sync {
     ) -> BoxFuture<'a, Result<(), String>> {
         self.stream(prompt, on_delta)
     }
+
+    /// Stream one reply using a structured system + history + user prompt.
+    ///
+    /// HTTP providers use this to send a cacheable `System` message plus real
+    /// multi-turn conversation history; CLI harnesses use it to resume an
+    /// active session without re-sending the system prompt. Test fakes inherit
+    /// the default flat rendering.
+    fn stream_structured<'a>(
+        &'a self,
+        prompt: PlannerPrompt,
+        frame: Option<ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.stream_with_frame(prompt.render_flat(), frame, on_delta)
+    }
 }
 
 // A boxed model is still a model: the planner is generic over the trait and
@@ -151,6 +229,15 @@ impl PlannerModel for Box<dyn PlannerModel> {
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         (**self).stream_with_frame(prompt, frame, on_delta)
+    }
+
+    fn stream_structured<'a>(
+        &'a self,
+        prompt: PlannerPrompt,
+        frame: Option<ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        (**self).stream_structured(prompt, frame, on_delta)
     }
 }
 
@@ -181,6 +268,21 @@ impl PlannerContext<'_> {
     pub fn screen_frame(&self) -> Option<ScreenFrame> {
         self.ring.and_then(FrameRing::newest_if_fresh)
     }
+
+    /// Prefer a very fresh ring frame (< 2s, e.g. live MediaProjection), else
+    /// request an on-demand capture from the device, falling back to any
+    /// fresh ring frame.
+    async fn fresh_screen_frame(&self) -> Option<ScreenFrame> {
+        if let Some(frame) = self.screen_frame() {
+            if frame.captured_at.elapsed() <= FAST_FRAME_FRESH {
+                return Some(frame);
+            }
+        }
+        if let Some(frame) = self.device.capture_fresh_frame().await {
+            return Some(frame);
+        }
+        self.screen_frame()
+    }
 }
 
 /// Mutable planner state across turns.
@@ -196,6 +298,11 @@ pub struct PlannerState {
     supports_vision: bool,
     /// Whether ordinary confirmation prompts are enabled for this run.
     pub confirmations_enabled: bool,
+    /// Rolling session memory (user requests and assistant replies/actions)
+    /// preserved across tasks so follow-up commands keep context.
+    history: VecDeque<PlannerHistoryTurn>,
+    /// Last vertical scroll delta in pixels, for instant "again" / "more".
+    last_scroll_dy: Option<i32>,
 }
 
 impl PlannerState {
@@ -216,11 +323,57 @@ impl PlannerState {
         }
     }
 
-    /// Reset per-task counters while keeping session-wide safety/vision state.
+    /// Reset per-task counters while keeping session-wide memory, scroll,
+    /// safety and vision state.
     pub fn reset_for_task(&mut self) {
         self.last_turn.clear();
         self.streak = 0;
         self.budget.new_turn();
+    }
+
+    /// Remember one completed user/assistant exchange for follow-up tasks.
+    pub fn record_exchange(&mut self, user: &str, assistant: &str) {
+        let user_text = truncate_history(user);
+        let assistant_text = truncate_history(assistant);
+        if user_text.is_empty() && assistant_text.is_empty() {
+            return;
+        }
+        if !user_text.is_empty() {
+            self.push_history_turn(PlannerHistoryTurn {
+                is_user: true,
+                text: user_text,
+            });
+        }
+        if !assistant_text.is_empty() {
+            self.push_history_turn(PlannerHistoryTurn {
+                is_user: false,
+                text: assistant_text,
+            });
+        }
+    }
+
+    fn push_history_turn(&mut self, turn: PlannerHistoryTurn) {
+        while self.history.len() >= MAX_HISTORY_TURNS {
+            self.history.pop_front();
+        }
+        self.history.push_back(turn);
+    }
+
+    /// Snapshot of remembered session turns, oldest first.
+    pub fn history(&self) -> Vec<PlannerHistoryTurn> {
+        self.history.iter().cloned().collect()
+    }
+
+    /// Remember the latest vertical scroll delta for relative follow-ups.
+    pub fn record_scroll(&mut self, dy: i32) {
+        if dy != 0 {
+            self.last_scroll_dy = Some(dy);
+        }
+    }
+
+    /// Most recent vertical scroll delta, if the session has scrolled.
+    pub fn last_scroll_dy(&self) -> Option<i32> {
+        self.last_scroll_dy
     }
 
     /// Whether this run may still send screenshots to the model.
@@ -329,39 +482,91 @@ fn plans_from_text_only(supports_vision: bool, has_ui_tree: bool) -> bool {
     !supports_vision && has_ui_tree
 }
 
-pub fn build_prompt(
+/// Cap one remembered history string cleanly on a char boundary.
+fn truncate_history(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= MAX_HISTORY_CHARS {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(MAX_HISTORY_CHARS).collect();
+    out.push('…');
+    out
+}
+
+/// Stable, cacheable system prompt defining Skydive's job, continuity model,
+/// screen dimensions and full command syntax.
+///
+/// Never embeds changing turn numbers, activities or element lists so provider
+/// prefix caching can reuse it across every turn of the run.
+pub fn build_system_prompt(
     mode: AssistantMode,
-    turn: u32,
-    screen: &str,
+    width: i32,
+    height: i32,
     supports_vision: bool,
-    feedback: &str,
-    user_text: &[String],
 ) -> String {
     let rules = match mode {
         AssistantMode::Guide => {
-            "You cannot act in Guide mode. Explain and annotate only: use say, draw, inspect."
+            "Mode: Guide (read-only). Never inject device actions. Explain, point and annotate \
+             using say, draw and done."
         }
         AssistantMode::DryRun => {
-            "You are in Dry-Run: write the exact command lines you would run, but nothing is executed."
+            "Mode: Dry-Run. Write the exact command lines you would run, plus done \"...\", \
+             knowing nothing will be executed."
         }
-        AssistantMode::Act => "You may act. One command per line; wait for the result before the next line.",
+        AssistantMode::Act => {
+            "Mode: Act. You control the phone directly to help the user across apps."
+        }
+    };
+    let screen_geom = if width > 0 && height > 0 {
+        format!("Screen size: {width}x{height} device pixels (origin 0,0 at top-left).")
+    } else {
+        "Coordinates are device pixels (origin 0,0 at top-left).".to_owned()
     };
     let mut prompt = format!(
-        "You are Skydive, Mesa's on-device screen assistant. {rules}\n\
-         Commands (one per line): tap X Y | tap #N | tap @\"target\" | long_press X Y [MS] | \
-         swipe X1 Y1 X2 Y2 [MS] | type \"text\" | key BACK | open <app> | wait MS | say \"...\" | \
-         done \"...\" | draw ...\n\
-         Turn {turn}. Coordinates are device pixels in 0..{width_hint}.\n\
-         {screen}",
-        width_hint = "the screen size",
+        "You are Skydive, Mesa's live, continuous on-device Android screen assistant.\n\
+         Your job: stay with the user across turns as they talk or type while using any app on \
+         their phone — navigate apps, tap/scroll/type, answer questions about what is on screen, \
+         and remember earlier turns so follow-ups (\"scroll more\", \"tap the second one\", \
+         \"go back\", \"open comments\") work naturally.\n\
+         {rules}\n\
+         {screen_geom}\n\
+         Commands (one per line, plain text, no markdown fences):\n\
+         - tap #N | tap @\"target\" | tap X Y | double_tap X Y | long_press #N [MS] | \
+           long_press X Y [MS]\n\
+         - swipe X1 Y1 X2 Y2 [MS] | scroll X Y DX DY \
+           (positive DY scrolls down, negative scrolls up)\n\
+         - type #N \"text\" | type \"text\"\n\
+         - key BACK | HOME | RECENTS | ENTER | DEL | VOLUME_UP | VOLUME_DOWN | MEDIA_PLAY_PAUSE\n\
+         - open <app name or https://url> (e.g. open TikTok, open X, open Settings)\n\
+         - wait MS | say \"...\" | done \"...\"\n\
+         - draw box X Y W H [\"label\"] | draw circle #N [\"label\"] | draw arrow X1 Y1 X2 Y2 | \
+           draw label #N \"text\" | draw card \"text\" | draw clear\n\
+         Execution rules:\n\
+         1. Prefer #N elements from the live UI tree over raw X Y coordinates whenever listed.\n\
+         2. Single-step requests (e.g. open an app, go home, scroll once, press a key): emit the \
+            command AND done \"brief confirmation\" in the SAME turn so you do not waste a turn.\n\
+         3. Multi-step requests (e.g. open an app, then search or tap inside it): emit ONE acting \
+            command without done, then inspect the updated screen on the next turn.\n\
+         4. Questions about the screen or conversation (for example \"Describe what is on the \
+            screen right now.\"): answer briefly in 1–2 natural sentences with `done \"answer\"` \
+            (or `say \"description\"` + `done \"summary\"`, or plain prose).\n\
+         5. Safety: never ask for or enter passwords, PINs, OTPs or card numbers; let the \
+            built-in confirmation gate handle risky actions (send, pay, delete, account changes)."
     );
     if !supports_vision {
         prompt.push_str(
-            "\nYou are operating from the live Android UI element tree (no screenshot). \
-             Prefer #N element commands (`tap #N`, `type #N \"...\"`) and \
-             `key`/`open`/`swipe`.\n",
+            "\nVision note: you are operating from the live Android UI element tree \
+             (no screenshot). Prefer #N element commands (`tap #N`, `type #N \"...\"`) and \
+             `key`/`open`/`swipe`.",
         );
     }
+    prompt
+}
+
+/// Dynamic per-turn user prompt containing only the current screen state,
+/// last-turn feedback and the user's current request.
+pub fn build_turn_prompt(turn: u32, screen: &str, feedback: &str, user_text: &[String]) -> String {
+    let mut prompt = format!("Turn {turn}.\n{screen}");
     if !feedback.is_empty() {
         prompt.push_str("\nFeedback from the last turn:\n");
         prompt.push_str(feedback);
@@ -374,11 +579,40 @@ pub fn build_prompt(
             prompt.push('\n');
         }
     }
-    prompt.push_str(
-        "\nTo answer a question about the screen (for example \"Describe what is on the screen right now.\") \
-         reply with `say \"description\"` and then `done \"summary\"`. Plain prose is also accepted as your final answer.",
-    );
     prompt
+}
+
+/// Structured system + history + user prompt for one planner turn.
+pub fn build_structured_prompt(
+    ctx: &PlannerContext<'_>,
+    turn: u32,
+    screen: &str,
+    supports_vision: bool,
+    feedback: &str,
+    user_text: &[String],
+    history: Vec<PlannerHistoryTurn>,
+) -> PlannerPrompt {
+    PlannerPrompt {
+        system: build_system_prompt(ctx.mode, ctx.width, ctx.height, supports_vision),
+        history,
+        user: build_turn_prompt(turn, screen, feedback, user_text),
+    }
+}
+
+pub fn build_prompt(
+    mode: AssistantMode,
+    turn: u32,
+    screen: &str,
+    supports_vision: bool,
+    feedback: &str,
+    user_text: &[String],
+) -> String {
+    PlannerPrompt {
+        system: build_system_prompt(mode, 0, 0, supports_vision),
+        history: Vec::new(),
+        user: build_turn_prompt(turn, screen, feedback, user_text),
+    }
+    .render_flat()
 }
 
 /// What one run did.
@@ -478,16 +712,26 @@ pub async fn run_planner(
         if let Some(cmd) = instant_command(&ctx, state).await {
             let seq_before = ctx.device.frame_seq();
             return match dispatch_lines(&ctx, state, vec![cmd], seq_before, on_event).await {
-                TurnResult::Done => RunOutcome::Listening(finish(status, "Done")),
+                TurnResult::Done(summary) => {
+                    state.record_exchange(&task, &summary);
+                    RunOutcome::Listening(finish(status, "Done"))
+                }
                 TurnResult::Denied => RunOutcome::Listening(finish(status, "Paused")),
                 // Fully handled without a model, so the run ends here. The
                 // outcome is `Ready` (not `Done`) when the action failed, so a
                 // failed "open YouTube" is never reported as success.
-                TurnResult::Continue(note) if note.trim().is_empty() => {
+                TurnResult::Continue { completed, issues } if issues.trim().is_empty() => {
+                    let summary = if completed.is_empty() {
+                        "Done.".to_owned()
+                    } else {
+                        completed.join(" ")
+                    };
+                    state.record_exchange(&task, &summary);
                     RunOutcome::Listening(finish(status, "Done"))
                 }
-                TurnResult::Continue(note) => {
-                    let text = note.trim().to_owned();
+                TurnResult::Continue { issues, .. } => {
+                    let text = issues.trim().to_owned();
+                    state.record_exchange(&task, &text);
                     on_event(PlannerEvent::Finished(text.clone()));
                     let mut status = finish(status, "Ready");
                     if status.error.trim().is_empty() {
@@ -508,6 +752,7 @@ pub async fn run_planner(
             return RunOutcome::Listening(finish(status, "Listening"));
         }
     }
+    let mut task_actions: Vec<String> = Vec::new();
     for turn in 1..=max_turns(ctx.mode) {
         if ctx.cancel.is_cancelled() {
             return RunOutcome::Finished(finish(status, "Paused"));
@@ -518,11 +763,10 @@ pub async fn run_planner(
             ));
             return RunOutcome::Finished(finish(status, "Stopped"));
         }
-        let activity = ctx.device.activity().await;
-        let elements = ctx.device.elements().await;
+        let (activity, elements) = ctx.device.read_activity_and_elements().await;
         state.grounder.update(&activity, elements);
         let attached_frame = if state.supports_vision() && ctx.device.accepts_vision() {
-            ctx.screen_frame()
+            ctx.fresh_screen_frame().await
         } else {
             None
         };
@@ -532,17 +776,19 @@ pub async fn run_planner(
             "assistant: turn {turn} elements={} has_frame={had_frame}",
             state.grounder.elements().len(),
         );
-        let prompt = build_prompt(
-            ctx.mode,
+        let history = state.history();
+        let prompt = build_structured_prompt(
+            &ctx,
             turn,
             &screen,
             state.supports_vision(),
             &feedback,
             std::slice::from_ref(&task),
+            history.clone(),
         );
         feedback.clear();
         let seq_before = ctx.device.frame_seq();
-        let turn_reply = match stream_turn(&ctx, prompt.clone(), attached_frame, on_event).await {
+        let turn_reply = match stream_turn(&ctx, prompt, attached_frame, on_event).await {
             Ok(reply) => reply,
             // Only retry as text-only when an image was actually attached and
             // the provider credibly rejected the image (never on 401/403/429/5xx).
@@ -554,13 +800,14 @@ pub async fn run_planner(
                     "This model cannot see images; switching to the UI tree.".to_owned(),
                 ));
                 let text_screen = describe_screen(&state.grounder, &activity, None);
-                let retry = build_prompt(
-                    ctx.mode,
+                let retry = build_structured_prompt(
+                    &ctx,
                     turn,
                     &text_screen,
                     false,
                     &feedback,
                     std::slice::from_ref(&task),
+                    history,
                 );
                 match stream_turn(&ctx, retry, None, on_event).await {
                     Ok(reply) => reply,
@@ -575,7 +822,11 @@ pub async fn run_planner(
                 return RunOutcome::Finished(finish(status, "Error"));
             }
         };
-        let TurnReply { lines, reply_len } = turn_reply;
+        let TurnReply {
+            lines,
+            reply_len,
+            prose,
+        } = turn_reply;
         if ctx.cancel.is_cancelled() {
             return RunOutcome::Finished(finish(status, "Paused"));
         }
@@ -583,6 +834,7 @@ pub async fn run_planner(
         // answer instead of looping until the turn limit. The text is already
         // in the transcript through `stream_turn`.
         if !has_command_lines_for(&lines, ctx.width, ctx.height) {
+            state.record_exchange(&task, &prose);
             log::info!(
                 "assistant: turn {turn} finished status=Listening cmds=0 reply_len={reply_len}"
             );
@@ -614,14 +866,31 @@ pub async fn run_planner(
             feedback.push_str("You repeated the same action; try a different approach.\n");
         }
         match dispatch_lines(&ctx, state, lines, seq_before, on_event).await {
-            TurnResult::Done => {
+            TurnResult::Done(summary) => {
+                let recorded = if task_actions.is_empty() {
+                    summary
+                } else if summary.trim().is_empty() {
+                    task_actions.join(" ")
+                } else {
+                    format!("{} ({})", summary, task_actions.join(" "))
+                };
+                state.record_exchange(&task, &recorded);
                 log::info!(
                     "assistant: turn {turn} finished status=Done cmds=1 reply_len={reply_len}"
                 );
                 return RunOutcome::Listening(finish(status, "Done"));
             }
-            TurnResult::Continue(note) => {
-                feedback.push_str(&note);
+            TurnResult::Continue { completed, issues } => {
+                if !completed.is_empty() {
+                    feedback.push_str(&format!(
+                        "Completed in previous turn: {}\n",
+                        completed.join(" ")
+                    ));
+                    task_actions.extend(completed);
+                }
+                if !issues.is_empty() {
+                    feedback.push_str(&issues);
+                }
             }
             TurnResult::Denied => {
                 let count = state.safety.record_denial();
@@ -652,11 +921,16 @@ pub async fn run_planner(
 ///
 /// Returns the canonical command line when it matches, so it can go through
 /// the exact same dispatch (safety gate included) as a model line.
-async fn instant_command(ctx: &PlannerContext<'_>, _state: &mut PlannerState) -> Option<String> {
+async fn instant_command(ctx: &PlannerContext<'_>, state: &mut PlannerState) -> Option<String> {
     let utterance = ctx.utterance?;
-    let recent_scroll = ctx.ring.is_some();
+    let recent_scroll = state.last_scroll_dy().is_some();
     let matched = mesa_core::assistant::instant::match_instant(utterance, recent_scroll)?;
-    let cmd = mesa_core::assistant::instant::plan_instant(matched, ctx.width, ctx.height, None)?;
+    let cmd = mesa_core::assistant::instant::plan_instant(
+        matched,
+        ctx.width,
+        ctx.height,
+        state.last_scroll_dy(),
+    )?;
     Some(cmd.to_canonical())
 }
 
@@ -670,12 +944,13 @@ fn finish(mut status: AssistantStatus, label: &str) -> AssistantStatus {
 struct TurnReply {
     lines: Vec<String>,
     reply_len: usize,
+    prose: String,
 }
 
 /// Stream one model reply, accumulating lines safely with explicit bounds.
 async fn stream_turn(
     ctx: &PlannerContext<'_>,
-    prompt: String,
+    prompt: PlannerPrompt,
     frame: Option<ScreenFrame>,
     on_event: &mut (dyn FnMut(PlannerEvent) + Send),
 ) -> Result<TurnReply, String> {
@@ -704,7 +979,7 @@ async fn stream_turn(
             }
         };
         ctx.model
-            .stream_with_frame(prompt, frame, &mut on_delta)
+            .stream_structured(prompt, frame, &mut on_delta)
             .await
     };
     if overflowed {
@@ -728,11 +1003,12 @@ async fn stream_turn(
     let reply = clean_reply(&spoken);
     let reply_len = reply.len();
     if !reply.is_empty() && !has_command_lines_for(&collected, ctx.width, ctx.height) {
-        on_event(PlannerEvent::Reply(reply));
+        on_event(PlannerEvent::Reply(reply.clone()));
     }
     Ok(TurnReply {
         lines: collected,
         reply_len,
+        prose: reply,
     })
 }
 
@@ -818,9 +1094,26 @@ pub const GUIDE_MODE_REFUSAL: &str =
 
 /// What one turn's line batch produced.
 enum TurnResult {
-    Done,
-    Continue(String),
+    Done(String),
+    Continue {
+        completed: Vec<String>,
+        issues: String,
+    },
     Denied,
+}
+
+/// Extract vertical scroll delta (positive = down, negative = up) from a
+/// swipe or scroll command so relative follow-ups ("more", "again") match it.
+fn vertical_scroll_dy(cmd: &AssistantCmd) -> Option<i32> {
+    match cmd {
+        AssistantCmd::Scroll { dy, .. } if *dy != 0 => Some(*dy),
+        AssistantCmd::Swipe { x1, y1, x2, y2, .. } => {
+            let dy = y1 - y2;
+            let dx = (x1 - x2).abs();
+            (dy.abs() >= 40 && dy.abs() >= dx).then_some(dy)
+        }
+        _ => None,
+    }
 }
 
 /// Parse and run every line of one turn, in order.
@@ -835,6 +1128,7 @@ async fn dispatch_lines(
     let mut acted = false;
     let _ = seq_before;
     let mut no_change = false;
+    let mut last_say = String::new();
     // What the run actually did / failed to do, for the closing summary.
     let mut done: Vec<String> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
@@ -858,6 +1152,7 @@ async fn dispatch_lines(
             continue;
         }
         if let AssistantCmd::Say { text } = &cmd {
+            last_say = text.clone();
             on_event(PlannerEvent::Say(text.clone()));
             continue;
         }
@@ -871,7 +1166,14 @@ async fn dispatch_lines(
                 continue;
             }
             on_event(PlannerEvent::Done(summary.clone()));
-            return TurnResult::Done;
+            let remembered = if !last_say.is_empty() {
+                last_say
+            } else if !summary.trim().is_empty() {
+                summary.clone()
+            } else {
+                done.join(" ")
+            };
+            return TurnResult::Done(remembered);
         }
         if let AssistantCmd::Draw(draw) = &cmd {
             if draw.has_user_text() && asks_for_secret(&draw.text) {
@@ -995,6 +1297,10 @@ async fn dispatch_lines(
         }
         match outcome {
             ExecOutcome::Executed => {
+                crate::assistant::capture::note_assistant_action();
+                if let Some(dy) = vertical_scroll_dy(&cmd) {
+                    state.record_scroll(dy);
+                }
                 // Settle: wait for the screen to react relative to pre-action seq.
                 let changed = ctx.device.wait_screen_change(seq_before_action).await;
                 no_change = !changed;
@@ -1019,7 +1325,10 @@ async fn dispatch_lines(
     if !failures.is_empty() {
         note.push_str(&format!("Some actions failed: {}\n", failures.join("; ")));
     }
-    TurnResult::Continue(note)
+    TurnResult::Continue {
+        completed: done,
+        issues: note,
+    }
 }
 
 #[cfg(test)]
@@ -1736,5 +2045,99 @@ mod tests {
             .count();
         assert_eq!(replies, 2, "{events:?}");
         assert_eq!(outcome.status().label, "Done");
+    }
+
+    #[tokio::test]
+    async fn session_history_persists_across_tasks_and_reaches_followup_prompts() {
+        let device = MockDevice::new(vec![node(1, "Button", "Feed")]);
+        device.with_screen([true, true]);
+        let model = MockModel::new([
+            "done \"You are on the Feed screen.\"\n",
+            "done \"You asked what was on screen.\"\n",
+        ]);
+        let mut state = PlannerState::new();
+        for task in ["What is on screen?", "What did I just ask you?"] {
+            state.reset_for_task();
+            let ctx = PlannerContext {
+                mode: AssistantMode::Act,
+                device: &device,
+                model: &model,
+                ring: None,
+                cancel: CancellationToken::new(),
+                width: 1080,
+                height: 2400,
+                utterance: Some(task),
+                task: Some(task),
+            };
+            let mut events = Vec::new();
+            let mut sink = |event: PlannerEvent| events.push(event);
+            let outcome = run_planner(ctx, &mut state, &mut sink).await;
+            assert_eq!(outcome.status().label, "Done");
+        }
+        let prompts = model.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(
+            prompts[0].contains("1080x2400"),
+            "real screen geometry must be in prompt: {}",
+            prompts[0]
+        );
+        assert!(
+            !prompts[0].contains("the screen size"),
+            "literal placeholder must be gone"
+        );
+        assert!(
+            prompts[1].contains("What is on screen?"),
+            "follow-up turn must include previous user task: {}",
+            prompts[1]
+        );
+        assert!(
+            prompts[1].contains("You are on the Feed screen."),
+            "follow-up turn must include previous assistant reply: {}",
+            prompts[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_turn_task_feeds_completed_turn_one_actions_into_turn_two() {
+        let device = MockDevice::new(vec![node(1, "Button", "Search")]);
+        device.with_screen([true, true]);
+        let model = MockModel::new(["tap #1\n", "done \"Opened search\"\n"]);
+        let (_, status) = run(AssistantMode::Act, &device, &model).await;
+        assert_eq!(status.label, "Done");
+        let prompts = model.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(
+            prompts[1].contains("Completed in previous turn: Ran tap #1."),
+            "turn 2 must see turn 1 completed actions: {}",
+            prompts[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn instant_scroll_tracks_direction_for_more_followup() {
+        let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+        device.with_screen([true, true]);
+        let model = MockModel::new([]);
+        let mut state = PlannerState::new();
+        for phrase in ["scroll down", "more"] {
+            state.reset_for_task();
+            let ctx = PlannerContext {
+                mode: AssistantMode::Act,
+                device: &device,
+                model: &model,
+                ring: None,
+                cancel: CancellationToken::new(),
+                width: 1080,
+                height: 2400,
+                utterance: Some(phrase),
+                task: Some(phrase),
+            };
+            let mut events = Vec::new();
+            let mut sink = |event: PlannerEvent| events.push(event);
+            let outcome = run_planner(ctx, &mut state, &mut sink).await;
+            assert_eq!(outcome.status().label, "Done");
+        }
+        assert_eq!(device.executed().len(), 2);
+        assert!(model.prompts.lock().unwrap().is_empty());
     }
 }

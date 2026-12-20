@@ -6923,6 +6923,13 @@ button:not(.kit-row):not(.tab):active {
   padding: 8px 10px;
 }
 
+.assistant-task .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  min-height: 40px;
+  padding: 0 12px;
+}
+
 .assistant-transcript {
   display: flex;
   flex-direction: column;

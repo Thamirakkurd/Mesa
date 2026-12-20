@@ -76,17 +76,37 @@ impl SessionLiveTools {
             return GUIDE_MODE_REFUSAL.to_owned();
         }
         // Ground element targets; raw coordinates are already exact.
-        let target = {
+        let mut target = {
             let grounder = self.grounder.read().await;
             match &cmd {
                 AssistantCmd::TapTarget { target: name } => grounder.by_target(name),
                 AssistantCmd::TapElement { index }
-                | AssistantCmd::LongPressElement { index, .. } => {
-                    grounder.by_index(*index).cloned()
-                }
+                | AssistantCmd::LongPressElement { index, .. }
+                | AssistantCmd::TypeElement { index, .. } => grounder.by_index(*index).cloned(),
                 _ => None,
             }
         };
+        if target.is_none()
+            && matches!(
+                cmd,
+                AssistantCmd::TapTarget { .. }
+                    | AssistantCmd::TapElement { .. }
+                    | AssistantCmd::LongPressElement { .. }
+                    | AssistantCmd::TypeElement { .. }
+            )
+        {
+            let elements = self.device.elements().await;
+            let activity = self.device.activity().await;
+            let mut grounder = self.grounder.write().await;
+            grounder.update(&activity, elements);
+            target = match &cmd {
+                AssistantCmd::TapTarget { target: name } => grounder.by_target(name),
+                AssistantCmd::TapElement { index }
+                | AssistantCmd::LongPressElement { index, .. }
+                | AssistantCmd::TypeElement { index, .. } => grounder.by_index(*index).cloned(),
+                _ => None,
+            };
+        }
         let verdict = assess_command(&cmd, target.as_ref(), None, self.confirmations_enabled);
         match verdict.action {
             SafetyAction::Allow => {}
@@ -109,16 +129,50 @@ impl SessionLiveTools {
         if self.mode == mesa_proto::AssistantMode::DryRun {
             return format!("dry-run: {}", cmd.to_canonical());
         }
+        // Resolve element/target references to concrete coordinates before
+        // handing commands to `device.execute`.
+        let exec_cmds: Vec<AssistantCmd> = match &cmd {
+            AssistantCmd::TapElement { index } => match target.as_ref() {
+                Some(el) => vec![AssistantCmd::Tap { x: el.cx, y: el.cy }],
+                None => return format!("element #{index} is not on screen"),
+            },
+            AssistantCmd::TapTarget { target: name } => match target.as_ref() {
+                Some(el) => vec![AssistantCmd::Tap { x: el.cx, y: el.cy }],
+                None => return format!("could not find {name:?} on screen"),
+            },
+            AssistantCmd::LongPressElement { index, duration_ms } => match target.as_ref() {
+                Some(el) => vec![AssistantCmd::LongPress {
+                    x: el.cx,
+                    y: el.cy,
+                    duration_ms: *duration_ms,
+                }],
+                None => return format!("element #{index} is not on screen"),
+            },
+            AssistantCmd::TypeElement { index, text } => match target.as_ref() {
+                Some(el) => vec![
+                    AssistantCmd::Tap { x: el.cx, y: el.cy },
+                    AssistantCmd::TypeText { text: text.clone() },
+                ],
+                None => return format!("input element #{index} is not on screen"),
+            },
+            other => vec![other.clone()],
+        };
         // Inject under the assistant's owner, honoring the stop token.
         let call = self.pilot.begin_call();
-        let outcome = tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => {
-                drop(call);
-                return "stopped".to_owned();
+        let mut outcome = ExecOutcome::Executed;
+        for step_cmd in exec_cmds {
+            outcome = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => {
+                    drop(call);
+                    return "stopped".to_owned();
+                }
+                outcome = self.device.execute(step_cmd) => outcome,
+            };
+            if !matches!(outcome, ExecOutcome::Executed | ExecOutcome::Planned) {
+                break;
             }
-            outcome = self.device.execute(cmd) => outcome,
-        };
+        }
         drop(call);
         // An acting command deserves a faster look at the screen right after.
         crate::assistant::capture::note_assistant_action();

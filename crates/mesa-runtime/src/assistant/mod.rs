@@ -105,6 +105,8 @@ pub enum AssistantWorkerEvent {
     VoiceTranscribed { run_id: u64, text: String },
     /// Planner push-to-talk transcription failed or produced no usable speech.
     VoiceFailed { run_id: u64, reason: String },
+    /// Safety timeout when Android TTS did not emit `tts_done` in time.
+    TtsTimeout { run_id: u64 },
     /// The worker task exited (never overwrites an already published result).
     WorkerExited { run_id: u64 },
 }
@@ -125,6 +127,7 @@ impl AssistantWorkerEvent {
             | Self::DrawRequested { run_id, .. }
             | Self::VoiceTranscribed { run_id, .. }
             | Self::VoiceFailed { run_id, .. }
+            | Self::TtsTimeout { run_id }
             | Self::WorkerExited { run_id } => *run_id,
         }
     }
@@ -236,32 +239,67 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 task: Some(text.as_str()),
             };
             let mut last_emitted = String::new();
-            let mut collected: Vec<AssistantWorkerEvent> = Vec::new();
+            let mut said_reply = false;
+            let mut overflow: Vec<AssistantWorkerEvent> = Vec::new();
+            let mut emit_now = |ev: AssistantWorkerEvent| {
+                if !overflow.is_empty() {
+                    overflow.push(ev);
+                    return;
+                }
+                if let Err(tokio::sync::mpsc::error::TrySendError::Full(ev)) =
+                    worker_tx.try_send(ev)
+                {
+                    overflow.push(ev);
+                }
+            };
             let mut sink = |event: PlannerEvent| {
                 log::debug!("assistant event run={run_id} task={task_id}: {event:?}");
                 use PlannerEvent as E;
                 match event {
-                    E::Reply(ref text)
-                    | E::Say(ref text)
-                    | E::Done(ref text)
-                    | E::Finished(ref text) => {
+                    E::Say(ref text) => {
                         let cleaned = text.trim().to_owned();
                         if !cleaned.is_empty() && cleaned != last_emitted {
-                            let final_turn =
-                                matches!(event, E::Reply(_) | E::Done(_) | E::Finished(_));
+                            said_reply = true;
                             last_emitted = cleaned.clone();
-                            collected.push(AssistantWorkerEvent::Reply {
+                            emit_now(AssistantWorkerEvent::Reply {
                                 run_id,
                                 task_id,
                                 text: cleaned,
-                                final_turn,
+                                final_turn: true,
+                            });
+                        }
+                    }
+                    E::Done(ref text) => {
+                        let cleaned = text.trim().to_owned();
+                        // When the model already emitted `say "..."` in this
+                        // task, skip a redundant meta-summary bubble so Recent
+                        // and TTS speak the real answer once.
+                        if !said_reply && !cleaned.is_empty() && cleaned != last_emitted {
+                            last_emitted = cleaned.clone();
+                            emit_now(AssistantWorkerEvent::Reply {
+                                run_id,
+                                task_id,
+                                text: cleaned,
+                                final_turn: true,
+                            });
+                        }
+                    }
+                    E::Reply(ref text) | E::Finished(ref text) => {
+                        let cleaned = text.trim().to_owned();
+                        if !cleaned.is_empty() && cleaned != last_emitted {
+                            last_emitted = cleaned.clone();
+                            emit_now(AssistantWorkerEvent::Reply {
+                                run_id,
+                                task_id,
+                                text: cleaned,
+                                final_turn: true,
                             });
                         }
                     }
                     E::Notice(text) => {
                         let cleaned = text.trim().to_owned();
                         if !cleaned.is_empty() {
-                            collected.push(AssistantWorkerEvent::Notice {
+                            emit_now(AssistantWorkerEvent::Notice {
                                 run_id,
                                 task_id,
                                 text: cleaned,
@@ -270,15 +308,16 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                     }
                     E::Draw(items) => {
                         if !items.is_empty() {
-                            collected.push(AssistantWorkerEvent::DrawRequested { run_id, items });
+                            emit_now(AssistantWorkerEvent::DrawRequested { run_id, items });
                         }
                     }
                     _ => {}
                 }
             };
             let outcome = run_planner(ctx, &mut state, &mut sink).await;
-            // Deliver buffered task events in exact order before TaskCompleted.
-            for ev in collected {
+            drop(sink);
+            // Flush any events that overflowed try_send before TaskCompleted.
+            for ev in overflow {
                 let _ = send_worker_event(&worker_tx, &cancel, ev).await;
             }
             if cancel.is_cancelled() {

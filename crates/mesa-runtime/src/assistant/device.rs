@@ -6,14 +6,15 @@
 //! commands come from `pilot::input`, `pilot::apps` and `pilot::ui_tree`.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::ElementNode;
-use tokio::sync::{mpsc, oneshot};
+use mesa_proto::ShizukuState;
+use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use crate::assistant::frame_ring::FrameRing;
+use crate::assistant::frame_ring::{FrameRing, ScreenFrame};
 use crate::assistant::grounder::ui_element_to_node;
 use crate::assistant::planner::{BoxFuture, ExecOutcome, PlannerDevice, CONFIRM_TIMEOUT};
 use crate::assistant::AssistantWorkerEvent;
@@ -23,6 +24,10 @@ use crate::pilot::{apps, PilotService};
 
 /// Host-side bound for a UI dump (the device side is `timeout 6`).
 pub const UI_DUMP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `pm list packages` results stay cached per Assistant run.
+const PACKAGE_CACHE_TTL: Duration = Duration::from_secs(60);
+/// Short settle pause before taking an on-demand post-action frame.
+const ON_DEMAND_SETTLE_DELAY: Duration = Duration::from_millis(220);
 
 /// Whether a launcher command's output reports a failure despite exit code 0.
 ///
@@ -61,6 +66,7 @@ pub struct PilotPlannerDevice {
     ring: Option<FrameRing>,
     worker_tx: Option<mpsc::Sender<AssistantWorkerEvent>>,
     cancel: CancellationToken,
+    packages_cache: Mutex<Option<(Instant, Vec<String>)>>,
 }
 
 impl PilotPlannerDevice {
@@ -71,6 +77,7 @@ impl PilotPlannerDevice {
             ring: None,
             worker_tx: None,
             cancel: CancellationToken::new(),
+            packages_cache: Mutex::new(None),
         }
     }
 
@@ -101,6 +108,65 @@ impl PilotPlannerDevice {
     /// Public element read for callers that only need the screen size.
     pub async fn read_screen_elements(&self) -> Vec<ElementNode> {
         PlannerDevice::elements(self).await
+    }
+
+    /// Fast display size lookup via `wm size` (~20 ms), falling back to a full
+    /// UI tree dump only when `wm size` is unavailable.
+    pub async fn read_screen_size(&self) -> (i32, i32) {
+        if let Ok(stdout) = self.run("wm size").await {
+            if let Some((w, h)) = crate::pilot::burst::parse_display_size(&stdout) {
+                if w > 0 && h > 0 {
+                    return (w as i32, h as i32);
+                }
+            }
+        }
+        screen_size_from(&self.read_screen_elements().await)
+    }
+
+    /// Installed packages list, cached briefly so repeated `open <app>` calls
+    /// avoid re-running `pm list packages` over `rish`.
+    async fn installed_packages(&self) -> Vec<String> {
+        {
+            let guard = self.packages_cache.lock().await;
+            if let Some((cached_at, list)) = guard.as_ref() {
+                if cached_at.elapsed() < PACKAGE_CACHE_TTL {
+                    return list.clone();
+                }
+            }
+        }
+        let listing = self
+            .run(apps::LIST_PACKAGES_COMMAND)
+            .await
+            .unwrap_or_default();
+        let packages = apps::parse_packages(&listing, None);
+        if !packages.is_empty() {
+            *self.packages_cache.lock().await = Some((Instant::now(), packages.clone()));
+        }
+        packages
+    }
+
+    /// Capture one fresh Shizuku frame on demand and push it into the ring.
+    ///
+    /// Returns `Some(frame)` when a new/changed frame was pushed, or `None` if
+    /// Shizuku is disconnected, a privacy hold is active, or capture failed.
+    async fn capture_on_demand_frame(&self) -> Option<ScreenFrame> {
+        let ring = self.ring.as_ref()?;
+        if ring.is_held().is_some() {
+            return None;
+        }
+        if self.pilot.status().state != ShizukuState::Connected {
+            return None;
+        }
+        let (jpeg, width, height, thumb) =
+            match crate::assistant::capture::capture_frame_fast(&self.pilot).await {
+                Ok(frame) => frame,
+                Err(err) => {
+                    log::debug!("assistant: on-demand capture failed: {err}");
+                    return None;
+                }
+            };
+        let activity = self.read_activity().await;
+        ring.push_with_thumb(jpeg, width, height, thumb, activity)
     }
 
     /// Foreground activity, or an empty string when it cannot be read.
@@ -166,11 +232,7 @@ impl PilotPlannerDevice {
             let cmds = apps::view_url_command(target).map(|command| vec![command])?;
             return Ok((None, cmds));
         }
-        let listing = self
-            .run(apps::LIST_PACKAGES_COMMAND)
-            .await
-            .unwrap_or_default();
-        let packages = apps::parse_packages(&listing, None);
+        let packages = self.installed_packages().await;
         let host_hit = self.resolve_app_on_host(target).await;
         let package = match host_hit {
             Some(package) if packages.iter().any(|installed| installed == &package) => package,
@@ -420,15 +482,53 @@ impl PlannerDevice for PilotPlannerDevice {
         self.ring.as_ref().map_or(0, FrameRing::newest_seq)
     }
 
+    fn capture_fresh_frame(&self) -> BoxFuture<'_, Option<ScreenFrame>> {
+        Box::pin(async move {
+            let captured = self.capture_on_demand_frame().await;
+            if captured.is_some() {
+                return captured;
+            }
+            // If the frame matched the previous screen identically, the ring
+            // dropped the duplicate; return the still-valid newest frame.
+            self.ring.as_ref().and_then(FrameRing::newest_if_fresh)
+        })
+    }
+
     fn wait_screen_change(&self, after_seq: u64) -> BoxFuture<'_, bool> {
         Box::pin(async move {
             let Some(ring) = self.ring.as_ref() else {
                 return false;
             };
+            let external_flowing = crate::assistant::capture::external_frame_age()
+                .is_some_and(|age| age < Duration::from_secs(3));
+            if external_flowing {
+                let timeout = crate::assistant::planner::SETTLE_TIMEOUT;
+                return tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => false,
+                    res = ring.wait_after(after_seq, true, timeout) => res.is_some(),
+                };
+            }
+            // On-demand Shizuku mode: wait briefly for UI transition, then
+            // take one fresh frame so settle detection never races a slow poll
+            // and the next turn immediately reuses the captured frame.
+            let cancelled = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => true,
+                () = tokio::time::sleep(ON_DEMAND_SETTLE_DELAY) => false,
+            };
+            if cancelled {
+                return false;
+            }
+            if let Some(frame) = self.capture_on_demand_frame().await {
+                if frame.seq > after_seq && frame.changed {
+                    return true;
+                }
+            }
             tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => false,
-                res = ring.wait_after(after_seq, true, crate::assistant::planner::SETTLE_TIMEOUT) => {
+                res = ring.wait_after(after_seq, true, Duration::from_millis(250)) => {
                     res.is_some()
                 }
             }

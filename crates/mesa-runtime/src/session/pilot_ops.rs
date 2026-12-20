@@ -12,10 +12,9 @@ use mesa_proto::{
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
-use crate::assistant::voice::is_spoken_stop;
+use crate::assistant::AssistantWorkerEvent;
 use crate::config::HOST_EVENT_PILOT_ACTIVE;
 use crate::conv_writer::ConvCmd;
-use crate::session::assistant_ops::VoiceOutcome;
 use crate::session::voice_ops::transcribe_recording;
 
 impl Session {
@@ -93,9 +92,12 @@ impl Session {
 
     /// The dock/sheet mic button: push-to-talk for the Planner backend.
     ///
-    /// First tap opens the microphone (permission checked on the host, service
-    /// promoted to `microphone`, dock set to `Listening...`), second tap closes
-    /// it and transcribes. Realtime backends keep the old streaming toggle.
+    /// Toggle Assistant microphone.
+    ///
+    /// In Planner mode this is a continuous hands-free voice switch (like
+    /// Gemini Live / Skydive): tapping Mic once keeps `AudioRecord` warm inside
+    /// `MesaService` across turns and automatically resumes `Listening` after
+    /// every task and spoken reply. Tapping Mic again mutes and stops capture.
     pub(super) async fn toggle_assistant_mic(&mut self) {
         let planner = self.assistant.settings.backend == AssistantBackendKind::Planner;
         if !planner {
@@ -104,14 +106,14 @@ impl Session {
             let _ = self.shared.transport.host_request("assistant_audio", state);
             return;
         }
-        if self.assistant.is_recording() {
+        if self.assistant.voice_continuous || self.assistant.is_recording() {
             self.stop_planner_voice().await;
         } else {
             self.start_planner_voice().await;
         }
     }
 
-    /// Open the microphone and start collecting PCM16 frames.
+    /// Open the microphone and start collecting PCM16 frames in continuous mode.
     ///
     /// Nothing is claimed before the host confirms it can record: a missing
     /// `RECORD_AUDIO` permission surfaces as a notice plus `Mic permission
@@ -125,6 +127,9 @@ impl Session {
                 return;
             }
         }
+        // Interrupt any active TTS reply before re-opening the microphone.
+        self.assistant.tts_speaking = false;
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
         // Do NOT claim `Listening` yet: wait for Android to confirm actual
         // recording started through `nativeAssistantAudioState("started")`.
         let _ = self
@@ -133,8 +138,11 @@ impl Session {
             .host_request("assistant_audio", "start");
     }
 
-    /// Close the microphone, take the recording once, and transcribe it.
+    /// Mute continuous voice listening and close the microphone.
     pub(super) async fn stop_planner_voice(&mut self) {
+        self.assistant.voice_continuous = false;
+        self.assistant.tts_speaking = false;
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
         let _ = self
             .shared
             .transport
@@ -143,42 +151,116 @@ impl Session {
             .shared
             .transport
             .host_request("assistant_dock_mic_state", "0");
-        let Some(capture) = self.assistant.finish_recording() else {
-            return self.post_assistant_status("Ready", "").await;
-        };
-        self.finish_planner_voice_capture(capture).await;
+        let _ = self.assistant.finish_recording();
+        if matches!(
+            self.assistant.state,
+            crate::session::assistant_ops::AssistantLifecycleState::Listening
+                | crate::session::assistant_ops::AssistantLifecycleState::Speaking
+        ) {
+            self.post_assistant_status("Ready", "").await;
+        }
     }
 
-    /// Shared completion path for both manual stop and automatic silence endpoint.
+    /// Shared completion path for automatic silence endpointing.
     ///
-    /// Takes ownership of the completed `VoiceCapture` so it can never be taken
-    /// or transcribed twice.
+    /// Runs Whisper transcription off the Session actor loop so dock taps,
+    /// Stop and UI frames stay instantaneous, and keeps `AudioRecord` open
+    /// while continuous voice mode is active so background apps never lose mic
+    /// foreground-service eligibility.
     pub(super) async fn finish_planner_voice_capture(
         &mut self,
         capture: crate::assistant::voice::VoiceCapture,
     ) {
         if !capture.is_usable() {
-            self.report_voice_error("No usable speech detected. Try speaking closer to the mic.")
+            if self.assistant.voice_continuous {
+                self.resume_continuous_voice_listening().await;
+            } else {
+                self.report_voice_error(
+                    "No usable speech detected. Try speaking closer to the mic.",
+                )
                 .await;
+            }
             return;
         }
-        self.post_assistant_status("Transcribing", "").await;
-        match self.transcribe_voice_capture(capture.to_wav()).await {
-            VoiceOutcome::Text(text) if !text.trim().is_empty() => {
-                if is_spoken_stop(&text) {
-                    self.apply_user_stop().await;
-                    return;
-                }
-                self.send_assistant_text(text).await;
-            }
-            VoiceOutcome::Text(_) | VoiceOutcome::Silent => {
-                self.report_voice_error("Transcription returned empty text. Try again.")
-                    .await;
-            }
-            VoiceOutcome::Failed(reason) => {
-                self.report_voice_error(&reason).await;
+        let path = self.dock_wav_path();
+        if let Some(parent) = path.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                self.disable_continuous_voice_on_error(&format!(
+                    "Could not store the recording: {err}"
+                ))
+                .await;
+                return;
             }
         }
+        if let Err(err) = std::fs::write(&path, capture.to_wav()) {
+            self.disable_continuous_voice_on_error(&format!(
+                "Could not store the recording: {err}"
+            ))
+            .await;
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            let _ = std::fs::remove_file(&path);
+            self.disable_continuous_voice_on_error(
+                "Whisper needs the Ubuntu guest. Install it, or use a realtime voice backend.",
+            )
+            .await;
+            return;
+        };
+        let run_id = self.assistant.active_run_id();
+        let cancel = self
+            .assistant
+            .active_run
+            .as_ref()
+            .map(|r| r.cancel.clone())
+            .unwrap_or_default();
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let model_path = crate::devtools::whisper_model_spec(&self.voice.whisper_model)
+            .path
+            .to_owned();
+        let worker_tx = self.assistant_worker_tx.clone();
+        self.post_assistant_status("Transcribing", "").await;
+        tokio::spawn(async move {
+            let event = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                res = transcribe_recording(&launcher, &data_dir, &path, &model_path) => {
+                    Some(match res {
+                        Ok(text) if !text.trim().is_empty() => {
+                            AssistantWorkerEvent::VoiceTranscribed {
+                                run_id,
+                                text: text.trim().to_owned(),
+                            }
+                        }
+                        Ok(_) => AssistantWorkerEvent::VoiceFailed {
+                            run_id,
+                            reason: "No speech recognized".to_owned(),
+                        },
+                        Err(reason) => AssistantWorkerEvent::VoiceFailed { run_id, reason },
+                    })
+                }
+            };
+            let _ = std::fs::remove_file(&path);
+            if let Some(ev) = event {
+                let _ = worker_tx.send(ev).await;
+            }
+        });
+    }
+
+    /// Turn off continuous voice after a hard setup error and surface it.
+    async fn disable_continuous_voice_on_error(&mut self, reason: &str) {
+        if self.assistant.voice_continuous {
+            self.assistant.voice_continuous = false;
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_audio", "stop");
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_dock_mic_state", "0");
+        }
+        self.report_voice_error(reason).await;
     }
 
     /// Update the sheet and dock status in one go (mic states, `Ready`, ...).
@@ -191,53 +273,6 @@ impl Session {
     fn dock_wav_path(&self) -> std::path::PathBuf {
         let base = self.shared.data_dir().join("assistant-voice");
         base.join(format!("{}.wav", new_id("dock-voice")))
-    }
-
-    /// Transcribe a 16 kHz mono PCM16 WAV with Mesa's Whisper path.
-    ///
-    /// The recording is staged in the guest and `whisper-cli` runs there; the
-    /// failure reason (no guest, timeout, missing model) is returned verbatim
-    /// so the user sees the real cause instead of a generic error.
-    async fn transcribe_voice_capture(&mut self, wav: Vec<u8>) -> VoiceOutcome {
-        let path = self.dock_wav_path();
-        if let Some(parent) = path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                return VoiceOutcome::Failed(format!("Could not store the recording: {err}"));
-            }
-        }
-        if let Err(err) = std::fs::write(&path, &wav) {
-            return VoiceOutcome::Failed(format!("Could not store the recording: {err}"));
-        }
-        let Some(launcher) = self.shared.launcher() else {
-            let _ = std::fs::remove_file(&path);
-            return VoiceOutcome::Failed(
-                "Whisper needs the Ubuntu guest. Install it, or use a realtime voice backend."
-                    .to_owned(),
-            );
-        };
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let model_path = crate::devtools::whisper_model_spec(&self.voice.whisper_model)
-            .path
-            .to_owned();
-        let cancel = self
-            .assistant
-            .active_run
-            .as_ref()
-            .map(|r| r.cancel.clone())
-            .unwrap_or_default();
-        let outcome = tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                VoiceOutcome::Failed("Voice transcription cancelled".to_owned())
-            }
-            res = transcribe_recording(&launcher, &data_dir, &path, &model_path) => match res {
-                Ok(text) if text.trim().is_empty() => VoiceOutcome::Silent,
-                Ok(text) => VoiceOutcome::Text(text),
-                Err(reason) => VoiceOutcome::Failed(reason),
-            }
-        };
-        let _ = std::fs::remove_file(&path);
-        outcome
     }
 
     /// Surface a voice failure in the sheet, Recent and dock without erasing it.

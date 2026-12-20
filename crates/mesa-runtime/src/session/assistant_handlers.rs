@@ -4,7 +4,7 @@
 //! task and is reached only through its [`CancellationToken`] and the pending
 //! confirmation channel.
 
-use crate::assistant::device::{screen_size_from, PilotPlannerDevice};
+use crate::assistant::device::PilotPlannerDevice;
 use crate::assistant::live::agent::AgentAction;
 use crate::assistant::model::{CliPlannerModel, ProviderPlannerModel};
 use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels};
@@ -192,7 +192,10 @@ impl super::Session {
                 self.emit_assistant_status().await;
             }
             AssistantWorkerEvent::Reply {
-                text, final_turn, ..
+                run_id,
+                text,
+                final_turn,
+                ..
             } => {
                 self.emit_assistant_transcript("assistant", text.clone(), final_turn)
                     .await;
@@ -200,10 +203,31 @@ impl super::Session {
                     && self.assistant.settings.spoken_replies
                     && self.assistant.settings.backend == AssistantBackendKind::Planner
                 {
+                    self.assistant.tts_speaking = true;
                     let _ = self
                         .shared
                         .transport
                         .host_request("assistant_tts_speak", &text);
+                    // Safety net: if Android TTS never reports `tts_done`,
+                    // release the gate after 15 s so continuous voice resumes.
+                    let worker_tx = self.assistant_worker_tx.clone();
+                    let cancel = self
+                        .assistant
+                        .active_run
+                        .as_ref()
+                        .map(|r| r.cancel.clone())
+                        .unwrap_or_default();
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => {}
+                            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
+                                let _ = worker_tx
+                                    .send(AssistantWorkerEvent::TtsTimeout { run_id })
+                                    .await;
+                            }
+                        }
+                    });
                 }
             }
             AssistantWorkerEvent::Notice { text, .. } => {
@@ -228,13 +252,45 @@ impl super::Session {
             } => {
                 let err_opt = (!error.trim().is_empty()).then_some(error);
                 if keeps_ready && !self.assistant.denial_latch {
-                    self.assistant.transition(
-                        AssistantLifecycleState::Ready,
-                        err_opt,
-                        (!summary.trim().is_empty()).then_some(summary),
-                    );
-                    self.emit_assistant_status().await;
+                    if self.assistant.voice_continuous {
+                        if self.assistant.tts_speaking {
+                            self.assistant.transition(
+                                AssistantLifecycleState::Speaking,
+                                err_opt,
+                                (!summary.trim().is_empty()).then_some(summary),
+                            );
+                            self.emit_assistant_status().await;
+                        } else {
+                            if !summary.trim().is_empty() {
+                                self.assistant.last_result = summary.clone();
+                                if let Some(run) = self.assistant.active_run.as_mut() {
+                                    run.last_result = summary;
+                                }
+                            }
+                            if let Some(err) = err_opt {
+                                self.assistant.status.error = err;
+                            }
+                            self.resume_continuous_voice_listening().await;
+                        }
+                    } else {
+                        self.assistant.transition(
+                            AssistantLifecycleState::Ready,
+                            err_opt,
+                            (!summary.trim().is_empty()).then_some(summary),
+                        );
+                        self.emit_assistant_status().await;
+                    }
                 } else if label == "Paused" || self.assistant.denial_latch {
+                    self.assistant.voice_continuous = false;
+                    self.assistant.tts_speaking = false;
+                    let _ = self
+                        .shared
+                        .transport
+                        .host_request("assistant_audio", "stop");
+                    let _ = self
+                        .shared
+                        .transport
+                        .host_request("assistant_dock_mic_state", "0");
                     self.assistant.transition(
                         AssistantLifecycleState::Paused,
                         err_opt,
@@ -258,6 +314,12 @@ impl super::Session {
                 countdown_s,
                 reply,
             } => {
+                // Pause utterance buffering while the user reviews a confirm card.
+                let _ = self.assistant.finish_recording();
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_dock_mic_state", "0");
                 match self.assistant.install_confirm(
                     run_id,
                     confirm_id,
@@ -287,12 +349,58 @@ impl super::Session {
                 }
             }
             AssistantWorkerEvent::VoiceFailed { reason, .. } => {
-                self.report_voice_error(&reason).await;
+                let lower = reason.to_ascii_lowercase();
+                let transient_silence = lower.contains("no speech recognized")
+                    || lower.contains("empty text")
+                    || lower.contains("no usable speech");
+                if self.assistant.voice_continuous && transient_silence {
+                    // Ambient noise / empty utterance in continuous mode: stay
+                    // listening silently instead of breaking continuity.
+                    self.resume_continuous_voice_listening().await;
+                } else {
+                    if self.assistant.voice_continuous {
+                        self.assistant.voice_continuous = false;
+                        let _ = self
+                            .shared
+                            .transport
+                            .host_request("assistant_audio", "stop");
+                        let _ = self
+                            .shared
+                            .transport
+                            .host_request("assistant_dock_mic_state", "0");
+                    }
+                    self.report_voice_error(&reason).await;
+                }
+            }
+            AssistantWorkerEvent::TtsTimeout { .. } => {
+                if self.assistant.tts_speaking {
+                    self.assistant.tts_speaking = false;
+                    if self.assistant.voice_continuous
+                        && matches!(
+                            self.assistant.state,
+                            AssistantLifecycleState::Speaking | AssistantLifecycleState::Ready
+                        )
+                    {
+                        self.resume_continuous_voice_listening().await;
+                    }
+                }
             }
             AssistantWorkerEvent::WorkerExited { .. } => {
                 // Never overwrite an already-published result with "Stopped".
                 log::debug!("assistant worker exited cleanly for run={ev_run}");
             }
+        }
+    }
+
+    /// Re-open utterance capture and set dock/sheet status to `Listening` when
+    /// continuous Skydive voice mode is active.
+    pub(super) async fn resume_continuous_voice_listening(&mut self) {
+        if self.assistant.resume_continuous_listening() {
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_dock_mic_state", "1");
+            self.emit_assistant_status().await;
         }
     }
 
@@ -304,6 +412,7 @@ impl super::Session {
             "Listening" | "Listening..." => AssistantLifecycleState::Listening,
             "Transcribing" | "Transcribing..." => AssistantLifecycleState::Transcribing,
             "Thinking" => AssistantLifecycleState::Thinking,
+            "Speaking" => AssistantLifecycleState::Speaking,
             "Confirming" => AssistantLifecycleState::Confirming,
             "Paused" => AssistantLifecycleState::Paused,
             "Error" => AssistantLifecycleState::Error,
@@ -360,6 +469,11 @@ impl super::Session {
                 .shared
                 .transport
                 .host_request("assistant_capture_start", "");
+        }
+        // Planner + Shizuku captures fresh frames on demand per vision turn
+        // instead of continuously polling `rish_lock` every second while idle.
+        if self.assistant.settings.backend == AssistantBackendKind::Planner {
+            return;
         }
         let captures_shizuku = self.assistant.settings.capture_source.captures_shizuku();
         if !captures_shizuku || self.shared.pilot().status().state != ShizukuState::Connected {
@@ -588,7 +702,7 @@ impl super::Session {
         let pilot = self.shared.pilot();
         // The live tool surface parses commands on the real pixel grid.
         let device = crate::assistant::device::PilotPlannerDevice::new(pilot.clone());
-        let (width, height) = screen_size_from(&device.read_screen_elements().await);
+        let (width, height) = device.read_screen_size().await;
         // Give the live grounder the same tier 2/3 fallback the planner has:
         // a spoken "tap the blue one" needs it exactly like a typed one.
         let mut shared_grounder =
@@ -938,10 +1052,9 @@ impl super::Session {
     ) -> Result<(Box<dyn crate::assistant::planner::PlannerModel>, i32, i32), String> {
         let (provider_id, model_id) = self.resolve_assistant_model().await?;
         let device = PilotPlannerDevice::new(self.shared.pilot());
-        let elements = device.read_screen_elements().await;
-        // Unknown size is survivable (Listening can still accept a task and
-        // retry later); a missing model or key is not, so those stay errors.
-        let (width, height) = screen_size_from(&elements);
+        // Fast `wm size` lookup (~20 ms) instead of blocking Start on a full
+        // `uiautomator dump`.
+        let (width, height) = device.read_screen_size().await;
         // Remembered for the start diagnostic (`assistant: started ...`).
         self.assistant_backend_label = "planner".to_owned();
         self.assistant_provider_label = provider_id.clone();
@@ -1106,6 +1219,16 @@ impl super::Session {
     pub(super) async fn answer_assistant_confirm(&mut self, confirm_id: &str, approved: bool) {
         match self.assistant.answer_confirm(confirm_id, approved) {
             Some(answer) => {
+                if !answer {
+                    let _ = self
+                        .shared
+                        .transport
+                        .host_request("assistant_audio", "stop");
+                    let _ = self
+                        .shared
+                        .transport
+                        .host_request("assistant_dock_mic_state", "0");
+                }
                 self.emit_assistant_confirm(None).await;
                 self.emit_assistant_transcript(
                     "system",
@@ -1149,6 +1272,7 @@ impl super::Session {
             }
             "started" => {
                 if self.assistant.settings.backend == AssistantBackendKind::Planner {
+                    self.assistant.voice_continuous = true;
                     self.assistant.start_recording();
                 } else {
                     self.assistant.mic = true;
@@ -1164,8 +1288,24 @@ impl super::Session {
                     .host_request("assistant_dock_mic_state", "1");
                 self.emit_assistant_status().await;
             }
+            "tts_done" => {
+                self.assistant.tts_speaking = false;
+                if self.assistant.voice_continuous
+                    && matches!(
+                        self.assistant.state,
+                        AssistantLifecycleState::Speaking | AssistantLifecycleState::Ready
+                    )
+                {
+                    self.resume_continuous_voice_listening().await;
+                } else if self.assistant.state == AssistantLifecycleState::Speaking {
+                    self.assistant
+                        .transition(AssistantLifecycleState::Ready, None, None);
+                    self.emit_assistant_status().await;
+                }
+            }
             "stopped" => {
                 self.assistant.mic = false;
+                self.assistant.voice_continuous = false;
                 let _ = self
                     .shared
                     .transport
@@ -1177,6 +1317,8 @@ impl super::Session {
                 }
             }
             "permission_denied" | "promotion_failed" | "init_failed" | "read_failed" => {
+                self.assistant.voice_continuous = false;
+                self.assistant.tts_speaking = false;
                 self.assistant.finish_recording();
                 let _ = self
                     .shared
@@ -1210,10 +1352,16 @@ impl super::Session {
         }
         if self.assistant.is_recording() {
             if let Some(capture) = self.assistant.push_audio(&pcm, std::time::Instant::now()) {
-                let _ = self
-                    .shared
-                    .transport
-                    .host_request("assistant_audio", "stop");
+                // In continuous voice mode keep AudioRecord + MICROPHONE FGS
+                // alive across turns so background apps (TikTok, X, ...) never
+                // lose mic eligibility; just dim the dock indicator while
+                // transcribing/acting.
+                if !self.assistant.voice_continuous {
+                    let _ = self
+                        .shared
+                        .transport
+                        .host_request("assistant_audio", "stop");
+                }
                 let _ = self
                     .shared
                     .transport
@@ -1255,11 +1403,24 @@ impl super::Session {
             locked.spoken_replies = settings.spoken_replies;
             self.assistant.settings = locked;
             if !self.assistant.settings.spoken_replies {
+                self.assistant.tts_speaking = false;
                 let _ = self.shared.transport.host_request("assistant_tts_stop", "");
                 let _ = self
                     .shared
                     .transport
                     .host_request("assistant_audio_flush", "");
+                if self.assistant.state == AssistantLifecycleState::Speaking {
+                    if self.assistant.voice_continuous {
+                        let _ = self.assistant.resume_continuous_listening();
+                        let _ = self
+                            .shared
+                            .transport
+                            .host_request("assistant_dock_mic_state", "1");
+                    } else {
+                        self.assistant
+                            .transition(AssistantLifecycleState::Ready, None, None);
+                    }
+                }
             }
         } else {
             self.assistant.settings = settings;
@@ -2238,6 +2399,107 @@ mod tests {
             .status
             .error
             .contains("RECORD_AUDIO denied"));
+        session.stop_assistant().await;
+    }
+
+    #[tokio::test]
+    async fn continuous_voice_resumes_listening_after_task_and_after_tts_done() {
+        use crate::assistant::AssistantWorkerEvent;
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        session.assistant.settings.backend = AssistantBackendKind::Planner;
+        session.assistant.settings.spoken_replies = false;
+        let (run_id, _) = session
+            .assistant
+            .begin_run(AssistantMode::Act, AssistantBackendKind::Planner);
+        session
+            .on_assistant_audio_state(run_id, 1, "started".to_owned(), String::new())
+            .await;
+        assert!(session.assistant.voice_continuous);
+        assert!(session.assistant.is_recording());
+
+        // Simulate utterance endpointing -> task running -> task completing.
+        let _ = session.assistant.finish_recording();
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::TaskStarted { run_id, task_id: 1 })
+            .await;
+        assert_eq!(session.assistant.status.label, "Thinking");
+
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::TaskCompleted {
+                run_id,
+                task_id: 1,
+                summary: "Opened TikTok.".to_owned(),
+                label: "Ready".to_owned(),
+                error: String::new(),
+                keeps_ready: true,
+            })
+            .await;
+        assert_eq!(
+            session.assistant.status.label, "Listening",
+            "continuous voice must auto-resume Listening after opening TikTok"
+        );
+        assert!(session.assistant.is_recording());
+
+        // Now with spoken_replies on: stays Speaking until Android emits `tts_done`.
+        session.assistant.settings.spoken_replies = true;
+        let _ = session.assistant.finish_recording();
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::Reply {
+                run_id,
+                task_id: 2,
+                text: "Scrolled down.".to_owned(),
+                final_turn: true,
+            })
+            .await;
+        assert!(session.assistant.tts_speaking);
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::TaskCompleted {
+                run_id,
+                task_id: 2,
+                summary: "Scrolled down.".to_owned(),
+                label: "Ready".to_owned(),
+                error: String::new(),
+                keeps_ready: true,
+            })
+            .await;
+        assert_eq!(session.assistant.status.label, "Speaking");
+        assert!(!session.assistant.is_recording());
+
+        session
+            .on_assistant_audio_state(run_id, 2, "tts_done".to_owned(), String::new())
+            .await;
+        assert!(!session.assistant.tts_speaking);
+        assert_eq!(session.assistant.status.label, "Listening");
+        assert!(session.assistant.is_recording());
+        session.stop_assistant().await;
+    }
+
+    #[tokio::test]
+    async fn continuous_voice_recovers_silently_from_empty_speech() {
+        use crate::assistant::AssistantWorkerEvent;
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        session.assistant.settings.backend = AssistantBackendKind::Planner;
+        let (run_id, _) = session
+            .assistant
+            .begin_run(AssistantMode::Act, AssistantBackendKind::Planner);
+        session
+            .on_assistant_audio_state(run_id, 1, "started".to_owned(), String::new())
+            .await;
+        let _ = session.assistant.finish_recording();
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::VoiceFailed {
+                run_id,
+                reason: "No speech recognized".to_owned(),
+            })
+            .await;
+        assert!(session.assistant.voice_continuous);
+        assert_eq!(session.assistant.status.label, "Listening");
+        assert!(session.assistant.is_recording());
+        assert!(session.assistant.status.error.is_empty());
         session.stop_assistant().await;
     }
 }

@@ -9,6 +9,11 @@ pub enum InstantMatch {
     Scroll {
         dy_pct: Option<i32>,
         repeat_scale_pct: Option<u32>,
+        duration_ms: u32,
+    },
+    SwipeHorizontal {
+        /// Negative = swipe left (next), positive = swipe right (previous).
+        dx_pct: i32,
     },
     PressKey(&'static str),
     Open(String),
@@ -16,13 +21,17 @@ pub enum InstantMatch {
 }
 
 /// Prefixes that carry no meaning for the matcher.
-const POLITE_PREFIXES: [&str; 6] = [
+const POLITE_PREFIXES: [&str; 10] = [
     "please ",
     "hey mesa ",
     "mesa ",
     "can you ",
     "could you ",
     "would you ",
+    "okay ",
+    "ok ",
+    "now ",
+    "just ",
 ];
 
 /// Fragment pairs that make a phrase multi-clause (and therefore model work).
@@ -74,11 +83,24 @@ fn match_key(word: &str) -> Option<&'static str> {
         "recents" | "recent apps" | "التطبيقات الأخيرة" | "ئەپە دوایینەکان" => {
             "APP_SWITCH"
         }
+        "volume up" | "turn up the volume" | "louder" => "VOLUME_UP",
+        "volume down" | "turn down the volume" | "quieter" => "VOLUME_DOWN",
+        "play" | "pause" | "resume" | "play pause" => "MEDIA_PLAY_PAUSE",
         _ => return None,
     })
 }
 
+fn match_swipe_horizontal(text: &str) -> Option<InstantMatch> {
+    match text {
+        "swipe left" | "next" => Some(InstantMatch::SwipeHorizontal { dx_pct: -60 }),
+        "swipe right" | "previous" => Some(InstantMatch::SwipeHorizontal { dx_pct: 60 }),
+        _ => None,
+    }
+}
+
 fn match_scroll(text: &str, has_recent_scroll: bool) -> Option<InstantMatch> {
+    let slow_down = ["scroll down slowly", "scroll slowly"];
+    let slow_up = ["scroll up slowly"];
     let down = ["scroll down", "اسفل", "خوارەوە", "بو خوارێ"];
     let up = ["scroll up", "اعلى", "سەرەوە", "بو سەرێ"];
     let page_down = ["scroll down a page", "page down"];
@@ -86,28 +108,46 @@ fn match_scroll(text: &str, has_recent_scroll: bool) -> Option<InstantMatch> {
     let repeat = ["again", "more", "keep scrolling"];
     let little = ["a little more"];
     let has = |list: &[&str]| list.iter().any(|entry| text.contains(entry));
+    if has(&slow_down) {
+        return Some(InstantMatch::Scroll {
+            dy_pct: Some(30),
+            repeat_scale_pct: None,
+            duration_ms: 650,
+        });
+    }
+    if has(&slow_up) {
+        return Some(InstantMatch::Scroll {
+            dy_pct: Some(-30),
+            repeat_scale_pct: None,
+            duration_ms: 650,
+        });
+    }
     if has(&page_down) {
         return Some(InstantMatch::Scroll {
             dy_pct: Some(85),
             repeat_scale_pct: None,
+            duration_ms: 350,
         });
     }
     if has(&page_up) {
         return Some(InstantMatch::Scroll {
             dy_pct: Some(-85),
             repeat_scale_pct: None,
+            duration_ms: 350,
         });
     }
     if has(&down) {
         return Some(InstantMatch::Scroll {
             dy_pct: Some(50),
             repeat_scale_pct: None,
+            duration_ms: 350,
         });
     }
     if has(&up) {
         return Some(InstantMatch::Scroll {
             dy_pct: Some(-50),
             repeat_scale_pct: None,
+            duration_ms: 350,
         });
     }
     if has_recent_scroll {
@@ -115,12 +155,14 @@ fn match_scroll(text: &str, has_recent_scroll: bool) -> Option<InstantMatch> {
             return Some(InstantMatch::Scroll {
                 dy_pct: None,
                 repeat_scale_pct: Some(50),
+                duration_ms: 350,
             });
         }
         if has(&repeat) {
             return Some(InstantMatch::Scroll {
                 dy_pct: None,
                 repeat_scale_pct: Some(100),
+                duration_ms: 350,
             });
         }
     }
@@ -175,6 +217,9 @@ pub fn match_instant(text: &str, has_recent_scroll: bool) -> Option<InstantMatch
     if let Some(key) = match_key(&text) {
         return Some(InstantMatch::PressKey(key));
     }
+    if let Some(swipe) = match_swipe_horizontal(&text) {
+        return Some(swipe);
+    }
     if let Some(scroll) = match_scroll(&text, has_recent_scroll) {
         return Some(scroll);
     }
@@ -203,9 +248,26 @@ pub fn plan_instant(
         },
         InstantMatch::Open(target) => AssistantCmd::Open { target },
         InstantMatch::TypeText(text) => AssistantCmd::TypeText { text },
+        InstantMatch::SwipeHorizontal { dx_pct } => {
+            let half = ((width as i64 * dx_pct.abs() as i64) / 200) as i32;
+            let margin = (width / 10).max(60).min(cx);
+            let (x1, x2) = if dx_pct < 0 {
+                ((cx + half).min(width - margin), (cx - half).max(margin))
+            } else {
+                ((cx - half).max(margin), (cx + half).min(width - margin))
+            };
+            AssistantCmd::Swipe {
+                x1,
+                y1: cy,
+                x2,
+                y2: cy,
+                duration_ms: 280,
+            }
+        }
         InstantMatch::Scroll {
             dy_pct,
             repeat_scale_pct,
+            duration_ms,
         } => {
             let dy = match (dy_pct, repeat_scale_pct, last_dy) {
                 (Some(pct), _, _) => (height as i64 * pct as i64 / 100) as i32,
@@ -219,8 +281,8 @@ pub fn plan_instant(
                 x1: cx,
                 y1: cy,
                 x2: cx,
-                y2: cy - dy,
-                duration_ms: 350,
+                y2: (cy - dy).clamp(0, height - 1),
+                duration_ms,
             }
         }
     })
@@ -256,14 +318,24 @@ mod tests {
             match_instant("scroll down", false),
             Some(InstantMatch::Scroll {
                 dy_pct: Some(50),
-                repeat_scale_pct: None
+                repeat_scale_pct: None,
+                duration_ms: 350,
+            })
+        );
+        assert_eq!(
+            match_instant("scroll slowly", false),
+            Some(InstantMatch::Scroll {
+                dy_pct: Some(30),
+                repeat_scale_pct: None,
+                duration_ms: 650,
             })
         );
         assert_eq!(
             match_instant("page up", false),
             Some(InstantMatch::Scroll {
                 dy_pct: Some(-85),
-                repeat_scale_pct: None
+                repeat_scale_pct: None,
+                duration_ms: 350,
             })
         );
         assert_eq!(match_instant("again", false), None, "needs a recent scroll");
@@ -271,7 +343,8 @@ mod tests {
             match_instant("again", true),
             Some(InstantMatch::Scroll {
                 dy_pct: None,
-                repeat_scale_pct: Some(100)
+                repeat_scale_pct: Some(100),
+                duration_ms: 350,
             })
         );
     }
@@ -303,6 +376,7 @@ mod tests {
             InstantMatch::Scroll {
                 dy_pct: Some(50),
                 repeat_scale_pct: None,
+                duration_ms: 350,
             },
             1000,
             2000,
@@ -323,6 +397,7 @@ mod tests {
             InstantMatch::Scroll {
                 dy_pct: Some(-50),
                 repeat_scale_pct: None,
+                duration_ms: 350,
             },
             1000,
             2000,
@@ -335,7 +410,7 @@ mod tests {
                 x1: 500,
                 y1: 1000,
                 x2: 500,
-                y2: 2000,
+                y2: 1999,
                 duration_ms: 350
             }
         );
@@ -347,6 +422,7 @@ mod tests {
             InstantMatch::Scroll {
                 dy_pct: None,
                 repeat_scale_pct: Some(50),
+                duration_ms: 350,
             },
             1000,
             2000,
@@ -367,13 +443,30 @@ mod tests {
             plan_instant(
                 InstantMatch::Scroll {
                     dy_pct: None,
-                    repeat_scale_pct: Some(50)
+                    repeat_scale_pct: Some(50),
+                    duration_ms: 350,
                 },
                 0,
                 0,
                 None
             ),
             None
+        );
+    }
+
+    #[test]
+    fn polite_open_and_media_keys_match_instantly() {
+        assert_eq!(
+            match_instant("okay open TikTok!", false),
+            Some(InstantMatch::Open("tiktok".to_owned()))
+        );
+        assert_eq!(
+            match_instant("volume up", false),
+            Some(InstantMatch::PressKey("VOLUME_UP"))
+        );
+        assert_eq!(
+            match_instant("swipe left", false),
+            Some(InstantMatch::SwipeHorizontal { dx_pct: -60 })
         );
     }
 }

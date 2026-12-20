@@ -6,7 +6,8 @@
 //! line-by-line dispatch possible.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -14,7 +15,7 @@ use mesa_proto::{HarnessId, MessageStatus};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio_util::sync::CancellationToken;
 
-use crate::assistant::planner::{BoxFuture, PlannerModel};
+use crate::assistant::planner::{BoxFuture, PlannerModel, PlannerPrompt};
 use crate::generation::GenEventKind;
 use crate::harness::{self, HarnessRun};
 use crate::pilot::PilotService;
@@ -50,6 +51,81 @@ impl ProviderPlannerModel {
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
         self
+    }
+
+    /// Stream one request built from `turns` and an optional screenshot frame.
+    fn stream_turns<'a>(
+        &'a self,
+        turns: Vec<ChatTurn>,
+        frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let mut request = self.request.clone();
+            let staged_path = match frame {
+                Some(f) => Some(crate::assistant::grounding::stage_frame(
+                    f.jpeg,
+                    &mut request,
+                )?),
+                None => None,
+            };
+            request.turns.extend(turns);
+            let spec_result = self
+                .adapter
+                .build_request(&request)
+                .map_err(|err| format!("planner request rejected: {err}"));
+            // Remove the staged screenshot immediately after encoding the body,
+            // whether building succeeded or failed.
+            if let Some(path) = staged_path {
+                let _ = std::fs::remove_file(path);
+            }
+            let mut spec = spec_result?;
+            apply_gateway_headers(&mut spec, &request);
+            let mut builder = self.client.post(&spec.url).json(&spec.body);
+            for (name, value) in &spec.headers {
+                builder = builder.header(name, value);
+            }
+            let response = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => {
+                    return Err("planner request cancelled".to_owned());
+                }
+                res = builder.send() => res.map_err(|err| format!("planner request failed: {err}"))?,
+            };
+            if !response.status().is_success() {
+                let status = response.status();
+                let bytes = response.bytes().await.unwrap_or_default();
+                let capped = &bytes[..bytes.len().min(2048)];
+                let raw = String::from_utf8_lossy(capped);
+                return Err(classify_http_error(status, &raw, &self.request.api_key));
+            }
+            let mut source = ReqwestByteStream::new(response);
+            let mut parser = self.adapter.parser();
+            let mut saw_text = false;
+            let outcome = pump_sse(
+                &mut source,
+                parser.as_mut(),
+                &self.cancel,
+                IDLE_TIMEOUT,
+                |event| {
+                    if let StreamEvent::Text(text) = event {
+                        if !text.is_empty() {
+                            saw_text = true;
+                        }
+                        on_delta(&text);
+                    }
+                },
+            )
+            .await;
+            match outcome {
+                PumpOutcome::Completed if !saw_text => {
+                    Err("planner provider returned an empty response".to_owned())
+                }
+                PumpOutcome::Completed => Ok(()),
+                PumpOutcome::Cancelled => Err("planner stream cancelled".to_owned()),
+                PumpOutcome::Failed(err) => Err(format!("planner stream failed: {err}")),
+            }
+        })
     }
 }
 
@@ -110,75 +186,33 @@ impl PlannerModel for ProviderPlannerModel {
         frame: Option<crate::assistant::frame_ring::ScreenFrame>,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let mut request = self.request.clone();
-            let staged_path = match frame {
-                Some(f) => Some(crate::assistant::grounding::stage_frame(
-                    f.jpeg,
-                    &mut request,
-                )?),
-                None => None,
+        self.stream_turns(
+            vec![ChatTurn::new(mesa_core::MessageRole::User, prompt)],
+            frame,
+            on_delta,
+        )
+    }
+
+    fn stream_structured<'a>(
+        &'a self,
+        prompt: PlannerPrompt,
+        frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let mut turns = Vec::with_capacity(prompt.history.len() + 2);
+        if !prompt.system.trim().is_empty() {
+            turns.push(ChatTurn::new(mesa_core::MessageRole::System, prompt.system));
+        }
+        for item in prompt.history {
+            let role = if item.is_user {
+                mesa_core::MessageRole::User
+            } else {
+                mesa_core::MessageRole::Assistant
             };
-            // The planner sends the whole instruction each turn.
-            request
-                .turns
-                .push(ChatTurn::new(mesa_core::MessageRole::User, prompt));
-            let spec_result = self
-                .adapter
-                .build_request(&request)
-                .map_err(|err| format!("planner request rejected: {err}"));
-            // Remove the staged screenshot immediately after encoding the body,
-            // whether building succeeded or failed.
-            if let Some(path) = staged_path {
-                let _ = std::fs::remove_file(path);
-            }
-            let mut spec = spec_result?;
-            apply_gateway_headers(&mut spec, &request);
-            let mut builder = self.client.post(&spec.url).json(&spec.body);
-            for (name, value) in &spec.headers {
-                builder = builder.header(name, value);
-            }
-            let response = tokio::select! {
-                biased;
-                () = self.cancel.cancelled() => {
-                    return Err("planner request cancelled".to_owned());
-                }
-                res = builder.send() => res.map_err(|err| format!("planner request failed: {err}"))?,
-            };
-            if !response.status().is_success() {
-                let status = response.status();
-                let bytes = response.bytes().await.unwrap_or_default();
-                let capped = &bytes[..bytes.len().min(2048)];
-                let raw = String::from_utf8_lossy(capped);
-                return Err(classify_http_error(status, &raw, &self.request.api_key));
-            }
-            let mut source = ReqwestByteStream::new(response);
-            let mut parser = self.adapter.parser();
-            let mut saw_text = false;
-            let outcome = pump_sse(
-                &mut source,
-                parser.as_mut(),
-                &self.cancel,
-                IDLE_TIMEOUT,
-                |event| {
-                    if let StreamEvent::Text(text) = event {
-                        if !text.is_empty() {
-                            saw_text = true;
-                        }
-                        on_delta(&text);
-                    }
-                },
-            )
-            .await;
-            match outcome {
-                PumpOutcome::Completed if !saw_text => {
-                    Err("planner provider returned an empty response".to_owned())
-                }
-                PumpOutcome::Completed => Ok(()),
-                PumpOutcome::Cancelled => Err("planner stream cancelled".to_owned()),
-                PumpOutcome::Failed(err) => Err(format!("planner stream failed: {err}")),
-            }
-        })
+            turns.push(ChatTurn::new(role, item.text));
+        }
+        turns.push(ChatTurn::new(mesa_core::MessageRole::User, prompt.user));
+        self.stream_turns(turns, frame, on_delta)
     }
 }
 
@@ -238,6 +272,12 @@ pub struct CliPlannerModel {
     /// Optional availability probe run before the first turn, so a missing or
     /// signed-out CLI surfaces its real stderr instead of an empty reply.
     probe: Option<Vec<String>>,
+    /// Cached once `check_available` succeeds so follow-up turns skip PRoot
+    /// `--version` probes.
+    verified: AtomicBool,
+    /// CLI session id returned by `agy` / `claude`, reused via `--resume`
+    /// across turns in the same Assistant run so context stays warm.
+    cli_session_id: Mutex<Option<String>>,
 }
 
 impl CliPlannerModel {
@@ -263,6 +303,8 @@ impl CliPlannerModel {
             model,
             cancel: CancellationToken::new(),
             probe,
+            verified: AtomicBool::new(false),
+            cli_session_id: Mutex::new(None),
         }
     }
 
@@ -288,9 +330,13 @@ impl CliPlannerModel {
         }
     }
 
-    /// Run one short command to prove the CLI is installed and signed in.
+    /// Run one short command once per run to prove the CLI is installed.
     async fn check_available(&self) -> Result<(), String> {
+        if self.verified.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let Some(argv) = self.probe.as_ref() else {
+            self.verified.store(true, Ordering::Release);
             return Ok(());
         };
         let plan = build_exec_plan(
@@ -323,6 +369,7 @@ impl CliPlannerModel {
                 .output() => res.map_err(|err| format!("{} is not available: {err}", self.label()))?,
         };
         if output.status.success() {
+            self.verified.store(true, Ordering::Release);
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -331,6 +378,23 @@ impl CliPlannerModel {
         } else {
             format!("{}: {stderr}", self.label())
         })
+    }
+
+    fn current_resume_id(&self) -> Option<String> {
+        self.cli_session_id
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn remember_session_id(&self, id: String) {
+        if id.trim().is_empty() {
+            return;
+        }
+        *self
+            .cli_session_id
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(id);
     }
 }
 
@@ -344,6 +408,7 @@ impl PlannerModel for CliPlannerModel {
             self.check_available().await?;
             let (tx, mut rx) = unbounded_channel();
             let token = self.cancel.child_token();
+            let resume = self.current_resume_id();
             let run = HarnessRun {
                 id: self.id,
                 message_id: "assistant-planner".to_owned(),
@@ -359,7 +424,7 @@ impl PlannerModel for CliPlannerModel {
                 // The planner never approves anything itself: actions go
                 // through the device adapter's own confirmation card.
                 read_only: true,
-                resume: None,
+                resume,
                 extra_env: Vec::new(),
                 permission_tx: None,
                 chat_session_id: "assistant".to_owned(),
@@ -375,6 +440,9 @@ impl PlannerModel for CliPlannerModel {
                 let next = tokio::time::timeout(CLI_IDLE_TIMEOUT, rx.recv()).await;
                 match next {
                     Ok(Some(event)) => match event.kind {
+                        GenEventKind::CliSession(id) => {
+                            self.remember_session_id(id);
+                        }
                         GenEventKind::Delta { text, .. } => {
                             answer.push_str(&text);
                             on_delta(&text);
@@ -406,6 +474,22 @@ impl PlannerModel for CliPlannerModel {
             }
             Ok(())
         })
+    }
+
+    fn stream_structured<'a>(
+        &'a self,
+        prompt: PlannerPrompt,
+        _frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        // When the CLI already has a warm session id, send only the compact
+        // per-turn delta so we avoid re-sending the system instructions.
+        let text = if self.current_resume_id().is_some() {
+            prompt.user
+        } else {
+            prompt.render_flat()
+        };
+        self.stream(text, on_delta)
     }
 }
 

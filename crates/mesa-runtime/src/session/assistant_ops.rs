@@ -35,6 +35,7 @@ pub enum AssistantLifecycleState {
     Listening,
     Transcribing,
     Thinking,
+    Speaking,
     Confirming,
     Paused,
     Error,
@@ -50,6 +51,7 @@ impl AssistantLifecycleState {
                 | Self::Listening
                 | Self::Transcribing
                 | Self::Thinking
+                | Self::Speaking
                 | Self::Confirming
                 | Self::Paused
         )
@@ -64,6 +66,7 @@ impl AssistantLifecycleState {
             Self::Listening => "Listening",
             Self::Transcribing => "Transcribing",
             Self::Thinking => "Thinking",
+            Self::Speaking => "Speaking",
             Self::Confirming => "Confirming",
             Self::Paused => "Paused",
             Self::Error => "Error",
@@ -179,17 +182,6 @@ impl AssistantRun {
     }
 }
 
-/// What a finished recording should be transcribed into.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VoiceOutcome {
-    /// The recording was sent to a transcriber and produced this text.
-    Text(String),
-    /// Nothing usable was recorded.
-    Silent,
-    /// Transcription failed for this reason.
-    Failed(String),
-}
-
 /// Session-side assistant state.
 #[derive(Default)]
 pub struct AssistantActor {
@@ -218,6 +210,13 @@ pub struct AssistantActor {
     pub denial_latch: bool,
     /// Microphone toggle from the dock.
     pub mic: bool,
+    /// Continuous Skydive voice conversation is enabled for this Planner run:
+    /// AudioRecord stays warm across turns and resumes Listening automatically
+    /// after each task / TTS reply until muted or stopped.
+    pub voice_continuous: bool,
+    /// Android TTS is currently speaking a Planner reply; continuous listening
+    /// waits for `tts_done` (or timeout) so the mic never hears itself.
+    pub tts_speaking: bool,
     /// The in-flight push-to-talk recording, when the mic is actually open.
     pub capture: Option<VoiceCapture>,
 }
@@ -375,6 +374,8 @@ impl AssistantActor {
         self.active_cancel = Some(cancel.clone());
         self.denial_latch = false;
         self.mic = false;
+        self.voice_continuous = false;
+        self.tts_speaking = false;
         self.capture = None;
         self.pending_confirm = None;
         self.status = AssistantStatus {
@@ -440,6 +441,8 @@ impl AssistantActor {
             let _ = pending.reply.send(false);
         }
         self.mic = false;
+        self.voice_continuous = false;
+        self.tts_speaking = false;
         self.capture = None;
         self.transition(final_state, error, None);
         (was_running, handles)
@@ -513,6 +516,10 @@ impl AssistantActor {
         let _ = pending.reply.send(approved);
         if !approved {
             self.denial_latch = true;
+            self.voice_continuous = false;
+            self.tts_speaking = false;
+            self.mic = false;
+            self.capture = None;
             if let Some(run) = self.active_run.as_mut() {
                 run.denial_latch = true;
                 // Clear dangerous queued work on denial.
@@ -557,6 +564,23 @@ impl AssistantActor {
     pub fn finish_recording(&mut self) -> Option<VoiceCapture> {
         self.mic = false;
         self.capture.take()
+    }
+
+    /// Re-open a fresh utterance buffer when continuous voice mode is active
+    /// and the run is ready to listen again.
+    pub fn resume_continuous_listening(&mut self) -> bool {
+        if !self.voice_continuous
+            || !self.is_running()
+            || self.denial_latch
+            || self.tts_speaking
+            || self.pending_confirm.is_some()
+        {
+            return false;
+        }
+        self.capture = Some(VoiceCapture::default());
+        self.mic = true;
+        self.transition(AssistantLifecycleState::Listening, Some(String::new()), None);
+        true
     }
 }
 

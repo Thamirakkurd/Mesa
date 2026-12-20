@@ -87,7 +87,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             )
             layout.gravity = Gravity.TOP or Gravity.START
             layout.x = (12f * dm.density).toInt()
-            layout.y = (80f * dm.density).toInt()
+            layout.y = (36f * dm.density).toInt()
             try {
                 wm.addView(dock, layout)
             } catch (err: Exception) {

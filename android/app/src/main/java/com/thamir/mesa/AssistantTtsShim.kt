@@ -2,6 +2,7 @@ package com.thamir.mesa
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -42,7 +43,11 @@ object AssistantTtsShim {
                     ) {
                         Log.w(TAG, "default TTS locale unsupported; continuing without speech")
                         ready = false
+                        val hadPending = pendingText != null
                         pendingText = null
+                        if (hadPending) {
+                            notifyTtsDone()
+                        }
                         return@TextToSpeech
                     }
                     // Prefer an installed offline voice when available.
@@ -53,6 +58,19 @@ object AssistantTtsShim {
                     if (offline != null) {
                         tts.voice = offline
                     }
+                    tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            notifyTtsDone()
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            notifyTtsDone()
+                        }
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            notifyTtsDone()
+                        }
+                    })
                 }
                 ready = true
                 val queued = pendingText
@@ -63,15 +81,26 @@ object AssistantTtsShim {
             } else {
                 Log.w(TAG, "TTS initialization failed: status=$status")
                 ready = false
+                val hadPending = pendingText != null
                 pendingText = null
+                if (hadPending) {
+                    notifyTtsDone()
+                }
             }
         }
+    }
+
+    private fun notifyTtsDone() {
+        MesaNative.nativeAssistantAudioState(0L, 0L, "tts_done", "")
     }
 
     /** Speak one sanitized reply, replacing any currently queued utterance. */
     fun speak(context: Context, text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) {
+            notifyTtsDone()
+            return
+        }
         ensure(context)
         if (!ready) {
             pendingText = trimmed
@@ -81,9 +110,15 @@ object AssistantTtsShim {
     }
 
     private fun speakNow(text: String) {
-        val tts = engine ?: return
+        val tts = engine ?: run {
+            notifyTtsDone()
+            return
+        }
         val id = "mesa-tts-${utteranceSeq.incrementAndGet()}"
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        val status = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        if (status != TextToSpeech.SUCCESS) {
+            notifyTtsDone()
+        }
     }
 
     /** Immediately interrupt any active or pending speech. */

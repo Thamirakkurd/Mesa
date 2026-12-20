@@ -69,10 +69,11 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-/// Decode a PNG screencap and re-encode it as a model-sized JPEG.
+/// Decode a PNG screencap once and produce both the model-sized JPEG and its
+/// 96x60 greyscale diff thumbnail, avoiding a second JPEG decode pass.
 ///
 /// Pure CPU work: run it inside `spawn_blocking`.
-pub fn png_to_jpeg(png: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+pub fn png_to_jpeg_with_thumb(png: &[u8]) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
     let image = image::load_from_memory_with_format(png, ImageFormat::Png)
         .map_err(|err| format!("cannot decode screencap: {err}"))?;
     let (width, height) = (image.width(), image.height());
@@ -86,13 +87,29 @@ pub fn png_to_jpeg(png: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
         image
     };
     let (out_w, out_h) = (scaled.width(), scaled.height());
+    let thumb = scaled
+        .resize_exact(
+            super::frame_ring::THUMB_WIDTH,
+            super::frame_ring::THUMB_HEIGHT,
+            FilterType::Triangle,
+        )
+        .to_luma8()
+        .into_raw();
     let rgb = scaled.to_rgb8();
     let mut jpeg = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY);
     encoder
         .encode_image(&rgb)
         .map_err(|err| format!("cannot encode frame JPEG: {err}"))?;
-    Ok((jpeg, out_w, out_h))
+    Ok((jpeg, out_w, out_h, thumb))
+}
+
+/// Decode a PNG screencap and re-encode it as a model-sized JPEG.
+///
+/// Pure CPU work: run it inside `spawn_blocking`.
+pub fn png_to_jpeg(png: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    let (jpeg, w, h, _) = png_to_jpeg_with_thumb(png)?;
+    Ok((jpeg, w, h))
 }
 
 /// Pull one raw screencap over an authenticated loopback socket.
@@ -158,10 +175,31 @@ async fn accept_capture(listener: TcpListener, token: &str) -> Result<Vec<u8>, S
 pub async fn capture_frame(
     pilot: &std::sync::Arc<PilotService>,
 ) -> Result<(Vec<u8>, u32, u32), String> {
+    let (jpeg, width, height, _) = capture_frame_with_thumb(pilot, true).await?;
+    Ok((jpeg, width, height))
+}
+
+/// On-demand Assistant capture: skips the 220 ms `PilotOverlay` hide sleep
+/// (already suppressed by the Assistant dock) and computes the 96x60 diff
+/// thumbnail in the same decode pass as the JPEG.
+pub async fn capture_frame_fast(
+    pilot: &std::sync::Arc<PilotService>,
+) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
+    capture_frame_with_thumb(pilot, false).await
+}
+
+async fn capture_frame_with_thumb(
+    pilot: &std::sync::Arc<PilotService>,
+    hide_pilot_overlay: bool,
+) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
     let call = pilot.begin_call();
-    let _guard = pilot.begin_capture_for(&call).await?;
+    let _guard = if hide_pilot_overlay {
+        Some(pilot.begin_capture_for(&call).await?)
+    } else {
+        None
+    };
     match pull_raw_screencap(pilot).await {
-        Ok(raw) => tokio::task::spawn_blocking(move || png_to_jpeg(&raw))
+        Ok(raw) => tokio::task::spawn_blocking(move || png_to_jpeg_with_thumb(&raw))
             .await
             .map_err(|err| format!("capture task failed: {err}"))?,
         Err(raw_err) => {
@@ -174,7 +212,13 @@ pub async fn capture_frame(
             let jpeg = tokio::fs::read(&shot.staged_path)
                 .await
                 .map_err(|err| format!("{raw_err}; cannot read staged screenshot: {err}"))?;
-            Ok((jpeg, shot.width, shot.height))
+            let thumb = tokio::task::spawn_blocking({
+                let jpeg = jpeg.clone();
+                move || FrameRing::compute_thumb_96x60(&jpeg)
+            })
+            .await
+            .map_err(|err| format!("thumb task failed: {err}"))??;
+            Ok((jpeg, shot.width, shot.height, thumb))
         }
     }
 }
@@ -252,13 +296,13 @@ pub fn spawn_shizuku_capture_loop(
                 }
                 continue;
             }
-            match capture_frame(&pilot).await {
-                Ok((jpeg, width, height)) => {
+            match capture_frame_with_thumb(&pilot, true).await {
+                Ok((jpeg, width, height, thumb)) => {
                     let current = activity
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
                         .clone();
-                    push_external_frame(&ring, jpeg, width, height, current).await;
+                    ring.push_with_thumb(jpeg, width, height, thumb, current);
                 }
                 Err(err) => {
                     log::debug!("assistant capture failed: {err}");

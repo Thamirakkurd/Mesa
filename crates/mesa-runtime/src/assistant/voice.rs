@@ -14,7 +14,7 @@
 use std::time::{Duration, Instant};
 
 /// Silence that ends a recording once speech was heard.
-pub const ENDPOINT_SILENCE: Duration = Duration::from_millis(1500);
+pub const ENDPOINT_SILENCE: Duration = Duration::from_millis(900);
 
 /// Longest recording kept, so a forgotten open mic cannot grow without bound.
 pub const MAX_RECORDING: Duration = Duration::from_secs(60);
@@ -176,10 +176,10 @@ mod tests {
     fn capture_endpoints_after_silence_once_voiced() {
         let start = Instant::now();
         let mut capture = VoiceCapture::default();
-        // Speech, then silence: ends 1.5 s after the last voiced frame.
+        // Speech, then silence: ends 900 ms after the last voiced frame.
         assert!(!capture.push(&pcm(320, 8000), start));
-        assert!(!capture.push(&pcm(320, 0), start + Duration::from_millis(1000)));
-        assert!(capture.push(&pcm(320, 0), start + Duration::from_millis(1500)));
+        assert!(!capture.push(&pcm(320, 0), start + Duration::from_millis(500)));
+        assert!(capture.push(&pcm(320, 0), start + Duration::from_millis(900)));
         assert!(capture.voiced);
     }
 

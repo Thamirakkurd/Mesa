@@ -472,7 +472,7 @@ pub const BACKEND_ORDER: [AssistantBackendKind; 4] = [
 /// A short note on what a backend does, shown under its name.
 pub fn backend_hint(kind: AssistantBackendKind) -> &'static str {
     match kind {
-        AssistantBackendKind::Planner => " · text planner, push-to-talk mic",
+        AssistantBackendKind::Planner => " · text planner, continuous voice",
         AssistantBackendKind::GeminiLive1 => " · realtime voice",
         AssistantBackendKind::GeminiLiveDuplex1 => " · realtime voice, duplex",
         AssistantBackendKind::OpenAiRealtime => " · realtime voice",
