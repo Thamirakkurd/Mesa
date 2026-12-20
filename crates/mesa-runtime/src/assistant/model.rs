@@ -72,7 +72,10 @@ impl ProviderPlannerModel {
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let mut request = self.request.clone();
-            let staged_path = match frame {
+            // The bundled text engine has no image projector. Its planner
+            // works from screen text and must never receive an image URL.
+            let local = crate::provider::is_local_provider(&request.provider_id);
+            let staged_path = match frame.filter(|_| !local) {
                 Some(f) => Some(crate::assistant::grounding::stage_frame(
                     f.jpeg,
                     &mut request,
@@ -93,13 +96,14 @@ impl ProviderPlannerModel {
             apply_gateway_headers(&mut spec, &request);
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
-            if crate::provider::is_local_provider(&request.provider_id) {
+            if local {
                 spec.body["max_tokens"] = serde_json::json!(160);
             }
-            let mut source = if crate::provider::is_local_provider(&request.provider_id) {
-                let engine = self.local_llm.as_ref().ok_or(
-                    "Choose a downloaded GGUF file in Providers & Models → Local models.",
-                )?;
+            let mut source = if local {
+                let engine = self
+                    .local_llm
+                    .as_ref()
+                    .ok_or("Choose a downloaded GGUF file in Providers & Models → Local models.")?;
                 let stream = tokio::select! {
                     biased;
                     _ = self.cancel.cancelled() => return Err("Planner stopped".to_owned()),

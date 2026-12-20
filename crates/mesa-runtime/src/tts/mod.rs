@@ -32,6 +32,7 @@ pub struct TtsVoiceSpec {
     pub engine: &'static str,
     pub size_label: &'static str,
     pub url: &'static str,
+    pub sha256: &'static str,
     /// Inner directory name expected inside the downloaded tar.bz2.
     pub archive_dir: &'static str,
 }
@@ -44,6 +45,7 @@ pub const TTS_VOICES: [TtsVoiceSpec; 5] = [
         engine: "piper",
         size_label: "~60 MB · fast & warm",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-medium.tar.bz2",
+        sha256: "9a5d1fc497f85e8022b785bff5f8105203b1e33099ee6265203efc70b0cb0264",
         archive_dir: "vits-piper-en_US-amy-medium",
     },
     TtsVoiceSpec {
@@ -52,6 +54,7 @@ pub const TTS_VOICES: [TtsVoiceSpec; 5] = [
         engine: "piper",
         size_label: "~60 MB · crisp & natural",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2",
+        sha256: "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e",
         archive_dir: "vits-piper-en_US-lessac-medium",
     },
     TtsVoiceSpec {
@@ -60,6 +63,7 @@ pub const TTS_VOICES: [TtsVoiceSpec; 5] = [
         engine: "piper",
         size_label: "~60 MB · British natural",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_GB-alba-medium.tar.bz2",
+        sha256: "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1",
         archive_dir: "vits-piper-en_GB-alba-medium",
     },
     TtsVoiceSpec {
@@ -68,6 +72,7 @@ pub const TTS_VOICES: [TtsVoiceSpec; 5] = [
         engine: "piper",
         size_label: "~60 MB · Arabic natural",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ar_JO-kareem-medium.tar.bz2",
+        sha256: "9ebbcea30e0fbd588f7b2cb45ee897d6aeb1bf5791cbc037a7b5a3f641e3dbce",
         archive_dir: "vits-piper-ar_JO-kareem-medium",
     },
     TtsVoiceSpec {
@@ -76,6 +81,7 @@ pub const TTS_VOICES: [TtsVoiceSpec; 5] = [
         engine: "kokoro",
         size_label: "~320 MB · studio quality",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2",
+        sha256: "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7",
         archive_dir: "kokoro-en-v0_19",
     },
 ];
@@ -202,7 +208,7 @@ fi
 /// Install `sherpa-onnx` (if missing) and one curated voice archive.
 pub fn tts_install_voice_script(voice_id: &str) -> String {
     let spec = tts_voice_spec(voice_id);
-    tts_install_archive_script(spec.id, spec.url)
+    tts_install_archive_script(spec.id, spec.url, Some(spec.sha256))
 }
 
 /// Install `sherpa-onnx` (if missing) and a custom HTTPS voice archive URL.
@@ -220,11 +226,14 @@ pub fn tts_install_custom_url_script(url: &str) -> Result<(String, String), Stri
         .ok_or_else(|| "Could not derive a voice folder name from URL".to_owned())?;
     Ok((
         voice_id.clone(),
-        tts_install_archive_script(&voice_id, trimmed),
+        tts_install_archive_script(&voice_id, trimmed, None),
     ))
 }
 
-fn tts_install_archive_script(voice_id: &str, url: &str) -> String {
+fn tts_install_archive_script(voice_id: &str, url: &str, digest: Option<&str>) -> String {
+    let verify = digest
+        .map(|hash| format!("echo \"{hash}  $archive\" | sha256sum -c -\n"))
+        .unwrap_or_default();
     let dest = format!("{TTS_VOICES_DIR}/{voice_id}");
     let quoted_dest = shell_quote(&dest);
     let quoted_url = shell_quote(url);
@@ -235,14 +244,15 @@ fn tts_install_archive_script(voice_id: &str, url: &str) -> String {
          rm -rf /tmp/mesa-tts-unpack/*\n\
          archive=/tmp/mesa-tts-unpack/voice.archive\n\
          curl -fsSL --retry 2 -o \"$archive\" {quoted_url}\n\
-         case {quoted_url} in\n\
+         {verify}case {quoted_url} in\n\
          \x20 *.tar.bz2*) tar -xjf \"$archive\" -C /tmp/mesa-tts-unpack ;;\n\
          \x20 *) tar -xzf \"$archive\" -C /tmp/mesa-tts-unpack ;;\n\
          esac\n\
          rm -f \"$archive\"\n\
          onnx=$(find /tmp/mesa-tts-unpack -type f -name '*.onnx' | head -n 1)\n\
-         [ -n \"$onnx\" ]\n\
+         [ -s \"$onnx\" ]\n\
          src=$(dirname \"$onnx\")\n\
+         [ -s \"$src/tokens.txt\" ]\n\
          rm -rf {quoted_dest}\n\
          mv \"$src\" {quoted_dest}\n\
          rm -rf /tmp/mesa-tts-unpack\n\
@@ -307,6 +317,8 @@ mod tests {
         assert!(TTS_VOICES.iter().any(|v| v.id.contains("ar-kareem")));
         for v in TTS_VOICES {
             assert!(v.url.starts_with("https://"), "{}", v.id);
+            assert_eq!(v.sha256.len(), 64);
+            assert!(tts_install_voice_script(v.id).contains(v.sha256));
         }
     }
 

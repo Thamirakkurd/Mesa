@@ -259,6 +259,7 @@ mod tests {
     fn settings_round_trip_through_json() {
         let settings = LocalLlmSettings {
             model: "m.gguf".to_owned(),
+            cpu_only: true,
             ctx: 8192,
             threads: 4,
             ..LocalLlmSettings::default().normalized()

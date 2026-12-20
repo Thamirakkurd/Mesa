@@ -551,7 +551,7 @@ fn mode_hint(mode: AssistantMode) -> &'static str {
     match mode {
         AssistantMode::Guide => "Explains the screen and shows where to tap.",
         AssistantMode::DryRun => "Previews each step without taking action.",
-        AssistantMode::Act => "Taps, types and navigates. Simple commands like scroll down run immediately.",
+        AssistantMode::Act => "Taps, types and scrolls. Quick actions skip model loading.",
     }
 }
 
