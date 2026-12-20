@@ -99,15 +99,10 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
     // goes back to the Orchestrator root, not out of the sheet).
     let back = use_callback(move |()| page.set(Page::Root));
     use_back_layer(page() != Page::Root, back);
-    let tall = !(root && mode == ComposerMode::Single);
-    let class = if tall {
-        "sheet full model-sheet"
-    } else {
-        "sheet model-sheet"
-    };
+    let key = format!("{current:?}-{mode:?}");
     rsx! {
         div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
-        section { class: "{class}",
+        section { class: "sheet model-sheet", role: "dialog", aria_label: current.title(mode),
             span { class: "sheet-edge e1" }
             span { class: "sheet-edge e2" }
             div { class: "sheet-grab", div { class: "sheet-grabber" } }
@@ -122,34 +117,35 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                         page.set(Page::Root);
                     }
                 },
+                on_dismiss: move |_| overlay.set(Overlay::None),
                 on_confirm: move |_| {},
             }
-            div { class: "sheet-body",
-                if root {
-                    div { class: "kit-pad",
-                        Segmented {
-                            options: mode_labels(),
-                            selected: mode_index(mode),
-                            label: "Run mode".to_owned(),
-                            on_select: move |index: usize| {
-                                if let Some(next) = ComposerMode::ALL.get(index) {
-                                    browse.set(*next);
-                                }
-                            },
-                        }
-                    }
-                    if mode != active {
-                        div { class: "kit-pad",
-                            button {
-                                class: "pill-btn primary",
-                                r#type: "button",
-                                onclick: move |_| app.write().set_composer_mode(mode),
-                                "Use {mode.segment()}"
+            if root {
+                div { class: "model-tabs",
+                    Segmented {
+                        options: mode_labels(),
+                        selected: mode_index(mode),
+                        label: "Run mode".to_owned(),
+                        on_select: move |index: usize| {
+                            if let Some(next) = ComposerMode::ALL.get(index) {
+                                browse.set(*next);
                             }
-                        }
+                        },
                     }
                 }
+            }
+            div { key: "{key}", class: "sheet-body model-page",
                 {body(app, overlay, page, current, mode)}
+            }
+            if root && mode != active {
+                div { class: "model-apply",
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        onclick: move |_| app.write().set_composer_mode(mode),
+                        "Use {mode.segment()}"
+                    }
+                }
             }
         }
     }

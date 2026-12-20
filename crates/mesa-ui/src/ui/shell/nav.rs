@@ -54,10 +54,15 @@ pub enum SettingsPage {
     Usage,
     Integrations,
     Updates,
+    Local,
+    VoiceInput,
+    VoiceOutput,
+    Quota,
+    QuotaHistory,
 }
 
 impl SettingsPage {
-    /// Every page, in list order.
+    /// Main categories, in list order.
     pub const ALL: [SettingsPage; 8] = [
         SettingsPage::Providers,
         SettingsPage::Agent,
@@ -67,6 +72,14 @@ impl SettingsPage {
         SettingsPage::Usage,
         SettingsPage::Integrations,
         SettingsPage::Updates,
+    ];
+
+    pub const DETAILS: [SettingsPage; 5] = [
+        SettingsPage::Local,
+        SettingsPage::VoiceInput,
+        SettingsPage::VoiceOutput,
+        SettingsPage::Quota,
+        SettingsPage::QuotaHistory,
     ];
 
     pub fn title(self) -> &'static str {
@@ -79,6 +92,11 @@ impl SettingsPage {
             SettingsPage::Usage => "Usage",
             SettingsPage::Integrations => "Integrations",
             SettingsPage::Updates => "Updates",
+            SettingsPage::Local => "Local models",
+            SettingsPage::VoiceInput => "Voice input",
+            SettingsPage::VoiceOutput => "Spoken replies",
+            SettingsPage::Quota => "Quota saver",
+            SettingsPage::QuotaHistory => "History & commits",
         }
     }
 
@@ -89,20 +107,48 @@ impl SettingsPage {
             SettingsPage::Providers => "API keys, local models and CLI harnesses",
             SettingsPage::Agent => "Tool loop, auto-commit and quota saver",
             SettingsPage::PhoneControl => "Shizuku and mesa-pilot",
-            SettingsPage::Voice => "Dictation engine",
+            SettingsPage::Voice => "Dictation, speech and offline voices",
             SettingsPage::Usage => "Tokens and cost",
             SettingsPage::Integrations => "MCP servers, skills, developer tools, backup",
             SettingsPage::Updates => "Install a new build",
+            SettingsPage::Local => "GGUF files, downloads and llama.cpp settings",
+            SettingsPage::VoiceInput => "Android Speech, Whisper models and custom STT",
+            SettingsPage::VoiceOutput => "Android TTS, Piper and Kokoro voices",
+            SettingsPage::Quota => "Caching, screenshots and tool output",
+            SettingsPage::QuotaHistory => "Tool history, turn limits and commit messages",
         }
+    }
+
+    pub fn matches(self, query: &str) -> bool {
+        let text = format!("{} {}", self.title(), self.hint()).to_lowercase();
+        query.split_whitespace().all(|word| text.contains(word))
     }
 }
 
 /// One entry of the Menu tab's page stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuRoute {
     Home,
+    Projects,
+    Tools,
     Settings,
     Page(SettingsPage),
+    Provider(String),
+    Harness(mesa_proto::HarnessId),
+}
+
+impl MenuRoute {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Home => "Mesa",
+            Self::Projects => "Projects",
+            Self::Tools => "Tools",
+            Self::Settings => "Settings",
+            Self::Page(page) => page.title(),
+            Self::Provider(_) => "API provider",
+            Self::Harness(_) => "CLI settings",
+        }
+    }
 }
 
 /// Which anchored popover is open (at most one at a time).
@@ -223,6 +269,14 @@ impl Nav {
         }
     }
 
+    /// Push a child without disturbing the parent page or its scroll position.
+    pub fn push(self, page: MenuRoute) {
+        let mut route = self.route;
+        if route.peek().last() != Some(&page) {
+            route.write().push(page);
+        }
+    }
+
     /// Deep link: open one Settings page on the Menu tab.
     pub fn open_settings(self, app: Signal<AppModel>, page: SettingsPage) {
         let mut route = self.route;
@@ -287,8 +341,15 @@ mod tests {
     }
 
     #[test]
+    fn detail_search_supports_multiple_words_in_any_order() {
+        assert!(SettingsPage::Local.matches("gguf local"));
+        assert!(SettingsPage::VoiceOutput.matches("kokoro  tts"));
+        assert!(!SettingsPage::VoiceInput.matches("tts"));
+    }
+
+    #[test]
     fn every_settings_page_has_copy() {
-        for page in SettingsPage::ALL {
+        for page in SettingsPage::ALL.into_iter().chain(SettingsPage::DETAILS) {
             assert!(!page.title().is_empty());
             assert!(!page.hint().is_empty());
         }

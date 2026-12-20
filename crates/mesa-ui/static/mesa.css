@@ -1434,7 +1434,11 @@ pre > code {
 }
 
 .skill-tabs {
-  margin-bottom: 4px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--sheet);
+  padding-bottom: 6px;
 }
 
 .skill-discover,
@@ -1445,7 +1449,6 @@ pre > code {
   gap: 8px;
 }
 
-.skill-search,
 .field-input {
   width: 100%;
   min-width: 0;
@@ -1477,7 +1480,8 @@ pre > code {
 }
 
 .skill-category {
-  margin-left: 6px;
+  display: block;
+  margin-block: 3px;
   font-size: 11px;
   color: var(--muted);
 }
@@ -2507,13 +2511,7 @@ input {
 .menu-pane {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
+  overflow: hidden;
 }
 
 /* The dock is the only element that owns the keyboard inset. */
@@ -3905,30 +3903,48 @@ button.kit-row:active {
   font: var(--t-body);
 }
 
+/* One sliding surface for every segmented menu. Equal columns keep the
+   thumb aligned even when a translation needs a second line. */
 .kit-seg {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(var(--choices), minmax(0, 1fr));
+  padding: 4px;
+  background: var(--base);
+}
+
+.kit-seg::before {
+  content: "";
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 8px) / var(--choices));
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+  transform: translate3d(calc(100% * var(--choice)), 0, 0);
+  transition: transform var(--t-base) var(--paper-ease);
 }
 
 .kit-seg-btn {
-  flex: 1 1 0;
-  min-height: 34px;
-  padding: 0 10px;
+  position: relative;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px;
   border: 0;
-  border-radius: var(--r-pill);
   background: transparent;
-  color: var(--muted);
+  color: var(--ink-soft);
   font: var(--t-sub);
   font-weight: 600;
+  overflow-wrap: anywhere;
+  transition: transform var(--t-fast) var(--paper-ease);
+}
+
+.kit-seg-btn:active {
+  transform: scale(0.96);
 }
 
 .kit-seg-btn.on {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  color: var(--ink);
 }
 
 .kit-dots {
@@ -4624,9 +4640,27 @@ button.kit-row:active {
   animation: none;
 }
 
+/* Each route has its own scroller. A covered page keeps its offset and
+   search state, but is out of the focus order and accessibility tree. */
 .menu-page {
-  will-change: transform;
-  animation: paper-page 200ms var(--paper-ease) both;
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  animation: none;
+  transition: transform var(--t-base) var(--paper-ease), opacity 140ms ease-out;
+}
+
+.menu-page[aria-hidden="true"] {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(-16px, 0, 0);
+}
+
+.menu-page > .page {
+  animation: paper-page var(--t-base) var(--paper-ease);
 }
 
 .stage > .enter-right {
@@ -4703,7 +4737,8 @@ button.kit-row:active {
 
 @keyframes paper-page {
   from {
-    transform: translate3d(24%, 0, 0);
+    opacity: 0;
+    transform: translate3d(22px, 0, 0);
   }
   to {
     transform: translate3d(0, 0, 0);
@@ -4731,22 +4766,22 @@ button.kit-row:active {
 @keyframes paper-leave-left {
   from {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(var(--swipe-origin, 0px), 0, 0);
   }
   to {
-    opacity: 0.4;
-    transform: translate3d(-16%, 0, 0);
+    opacity: 0.35;
+    transform: translate3d(calc(var(--swipe-origin, 0px) - 16%), 0, 0);
   }
 }
 
 @keyframes paper-leave-right {
   from {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(var(--swipe-origin, 0px), 0, 0);
   }
   to {
-    opacity: 0.4;
-    transform: translate3d(16%, 0, 0);
+    opacity: 0.35;
+    transform: translate3d(calc(var(--swipe-origin, 0px) + 16%), 0, 0);
   }
 }
 
@@ -5659,6 +5694,29 @@ button:not(.kit-row):not(.tab):active {
   display: none;
 }
 
+.sheet-head:has(.sheet-back) {
+  grid-template-columns: 48px minmax(0, 1fr) 48px;
+  padding-inline: 4px;
+}
+
+.sheet-head .sheet-back {
+  order: 0;
+}
+
+.sheet-head .sheet-dismiss {
+  order: 2;
+}
+
+.sheet-head :is(.sheet-close, .sheet-dismiss) {
+  width: 48px;
+  min-height: 48px;
+}
+
+.sheet-head:has(.sheet-back) .sheet-title {
+  text-align: center;
+  padding-inline: 2px;
+}
+
 /* ==== Phase 45: the bottom paper ================================================
    The composer and the tab bar share one white paper with a sage edge peeking
    out behind it. The paper itself is straight (it holds the text field); only
@@ -5844,44 +5902,17 @@ button:not(.kit-row):not(.tab):active {
   padding: 10px 14px 0;
 }
 
-/* Settings: one coloured paper per page. */
-.settings-card {
-  margin: 0 0 12px;
-  background: var(--tone);
-  box-shadow: var(--lift-1);
+/* Settings: a left edge distinguishes each section. */
+.setting-entry {
+  border-inline-start: 5px solid var(--tone);
 }
 
-.settings-card:nth-child(odd) {
-  rotate: 0deg;
+.setting-entry .kit-row-label {
+  font: 700 16px/22px var(--font-slab);
 }
 
-.settings-card:nth-child(even) {
-  rotate: 0deg;
-}
-
-.settings-card .list-row {
-  width: 100%;
-  min-height: 64px;
-  padding: 14px 16px;
-  box-sizing: border-box;
-}
-
-.settings-card .list-row::after {
-  content: "›";
-  flex: 0 0 auto;
-  margin-left: 8px;
+.setting-entry .kit-row-sub {
   color: var(--ink-soft);
-  font-size: 20px;
-  line-height: 1;
-}
-
-.settings-card .list-title {
-  font: 700 15px/20px var(--font-slab);
-}
-
-.settings-card .list-sub {
-  color: var(--ink-soft);
-  font-size: 12px;
 }
 
 /* Menu home: search paper, crooked project cards, dashed New project. */
@@ -6125,85 +6156,50 @@ button:not(.kit-row):not(.tab):active {
   animation: none;
 }
 
-.model-sheet .kit-seg {
-  gap: 6px;
-  padding: 0;
-  background: transparent;
-  border-radius: 0;
+.model-tabs {
+  flex: none;
+  padding: 0 16px 8px;
 }
 
-.model-sheet .kit-seg-btn {
-  border-radius: 0;
-  background: var(--sage-soft);
-  color: var(--ink-soft);
-  box-shadow: none;
-  opacity: 0.8;
+.model-page {
+  padding-top: 0;
+  animation: assistant-in var(--t-base) var(--paper-ease);
 }
 
-.model-sheet .kit-seg-btn:nth-child(2) { background: var(--butter-soft); }
-.model-sheet .kit-seg-btn:nth-child(3) { background: var(--sky-soft); }
-
-.model-sheet .kit-seg-btn.on {
-  opacity: 1;
-  box-shadow: var(--lift-1);
-  rotate: -2deg;
-  color: var(--sage-deep);
+.model-page .kit-label {
+  margin: 0;
+  padding: 16px 4px 8px;
   font-weight: 600;
+  color: var(--ink-soft);
 }
 
-.model-sheet .kit-seg-btn.on:nth-child(2) { color: var(--butter-deep); }
-.model-sheet .kit-seg-btn.on:nth-child(3) { color: var(--sky-deep); }
-
-.model-sheet .kit-page .kit-group {
-  background: transparent;
-  box-shadow: none;
-  overflow: visible;
-  rotate: 0deg;
-}
-
-.model-sheet .kit-page .kit-group > * + * {
-  border-top: 0;
-}
-
-.model-sheet .kit-page .kit-group > .kit-row {
-  margin: 0 0 6px;
-  border-radius: 0;
-  background: var(--sheet);
-  box-shadow: var(--lift-1);
-}
-
-.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n + 1) { rotate: -0.4deg; }
-.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n + 2) { rotate: 0.3deg; }
-.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n) { rotate: -0.2deg; }
-
-.model-sheet .kit-page .kit-group > .kit-row:has(.kit-row-end.check) {
+.model-sheet .kit-group > .kit-row:has(.kit-row-end.check) {
   background: var(--sage-soft);
 }
 
-.model-sheet .kit-row:has(.kit-row-end.check) .kit-row-label,
-.model-sheet .kit-row:has(.kit-row-end.check) .kit-row-end {
+.model-sheet .kit-row:has(.check) :is(.kit-row-label, .kit-row-end) {
   color: var(--sage-deep);
 }
 
-.model-sheet .kit-row .kit-row-sub {
-  display: inline-block;
-  width: fit-content;
-  padding: 0 5px;
-  background: var(--butter-soft);
-  color: #7A5410;
-  font-size: 11px;
+.model-sheet .kit-row-sub {
+  color: var(--ink-soft);
 }
 
-.model-sheet .kit-page .kit-group.pick-extra > .kit-row {
+.model-sheet .kit-group.pick-extra {
   background: var(--sky-soft);
-  color: var(--sky-deep);
-  rotate: 0.6deg;
 }
 
-.model-sheet .kit-page .kit-group.pick-extra .kit-row-label,
-.model-sheet .kit-page .kit-group.pick-extra .kit-row-value,
-.model-sheet .kit-page .kit-group.pick-extra .kit-row-end {
-  color: var(--sky-deep);
+.model-apply {
+  flex: none;
+  padding: 10px 16px calc(12px + var(--sab));
+  box-shadow: var(--lift-up);
+}
+
+.model-apply .btn.primary {
+  background: var(--sage-deep);
+  color: var(--sheet);
+  min-height: 48px;
+  width: 100%;
 }
 
 /* ==== Phase 51: pop-ups mirrored by corner ====================================== */
@@ -6952,7 +6948,7 @@ button:not(.kit-row):not(.tab):active {
 
 /* The frame stays in place when switching pages. Only the body scrolls.
    Offset the frame for the keyboard instead of padding the body twice. */
-.sheet.assistant-sheet {
+:is(.sheet.assistant-sheet, .sheet.model-sheet, .sheet:has(.skills-sheet)) {
   width: min(100%, 620px);
   margin-inline: auto;
   bottom: var(--ime);
@@ -7092,51 +7088,21 @@ button:not(.kit-row):not(.tab):active {
   gap: 10px;
 }
 
-.assistant-modes .kit-seg {
-  position: relative;
-  isolation: isolate;
-  background: var(--base);
-  border-radius: 0;
-  padding: 4px;
-  gap: 0;
-}
-
-.assistant-modes .kit-seg::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 4px auto 4px 4px;
-  width: calc((100% - 8px) / 3);
-  background: var(--sheet);
-  box-shadow: var(--lift-1);
-  transition: transform var(--t-base) var(--paper-ease);
-}
-
-.assistant-modes[data-index="1"] .kit-seg::before {
-  transform: translateX(100%);
-}
-
-.assistant-modes[data-index="2"] .kit-seg::before {
-  transform: translateX(200%);
-}
-
-.assistant-modes .kit-seg-btn {
-  min-width: 0;
-  min-height: 44px;
-  padding: 4px;
-  background: transparent;
-  color: var(--ink-soft);
-  box-shadow: none;
-  border-radius: 0;
-}
-
-.assistant-modes .kit-seg-btn.on {
-  color: var(--ink);
-}
-
-.assistant-modes .assistant-caption {
+/* Reserve the height of the longest mode hint at the current font scale. */
+.mode-hints {
+  display: grid;
   padding: 8px 4px 0;
-  animation: assistant-in var(--t-base) var(--paper-ease);
+}
+
+.mode-hints .assistant-caption {
+  grid-area: 1 / 1;
+  transition: opacity 150ms ease-out, transform var(--t-base) var(--paper-ease);
+}
+
+.mode-hints [aria-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
 }
 
 .assistant-task {
@@ -7357,4 +7323,400 @@ button:not(.kit-row):not(.tab):active {
   accent-color: var(--sage-deep);
   width: 18px;
   height: 18px;
+}
+
+/* Menu, settings and shared phone controls */
+.menu-page > .page {
+  padding-block: 0 12px;
+}
+
+.menu-links,
+.assistant-library {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.menu-links {
+  margin-bottom: 10px;
+}
+
+.menu-links button,
+.assistant-library button {
+  min-width: 0;
+  min-height: 48px;
+  background: var(--sheet);
+  border: 0;
+  box-shadow: var(--lift-1);
+  color: var(--ink);
+  font: var(--t-sub);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  transition: transform var(--t-fast) var(--paper-ease);
+}
+
+.menu-links button:active,
+.assistant-library button:active {
+  transform: scale(0.96);
+}
+
+.menu-index,
+.usage-panel,
+.voice-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.menu-index .section-label {
+  margin: 6px 2px 0;
+}
+
+.menu-index .kit-group:empty {
+  display: none;
+}
+
+.menu-action-row {
+  display: flex;
+  align-items: center;
+}
+
+.menu-action-row > :is(.kit-row, .list-row) {
+  flex: 1;
+  min-width: 0;
+  padding-inline-end: 4px;
+}
+
+.menu-more.icon-btn {
+  flex: none;
+  min-width: 48px;
+  min-height: 48px;
+  color: var(--ink-soft);
+}
+
+.menu-filter,
+.ci-controls input.text-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  border: none;
+  border-radius: 0;
+  padding: 10px 12px;
+  background: var(--base);
+  color: var(--ink);
+  font: var(--t-body);
+}
+
+.menu-index > .menu-filter,
+.model-page .menu-filter,
+.activity-filter {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  box-shadow: var(--lift-1);
+}
+
+.menu-filter::placeholder {
+  color: var(--ink-soft);
+}
+
+:is(.sheet, .menu-page) :is(button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--sage-deep);
+  outline-offset: -2px;
+}
+
+:is(.sheet, .menu-page) .kit-row-label,
+:is(.sheet, .menu-page) .kit-row-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+:is(.sheet, .menu-page) .kit-row-value {
+  text-align: end;
+  flex-shrink: 0;
+}
+
+:is(.sheet, .menu-page) .kit-row-sub {
+  overflow-wrap: anywhere;
+}
+
+:is(.menu-page, .model-page, .assistant-page, .skills-sheet) .kit-row {
+  min-height: 52px;
+  padding-block: 11px;
+  padding-inline: 14px;
+  gap: 10px;
+}
+
+.settings-sheet .kit-label,
+.usage-panel .kit-label {
+  margin: 0;
+  padding: 16px 4px 8px;
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.settings-sheet :is(.menu-group, .provider-block, .harness-block) {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.settings-sheet :is(.btn, .level-pill),
+.skills-sheet .btn,
+.ci-controls .btn,
+.mcp-sheet .btn {
+  min-height: 44px;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.settings-sheet .row,
+.settings-sheet .pill-row {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.settings-sheet .row > :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.local-models .kit-seg {
+  margin-block: 10px;
+}
+
+.local-tab:not([hidden]),
+.skill-pane:not([hidden]),
+.skill-create > div:not([hidden], .kit-seg),
+.usage-overview {
+  animation: assistant-in var(--t-base) var(--paper-ease);
+}
+
+.local-models .model-file {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.model-file .mcp-settings-label,
+.local-tuning .row .menu-note {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.local-tuning .row {
+  margin-block: 16px;
+  gap: 4px;
+}
+
+.local-tuning .level-pill {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 4px;
+}
+
+.voice-options .kit-label {
+  padding: 6px 2px 0;
+}
+
+.voice-options .kit-group > div > .row {
+  padding: 0 14px 10px;
+  margin: 0;
+}
+
+.usage-panel .kit-label {
+  padding-block: 6px 0;
+}
+
+.usage-overview {
+  padding: 16px;
+  background: var(--sage-soft);
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--lift-1);
+}
+
+.usage-cost {
+  display: block;
+  margin: 4px 0 16px;
+  font: 700 28px/34px var(--font-slab);
+  overflow-wrap: anywhere;
+}
+
+.usage-tokens {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.usage-tokens div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.usage-tokens span,
+.usage-cache {
+  color: var(--ink-soft);
+  font: var(--t-sub);
+}
+
+.usage-cache {
+  display: flex;
+  justify-content: space-between;
+  margin-block: 18px 6px;
+}
+
+.cache-track {
+  height: 6px;
+  overflow: hidden;
+  background: var(--sheet);
+}
+
+.cache-track span {
+  display: block;
+  height: 100%;
+  background: var(--sage-deep);
+  transform-origin: left;
+  animation: cache-fill 280ms var(--paper-ease);
+}
+
+@keyframes cache-fill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+/* Assistant, run mode and skills stay anchored above the keyboard. */
+.assistant-library {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding-bottom: 2px;
+}
+
+.assistant-library button {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 14px 12px;
+  text-align: start;
+  background: var(--sky-soft);
+}
+
+.assistant-library button + button {
+  background: var(--butter-soft);
+}
+
+.assistant-library strong {
+  font: 700 15px/20px var(--font-slab);
+}
+
+.activity-filter {
+  display: grid;
+  gap: 6px;
+  background: var(--sheet);
+}
+
+.assistant-msg .btn {
+  margin-top: 8px;
+}
+
+.sheet.model-sheet .sheet-body,
+.sheet:has(.skills-sheet) .sheet-body {
+  padding-block: 0 calc(16px + var(--sab));
+}
+
+.sheet:has(.skills-sheet) .sheet-body {
+  display: flex;
+  overflow: hidden;
+  padding: 0;
+}
+
+.skills-sheet {
+  width: 100%;
+  min-height: 0;
+}
+
+.skills-sheet .skill-tabs {
+  padding-inline: 16px;
+}
+
+.skill-pane {
+  flex: 1;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 0 16px calc(20px + var(--sab));
+}
+
+.skill-categories {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding-block: 4px;
+}
+
+.skill-categories .level-pill {
+  flex: none;
+  min-height: 44px;
+  padding-inline: 14px;
+  background: var(--base);
+  color: var(--ink-soft);
+}
+
+.skill-categories .level-pill.on {
+  background: var(--sage-soft);
+  color: var(--sage-deep);
+}
+
+.skill-row-text strong {
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.skill-row-text .skill-description {
+  margin: 6px 0;
+  color: var(--ink-soft);
+  font: var(--t-sub);
+}
+
+.skill-installed .skill-actions {
+  width: 100%;
+}
+
+.skills-sheet .skill-form :is(input, textarea) {
+  min-height: 48px;
+  font: var(--t-body);
+}
+
+.ci-controls {
+  gap: 10px;
+}
+
+.ci-controls .text-input {
+  flex: 1 1 160px;
+}
+
+@media (max-width: 360px) {
+  .menu-page, .skill-pane, .skills-sheet .skill-tabs, .model-tabs,
+  .model-sheet .model-page {
+    padding-inline: 10px;
+  }
+
+  .kit-seg-btn {
+    font-size: 12px;
+    padding-inline: 2px;
+  }
+
+  .kit-row {
+    gap: 6px;
+  }
+}
+
+@media (min-width: 720px) {
+  .menu-page > .page {
+    max-width: 680px;
+    margin-inline: auto;
+  }
 }

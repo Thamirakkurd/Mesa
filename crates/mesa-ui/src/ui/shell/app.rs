@@ -46,8 +46,8 @@ use crate::ui::shell::tab_bar::TabBar;
 use crate::ui::terminal::keybar::KeyBar;
 use crate::ui::terminal::terminal_view::TerminalView;
 
-/// How long the tab just left stays on screen (a little past the 500 ms slide).
-const LEAVE_MS: u32 = 520;
+/// Keep the outgoing tab until its 200 ms slide has settled.
+const LEAVE_MS: u32 = 220;
 
 /// Signal bundle carried through the coalescing loop into `apply_frame`.
 #[derive(Clone, Copy)]
@@ -299,11 +299,11 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
 /// `-1` the one to the left; at either end nothing happens.
 fn install_swipe_handler(app: Signal<AppModel>, nav: Nav) {
     use_hook(move || {
-        let callback = Closure::wrap(Box::new(move |step: i32| {
+        let callback = Closure::wrap(Box::new(move |step: i32| -> bool {
             let order = [View::Chat, View::Files, View::Terminal, View::Menu];
             let current = *nav.view.peek();
             let Some(index) = order.iter().position(|view| *view == current) else {
-                return;
+                return false;
             };
             let next = if step > 0 {
                 order.get(index + 1)
@@ -312,8 +312,11 @@ fn install_swipe_handler(app: Signal<AppModel>, nav: Nav) {
             };
             if let Some(view) = next {
                 nav.select(app, *view);
+                true
+            } else {
+                false
             }
-        }) as Box<dyn FnMut(i32)>);
+        }) as Box<dyn FnMut(i32) -> bool>);
         let _ = Reflect::set(
             &js_sys::global(),
             &JsValue::from_str("onMesaSwipe"),

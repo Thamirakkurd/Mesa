@@ -5,7 +5,7 @@ use mesa_proto::{AssistantBackendKind, AssistantCaptureSource};
 
 use crate::model::assistant::AssistantUiState;
 use crate::model::{AppModel, ModelGroup};
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd};
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, RowTone};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
@@ -108,13 +108,24 @@ fn filter_groups(mut groups: Vec<ModelGroup>, query: &str) -> Vec<ModelGroup> {
 pub(super) fn Models(
     app: Signal<AppModel>,
     mut overlay: Signal<Overlay>,
-    back: Callback<()>,
+    scope: String,
+    browse: EventHandler<String>,
+    done: Callback<()>,
 ) -> Element {
     let nav = use_context::<Nav>();
     let mut query = use_signal(String::new);
     let model = app.read();
     let settings = &model.assistant.settings;
-    let groups = filter_groups(model.model_options(), &query());
+    let mut groups = filter_groups(model.model_options(), &query());
+    if !scope.is_empty() {
+        groups.retain(|group| group.provider_id == scope);
+    }
+    let index = scope.is_empty() && query.read().trim().is_empty();
+    let tone = if model.assistant.saving {
+        RowTone::Dim
+    } else {
+        RowTone::Normal
+    };
     let active = model.active_session().map_or_else(
         || "Open a chat to use its model".to_owned(),
         |s| format!("{} · {}", s.provider_id, s.model_id),
@@ -128,18 +139,19 @@ pub(super) fn Models(
             value: "{query}",
             oninput: move |event| query.set(event.value()),
         }
-        if query.read().trim().is_empty() {
+        if index {
             Group {
                 Row {
                     label: "Follow active chat".to_owned(),
                     sub: active,
+                    tone,
                     end: check(settings.provider_id.is_empty()),
                     on_tap: move |_| {
                         update_settings(app, |s| {
                             s.provider_id.clear();
                             s.model_id.clear();
                         });
-                        back.call(());
+                        done.call(());
                     },
                 }
             }
@@ -153,34 +165,71 @@ pub(super) fn Models(
                 }
             }
         }
-        for group in groups {
-            div { key: "{group.provider_id}", class: "assistant-model-group",
-                FieldLabel {
-                    text: if let Some(tag) = &group.tag {
-                        format!("{} · {tag}", group.label)
-                    } else {
-                        group.label.clone()
-                    },
-                }
+        if index && !groups.is_empty() {
+            div {
+                FieldLabel { text: "Choose a provider".to_owned() }
                 Group {
-                    for name in group.models {
-                        Row {
-                            key: "{name}",
-                            label: name.clone(),
-                            end: check(
-                                settings.provider_id == group.provider_id
-                                    && settings.model_id == name,
-                            ),
-                            on_tap: {
-                                let provider = group.provider_id.clone();
-                                move |_| {
-                                    update_settings(app, |s| {
-                                        s.provider_id = provider.clone();
-                                        s.model_id = name.clone();
-                                    });
-                                    back.call(());
+                    for group in groups {
+                        {
+                            let count = group.models.len();
+                            let selected = settings.provider_id == group.provider_id;
+                            let name = if let Some(tag) = group.tag {
+                                format!("{} · {tag}", group.label)
+                            } else {
+                                group.label
+                            };
+                            rsx! {
+                                Row {
+                                    key: "{group.provider_id}",
+                                    label: name,
+                                    sub: if selected {
+                                        format!("Selected · {}", settings.model_id)
+                                    } else {
+                                        String::new()
+                                    },
+                                    value: if count == 1 { "1 model".to_owned() } else { format!("{count} models") },
+                                    end: RowEnd::Chevron,
+                                    on_tap: {
+                                        let id = group.provider_id.clone();
+                                        move |_| browse.call(id.clone())
+                                    },
                                 }
-                            },
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for group in groups {
+                div { key: "{group.provider_id}", class: "assistant-model-group",
+                    FieldLabel {
+                        text: if let Some(tag) = &group.tag {
+                            format!("{} · {tag}", group.label)
+                        } else {
+                            group.label.clone()
+                        },
+                    }
+                    Group {
+                        for name in group.models {
+                            Row {
+                                key: "{name}",
+                                label: name.clone(),
+                                tone,
+                                end: check(
+                                    settings.provider_id == group.provider_id
+                                        && settings.model_id == name,
+                                ),
+                                on_tap: {
+                                    let provider = group.provider_id.clone();
+                                    move |_| {
+                                        update_settings(app, |s| {
+                                            s.provider_id = provider.clone();
+                                            s.model_id = name.clone();
+                                        });
+                                        done.call(());
+                                    }
+                                },
+                            }
                         }
                     }
                 }

@@ -1,8 +1,7 @@
 //! Menu tab: the one home for chats, projects, tools and settings.
 //!
-//! A small page stack ([`MenuRoute`]) lives in [`Nav`]: Home → Settings →
-//! one Settings page. The header's back arrow, the Menu tab icon and
-//! Android Back all pop it.
+//! Each page in the MenuRoute stack owns its scroll position. Header and
+//! Android Back pop a single page. Tapping the selected Menu tab goes home.
 
 use dioxus::prelude::*;
 use js_sys::Date;
@@ -14,7 +13,8 @@ use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{Group, Row, RowEnd, SwitchRow};
 use crate::ui::kit::pattern::Pattern;
 use crate::ui::kit::{ListRow, Press};
-use crate::ui::menu::settings::SettingsPageBody;
+use crate::ui::menu::harness::HarnessCard;
+use crate::ui::menu::settings::{IntegrationsPage, ProviderEditor, SettingsPageBody};
 use crate::ui::shell::nav::{ActionTarget, MenuRoute, Nav, SettingsPage, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -27,36 +27,36 @@ const DAY_MS: u64 = 86_400_000;
 #[component]
 pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
-    let top = nav.route.read().last().copied().unwrap_or(MenuRoute::Home);
-    // The scroller is the shell's `.menu-pane`, which outlives the keyed page
-    // below: reset it whenever the route stack changes so a sub-page's scroll
-    // offset never bleeds into the Settings home on Back.
-    let route = nav.route;
-    use_effect(move || {
-        let _depth = route.read().len();
-        reset_menu_scroll();
-    });
-    let key = match top {
-        MenuRoute::Home => "home",
-        MenuRoute::Settings => "settings",
-        MenuRoute::Page(page) => page.title(),
-    };
+    let routes = (nav.route)();
+    let depth = routes.len();
     rsx! {
-        div { key: "{key}", class: "menu-page",
-            match top {
-                MenuRoute::Home => rsx! { MenuHome { app, overlay } },
-                MenuRoute::Settings => rsx! { SettingsList { overlay } },
-                MenuRoute::Page(page) => rsx! { SettingsPageBody { app, overlay, page } },
+        for (index, route) in routes.into_iter().enumerate() {
+            div {
+                key: "{route:?}",
+                class: "menu-page",
+                aria_hidden: (index + 1 < depth).to_string(),
+                {match route {
+                    MenuRoute::Home => rsx! { MenuHome { app, overlay } },
+                    MenuRoute::Projects => rsx! { ProjectList { app, overlay } },
+                    MenuRoute::Tools => rsx! { ToolsGroup { app, overlay } },
+                    MenuRoute::Settings => rsx! { SettingsList { overlay } },
+                    MenuRoute::Page(page) => rsx! { SettingsPageBody { app, overlay, page } },
+                    MenuRoute::Provider(id) => rsx! {
+                        div { class: "page settings-sheet",
+                            if let Some(info) = app.read().providers.iter().find(|p| p.config.provider_id == id) {
+                                ProviderEditor { info: info.clone() }
+                            } else {
+                                p { class: "empty-note", "This provider is no longer available." }
+                            }
+                        }
+                    },
+                    MenuRoute::Harness(id) => rsx! {
+                        div { class: "page settings-sheet", HarnessCard { app, id } }
+                    },
+                }}
             }
         }
     }
-}
-
-/// Scroll the Menu pane back to the top.
-fn reset_menu_scroll() {
-    let _ = js_sys::eval(
-        "(function(){var e=document.querySelector('.menu-pane');if(e){e.scrollTop=0;}})()",
-    );
 }
 
 /// Date group a chat falls under in Recents.
@@ -152,16 +152,29 @@ fn clock() -> (u64, i64) {
 
 #[component]
 fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+    let nav = use_context::<Nav>();
     let version = app.read().update.current_version_name.clone();
     let version = version.split('-').next().unwrap_or("").to_owned();
     rsx! {
         div { class: "page", style: "padding: 0;",
             AssistantShortcut { app, overlay }
+            div { class: "menu-links",
+                for route in [MenuRoute::Projects, MenuRoute::Tools, MenuRoute::Settings] {
+                    button {
+                        key: "{route.title()}",
+                        class: "paper-press",
+                        r#type: "button",
+                        onclick: {
+                            let next = route.clone();
+                            move |_| nav.push(next.clone())
+                        },
+                        "{route.title()}"
+                    }
+                }
+            }
             MenuSearch { app }
             ProjectsGroup { app, overlay }
             RecentsGroup { app }
-            div { class: "section-label", "Tools" }
-            ToolsGroup { overlay }
             div { class: "menu-version", "Mesa {version}" }
         }
     }
@@ -193,6 +206,90 @@ fn AssistantShortcut(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
             }
             Pattern { seed: "Skydive".to_owned() }
             Icon { name: IconName::ChevronRight, size: 18 }
+        }
+    }
+}
+
+/// Tap targets for actions that also have a long-press shortcut on Home.
+#[component]
+fn MoreActions(target: ActionTarget, label: String) -> Element {
+    let nav = use_context::<Nav>();
+    let mut action = nav.action;
+    rsx! {
+        button {
+            class: "icon-btn menu-more",
+            aria_label: "Actions for {label}",
+            r#type: "button",
+            onclick: move |_| action.set(Some(target.clone())),
+            Icon { name: IconName::More, size: 21 }
+        }
+    }
+}
+
+#[component]
+fn ProjectList(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let nav = use_context::<Nav>();
+    let mut query = use_signal(String::new);
+    let model = app.read();
+    let needle = query.read().trim().to_lowercase();
+    let projects: Vec<_> = model
+        .projects
+        .iter()
+        .filter(|p| {
+            p.name.to_lowercase().contains(&needle)
+                || p.default_branch.to_lowercase().contains(&needle)
+        })
+        .collect();
+    rsx! {
+        div { class: "page menu-index",
+            button {
+                class: "btn primary",
+                r#type: "button",
+                onclick: move |_| overlay.set(Overlay::NewProject),
+                "New project"
+            }
+            input {
+                class: "menu-filter",
+                r#type: "search",
+                aria_label: "Filter projects by name or branch",
+                placeholder: "Find a project or branch",
+                value: "{query}",
+                oninput: move |event| query.set(event.value()),
+            }
+            if projects.is_empty() && !"general".contains(&needle) {
+                p { class: "empty-note", role: "status", "No matching projects." }
+            }
+            Group {
+                if "general".contains(&needle) {
+                    Row {
+                        label: "General".to_owned(),
+                        sub: "Start a chat without a project".to_owned(),
+                        end: if model.active_project_id.is_none() { RowEnd::Check } else { RowEnd::None },
+                        on_tap: move |_| open_project(app, nav, ""),
+                    }
+                }
+                for project in projects {
+                    div { key: "{project.id}", class: "menu-action-row",
+                        Row {
+                            label: project.name.clone(),
+                            sub: project.default_branch.clone(),
+                            end: if model.active_project_id.as_ref() == Some(&project.id) {
+                                RowEnd::Check
+                            } else {
+                                RowEnd::None
+                            },
+                            on_tap: {
+                                let id = project.id.clone();
+                                move |_| open_project(app, nav, &id)
+                            },
+                        }
+                        MoreActions {
+                            target: ActionTarget::Project { id: project.id.clone(), name: project.name.clone() },
+                            label: project.name.clone(),
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -347,6 +444,7 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
                         if let Some(header) = item.header {
                             div { class: "date-label", "{header}" }
                         }
+                        div { class: "menu-action-row",
                         ListRow {
                             title: session.title.clone(),
                             sub: item.when.clone(),
@@ -367,6 +465,14 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
                                 }));
                             },
                         }
+                        MoreActions {
+                            target: ActionTarget::Session {
+                                id: session.id.clone(),
+                                title: session.title.clone(),
+                            },
+                            label: session.title.clone(),
+                        }
+                        }
                     }
                 }
             }
@@ -385,23 +491,32 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
 }
 
 #[component]
-fn ToolsGroup(mut overlay: Signal<Overlay>) -> Element {
+fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let nav = use_context::<Nav>();
+    let watching = app.read().ci.watching;
     rsx! {
-        Group {
-            Row {
-                label: "Skills".to_owned(),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::Skills),
+        div { class: "page menu-index",
+            div { class: "section-label", "Build and connect" }
+            Group {
+                Row {
+                    label: "CI Watcher".to_owned(),
+                    sub: if watching { "Watching GitHub Actions".to_owned() } else { "Track a repository’s builds".to_owned() },
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::Ci),
+                }
             }
-            Row {
-                label: "MCP servers".to_owned(),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::McpServers),
-            }
-            Row {
-                label: "CI Watcher".to_owned(),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::Ci),
+            IntegrationsPage { app, overlay }
+            div { class: "section-label", "Models and voice" }
+            Group {
+                for page in [SettingsPage::Providers, SettingsPage::Local, SettingsPage::Voice, SettingsPage::Usage] {
+                    Row {
+                        key: "{page.title()}",
+                        label: page.title().to_owned(),
+                        sub: page.hint().to_owned(),
+                        end: RowEnd::Chevron,
+                        on_tap: move |_| nav.push(MenuRoute::Page(page)),
+                    }
+                }
             }
         }
     }
@@ -410,7 +525,7 @@ fn ToolsGroup(mut overlay: Signal<Overlay>) -> Element {
 /// localStorage key for the developer switch at the end of Settings.
 const DEV_PREF: &str = "mesa.developer";
 
-/// Paper colours the Settings cards cycle through.
+/// A small strip of colour distinguishes the Settings categories.
 const SETTINGS_TONES: [&str; 5] = [
     "tone-sage",
     "tone-butter",
@@ -424,27 +539,46 @@ const SETTINGS_TONES: [&str; 5] = [
 #[component]
 fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
+    let mut query = use_signal(String::new);
+    let needle = query.read().trim().to_lowercase();
+    let pages: Vec<_> = SettingsPage::ALL
+        .into_iter()
+        .chain(
+            SettingsPage::DETAILS
+                .into_iter()
+                .filter(|_| !needle.is_empty()),
+        )
+        .enumerate()
+        .filter(|(_, page)| page.matches(&needle))
+        .collect();
+    let show_dev = "developer tools diagnostics".contains(&needle);
     let mut developer = use_signal(|| bridge::pref(DEV_PREF).as_deref() == Some("1"));
     rsx! {
-        div { class: "page", style: "padding: 0;",
-            for (index, page) in SettingsPage::ALL.into_iter().enumerate() {
-                div {
-                    key: "{page.title()}",
-                    class: "settings-card {SETTINGS_TONES[index % SETTINGS_TONES.len()]}",
-                    ListRow {
-                        title: page.title().to_owned(),
-                        sub: page.hint().to_owned(),
-                        trailing: String::new(),
-                        busy: false,
-                        active: false,
-                        on_tap: move |_| {
-                            let mut route = nav.route;
-                            route.write().push(MenuRoute::Page(page));
-                        },
-                        on_long: move |_| {},
+        div { class: "page menu-index",
+            input {
+                class: "menu-filter",
+                r#type: "search",
+                aria_label: "Search settings",
+                placeholder: "Find a setting",
+                value: "{query}",
+                oninput: move |event| query.set(event.value()),
+            }
+            if pages.is_empty() && !show_dev {
+                p { class: "empty-note", role: "status", "No matching settings." }
+            }
+            Group { class: "settings-index".to_owned(),
+                for (index, page) in pages {
+                    div { key: "{page.title()}", class: "setting-entry {SETTINGS_TONES[index % SETTINGS_TONES.len()]}",
+                        Row {
+                            label: page.title().to_owned(),
+                            sub: page.hint().to_owned(),
+                            end: RowEnd::Chevron,
+                            on_tap: move |_| nav.push(MenuRoute::Page(page)),
+                        }
                     }
                 }
             }
+            if show_dev {
             div { class: "section-label", "Developer" }
             Group {
                 SwitchRow {
@@ -464,6 +598,7 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                         on_tap: move |_| overlay.set(Overlay::Diagnostics),
                     }
                 }
+            }
             }
         }
     }

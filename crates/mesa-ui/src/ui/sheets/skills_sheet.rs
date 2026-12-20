@@ -8,10 +8,10 @@ use mesa_proto::{ClientBody, SKILL_CATEGORIES};
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::kit::parts::Segmented;
 use crate::ui::kit::sheet::Sheet;
+use crate::ui::shell::nav::use_back_layer;
 use crate::ui::shell::overlay::Overlay;
-
-const TABS: [&str; 3] = ["Discover", "Installed", "+"];
 
 #[component]
 pub fn SkillsHubSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
@@ -24,15 +24,12 @@ pub fn SkillsHubSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
             title: "Skills Hub".to_string(),
             on_close: move |_| overlay.set(Overlay::None),
             div { class: "skills-sheet",
-                div { class: "pill-row skill-tabs",
-                    for (index, label) in TABS.into_iter().enumerate() {
-                        button {
-                            key: "{label}",
-                            class: if tab() == index { "level-pill on" } else { "level-pill" },
-                            r#type: "button",
-                            onclick: move |_| tab.set(index),
-                            if label == "Installed" { "{label} ({installed})" } else { "{label}" }
-                        }
+                div { class: "skill-tabs",
+                    Segmented {
+                        label: "Skills".to_owned(),
+                        options: vec!["Discover".to_owned(), format!("Installed ({installed})"), "Add".to_owned()],
+                        selected: tab(),
+                        on_select: move |index| tab.set(index),
                     }
                 }
                 if let Some(note) = skill_notice {
@@ -41,11 +38,12 @@ pub fn SkillsHubSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                         "{note.text}"
                     }
                 }
-                match tab() {
-                    0 => rsx! { DiscoverTab { app } },
-                    1 => rsx! { InstalledTab { app } },
-                    _ => rsx! { CreateTab {} },
+                div { class: "skill-pane", hidden: tab() != 0, DiscoverTab { app } }
+                if tab() == 1 {
+                    div { class: "skill-pane", InstalledTab { app } }
                 }
+                // Retain in-progress Markdown and import URLs when browsing.
+                div { class: "skill-pane", hidden: tab() != 2, CreateTab {} }
             }
         }
     }
@@ -78,18 +76,20 @@ fn DiscoverTab(app: Signal<AppModel>) -> Element {
     rsx! {
         div { class: "skill-discover",
             input {
-                class: "skill-search",
+                class: "menu-filter",
+                aria_label: "Search skills",
                 r#type: "search",
                 placeholder: "Search skills",
                 value: "{query()}",
                 oninput: move |event| query.set(event.value()),
             }
-            div { class: "pill-row",
+            div { class: "skill-categories", role: "group", aria_label: "Category",
                 for name in SKILL_CATEGORIES {
                     button {
                         key: "{name}",
                         class: if selected == name { "level-pill on" } else { "level-pill" },
                         r#type: "button",
+                        aria_pressed: (selected == name).to_string(),
                         onclick: move |_| category.set(name.to_owned()),
                         "{name}"
                     }
@@ -99,7 +99,7 @@ fn DiscoverTab(app: Signal<AppModel>) -> Element {
                 p { class: "mcp-detail", "No skills match this filter." }
             }
             for skill in rows {
-                div { class: "skill-row",
+                div { key: "{skill.slug}", class: "skill-row",
                     div { class: "skill-row-text",
                         strong { "{skill.name}" }
                         span { class: "skill-category", "{skill.category}" }
@@ -128,6 +128,8 @@ fn DiscoverTab(app: Signal<AppModel>) -> Element {
 fn InstalledTab(mut app: Signal<AppModel>) -> Element {
     let rows = app.read().skills.clone();
     let detail = app.read().skill_detail.clone();
+    let close = use_callback(move |()| app.write().skill_detail = None);
+    use_back_layer(detail.is_some(), close);
     let detail_view = detail.map(|detail| {
         let scripts = if detail.scripts.is_empty() {
             String::new()
@@ -143,12 +145,6 @@ fn InstalledTab(mut app: Signal<AppModel>) -> Element {
     });
     rsx! {
         div { class: "skill-installed",
-            if rows.is_empty() {
-                p { class: "mcp-detail", "No skills installed yet." }
-            }
-            for skill in rows {
-                SkillRowView { skill }
-            }
             if let Some((detail, scripts, references)) = detail_view {
                 div { class: "skill-detail",
                     div { class: "row",
@@ -156,8 +152,8 @@ fn InstalledTab(mut app: Signal<AppModel>) -> Element {
                         button {
                             class: "btn ghost",
                             r#type: "button",
-                            onclick: move |_| app.write().skill_detail = None,
-                            "Close"
+                            onclick: move |_| close.call(()),
+                            "Back to installed"
                         }
                     }
                     pre { class: "skill-md-pre", "{detail.raw_markdown}" }
@@ -167,6 +163,12 @@ fn InstalledTab(mut app: Signal<AppModel>) -> Element {
                     if !references.is_empty() {
                         p { class: "mcp-detail", "{references}" }
                     }
+                }
+            } else if rows.is_empty() {
+                p { class: "mcp-detail", "No skills installed yet." }
+            } else {
+                for skill in rows {
+                    SkillRowView { key: "{skill.slug}", skill }
                 }
             }
         }
@@ -180,6 +182,9 @@ fn SkillRowView(skill: mesa_proto::SkillSummary) -> Element {
     let update_slug = slug.clone();
     let remove_slug = slug.clone();
     let toggle_slug = slug.clone();
+    let mut removing = use_signal(|| false);
+    let cancel = use_callback(move |()| removing.set(false));
+    use_back_layer(removing(), cancel);
     let enabled = skill.enabled;
     let source = !skill.source_url.is_empty();
     rsx! {
@@ -194,40 +199,58 @@ fn SkillRowView(skill: mesa_proto::SkillSummary) -> Element {
                 }
                 p { class: "skill-description", "{skill.description}" }
             }
-            div { class: "skill-actions",
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::ToggleSkill {
-                        slug: toggle_slug.clone(), enabled: !enabled,
-                    }),
-                    if enabled { "Disable" } else { "Enable" }
-                }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::InspectSkill {
-                        slug: slug.clone(),
-                    }),
-                    "Inspect"
-                }
-                if source {
+            if removing() {
+                div { class: "skill-actions", role: "alert",
                     button {
                         class: "btn ghost",
                         r#type: "button",
-                        onclick: move |_| bridge::send_body(ClientBody::UpdateSkill {
-                            slug: update_slug.clone(),
-                        }),
-                        "Update"
+                        onclick: move |_| cancel.call(()),
+                        "Keep"
+                    }
+                    button {
+                        class: "btn danger",
+                        r#type: "button",
+                        onclick: move |_| {
+                            bridge::send_body(ClientBody::UninstallSkill { slug: remove_slug.clone() });
+                            cancel.call(());
+                        },
+                        "Confirm uninstall"
                     }
                 }
-                button {
-                    class: "btn danger",
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::UninstallSkill {
-                        slug: remove_slug.clone(),
-                    }),
-                    "Uninstall"
+            } else {
+                div { class: "skill-actions",
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::ToggleSkill {
+                            slug: toggle_slug.clone(), enabled: !enabled,
+                        }),
+                        if enabled { "Disable" } else { "Enable" }
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::InspectSkill {
+                            slug: slug.clone(),
+                        }),
+                        "Inspect"
+                    }
+                    if source {
+                        button {
+                            class: "btn ghost",
+                            r#type: "button",
+                            onclick: move |_| bridge::send_body(ClientBody::UpdateSkill {
+                                slug: update_slug.clone(),
+                            }),
+                            "Update"
+                        }
+                    }
+                    button {
+                        class: "btn danger",
+                        r#type: "button",
+                        onclick: move |_| removing.set(true),
+                        "Uninstall…"
+                    }
                 }
             }
         }
@@ -240,25 +263,14 @@ fn CreateTab() -> Element {
     let mut mode = use_signal(|| false);
     rsx! {
         div { class: "skill-create",
-            div { class: "pill-row",
-                button {
-                    class: if !mode() { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| mode.set(false),
-                    "Create custom"
-                }
-                button {
-                    class: if mode() { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| mode.set(true),
-                    "Import from URL"
-                }
+            Segmented {
+                label: "Add a skill".to_owned(),
+                options: vec!["Write a skill".to_owned(), "Import URL".to_owned()],
+                selected: usize::from(mode()),
+                on_select: move |index| mode.set(index == 1),
             }
-            if mode() {
-                ImportForm {}
-            } else {
-                CustomForm {}
-            }
+            div { hidden: !mode(), ImportForm {} }
+            div { hidden: mode(), CustomForm {} }
         }
     }
 }

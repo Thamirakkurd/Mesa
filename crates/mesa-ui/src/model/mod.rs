@@ -36,9 +36,7 @@ mod table;
 pub mod ui_draft;
 mod usage;
 pub use table::{seat_value, table_status_settled};
-#[cfg(test)]
-use usage::compact_tokens;
-pub use usage::{usage_bucket_line, usage_footer_text};
+pub use usage::{compact_tokens, usage_bucket_line, usage_footer_text};
 
 #[cfg(test)]
 mod tests;

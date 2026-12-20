@@ -179,8 +179,14 @@ pub fn Segmented(
     label: String,
     on_select: EventHandler<usize>,
 ) -> Element {
+    let count = options.len().max(1);
+    let index = selected.min(count - 1);
     rsx! {
-        div { class: "kit-seg", role: "tablist", aria_label: "{label}",
+        div {
+            class: "kit-seg",
+            role: "tablist",
+            aria_label: "{label}",
+            style: "--choices: {count}; --choice: {index};",
             for (index, text) in options.into_iter().enumerate() {
                 button {
                     key: "{index}",
@@ -215,20 +221,21 @@ pub fn EffortDots(count: usize, current: usize, on_pick: EventHandler<usize>) ->
     }
 }
 
-/// The sheet header for pages inside a sheet: back arrow or ✕ on the left,
-/// centred title, and an optional black ✓ on the right.
+/// Back leads on nested pages. The trailing close button exits the whole sheet.
 #[component]
 pub fn PageHead(
     title: String,
     back: bool,
     confirm: bool,
     on_close: EventHandler<()>,
+    on_dismiss: EventHandler<()>,
     on_confirm: EventHandler<()>,
 ) -> Element {
     rsx! {
         div { class: "sheet-head",
             button {
-                class: "icon-btn sheet-close",
+                class: if back { "icon-btn sheet-close sheet-back" } else { "icon-btn sheet-close" },
+                aria_label: if back { "Back" } else { "Close" },
                 r#type: "button",
                 title: if back { "Back" } else { "Close" },
                 onclick: move |_| on_close.call(()),
@@ -245,6 +252,14 @@ pub fn PageHead(
                     title: "Apply",
                     onclick: move |_| on_confirm.call(()),
                     Icon { name: IconName::Check, size: 20 }
+                }
+            } else if back {
+                button {
+                    class: "icon-btn sheet-dismiss",
+                    r#type: "button",
+                    aria_label: "Close",
+                    onclick: move |_| on_dismiss.call(()),
+                    Icon { name: IconName::Close, size: 22 }
                 }
             } else {
                 span { class: "sheet-head-gap" }

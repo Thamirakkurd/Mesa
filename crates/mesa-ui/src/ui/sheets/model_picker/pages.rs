@@ -157,14 +157,36 @@ pub fn ProviderModelsPage(
     overlay: Signal<Overlay>,
     provider_id: String,
 ) -> Element {
-    let rows = pick_groups(&app.read())
+    let mut query = use_signal(String::new);
+    let mut rows = pick_groups(&app.read())
         .into_iter()
         .find(|group| group.provider_id == provider_id)
         .map(|group| group.rows)
         .unwrap_or_default();
+    let searchable = rows.len() > 6;
+    let needle = query.read().trim().to_lowercase();
+    if searchable && !needle.is_empty() {
+        rows.retain(|row| {
+            row.label.to_lowercase().contains(&needle)
+                || row.slug.to_lowercase().contains(&needle)
+                || row.sub.to_lowercase().contains(&needle)
+        });
+    }
     rsx! {
         div { class: "kit-page",
-            if rows.is_empty() {
+            if searchable {
+                input {
+                    class: "menu-filter",
+                    r#type: "search",
+                    aria_label: "Search models",
+                    placeholder: "Find a model",
+                    value: "{query}",
+                    oninput: move |event| query.set(event.value()),
+                }
+            }
+            if searchable && rows.is_empty() {
+                p { class: "kit-note", role: "status", "No matching models." }
+            } else if rows.is_empty() {
                 p { class: "kit-note", "No models available for this provider yet." }
             } else {
                 div { class: "kit-spacer" }

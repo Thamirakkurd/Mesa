@@ -12,6 +12,7 @@ use mesa_proto::{ClientBody, LocalLlmStatus, LOCAL_MODEL_PRESETS};
 use crate::bridge;
 use crate::format::format_size;
 use crate::model::AppModel;
+use crate::ui::kit::parts::Segmented;
 
 /// Context sizes offered by the runtime (`-c` ladder).
 const CTX_CHOICES: [u32; 3] = [4096, 8192, 16384];
@@ -20,7 +21,8 @@ const CTX_CHOICES: [u32; 3] = [4096, 8192, 16384];
 pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
     let status: LocalLlmStatus = app.read().local_llm.clone();
     let mut ctx = use_signal(|| status.ctx.max(4096));
-    let pending_delete = use_signal(String::new);
+    let mut pending_delete = use_signal(String::new);
+    let mut tab = use_signal(|| 0usize);
     // Refresh the scan when the card mounts so sizes/install state are live.
     use_effect(move || {
         bridge::send_body(ClientBody::LocalLlmRefresh);
@@ -54,8 +56,7 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
         "Not installed · Local · $0"
     };
     rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Local GGUF (llama.cpp)" }
+        div { class: "menu-group local-models",
             div { class: "row",
                 span {
                     class: if running { "status-badge ok" } else { "status-badge" },
@@ -97,33 +98,6 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
             if !status.last_error.is_empty() {
                 p { class: "field-warn", "Last error: {status.last_error}" }
             }
-            div { class: "row",
-                span { class: "menu-note", "Context" }
-                for choice in CTX_CHOICES {
-                    button {
-                        key: "{choice}",
-                        class: if *ctx.read() == choice { "level-pill on" } else { "level-pill" },
-                        r#type: "button",
-                        onclick: {
-                            let s = status.clone();
-                            move |_| {
-                                ctx.set(choice);
-                                send_local_settings(
-                                    choice,
-                                    s.threads,
-                                    s.threads_batch,
-                                    s.flash_attn,
-                                    s.cache_reuse,
-                                    s.idle_minutes,
-                                    s.tool_calling.clone(),
-                                );
-                            }
-                        },
-                        "{choice / 1024}K"
-                    }
-                }
-            }
-            LocalLlmTuning { status: status.clone(), ctx }
             if running {
                 div { class: "row",
                     span { class: "status-badge ok", "{status.model} · {status.ctx / 1024}K ctx" }
@@ -135,13 +109,50 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
                     }
                 }
             }
-            LocalLlmModels { status, ctx, pending_delete }
-            LocalLlmDownloads { downloading }
-            p { class: "menu-note",
-                "Downloads resume after interruptions. The local provider \
-                 appears in Chat, Orchestrator roles and Table seats once a \
-                 model is installed; the server stops itself after \
-                 10 minutes idle."
+            Segmented {
+                label: "Local models".to_owned(),
+                options: vec!["On device".to_owned(), "Download".to_owned(), "Tuning".to_owned()],
+                selected: tab(),
+                on_select: move |index| {
+                    pending_delete.set(String::new());
+                    tab.set(index);
+                },
+            }
+            div { class: "local-tab", hidden: tab() != 0,
+                LocalLlmModels { status: status.clone(), ctx, pending_delete }
+            }
+            div { class: "local-tab", hidden: tab() != 1,
+                LocalLlmDownloads { downloading }
+                p { class: "menu-note", "Downloads can resume after an interruption." }
+            }
+            div { class: "local-tab local-tuning", hidden: tab() != 2,
+                div { class: "row",
+                    span { class: "menu-note", "Context" }
+                    for choice in CTX_CHOICES {
+                        button {
+                            key: "{choice}",
+                            class: if *ctx.read() == choice { "level-pill on" } else { "level-pill" },
+                            r#type: "button",
+                            onclick: {
+                                let s = status.clone();
+                                move |_| {
+                                    ctx.set(choice);
+                                    send_local_settings(
+                                        choice,
+                                        s.threads,
+                                        s.threads_batch,
+                                        s.flash_attn,
+                                        s.cache_reuse,
+                                        s.idle_minutes,
+                                        s.tool_calling.clone(),
+                                    );
+                                }
+                            },
+                            "{choice / 1024}K"
+                        }
+                    }
+                }
+                LocalLlmTuning { status: status.clone(), ctx }
             }
         }
     }
@@ -163,7 +174,7 @@ fn LocalLlmModels(
             p { class: "menu-note", "No .gguf model yet — import one or download a preset." }
         }
         for model in status.models.iter() {
-            div { class: "row", key: "{model.name}",
+            div { class: "row model-file", key: "{model.name}",
                 span { class: "mcp-settings-label", "{model.name}" }
                 span { class: "status-badge", "{format_size(model.size_bytes)}" }
                 if running && status.model == model.name {
@@ -236,7 +247,7 @@ fn LocalLlmDownloads(downloading: bool) -> Element {
             p { class: "menu-note", "A download is already in progress — wait for it to finish." }
         }
         for preset in LOCAL_MODEL_PRESETS {
-            div { class: "row", key: "{preset.id}",
+            div { class: "row model-file", key: "{preset.id}",
                 span { class: "mcp-settings-label", "{preset.label}" }
                 span { class: "status-badge", "~{preset.approx_size_mb} MB" }
                 button {

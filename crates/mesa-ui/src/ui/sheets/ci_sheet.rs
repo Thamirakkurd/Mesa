@@ -53,6 +53,7 @@ pub fn CiSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                 div { class: "ci-controls",
                     input {
                         class: "text-input",
+                        aria_label: "Repository owner and name",
                         r#type: "text",
                         placeholder: "owner/repo",
                         value: "{repo}",
@@ -60,31 +61,36 @@ pub fn CiSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                     }
                     button {
                         class: "btn primary",
+                        disabled: repo.read().trim().is_empty(),
                         r#type: "button",
                         onclick: move |_| bridge::send_body(ClientBody::WatchCi {
                             enabled: true,
-                            repository: repo.read().clone(),
+                            repository: repo.read().trim().to_owned(),
                         }),
                         "Watch"
                     }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| bridge::send_body(ClientBody::WatchCi {
-                            enabled: false,
-                            repository: String::new(),
-                        }),
-                        "Stop"
-                    }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| bridge::send_body(ClientBody::CheckCi),
-                        "Refresh"
+                }
+                if status.watching {
+                    div { class: "ci-controls",
+                        button {
+                            class: "btn ghost",
+                            r#type: "button",
+                            onclick: move |_| bridge::send_body(ClientBody::WatchCi {
+                                enabled: false,
+                                repository: String::new(),
+                            }),
+                            "Stop"
+                        }
+                        button {
+                            class: "btn ghost",
+                            r#type: "button",
+                            onclick: move |_| bridge::send_body(ClientBody::CheckCi),
+                            "Refresh"
+                        }
                     }
                 }
-                p { class: "menu-note",
-                    if status.watching { "Watching every 60 seconds." } else { "Not watching." }
+                p { class: "menu-note", role: "status",
+                    if status.watching { "Checking every 60 seconds." } else { "Choose a repository to follow its GitHub Actions runs." }
                 }
                 if !status.error.is_empty() {
                     p { class: "field-warn", "{status.error}" }

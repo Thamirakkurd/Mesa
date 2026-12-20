@@ -13,7 +13,7 @@ use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{Group, PageHead, Row, RowEnd, Segmented, SwitchRow};
-use crate::ui::shell::nav::use_back_layer;
+use crate::ui::shell::nav::{use_back_layer, Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
 use self::pickers::{capture_label, Choices, Models};
@@ -46,6 +46,8 @@ enum Page {
     Home,
     Engine,
     Model,
+    Provider,
+    Preferences,
     Capture,
     History,
     Workflows,
@@ -57,14 +59,27 @@ impl Page {
             Self::Home => "Mesa Assistant",
             Self::Engine => "Choose engine",
             Self::Model => "Planner model",
+            Self::Provider => "Choose model",
+            Self::Preferences => "Voice & safety",
             Self::Capture => "Screen capture",
             Self::History => "Recent activity",
             Self::Workflows => "Workflows",
         }
     }
 
+    fn parent(self) -> Self {
+        match self {
+            Self::Provider => Self::Model,
+            _ => Self::Home,
+        }
+    }
+
     fn visible(self, running: bool, confirming: bool) -> Self {
-        if confirming || (running && matches!(self, Self::Engine | Self::Capture | Self::Model)) {
+        let setup = matches!(
+            self,
+            Self::Engine | Self::Capture | Self::Model | Self::Provider
+        );
+        if confirming || (running && setup) {
             Self::Home
         } else {
             self
@@ -74,13 +89,19 @@ impl Page {
 
 #[component]
 pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let nav = use_context::<Nav>();
     let mut page = use_signal(Page::default);
+    let mut provider = use_signal(String::new);
     use_effect(move || bridge::send_body(ClientBody::ListAssistantWorkflows));
     let running = app.read().assistant.status.running;
     let confirm = app.read().assistant.confirm.clone();
     let current = page().visible(running, confirm.is_some());
     let home = current == Page::Home;
-    let back = use_callback(move |()| page.set(Page::Home));
+    let home_page = use_callback(move |()| page.set(Page::Home));
+    let back = use_callback(move |()| {
+        let parent = page.peek().parent();
+        page.set(parent);
+    });
     use_back_layer(!home, back);
     // A dock-initiated run or a review may interrupt a picker. Do not reopen
     // that picker automatically after the review or a later stop.
@@ -110,10 +131,11 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                 on_close: move |_| {
                     if home {
                         overlay.set(Overlay::None);
-                    } else {
+                    } else if !nav.pop_layer() {
                         back.call(());
                     }
                 },
+                on_dismiss: move |_| overlay.set(Overlay::None),
                 on_confirm: move |_| {},
             }
             if home || running {
@@ -125,9 +147,21 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                 } else {
                     match current {
                         Page::Home => rsx! { Home { app, page } },
-                        Page::Model => rsx! { Models { app, overlay, back } },
+                        Page::Model | Page::Provider => rsx! {
+                            Models {
+                                app,
+                                overlay,
+                                scope: if current == Page::Provider { provider() } else { String::new() },
+                                browse: move |id| {
+                                    provider.set(id);
+                                    page.set(Page::Provider);
+                                },
+                                done: home_page,
+                            }
+                        },
+                        Page::Preferences => rsx! { Preferences { app, overlay } },
                         Page::Engine | Page::Capture => rsx! { Choices { app, current, back } },
-                        Page::History => rsx! { Transcript { app, compact: false } },
+                        Page::History => rsx! { Transcript { app, compact: false, home_page } },
                         Page::Workflows => rsx! { Workflows { app } },
                     }
                 }
@@ -236,7 +270,7 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 p { class: "assistant-caption", "Waiting for the assistant to be ready." }
             }
             if history_count > 0 {
-                Transcript { app, compact: true }
+                Transcript { app, compact: true, home_page: move |_| page.set(Page::Home) }
             } else if state.input_enabled {
                 p { class: "assistant-caption",
                     "Type a task or tap the microphone to talk. Hold the floating button to stop."
@@ -248,56 +282,131 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             }
             Setup { app, page }
         }
-        Group {
-            if settings.backend == AssistantBackendKind::GeminiLiveDuplex1 {
-                div { class: "kit-row static", "Spoken replies are always on in duplex mode." }
-            } else {
-                SwitchRow {
-                    label: "Spoken replies".to_owned(),
-                    on: settings.spoken_replies,
-                    on_toggle: move |_| {
-                        update_settings(app, |s| s.spoken_replies = !s.spoken_replies);
-                    },
+        if running {
+            Group {
+                VoiceSwitch { app }
+                PreferencesLink { app, page }
+            }
+            p { class: "assistant-caption",
+                "Stop to change the mode, engine, capture or approval settings."
+            }
+        }
+        div { class: "assistant-library",
+            button {
+                r#type: "button",
+                onclick: move |_| page.set(Page::History),
+                strong { "Recent activity" }
+                span { class: "assistant-caption",
+                    if history_count == 0 { "No activity yet" }
+                    else if history_count == 1 { "1 entry" }
+                    else { "{history_count} entries" }
                 }
             }
-            if !running {
+            button {
+                r#type: "button",
+                onclick: move |_| page.set(Page::Workflows),
+                strong { "Workflows" }
+                span { class: "assistant-caption",
+                    if state.workflow_saveable { "Save last task" }
+                    else { "{workflow_count} saved" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn PreferencesLink(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
+    let model = app.read();
+    let settings = &model.assistant.settings;
+    let spoken =
+        settings.spoken_replies || settings.backend == AssistantBackendKind::GeminiLiveDuplex1;
+    let voice = if spoken {
+        "Spoken replies"
+    } else {
+        "Text replies"
+    };
+    let safety = if settings.confirmations {
+        "Ask before risky actions"
+    } else {
+        "Confirmations off"
+    };
+    rsx! {
+        Row {
+            label: "Voice & safety".to_owned(),
+            sub: format!("{voice} · {safety}"),
+            end: RowEnd::Chevron,
+            on_tap: move |_| page.set(Page::Preferences),
+        }
+    }
+}
+
+#[component]
+fn VoiceSwitch(app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let settings = &model.assistant.settings;
+    rsx! {
+        if settings.backend == AssistantBackendKind::GeminiLiveDuplex1 {
+            div { class: "kit-row static", "Spoken replies are always on in duplex mode." }
+        } else {
+            SwitchRow {
+                label: "Spoken replies".to_owned(),
+                on: settings.spoken_replies,
+                on_toggle: move |_| {
+                    update_settings(app, |s| s.spoken_replies = !s.spoken_replies);
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn Preferences(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let nav = use_context::<Nav>();
+    let model = app.read();
+    let state = &model.assistant;
+    let settings = &state.settings;
+    let providers = settings.disclosed_providers.join(", ");
+    rsx! {
+        Group {
+            VoiceSwitch { app }
+            if !state.status.running {
                 SwitchRow {
                     label: "Ask before risky actions".to_owned(),
+                    sub: "Pause for your approval before proceeding.".to_owned(),
                     on: settings.confirmations,
                     on_toggle: move |_| {
                         update_settings(app, |s| s.confirmations = !s.confirmations);
                     },
                 }
+            } else {
+                div { class: "kit-row static", "Stop the session to change confirmations." }
             }
         }
-        if running {
+        div { class: "assistant-disclosure",
+            strong { "Screen and microphone" }
+            p { "Mesa can see your screen and hear your microphone during a session. Avoid entering secrets." }
             p { class: "assistant-caption",
-                "Stop to change the mode, engine, capture or approval settings."
+                if providers.is_empty() { "No providers approved yet." }
+                else { "Previously approved providers · {providers}" }
             }
         }
-        if workflow_count > 0 || state.workflow_saveable || history_count > 0 {
-            Group {
-                if history_count > 0 {
-                    Row {
-                        label: "Recent activity".to_owned(),
-                        value: history_count.to_string(),
-                        end: RowEnd::Chevron,
-                        on_tap: move |_| page.set(Page::History),
-                    }
-                }
-                if workflow_count > 0 || state.workflow_saveable {
-                    Row {
-                        label: "Workflows".to_owned(),
-                        value: if state.workflow_saveable {
-                            "Save last task".to_owned()
-                        } else {
-                            workflow_count.to_string()
-                        },
-                        end: RowEnd::Chevron,
-                        on_tap: move |_| page.set(Page::Workflows),
-                    }
+        Group {
+            for page in [SettingsPage::VoiceInput, SettingsPage::VoiceOutput, SettingsPage::PhoneControl] {
+                Row {
+                    key: "{page.title()}",
+                    label: page.title().to_owned(),
+                    sub: page.hint().to_owned(),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| {
+                        overlay.set(Overlay::None);
+                        nav.open_settings(app, page);
+                    },
                 }
             }
+        }
+        p { class: "assistant-caption",
+            "These links open Mesa settings. A running session stays active."
         }
     }
 }
@@ -360,8 +469,8 @@ fn mode_name(mode: AssistantMode) -> &'static str {
 
 fn mode_hint(mode: AssistantMode) -> &'static str {
     match mode {
-        AssistantMode::Guide => "Explains what’s on screen and points out where to tap.",
-        AssistantMode::DryRun => "Shows the planned steps without controlling your phone.",
+        AssistantMode::Guide => "Explains the screen and shows where to tap.",
+        AssistantMode::DryRun => "Previews each step without taking action.",
         AssistantMode::Act => "Can tap, type and navigate on your phone.",
     }
 }
@@ -381,7 +490,7 @@ fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
         format!("{} · {}", settings.provider_id, settings.model_id)
     };
     rsx! {
-        div { class: "assistant-modes", "data-index": "{index}",
+        div { class: "assistant-modes",
             Segmented {
                 options: MODES.iter().map(|m| mode_name(*m).to_owned()).collect::<Vec<_>>(),
                 selected: index,
@@ -392,7 +501,16 @@ fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                     }
                 },
             }
-            p { key: "{index}", class: "assistant-caption", role: "status", "{mode_hint(mode)}" }
+            div { class: "mode-hints", role: "status",
+                for candidate in MODES {
+                    p {
+                        key: "{candidate:?}",
+                        class: "assistant-caption",
+                        aria_hidden: (mode != candidate).to_string(),
+                        "{mode_hint(candidate)}"
+                    }
+                }
+            }
         }
         Group {
             Row {
@@ -415,6 +533,7 @@ fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 end: RowEnd::Chevron,
                 on_tap: move |_| page.set(Page::Capture),
             }
+            PreferencesLink { app, page }
         }
     }
 }
@@ -514,17 +633,61 @@ fn Review(card: AssistantConfirmPrompt) -> Element {
     }
 }
 
+fn activity_matches(role: &str, text: &str, filter: usize, needle: &str) -> bool {
+    let dialogue = matches!(role, "user" | "assistant");
+    let include = match filter {
+        1 => dialogue,
+        2 => !dialogue,
+        _ => true,
+    };
+    include && (needle.is_empty() || text.to_lowercase().contains(needle))
+}
+
 #[component]
-fn Transcript(app: Signal<AppModel>, compact: bool) -> Element {
+fn Transcript(mut app: Signal<AppModel>, compact: bool, home_page: EventHandler<()>) -> Element {
+    let mut query = use_signal(String::new);
+    let mut filter = use_signal(|| 0usize);
     let model = app.read();
-    let entries = &model.assistant.transcript;
+    let state = &model.assistant;
+    let entries = &state.transcript;
+    let needle = query.read().trim().to_lowercase();
     let limit = if compact { 2 } else { entries.len() };
+    let results: Vec<_> = entries
+        .iter()
+        .rev()
+        .filter(|(role, text)| activity_matches(role, text, filter(), &needle))
+        .take(limit)
+        .collect();
+    let can_reuse = !compact && state.input_enabled && state.task_draft.is_empty();
     rsx! {
-        div { class: if compact { "assistant-transcript compact" } else { "assistant-transcript" },
-            if !compact {
-                p { class: "assistant-caption", "Newest first · Up to 50 entries" }
+        if !compact && !entries.is_empty() {
+            div { class: "activity-filter",
+                input {
+                    class: "menu-filter",
+                    aria_label: "Search recent activity",
+                    r#type: "search",
+                    placeholder: "Search recent activity",
+                    value: "{query}",
+                    oninput: move |event| query.set(event.value()),
+                }
+                Segmented {
+                    label: "Activity type".to_owned(),
+                    options: vec!["All".to_owned(), "Dialogue".to_owned(), "Events".to_owned()],
+                    selected: filter(),
+                    on_select: move |index| filter.set(index),
+                }
             }
-            for (role, text) in entries.iter().rev().take(limit) {
+            p { class: "assistant-caption", role: "status",
+                "{results.len()} of {entries.len()} · Newest first"
+            }
+        }
+        div { class: if compact { "assistant-transcript compact" } else { "assistant-transcript" },
+            if entries.is_empty() {
+                p { class: "assistant-caption", "Your last 50 messages and actions will appear here." }
+            } else if results.is_empty() {
+                p { class: "assistant-caption", "No entries match these filters." }
+            }
+            for (role, text) in results {
                 div {
                     class: match role.as_str() {
                         "user" => "assistant-msg role-user",
@@ -539,6 +702,25 @@ fn Transcript(app: Signal<AppModel>, compact: bool) -> Element {
                         }
                     }
                     p { dir: "auto", "{text}" }
+                    if can_reuse && role == "user" {
+                        button {
+                            class: "btn",
+                            r#type: "button",
+                            onclick: {
+                                let task = text.clone();
+                                move |_| {
+                                    let mut model = app.write();
+                                    let assistant = &mut model.assistant;
+                                    if assistant.input_enabled && assistant.task_draft.is_empty() && assistant.confirm.is_none() {
+                                        assistant.task_draft.clone_from(&task);
+                                        drop(model);
+                                        home_page.call(());
+                                    }
+                                }
+                            },
+                            "Use as draft"
+                        }
+                    }
                 }
             }
         }
@@ -581,14 +763,26 @@ mod tests {
     #[test]
     fn configuration_pages_close_on_start_and_reviews_take_priority() {
         assert_eq!(Page::default(), Page::Home);
-        for page in [Page::Model, Page::Engine, Page::Capture] {
+        assert_eq!(Page::Provider.parent(), Page::Model);
+        assert_eq!(Page::Model.parent(), Page::Home);
+        for page in [Page::Model, Page::Provider, Page::Engine, Page::Capture] {
             assert_eq!(page.visible(false, false), page);
             assert_eq!(page.visible(true, false), Page::Home);
         }
-        for page in [Page::History, Page::Workflows] {
+        for page in [Page::History, Page::Workflows, Page::Preferences] {
             assert_eq!(page.visible(true, false), page);
             assert_eq!(page.visible(true, true), Page::Home);
         }
+    }
+
+    #[test]
+    fn activity_filters_keep_dialogue_and_events_separate() {
+        assert!(activity_matches("user", "Open Maps", 1, "maps"));
+        assert!(activity_matches("assistant", "Done", 1, ""));
+        assert!(!activity_matches("user", "Open Maps", 2, ""));
+        assert!(!activity_matches("system", "Approved", 1, ""));
+        assert!(activity_matches("action", "Approved", 2, "approve"));
+        assert!(!activity_matches("action", "Approved", 0, "failed"));
     }
 
     #[test]

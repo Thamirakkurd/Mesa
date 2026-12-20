@@ -11,11 +11,10 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, RowTone, SwitchRow};
-use crate::ui::menu::harness::HarnessCard;
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, RowTone, Segmented, SwitchRow};
 use crate::ui::menu::local_llm_card::LocalLlmCard;
 use crate::ui::menu::updates::UpdatesCard;
-use crate::ui::shell::nav::SettingsPage;
+use crate::ui::shell::nav::{MenuRoute, Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
 /// One Settings page: the panels that used to share a single long sheet,
@@ -35,11 +34,38 @@ pub fn SettingsPageBody(
                 SettingsPage::Agent => rsx! {
                     ApprovalsPanel { app }
                     AutoCommitPanel { auto_commit }
-                    QuotaSaverPanel { app }
-                    QuotaHistoryPanel { app }
+                    Group {
+                        SettingsLink { page: SettingsPage::Quota }
+                        SettingsLink { page: SettingsPage::QuotaHistory }
+                    }
                 },
                 SettingsPage::PhoneControl => rsx! { ShizukuPanel { app } },
-                SettingsPage::Voice => rsx! { VoicePanel { app } },
+                SettingsPage::Voice => rsx! {
+                    Group {
+                        SettingsLink {
+                            page: SettingsPage::VoiceInput,
+                            summary: if app.read().voice_engine_is_whisper() {
+                                "Local Whisper".to_owned()
+                            } else {
+                                "Android Speech".to_owned()
+                            },
+                        }
+                        SettingsLink {
+                            page: SettingsPage::VoiceOutput,
+                            summary: if app.read().tts_engine.eq_ignore_ascii_case("neural") {
+                                format!("Local voice · {}", app.read().tts_voice)
+                            } else {
+                                "Android TTS".to_owned()
+                            },
+                        }
+                    }
+                },
+                SettingsPage::VoiceInput | SettingsPage::VoiceOutput => rsx! {
+                    VoicePanel { app, input: page == SettingsPage::VoiceInput }
+                },
+                SettingsPage::Local => rsx! { LocalLlmCard { app } },
+                SettingsPage::Quota => rsx! { QuotaSaverPanel { app } },
+                SettingsPage::QuotaHistory => rsx! { QuotaHistoryPanel { app } },
                 SettingsPage::Usage => rsx! { UsagePanel { app } },
                 SettingsPage::Integrations => rsx! { IntegrationsPage { app, overlay } },
                 SettingsPage::Updates => rsx! { UpdatesCard { app } },
@@ -103,31 +129,83 @@ fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
     }
 }
 
-/// API keys, the local model and the three CLI harnesses.
+#[component]
+fn SettingsLink(page: SettingsPage, #[props(default)] summary: String) -> Element {
+    let nav = use_context::<Nav>();
+    rsx! {
+        Row {
+            label: page.title().to_owned(),
+            sub: if summary.is_empty() { page.hint().to_owned() } else { summary },
+            end: RowEnd::Chevron,
+            on_tap: move |_| nav.push(MenuRoute::Page(page)),
+        }
+    }
+}
+
+/// Only mount a password field for the provider the user chose.
 #[component]
 fn ProvidersPage(app: Signal<AppModel>) -> Element {
-    let providers = app.read().providers.clone();
-    let notice = app.read().notice.clone();
+    use mesa_proto::HarnessId;
+    let nav = use_context::<Nav>();
+    let model = app.read();
+    let local = &model.local_llm;
+    let local_label = if local.running {
+        format!("Running · {}", local.model)
+    } else if local.installed {
+        format!("{} on device · Downloads and tuning", local.models.len())
+    } else {
+        "Install llama.cpp or import a GGUF file".to_owned()
+    };
+    let notice = model.notice.clone();
     rsx! {
-        p { class: "menu-group-title",
-            "Keys are stored in AndroidKeyStore — never in SQLite or WebView storage."
+        Group {
+            SettingsLink { page: SettingsPage::Local, summary: local_label }
         }
-        for info in providers {
-            if info.config.provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID {
-                ProviderEditor {
-                    key: "{info.config.provider_id}",
-                    info,
+        FieldLabel { text: "API providers".to_owned() }
+        Group {
+            for info in &model.providers {
+                if info.config.provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+                    Row {
+                        key: "{info.config.provider_id}",
+                        label: info.config.display_name.clone(),
+                        sub: if !info.config.enabled {
+                            "Disabled".to_owned()
+                        } else if !info.has_api_key {
+                            "No API key".to_owned()
+                        } else if info.config.default_model.is_empty() {
+                            "Key saved".to_owned()
+                        } else {
+                            format!("Key saved · {}", info.config.default_model)
+                        },
+                        end: RowEnd::Chevron,
+                        on_tap: {
+                            let id = info.config.provider_id.clone();
+                            move |_| nav.push(MenuRoute::Provider(id.clone()))
+                        },
+                    }
                 }
             }
         }
-        LocalLlmCard { app }
-        h3 { class: "menu-group-title", "CLI Harnesses (In-App)" }
-        p { class: "menu-group-title",
-            "Official agy, claude and dsh binaries run inside Ubuntu PRoot."
+        p { class: "kit-note", "Mesa stores keys in AndroidKeyStore." }
+        FieldLabel { text: "Command line · Ubuntu".to_owned() }
+        Group {
+            for (id, name) in [
+                (HarnessId::Agy, "Antigravity"),
+                (HarnessId::Claude, "Claude Code"),
+                (HarnessId::Deepseek, "DeepSeek"),
+            ] {
+                Row {
+                    key: "{id.as_str()}",
+                    label: name.to_owned(),
+                    sub: model.harnesses.get(&id).map_or_else(
+                        || "Set up".to_owned(),
+                        |info| format!("{} · {}", id.as_str(), info.state.as_str()),
+                    ),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| nav.push(MenuRoute::Harness(id)),
+                }
+            }
         }
-        HarnessCard { app, id: mesa_proto::HarnessId::Agy }
-        HarnessCard { app, id: mesa_proto::HarnessId::Claude }
-        HarnessCard { app, id: mesa_proto::HarnessId::Deepseek }
         if let Some(models_notice) = notice.as_ref().filter(|n| n.scope == "models") {
             span {
                 class: if models_notice.ok { "status-badge ok" } else { "field-warn" },
@@ -139,7 +217,7 @@ fn ProvidersPage(app: Signal<AppModel>) -> Element {
 
 /// MCP servers, Skills Hub, developer tools and backup: each opens its sheet.
 #[component]
-fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+pub(super) fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let mcp_active = app.read().enabled_mcp_count();
     let skills_count = app.read().skills.iter().filter(|row| row.enabled).count();
     let dev_installed = app
@@ -571,7 +649,7 @@ fn PilotSelfTestView(app: Signal<AppModel>) -> Element {
 /// "Not installed" with the guest install action until the daemon's probe
 /// finds it.
 #[component]
-fn VoicePanel(app: Signal<AppModel>) -> Element {
+fn VoicePanel(app: Signal<AppModel>, input: bool) -> Element {
     let available = app.read().voice_whisper_available;
     let installing = app.read().voice_whisper_installing;
     let selected_model = {
@@ -670,66 +748,106 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
         .cloned()
         .collect();
     rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Voice Input (STT)" }
-            Group {
-                Row {
-                    label: "Android Speech".to_owned(),
-                    sub: if whisper {
-                        "Instant device recognizer".to_owned()
-                    } else {
-                        "Active · instant device recognizer".to_owned()
-                    },
-                    end: if whisper { RowEnd::None } else { RowEnd::Check },
-                    on_tap: move |_| app.write().set_voice_engine("speech"),
-                }
-                Row {
-                    label: "Local Whisper".to_owned(),
-                    sub: if installing {
-                        "Installing whisper-server / model…".to_owned()
-                    } else if !available {
-                        "Not installed".to_owned()
-                    } else if whisper {
-                        format!("Active · {selected_label} (persistent server)")
-                    } else {
-                        format!("Installed · {selected_label} in the Ubuntu guest")
-                    },
-                    end: if whisper { RowEnd::Check } else { RowEnd::None },
-                    on_tap: move |_| {
-                        if available {
-                            app.write().set_voice_engine("whisper");
-                        }
-                    },
-                }
-            }
-            div { class: "menu-group-title", "Whisper Models" }
-            Group {
-                for (id, label, desc) in models {
-                    {
-                        let id_owned = id.to_owned();
-                        let id_del = id.to_owned();
-                        let is_selected = selected_model == id;
-                        let is_installed = installed_models.iter().any(|item| item == id);
-                        let sub = if is_installed && is_selected {
-                            format!("{desc} · active")
-                        } else if is_installed {
-                            format!("{desc} · installed")
+        div { class: "voice-options",
+            if input {
+                FieldLabel { text: "Recognition engine".to_owned() }
+                Group {
+                    Row {
+                        label: "Android Speech".to_owned(),
+                        sub: if whisper {
+                            "Instant device recognizer".to_owned()
                         } else {
-                            format!("{desc} · not downloaded")
-                        };
-                        rsx! {
-                            div { key: "{id}",
-                                Row {
-                                    label: label.to_owned(),
-                                    sub,
-                                    end: if is_selected { RowEnd::Check } else { RowEnd::None },
-                                    on_tap: move |_| {
-                                        bridge::send_body(ClientBody::SetWhisperModel {
-                                            model: id_owned.clone(),
-                                        });
-                                    },
+                            "Active · instant device recognizer".to_owned()
+                        },
+                        end: if whisper { RowEnd::None } else { RowEnd::Check },
+                        on_tap: move |_| app.write().set_voice_engine("speech"),
+                    }
+                    Row {
+                        label: "Local Whisper".to_owned(),
+                        tone: if available { RowTone::Normal } else { RowTone::Dim },
+                        sub: if installing {
+                            "Installing whisper-server / model…".to_owned()
+                        } else if !available {
+                            "Install a model below to enable".to_owned()
+                        } else if whisper {
+                            format!("Active · {selected_label} (persistent server)")
+                        } else {
+                            format!("Installed · {selected_label} in the Ubuntu guest")
+                        },
+                        end: if whisper { RowEnd::Check } else { RowEnd::None },
+                        on_tap: move |_| {
+                            if available {
+                                app.write().set_voice_engine("whisper");
+                            }
+                        },
+                    }
+                }
+                FieldLabel { text: "Whisper models".to_owned() }
+                Group {
+                    for (id, label, desc) in models {
+                        {
+                            let id_owned = id.to_owned();
+                            let id_del = id.to_owned();
+                            let is_selected = selected_model == id;
+                            let is_installed = installed_models.iter().any(|item| item == id);
+                            let sub = if is_installed && is_selected {
+                                format!("{desc} · active")
+                            } else if is_installed {
+                                format!("{desc} · installed")
+                            } else {
+                                format!("{desc} · not downloaded")
+                            };
+                            rsx! {
+                                div { key: "{id}", class: "voice-choice",
+                                    Row {
+                                        label: label.to_owned(),
+                                        sub,
+                                        end: if is_selected { RowEnd::Check } else { RowEnd::None },
+                                        on_tap: move |_| {
+                                            bridge::send_body(ClientBody::SetWhisperModel {
+                                                model: id_owned.clone(),
+                                            });
+                                        },
+                                    }
+                                    if is_installed {
+                                        div { class: "row",
+                                            button {
+                                                class: "btn ghost",
+                                                r#type: "button",
+                                                onclick: move |_| bridge::send_body(
+                                                    ClientBody::DeleteWhisperModel {
+                                                        model: id_del.clone(),
+                                                    },
+                                                ),
+                                                "Remove"
+                                            }
+                                        }
+                                    }
                                 }
-                                if is_installed {
+                            }
+                        }
+                    }
+                    for custom in custom_installed_stt {
+                        {
+                            let id_pick = custom.clone();
+                            let id_del = custom.clone();
+                            let is_selected = selected_model == custom;
+                            rsx! {
+                                div { key: "stt-{custom}",
+                                    Row {
+                                        label: custom.clone(),
+                                        sub: if is_selected {
+                                            "Custom model · active".to_owned()
+                                        } else {
+                                            "Custom model · installed".to_owned()
+                                        },
+                                        end: if is_selected { RowEnd::Check } else { RowEnd::None },
+                                        on_tap: move |_| bridge::send_body(
+                                            ClientBody::SetWhisperModel {
+                                                model: id_pick.clone(),
+                                            },
+                                        ),
+                                    }
                                     div { class: "row",
                                         button {
                                             class: "btn ghost",
@@ -747,154 +865,178 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
                         }
                     }
                 }
-                for custom in custom_installed_stt {
-                    {
-                        let id_pick = custom.clone();
-                        let id_del = custom.clone();
-                        let is_selected = selected_model == custom;
-                        rsx! {
-                            div { key: "stt-{custom}",
-                                Row {
-                                    label: custom.clone(),
-                                    sub: if is_selected {
-                                        "Custom model · active".to_owned()
-                                    } else {
-                                        "Custom model · installed".to_owned()
-                                    },
-                                    end: if is_selected { RowEnd::Check } else { RowEnd::None },
-                                    on_tap: move |_| bridge::send_body(
-                                        ClientBody::SetWhisperModel {
-                                            model: id_pick.clone(),
+                if !available || !selected_installed {
+                    div { class: "row",
+                        button {
+                            class: "btn primary",
+                            r#type: "button",
+                            disabled: installing,
+                            onclick: move |_| bridge::send_body(ClientBody::InstallWhisperModel {
+                                model: install_id.clone(),
+                            }),
+                            if installing {
+                                "Downloading…"
+                            } else {
+                                "Download {selected_label}"
+                            }
+                        }
+                        if installing {
+                            span { class: "status-badge", "Installing" }
+                        }
+                    }
+                    p { class: "menu-note",
+                        "Builds whisper-cli + persistent whisper-server (once) and downloads \
+                         the selected SHA-256 verified model inside the Ubuntu guest."
+                    }
+                }
+                div { class: "field",
+                    label { r#for: "custom-stt-url", "Custom Whisper GGML .bin URL" }
+                    input {
+                        id: "custom-stt-url",
+                        r#type: "text",
+                        value: "{custom_stt_url}",
+                        placeholder: "https://huggingface.co/.../ggml-model.bin",
+                        oninput: move |e| custom_stt_url.set(e.value()),
+                    }
+                }
+                div { class: "row",
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        disabled: installing || custom_stt_url.read().trim().is_empty(),
+                        onclick: move |_| {
+                            let url = custom_stt_url.read().trim().to_owned();
+                            if !url.is_empty() {
+                                bridge::send_body(ClientBody::InstallWhisperCustomUrl { url });
+                                custom_stt_url.set(String::new());
+                            }
+                        },
+                        "Install custom STT model"
+                    }
+                }
+            } else {
+                FieldLabel { text: "Speech engine".to_owned() }
+                Group {
+                    Row {
+                        label: "Android TTS".to_owned(),
+                        sub: "Built-in device voice (instant, zero download)".to_owned(),
+                        end: if tts_engine == "android" { RowEnd::Check } else { RowEnd::None },
+                        on_tap: move |_| bridge::send_body(ClientBody::SetTtsEngine {
+                            engine: "android".to_owned(),
+                        }),
+                    }
+                    Row {
+                        label: "Local Neural TTS (Piper / Kokoro)".to_owned(),
+                        tone: if tts_available { RowTone::Normal } else { RowTone::Dim },
+                        sub: if tts_installing {
+                            "Installing sherpa-onnx voice…".to_owned()
+                        } else if tts_available {
+                            format!("Natural offline voice · active: {tts_voice}")
+                        } else {
+                            "Install a voice below to enable".to_owned()
+                        },
+                        end: if tts_engine == "neural" { RowEnd::Check } else { RowEnd::None },
+                        on_tap: move |_| {
+                            if tts_available {
+                                bridge::send_body(ClientBody::SetTtsEngine {
+                                    engine: "neural".to_owned(),
+                                });
+                            }
+                        },
+                    }
+                }
+                FieldLabel { text: "Offline voices".to_owned() }
+                Group {
+                    for (id, label, desc) in tts_voices {
+                        {
+                            let id_sel = id.to_owned();
+                            let id_inst = id.to_owned();
+                            let id_prev = id.to_owned();
+                            let id_del = id.to_owned();
+                            let is_installed = tts_installed.iter().any(|v| v == id);
+                            let is_selected = is_installed && tts_voice == id;
+                            let sub = if is_installed && is_selected {
+                                format!("{desc} · active")
+                            } else if is_installed {
+                                format!("{desc} · installed")
+                            } else {
+                                format!("{desc} · not installed")
+                            };
+                            rsx! {
+                                div { key: "tts-{id}", class: "voice-choice",
+                                    Row {
+                                        label: label.to_owned(),
+                                        sub,
+                                        end: if is_selected { RowEnd::Check } else { RowEnd::None },
+                                        on_tap: move |_| {
+                                            if is_installed {
+                                                bridge::send_body(ClientBody::SetTtsVoice {
+                                                    voice: id_sel.clone(),
+                                                });
+                                            }
                                         },
-                                    ),
-                                }
-                                div { class: "row",
-                                    button {
-                                        class: "btn ghost",
-                                        r#type: "button",
-                                        onclick: move |_| bridge::send_body(
-                                            ClientBody::DeleteWhisperModel {
-                                                model: id_del.clone(),
-                                            },
-                                        ),
-                                        "Remove"
+                                    }
+                                    div { class: "row",
+                                        if is_installed {
+                                            button {
+                                                class: "btn ghost",
+                                                r#type: "button",
+                                                onclick: move |_| bridge::send_body(
+                                                    ClientBody::PreviewTtsVoice {
+                                                        voice: id_prev.clone(),
+                                                    },
+                                                ),
+                                                "Preview"
+                                            }
+                                            button {
+                                                class: "btn ghost",
+                                                r#type: "button",
+                                                onclick: move |_| bridge::send_body(
+                                                    ClientBody::DeleteTtsVoice {
+                                                        voice: id_del.clone(),
+                                                    },
+                                                ),
+                                                "Remove"
+                                            }
+                                        } else {
+                                            button {
+                                                class: "btn primary",
+                                                r#type: "button",
+                                                disabled: tts_installing,
+                                                onclick: move |_| bridge::send_body(
+                                                    ClientBody::InstallTtsVoice {
+                                                        voice: id_inst.clone(),
+                                                    },
+                                                ),
+                                                if tts_installing { "Installing…" } else { "Install" }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
-            if !available || !selected_installed {
-                div { class: "row",
-                    button {
-                        class: "btn primary",
-                        r#type: "button",
-                        disabled: installing,
-                        onclick: move |_| bridge::send_body(ClientBody::InstallWhisperModel {
-                            model: install_id.clone(),
-                        }),
-                        if installing {
-                            "Downloading…"
-                        } else {
-                            "Download {selected_label}"
-                        }
-                    }
-                    if installing {
-                        span { class: "status-badge", "Installing" }
-                    }
-                }
-                p { class: "menu-note",
-                    "Builds whisper-cli + persistent whisper-server (once) and downloads \
-                     the selected SHA-256 verified model inside the Ubuntu guest."
-                }
-            }
-            div { class: "field",
-                label { r#for: "custom-stt-url", "Custom Whisper GGML .bin URL" }
-                input {
-                    id: "custom-stt-url",
-                    r#type: "text",
-                    value: "{custom_stt_url}",
-                    placeholder: "https://huggingface.co/.../ggml-model.bin",
-                    oninput: move |e| custom_stt_url.set(e.value()),
-                }
-            }
-            div { class: "row",
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    disabled: installing || custom_stt_url.read().trim().is_empty(),
-                    onclick: move |_| {
-                        let url = custom_stt_url.read().trim().to_owned();
-                        if !url.is_empty() {
-                            bridge::send_body(ClientBody::InstallWhisperCustomUrl { url });
-                            custom_stt_url.set(String::new());
-                        }
-                    },
-                    "Install custom STT model"
-                }
-            }
-            div { class: "menu-group-title", "Speech Output (TTS)" }
-            Group {
-                Row {
-                    label: "Android TTS".to_owned(),
-                    sub: "Built-in device voice (instant, zero download)".to_owned(),
-                    end: if tts_engine == "android" { RowEnd::Check } else { RowEnd::None },
-                    on_tap: move |_| bridge::send_body(ClientBody::SetTtsEngine {
-                        engine: "android".to_owned(),
-                    }),
-                }
-                Row {
-                    label: "Local Neural TTS (Piper / Kokoro)".to_owned(),
-                    sub: if tts_installing {
-                        "Installing sherpa-onnx voice…".to_owned()
-                    } else if tts_available {
-                        format!("Natural offline voice · active: {tts_voice}")
-                    } else {
-                        "Install a voice below to enable".to_owned()
-                    },
-                    end: if tts_engine == "neural" { RowEnd::Check } else { RowEnd::None },
-                    on_tap: move |_| {
-                        if tts_available {
-                            bridge::send_body(ClientBody::SetTtsEngine {
-                                engine: "neural".to_owned(),
-                            });
-                        }
-                    },
-                }
-            }
-            Group {
-                for (id, label, desc) in tts_voices {
-                    {
-                        let id_sel = id.to_owned();
-                        let id_inst = id.to_owned();
-                        let id_prev = id.to_owned();
-                        let id_del = id.to_owned();
-                        let is_installed = tts_installed.iter().any(|v| v == id);
-                        let is_selected = tts_voice == id;
-                        let sub = if is_installed && is_selected {
-                            format!("{desc} · active")
-                        } else if is_installed {
-                            format!("{desc} · installed")
-                        } else {
-                            format!("{desc} · not installed")
-                        };
-                        rsx! {
-                            div { key: "tts-{id}",
-                                Row {
-                                    label: label.to_owned(),
-                                    sub,
-                                    end: if is_selected { RowEnd::Check } else { RowEnd::None },
-                                    on_tap: move |_| {
-                                        if is_installed {
-                                            bridge::send_body(ClientBody::SetTtsVoice {
-                                                voice: id_sel.clone(),
-                                            });
-                                        }
-                                    },
-                                }
-                                div { class: "row",
-                                    if is_installed {
+                    for custom in custom_installed_tts {
+                        {
+                            let id_sel = custom.clone();
+                            let id_prev = custom.clone();
+                            let id_del = custom.clone();
+                            let is_selected = tts_voice == custom;
+                            rsx! {
+                                div { key: "tts-c-{custom}",
+                                    Row {
+                                        label: custom.clone(),
+                                        sub: if is_selected {
+                                            "Custom voice · active".to_owned()
+                                        } else {
+                                            "Custom voice · installed".to_owned()
+                                        },
+                                        end: if is_selected { RowEnd::Check } else { RowEnd::None },
+                                        on_tap: move |_| bridge::send_body(ClientBody::SetTtsVoice {
+                                            voice: id_sel.clone(),
+                                        }),
+                                    }
+                                    div { class: "row",
                                         button {
                                             class: "btn ghost",
                                             r#type: "button",
@@ -915,94 +1057,36 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
                                             ),
                                             "Remove"
                                         }
-                                    } else {
-                                        button {
-                                            class: "btn primary",
-                                            r#type: "button",
-                                            disabled: tts_installing,
-                                            onclick: move |_| bridge::send_body(
-                                                ClientBody::InstallTtsVoice {
-                                                    voice: id_inst.clone(),
-                                                },
-                                            ),
-                                            if tts_installing { "Installing…" } else { "Install" }
-                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                for custom in custom_installed_tts {
-                    {
-                        let id_sel = custom.clone();
-                        let id_prev = custom.clone();
-                        let id_del = custom.clone();
-                        let is_selected = tts_voice == custom;
-                        rsx! {
-                            div { key: "tts-c-{custom}",
-                                Row {
-                                    label: custom.clone(),
-                                    sub: if is_selected {
-                                        "Custom voice · active".to_owned()
-                                    } else {
-                                        "Custom voice · installed".to_owned()
-                                    },
-                                    end: if is_selected { RowEnd::Check } else { RowEnd::None },
-                                    on_tap: move |_| bridge::send_body(ClientBody::SetTtsVoice {
-                                        voice: id_sel.clone(),
-                                    }),
-                                }
-                                div { class: "row",
-                                    button {
-                                        class: "btn ghost",
-                                        r#type: "button",
-                                        onclick: move |_| bridge::send_body(
-                                            ClientBody::PreviewTtsVoice {
-                                                voice: id_prev.clone(),
-                                            },
-                                        ),
-                                        "Preview"
-                                    }
-                                    button {
-                                        class: "btn ghost",
-                                        r#type: "button",
-                                        onclick: move |_| bridge::send_body(
-                                            ClientBody::DeleteTtsVoice {
-                                                voice: id_del.clone(),
-                                            },
-                                        ),
-                                        "Remove"
-                                    }
-                                }
-                            }
-                        }
+                div { class: "field",
+                    label { r#for: "custom-tts-url", "Custom Piper/Kokoro voice archive URL" }
+                    input {
+                        id: "custom-tts-url",
+                        r#type: "text",
+                        value: "{custom_tts_url}",
+                        placeholder: "https://.../voice.tar.bz2",
+                        oninput: move |e| custom_tts_url.set(e.value()),
                     }
                 }
-            }
-            div { class: "field",
-                label { r#for: "custom-tts-url", "Custom Piper/Kokoro voice archive URL" }
-                input {
-                    id: "custom-tts-url",
-                    r#type: "text",
-                    value: "{custom_tts_url}",
-                    placeholder: "https://.../voice.tar.bz2",
-                    oninput: move |e| custom_tts_url.set(e.value()),
-                }
-            }
-            div { class: "row",
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    disabled: tts_installing || custom_tts_url.read().trim().is_empty(),
-                    onclick: move |_| {
-                        let url = custom_tts_url.read().trim().to_owned();
-                        if !url.is_empty() {
-                            bridge::send_body(ClientBody::InstallTtsCustomUrl { url });
-                            custom_tts_url.set(String::new());
-                        }
-                    },
-                    "Install custom voice"
+                div { class: "row",
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        disabled: tts_installing || custom_tts_url.read().trim().is_empty(),
+                        onclick: move |_| {
+                            let url = custom_tts_url.read().trim().to_owned();
+                            if !url.is_empty() {
+                                bridge::send_body(ClientBody::InstallTtsCustomUrl { url });
+                                custom_tts_url.set(String::new());
+                            }
+                        },
+                        "Install custom voice"
+                    }
                 }
             }
             if let Some(note) = voice_notice {
@@ -1234,94 +1318,88 @@ fn KeyField(provider_id: String, configured: bool, mut key_input: Signal<String>
 /// re-asks the daemon; the footer toggle persists on the daemon side.
 #[component]
 fn UsagePanel(app: Signal<AppModel>) -> Element {
-    let mut requested = use_signal(|| false);
-    use_effect(move || {
-        if !requested() {
-            requested.set(true);
-            bridge::send_body(ClientBody::RequestUsageSummary);
-        }
-    });
-    let summary = app.read().usage_summary.clone();
-    let footer_on = app.read().usage_footer_enabled;
-    let (today, week, total, hit, providers, harnesses) = match &summary {
-        Some(s) => (
-            crate::model::usage_bucket_line("Today", &s.today),
-            crate::model::usage_bucket_line("7-day", &s.last_7_days),
-            crate::model::usage_bucket_line("Total", &s.total),
-            s.total.cache_hit_percent(),
-            s.by_provider
-                .iter()
-                .map(|row| {
-                    format!(
-                        "{} — {} · {} turns",
-                        row.key,
-                        crate::model::format_usd(row.cost_micro_usd),
-                        row.turns
-                    )
-                })
-                .collect::<Vec<_>>(),
-            s.by_harness
-                .iter()
-                .map(|row| {
-                    format!(
-                        "{} — {} · {} turns",
-                        row.key,
-                        crate::model::format_usd(row.cost_micro_usd),
-                        row.turns
-                    )
-                })
-                .collect::<Vec<_>>(),
-        ),
-        None => (
-            "Today — loading…".to_owned(),
-            "7-day — loading…".to_owned(),
-            "Total — loading…".to_owned(),
-            0,
-            Vec::new(),
-            Vec::new(),
-        ),
-    };
+    use crate::model::{compact_tokens, format_usd, usage_bucket_line};
+    let mut window = use_signal(|| 0usize);
+    let mut breakdown = use_signal(|| 0usize);
+    use_effect(move || bridge::send_body(ClientBody::RequestUsageSummary));
+    let model = app.read();
+    let footer = model.usage_footer_enabled;
     rsx! {
-        div { class: "menu-group usage-panel",
-            div { class: "menu-group-title", "Usage & Quota" }
-            div { class: "usage-line", "{today}" }
-            div { class: "usage-line", "{week}" }
-            div { class: "usage-line", "{total}" }
-            div { class: "usage-line", "Cache hit {hit}%" }
-            if !providers.is_empty() {
-                div { class: "menu-group-title", "By provider" }
-                for line in providers {
-                    div { class: "usage-line", "{line}" }
-                }
-            }
-            if !harnesses.is_empty() {
-                div { class: "menu-group-title", "By harness" }
-                for line in harnesses {
-                    div { class: "usage-line", "{line}" }
-                }
-            }
-            div { class: "pill-row",
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| {
-                        bridge::send_body(ClientBody::RequestUsageSummary);
-                    },
-                    "Refresh"
-                }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| {
-                        bridge::send_body(ClientBody::SetUsageFooter {
-                            enabled: !footer_on,
-                        });
-                    },
-                    if footer_on {
-                        "Per-turn footer: On"
-                    } else {
-                        "Per-turn footer: Off"
+        div { class: "usage-panel",
+            if let Some(summary) = &model.usage_summary {
+                {
+                    let periods = [("Today", &summary.today), ("7 days", &summary.last_7_days), ("All time", &summary.total)];
+                    let (label, bucket) = periods[window()];
+                    let hit = bucket.cache_hit_percent();
+                    let rows = if breakdown() == 0 { &summary.by_provider } else { &summary.by_harness };
+                    rsx! {
+                        Segmented {
+                            label: "Usage period".to_owned(),
+                            options: periods.iter().map(|(name, _)| (*name).to_owned()).collect::<Vec<_>>(),
+                            selected: window(),
+                            on_select: move |value| window.set(value),
+                        }
+                        section { key: "{label}", class: "usage-overview", aria_label: usage_bucket_line(label, bucket),
+                            span { class: "assistant-caption", "Cost · {label}" }
+                            strong { class: "usage-cost", "{format_usd(bucket.cost_micro_usd)}" }
+                            div { class: "usage-tokens",
+                                for (name, count) in [
+                                    ("Input", bucket.input_tokens),
+                                    ("Cached", bucket.cached_input_tokens),
+                                    ("Output", bucket.output_tokens),
+                                ] {
+                                    div { key: "{name}",
+                                        span { "{name}" }
+                                        strong { "{compact_tokens(count)}" }
+                                    }
+                                }
+                            }
+                            div { class: "usage-cache",
+                                span { "Cache hits" }
+                                strong { "{hit}%" }
+                            }
+                            div { class: "cache-track", aria_hidden: "true",
+                                span { style: "width: {hit}%;" }
+                            }
+                        }
+                        FieldLabel { text: "All-time breakdown".to_owned() }
+                        Segmented {
+                            label: "Break down cost by".to_owned(),
+                            options: vec!["Provider".to_owned(), "Harness".to_owned()],
+                            selected: breakdown(),
+                            on_select: move |value| breakdown.set(value),
+                        }
+                        if rows.is_empty() {
+                            p { class: "empty-note", "No recorded turns." }
+                        } else {
+                            Group {
+                                for row in rows {
+                                    div { key: "{row.key}", class: "kit-row static",
+                                        span { class: "kit-row-text",
+                                            span { class: "kit-row-label", "{row.key}" }
+                                            span { class: "kit-row-sub", "{row.turns} turns" }
+                                        }
+                                        strong { "{format_usd(row.cost_micro_usd)}" }
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+            } else {
+                p { role: "status", "Loading usage…" }
+            }
+            Group {
+                SwitchRow {
+                    label: "Show usage below each reply".to_owned(),
+                    on: footer,
+                    on_toggle: move |_| bridge::send_body(ClientBody::SetUsageFooter {
+                        enabled: !footer,
+                    }),
+                }
+                Row {
+                    label: "Refresh usage".to_owned(),
+                    on_tap: move |_| bridge::send_body(ClientBody::RequestUsageSummary),
                 }
             }
         }

@@ -1041,16 +1041,19 @@
     copy.style.transform = '';
     copy.classList.add('leaving');
     copy.setAttribute('aria-hidden', 'true');
+    copy.setAttribute('inert', '');
+    copy.querySelectorAll('input[type=password]').forEach(function (input) { input.value = ''; });
     copy.style.pointerEvents = 'none';
     document.body.appendChild(copy);
     setTimeout(function () { copy.remove(); }, LIFE_MS);
   }
   function start() {
-    if (document.documentElement.dataset.motion === 'reduced') { return; }
     new MutationObserver(function (records) {
+      // Re-evaluate on dismissal so changing the preference takes effect now.
+      if (document.documentElement.dataset.motion === 'reduced') { return; }
       records.forEach(function (record) {
         record.removedNodes.forEach(function (node) {
-          if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
+          if (!(node instanceof Element) || node.isConnected || node.classList.contains('leaving')) { return; }
           if (node.matches(SEL)) { ghost(node); return; }
           node.querySelectorAll(SEL).forEach(ghost);
         });
@@ -1083,7 +1086,7 @@
   var swipe = null;
 
   function overlayOpen() {
-    return !!document.querySelector('.scrim, .pop-scrim, .action-scrim, .sheet, .action-sheet');
+    return !!document.querySelector(':is(.scrim, .pop-scrim, .action-scrim, .sheet, .action-sheet):not(.leaving)');
   }
 
   function scrollsSideways(node, stop) {
@@ -1102,12 +1105,8 @@
 
   function reset(el, animate) {
     if (!el) { return; }
-    if (animate) {
-      el.style.transition = 'translate 260ms var(--paper-ease), rotate 260ms var(--paper-ease)';
-      setTimeout(function () { el.style.transition = ''; }, 300);
-    }
+    el.style.transition = animate ? 'translate 180ms var(--paper-ease)' : '';
     el.style.translate = '';
-    el.style.rotate = '';
   }
 
   document.addEventListener('touchstart', function (event) {
@@ -1150,9 +1149,10 @@
     // The only non-passive document touchmove listener, and it only claims
     // the gesture once a horizontal swipe is confirmed (swipe.live).
     if (event.cancelable) { event.preventDefault(); }
-    swipe.pane.style.transition = '';
-    swipe.pane.style.translate = (dx * 0.6) + 'px 0';
-    swipe.pane.style.rotate = (dx * 0.004) + 'deg';
+    if (document.documentElement.dataset.motion !== 'reduced') {
+      swipe.pane.style.transition = '';
+      swipe.pane.style.translate = (dx * 0.6) + 'px 0';
+    }
   }, { passive: false });
 
   function finish(event, cancelled) {
@@ -1163,21 +1163,25 @@
     var speed = Math.abs(state.dx) / Math.max(1, event.timeStamp - state.t0);
     var go = !cancelled && (Math.abs(state.dx) > 80 || speed > 0.5);
     if (go && typeof window.onMesaSwipe === 'function') {
-      // No reset before the tab change: clearing the offset first would flash
-      // the old pane back to centre before the .leave-* transition starts.
-      // The incoming pane is a new element; the old one is removed by Rust.
-      var leaving = state.pane;
-      window.onMesaSwipe(state.dx < 0 ? 1 : -1);
-      window.setTimeout(function () {
-        if (leaving && leaving.isConnected && leaving.classList.contains('leaving') === false &&
-            leaving === pane()) {
-          reset(leaving, true);
-        }
-      }, 60);
+      // All panes stay mounted. Hand the drag offset to the outgoing keyframe
+      // only, so a fast return to this tab cannot inherit a stale translation.
+      var moved = window.onMesaSwipe(state.dx < 0 ? 1 : -1);
+      if (moved) {
+        var el = state.pane;
+        el.style.setProperty('--swipe-origin', (el.style.translate ? state.dx * 0.6 : 0) + 'px');
+        reset(el, false);
+      } else {
+        reset(state.pane, true);
+      }
     } else {
       reset(state.pane, true);
     }
   }
+  document.addEventListener('animationstart', function (event) {
+    if (event.animationName === 'paper-tab-left' || event.animationName === 'paper-tab-right') {
+      event.target.style.removeProperty('--swipe-origin');
+    }
+  });
   document.addEventListener('touchend', function (event) { finish(event, false); }, { passive: true });
   document.addEventListener('touchcancel', function (event) { finish(event, true); }, { passive: true });
 }());
