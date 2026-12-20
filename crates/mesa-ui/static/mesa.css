@@ -4577,7 +4577,7 @@ button.kit-row:active {
 :root[data-motion="reduced"] *::after {
   animation-duration: 1ms !important;
   animation-delay: 0ms !important;
-  transition-duration: 1ms !important;
+  transition: none !important;
 }
 
 .app > .stage {

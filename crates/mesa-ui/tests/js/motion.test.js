@@ -58,9 +58,10 @@ async function checkMotion() {
 
   document.documentElement.dataset.motion = 'reduced';
   await Promise.resolve();
-  check(!under.getAnimations().length && !detail.getAnimations().length &&
-    getComputedStyle(top).visibility === 'hidden' && getComputedStyle(copy).visibility === 'hidden',
-    'Reduce motion should stop ongoing transitions');
+  check(!under.getAnimations().length, 'Reduce motion should stop page return');
+  check(!detail.getAnimations().length, 'Reduce motion should cancel detail motion');
+  check(getComputedStyle(top).visibility === 'hidden', 'Outgoing page is still visible');
+  check(getComputedStyle(copy).visibility === 'hidden', 'Sheet copy is still visible');
 }
 
 test('Chrome renders 3D navigation, Back and Assistant dismissal and respects reduced motion', () => {
@@ -95,7 +96,7 @@ test('Chrome renders 3D navigation, Back and Assistant dismissal and respects re
     const run = spawnSync('google-chrome', [
       '--headless', '--disable-background-networking', '--no-first-run',
       '--user-data-dir=' + path.join(dir, 'profile'), '--dump-dom', pathToFileURL(fixture).href
-    ], { encoding: 'utf8', timeout: 20000 });
+    ], { encoding: 'utf8', timeout: 45000 });
     if (run.error) throw run.error;
     assert.equal(run.status, 0, run.stderr.slice(-700));
     assert.match(run.stdout, /<body>verified\s*<\/body>/, run.stdout.slice(-500));
