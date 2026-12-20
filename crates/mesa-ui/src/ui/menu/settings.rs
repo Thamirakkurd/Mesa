@@ -1339,29 +1339,31 @@ fn UsagePanel(app: Signal<AppModel>) -> Element {
                             selected: window(),
                             on_select: move |value| window.set(value),
                         }
-                        section { key: "{label}", class: "usage-overview", aria_label: usage_bucket_line(label, bucket),
-                            span { class: "assistant-caption", "Cost · {label}" }
-                            strong { class: "usage-cost", "{format_usd(bucket.cost_micro_usd)}" }
-                            div { class: "usage-tokens",
-                                for (name, count) in [
-                                    ("Input", bucket.input_tokens),
-                                    ("Cached", bucket.cached_input_tokens),
-                                    ("Output", bucket.output_tokens),
-                                ] {
-                                    div { key: "{name}",
-                                        span { "{name}" }
-                                        strong { "{compact_tokens(count)}" }
+                        {rsx! {
+                            section { key: "{label}", class: "usage-overview", aria_label: usage_bucket_line(label, bucket),
+                                span { class: "assistant-caption", "Cost · {label}" }
+                                strong { class: "usage-cost", "{format_usd(bucket.cost_micro_usd)}" }
+                                div { class: "usage-tokens",
+                                    for (name, count) in [
+                                        ("Input", bucket.input_tokens),
+                                        ("Cached", bucket.cached_input_tokens),
+                                        ("Output", bucket.output_tokens),
+                                    ] {
+                                        div { key: "{name}",
+                                            span { "{name}" }
+                                            strong { "{compact_tokens(count)}" }
+                                        }
                                     }
                                 }
+                                div { class: "usage-cache",
+                                    span { "Cache hits" }
+                                    strong { "{hit}%" }
+                                }
+                                div { class: "cache-track", aria_hidden: "true",
+                                    span { style: "width: {hit}%;" }
+                                }
                             }
-                            div { class: "usage-cache",
-                                span { "Cache hits" }
-                                strong { "{hit}%" }
-                            }
-                            div { class: "cache-track", aria_hidden: "true",
-                                span { style: "width: {hit}%;" }
-                            }
-                        }
+                        }}
                         FieldLabel { text: "All-time breakdown".to_owned() }
                         Segmented {
                             label: "Break down cost by".to_owned(),

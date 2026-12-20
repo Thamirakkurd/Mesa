@@ -34,6 +34,23 @@ otherwise exit.
 | `ui/menu/` | Menu home (project action sheet includes **Draft UI**), Settings pages, updates, diagnostics and the Spike 1/2 views |
 | `ui/sheets/` | `model_picker/` (Single, Orchestrator and Table in one sheet with pushed pages), Add to chat, Git, Diff, Preview, Draft UI (`ui_draft_sheet.rs`), New project, Skills, MCP, Dev tools, CI, Backup and the permission approval sheet |
 
+## Finding tools and settings
+
+- **Projects** searches project names and branches. Use the overflow button
+  beside a project for files, Draft UI, Git and removal. **Recents** offers
+  the same button for chat actions. Long presses still work.
+- **Tools** opens the CI Watcher, integrations, backup and common settings.
+  In Skills Hub, try switching between Discover, Installed and Add while
+  drafting a skill. The draft lasts until the sheet closes.
+- **Settings** searches category names and descriptions, including subpages
+  such as Whisper and GGUF. Each parent page owns a scroll container so its
+  query and position survive Back. Tapping the active Menu tab goes home.
+- **Providers & Models** lists providers and CLIs with setup status. Open one
+  to edit it. Local models has On device, Download and Tuning tabs. Voice
+  separates input and output. Agent groups caching, history and commit controls.
+- **Usage** switches among today, seven days and total figures. The provider
+  and harness breakdowns always show all-time totals.
+
 ## Mesa Assistant
 
 Open **Mesa Assistant** at the top of **Menu** or from the actions menu in an
@@ -42,14 +59,18 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
 
 - Choose **Guide** for directions, **Dry run** to preview steps or **Act** to
   control the phone. Engine and screen capture each have a choice list. The
-  Planner model page filters by provider or model and can follow the active chat.
+  Planner model page lets you browse one provider or search across all
+  providers. You can also follow the active chat. **Voice & safety** holds
+  spoken replies, approvals and shortcuts to phone and voice settings.
 - Review access for the selected provider before starting. Changing the active
   chat can change which provider needs consent. A local model still requires
   the first-use disclosure.
 - During a run the voice switch and task input follow the daemon. A review
   takes priority over other pages. Answering from the dock or the sheet
   retires the same request. Expired requests are denied.
-- **Recent activity** shows the latest 50 entries, newest first. **Workflows**
+- **Recent activity** searches the last 50 entries by text or type. During
+  a session with input available, selecting **Use as draft** copies one of
+  your requests into an empty composer without sending it. **Workflows**
   lets you explicitly save a task, review its steps, rename it or confirm
   deletion. Opening a workflow never triggers replay.
 
@@ -65,15 +86,24 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
    screen and that tapping between its buttons leaves the microphone alone.
    On a test device, deny a prompt, then verify expiry and Stop in separate runs.
 
+5. Check that mode hints fit at large font sizes and buttons below stay put.
+   Filter activity, reuse a request and verify an existing draft is preserved.
+6. Swipe each way, immediately reverse and try both ends of the tab bar. Scroll
+   Settings, open a provider, return and check the same search and scroll offset.
+7. Try the model picker with a narrow screen and keyboard. Verify the selected
+   run mode changes only after tapping **Use**. Cancel a skill removal and a
+   restore confirmation with Android Back.
+
 ## Model picker and runs
 
 One sheet, `ui/sheets/model_picker`, holds the model choice and the run
 settings. A segmented control at the top switches Single, Orchestrator and
-Table. Single shows a short model list, the effort row and "More models";
-Orchestrator shows the pipeline, optional per-role models and the behaviour
-switches; Table shows seats, chair and the two switches. Deeper choices are
-pages pushed inside the same sheet (back arrow, no nested sheets). Every
-setting saves as soon as it changes, so there is no confirm button.
+Table. Single lists connected providers and effort. Provider lists with
+more than six models have a search field. Orchestrator shows the pipeline,
+optional per-role models and behaviour switches. Table shows seats, chair and
+the two switches. Subpages have separate Back and Close buttons. Browsing
+a different mode reveals a pinned **Use** action. Individual settings save
+as soon as they change.
 
 Orchestrator and Table runs are chat cards, not sheets. The Orchestrator card
 carries Approve, Cancel, Edit step, Drop step and the merge-conflict actions;
@@ -101,13 +131,10 @@ with Send to chat and Build with Orchestrator.
   each project card. Same seed, same picture.
 - **Colour cards.** `--card-sage/-clay/-sand` (+ `-fg`) back run cards, seat
   cards and project cards; the tone repeats sage, clay, sand.
-- **Motion.** 500 ms, `--paper-ease`; only transform and opacity animate. A
-  sheet slides up from `translate3d(0,110%,0) rotate(-4deg)`; a pop-up scales
-  in from its button; the page underneath sinks (`translateY(10px)
-  scale(.93) rotate(-1deg)`) and the scrim dims it. Tabs: the entering pane
-  slides in from its side while the one just left (`leaving` signal in
-  `ui/shell/app.rs`, classes `leave-left/right`) slides the other way. Closing
-  replays the reverse on a short-lived copy made by the paper exit block in
+- **Motion.** Short transitions use `--paper-ease`. Sheets slide up over
+  220 ms. Tabs share a 200 ms transition between the incoming and outgoing
+  panes. Segmented controls slide a paper indicator while the labels stay
+  in place. Closing a surface animates a short-lived, inert copy made by
   `mesa-bridge.js`. Only Mesa's own Settings, Appearance, "Reduce motion" switch
   (`data-motion="reduced"`) shortens motion; the phone's reduced-motion
   request is ignored on purpose.
@@ -115,7 +142,7 @@ with Send to chat and Build with Orchestrator.
   finger; only a long press buzzes (`Press` calls `MesaHaptics.tick("long")`
   through `HapticBridge.kt`). Cards and rows press down.
 - **Gestures.** Swiping the page sideways switches tabs (no wrap; the page
-  follows the finger via `translate`/`rotate`, `mesa-bridge.js` calls
+  follows the finger via `translate`, `mesa-bridge.js` calls
   `window.onMesaSwipe(±1)`). It never starts inside `pre`, inputs,
   `.term-host`, `.keybar`, `.projects-row`, `.media-row`, `.attachment-strip`,
   `.files-crumbs`, `.table-wrap`, any sideways scroller, or while a sheet or
@@ -129,8 +156,7 @@ with Send to chat and Build with Orchestrator.
   front paper with a patterned title band over a second sheet; action sheets
   use the same two papers. Sheets (`SheetFrame`) show two coloured edges
   above a white paper drawn on `::before`; the model sheet is one too, with
-  coloured mode papers and each model a small paper. Everything dims and sinks
-  the page. Pop-ups grow from the corner nearest their button (`top-left`
+  a fixed mode switch and grouped rows. A scrim dims the page. Pop-ups grow from the corner nearest their button (`top-left`
   `0 0`, `top-right` `100% 0` mirrored with its back sheet on the left,
   `above-dock` `0 100%`).
 - **Photos.** The long-press row is one sideways-scrolling row, about 3½
@@ -158,7 +184,7 @@ with Send to chat and Build with Orchestrator.
 - A chat belongs to one project for life. `AppModel::switch_project`
   selects the project and clears the active chat; the project shows as a tag
   under the chat title and as a chip on the empty chat. Menu → Projects are
-  colour cards (long-press: Rename, Get code, Delete).
+  colour cards. Long-press a project to browse files, open Draft UI, access Git or remove it.
 - Orchestrator with no project runs **text only**: the daemon prepares a
   hidden scratch repository (`.mesa-text-only` in the workspace) and forces
   the run read-only, so nothing is merged and no project file is touched.

@@ -5,6 +5,7 @@ use mesa_proto::{ClientBody, DevToolInfo};
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::kit::parts::Segmented;
 use crate::ui::kit::sheet::Sheet;
 use crate::ui::shell::overlay::Overlay;
 
@@ -16,6 +17,15 @@ pub fn DevToolsSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
     let tools: Vec<DevToolInfo> = app.read().dev_tools.clone();
     let installed = tools.iter().filter(|tool| tool.installed).count();
     let total = tools.len();
+    let mut filter = use_signal(|| 0usize);
+    let visible: Vec<_> = tools
+        .into_iter()
+        .filter(|tool| match filter() {
+            1 => tool.installed,
+            2 => !tool.installed,
+            _ => true,
+        })
+        .collect();
     let notice = app.read().notice.clone();
     let log = notice.filter(|note| note.scope == "devtools");
     rsx! {
@@ -32,6 +42,12 @@ pub fn DevToolsSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
                         "Refresh"
                     }
                 }
+                Segmented {
+                    label: "Tool status".to_owned(),
+                    options: vec!["All".to_owned(), "Installed".to_owned(), "Missing".to_owned()],
+                    selected: filter(),
+                    on_select: move |value| filter.set(value),
+                }
                 if let Some(note) = log {
                     details { class: "devtools-log",
                         summary { "Install log" }
@@ -41,11 +57,15 @@ pub fn DevToolsSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
                         }
                     }
                 }
-                if tools.is_empty() {
+                if total == 0 {
                     p { class: "mcp-detail", "Ubuntu guest is not ready yet." }
+                } else if visible.is_empty() {
+                    p { class: "mcp-detail", role: "status",
+                        if filter() == 2 { "All tools installed." } else { "No tools installed yet." }
+                    }
                 }
-                for tool in tools {
-                    DevToolRow { tool }
+                for tool in visible {
+                    DevToolRow { key: "{tool.name}", tool }
                 }
             }
         }
@@ -75,16 +95,13 @@ fn DevToolRow(tool: DevToolInfo) -> Element {
             div { class: "devtool-text",
                 strong { "{tool.name}" }
                 p { class: "devtool-desc", "{tool.description}" }
-                if !tool.busy && installed {
-                    span { class: "status-badge ok devtool-version", "{version}" }
+                span {
+                    class: if installed { "status-badge ok devtool-version" } else { "status-badge devtool-version" },
+                    if tool.busy { "Checking…" }
+                    else if !installed { "Missing" }
+                    else if version.is_empty() { "Installed" }
+                    else { "Installed · {version}" }
                 }
-            }
-            if tool.busy {
-                span { class: "status-badge", "Checking" }
-            } else if installed {
-                span { class: "status-badge ok", "Installed" }
-            } else {
-                span { class: "status-badge", "Missing" }
             }
             button {
                 class: "btn",

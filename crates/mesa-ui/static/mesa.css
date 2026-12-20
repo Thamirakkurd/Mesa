@@ -1284,17 +1284,22 @@ pre > code {
 .mcp-settings-label {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.mcp-sheet > .btn {
+  margin-bottom: 12px;
+  width: 100%;
+}
+
+.mcp-sheet .menu-group {
+  padding: 10px 12px;
 }
 
 .mcp-row {
-  margin: 0 0 12px;
-  padding: 12px;
-  border-radius: 14px;
-  background: var(--surface);
-  overflow-x: hidden;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .mcp-row-head {
@@ -1315,9 +1320,10 @@ pre > code {
 }
 
 .mcp-tag {
-  flex: 0 0 auto;
-  padding: 3px 8px;
-  border-radius: 999px;
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 4px 6px;
   background: var(--surface-2);
   color: var(--muted);
   font-size: 10px;
@@ -1341,6 +1347,7 @@ pre > code {
 
 .mcp-toggle {
   display: inline-flex;
+  min-height: 44px;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -1434,9 +1441,7 @@ pre > code {
 }
 
 .skill-tabs {
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  flex: none;
   background: var(--sheet);
   padding-bottom: 6px;
 }
@@ -1614,8 +1619,8 @@ pre > code {
 }
 
 .devtool-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -1635,12 +1640,29 @@ pre > code {
   overflow-wrap: anywhere;
 }
 
-.devtool-row > .status-badge,
-.devtool-row > .btn {
-  flex-shrink: 0;
+.devtools-sheet .btn,
+.backup-sheet .btn {
+  min-height: 44px;
+}
+
+.devtools-sheet .devtools-head,
+.backup-actions {
+  justify-content: space-between;
+}
+
+.backup-actions .kit-label {
+  margin: 0;
+  padding: 0;
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.backup-text {
+  flex: 1 0 100%;
 }
 
 .devtool-version {
+  align-self: flex-start;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1649,8 +1671,9 @@ pre > code {
 
 .devtool-desc,
 .backup-meta {
-  color: var(--muted);
-  font-size: 11px;
+  margin: 3px 0;
+  color: var(--ink-soft);
+  font: var(--t-sub);
   min-width: 0;
   max-width: 100%;
 }
@@ -1678,6 +1701,8 @@ pre > code {
 }
 
 .backup-confirm {
+  flex-basis: 100%;
+  animation: assistant-in var(--t-base) var(--paper-ease);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2337,19 +2362,6 @@ input {
 }
 
 /* Outside-tap dismiss layer behind the open message menu. */
-
-.usage-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.usage-line {
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
 
 /* Zero-token background pilot self-test timeline (Settings → Shizuku)
    and the Full Device Self-Test timeline (Diagnostics). */
@@ -3978,10 +3990,6 @@ button.kit-row:active {
   display: flex;
   flex-direction: column;
   padding-bottom: 8px;
-}
-
-.kit-pad {
-  padding: 0 16px;
 }
 
 .kit-spacer {
@@ -6449,7 +6457,7 @@ button:not(.kit-row):not(.tab):active {
 }
 
 /* Light ink on the dark tones: secondary text stays above 4.5:1. */
-:root:not([data-theme="light"]) .settings-card,
+:root:not([data-theme="light"]) .setting-entry,
 :root:not([data-theme="light"]) .pop-front,
 :root:not([data-theme="light"]) .action-sheet .pop-front {
   --ink: #F2EEE6;
@@ -6948,7 +6956,7 @@ button:not(.kit-row):not(.tab):active {
 
 /* The frame stays in place when switching pages. Only the body scrolls.
    Offset the frame for the keyboard instead of padding the body twice. */
-:is(.sheet.assistant-sheet, .sheet.model-sheet, .sheet:has(.skills-sheet)) {
+:is(.sheet.assistant-sheet, .sheet.model-sheet, .sheet:has(.skills-sheet, .devtools-sheet)) {
   width: min(100%, 620px);
   margin-inline: auto;
   bottom: var(--ime);
@@ -7623,7 +7631,7 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .sheet.model-sheet .sheet-body,
-.sheet:has(.skills-sheet) .sheet-body {
+.sheet:has(.skills-sheet, .devtools-sheet) .sheet-body {
   padding-block: 0 calc(16px + var(--sab));
 }
 
@@ -7659,6 +7667,7 @@ button:not(.kit-row):not(.tab):active {
 
 .skill-categories .level-pill {
   flex: none;
+  white-space: nowrap;
   min-height: 44px;
   padding-inline: 14px;
   background: var(--base);

@@ -6,7 +6,9 @@ use mesa_proto::ClientBody;
 use crate::bridge;
 use crate::format::format_size;
 use crate::model::AppModel;
+use crate::ui::kit::parts::{FieldLabel, Group, Row};
 use crate::ui::kit::sheet::Sheet;
+use crate::ui::shell::nav::use_back_layer;
 use crate::ui::shell::overlay::Overlay;
 
 #[component]
@@ -19,14 +21,16 @@ pub fn BackupSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
     let report = app.read().restore_report.clone();
     let notice = app.read().notice.clone();
     let backup_notice = notice.filter(|note| note.scope == "backup");
-    let chosen = pending();
+    let cancel = use_callback(move |()| pending.set(String::new()));
+    let confirming = files.iter().any(|file| file.path == pending());
+    use_back_layer(confirming, cancel);
     rsx! {
         Sheet {
             title: "Backup & Restore".to_string(),
             on_close: move |_| overlay.set(Overlay::None),
             div { class: "backup-sheet",
                 p { class: "backup-note",
-                    "Keys and PATs stay in AndroidKeyStore; re-enter them on a new device."
+                    "Keys and tokens stay in AndroidKeyStore. Enter them again on a new device."
                 }
                 if let Some(note) = backup_notice {
                     p {
@@ -39,54 +43,32 @@ pub fn BackupSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
                         "Restored {result.sessions} sessions and {result.skills} skills"
                     }
                 }
-                div { class: "row backup-actions",
-                    button {
-                        class: "btn",
-                        r#type: "button",
-                        onclick: move |_| bridge::send_body(ClientBody::ExportBackup),
-                        "Export Backup"
+                Group {
+                    Row {
+                        label: "Export backup".to_owned(),
+                        sub: "Create a local archive".to_owned(),
+                        on_tap: move |_| bridge::send_body(ClientBody::ExportBackup),
                     }
+                    Row {
+                        label: "Choose a backup file…".to_owned(),
+                        sub: "Open the Android file picker".to_owned(),
+                        on_tap: move |_| bridge::send_body(ClientBody::PickBackupFile),
+                    }
+                }
+                div { class: "backup-actions",
+                    FieldLabel { text: "On this device".to_owned() }
                     button {
                         class: "btn ghost",
                         r#type: "button",
                         onclick: move |_| bridge::send_body(ClientBody::ListBackups),
                         "Refresh"
                     }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| bridge::send_body(ClientBody::PickBackupFile),
-                        "Pick file…"
-                    }
                 }
                 if files.is_empty() {
                     p { class: "mcp-detail", "No local backups yet." }
                 }
                 for file in files {
-                    BackupRow { file, pending }
-                }
-                if !chosen.is_empty() {
-                    div { class: "backup-confirm",
-                        p { class: "field-warn", "Replace current data with this backup?" }
-                        div { class: "row",
-                            button {
-                                class: "btn danger",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    let path = pending();
-                                    pending.set(String::new());
-                                    bridge::send_body(ClientBody::RestoreBackup { path });
-                                },
-                                "Confirm restore"
-                            }
-                            button {
-                                class: "btn ghost",
-                                r#type: "button",
-                                onclick: move |_| pending.set(String::new()),
-                                "Cancel"
-                            }
-                        }
-                    }
+                    BackupRow { key: "{file.path}", file, pending }
                 }
             }
         }
@@ -106,19 +88,44 @@ fn BackupRow(file: mesa_proto::BackupFile, mut pending: Signal<String>) -> Eleme
                 strong { "{name}" }
                 p { class: "backup-meta", "{format_size(size)} · stored locally" }
             }
-            button {
-                class: "btn ghost",
-                r#type: "button",
-                onclick: move |_| bridge::send_body(ClientBody::SaveBackupCopy {
-                    path: save_path.clone(),
-                }),
-                "Save copy"
-            }
-            button {
-                class: "btn",
-                r#type: "button",
-                onclick: move |_| pending.set(path.clone()),
-                "Restore"
+            if pending() == path {
+                div { class: "backup-confirm", role: "alert",
+                    p { class: "field-warn", "Replace current data with “{name}”?" }
+                    div { class: "row",
+                        button {
+                            class: "btn ghost",
+                            r#type: "button",
+                            onclick: move |_| pending.set(String::new()),
+                            "Cancel"
+                        }
+                        button {
+                            class: "btn danger",
+                            r#type: "button",
+                            onclick: move |_| {
+                                if pending() == path {
+                                    pending.set(String::new());
+                                    bridge::send_body(ClientBody::RestoreBackup { path: path.clone() });
+                                }
+                            },
+                            "Confirm restore"
+                        }
+                    }
+                }
+            } else {
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::SaveBackupCopy {
+                        path: save_path.clone(),
+                    }),
+                    "Save copy"
+                }
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    onclick: move |_| pending.set(path.clone()),
+                    "Restore…"
+                }
             }
         }
     }

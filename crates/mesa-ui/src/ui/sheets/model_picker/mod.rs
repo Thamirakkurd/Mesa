@@ -100,14 +100,15 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
     let back = use_callback(move |()| page.set(Page::Root));
     use_back_layer(page() != Page::Root, back);
     let key = format!("{current:?}-{mode:?}");
+    let title = current.title(mode);
     rsx! {
         div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
-        section { class: "sheet model-sheet", role: "dialog", aria_label: current.title(mode),
+        section { class: "sheet model-sheet", role: "dialog", aria_label: "{title}",
             span { class: "sheet-edge e1" }
             span { class: "sheet-edge e2" }
             div { class: "sheet-grab", div { class: "sheet-grabber" } }
             PageHead {
-                title: current.title(mode),
+                title: title.clone(),
                 back: !root,
                 confirm: false,
                 on_close: move |_| {

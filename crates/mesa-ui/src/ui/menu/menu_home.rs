@@ -445,33 +445,33 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
                             div { class: "date-label", "{header}" }
                         }
                         div { class: "menu-action-row",
-                        ListRow {
-                            title: session.title.clone(),
-                            sub: item.when.clone(),
-                            trailing: String::new(),
-                            busy: generating && is_active,
-                            active: is_active,
-                            on_tap: move |_| {
-                                bridge::send_body(ClientBody::SelectSession {
-                                    session_id: tap_id.clone(),
-                                });
-                                nav.select(app, View::Chat);
-                            },
-                            on_long: move |_| {
-                                let mut action = nav.action;
-                                action.set(Some(ActionTarget::Session {
-                                    id: long.0.clone(),
-                                    title: long.1.clone(),
-                                }));
-                            },
-                        }
-                        MoreActions {
-                            target: ActionTarget::Session {
-                                id: session.id.clone(),
+                            ListRow {
                                 title: session.title.clone(),
-                            },
-                            label: session.title.clone(),
-                        }
+                                sub: item.when.clone(),
+                                trailing: String::new(),
+                                busy: generating && is_active,
+                                active: is_active,
+                                on_tap: move |_| {
+                                    bridge::send_body(ClientBody::SelectSession {
+                                        session_id: tap_id.clone(),
+                                    });
+                                    nav.select(app, View::Chat);
+                                },
+                                on_long: move |_| {
+                                    let mut action = nav.action;
+                                    action.set(Some(ActionTarget::Session {
+                                        id: long.0.clone(),
+                                        title: long.1.clone(),
+                                    }));
+                                },
+                            }
+                            MoreActions {
+                                target: ActionTarget::Session {
+                                    id: session.id.clone(),
+                                    title: session.title.clone(),
+                                },
+                                label: session.title.clone(),
+                            }
                         }
                     }
                 }
@@ -579,26 +579,26 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                 }
             }
             if show_dev {
-            div { class: "section-label", "Developer" }
-            Group {
-                SwitchRow {
-                    label: "Developer tools".to_owned(),
-                    sub: "Diagnostics and device tests".to_owned(),
-                    on: developer(),
-                    on_toggle: move |_| {
-                        let value = !developer();
-                        developer.set(value);
-                        bridge::set_pref(DEV_PREF, if value { "1" } else { "0" });
-                    },
-                }
-                if developer() {
-                    Row {
-                        label: "Diagnostics".to_owned(),
-                        end: RowEnd::Chevron,
-                        on_tap: move |_| overlay.set(Overlay::Diagnostics),
+                div { class: "section-label", "Developer" }
+                Group {
+                    SwitchRow {
+                        label: "Developer tools".to_owned(),
+                        sub: "Diagnostics and device tests".to_owned(),
+                        on: developer(),
+                        on_toggle: move |_| {
+                            let value = !developer();
+                            developer.set(value);
+                            bridge::set_pref(DEV_PREF, if value { "1" } else { "0" });
+                        },
+                    }
+                    if developer() {
+                        Row {
+                            label: "Diagnostics".to_owned(),
+                            end: RowEnd::Chevron,
+                            on_tap: move |_| overlay.set(Overlay::Diagnostics),
+                        }
                     }
                 }
-            }
             }
         }
     }
