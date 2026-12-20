@@ -23,6 +23,9 @@ if ! listing="$(unzip -l "$APK")"; then
 fi
 
 required=(
+    "lib/arm64-v8a/libmesa_speech.so"
+    "lib/arm64-v8a/libsherpa-onnx-c-api.so"
+    "lib/arm64-v8a/libonnxruntime.so"
     "lib/arm64-v8a/libproot.so"
     "lib/arm64-v8a/libproot_loader.so"
     "lib/arm64-v8a/libmesa_daemon.so"

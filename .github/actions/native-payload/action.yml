@@ -55,6 +55,18 @@ runs:
         need-platform: "false"
         need-build-tools: "false"
 
+    - name: Cache tested Android English recognizer
+      id: speech-cache
+      uses: actions/cache@v4
+      with:
+        path: .speech-cache
+        key: speech-${{ hashFiles('scripts/build-speech.sh', 'scripts/check-speech.py', 'native/speech/**') }}-ndk-${{ inputs.ndk-version }}
+
+    - name: Build sherpa-onnx and verify Nemotron streaming
+      if: steps.speech-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-speech.sh .speech-cache
+
     - name: Cache Android inference worker
       id: compute-cache
       uses: actions/cache@v4
@@ -104,7 +116,7 @@ runs:
     - name: Stage PRoot binaries and gate the native payload
       shell: bash
       run: |
-        cp .compute-cache/libmesa_compute.so .proot-cache/libproot.so .proot-cache/libproot_loader.so \
+        cp .speech-cache/*.so .compute-cache/libmesa_compute.so .proot-cache/libproot.so .proot-cache/libproot_loader.so \
           android/app/src/main/jniLibs/arm64-v8a/
         bash scripts/check-elf-align.sh \
           android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \
@@ -115,7 +127,7 @@ runs:
           android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so
         rm -rf payload/native
         mkdir -p payload/native/arm64-v8a
-        cp android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \
+        cp .speech-cache/*.so android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \
           android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so \
