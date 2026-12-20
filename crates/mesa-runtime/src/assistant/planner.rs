@@ -526,7 +526,7 @@ pub fn build_system_prompt(
     // Guide and DryRun instructions to cut ARM CPU prompt prefill roughly in half.
     if !supports_vision && mode == AssistantMode::Act {
         return format!(
-            "You are Skydive, a fast Android screen assistant in Act mode.\n\
+            "You are Skydive, a fast Android screen assistant in Act mode (no screenshot).\n\
              {screen_geom}\n\
              Output plain command lines only (no markdown fences):\n\
              tap #N | long_press #N | type #N \"text\" | type \"text\" | \
