@@ -291,7 +291,7 @@ pub fn GetCodeSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                     text: if has_pat {
                         "No repositories yet. Paste a URL below.".to_owned()
                     } else {
-                        "Save a GitHub token in Integrations to browse your repositories.".to_owned()
+                        "Save a GitHub token in Git to browse your repositories.".to_owned()
                     },
                 }
             } else {

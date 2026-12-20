@@ -144,7 +144,7 @@ fn InstalledTab(mut app: Signal<AppModel>) -> Element {
         (detail, scripts, references)
     });
     rsx! {
-        div { class: "skill-installed",
+        div { class: "skill-installed", "data-nav-depth": usize::from(detail_view.is_some()).to_string(),
             if let Some((detail, scripts, references)) = detail_view {
                 div { class: "skill-detail",
                     div { class: "row",

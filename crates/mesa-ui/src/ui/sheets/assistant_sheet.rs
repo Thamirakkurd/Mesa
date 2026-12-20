@@ -13,11 +13,12 @@ use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{Group, PageHead, Row, RowEnd, Segmented, SwitchRow};
-use crate::ui::shell::nav::{use_back_layer, Nav, SettingsPage};
+use crate::ui::kit::stack::use_page_stack;
+use crate::ui::shell::nav::{use_back_layer, Nav};
 use crate::ui::shell::overlay::Overlay;
 
 use self::pickers::{capture_label, Choices, Models};
-use self::workflows::Workflows;
+use self::workflows::{Editor, Workflows};
 
 /// All potential recipients are visible at first use. Consent is recorded
 /// only for the vendor(s) required by the selected configuration.
@@ -51,6 +52,7 @@ enum Page {
     Capture,
     History,
     Workflows,
+    Workflow,
 }
 
 impl Page {
@@ -64,13 +66,23 @@ impl Page {
             Self::Capture => "Screen capture",
             Self::History => "Recent activity",
             Self::Workflows => "Workflows",
+            Self::Workflow => "Workflow details",
         }
     }
 
     fn parent(self) -> Self {
         match self {
             Self::Provider => Self::Model,
+            Self::Workflow => Self::Workflows,
             _ => Self::Home,
+        }
+    }
+
+    fn path(self) -> Vec<Self> {
+        match self {
+            Self::Home => vec![Self::Home],
+            Self::Provider | Self::Workflow => vec![Self::Home, self.parent(), self],
+            _ => vec![Self::Home, self],
         }
     }
 
@@ -92,10 +104,28 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     let nav = use_context::<Nav>();
     let mut page = use_signal(Page::default);
     let mut provider = use_signal(String::new);
+    let mut selected = use_signal(String::new);
     use_effect(move || bridge::send_body(ClientBody::ListAssistantWorkflows));
     let running = app.read().assistant.status.running;
     let confirm = app.read().assistant.confirm.clone();
-    let current = page().visible(running, confirm.is_some());
+    let selected_id = selected();
+    let workflow = app
+        .read()
+        .assistant
+        .workflows
+        .iter()
+        .find(|wf| wf.id == selected_id)
+        .cloned();
+    let mut current = page().visible(running, confirm.is_some());
+    if current == Page::Workflow && workflow.is_none() {
+        current = Page::Workflows;
+    }
+    // A review must take over immediately, even midway through a slide.
+    let layers = use_page_stack(if confirm.is_some() {
+        Vec::new()
+    } else {
+        current.path()
+    });
     let home = current == Page::Home;
     let home_page = use_callback(move |()| page.set(Page::Home));
     let back = use_callback(move |()| {
@@ -110,11 +140,6 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
             page.set(current);
         }
     }));
-    let body_key = if let Some(card) = &confirm {
-        format!("review-{}", card.confirm_id)
-    } else {
-        format!("{current:?}-{running}")
-    };
     rsx! {
         div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
         section {
@@ -138,31 +163,66 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                 on_dismiss: move |_| overlay.set(Overlay::None),
                 on_confirm: move |_| {},
             }
-            if home || running {
+            if running || confirm.is_some() {
                 SessionBar { app, page }
             }
-            div { key: "{body_key}", class: "sheet-body assistant-page",
-                if let Some(card) = confirm {
+            if let Some(card) = confirm {
+                div { class: "sheet-body assistant-page",
                     Review { key: "{card.confirm_id}", card }
-                } else {
-                    match current {
-                        Page::Home => rsx! { Home { app, page } },
-                        Page::Model | Page::Provider => rsx! {
-                            Models {
-                                app,
-                                overlay,
-                                scope: if current == Page::Provider { provider() } else { String::new() },
-                                browse: move |id| {
-                                    provider.set(id);
-                                    page.set(Page::Provider);
-                                },
-                                done: home_page,
+                }
+            } else {
+                div { class: "sheet-stack",
+                    for layer in layers {
+                        div {
+                            key: "{layer.page:?}",
+                            class: "stack-page {layer.class}",
+                            aria_hidden: (!layer.active).to_string(),
+                            "inert": if !layer.active { "" },
+                            if layer.page == Page::Home && !running {
+                                SessionBar { app, page }
                             }
-                        },
-                        Page::Preferences => rsx! { Preferences { app, overlay } },
-                        Page::Engine | Page::Capture => rsx! { Choices { app, current, back } },
-                        Page::History => rsx! { Transcript { app, compact: false, home_page } },
-                        Page::Workflows => rsx! { Workflows { app } },
+                            div { class: "sheet-body assistant-page",
+                                match layer.page {
+                                    Page::Home => rsx! { Home { key: "{running}", app, page } },
+                                    Page::Model | Page::Provider => rsx! {
+                                        Models {
+                                            app,
+                                            overlay,
+                                            scope: if layer.page == Page::Provider { provider() } else { String::new() },
+                                            browse: move |id| {
+                                                provider.set(id);
+                                                page.set(Page::Provider);
+                                            },
+                                            done: home_page,
+                                        }
+                                    },
+                                    Page::Preferences => rsx! { Preferences { app } },
+                                    Page::Engine | Page::Capture => rsx! {
+                                        Choices { app, current: layer.page, back }
+                                    },
+                                    Page::History => rsx! { Transcript { app, compact: false, home_page } },
+                                    Page::Workflows => rsx! {
+                                        Workflows {
+                                            app,
+                                            open: move |id| {
+                                                selected.set(id);
+                                                page.set(Page::Workflow);
+                                            },
+                                        }
+                                    },
+                                    Page::Workflow => rsx! {
+                                        if let Some(wf) = &workflow {
+                                            Editor {
+                                                key: "{wf.id}",
+                                                workflow: wf.clone(),
+                                                cancel: back,
+                                                active: layer.active,
+                                            }
+                                        }
+                                    },
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -284,7 +344,6 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
         }
         if running {
             Group {
-                VoiceSwitch { app }
                 PreferencesLink { app, page }
             }
             p { class: "assistant-caption",
@@ -361,8 +420,7 @@ fn VoiceSwitch(app: Signal<AppModel>) -> Element {
 }
 
 #[component]
-fn Preferences(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
-    let nav = use_context::<Nav>();
+fn Preferences(app: Signal<AppModel>) -> Element {
     let model = app.read();
     let state = &model.assistant;
     let settings = &state.settings;
@@ -390,23 +448,6 @@ fn Preferences(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                 if providers.is_empty() { "No providers approved yet." }
                 else { "Previously approved providers · {providers}" }
             }
-        }
-        Group {
-            for page in [SettingsPage::VoiceInput, SettingsPage::VoiceOutput, SettingsPage::PhoneControl] {
-                Row {
-                    key: "{page.title()}",
-                    label: page.title().to_owned(),
-                    sub: page.hint().to_owned(),
-                    end: RowEnd::Chevron,
-                    on_tap: move |_| {
-                        overlay.set(Overlay::None);
-                        nav.open_settings(app, page);
-                    },
-                }
-            }
-        }
-        p { class: "assistant-caption",
-            "These links open Mesa settings. A running session stays active."
         }
     }
 }
@@ -765,6 +806,11 @@ mod tests {
         assert_eq!(Page::default(), Page::Home);
         assert_eq!(Page::Provider.parent(), Page::Model);
         assert_eq!(Page::Model.parent(), Page::Home);
+        for leaf in [Page::Workflow, Page::Provider] {
+            let mut path = leaf.path();
+            assert_eq!(path.pop(), Some(leaf));
+            assert_eq!(path, leaf.parent().path());
+        }
         for page in [Page::Model, Page::Provider, Page::Engine, Page::Capture] {
             assert_eq!(page.visible(false, false), page);
             assert_eq!(page.visible(true, false), Page::Home);

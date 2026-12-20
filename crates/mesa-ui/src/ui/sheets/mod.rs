@@ -1,4 +1,3 @@
-pub mod add_to_chat;
 pub mod assistant_sheet;
 pub mod backup_sheet;
 pub mod ci_sheet;

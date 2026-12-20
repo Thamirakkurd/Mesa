@@ -12,9 +12,10 @@ use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{Group, Row, RowEnd, SwitchRow};
 use crate::ui::kit::pattern::Pattern;
+use crate::ui::kit::stack::use_page_stack;
 use crate::ui::kit::{ListRow, Press};
 use crate::ui::menu::harness::HarnessCard;
-use crate::ui::menu::settings::{IntegrationsPage, ProviderEditor, SettingsPageBody};
+use crate::ui::menu::settings::{ProviderEditor, SettingsPageBody};
 use crate::ui::shell::nav::{ActionTarget, MenuRoute, Nav, SettingsPage, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -27,20 +28,20 @@ const DAY_MS: u64 = 86_400_000;
 #[component]
 pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
-    let routes = (nav.route)();
-    let depth = routes.len();
+    let layers = use_page_stack((nav.route)());
     rsx! {
-        for (index, route) in routes.into_iter().enumerate() {
+        for layer in layers {
             div {
-                key: "{route:?}",
-                class: "menu-page",
-                aria_hidden: (index + 1 < depth).to_string(),
-                {match route {
+                key: "{layer.page:?}",
+                class: "menu-page stack-page {layer.class}",
+                aria_hidden: (!layer.active).to_string(),
+                "inert": if !layer.active { "" },
+                {match layer.page {
                     MenuRoute::Home => rsx! { MenuHome { app, overlay } },
                     MenuRoute::Projects => rsx! { ProjectList { app, overlay } },
                     MenuRoute::Tools => rsx! { ToolsGroup { app, overlay } },
                     MenuRoute::Settings => rsx! { SettingsList { overlay } },
-                    MenuRoute::Page(page) => rsx! { SettingsPageBody { app, overlay, page } },
+                    MenuRoute::Page(page) => rsx! { SettingsPageBody { app, page } },
                     MenuRoute::Provider(id) => rsx! {
                         div { class: "page settings-sheet",
                             if let Some(info) = app.read().providers.iter().find(|p| p.config.provider_id == id) {
@@ -152,26 +153,11 @@ fn clock() -> (u64, i64) {
 
 #[component]
 fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
-    let nav = use_context::<Nav>();
     let version = app.read().update.current_version_name.clone();
     let version = version.split('-').next().unwrap_or("").to_owned();
     rsx! {
         div { class: "page", style: "padding: 0;",
             AssistantShortcut { app, overlay }
-            div { class: "menu-links",
-                for route in [MenuRoute::Projects, MenuRoute::Tools, MenuRoute::Settings] {
-                    button {
-                        key: "{route.title()}",
-                        class: "paper-press",
-                        r#type: "button",
-                        onclick: {
-                            let next = route.clone();
-                            move |_| nav.push(next.clone())
-                        },
-                        "{route.title()}"
-                    }
-                }
-            }
             MenuSearch { app }
             ProjectsGroup { app, overlay }
             RecentsGroup { app }
@@ -312,7 +298,15 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
     let active_project = app.read().active_project_id.clone();
     let general_active = active_project.is_none();
     rsx! {
-        div { class: "section-label", "Projects" }
+        div { class: "projects-heading",
+            span { "Projects" }
+            button {
+                r#type: "button",
+                onclick: move |_| nav.push(MenuRoute::Projects),
+                "View all"
+                Icon { name: IconName::ChevronRight, size: 14 }
+            }
+        }
         div { class: "projects-row",
         ProjectCard {
             name: "General".to_owned(),
@@ -492,12 +486,37 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
 
 #[component]
 fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
-    let nav = use_context::<Nav>();
-    let watching = app.read().ci.watching;
+    let model = app.read();
+    let watching = model.ci.watching;
+    let mcp = model.enabled_mcp_count();
+    let skills = model.skills.iter().filter(|row| row.enabled).count();
+    let installed = model.dev_tools.iter().filter(|row| row.installed).count();
+    let total = model.dev_tools.len();
     rsx! {
         div { class: "page menu-index",
-            div { class: "section-label", "Build and connect" }
+            div { class: "section-label", "Extend Mesa" }
             Group {
+                Row {
+                    label: "Skills Hub".to_owned(),
+                    value: format!("{skills} active"),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::Skills),
+                }
+                Row {
+                    label: "MCP servers".to_owned(),
+                    value: format!("{mcp} active"),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::McpServers),
+                }
+            }
+            div { class: "section-label", "Development" }
+            Group {
+                Row {
+                    label: "Developer tools".to_owned(),
+                    value: format!("{installed} / {total} installed"),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::DevTools),
+                }
                 Row {
                     label: "CI Watcher".to_owned(),
                     sub: if watching { "Watching GitHub Actions".to_owned() } else { "Track a repository’s builds".to_owned() },
@@ -505,17 +524,13 @@ fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                     on_tap: move |_| overlay.set(Overlay::Ci),
                 }
             }
-            IntegrationsPage { app, overlay }
-            div { class: "section-label", "Models and voice" }
+            div { class: "section-label", "Data" }
             Group {
-                for page in [SettingsPage::Providers, SettingsPage::Local, SettingsPage::Voice, SettingsPage::Usage] {
-                    Row {
-                        key: "{page.title()}",
-                        label: page.title().to_owned(),
-                        sub: page.hint().to_owned(),
-                        end: RowEnd::Chevron,
-                        on_tap: move |_| nav.push(MenuRoute::Page(page)),
-                    }
+                Row {
+                    label: "Backup & Restore".to_owned(),
+                    sub: "Export or restore a local archive".to_owned(),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::Backup),
                 }
             }
         }
@@ -551,7 +566,7 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
         .enumerate()
         .filter(|(_, page)| page.matches(&needle))
         .collect();
-    let show_dev = "developer tools diagnostics".contains(&needle);
+    let show_dev = "developer diagnostics device tests".contains(&needle);
     let mut developer = use_signal(|| bridge::pref(DEV_PREF).as_deref() == Some("1"));
     rsx! {
         div { class: "page menu-index",
@@ -582,8 +597,8 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                 div { class: "section-label", "Developer" }
                 Group {
                     SwitchRow {
-                        label: "Developer tools".to_owned(),
-                        sub: "Diagnostics and device tests".to_owned(),
+                        label: "Show diagnostics".to_owned(),
+                        sub: "Device tests and performance".to_owned(),
                         on: developer(),
                         on_toggle: move |_| {
                             let value = !developer();

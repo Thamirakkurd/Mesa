@@ -52,7 +52,6 @@ pub enum SettingsPage {
     PhoneControl,
     Voice,
     Usage,
-    Integrations,
     Updates,
     Local,
     VoiceInput,
@@ -63,14 +62,13 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Main categories, in list order.
-    pub const ALL: [SettingsPage; 8] = [
+    pub const ALL: [SettingsPage; 7] = [
         SettingsPage::Providers,
         SettingsPage::Agent,
         SettingsPage::Appearance,
         SettingsPage::PhoneControl,
         SettingsPage::Voice,
         SettingsPage::Usage,
-        SettingsPage::Integrations,
         SettingsPage::Updates,
     ];
 
@@ -90,11 +88,10 @@ impl SettingsPage {
             SettingsPage::PhoneControl => "Phone control",
             SettingsPage::Voice => "Voice",
             SettingsPage::Usage => "Usage",
-            SettingsPage::Integrations => "Integrations",
             SettingsPage::Updates => "Updates",
             SettingsPage::Local => "Local models",
             SettingsPage::VoiceInput => "Voice input",
-            SettingsPage::VoiceOutput => "Spoken replies",
+            SettingsPage::VoiceOutput => "Speech output",
             SettingsPage::Quota => "Quota saver",
             SettingsPage::QuotaHistory => "History & commits",
         }
@@ -109,7 +106,6 @@ impl SettingsPage {
             SettingsPage::PhoneControl => "Shizuku and mesa-pilot",
             SettingsPage::Voice => "Dictation, speech and offline voices",
             SettingsPage::Usage => "Tokens and cost",
-            SettingsPage::Integrations => "MCP servers, skills, developer tools, backup",
             SettingsPage::Updates => "Install a new build",
             SettingsPage::Local => "GGUF files, downloads and llama.cpp settings",
             SettingsPage::VoiceInput => "Android Speech, Whisper models and custom STT",

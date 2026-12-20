@@ -9,43 +9,35 @@ use crate::ui::kit::parts::{Group, Row, RowEnd};
 use crate::ui::shell::nav::use_back_layer;
 
 #[component]
-pub(super) fn Workflows(app: Signal<AppModel>) -> Element {
-    let mut selected = use_signal(String::new);
+pub(super) fn Workflows(app: Signal<AppModel>, open: EventHandler<String>) -> Element {
     let model = app.read();
     let state = &model.assistant;
-    let editing = state.workflows.iter().find(|wf| wf.id == selected());
-    let cancel = use_callback(move |()| selected.set(String::new()));
-    use_back_layer(editing.is_some(), cancel);
     rsx! {
-        if let Some(workflow) = editing {
-            Editor { key: "{workflow.id}", workflow: workflow.clone(), cancel }
-        } else {
-            if state.workflow_saveable {
-                button {
-                    class: "btn primary",
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::SaveLastAssistantWorkflow {
-                        name: String::new(),
-                    }),
-                    "Save last task as workflow"
-                }
+        if state.workflow_saveable {
+            button {
+                class: "btn primary",
+                r#type: "button",
+                onclick: move |_| bridge::send_body(ClientBody::SaveLastAssistantWorkflow {
+                    name: String::new(),
+                }),
+                "Save last task as workflow"
             }
-            if state.workflows.is_empty() {
-                p { class: "assistant-caption", "No saved workflows yet." }
-            } else {
-                p { class: "assistant-caption", "Choose a workflow to review its steps or rename it." }
-                Group {
-                    for wf in &state.workflows {
-                        Row {
-                            key: "{wf.id}",
-                            label: wf.name.clone(),
-                            sub: format!("{} steps · Used {} times", wf.steps.len(), wf.use_count),
-                            end: RowEnd::Chevron,
-                            on_tap: {
-                                let id = wf.id.clone();
-                                move |_| selected.set(id.clone())
-                            },
-                        }
+        }
+        if state.workflows.is_empty() {
+            p { class: "assistant-caption", "No saved workflows yet." }
+        } else {
+            p { class: "assistant-caption", "Choose a workflow to review its steps or rename it." }
+            Group {
+                for wf in &state.workflows {
+                    Row {
+                        key: "{wf.id}",
+                        label: wf.name.clone(),
+                        sub: format!("{} steps · Used {} times", wf.steps.len(), wf.use_count),
+                        end: RowEnd::Chevron,
+                        on_tap: {
+                            let id = wf.id.clone();
+                            move |_| open.call(id.clone())
+                        },
                     }
                 }
             }
@@ -59,11 +51,15 @@ fn changed_name(original: &str, draft: &str) -> bool {
 }
 
 #[component]
-fn Editor(workflow: AssistantWorkflowInfo, cancel: Callback<()>) -> Element {
+pub(super) fn Editor(
+    workflow: AssistantWorkflowInfo,
+    cancel: Callback<()>,
+    active: bool,
+) -> Element {
     let mut name = use_signal(|| workflow.name.clone());
     let mut deleting = use_signal(|| false);
     let keep = use_callback(move |()| deleting.set(false));
-    use_back_layer(deleting(), keep);
+    use_back_layer(active && deleting(), keep);
     let rename_id = workflow.id.clone();
     let delete_id = workflow.id.clone();
     rsx! {
@@ -84,6 +80,7 @@ fn Editor(workflow: AssistantWorkflowInfo, cancel: Callback<()>) -> Element {
                         bridge::send_body(ClientBody::DeleteAssistantWorkflow {
                             id: delete_id.clone(),
                         });
+                        keep.call(());
                         cancel.call(());
                     },
                     "Delete"

@@ -4570,14 +4570,8 @@ button.kit-row:active {
   color: var(--text);
 }
 
-/* ==== Paper motion (Phase 40) =================================================
-   One motion everywhere: a surface slides in like a sheet of paper and settles
-   flat over 500 ms; the page underneath sinks, tilts and dims; closing plays
-   the reverse. Only transform and opacity animate, so the compositor runs it at
-   the panel's refresh rate. A closed surface is removed at once, so
-   mesa-bridge.js keeps a short-lived copy playing the "leaving" half. Motion is
-   switched off only by Mesa's own "Reduce motion" setting (data-motion), never
-   by the phone's. */
+/* Page motion. Navigation owns the two live surfaces until the old one
+   settles. The bridge keeps a short, inert exit copy for dismissed overlays. */
 :root[data-motion="reduced"] *,
 :root[data-motion="reduced"] *::before,
 :root[data-motion="reduced"] *::after {
@@ -4586,56 +4580,52 @@ button.kit-row:active {
   transition-duration: 1ms !important;
 }
 
-.app > .stage,
-.app > .topbar,
-.app > .dock {
-  transition: none;
+.app > .stage {
+  transform-origin: 50% 20%;
+  transition: transform 390ms var(--travel), opacity 320ms ease-out;
+}
+
+/* Keep fixed sheets, keyboard and popovers out of this transform. */
+:root:not([data-motion="reduced"]) .app.covered > .stage {
+  transform: perspective(1100px) translate3d(0, -8px, -90px) rotateX(5deg);
+  opacity: 0.8;
+}
+
+.sheet,
+.action-sheet {
+  transform-origin: 50% 100%;
+  animation: paper-up 430ms var(--travel) both;
 }
 
 .sheet {
-  box-shadow: var(--lift-up);
-  will-change: transform;
   contain: layout style;
-  animation: paper-up 220ms var(--paper-ease) both;
 }
 
 .sheet.leaving,
 .action-sheet.leaving {
-  will-change: transform;
-  animation: paper-away 200ms var(--paper-out) both;
+  animation: paper-away 330ms var(--depart) both;
 }
 
 .scrim,
 .pop-scrim,
 .action-scrim {
   background: var(--dim);
-  animation: paper-fade-in 180ms ease-out both;
+  animation: paper-fade-in 320ms ease-out both;
 }
 
 .scrim.leaving,
 .pop-scrim.leaving,
 .action-scrim.leaving {
-  animation: paper-fade-out 180ms ease-in both;
+  animation: paper-fade-out 310ms ease-in-out both;
 }
 
 .popover {
   transform-origin: 12% 0;
-  box-shadow: var(--lift-1);
-  will-change: transform, opacity;
-  animation: paper-pop 180ms var(--paper-ease) both;
-}
-
-.popover.above-dock {
-  transform-origin: 12% 100%;
+  animation: paper-pop 340ms var(--travel) both;
 }
 
 .popover.leaving {
-  animation: paper-pop-away 160ms var(--paper-out) both;
-}
-
-.action-sheet {
-  will-change: transform;
-  animation: paper-up 220ms var(--paper-ease) both;
+  animation: paper-pop-away 250ms var(--depart) both;
 }
 
 .action-sheet .group,
@@ -4648,27 +4638,96 @@ button.kit-row:active {
   animation: none;
 }
 
-/* Each route has its own scroller. A covered page keeps its offset and
-   search state, but is out of the focus order and accessibility tree. */
-.menu-page {
+/* The sheet header stays anchored. Both child pages can move and clip
+   independently, including the old page's scroll position on Back. */
+.sheet-stack {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--base);
+}
+
+.stack-page {
   position: absolute;
   inset: 0;
+  transform-origin: left center;
+  backface-visibility: hidden;
+}
+
+.menu-page {
   display: block;
   overflow: hidden auto;
   overscroll-behavior: contain;
+  background: var(--paper);
   animation: none;
-  transition: transform var(--t-base) var(--paper-ease), opacity 140ms ease-out;
 }
 
-.menu-page[aria-hidden="true"] {
-  visibility: hidden;
+.sheet-stack > .stack-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--sheet);
+}
+
+.stack-page[aria-hidden="true"] {
   pointer-events: none;
-  opacity: 0;
-  transform: translate3d(-16px, 0, 0);
 }
 
-.menu-page > .page {
-  animation: paper-page var(--t-base) var(--paper-ease);
+.stack-page.stack-hidden {
+  visibility: hidden;
+}
+
+.stack-open,
+.stack-exit {
+  z-index: 2;
+  box-shadow: -5px 0 0 var(--edge), -16px 0 32px var(--cast);
+}
+
+.stack-open {
+  animation: surface-open 420ms var(--travel) both;
+}
+
+.stack-exit {
+  animation: surface-exit 360ms var(--depart) both;
+}
+
+.stack-recede {
+  animation: surface-recede 420ms var(--travel) both;
+}
+
+.stack-return {
+  animation: surface-return 400ms var(--travel) both;
+}
+
+@keyframes surface-open {
+  from { transform: perspective(1100px) translate3d(105%, 0, 20px) rotateY(-12deg); }
+  to { transform: perspective(1100px) translate3d(0, 0, 0) rotateY(0); }
+}
+
+@keyframes surface-exit {
+  from { transform: perspective(1100px) translate3d(0, 0, 0) rotateY(0); }
+  to { transform: perspective(1100px) translate3d(110%, 0, 20px) rotateY(-12deg); }
+}
+
+@keyframes surface-recede {
+  from { opacity: 1; transform: perspective(1000px) translate3d(0, 0, 0) rotateY(0); }
+  to { opacity: 0.56; transform: perspective(1000px) translate3d(-23%, 0, -115px) rotateY(9deg); }
+}
+
+@keyframes surface-return {
+  from { opacity: 0.56; transform: perspective(1000px) translate3d(-23%, 0, -115px) rotateY(9deg); }
+  to { opacity: 1; transform: perspective(1000px) translate3d(0, 0, 0) rotateY(0); }
+}
+
+/* Accessibility changes take effect even in the middle of a transition. */
+:root[data-motion="reduced"] :is(.stack-recede, .stack-exit, .leaving) {
+  visibility: hidden;
+}
+
+:root[data-motion="reduced"] .stack-page {
+  animation: none;
 }
 
 .stage > .enter-right {
@@ -4676,7 +4735,7 @@ button.kit-row:active {
   background: var(--paper);
   will-change: transform;
   contain: layout paint;
-  animation: paper-tab-right 200ms var(--paper-ease) both;
+  animation: paper-tab-right 350ms var(--travel) both;
 }
 
 .stage > .enter-left {
@@ -4684,7 +4743,7 @@ button.kit-row:active {
   background: var(--paper);
   will-change: transform;
   contain: layout paint;
-  animation: paper-tab-left 200ms var(--paper-ease) both;
+  animation: paper-tab-left 350ms var(--travel) both;
 }
 
 .stage > .leave-left,
@@ -4696,100 +4755,66 @@ button.kit-row:active {
 }
 
 .stage > .leave-left {
-  animation: paper-leave-left 200ms var(--paper-ease) both;
+  animation: paper-leave-left 350ms var(--travel) both;
 }
 
 .stage > .leave-right {
-  animation: paper-leave-right 200ms var(--paper-ease) both;
+  animation: paper-leave-right 350ms var(--travel) both;
 }
 
 @keyframes paper-up {
-  from {
-    transform: translate3d(0, 100%, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
+  from { transform: perspective(1150px) translate3d(0, calc(100% + 32px), -80px) rotateX(16deg); }
+  78% { transform: perspective(1150px) translate3d(0, -4px, 0) rotateX(-0.6deg); }
+  to { transform: perspective(1150px) translate3d(0, 0, 0) rotateX(0); }
 }
 
 @keyframes paper-away {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 100%, 0);
-  }
+  from { transform: perspective(1150px) translate3d(0, var(--release-y, 0px), 0) rotateX(0); }
+  to { transform: perspective(1150px) translate3d(0, calc(100% + 48px), -65px) rotateX(14deg); }
 }
 
 @keyframes paper-pop {
   from {
     opacity: 0;
-    transform: scale(0.92);
+    transform: perspective(780px) translateZ(-110px) rotateX(-18deg) rotate(var(--pop-from, -7deg)) scale(0.74);
   }
   to {
     opacity: 1;
-    transform: none;
+    transform: perspective(780px) translateZ(0) rotateX(0) rotate(var(--tilt, 0deg)) scale(1);
   }
 }
 
 @keyframes paper-pop-away {
-  from {
-    opacity: 1;
-    transform: none;
-  }
+  from { opacity: 1; transform: perspective(780px) translateZ(0) rotateX(0) rotate(var(--tilt, 0deg)); }
   to {
     opacity: 0;
-    transform: scale(0.94);
-  }
-}
-
-@keyframes paper-page {
-  from {
-    opacity: 0;
-    transform: translate3d(22px, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
+    transform: perspective(780px) translateZ(-130px) rotateX(-14deg) rotate(var(--pop-away, -5deg));
   }
 }
 
 @keyframes paper-tab-right {
-  from {
-    transform: translate3d(100%, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
+  from { transform: perspective(1050px) translate3d(100%, 0, -36px) rotateY(-11deg); }
+  to { transform: perspective(1050px) translate3d(0, 0, 0) rotateY(0); }
 }
 
 @keyframes paper-tab-left {
-  from {
-    transform: translate3d(-100%, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
+  from { transform: perspective(1050px) translate3d(-100%, 0, -36px) rotateY(11deg); }
+  to { transform: perspective(1050px) translate3d(0, 0, 0) rotateY(0); }
 }
 
 @keyframes paper-leave-left {
-  from {
-    opacity: 1;
-    transform: translate3d(var(--swipe-origin, 0px), 0, 0);
-  }
+  from { opacity: 1; transform: perspective(1050px) translate3d(var(--swipe-origin, 0px), 0, 0) rotateY(0); }
   to {
-    opacity: 0.35;
-    transform: translate3d(calc(var(--swipe-origin, 0px) - 16%), 0, 0);
+    opacity: 0.42;
+    transform: perspective(1050px) translate3d(calc(var(--swipe-origin, 0px) - 23%), 0, -100px) rotateY(9deg);
   }
 }
 
 @keyframes paper-leave-right {
-  from {
-    opacity: 1;
-    transform: translate3d(var(--swipe-origin, 0px), 0, 0);
-  }
+  from { opacity: 1; transform: perspective(1050px) translate3d(var(--swipe-origin, 0px), 0, 0) rotateY(0); }
   to {
-    opacity: 0.35;
-    transform: translate3d(calc(var(--swipe-origin, 0px) + 16%), 0, 0);
+    opacity: 0.42;
+    transform: perspective(1050px) translate3d(calc(var(--swipe-origin, 0px) + 23%), 0, -100px) rotateY(-9deg);
   }
 }
 
@@ -5049,8 +5074,9 @@ button.kit-row:active {
   display: flex;
   gap: 10px;
   margin: 0 -16px 6px;
-  padding: 2px 16px 8px;
+  padding: 4px 16px 20px;
   overflow-x: auto;
+  scroll-padding-inline: 16px;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
 }
@@ -5060,10 +5086,10 @@ button.kit-row:active {
 }
 
 .projects-row .project-card {
-  flex: 0 0 68%;
+  flex: 0 0 min(72%, 330px);
   margin: 0;
   scroll-snap-align: start;
-  box-shadow: var(--lift-1);
+  box-shadow: var(--raised);
 }
 
 .project-new {
@@ -5118,9 +5144,18 @@ button.kit-row:active {
   --lift-2: 0 2px 3px rgba(30, 31, 29, 0.10), 0 18px 36px rgba(30, 31, 29, 0.22);
   --lift-up: 0 -1px 2px rgba(30, 31, 29, 0.06), 0 -10px 24px rgba(30, 31, 29, 0.10);
   --dim: rgba(30, 31, 29, 0.28);
-  --paper-ms: 500ms;
+  --paper-ms: 360ms;
+  --travel: cubic-bezier(0.25, 0.62, 0.24, 1);
+  --depart: cubic-bezier(0.36, 0.08, 0.68, 0.92);
+  --edge: rgba(56, 49, 34, 0.16);
+  --cast: rgba(31, 27, 17, 0.21);
+  --raised: 0 3px 0 var(--edge), 0 7px 11px rgba(31, 27, 17, 0.09), 0 13px 24px rgba(31, 27, 17, 0.055);
   --paper-ease: cubic-bezier(0.2, 0.9, 0.25, 1);
-  --paper-out: cubic-bezier(0.5, 0, 0.75, 0.3);
+}
+
+:root:not([data-theme="light"]) {
+  --edge: rgba(0, 0, 0, 0.42);
+  --cast: rgba(0, 0, 0, 0.6);
 }
 
 :root[data-theme="light"] {
@@ -5169,8 +5204,7 @@ button.kit-row:active {
 
 .paper-press:active {
   transform: translateY(1px) scale(0.99);
-  box-shadow: 0 0 1px rgba(30, 31, 29, 0.08), 0 2px 5px rgba(30, 31, 29, 0.08);
-  transition: transform 160ms var(--paper-ease), box-shadow 160ms var(--paper-ease);
+  transition: transform 160ms var(--paper-ease);
 }
 
 /* ==== Phase 41: touch wash and paper press ==================================
@@ -5639,6 +5673,14 @@ button:not(.kit-row):not(.tab):active {
   box-shadow: none;
 }
 
+.sheet.leaving .stack-page[aria-hidden="true"] {
+  display: none;
+}
+
+.sheet.leaving .stack-page {
+  animation: none;
+}
+
 .sheet::before {
   content: "";
   position: absolute;
@@ -5646,7 +5688,7 @@ button:not(.kit-row):not(.tab):active {
   z-index: -1;
   border-radius: 18px 18px 0 0;
   background: var(--sheet);
-  box-shadow: var(--lift-up);
+  box-shadow: 0 -1px 1px var(--edge), 0 -18px 46px var(--cast);
 }
 
 .sheet-body {
@@ -5657,7 +5699,7 @@ button:not(.kit-row):not(.tab):active {
   position: absolute;
   z-index: -2;
   height: 40px;
-  box-shadow: 0 2px 6px rgba(30, 31, 29, 0.12);
+  box-shadow: 0 -3px 8px var(--edge);
 }
 
 .sheet-edge.e1 {
@@ -6171,7 +6213,6 @@ button:not(.kit-row):not(.tab):active {
 
 .model-page {
   padding-top: 0;
-  animation: assistant-in var(--t-base) var(--paper-ease);
 }
 
 .model-page .kit-label {
@@ -6874,13 +6915,14 @@ button:not(.kit-row):not(.tab):active {
   grid-template-columns: minmax(0, 1fr) min(28%, 128px) auto;
   align-items: center;
   gap: 8px;
-  min-height: 78px;
+  min-height: 90px;
   width: 100%;
-  margin: 6px 0 10px;
+  margin: 6px 0 18px;
   padding: 0 12px 0 16px;
   border: 0;
-  background: var(--tone-body);
-  box-shadow: var(--lift-1);
+  background: linear-gradient(115deg, var(--tone-body) 30%, var(--tone));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 0 var(--tone-ink),
+    0 10px 17px var(--edge), 0 18px 30px rgba(30, 31, 29, 0.055);
   color: var(--ink);
   text-align: start;
   transition: transform var(--t-fast) var(--paper-ease);
@@ -7027,7 +7069,6 @@ button:not(.kit-row):not(.tab):active {
   gap: 14px;
   padding: 14px 16px calc(20px + var(--sab));
   overflow-wrap: anywhere;
-  animation: assistant-in var(--t-base) var(--paper-ease);
 }
 
 .assistant-page > * {
@@ -7241,7 +7282,7 @@ button:not(.kit-row):not(.tab):active {
     display: none;
   }
 
-  html[data-ime="open"] .assistant-sheet:has(.assistant-task) .sheet-head {
+  html[data-ime="open"] .assistant-sheet:has(.stack-page[aria-hidden="false"] .assistant-task) .sheet-head {
     position: absolute;
     right: 8px;
     top: 2px;
@@ -7249,11 +7290,11 @@ button:not(.kit-row):not(.tab):active {
     padding: 0;
   }
 
-  html[data-ime="open"] .assistant-sheet:has(.assistant-task) .sheet-title {
+  html[data-ime="open"] .assistant-sheet:has(.stack-page[aria-hidden="false"] .assistant-task) .sheet-title {
     display: none;
   }
 
-  html[data-ime="open"] .assistant-sheet:has(.assistant-task) .assistant-controls {
+  html[data-ime="open"] .assistant-sheet:has(.stack-page[aria-hidden="false"] .assistant-task) .assistant-controls {
     margin-right: 60px;
   }
 
@@ -7338,34 +7379,79 @@ button:not(.kit-row):not(.tab):active {
   padding-block: 0 12px;
 }
 
-.menu-links,
 .assistant-library {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
-.menu-links {
-  margin-bottom: 10px;
+.menu-tools,
+.projects-heading button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--sage-deep);
+  font: var(--t-sub);
+  font-weight: 600;
 }
 
-.menu-links button,
+.menu-tools {
+  padding-inline: 14px;
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.menu-page .kit-group,
+.sheet-stack .kit-group:not(:empty),
+.menu-page .provider-block,
+.menu-page .harness-block,
+.assistant-library button,
+.assistant-controls {
+  box-shadow: var(--raised);
+}
+
+:root:not([data-motion="reduced"]) :is(.assistant-shortcut, .project-card, .assistant-library button):active {
+  transform: perspective(820px) translate3d(0, 4px, -12px) rotateX(-5deg);
+  transition: transform 105ms ease-out;
+  box-shadow: var(--lift-1);
+}
+
+:root:not([data-motion="reduced"]) .kit-row:active {
+  transform: perspective(800px) translateZ(-12px) rotateX(-3deg);
+}
+
+:root:not([data-motion="reduced"]) .stack-open .kit-group,
+:root:not([data-motion="reduced"]) .stack-open .assistant-library {
+  animation: content-settle 295ms 95ms var(--travel) both;
+}
+
+@keyframes content-settle {
+  from { opacity: 0.5; transform: translate3d(0, 14px, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+.projects-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px -4px 3px 3px;
+  font: 700 16px/22px var(--font-slab);
+  color: var(--ink);
+}
+
 .assistant-library button {
   min-width: 0;
   min-height: 48px;
-  background: var(--sheet);
   border: 0;
-  box-shadow: var(--lift-1);
   color: var(--ink);
   font: var(--t-sub);
   font-weight: 600;
   overflow-wrap: anywhere;
   transition: transform var(--t-fast) var(--paper-ease);
-}
-
-.menu-links button:active,
-.assistant-library button:active {
-  transform: scale(0.96);
 }
 
 .menu-index,

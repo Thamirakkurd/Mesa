@@ -1,5 +1,5 @@
 //! Settings pages: provider metadata and key management, agent, voice,
-//! phone control, usage and integrations.
+//! phone control and usage.
 //!
 //! The key value only exists in the local password input and is sent straight
 //! to the daemon's native vault; it is never persisted in this crate.
@@ -15,16 +15,11 @@ use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, RowTone, Segmented, 
 use crate::ui::menu::local_llm_card::LocalLlmCard;
 use crate::ui::menu::updates::UpdatesCard;
 use crate::ui::shell::nav::{MenuRoute, Nav, SettingsPage};
-use crate::ui::shell::overlay::Overlay;
 
 /// One Settings page: the panels that used to share a single long sheet,
 /// regrouped by topic.
 #[component]
-pub fn SettingsPageBody(
-    app: Signal<AppModel>,
-    overlay: Signal<Overlay>,
-    page: SettingsPage,
-) -> Element {
+pub fn SettingsPageBody(app: Signal<AppModel>, page: SettingsPage) -> Element {
     let auto_commit = app.read().auto_commit_global;
     rsx! {
         div { class: "page settings-sheet", style: "padding: 0;",
@@ -67,7 +62,6 @@ pub fn SettingsPageBody(
                 SettingsPage::Quota => rsx! { QuotaSaverPanel { app } },
                 SettingsPage::QuotaHistory => rsx! { QuotaHistoryPanel { app } },
                 SettingsPage::Usage => rsx! { UsagePanel { app } },
-                SettingsPage::Integrations => rsx! { IntegrationsPage { app, overlay } },
                 SettingsPage::Updates => rsx! { UpdatesCard { app } },
             }
         }
@@ -117,7 +111,7 @@ fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
         Group {
             SwitchRow {
                 label: "Reduce motion".to_owned(),
-                sub: "Skip the paper-sliding animations".to_owned(),
+                sub: "Skip page slides, tilts and zooms".to_owned(),
                 on: reduced(),
                 on_toggle: move |_| {
                     let value = !reduced();
@@ -210,48 +204,6 @@ fn ProvidersPage(app: Signal<AppModel>) -> Element {
             span {
                 class: if models_notice.ok { "status-badge ok" } else { "field-warn" },
                 "{models_notice.text}"
-            }
-        }
-    }
-}
-
-/// MCP servers, Skills Hub, developer tools and backup: each opens its sheet.
-#[component]
-pub(super) fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
-    let mcp_active = app.read().enabled_mcp_count();
-    let skills_count = app.read().skills.iter().filter(|row| row.enabled).count();
-    let dev_installed = app
-        .read()
-        .dev_tools
-        .iter()
-        .filter(|row| row.installed)
-        .count();
-    let dev_total = app.read().dev_tools.len();
-    rsx! {
-        Group {
-            Row {
-                label: "MCP servers".to_owned(),
-                sub: format!("{mcp_active} active"),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::McpServers),
-            }
-            Row {
-                label: "Skills Hub".to_owned(),
-                sub: format!("{skills_count} active"),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::Skills),
-            }
-            Row {
-                label: "Developer tools".to_owned(),
-                sub: format!("{dev_installed} / {dev_total} installed"),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::DevTools),
-            }
-            Row {
-                label: "Backup & Restore".to_owned(),
-                sub: String::new(),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::Backup),
             }
         }
     }

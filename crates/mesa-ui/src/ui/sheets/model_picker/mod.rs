@@ -16,6 +16,7 @@ use dioxus::prelude::*;
 
 use crate::model::{AppModel, ComposerMode};
 use crate::ui::kit::parts::{PageHead, Segmented};
+use crate::ui::kit::stack::use_page_stack;
 use crate::ui::shell::nav::use_back_layer;
 use crate::ui::shell::overlay::Overlay;
 
@@ -99,8 +100,12 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
     // goes back to the Orchestrator root, not out of the sheet).
     let back = use_callback(move |()| page.set(Page::Root));
     use_back_layer(page() != Page::Root, back);
-    let key = format!("{current:?}-{mode:?}");
     let title = current.title(mode);
+    let layers = use_page_stack(if root {
+        vec![Page::Root]
+    } else {
+        vec![Page::Root, current]
+    });
     rsx! {
         div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
         section { class: "sheet model-sheet", role: "dialog", aria_label: "{title}",
@@ -121,30 +126,40 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                 on_dismiss: move |_| overlay.set(Overlay::None),
                 on_confirm: move |_| {},
             }
-            if root {
-                div { class: "model-tabs",
-                    Segmented {
-                        options: mode_labels(),
-                        selected: mode_index(mode),
-                        label: "Run mode".to_owned(),
-                        on_select: move |index: usize| {
-                            if let Some(next) = ComposerMode::ALL.get(index) {
-                                browse.set(*next);
+            div { class: "sheet-stack",
+                for layer in layers {
+                    div {
+                        key: "{layer.page:?}",
+                        class: "stack-page {layer.class}",
+                        aria_hidden: (!layer.active).to_string(),
+                        "inert": if !layer.active { "" },
+                        if layer.page == Page::Root {
+                            div { class: "model-tabs",
+                                Segmented {
+                                    options: mode_labels(),
+                                    selected: mode_index(mode),
+                                    label: "Run mode".to_owned(),
+                                    on_select: move |index: usize| {
+                                        if let Some(next) = ComposerMode::ALL.get(index) {
+                                            browse.set(*next);
+                                        }
+                                    },
+                                }
                             }
-                        },
-                    }
-                }
-            }
-            div { key: "{key}", class: "sheet-body model-page",
-                {body(app, overlay, page, current, mode)}
-            }
-            if root && mode != active {
-                div { class: "model-apply",
-                    button {
-                        class: "btn primary",
-                        r#type: "button",
-                        onclick: move |_| app.write().set_composer_mode(mode),
-                        "Use {mode.segment()}"
+                        }
+                        div { class: "sheet-body model-page",
+                            {body(app, overlay, page, layer.page.clone(), mode)}
+                        }
+                        if layer.page == Page::Root && mode != active {
+                            div { class: "model-apply",
+                                button {
+                                    class: "btn primary",
+                                    r#type: "button",
+                                    onclick: move |_| app.write().set_composer_mode(mode),
+                                    "Use {mode.segment()}"
+                                }
+                            }
+                        }
                     }
                 }
             }

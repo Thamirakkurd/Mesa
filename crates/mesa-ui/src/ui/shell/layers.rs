@@ -10,7 +10,6 @@ use crate::ui::kit::sheet::{SheetFrame, SheetSize};
 use crate::ui::kit::{ActionRow, ActionSheet, Band, ListRow, PopAnchor, PopGap, Popover, Tone};
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, View};
 use crate::ui::shell::overlay::Overlay;
-use crate::ui::terminal::terminal_view::restart_shell;
 
 /// How many recent chats the sessions popover lists.
 const RECENT_COUNT: usize = 5;
@@ -24,7 +23,7 @@ pub fn Layers(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
             Popup::Sessions => rsx! { SessionsPopover { app } },
             Popup::Projects => rsx! { ProjectsPopover { app, overlay } },
             Popup::FilesMenu => rsx! { FilesMenu { app, overlay } },
-            Popup::TerminalMenu => rsx! { TerminalMenu { overlay } },
+            Popup::TerminalMenu => rsx! { TerminalMenu {} },
             Popup::ChatMenu => rsx! { ChatMenu { app, overlay } },
         }
         if let Some(target) = (nav.action)() {
@@ -235,7 +234,7 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
 }
 
 #[component]
-fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
+fn TerminalMenu() -> Element {
     let nav = use_context::<Nav>();
     rsx! {
         Popover {
@@ -245,14 +244,6 @@ fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
             band: Band::Stripes,
             title: "Terminal".to_owned(),
             on_close: move |_| close_popup(nav),
-            ActionRow {
-                label: "Restart shell".to_owned(),
-                danger: false,
-                on_tap: move |_| {
-                    restart_shell();
-                    close_popup(nav);
-                },
-            }
             ActionRow {
                 label: "Install / resume Ubuntu".to_owned(),
                 danger: false,
@@ -267,15 +258,6 @@ fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
                 on_tap: move |_| {
                     bridge::send_body(ClientBody::BootstrapToolchain);
                     close_popup(nav);
-                },
-            }
-            PopGap {}
-            ActionRow {
-                label: "Diagnostics".to_owned(),
-                danger: false,
-                on_tap: move |_| {
-                    close_popup(nav);
-                    overlay.set(Overlay::Diagnostics);
                 },
             }
         }

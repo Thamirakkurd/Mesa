@@ -23,7 +23,6 @@ use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::kit::NoticeToast;
 use crate::ui::menu::diagnostics::DiagnosticsSheet;
 use crate::ui::menu::menu_home::MenuTab;
-use crate::ui::sheets::add_to_chat::AddToChatSheet;
 use crate::ui::sheets::assistant_sheet::AssistantSheet;
 use crate::ui::sheets::backup_sheet::BackupSheet;
 use crate::ui::sheets::ci_sheet::CiSheet;
@@ -46,8 +45,8 @@ use crate::ui::shell::tab_bar::TabBar;
 use crate::ui::terminal::keybar::KeyBar;
 use crate::ui::terminal::terminal_view::TerminalView;
 
-/// Keep the outgoing tab until its 200 ms slide has settled.
-const LEAVE_MS: u32 = 220;
+/// Keep the outgoing tab until its 350 ms slide has settled.
+const LEAVE_MS: u32 = 380;
 
 /// Signal bundle carried through the coalescing loop into `apply_frame`.
 #[derive(Clone, Copy)]
@@ -209,7 +208,6 @@ fn sheet_for(
         Overlay::Diagnostics => rsx! {
             DiagnosticsSheet { overlay, view, chat, stats, health, app }
         },
-        Overlay::AddToChat => rsx! { AddToChatSheet { overlay } },
         Overlay::Git => rsx! { GitSheet { app, overlay } },
         Overlay::Commit => rsx! { CommitSheet { app, overlay } },
         Overlay::Release => rsx! { ReleaseSheet { app, overlay } },

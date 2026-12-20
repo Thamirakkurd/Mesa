@@ -121,6 +121,7 @@ pub(super) fn Models(
         groups.retain(|group| group.provider_id == scope);
     }
     let index = scope.is_empty() && query.read().trim().is_empty();
+    let empty = index && groups.is_empty();
     let tone = if model.assistant.saving {
         RowTone::Dim
     } else {
@@ -235,14 +236,16 @@ pub(super) fn Models(
                 }
             }
         }
-        button {
-            class: "btn",
-            r#type: "button",
-            onclick: move |_| {
-                overlay.set(Overlay::None);
-                nav.open_settings(app, SettingsPage::Providers);
-            },
-            "Manage providers and models"
+        if empty {
+            button {
+                class: "btn",
+                r#type: "button",
+                onclick: move |_| {
+                    overlay.set(Overlay::None);
+                    nav.open_settings(app, SettingsPage::Providers);
+                },
+                "Connect a provider"
+            }
         }
     }
 }

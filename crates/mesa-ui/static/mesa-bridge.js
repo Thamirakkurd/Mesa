@@ -680,11 +680,17 @@
       if (!cancelled && (dy > 120 || (dy > 40 && speed > 0.6))) {
         var close = sheet.querySelector('.sheet-close');
         if (close) {
-          // On sub-pages .sheet-close is a Back button and the sheet stays
-          // mounted: always put it back, or it is left stuck off-screen.
-          sheet.style.transition = 'transform 0.18s ease-out';
+          // Continue from the release position. A Back action leaves the
+          // frame mounted so the sheet itself must return to rest.
+          if (!close.classList.contains('sheet-back')) {
+            sheet.style.setProperty('--release-y', dy + 'px');
+          }
+          sheet.style.transition = 'transform 0.24s var(--travel)';
           sheet.style.transform = '';
-          window.setTimeout(function () { sheet.style.transition = ''; }, 220);
+          window.setTimeout(function () {
+            sheet.style.transition = '';
+            sheet.style.removeProperty('--release-y');
+          }, 280);
           close.click();
           return;
         }
@@ -1032,7 +1038,15 @@
 (function paperExit() {
   'use strict';
   var SEL = '.sheet, .scrim, .popover, .pop-scrim, .action-sheet';
-  var LIFE_MS = 220;
+  // A detached scroller reports zero. Remember its position until exit.
+  var offsets = new WeakMap();
+  var scrollers = '.sheet-body, .skill-pane, .pop-body';
+  document.addEventListener('scroll', function (event) {
+    var node = event.target;
+    if (node instanceof Element && node.matches(scrollers)) {
+      offsets.set(node, node.scrollTop);
+    }
+  }, true);
   function ghost(node) {
     if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
     var copy = node.cloneNode(true);
@@ -1042,10 +1056,24 @@
     copy.classList.add('leaving');
     copy.setAttribute('aria-hidden', 'true');
     copy.setAttribute('inert', '');
-    copy.querySelectorAll('input[type=password]').forEach(function (input) { input.value = ''; });
+    copy.querySelectorAll('input[type=password]').forEach(function (input) {
+      input.value = '';
+      input.removeAttribute('value');
+    });
+    copy.querySelectorAll('[id]').forEach(function (child) { child.removeAttribute('id'); });
     copy.style.pointerEvents = 'none';
+    var original = node.querySelectorAll(scrollers);
     document.body.appendChild(copy);
-    setTimeout(function () { copy.remove(); }, LIFE_MS);
+    copy.querySelectorAll(scrollers).forEach(function (child, index) {
+      var offset = offsets.get(original[index]);
+      if (offset) { child.scrollTop = offset; }
+    });
+    var fallback = window.setTimeout(function () { copy.remove(); }, 450);
+    copy.addEventListener('animationend', function (event) {
+      if (event.target !== copy) { return; }
+      window.clearTimeout(fallback);
+      copy.remove();
+    });
   }
   function start() {
     new MutationObserver(function (records) {
@@ -1061,6 +1089,45 @@
     }).observe(document.body, { childList: true, subtree: true });
   }
   if (document.body) { start(); } else { document.addEventListener('DOMContentLoaded', start); }
+}());
+
+// Views with a single scroll host animate only when their depth changes.
+// Streaming messages and edits to a filter leave the screen still.
+(function detailMotion() {
+  'use strict';
+  var attribute = 'data-nav-depth';
+  var moving = new Map();
+  new MutationObserver(function (records) {
+    if (document.documentElement.dataset.motion === 'reduced') {
+      moving.forEach(function (animation) { animation.cancel(); });
+      moving.clear();
+      return;
+    }
+    records.forEach(function (record) {
+      var node = record.target;
+      if (record.attributeName !== attribute || record.oldValue === null ||
+          !node.isConnected || !node.animate || node.closest('.hidden, .leaving')) { return; }
+      var before = Number(record.oldValue);
+      var after = Number(node.getAttribute(attribute));
+      if (before === after) { return; }
+      var previous = moving.get(node);
+      if (previous) { previous.cancel(); }
+      var startPose = after > before
+        ? 'perspective(950px) translate3d(36%,0,-42px) rotateY(-12deg)'
+        : 'perspective(950px) translate3d(-22%,0,-105px) rotateY(9deg)';
+      var animation = node.animate([
+        { opacity: 0.45, transform: startPose },
+        { opacity: 1, transform: 'perspective(950px) translate3d(0,0,0) rotateY(0)' }
+      ], { duration: 380, easing: 'cubic-bezier(.25,.62,.24,1)' });
+      moving.set(node, animation);
+      animation.onfinish = animation.oncancel = function () {
+        if (moving.get(node) === animation) { moving.delete(node); }
+      };
+    });
+  }).observe(document.documentElement, {
+    subtree: true, attributes: true, attributeOldValue: true,
+    attributeFilter: [attribute, 'data-motion']
+  });
 }());
 
 // Touch haptics helper (avoid appending/removing DOM wash spans on every tap,

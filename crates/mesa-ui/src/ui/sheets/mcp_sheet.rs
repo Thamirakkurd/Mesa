@@ -55,7 +55,7 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
         Sheet {
             title: if creating() { "Add MCP server".to_owned() } else { "MCP servers".to_owned() },
             on_close: move |_| overlay.set(Overlay::None),
-            div { class: "mcp-sheet",
+            div { class: "mcp-sheet", "data-nav-depth": usize::from(creating()).to_string(),
                 p { class: "mcp-note",
                     "Mesa keeps secret environment variables and headers in AndroidKeyStore and supplies them when syncing enabled servers."
                 }

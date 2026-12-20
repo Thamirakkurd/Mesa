@@ -8,6 +8,7 @@ pub mod icons;
 pub mod parts;
 pub mod pattern;
 pub mod sheet;
+pub mod stack;
 
 use dioxus::html::InteractionLocation;
 use dioxus::prelude::*;

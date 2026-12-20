@@ -243,6 +243,12 @@ fn MenuHeader(app: Signal<AppModel>) -> Element {
                     }
                 }
                 div { class: "head-actions",
+                    button {
+                        class: "menu-tools",
+                        r#type: "button",
+                        onclick: move |_| nav.push(MenuRoute::Tools),
+                        "Tools"
+                    }
                     HeadButton {
                         icon: IconName::Settings,
                         title: "Settings".to_owned(),
