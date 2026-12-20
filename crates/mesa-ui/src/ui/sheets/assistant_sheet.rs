@@ -500,6 +500,7 @@ impl ModelPicker {
     }
 
     /// The row's text, e.g. `Model: Antigravity · claude-sonnet-5-5-low ▸`.
+    #[cfg(test)]
     pub fn label(&self, selected: &str) -> String {
         format!(
             "Model: {selected} {}",

@@ -736,7 +736,9 @@ mod tests {
         assert!(launch_output_failed(
             "Error: Activity not started, unable to resolve Intent"
         ));
-        assert!(launch_output_failed("Error type 3: Activity class does not exist."));
+        assert!(launch_output_failed(
+            "Error type 3: Activity class does not exist."
+        ));
         assert!(launch_output_failed("No activities found to run"));
         assert!(launch_output_failed("java.lang.SecurityException: denied"));
         assert!(launch_output_failed("Activity not started"));
