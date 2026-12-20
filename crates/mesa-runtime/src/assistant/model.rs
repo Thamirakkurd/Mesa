@@ -34,6 +34,7 @@ pub struct ProviderPlannerModel {
     request: GenerationRequest,
     client: reqwest::Client,
     cancel: CancellationToken,
+    local_llm: Option<crate::local_llm::LocalLlmEnsure>,
 }
 
 impl ProviderPlannerModel {
@@ -42,14 +43,22 @@ impl ProviderPlannerModel {
         Self {
             adapter,
             request,
-            client: reqwest::Client::new(),
+            client: crate::generation::build_client(),
             cancel: CancellationToken::new(),
+            local_llm: None,
         }
     }
 
     /// Bind this model to the active run's cancellation token.
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Attach a local GGUF auto-ensure handle so every turn verifies
+    /// `llama-server` health and transparently restarts it if Android killed it.
+    pub fn with_local_llm(mut self, ensure: Option<crate::local_llm::LocalLlmEnsure>) -> Self {
+        self.local_llm = ensure;
         self
     }
 
@@ -61,6 +70,12 @@ impl ProviderPlannerModel {
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            if let Some(ensure) = self.local_llm.as_ref() {
+                ensure
+                    .ensure()
+                    .await
+                    .map_err(|err| format!("local model unavailable: {err}"))?;
+            }
             let mut request = self.request.clone();
             let staged_path = match frame {
                 Some(f) => Some(crate::assistant::grounding::stage_frame(
@@ -81,6 +96,11 @@ impl ProviderPlannerModel {
             }
             let mut spec = spec_result?;
             apply_gateway_headers(&mut spec, &request);
+            // Bound local GGUF assistant turns so small models stop promptly
+            // after emitting their action lines instead of rambling.
+            if crate::provider::is_local_provider(&request.provider_id) {
+                spec.body["max_tokens"] = serde_json::json!(160);
+            }
             let mut builder = self.client.post(&spec.url).json(&spec.body);
             for (name, value) in &spec.headers {
                 builder = builder.header(name, value);

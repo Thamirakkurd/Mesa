@@ -103,6 +103,24 @@ impl Session {
             serde_json::to_string(&self.voice.whisper_installed_models).unwrap_or_default();
         self.emit_setting_patch("voice_whisper_installed_models", installed_json)
             .await;
+        let tts_engine_json = serde_json::to_string(&self.voice.tts_engine).unwrap_or_default();
+        self.emit_setting_patch("tts_engine", tts_engine_json).await;
+        let tts_voice_json = serde_json::to_string(&self.voice.tts_voice).unwrap_or_default();
+        self.emit_setting_patch("tts_voice", tts_voice_json).await;
+        self.emit_setting_patch(
+            "tts_neural_available",
+            self.voice.tts_neural_available.to_string(),
+        )
+        .await;
+        self.emit_setting_patch(
+            "tts_neural_installing",
+            self.voice.tts_neural_installing.to_string(),
+        )
+        .await;
+        let tts_list_json =
+            serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
+        self.emit_setting_patch("tts_installed_voices", tts_list_json)
+            .await;
     }
 
     /// Emit one targeted `AppPatch` instead of a full snapshot replay.
@@ -355,7 +373,11 @@ impl Session {
             | ClientBody::AssistantToggleMic
             | ClientBody::AssistantConfirmReply { .. }
             | ClientBody::SetAssistantSettings(_)
-            | ClientBody::AcceptAssistantDisclosure { .. }) => {
+            | ClientBody::AcceptAssistantDisclosure { .. }
+            | ClientBody::ListAssistantWorkflows
+            | ClientBody::SaveLastAssistantWorkflow { .. }
+            | ClientBody::RenameAssistantWorkflow { .. }
+            | ClientBody::DeleteAssistantWorkflow { .. }) => {
                 self.on_assistant_command(command).await;
             }
             command @ (ClientBody::ProvisionShizuku | ClientBody::ImportShizukuDex) => {
@@ -439,7 +461,15 @@ impl Session {
             | ClientBody::SetVoiceEngine { .. }
             | ClientBody::InstallWhisper
             | ClientBody::SetWhisperModel { .. }
-            | ClientBody::InstallWhisperModel { .. }) => {
+            | ClientBody::InstallWhisperModel { .. }
+            | ClientBody::InstallWhisperCustomUrl { .. }
+            | ClientBody::DeleteWhisperModel { .. }
+            | ClientBody::SetTtsEngine { .. }
+            | ClientBody::SetTtsVoice { .. }
+            | ClientBody::InstallTtsVoice { .. }
+            | ClientBody::InstallTtsCustomUrl { .. }
+            | ClientBody::DeleteTtsVoice { .. }
+            | ClientBody::PreviewTtsVoice { .. }) => {
                 self.on_voice_command(command).await;
                 Ok(())
             }
@@ -449,7 +479,8 @@ impl Session {
             | ClientBody::LocalLlmImport
             | ClientBody::LocalLlmDownload { .. }
             | ClientBody::LocalLlmDelete { .. }
-            | ClientBody::LocalLlmRefresh) => {
+            | ClientBody::LocalLlmRefresh
+            | ClientBody::SetLocalLlmSettings { .. }) => {
                 self.on_local_llm_command(command).await;
                 Ok(())
             }

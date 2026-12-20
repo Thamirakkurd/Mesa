@@ -131,6 +131,27 @@ impl Session {
             AuxEvent::VoiceWhisperInstalled(result) => {
                 self.on_whisper_installed(result).await;
             }
+            AuxEvent::VoiceWhisperDeleted(result) => {
+                self.on_whisper_deleted(result).await;
+            }
+            AuxEvent::TtsProbed {
+                available,
+                installed_voices,
+            } => {
+                self.on_tts_probed(available, installed_voices).await;
+            }
+            AuxEvent::TtsInstalled(result) => {
+                self.on_tts_installed(result).await;
+            }
+            AuxEvent::TtsDeleted(result) => {
+                self.on_tts_deleted(result).await;
+            }
+            AuxEvent::TtsWavReady {
+                result,
+                fallback_text,
+            } => {
+                self.on_tts_wav_ready(result, fallback_text).await;
+            }
             AuxEvent::VoiceTranscribed(result) => {
                 self.on_voice_transcribed(result).await;
             }

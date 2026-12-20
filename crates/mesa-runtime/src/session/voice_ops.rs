@@ -59,6 +59,14 @@ impl Session {
             ClientBody::InstallWhisper => self.install_whisper("base".to_owned()).await,
             ClientBody::SetWhisperModel { model } => self.set_whisper_model(model).await,
             ClientBody::InstallWhisperModel { model } => self.install_whisper(model).await,
+            ClientBody::InstallWhisperCustomUrl { url } => self.install_whisper_custom(url).await,
+            ClientBody::DeleteWhisperModel { model } => self.delete_whisper_model(model).await,
+            ClientBody::SetTtsEngine { engine } => self.set_tts_engine(engine).await,
+            ClientBody::SetTtsVoice { voice } => self.set_tts_voice(voice).await,
+            ClientBody::InstallTtsVoice { voice } => self.install_tts_voice(voice).await,
+            ClientBody::InstallTtsCustomUrl { url } => self.install_tts_custom(url).await,
+            ClientBody::DeleteTtsVoice { voice } => self.delete_tts_voice(voice).await,
+            ClientBody::PreviewTtsVoice { voice } => self.preview_tts_voice(voice).await,
             _ => {}
         }
     }
@@ -82,14 +90,49 @@ impl Session {
             reply: model_reply,
         });
         if let Ok(Ok(Some(value))) = model_rx.await {
-            self.voice.whisper_model = devtools::whisper_model_spec(&value).id.to_owned();
+            let trimmed = value.trim();
+            if devtools::WHISPER_MODELS
+                .iter()
+                .any(|spec| spec.id.eq_ignore_ascii_case(trimmed))
+            {
+                self.voice.whisper_model = devtools::whisper_model_spec(trimmed).id.to_owned();
+            } else if let Some(file) = devtools::sanitize_whisper_filename(trimmed) {
+                self.voice.whisper_model = file;
+            }
+        }
+        let (tts_eng_reply, tts_eng_rx) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: "tts_engine".to_owned(),
+            reply: tts_eng_reply,
+        });
+        if let Ok(Ok(Some(value))) = tts_eng_rx.await {
+            self.voice.tts_engine = crate::tts::normalize_tts_engine(&value);
+        }
+        let (tts_voice_reply, tts_voice_rx) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: "tts_voice".to_owned(),
+            reply: tts_voice_reply,
+        });
+        if let Ok(Ok(Some(value))) = tts_voice_rx.await {
+            if let Some(clean) = crate::tts::sanitize_voice_id(&value) {
+                self.voice.tts_voice = clean;
+            }
         }
     }
 
-    /// Persist and republish the selected local Whisper model id.
+    /// Persist and republish the selected local Whisper model id or custom `.bin`.
     async fn set_whisper_model(&mut self, model: String) {
-        let spec = devtools::whisper_model_spec(&model);
-        self.voice.whisper_model = spec.id.to_owned();
+        let resolved = if devtools::WHISPER_MODELS
+            .iter()
+            .any(|spec| spec.id.eq_ignore_ascii_case(model.trim()))
+        {
+            devtools::whisper_model_spec(&model).id.to_owned()
+        } else if let Some(file) = devtools::sanitize_whisper_filename(&model) {
+            file
+        } else {
+            devtools::whisper_model_spec(&model).id.to_owned()
+        };
+        self.voice.whisper_model = resolved;
         self.conv(ConvCmd::SetMeta {
             key: "voice_whisper_model".to_owned(),
             value: Some(self.voice.whisper_model.clone()),
@@ -206,6 +249,388 @@ impl Session {
         });
     }
 
+    /// Download a custom GGML `.bin` Whisper model from an HTTPS URL.
+    async fn install_whisper_custom(&mut self, url: String) {
+        if self.voice.whisper_installing {
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            self.emit_notice("voice", false, "Ubuntu guest is not ready")
+                .await;
+            return;
+        };
+        let (file, script) = match devtools::whisper_install_custom_url_script(&url) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.emit_notice("voice", false, err).await;
+                return;
+            }
+        };
+        self.voice.whisper_installing = true;
+        self.emit_setting_patch("voice_whisper_installing", "true".to_owned())
+            .await;
+        self.emit_notice("voice", true, format!("Downloading {file}…"))
+            .await;
+        let jobs = self.shared.guest_jobs();
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let _guard = jobs.lock().await;
+            let result = match guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None).await {
+                Some((stdout, stderr)) => {
+                    if String::from_utf8_lossy(&stdout).contains(devtools::WHISPER_INSTALL_SENTINEL)
+                    {
+                        Ok(file)
+                    } else {
+                        Err(whisper_install_tail(&stdout, &stderr))
+                    }
+                }
+                None => Err("Download timed out or failed to launch".to_owned()),
+            };
+            let _ = tx.send(AuxEvent::VoiceWhisperInstalled(result));
+        });
+    }
+
+    /// Delete one installed local Whisper model file inside the guest.
+    async fn delete_whisper_model(&mut self, model: String) {
+        let Some(launcher) = self.shared.launcher() else {
+            self.emit_notice("voice", false, "Ubuntu guest is not ready")
+                .await;
+            return;
+        };
+        let script = match devtools::whisper_delete_model_script(&model) {
+            Ok(s) => s,
+            Err(err) => {
+                self.emit_notice("voice", false, err).await;
+                return;
+            }
+        };
+        let tx = self.aux_tx.clone();
+        let whisper_srv = self.shared.whisper_server();
+        tokio::spawn(async move {
+            whisper_srv.stop().await;
+            let ok = guest_output_full(&launcher, &script, DETECT_TIMEOUT, None)
+                .await
+                .is_some_and(|(stdout, _)| {
+                    String::from_utf8_lossy(&stdout).contains("MESA_WHISPER_DELETED")
+                });
+            let result = if ok {
+                Ok(model)
+            } else {
+                Err("Failed to delete model".to_owned())
+            };
+            let _ = tx.send(AuxEvent::VoiceWhisperDeleted(result));
+        });
+    }
+
+    pub(super) async fn on_whisper_deleted(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(model) => {
+                self.voice
+                    .whisper_installed_models
+                    .retain(|item| item != &model);
+                let json =
+                    serde_json::to_string(&self.voice.whisper_installed_models).unwrap_or_default();
+                self.emit_setting_patch("voice_whisper_installed_models", json)
+                    .await;
+                self.emit_notice("voice", true, format!("Removed Whisper model {model}"))
+                    .await;
+                self.refresh_whisper_detection();
+            }
+            Err(err) => {
+                self.emit_notice("voice", false, err).await;
+            }
+        }
+    }
+
+    /// Select TTS engine (`"android"` or `"neural"`).
+    async fn set_tts_engine(&mut self, engine: String) {
+        self.voice.tts_engine = crate::tts::normalize_tts_engine(&engine);
+        self.conv(ConvCmd::SetMeta {
+            key: "tts_engine".to_owned(),
+            value: Some(self.voice.tts_engine.clone()),
+        });
+        let json = serde_json::to_string(&self.voice.tts_engine).unwrap_or_default();
+        self.emit_setting_patch("tts_engine", json).await;
+        if self.voice.tts_engine == "neural" {
+            self.refresh_tts_detection();
+        }
+    }
+
+    /// Select active Neural TTS voice id.
+    async fn set_tts_voice(&mut self, voice: String) {
+        let Some(clean) = crate::tts::sanitize_voice_id(&voice) else {
+            return;
+        };
+        self.voice.tts_voice = clean;
+        self.conv(ConvCmd::SetMeta {
+            key: "tts_voice".to_owned(),
+            value: Some(self.voice.tts_voice.clone()),
+        });
+        let json = serde_json::to_string(&self.voice.tts_voice).unwrap_or_default();
+        self.emit_setting_patch("tts_voice", json).await;
+    }
+
+    /// Probe installed `sherpa-onnx` binary and voices off-actor.
+    pub(super) fn refresh_tts_detection(&self) {
+        let Some(launcher) = self.shared.launcher() else {
+            return;
+        };
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let raw = guest_output(
+                &launcher,
+                &crate::tts::tts_detect_script(),
+                DETECT_TIMEOUT,
+                None,
+            )
+            .await;
+            let (available, installed_voices) = raw
+                .map(|bytes| crate::tts::parse_tts_detection(&String::from_utf8_lossy(&bytes)))
+                .unwrap_or((false, Vec::new()));
+            let _ = tx.send(AuxEvent::TtsProbed {
+                available,
+                installed_voices,
+            });
+        });
+    }
+
+    pub(super) async fn on_tts_probed(&mut self, available: bool, installed_voices: Vec<String>) {
+        self.voice.tts_neural_available = available;
+        self.voice.tts_installed_voices = installed_voices;
+        self.emit_setting_patch("tts_neural_available", available.to_string())
+            .await;
+        let json = serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
+        self.emit_setting_patch("tts_installed_voices", json).await;
+    }
+
+    /// Install `sherpa-onnx` (if missing) and one curated voice archive.
+    async fn install_tts_voice(&mut self, voice: String) {
+        let spec = crate::tts::tts_voice_spec(&voice);
+        self.spawn_tts_install(spec.id.to_owned(), crate::tts::tts_install_voice_script(spec.id))
+            .await;
+    }
+
+    /// Install `sherpa-onnx` (if missing) and a custom HTTPS voice archive URL.
+    async fn install_tts_custom(&mut self, url: String) {
+        match crate::tts::tts_install_custom_url_script(&url) {
+            Ok((voice_id, script)) => self.spawn_tts_install(voice_id, script).await,
+            Err(err) => self.emit_notice("voice", false, err).await,
+        }
+    }
+
+    async fn spawn_tts_install(&mut self, voice_id: String, script: String) {
+        if self.voice.tts_neural_installing {
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            self.emit_notice("voice", false, "Ubuntu guest is not ready")
+                .await;
+            return;
+        };
+        self.voice.tts_neural_installing = true;
+        self.emit_setting_patch("tts_neural_installing", "true".to_owned())
+            .await;
+        self.emit_notice("voice", true, format!("Installing voice {voice_id}…"))
+            .await;
+        let jobs = self.shared.guest_jobs();
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let _guard = jobs.lock().await;
+            let result = match guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None).await {
+                Some((stdout, stderr)) => {
+                    if String::from_utf8_lossy(&stdout).contains(crate::tts::TTS_INSTALL_SENTINEL) {
+                        Ok(voice_id)
+                    } else {
+                        Err(whisper_install_tail(&stdout, &stderr))
+                    }
+                }
+                None => Err("Voice install timed out or failed to launch".to_owned()),
+            };
+            let _ = tx.send(AuxEvent::TtsInstalled(result));
+        });
+    }
+
+    pub(super) async fn on_tts_installed(&mut self, result: Result<String, String>) {
+        self.voice.tts_neural_installing = false;
+        self.emit_setting_patch("tts_neural_installing", "false".to_owned())
+            .await;
+        match result {
+            Ok(voice_id) => {
+                self.voice.tts_neural_available = true;
+                self.voice.tts_voice = voice_id.clone();
+                if !self
+                    .voice
+                    .tts_installed_voices
+                    .iter()
+                    .any(|item| item == &voice_id)
+                {
+                    self.voice.tts_installed_voices.push(voice_id.clone());
+                }
+                self.conv(ConvCmd::SetMeta {
+                    key: "tts_voice".to_owned(),
+                    value: Some(self.voice.tts_voice.clone()),
+                });
+                self.emit_setting_patch("tts_neural_available", "true".to_owned())
+                    .await;
+                let v_json = serde_json::to_string(&self.voice.tts_voice).unwrap_or_default();
+                self.emit_setting_patch("tts_voice", v_json).await;
+                let list_json =
+                    serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
+                self.emit_setting_patch("tts_installed_voices", list_json)
+                    .await;
+                self.emit_notice("voice", true, format!("Installed voice {voice_id}"))
+                    .await;
+                self.refresh_tts_detection();
+            }
+            Err(err) => {
+                self.emit_notice("voice", false, format!("Voice install failed: {err}"))
+                    .await;
+            }
+        }
+    }
+
+    /// Delete one installed Neural TTS voice folder.
+    async fn delete_tts_voice(&mut self, voice: String) {
+        let Some(launcher) = self.shared.launcher() else {
+            self.emit_notice("voice", false, "Ubuntu guest is not ready")
+                .await;
+            return;
+        };
+        let script = match crate::tts::tts_delete_voice_script(&voice) {
+            Ok(s) => s,
+            Err(err) => {
+                self.emit_notice("voice", false, err).await;
+                return;
+            }
+        };
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let ok = guest_output_full(&launcher, &script, DETECT_TIMEOUT, None)
+                .await
+                .is_some_and(|(stdout, _)| {
+                    String::from_utf8_lossy(&stdout).contains(crate::tts::TTS_DELETE_SENTINEL)
+                });
+            let result = if ok {
+                Ok(voice)
+            } else {
+                Err("Failed to delete voice".to_owned())
+            };
+            let _ = tx.send(AuxEvent::TtsDeleted(result));
+        });
+    }
+
+    pub(super) async fn on_tts_deleted(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(voice) => {
+                self.voice.tts_installed_voices.retain(|v| v != &voice);
+                let json =
+                    serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
+                self.emit_setting_patch("tts_installed_voices", json).await;
+                self.emit_notice("voice", true, format!("Removed voice {voice}"))
+                    .await;
+                self.refresh_tts_detection();
+            }
+            Err(err) => {
+                self.emit_notice("voice", false, err).await;
+            }
+        }
+    }
+
+    /// Speak a short preview sentence with a chosen Neural TTS voice.
+    async fn preview_tts_voice(&mut self, voice: String) {
+        let text = "Hello! I am Mesa, ready to help you hands-free.".to_owned();
+        self.spawn_neural_tts_speak(voice, text);
+    }
+
+    /// Synthesize text via `sherpa-onnx` in PRoot and deliver the WAV path to
+    /// `AssistantTtsShim.playWavFile`. Falls back to Android TTS on error.
+    pub(super) fn spawn_neural_tts_speak(&self, voice_id: String, text: String) {
+        let Some(launcher) = self.shared.launcher() else {
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_tts_speak", &text);
+            return;
+        };
+        static NEXT_TTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT_TTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let guest_wav = format!("/tmp/mesa-tts-{seq}.wav");
+        let host_dest = self
+            .shared
+            .data_dir()
+            .join("voice")
+            .join(format!("tts-{}-{seq}.wav", now_ms()));
+        let tx = self.aux_tx.clone();
+        let fallback_text = text.clone();
+        tokio::spawn(async move {
+            let script = match crate::tts::tts_synthesize_script(&voice_id, &text, &guest_wav) {
+                Ok(s) => s,
+                Err(err) => {
+                    let _ = tx.send(AuxEvent::TtsWavReady {
+                        result: Err(err),
+                        fallback_text,
+                    });
+                    return;
+                }
+            };
+            let ok = guest_output_full(&launcher, &script, Duration::from_secs(30), None)
+                .await
+                .is_some_and(|(stdout, _)| String::from_utf8_lossy(&stdout).contains("MESA_TTS_OK"));
+            if !ok {
+                let _ = tx.send(AuxEvent::TtsWavReady {
+                    result: Err("Neural TTS synthesis failed".to_owned()),
+                    fallback_text,
+                });
+                return;
+            }
+            let copied = tokio::task::spawn_blocking(move || {
+                let rootfs = crate::local_llm::rootfs_dir(&launcher)?;
+                let src = rootfs.join(guest_wav.trim_start_matches('/'));
+                if let Some(parent) = host_dest.parent() {
+                    std::fs::create_dir_all(parent).ok()?;
+                }
+                std::fs::rename(&src, &host_dest)
+                    .or_else(|_| {
+                        std::fs::copy(&src, &host_dest)?;
+                        let _ = std::fs::remove_file(&src);
+                        Ok::<_, std::io::Error>(())
+                    })
+                    .ok()?;
+                Some(host_dest)
+            })
+            .await
+            .ok()
+            .flatten();
+            let result = copied.ok_or_else(|| "Could not stage Neural TTS WAV".to_owned());
+            let _ = tx.send(AuxEvent::TtsWavReady {
+                result,
+                fallback_text,
+            });
+        });
+    }
+
+    pub(super) async fn on_tts_wav_ready(
+        &mut self,
+        result: Result<std::path::PathBuf, String>,
+        fallback_text: String,
+    ) {
+        match result {
+            Ok(path) => {
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_tts_play_wav", &path.to_string_lossy());
+            }
+            Err(err) => {
+                log::warn!("neural TTS fallback to Android TTS: {err}");
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_tts_speak", &fallback_text);
+            }
+        }
+    }
+
     /// Apply a finished Whisper install result on the actor thread.
     pub(super) async fn on_whisper_installed(&mut self, result: Result<String, String>) {
         self.voice.whisper_installing = false;
@@ -213,16 +638,28 @@ impl Session {
             .await;
         match result {
             Ok(model_id) => {
-                let spec = devtools::whisper_model_spec(&model_id);
+                let is_preset = devtools::WHISPER_MODELS
+                    .iter()
+                    .any(|spec| spec.id.eq_ignore_ascii_case(&model_id));
+                let stored = if is_preset {
+                    devtools::whisper_model_spec(&model_id).id.to_owned()
+                } else {
+                    model_id.clone()
+                };
+                let display_label = if is_preset {
+                    devtools::whisper_model_spec(&model_id).label.to_owned()
+                } else {
+                    model_id.clone()
+                };
                 self.voice.whisper_available = true;
-                self.voice.whisper_model = spec.id.to_owned();
+                self.voice.whisper_model = stored.clone();
                 if !self
                     .voice
                     .whisper_installed_models
                     .iter()
-                    .any(|item| item == spec.id)
+                    .any(|item| item == &stored)
                 {
-                    self.voice.whisper_installed_models.push(spec.id.to_owned());
+                    self.voice.whisper_installed_models.push(stored);
                 }
                 self.conv(ConvCmd::SetMeta {
                     key: "voice_whisper_model".to_owned(),
@@ -241,7 +678,7 @@ impl Session {
                 self.emit_notice(
                     "voice",
                     true,
-                    format!("Local Whisper {} installed", spec.label),
+                    format!("Local Whisper {display_label} installed"),
                 )
                 .await;
                 self.refresh_whisper_detection();
@@ -395,12 +832,33 @@ impl Session {
             return;
         };
         let data_dir = self.shared.data_dir().to_path_buf();
-        let model_path = devtools::whisper_model_spec(&self.voice.whisper_model)
-            .path
-            .to_owned();
+        let model_path = devtools::whisper_model_guest_path(&self.voice.whisper_model);
+        let whisper_srv = self.shared.whisper_server();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            let result = transcribe_recording(&launcher, &data_dir, &host_wav, &model_path).await;
+            // Fast path: persistent loopback `whisper-server` (model warm in RAM).
+            let wav_bytes = tokio::fs::read(&host_wav).await.ok();
+            let result = if let Some(bytes) = wav_bytes {
+                match whisper_srv
+                    .transcribe_wav(&launcher, &model_path, bytes)
+                    .await
+                {
+                    Ok(text) => {
+                        let _ = tokio::fs::remove_file(&host_wav).await;
+                        if text.is_empty() {
+                            Err("No speech recognized".to_owned())
+                        } else {
+                            Ok(text)
+                        }
+                    }
+                    Err(srv_err) => {
+                        log::debug!("whisper-server unavailable ({srv_err}); falling back to whisper-cli");
+                        transcribe_recording(&launcher, &data_dir, &host_wav, &model_path).await
+                    }
+                }
+            } else {
+                transcribe_recording(&launcher, &data_dir, &host_wav, &model_path).await
+            };
             let _ = tx.send(AuxEvent::VoiceTranscribed(result));
         });
     }

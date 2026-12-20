@@ -219,6 +219,13 @@ pub struct AssistantActor {
     pub tts_speaking: bool,
     /// The in-flight push-to-talk recording, when the mic is actually open.
     pub capture: Option<VoiceCapture>,
+    /// User-saved procedural workflows loaded from SQLite (Schema V21).
+    pub workflows: Vec<mesa_proto::AssistantWorkflowInfo>,
+    /// Most recent user task text (used only when the user explicitly says
+    /// "remember this workflow").
+    pub last_task: String,
+    /// Captured semantic steps from the most recent completed task.
+    pub last_trace: Vec<mesa_core::assistant::RecordedStep>,
 }
 
 impl AssistantActor {

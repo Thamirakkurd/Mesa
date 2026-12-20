@@ -35,6 +35,10 @@ pub const DATA_RECEIVERS: [(&str, &str); 4] = [
 #[component]
 pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let state = app.read().assistant.clone();
+    // Refresh saved workflows once when the sheet opens.
+    use_effect(move || {
+        bridge::send_body(ClientBody::ListAssistantWorkflows);
+    });
     let mode = state.settings.mode;
     let backend = state.settings.backend;
     let capture = state.settings.capture_source;
@@ -453,6 +457,57 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                     "Approve"
                                 }
                             }
+                        }
+                    }
+                    // Saved procedural workflows (strictly explicit save only).
+                    {
+                        let workflows = app.read().assistant.workflows.clone();
+                        let saveable = app.read().assistant.workflow_saveable;
+                        if saveable || !workflows.is_empty() {
+                            rsx! {
+                                FieldLabel { text: "Saved workflows".to_owned() }
+                                if saveable {
+                                    button {
+                                        class: "btn outline",
+                                        r#type: "button",
+                                        onclick: move |_| bridge::send_body(
+                                            ClientBody::SaveLastAssistantWorkflow {
+                                                name: String::new(),
+                                            },
+                                        ),
+                                        "Remember last workflow"
+                                    }
+                                }
+                                if !workflows.is_empty() {
+                                    Group {
+                                        for wf in workflows {
+                                            {
+                                                let wf_del = wf.id.clone();
+                                                let steps_count = wf.steps.len();
+                                                let sub = format!("{steps_count} steps · used {}x", wf.use_count);
+                                                rsx! {
+                                                    div { key: "wf-{wf.id}", class: "row",
+                                                        span { class: "mcp-settings-label", "{wf.name}" }
+                                                        span { class: "status-badge", "{sub}" }
+                                                        button {
+                                                            class: "btn ghost",
+                                                            r#type: "button",
+                                                            onclick: move |_| bridge::send_body(
+                                                                ClientBody::DeleteAssistantWorkflow {
+                                                                    id: wf_del.clone(),
+                                                                },
+                                                            ),
+                                                            "Delete"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            rsx! {}
                         }
                     }
                 }

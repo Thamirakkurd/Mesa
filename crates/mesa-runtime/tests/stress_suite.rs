@@ -686,6 +686,7 @@ fn seed_backup_db(db_path: &Path) {
         model: "tiny.gguf".to_owned(),
         ctx: 8192,
         threads: 4,
+        ..LocalLlmSettings::default().normalized()
     };
     let llm_key = mesa_daemon::local_llm::SETTINGS_META_KEY;
     store

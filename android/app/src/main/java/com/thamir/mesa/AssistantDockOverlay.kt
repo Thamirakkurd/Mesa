@@ -5,7 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
@@ -15,21 +17,21 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
-import android.widget.EditText
 import kotlin.math.abs
+import kotlin.math.sin
 
 /**
- * Compact draggable assistant dock: status, mode badge, mic toggle, Stop
- * button and an inline confirmation card for risky actions.
+ * Single draggable floating assistant icon (orb) that grows and glows in real
+ * time when hearing the user's voice.
  *
- * Thin UI only: every button calls back into Rust, every decision (approve,
- * deny, timeout) is made there. The dock also suppresses [PilotOverlay] while
- * it is visible so two pills never overlap.
+ * Thin UI only: every gesture forwards into Rust, and every decision (mic
+ * toggle, stop, risky-action approval/denial, timeout) lives there. A compact
+ * confirmation card unfolds below the orb ONLY when a risky action needs a
+ * yes/no decision.
  */
 class AssistantDockOverlay private constructor(private val ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
-    @Volatile private var view: DockView? = null
+    @Volatile private var view: OrbView? = null
     private var params: WindowManager.LayoutParams? = null
     @Volatile private var showing = false
     @Volatile private var active = false
@@ -37,8 +39,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
     @Volatile private var mode: String = "Guide"
     @Volatile private var confirm: ConfirmCard? = null
     @Volatile private var micOn = false
-    @Volatile private var typing = false
-    @Volatile private var inputView: android.widget.EditText? = null
+    @Volatile private var audioLevel = 0f
 
     private data class ConfirmCard(
         val confirmId: String,
@@ -50,27 +51,33 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
 
     fun isActive(): Boolean = active
 
-    /** Density-aware dock width clamped to the current display width. */
+    private fun dp(value: Float): Int = (value * ctx.resources.displayMetrics.density).toInt()
+
+    private fun orbCanvasSizePx(): Int = dp(112f).coerceAtLeast(160)
+
     private fun dockWidthPx(): Int {
-        val dm = ctx.resources.displayMetrics
-        val margin = (24f * dm.density).toInt()
-        val desired = (340f * dm.density).toInt()
-        return desired.coerceIn((240f * dm.density).toInt().coerceAtMost(dm.widthPixels), (dm.widthPixels - margin).coerceAtLeast(180))
+        return if (confirm == null) {
+            orbCanvasSizePx()
+        } else {
+            val dm = ctx.resources.displayMetrics
+            (dp(300f)).coerceAtMost((dm.widthPixels - dp(24f)).coerceAtLeast(220))
+        }
     }
 
-    /** Density-aware dock height matching the scaled virtual layout. */
     private fun dockHeightPx(): Int {
-        val scale = dockWidthPx().toFloat() / 760f
-        val virtualHeight = if (confirm == null) 150f else 360f
-        return (virtualHeight * scale).toInt().coerceAtLeast(48)
+        return if (confirm == null) {
+            orbCanvasSizePx()
+        } else {
+            orbCanvasSizePx() + dp(136f)
+        }
     }
 
-    /** Show the dock (idempotent). */
+    /** Show the floating orb (idempotent). */
     fun show() {
         main.post {
             if (showing) return@post
             val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
-            val dock = DockView(ctx)
+            val orb = OrbView(ctx)
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             } else {
@@ -80,67 +87,78 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             val dm = ctx.resources.displayMetrics
             val layout = WindowManager.LayoutParams(
                 dockWidthPx(),
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                dockHeightPx(),
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT,
             )
             layout.gravity = Gravity.TOP or Gravity.START
-            layout.x = (12f * dm.density).toInt()
-            layout.y = (36f * dm.density).toInt()
+            // Dock neatly at the top-right edge so it never covers headers.
+            layout.x = (dm.widthPixels - dockWidthPx() - dp(8f)).coerceAtLeast(0)
+            layout.y = dp(96f)
             try {
-                wm.addView(dock, layout)
+                wm.addView(orb, layout)
             } catch (err: Exception) {
-                Log.w(TAG, "dock refused: ${err.javaClass.simpleName}")
+                Log.w(TAG, "orb refused: ${err.javaClass.simpleName}")
                 return@post
             }
-            view = dock
+            view = orb
             params = layout
             showing = true
-            // One pill at a time.
             PilotOverlay.suppressForDock(ctx, true)
         }
     }
 
-    /** Hide the dock and clear its card. */
+    /** Hide the floating orb and clear any confirmation card. */
     fun hide() {
         main.post {
             active = false
             confirm = null
-            closeTyping()
-            val dock = view ?: return@post
+            audioLevel = 0f
+            val orb = view ?: return@post
             val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             try {
-                wm?.removeView(dock)
+                wm?.removeView(orb)
             } catch (err: Exception) {
-                Log.w(TAG, "dock already gone: ${err.javaClass.simpleName}")
+                Log.w(TAG, "orb already gone: ${err.javaClass.simpleName}")
             }
             view = null
             showing = false
-            typing = false
             PilotOverlay.suppressForDock(ctx, false)
         }
     }
 
-    /** Update dock state strictly from the authoritative `running` flag. */
+    /** Update orb state strictly from the authoritative `running` flag. */
     fun updateStatus(label: String, modeLabel: String, running: Boolean) {
         status = label
         mode = modeLabel
         active = running
-        if (!running && !typing) {
+        if (!running) {
             hide()
-        } else if (running) {
+        } else {
             show()
         }
         main.post { view?.invalidate() }
     }
 
-    /** Show (or, with an empty payload, clear) the confirmation card. */
+    /** Mirror live microphone state (true only while capturing). */
+    fun setMic(on: Boolean) {
+        micOn = on
+        if (!on) audioLevel = 0f
+        main.post { view?.invalidate() }
+    }
+
+    /** Update normalized voice input amplitude (`0f..1f`) for grow & glow. */
+    fun setAudioLevel(level: Float) {
+        audioLevel = level.coerceIn(0f, 1f)
+    }
+
+    /** Show (or clear) the risky-action confirmation card below the orb. */
     fun applyConfirm(payload: String) {
         if (payload.isBlank()) {
             confirm = null
             main.post {
-                relayoutDock()
+                relayout()
                 view?.invalidate()
             }
             return
@@ -156,171 +174,92 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         confirm = card
         show()
         main.post {
-            relayoutDock()
+            relayout()
             view?.invalidate()
         }
-        // The countdown is display only: Rust auto-denies on timeout, so a
-        // frozen UI can never approve by accident.
+        // Display countdown only: Rust auto-denies on timeout.
         main.postDelayed({
             if (confirm?.confirmId == card.confirmId) {
                 confirm = null
-                relayoutDock()
+                relayout()
                 view?.invalidate()
             }
         }, card.countdown * 1000L)
     }
 
-    /** Re-measure and push updated WindowManager bounds after card or size changes. */
-    private fun relayoutDock() {
-        val dock = view ?: return
+    private fun relayout() {
+        val orb = view ?: return
         val layout = params ?: return
         layout.width = dockWidthPx()
-        dock.requestLayout()
+        layout.height = dockHeightPx()
+        val dm = ctx.resources.displayMetrics
+        layout.x = layout.x.coerceIn(0, (dm.widthPixels - layout.width).coerceAtLeast(0))
+        orb.requestLayout()
         val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         try {
-            wm.updateViewLayout(dock, layout)
+            wm.updateViewLayout(orb, layout)
         } catch (_: IllegalArgumentException) {
         }
-    }
-
-    /** Mirror the microphone state (true only while actually recording). */
-    fun setMic(on: Boolean) {
-        micOn = on
-        main.post { view?.invalidate() }
     }
 
     private fun answer(card: ConfirmCard, approved: Boolean) {
         MesaNative.nativeAssistantConfirm(card.confirmId, approved)
         confirm = null
-        view?.invalidate()
+        main.post {
+            relayout()
+            view?.invalidate()
+        }
     }
 
     private fun action(name: String) {
         MesaNative.nativePilotAction(name)
     }
 
-    /**
-     * Toggle the inline text input.
-     *
-     * The dock window is `FLAG_NOT_FOCUSABLE` so touches pass through to the app
-     * underneath; typing needs focus, so the flag is cleared only while the
-     * input is open and restored as soon as it closes.
-     */
-    private fun toggleTyping() {
-        if (typing) {
-            closeTyping()
-        } else {
-            openTyping()
-        }
-    }
-
-    private fun openTyping() {
-        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        val dockParams = params ?: return
-        if (view == null) return
-        if (inputView != null) {
-            inputView?.requestFocus()
-            return
-        }
-        val edit = EditText(ctx).apply {
-            hint = "Ask or tell the assistant"
-            setSingleLine()
-            imeOptions = EditorInfo.IME_ACTION_SEND
-            setTextColor(android.graphics.Color.WHITE)
-            setHintTextColor(android.graphics.Color.parseColor("#B8B9B6"))
-            setBackgroundColor(android.graphics.Color.parseColor("#2A2B29"))
-            setPadding(24, 12, 24, 12)
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                    submitTyping()
-                    true
-                } else {
-                    false
-                }
-            }
-        }
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            // Focusable ONLY while typing, so the keyboard can open.
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            android.graphics.PixelFormat.TRANSLUCENT,
-        )
-        lp.gravity = android.view.Gravity.BOTTOM
-        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        try {
-            wm.addView(edit, lp)
-        } catch (_: Exception) {
-            return
-        }
-        // The dock pill itself stays non-focusable: only the input takes focus.
-        dockParams.flags = dockParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        view?.let { dock ->
-            try {
-                wm.updateViewLayout(dock, dockParams)
-            } catch (_: IllegalArgumentException) {
-            }
-        }
-        inputView = edit
-        typing = true
-        edit.requestFocus()
-        view?.invalidate()
-    }
-
-    private fun submitTyping() {
-        val text = inputView?.text?.toString()?.trim().orEmpty()
-        if (text.isNotEmpty()) {
-            setLastText(text)
-            MesaNative.nativeAssistantText(text)
-        }
-        closeTyping()
-    }
-
-    private fun closeTyping() {
-        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        inputView?.let { edit ->
-            try {
-                wm?.removeView(edit)
-            } catch (_: IllegalArgumentException) {
-            }
-        }
-        inputView = null
-        typing = false
-        view?.invalidate()
-    }
-
-    /** Draggable, clickable dock. */
-    private inner class DockView(context: Context) : View(context) {
+    /** Draggable single-icon glowing orb view. */
+    private inner class OrbView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 30f
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
         }
+        private var phase = 0f
+        private var smoothedLevel = 0f
         private var downX = 0f
         private var downY = 0f
         private var originX = 0
         private var originY = 0
         private var dragging = false
-        private var dotPhase = 0f
+        private var longPressed = false
 
-        private val pill = RectF()
-        private val modeRect = RectF()
-        private val micRect = RectF()
-        private val typeRect = RectF()
-        private val stopRect = RectF()
-        private val cardApprove = RectF()
         private val cardDeny = RectF()
+        private val cardApprove = RectF()
+        private val arcBounds = RectF()
+
+        private val longPressRunnable = Runnable {
+            if (!dragging && confirm == null) {
+                longPressed = true
+                // Long-press stops ONLY the Assistant, never chat/pilot runs.
+                action("assistant_stop")
+            }
+        }
+
+        private val animator = object : Runnable {
+            override fun run() {
+                if (!showing) return
+                val target = if (micOn) audioLevel else 0f
+                // Fast attack, smooth organic decay.
+                val alpha = if (target > smoothedLevel) 0.42f else 0.16f
+                smoothedLevel += (target - smoothedLevel) * alpha
+                phase = (phase + 0.08f) % (Math.PI.toFloat() * 2f)
+                invalidate()
+                main.postDelayed(this, 33)
+            }
+        }
 
         init {
-            // Pulse the status dot.
-            main.postDelayed(object : Runnable {
-                override fun run() {
-                    dotPhase = (dotPhase + 0.15f) % 1f
-                    invalidate()
-                    if (showing) main.postDelayed(this, 100)
-                }
-            }, 100)
+            main.postDelayed(animator, 33)
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -328,131 +267,139 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         }
 
         override fun onDraw(canvas: Canvas) {
-            val scale = (width.toFloat() / 760f).coerceAtLeast(0.1f)
-            canvas.save()
-            canvas.scale(scale, scale)
-            pill.set(0f, 0f, 760f, 130f)
-            paint.color = Color.parseColor("#1E1F1D")
-            canvas.drawRoundRect(pill, 65f, 65f, paint)
+            val orbSize = orbCanvasSizePx().toFloat()
+            val cx = if (confirm == null) width / 2f else width - orbSize / 2f
+            val cy = orbSize / 2f
+            val density = ctx.resources.displayMetrics.density
+            val baseRadius = 26f * density
+            val lowerStatus = status.lowercase()
+            val isThinking = lowerStatus.contains("think") ||
+                lowerStatus.contains("act") ||
+                lowerStatus.contains("work") ||
+                lowerStatus.contains("transcrib")
+            val isError = lowerStatus.contains("error")
+            val isHearing = micOn && smoothedLevel > 0.04f
 
-            // Status dot.
-            paint.color = if (active) Color.parseColor("#8AA27F") else Color.parseColor("#6B6C6A")
-            val dotAlpha = (170 + 85 * abs(0.5f - dotPhase) * 2).toInt()
-            paint.alpha = if (active) dotAlpha else 255
-            canvas.drawCircle(52f, 65f, 16f, paint)
-            paint.alpha = 255
+            // Subtle breathing when idle/listening; strong organic growth when hearing.
+            val breath = 0.5f + 0.5f * sin(phase.toDouble()).toFloat()
+            val radius = baseRadius * (1f + smoothedLevel * 0.30f + if (micOn && !isHearing) 0.04f * breath else 0f)
 
-            // Right-hand controls are fixed, so they are laid out first and
-            // everything else shares the space that is left: the badge grows
-            // leftwards from the type button and the status line ellipsizes
-            // into whatever remains. This keeps "Guide" from ever colliding
-            // with "T" on a narrow pill.
-            typeRect.set(568f, 34f, 600f, 96f)
-            micRect.set(608f, 34f, 672f, 96f)
-            stopRect.set(680f, 34f, 744f, 96f)
-
-            // Mode badge, sized to its label.
-            text.color = Color.parseColor("#8AA27F")
-            text.textSize = 26f
-            val modeText = modeLabel()
-            val modeTextWidth = text.measureText(modeText)
-            val modeWidth = maxOf(60f, modeTextWidth + 28f)
-            modeRect.set(typeRect.left - 8f - modeWidth, 34f, typeRect.left - 8f, 96f)
-            paint.color = Color.parseColor("#2A2B29")
-            canvas.drawRoundRect(modeRect, 16f, 16f, paint)
-            canvas.drawText(modeText, modeRect.centerX() - modeTextWidth / 2f, 74f, text)
-
-            // Status line fills the gap between the dot and the badge.
-            text.color = Color.WHITE
-            text.textSize = 30f
-            val statusLeft = 92f
-            val statusRight = modeRect.left - 12f
-            canvas.drawText(
-                ellipsize(status, statusRight - statusLeft),
-                statusLeft,
-                76f,
-                text,
-            )
-
-            // Type button: focuses the inline input for a text task.
-            paint.color = if (typing) Color.parseColor("#8AA27F") else Color.parseColor("#2A2B29")
-            canvas.drawRoundRect(typeRect, 16f, 16f, paint)
-            text.color = if (typing) Color.parseColor("#1E1F1D") else Color.WHITE
-            text.textSize = 24f
-            canvas.drawText("T", typeRect.centerX() - text.measureText("T") / 2f, 74f, text)
-            text.textSize = 30f
-
-            // Mic toggle: bright red while the mic is really recording.
-            paint.color = when {
-                micOn && active -> Color.parseColor("#E5574C")
+            val accent = when {
+                isError -> Color.parseColor("#E5574C")
+                isHearing -> Color.parseColor("#6EE7A8")
                 micOn -> Color.parseColor("#8AA27F")
-                else -> Color.parseColor("#2A2B29")
+                isThinking -> Color.parseColor("#D9A84E")
+                else -> Color.parseColor("#8AA27F")
             }
-            canvas.drawRoundRect(micRect, 16f, 16f, paint)
-            text.color = Color.WHITE
-            canvas.drawText(if (micOn) "\u25CF" else "\u25CB", 628f, 76f, text)
 
-            // Stop button.
-            paint.color = Color.parseColor("#E5574C")
-            canvas.drawRoundRect(stopRect, 16f, 16f, paint)
-            paint.color = Color.WHITE
-            canvas.drawRect(700f, 54f, 724f, 76f, paint)
-
-            val card = confirm
-            if (card == null) {
-                canvas.restore()
-                return
+            // Multi-layer luminous radial glow when hearing or active.
+            val glowStrength = when {
+                isHearing -> (0.35f + smoothedLevel * 0.65f).coerceIn(0f, 1f)
+                micOn -> 0.22f + 0.14f * breath
+                isThinking -> 0.20f + 0.12f * breath
+                else -> 0.12f
             }
-            val cardTop = 150f
-            val box = RectF(0f, cardTop, 760f, cardTop + 200f)
-            paint.color = Color.parseColor("#2A2B29")
-            canvas.drawRoundRect(box, 24f, 24f, paint)
-            text.color = Color.WHITE
-            text.textSize = 28f
-            canvas.drawText(card.summary.take(44), 24f, cardTop + 48f, text)
-            text.color = Color.parseColor("#B8B9B6")
-            text.textSize = 24f
-            canvas.drawText(card.reason.take(52), 24f, cardTop + 88f, text)
+            val glowRadius = radius * (1.55f + smoothedLevel * 0.55f)
+            val glowColor = Color.argb(
+                (glowStrength * 180).toInt().coerceIn(0, 255),
+                Color.red(accent),
+                Color.green(accent),
+                Color.blue(accent),
+            )
+            paint.shader = RadialGradient(
+                cx,
+                cy,
+                glowRadius,
+                intArrayOf(glowColor, Color.argb(0, Color.red(accent), Color.green(accent), Color.blue(accent))),
+                floatArrayOf(0.35f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawCircle(cx, cy, glowRadius, paint)
+            paint.shader = null
 
-            cardDeny.set(24f, cardTop + 112f, 300f, cardTop + 176f)
-            cardApprove.set(320f, cardTop + 112f, 736f, cardTop + 176f)
+            // Solid circular orb body.
+            paint.color = Color.parseColor("#1E1F1D")
+            canvas.drawCircle(cx, cy, radius, paint)
+
+            // Crisp ring around the orb (rotates while thinking/acting).
+            strokePaint.strokeWidth = (if (isHearing) 3.2f else 2.2f) * density
+            strokePaint.color = accent
+            if (isThinking) {
+                strokePaint.alpha = 85
+                canvas.drawCircle(cx, cy, radius, strokePaint)
+                strokePaint.alpha = 255
+                arcBounds.set(cx - radius, cy - radius, cx + radius, cy + radius)
+                val startAngle = (phase * 180f / Math.PI.toFloat()) * 2.2f
+                canvas.drawArc(arcBounds, startAngle, 110f, false, strokePaint)
+            } else {
+                strokePaint.alpha = if (isHearing) 255 else 210
+                canvas.drawCircle(cx, cy, radius, strokePaint)
+                strokePaint.alpha = 255
+            }
+
+            // Minimal centered microphone glyph (scales cleanly with the orb).
+            val iconScale = radius / baseRadius
+            drawMicIcon(canvas, cx, cy, density * iconScale, if (isHearing || micOn) accent else Color.WHITE)
+
+            // Optional confirmation card when a risky action waits for Approve/Deny.
+            val card = confirm ?: return
+            val top = orbSize + dp(4f).toFloat()
+            val pad = dp(10f).toFloat()
+            val box = RectF(pad, top, width - pad, height - pad)
+            paint.color = Color.parseColor("#242623")
+            canvas.drawRoundRect(box, 18f * density, 18f * density, paint)
+
+            textPaint.color = Color.WHITE
+            textPaint.textSize = 13f * density
+            canvas.drawText(card.summary.take(36), box.left + 12f * density, top + 24f * density, textPaint)
+            textPaint.color = Color.parseColor("#B8B9B6")
+            textPaint.textSize = 11f * density
+            canvas.drawText(card.reason.take(44), box.left + 12f * density, top + 44f * density, textPaint)
+
+            val btnTop = top + 58f * density
+            val btnBot = top + 98f * density
+            val mid = (box.left + box.right) / 2f
+            cardDeny.set(box.left + 12f * density, btnTop, mid - 6f * density, btnBot)
+            cardApprove.set(mid + 6f * density, btnTop, box.right - 12f * density, btnBot)
+
             paint.color = Color.parseColor("#3A3B39")
-            canvas.drawRoundRect(cardDeny, 18f, 18f, paint)
+            canvas.drawRoundRect(cardDeny, 12f * density, 12f * density, paint)
             paint.color = Color.parseColor("#8AA27F")
-            canvas.drawRoundRect(cardApprove, 18f, 18f, paint)
-            text.color = Color.WHITE
-            text.textSize = 26f
-            canvas.drawText("Deny", 130f, cardTop + 152f, text)
-            text.color = Color.parseColor("#1E1F1D")
-            canvas.drawText("Approve", 470f, cardTop + 152f, text)
+            canvas.drawRoundRect(cardApprove, 12f * density, 12f * density, paint)
 
-            // Countdown bar.
+            textPaint.textSize = 12f * density
+            textPaint.color = Color.WHITE
+            val denyLabel = "Deny"
+            canvas.drawText(denyLabel, cardDeny.centerX() - textPaint.measureText(denyLabel) / 2f, cardDeny.centerY() + 4f * density, textPaint)
+            textPaint.color = Color.parseColor("#1E1F1D")
+            val okLabel = "Approve"
+            canvas.drawText(okLabel, cardApprove.centerX() - textPaint.measureText(okLabel) / 2f, cardApprove.centerY() + 4f * density, textPaint)
+
             val elapsed = (System.currentTimeMillis() - card.shownAt) / 1000f
             val left = ((card.countdown - elapsed) / card.countdown).coerceIn(0f, 1f)
             paint.color = Color.parseColor("#E5574C")
-            canvas.drawRect(24f, cardTop + 186f, 24f + 712f * left, cardTop + 194f, paint)
-            canvas.restore()
+            canvas.drawRect(
+                box.left + 12f * density,
+                box.bottom - 10f * density,
+                box.left + 12f * density + (box.width() - 24f * density) * left,
+                box.bottom - 6f * density,
+                paint,
+            )
         }
 
-        private fun modeLabel(): String {
-            // Mirror AssistantMode::label so the badge and the dock's status
-            // payload agree: Guide / Dry / Act.
-            return when {
-                mode.equals("DryRun", ignoreCase = true) || mode.equals("Dry", ignoreCase = true) ->
-                    "Dry"
-                mode.equals("Act", ignoreCase = true) -> "Act"
-                else -> "Guide"
-            }
-        }
+        private fun drawMicIcon(canvas: Canvas, cx: Float, cy: Float, d: Float, color: Int) {
+            paint.color = color
+            val capsule = RectF(cx - 4.5f * d, cy - 10.5f * d, cx + 4.5f * d, cy + 1.5f * d)
+            canvas.drawRoundRect(capsule, 4.5f * d, 4.5f * d, paint)
 
-        /** Shorten `value` with an ellipsis so it fits in `width` at 30f. */
-        private fun ellipsize(value: String, width: Float): String {
-            if (text.measureText(value) <= width) return value
-            var end = value.length
-            while (end > 1 && text.measureText(value.substring(0, end) + "\u2026") > width) {
-                end -= 1
-            }
-            return value.substring(0, end) + "\u2026"
+            strokePaint.color = color
+            strokePaint.strokeWidth = 2.0f * d
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            arcBounds.set(cx - 8f * d, cy - 7f * d, cx + 8f * d, cy + 5.5f * d)
+            canvas.drawArc(arcBounds, 0f, 180f, false, strokePaint)
+            canvas.drawLine(cx, cy + 5.5f * d, cx, cy + 10.5f * d, strokePaint)
+            canvas.drawLine(cx - 4.5f * d, cy + 10.5f * d, cx + 4.5f * d, cy + 10.5f * d, strokePaint)
+            strokePaint.strokeCap = Paint.Cap.BUTT
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -463,12 +410,17 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
                     originX = params?.x ?: 0
                     originY = params?.y ?: 0
                     dragging = false
+                    longPressed = false
+                    main.postDelayed(longPressRunnable, 500)
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
-                    if (!dragging && (abs(dx) > 16 || abs(dy) > 16)) dragging = true
+                    if (!dragging && (abs(dx) > 16 || abs(dy) > 16)) {
+                        dragging = true
+                        main.removeCallbacks(longPressRunnable)
+                    }
                     if (dragging) {
                         val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
                         params?.let {
@@ -482,39 +434,32 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
                     }
                     return true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!dragging) {
-                        val scale = (width.toFloat() / 760f).coerceAtLeast(0.1f)
-                        handleTap(event.x / scale, event.y / scale)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(longPressRunnable)
+                    if (!dragging && !longPressed && event.action == MotionEvent.ACTION_UP) {
+                        val card = confirm
+                        if (card != null) {
+                            if (cardDeny.contains(event.x, event.y)) {
+                                answer(card, false)
+                                return true
+                            }
+                            if (cardApprove.contains(event.x, event.y)) {
+                                answer(card, true)
+                                return true
+                            }
+                        }
+                        // Single tap toggles listening/mic.
+                        action("assistant_toggle_mic")
                     }
                     return true
                 }
             }
             return false
         }
-
-        private fun handleTap(x: Float, y: Float) {
-            val card = confirm
-            if (card != null) {
-                if (cardDeny.contains(x, y)) {
-                    answer(card, false)
-                    return
-                }
-                if (cardApprove.contains(x, y)) {
-                    answer(card, true)
-                    return
-                }
-            }
-            when {
-                stopRect.contains(x, y) -> action("stop")
-                typeRect.contains(x, y) -> toggleTyping()
-                micRect.contains(x, y) -> action("assistant_toggle_mic")
-            }
-        }
     }
 
     companion object {
-        private const val TAG = "AssistantDock"
+        private const val TAG = "AssistantOrb"
         @Volatile private var instance: AssistantDockOverlay? = null
 
         @Synchronized
@@ -522,11 +467,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             return instance ?: AssistantDockOverlay(ctx.applicationContext).also { instance = it }
         }
 
-        /** Typed dock text, surfaced for callers that need the last value. */
+        /** Kept for compatibility with callers referencing the dock last text. */
         @Volatile var lastText: String = ""
-
-        internal fun setLastText(text: String) {
-            lastText = text
-        }
     }
 }

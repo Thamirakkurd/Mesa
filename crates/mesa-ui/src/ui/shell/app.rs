@@ -548,6 +548,12 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::AssistantDraw(items) => {
             stores.app.write().assistant.apply_draw(items);
         }
+        DaemonBody::AssistantWorkflows(workflows) => {
+            stores.app.write().assistant.workflows = workflows;
+        }
+        DaemonBody::AssistantWorkflowSaveable(saveable) => {
+            stores.app.write().assistant.workflow_saveable = saveable;
+        }
         other => apply_phase4_frame(other, stores),
     }
 }

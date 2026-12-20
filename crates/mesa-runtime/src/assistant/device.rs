@@ -28,6 +28,10 @@ pub const UI_DUMP_TIMEOUT: Duration = Duration::from_secs(10);
 const PACKAGE_CACHE_TTL: Duration = Duration::from_secs(60);
 /// Short settle pause before taking an on-demand post-action frame.
 const ON_DEMAND_SETTLE_DELAY: Duration = Duration::from_millis(220);
+/// Separator printed between the activity query and UI dump in a single `rish` call.
+const ACTIVITY_UI_SPLIT: &str = "__MESA_ACT_UI_SPLIT__";
+/// Max age for reusing a just-read activity in `capture_on_demand_frame`.
+const ACTIVITY_CACHE_TTL: Duration = Duration::from_secs(3);
 
 /// Whether a launcher command's output reports a failure despite exit code 0.
 ///
@@ -67,6 +71,7 @@ pub struct PilotPlannerDevice {
     worker_tx: Option<mpsc::Sender<AssistantWorkerEvent>>,
     cancel: CancellationToken,
     packages_cache: Mutex<Option<(Instant, Vec<String>)>>,
+    last_activity: Mutex<Option<(Instant, String)>>,
 }
 
 impl PilotPlannerDevice {
@@ -78,6 +83,7 @@ impl PilotPlannerDevice {
             worker_tx: None,
             cancel: CancellationToken::new(),
             packages_cache: Mutex::new(None),
+            last_activity: Mutex::new(None),
         }
     }
 
@@ -165,17 +171,71 @@ impl PilotPlannerDevice {
                     return None;
                 }
             };
-        let activity = self.read_activity().await;
+        let cached = {
+            let guard = self.last_activity.lock().await;
+            guard
+                .as_ref()
+                .filter(|(at, act)| !act.is_empty() && at.elapsed() < ACTIVITY_CACHE_TTL)
+                .map(|(_, act)| act.clone())
+        };
+        let activity = match cached {
+            Some(act) => act,
+            None => self.read_activity().await,
+        };
         ring.push_with_thumb(jpeg, width, height, thumb, activity)
     }
 
     /// Foreground activity, or an empty string when it cannot be read.
     async fn read_activity(&self) -> String {
         match self.run(apps::CURRENT_ACTIVITY_COMMAND).await {
-            Ok(stdout) => apps::parse_resumed_activity(&stdout).unwrap_or_default(),
+            Ok(stdout) => {
+                let activity = apps::parse_resumed_activity(&stdout).unwrap_or_default();
+                if !activity.is_empty() {
+                    *self.last_activity.lock().await = Some((Instant::now(), activity.clone()));
+                }
+                activity
+            }
             Err(err) => {
                 log::debug!("assistant: cannot read activity: {err}");
                 String::new()
+            }
+        }
+    }
+
+    /// Read foreground activity and UI elements in ONE `rish` round-trip.
+    async fn read_activity_and_elements_combined(&self) -> (String, Vec<UiElement>) {
+        let combined = format!(
+            "({}); echo {ACTIVITY_UI_SPLIT}; ({})",
+            apps::CURRENT_ACTIVITY_COMMAND,
+            ui_tree::UI_DUMP_COMMAND,
+        );
+        let call = self.pilot.begin_call();
+        match self
+            .pilot
+            .run_with_timeout(&call, &combined, UI_DUMP_TIMEOUT)
+            .await
+        {
+            Ok(output) => {
+                let text = output.stdout_text();
+                let (act_raw, xml_raw) = text.split_once(ACTIVITY_UI_SPLIT).unwrap_or((&text, ""));
+                let activity = apps::parse_resumed_activity(act_raw).unwrap_or_default();
+                if !activity.is_empty() {
+                    *self.last_activity.lock().await = Some((Instant::now(), activity.clone()));
+                }
+                let elements = ui_tree::parse_ui_xml(xml_raw);
+                let elements = if elements.is_empty() {
+                    self.pilot.cached_snapshot().unwrap_or_default()
+                } else {
+                    self.pilot.cache_snapshot(elements.clone());
+                    elements
+                };
+                (activity, elements)
+            }
+            Err(err) => {
+                log::debug!("assistant: combined activity+UI dump failed: {err}");
+                let activity = self.read_activity().await;
+                let elements = self.pilot.cached_snapshot().unwrap_or_default();
+                (activity, elements)
             }
         }
     }
@@ -303,6 +363,19 @@ impl PlannerDevice for PilotPlannerDevice {
                 .enumerate()
                 .map(|(index, element)| ui_element_to_node(element, index as u32 + 1, &dialog_text))
                 .collect()
+        })
+    }
+
+    fn read_activity_and_elements(&self) -> BoxFuture<'_, (String, Vec<ElementNode>)> {
+        Box::pin(async move {
+            let (activity, elements) = self.read_activity_and_elements_combined().await;
+            let dialog_text = dialog_text_of(&elements);
+            let nodes = elements
+                .iter()
+                .enumerate()
+                .map(|(index, element)| ui_element_to_node(element, index as u32 + 1, &dialog_text))
+                .collect();
+            (activity, nodes)
         })
     }
 

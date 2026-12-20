@@ -32,6 +32,7 @@ object AssistantAudioShim {
 
     private val capturing = AtomicBoolean(false)
     private val playing = AtomicBoolean(false)
+    @Volatile private var appCtx: Context? = null
     @Volatile private var captureThread: Thread? = null
     @Volatile private var playbackThread: Thread? = null
     @Volatile private var record: AudioRecord? = null
@@ -50,6 +51,7 @@ object AssistantAudioShim {
      */
     fun startCapture(ctx: Context): Boolean {
         if (capturing.getAndSet(true)) return true
+        appCtx = ctx.applicationContext
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -118,6 +120,12 @@ object AssistantAudioShim {
                     when {
                         read > 0 -> {
                             zeroReads = 0
+                            // Drive the floating orb's live grow/glow animation
+                            // directly from the 20 ms PCM16 RMS level (zero JNI cost).
+                            appCtx?.let { safeCtx ->
+                                AssistantDockOverlay.get(safeCtx)
+                                    .setAudioLevel(computeRmsLevel(buffer, read))
+                            }
                             // Rust returns false once the assistant stopped or rejected audio.
                             if (!MesaNative.nativeAssistantAudioIn(buffer.copyOf(read))) {
                                 capturing.set(false)
@@ -253,6 +261,9 @@ object AssistantAudioShim {
         record = null
         echoCanceler?.release()
         echoCanceler = null
+        appCtx?.let { safeCtx ->
+            AssistantDockOverlay.get(safeCtx).setAudioLevel(0f)
+        }
         playing.set(false)
         playbackQueue?.clear()
         playbackThread?.interrupt()
@@ -269,4 +280,22 @@ object AssistantAudioShim {
 
     /** The audio mode needed for low-latency two-way voice. */
     fun audioMode(): Int = AudioManager.MODE_IN_COMMUNICATION
+
+    /** Compute normalized RMS amplitude (`0f..1f`) from little-endian PCM16. */
+    private fun computeRmsLevel(buf: ByteArray, length: Int): Float {
+        val sampleCount = length / 2
+        if (sampleCount <= 0) return 0f
+        var sumSq = 0.0
+        var i = 0
+        while (i + 1 < length) {
+            val lo = buf[i].toInt() and 0xFF
+            val hi = buf[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort().toDouble()
+            sumSq += sample * sample
+            i += 2
+        }
+        val rms = kotlin.math.sqrt(sumSq / sampleCount) / 32768.0
+        // Boost normal speech loudness into a responsive visual range.
+        return ((rms - 0.01) / 0.14).toFloat().coerceIn(0f, 1f)
+    }
 }

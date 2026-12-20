@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
-    AssistantMode, AssistantSettings, AssistantStatus, AttachmentSummary, BackupFile, ChatMessage,
+    AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
+    BackupFile, ChatMessage,
     CiStatus, DevToolInfo, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp,
     GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult,
     MessagePage, MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary,
@@ -670,6 +671,63 @@ pub enum ClientBody {
     InstallWhisperModel {
         model: String,
     },
+    /// Persist local GGUF runtime tuning knobs without requiring a restart.
+    SetLocalLlmSettings {
+        ctx: u32,
+        threads: u32,
+        threads_batch: u32,
+        flash_attn: bool,
+        cache_reuse: u32,
+        idle_minutes: u32,
+        tool_calling: String,
+    },
+    /// Download a custom GGML Whisper model from an HTTPS URL (e.g. Hugging Face).
+    InstallWhisperCustomUrl {
+        url: String,
+    },
+    /// Delete one installed local Whisper model file inside the guest.
+    DeleteWhisperModel {
+        model: String,
+    },
+    /// Select TTS engine (`"android"` or `"neural"`).
+    SetTtsEngine {
+        engine: String,
+    },
+    /// Select active Neural TTS voice id.
+    SetTtsVoice {
+        voice: String,
+    },
+    /// Install `sherpa-onnx` (if missing) and download a curated Neural TTS voice.
+    InstallTtsVoice {
+        voice: String,
+    },
+    /// Download and unpack a custom Piper/Kokoro voice archive URL.
+    InstallTtsCustomUrl {
+        url: String,
+    },
+    /// Delete one installed Neural TTS voice folder.
+    DeleteTtsVoice {
+        voice: String,
+    },
+    /// Speak a short preview sentence using the selected Neural TTS voice.
+    PreviewTtsVoice {
+        voice: String,
+    },
+    /// Request the persisted list of user-saved Assistant workflows.
+    ListAssistantWorkflows,
+    /// Explicitly save the last completed Assistant run as a named workflow.
+    SaveLastAssistantWorkflow {
+        name: String,
+    },
+    /// Rename a saved Assistant workflow's display name/trigger.
+    RenameAssistantWorkflow {
+        id: String,
+        name: String,
+    },
+    /// Delete a saved Assistant workflow.
+    DeleteAssistantWorkflow {
+        id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -864,6 +922,11 @@ pub enum DaemonBody {
     AssistantConfirmRequest(AssistantConfirmPrompt),
     /// Annotations to paint over the screen (empty vector clears).
     AssistantDraw(Vec<AssistantDrawItem>),
+    /// Saved procedural workflows (replayed on open and after save/rename/delete).
+    AssistantWorkflows(Vec<AssistantWorkflowInfo>),
+    /// True when the active Assistant session has a distillable run trace ready
+    /// for an explicit "Remember this workflow" save.
+    AssistantWorkflowSaveable(bool),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

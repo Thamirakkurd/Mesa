@@ -13,7 +13,7 @@ use reqwest::{Client, StatusCode};
 use super::MODELS_GUEST_DIR;
 
 /// Curated download presets, re-exported under the module-local name.
-pub const PRESETS: [LocalModelPreset; 3] = LOCAL_MODEL_PRESETS;
+pub const PRESETS: [LocalModelPreset; 5] = LOCAL_MODEL_PRESETS;
 
 /// Guest directory holding every imported/downloaded `.gguf` file.
 pub fn guest_model_path(file_name: &str) -> String {

@@ -234,6 +234,31 @@ pub struct AssistantConfirmPrompt {
     pub countdown_s: u32,
 }
 
+/// One step inside a user-saved procedural Assistant workflow.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantWorkflowStep {
+    /// Step kind: `"open"`, `"key"`, `"tap_label"`, `"type_var"`,
+    /// `"copy_from_screen"`, or `"act_goal"`.
+    pub kind: String,
+    /// Target URL/app, key name, UI label, variable name, or focused goal.
+    pub value: String,
+    /// Optional human label shown in the Assistant sheet.
+    #[serde(default)]
+    pub label: String,
+}
+
+/// Non-secret saved procedural workflow for fast local/hybrid replay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantWorkflowInfo {
+    pub id: String,
+    pub name: String,
+    pub trigger_text: String,
+    pub steps: Vec<AssistantWorkflowStep>,
+    pub use_count: u32,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
 /// One annotation to paint, mirroring the overlay's flat draw line.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantDrawItem {

@@ -1,9 +1,12 @@
 package com.thamir.mesa
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
@@ -25,6 +28,9 @@ object AssistantTtsShim {
 
     @Volatile
     private var pendingText: String? = null
+
+    @Volatile
+    private var mediaPlayer: MediaPlayer? = null
 
     private val utteranceSeq = AtomicLong(0L)
 
@@ -121,9 +127,72 @@ object AssistantTtsShim {
         }
     }
 
-    /** Immediately interrupt any active or pending speech. */
+    /**
+     * Play one synthesized Neural TTS WAV file (Piper / Kokoro) at its native
+     * sample rate, interrupting any prior utterance. Deletes the temp file
+     * after playback finishes.
+     */
+    fun playWavFile(path: String) {
+        stop()
+        val file = File(path.trim())
+        if (!file.isFile || file.length() == 0L) {
+            notifyTtsDone()
+            return
+        }
+        try {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { player ->
+                    releasePlayer(player)
+                    file.delete()
+                    notifyTtsDone()
+                }
+                setOnErrorListener { player, _, _ ->
+                    releasePlayer(player)
+                    file.delete()
+                    notifyTtsDone()
+                    true
+                }
+                prepare()
+                start()
+            }
+            mediaPlayer = mp
+        } catch (err: Exception) {
+            Log.w(TAG, "neural WAV playback failed: ${err.javaClass.simpleName}")
+            file.delete()
+            notifyTtsDone()
+        }
+    }
+
+    private fun releasePlayer(player: MediaPlayer?) {
+        if (player == null) return
+        if (mediaPlayer === player) mediaPlayer = null
+        try {
+            player.release()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Immediately interrupt any active or pending speech (Android TTS or WAV). */
     fun stop() {
         pendingText = null
+        mediaPlayer?.let { player ->
+            mediaPlayer = null
+            try {
+                if (player.isPlaying) player.stop()
+            } catch (_: IllegalStateException) {
+            }
+            try {
+                player.release()
+            } catch (_: Exception) {
+            }
+        }
         try {
             engine?.stop()
         } catch (err: Exception) {

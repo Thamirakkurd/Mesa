@@ -303,6 +303,22 @@ pub enum ConvCmd {
         project_id: String,
         reply: oneshot::Sender<Result<Vec<mesa_proto::UiDraftRevision>, StoreError>>,
     },
+    UpsertAssistantWorkflow(mesa_proto::AssistantWorkflowInfo),
+    ListAssistantWorkflows {
+        reply: oneshot::Sender<Result<Vec<mesa_proto::AssistantWorkflowInfo>, StoreError>>,
+    },
+    RenameAssistantWorkflow {
+        id: String,
+        name: String,
+        now_ms: i64,
+    },
+    BumpAssistantWorkflowUse {
+        id: String,
+        now_ms: i64,
+    },
+    DeleteAssistantWorkflow {
+        id: String,
+    },
 }
 
 /// Apply one conversation command. Errors are logged without message content.
@@ -708,6 +724,27 @@ fn handle_conv_ui_draft<S: ConversationStore>(store: &S, cmd: ConvCmd) {
                 store.list_ui_draft_revisions(&project_id),
                 reply,
             );
+        }
+        ConvCmd::UpsertAssistantWorkflow(wf) => {
+            log_err("upsert assistant workflow", store.upsert_assistant_workflow(&wf));
+        }
+        ConvCmd::ListAssistantWorkflows { reply } => {
+            reply_with("assistant workflows load", store.list_assistant_workflows(), reply);
+        }
+        ConvCmd::RenameAssistantWorkflow { id, name, now_ms } => {
+            log_err(
+                "rename assistant workflow",
+                store.rename_assistant_workflow(&id, &name, now_ms),
+            );
+        }
+        ConvCmd::BumpAssistantWorkflowUse { id, now_ms } => {
+            log_err(
+                "bump assistant workflow use",
+                store.bump_assistant_workflow_use(&id, now_ms),
+            );
+        }
+        ConvCmd::DeleteAssistantWorkflow { id } => {
+            log_err("delete assistant workflow", store.delete_assistant_workflow(&id));
         }
         _ => log::warn!("read handler received a mutating conversation command"),
     }

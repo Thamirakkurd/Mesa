@@ -44,6 +44,24 @@ pub const RETRY_BACKOFF: [Duration; 4] = [
 /// `502..=504`, never `429`) or a status-0 transport failure caused by a
 /// connect, timeout, DNS, TLS, or dropped connection / `SendRequest` error.
 pub fn is_transient(f: &HttpFailure) -> bool {
+    if f.status == 500 {
+        let lower = f.message.to_ascii_lowercase();
+        let body_lower = f.body.to_ascii_lowercase();
+        let deterministic_local = [
+            "requires --jinja",
+            "exceeds the available context",
+            "n_ctx",
+            "context size",
+            "cannot find template",
+            "failed to parse",
+        ];
+        if deterministic_local
+            .iter()
+            .any(|needle| lower.contains(needle) || body_lower.contains(needle))
+        {
+            return false;
+        }
+    }
     if matches!(f.status, 408 | 500 | 502..=504) {
         return true;
     }

@@ -261,6 +261,7 @@ class MesaService : Service() {
                 AssistantTtsShim.stop()
             }
             "assistant_tts_speak" -> AssistantTtsShim.speak(this, payload)
+            "assistant_tts_play_wav" -> AssistantTtsShim.playWavFile(payload)
             "assistant_tts_stop" -> AssistantTtsShim.stop()
             "assistant_capture_stop" -> {
                 ScreenCaptureShim.stop(this)

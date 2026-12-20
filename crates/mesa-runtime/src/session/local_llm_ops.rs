@@ -48,6 +48,25 @@ impl Session {
             ClientBody::LocalLlmRefresh => {
                 self.emit_local_llm_status(100, "").await;
             }
+            ClientBody::SetLocalLlmSettings {
+                ctx,
+                threads,
+                threads_batch,
+                flash_attn,
+                cache_reuse,
+                idle_minutes,
+                tool_calling,
+            } => {
+                self.local_llm_settings.ctx = ctx;
+                self.local_llm_settings.threads = threads;
+                self.local_llm_settings.threads_batch = threads_batch;
+                self.local_llm_settings.flash_attn = flash_attn;
+                self.local_llm_settings.cache_reuse = cache_reuse;
+                self.local_llm_settings.idle_minutes = idle_minutes;
+                self.local_llm_settings.tool_calling = tool_calling;
+                self.persist_local_llm_settings();
+                self.emit_local_llm_status(100, "").await;
+            }
             _ => {}
         }
     }
@@ -147,6 +166,9 @@ impl Session {
                 model_file,
                 ctx: self.local_llm_settings.ctx,
                 threads: self.local_llm_settings.threads,
+                threads_batch: self.local_llm_settings.threads_batch,
+                flash_attn: self.local_llm_settings.flash_attn,
+                cache_reuse: self.local_llm_settings.cache_reuse,
             },
         })
     }
@@ -159,6 +181,21 @@ impl Session {
     /// Session-tick idle shutdown: stop an unused server (never while a
     /// local generation is live) after the configured idle window.
     pub(super) async fn on_local_llm_tick(&mut self) {
+        // Also idle-stop persistent `whisper-server` when voice is quiet.
+        let whisper_srv = self.shared.whisper_server();
+        if whisper_srv.is_running()
+            && !self.assistant.is_running()
+            && !self.voice.listening
+            && llm_server::should_idle_stop(
+                whisper_srv.last_used_ms(),
+                now_ms(),
+                crate::voice_server::WHISPER_IDLE_MINUTES,
+            )
+        {
+            tokio::spawn(async move {
+                whisper_srv.stop().await;
+            });
+        }
         if self.local_llm_stopping {
             return;
         }
@@ -169,7 +206,8 @@ impl Session {
         let busy = self
             .gens
             .values()
-            .any(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID);
+            .any(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID)
+            || self.assistant.is_running();
         if busy {
             service.touch();
             return;
@@ -177,7 +215,7 @@ impl Session {
         if !llm_server::should_idle_stop(
             service.last_used_ms(),
             now_ms(),
-            llm_server::DEFAULT_IDLE_MINUTES,
+            u64::from(self.local_llm_settings.idle_minutes),
         ) {
             return;
         }
@@ -274,6 +312,7 @@ impl Session {
             model: model_file.clone(),
             ctx: local_llm::normalize_ctx(ctx),
             threads: local_llm::normalize_threads(threads),
+            ..self.local_llm_settings.clone()
         };
         self.persist_local_llm_settings();
         let Some(ensure) = self.local_llm_ensure(model_file) else {

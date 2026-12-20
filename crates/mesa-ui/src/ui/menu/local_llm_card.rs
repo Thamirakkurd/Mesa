@@ -94,6 +94,9 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
                      fallback). Nothing large is bundled in the APK."
                 }
             }
+            if !status.last_error.is_empty() {
+                p { class: "field-warn", "Last error: {status.last_error}" }
+            }
             div { class: "row",
                 span { class: "menu-note", "Context" }
                 for choice in CTX_CHOICES {
@@ -101,11 +104,26 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
                         key: "{choice}",
                         class: if *ctx.read() == choice { "level-pill on" } else { "level-pill" },
                         r#type: "button",
-                        onclick: move |_| ctx.set(choice),
+                        onclick: {
+                            let s = status.clone();
+                            move |_| {
+                                ctx.set(choice);
+                                send_local_settings(
+                                    choice,
+                                    s.threads,
+                                    s.threads_batch,
+                                    s.flash_attn,
+                                    s.cache_reuse,
+                                    s.idle_minutes,
+                                    s.tool_calling.clone(),
+                                );
+                            }
+                        },
                         "{choice / 1024}K"
                     }
                 }
             }
+            LocalLlmTuning { status: status.clone(), ctx }
             if running {
                 div { class: "row",
                     span { class: "status-badge ok", "{status.model} · {status.ctx / 1024}K ctx" }
@@ -260,4 +278,177 @@ fn LocalLlmDownloads(downloading: bool) -> Element {
             }
         }
     }
+}
+
+/// Persisted `llama-server` tuning controls (speed, reliability, tool policy).
+#[component]
+fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
+    let cur_ctx = *ctx.read();
+    let threads = status.threads.max(1);
+    let threads_batch = status.threads_batch.max(1);
+    let flash_attn = status.flash_attn;
+    let cache_reuse = status.cache_reuse;
+    let idle_minutes = status.idle_minutes;
+    let tool_calling = if status.tool_calling.is_empty() {
+        "auto".to_owned()
+    } else {
+        status.tool_calling.clone()
+    };
+    let tool_choices: [(&str, &str); 3] = [("auto", "Auto (≥8K)"), ("on", "On"), ("off", "Off")];
+    let idle_choices: [(u32, &str); 4] = [(5, "5m"), (10, "10m"), (30, "30m"), (0, "Always")];
+    let reuse_choices: [(u32, &str); 4] = [(0, "Off"), (128, "128"), (256, "256"), (512, "512")];
+    rsx! {
+        div { class: "row",
+            span { class: "menu-note", "Decode threads (-t)" }
+            for choice in [2_u32, 4, 6, 8] {
+                button {
+                    key: "t-{choice}",
+                    class: if threads == choice { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: {
+                        let tc = tool_calling.clone();
+                        move |_| send_local_settings(
+                            cur_ctx,
+                            choice,
+                            threads_batch,
+                            flash_attn,
+                            cache_reuse,
+                            idle_minutes,
+                            tc.clone(),
+                        )
+                    },
+                    "{choice}"
+                }
+            }
+        }
+        div { class: "row",
+            span { class: "menu-note", "Prefill threads (-tb)" }
+            for choice in [4_u32, 6, 8] {
+                button {
+                    key: "tb-{choice}",
+                    class: if threads_batch == choice { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: {
+                        let tc = tool_calling.clone();
+                        move |_| send_local_settings(
+                            cur_ctx,
+                            threads,
+                            choice,
+                            flash_attn,
+                            cache_reuse,
+                            idle_minutes,
+                            tc.clone(),
+                        )
+                    },
+                    "{choice}"
+                }
+            }
+        }
+        div { class: "row",
+            span { class: "menu-note", "Flash Attn + Q8 KV" }
+            button {
+                class: if flash_attn { "level-pill on" } else { "level-pill" },
+                r#type: "button",
+                onclick: {
+                    let tc = tool_calling.clone();
+                    move |_| send_local_settings(
+                        cur_ctx,
+                        threads,
+                        threads_batch,
+                        !flash_attn,
+                        cache_reuse,
+                        idle_minutes,
+                        tc.clone(),
+                    )
+                },
+                if flash_attn { "On" } else { "Off" }
+            }
+        }
+        div { class: "row",
+            span { class: "menu-note", "KV cache reuse" }
+            for (val, label) in reuse_choices {
+                button {
+                    key: "cr-{val}",
+                    class: if cache_reuse == val { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: {
+                        let tc = tool_calling.clone();
+                        move |_| send_local_settings(
+                            cur_ctx,
+                            threads,
+                            threads_batch,
+                            flash_attn,
+                            val,
+                            idle_minutes,
+                            tc.clone(),
+                        )
+                    },
+                    "{label}"
+                }
+            }
+        }
+        div { class: "row",
+            span { class: "menu-note", "Idle stop" }
+            for (val, label) in idle_choices {
+                button {
+                    key: "idle-{val}",
+                    class: if idle_minutes == val { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: {
+                        let tc = tool_calling.clone();
+                        move |_| send_local_settings(
+                            cur_ctx,
+                            threads,
+                            threads_batch,
+                            flash_attn,
+                            cache_reuse,
+                            val,
+                            tc.clone(),
+                        )
+                    },
+                    "{label}"
+                }
+            }
+        }
+        div { class: "row",
+            span { class: "menu-note", "Chat tools" }
+            for (val, label) in tool_choices {
+                button {
+                    key: "tools-{val}",
+                    class: if tool_calling == val { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| send_local_settings(
+                        cur_ctx,
+                        threads,
+                        threads_batch,
+                        flash_attn,
+                        cache_reuse,
+                        idle_minutes,
+                        val.to_owned(),
+                    ),
+                    "{label}"
+                }
+            }
+        }
+    }
+}
+
+fn send_local_settings(
+    ctx: u32,
+    threads: u32,
+    threads_batch: u32,
+    flash_attn: bool,
+    cache_reuse: u32,
+    idle_minutes: u32,
+    tool_calling: String,
+) {
+    bridge::send_body(ClientBody::SetLocalLlmSettings {
+        ctx,
+        threads,
+        threads_batch,
+        flash_attn,
+        cache_reuse,
+        idle_minutes,
+        tool_calling,
+    });
 }

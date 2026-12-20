@@ -52,6 +52,10 @@ impl Session {
                     }
                 });
             }
+            "assistant_stop" => {
+                // Stop ONLY the Assistant without cancelling active chat/pilot runs.
+                self.stop_assistant().await;
+            }
             // The dock/tile asks for the assistant: start it in the saved mode,
             // or stop it when it is already running (a toggle).
             "assistant_toggle" => {
@@ -215,16 +219,26 @@ impl Session {
             .map(|r| r.cancel.clone())
             .unwrap_or_default();
         let data_dir = self.shared.data_dir().to_path_buf();
-        let model_path = crate::devtools::whisper_model_spec(&self.voice.whisper_model)
-            .path
-            .to_owned();
+        let model_path = crate::devtools::whisper_model_guest_path(&self.voice.whisper_model);
+        let whisper_srv = self.shared.whisper_server();
         let worker_tx = self.assistant_worker_tx.clone();
         self.post_assistant_status("Transcribing", "").await;
         tokio::spawn(async move {
+            let work = async {
+                if let Ok(bytes) = tokio::fs::read(&path).await {
+                    if let Ok(text) = whisper_srv
+                        .transcribe_wav(&launcher, &model_path, bytes)
+                        .await
+                    {
+                        return Ok(text);
+                    }
+                }
+                transcribe_recording(&launcher, &data_dir, &path, &model_path).await
+            };
             let event = tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
-                res = transcribe_recording(&launcher, &data_dir, &path, &model_path) => {
+                res = work => {
                     Some(match res {
                         Ok(text) if !text.trim().is_empty() => {
                             AssistantWorkerEvent::VoiceTranscribed {

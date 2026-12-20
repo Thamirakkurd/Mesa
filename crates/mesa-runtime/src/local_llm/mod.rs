@@ -14,9 +14,11 @@ pub mod server;
 
 pub use models::PRESETS;
 pub use server::{
-    default_threads, install_script, normalize_ctx, normalize_threads, server_args,
-    should_idle_stop, EnsureRequest, LocalLlmEnsure, LocalLlmService, DEFAULT_IDLE_MINUTES,
-    HEALTH_TIMEOUT, HEALTH_URL, INSTALL_SENTINEL,
+    default_threads, default_threads_batch, install_script, normalize_cache_reuse, normalize_ctx,
+    normalize_idle_minutes, normalize_threads, normalize_threads_batch, server_args,
+    server_args_opts, should_idle_stop, EnsureRequest, LocalLlmEnsure, LocalLlmService,
+    ServerLaunchOpts, DEFAULT_CACHE_REUSE, DEFAULT_IDLE_MINUTES, HEALTH_TIMEOUT, HEALTH_URL,
+    INSTALL_SENTINEL,
 };
 
 use std::path::{Path, PathBuf};
@@ -38,6 +40,16 @@ pub struct LocalLlmSettings {
     pub model: String,
     pub ctx: u32,
     pub threads: u32,
+    /// Prompt/batch prefill threads (`-tb`, 0 = auto).
+    pub threads_batch: u32,
+    /// Flash Attention + Q8 KV cache (`-fa -ctk q8_0 -ctv q8_0`).
+    pub flash_attn: bool,
+    /// Prefix KV cache reuse chunk size (`--cache-reuse`, 0 = off).
+    pub cache_reuse: u32,
+    /// Idle shutdown timeout in minutes (0 = never stop on idle).
+    pub idle_minutes: u32,
+    /// Local Chat tool-calling policy: `"auto"` (>=8K ctx), `"on"`, `"off"`.
+    pub tool_calling: String,
 }
 
 impl Default for LocalLlmSettings {
@@ -46,7 +58,33 @@ impl Default for LocalLlmSettings {
             model: String::new(),
             ctx: 4096,
             threads: 0,
+            threads_batch: 0,
+            flash_attn: true,
+            cache_reuse: DEFAULT_CACHE_REUSE,
+            idle_minutes: DEFAULT_IDLE_MINUTES as u32,
+            tool_calling: "auto".to_owned(),
         }
+    }
+}
+
+/// Normalize local Chat tool-calling policy.
+pub fn normalize_tool_calling(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "enabled" => "on".to_owned(),
+        "off" | "false" | "disabled" => "off".to_owned(),
+        _ => "auto".to_owned(),
+    }
+}
+
+/// Whether Chat tool calling is enabled for the local GGUF provider.
+///
+/// `"auto"` enables tools automatically at `ctx >= 8192` and keeps them off
+/// at `4096` so small-context local models stay fast and never overflow `n_ctx`.
+pub fn local_tools_enabled(settings: &LocalLlmSettings) -> bool {
+    match settings.tool_calling.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => normalize_ctx(settings.ctx) >= 8192,
     }
 }
 
@@ -55,6 +93,10 @@ impl LocalLlmSettings {
     pub fn normalized(mut self) -> Self {
         self.ctx = normalize_ctx(self.ctx);
         self.threads = normalize_threads(self.threads);
+        self.threads_batch = normalize_threads_batch(self.threads_batch);
+        self.cache_reuse = normalize_cache_reuse(self.cache_reuse);
+        self.idle_minutes = normalize_idle_minutes(self.idle_minutes);
+        self.tool_calling = normalize_tool_calling(&self.tool_calling);
         self.model = models::sanitize_model_name(&self.model).unwrap_or_default();
         self
     }
@@ -64,6 +106,9 @@ impl LocalLlmSettings {
     pub fn with_defaults(mut self) -> Self {
         if self.threads == 0 {
             self.threads = default_threads();
+        }
+        if self.threads_batch == 0 {
+            self.threads_batch = default_threads_batch();
         }
         self.normalized()
     }
@@ -75,6 +120,11 @@ pub fn encode_settings(settings: &LocalLlmSettings) -> String {
         "model": settings.model,
         "ctx": settings.ctx,
         "threads": settings.threads,
+        "threads_batch": settings.threads_batch,
+        "flash_attn": settings.flash_attn,
+        "cache_reuse": settings.cache_reuse,
+        "idle_minutes": settings.idle_minutes,
+        "tool_calling": settings.tool_calling,
     })
     .to_string()
 }
@@ -99,6 +149,27 @@ pub fn decode_settings(raw: &str) -> LocalLlmSettings {
             .get("threads")
             .and_then(|entry| entry.as_u64())
             .unwrap_or(0) as u32,
+        threads_batch: value
+            .get("threads_batch")
+            .and_then(|entry| entry.as_u64())
+            .unwrap_or(0) as u32,
+        flash_attn: value
+            .get("flash_attn")
+            .and_then(|entry| entry.as_bool())
+            .unwrap_or(true),
+        cache_reuse: value
+            .get("cache_reuse")
+            .and_then(|entry| entry.as_u64())
+            .unwrap_or(u64::from(DEFAULT_CACHE_REUSE)) as u32,
+        idle_minutes: value
+            .get("idle_minutes")
+            .and_then(|entry| entry.as_u64())
+            .unwrap_or(DEFAULT_IDLE_MINUTES) as u32,
+        tool_calling: value
+            .get("tool_calling")
+            .and_then(|entry| entry.as_str())
+            .unwrap_or("auto")
+            .to_owned(),
     }
     .normalized()
 }
@@ -165,10 +236,16 @@ pub fn build_status(
         model,
         ctx: normalize_ctx(settings.ctx),
         threads: normalize_threads(settings.threads),
+        threads_batch: normalize_threads_batch(settings.threads_batch),
+        flash_attn: settings.flash_attn,
+        cache_reuse: normalize_cache_reuse(settings.cache_reuse),
+        idle_minutes: normalize_idle_minutes(settings.idle_minutes),
+        tool_calling: normalize_tool_calling(&settings.tool_calling),
         rss_mb: service.rss_mb(),
         models,
         progress: progress.min(100),
         message: message.to_owned(),
+        last_error: service.last_error(),
     }
 }
 
@@ -182,6 +259,7 @@ mod tests {
             model: "m.gguf".to_owned(),
             ctx: 8192,
             threads: 4,
+            ..LocalLlmSettings::default().normalized()
         };
         let decoded = decode_settings(&encode_settings(&settings));
         assert_eq!(decoded, settings);
@@ -203,6 +281,7 @@ mod tests {
             model: "../evil.bin".to_owned(),
             ctx: 1000,
             threads: 0,
+            ..LocalLlmSettings::default()
         }
         .normalized();
         assert_eq!(settings.model, "");

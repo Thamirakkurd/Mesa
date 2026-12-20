@@ -6,7 +6,7 @@
 
 use mesa_proto::{
     AppSnapshot, AssistantBackendKind, AssistantCaptureSource, AssistantConfirmPrompt,
-    AssistantDrawItem, AssistantMode, AssistantSettings, AssistantStatus,
+    AssistantDrawItem, AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo,
 };
 
 /// Transcript entries kept in memory.
@@ -26,6 +26,10 @@ pub struct AssistantUiState {
     pub draws: Vec<AssistantDrawItem>,
     /// Whether the disclosure sheet is open.
     pub disclosure_open: bool,
+    /// User-saved procedural workflows (Schema V21).
+    pub workflows: Vec<AssistantWorkflowInfo>,
+    /// True when the last run trace can be saved via "Remember workflow".
+    pub workflow_saveable: bool,
 }
 
 impl AssistantUiState {
@@ -165,6 +169,9 @@ impl AssistantUiState {
     /// it.
     pub fn clear_error(&mut self) {
         self.status.error.clear();
+        if self.status.label.eq_ignore_ascii_case("error") {
+            self.status.label.clear();
+        }
     }
 
     /// One-line status for the dock.

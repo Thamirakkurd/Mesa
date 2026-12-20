@@ -56,6 +56,14 @@ pub const KNOWN_APP_PACKAGES: &[(&str, &[&str])] = &[
         &["org.telegram.messenger", "org.telegram.messenger.web"],
     ),
     ("chrome", &["com.android.chrome"]),
+    (
+        "firefox",
+        &[
+            "org.mozilla.firefox",
+            "org.mozilla.firefox_beta",
+            "org.mozilla.fenix",
+        ],
+    ),
     ("settings", &["com.android.settings"]),
     ("camera", &["com.android.camera"]),
     ("files", &["com.google.android.documentsui"]),

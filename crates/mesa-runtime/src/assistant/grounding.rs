@@ -74,7 +74,7 @@ impl ProviderGroundingClient {
         Some(Self {
             adapter,
             request,
-            client: reqwest::Client::new(),
+            client: crate::generation::build_client(),
         })
     }
 

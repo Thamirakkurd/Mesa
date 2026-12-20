@@ -40,10 +40,12 @@ pub mod skills;
 pub mod stats;
 pub mod table;
 pub mod transport;
+pub mod tts;
 pub mod ubuntu;
 pub mod ui_draft;
 pub mod update;
 pub mod util;
+pub mod voice_server;
 pub mod writer;
 
 #[cfg(target_os = "android")]

@@ -955,3 +955,18 @@ DROP INDEX IF EXISTS idx_ui_draft_revisions_project;
 CREATE INDEX idx_ui_draft_revisions_project
   ON ui_draft_revisions(project_id, rev DESC);
 "#;
+
+/// V21 migration: user-saved procedural Assistant workflows for fast replay.
+pub const MIGRATION_V21: &str = r#"
+CREATE TABLE IF NOT EXISTS assistant_workflows (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  trigger_text TEXT NOT NULL,
+  steps_json TEXT NOT NULL,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_workflows_updated
+  ON assistant_workflows(updated_at_ms DESC);
+"#;

@@ -522,6 +522,24 @@ pub fn build_system_prompt(
     } else {
         "Coordinates are device pixels (origin 0,0 at top-left).".to_owned()
     };
+    // Fast compact prompt for text-only / local Act mode: omits unused draw,
+    // Guide and DryRun instructions to cut ARM CPU prompt prefill roughly in half.
+    if !supports_vision && mode == AssistantMode::Act {
+        return format!(
+            "You are Skydive, a fast Android screen assistant in Act mode.\n\
+             {screen_geom}\n\
+             Output plain command lines only (no markdown fences):\n\
+             tap #N | long_press #N | type #N \"text\" | type \"text\" | \
+             swipe X1 Y1 X2 Y2 | scroll X Y DX DY | key BACK|HOME|RECENTS|ENTER|DEL | \
+             open <app or url> | wait MS | done \"short reply\"\n\
+             Rules:\n\
+             1. Prefer #N elements from the UI list over coordinates.\n\
+             2. Single-step task: emit the command and done \"...\" together.\n\
+             3. Multi-step task: emit ONE acting command per turn without done.\n\
+             4. Questions: answer in 1 short sentence with done \"...\".\n\
+             5. Never enter passwords, PINs, OTPs or card numbers."
+        );
+    }
     let mut prompt = format!(
         "You are Skydive, Mesa's live, continuous on-device Android screen assistant.\n\
          Your job: stay with the user across turns as they talk or type while using any app on \

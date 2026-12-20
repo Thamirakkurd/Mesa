@@ -83,6 +83,18 @@ impl super::Session {
             ClientBody::AcceptAssistantDisclosure { providers } => {
                 self.accept_assistant_disclosure(providers).await;
             }
+            ClientBody::ListAssistantWorkflows => {
+                self.emit_assistant_workflows().await;
+            }
+            ClientBody::SaveLastAssistantWorkflow { name } => {
+                self.save_last_assistant_workflow(name).await;
+            }
+            ClientBody::RenameAssistantWorkflow { id, name } => {
+                self.rename_assistant_workflow(id, name).await;
+            }
+            ClientBody::DeleteAssistantWorkflow { id } => {
+                self.delete_assistant_workflow(id).await;
+            }
             _ => log::warn!("assistant handler received a non-assistant command"),
         }
     }
@@ -100,6 +112,11 @@ impl super::Session {
             }
             Ok(Err(err)) => log::error!("assistant settings load failed: {err}"),
             Err(_) => log::error!("assistant settings receiver was dropped"),
+        }
+        let (wf_reply, wf_rx) = oneshot::channel();
+        self.conv(ConvCmd::ListAssistantWorkflows { reply: wf_reply });
+        if let Ok(Ok(list)) = wf_rx.await {
+            self.assistant.workflows = list;
         }
         self.assistant.status.mode = self.assistant.settings.mode;
         self.assistant.status.backend = self.assistant.settings.backend;
@@ -204,10 +221,15 @@ impl super::Session {
                     && self.assistant.settings.backend == AssistantBackendKind::Planner
                 {
                     self.assistant.tts_speaking = true;
-                    let _ = self
-                        .shared
-                        .transport
-                        .host_request("assistant_tts_speak", &text);
+                    if self.voice.tts_engine == "neural" && self.voice.tts_neural_available {
+                        let voice = self.voice.tts_voice.clone();
+                        self.spawn_neural_tts_speak(voice, text);
+                    } else {
+                        let _ = self
+                            .shared
+                            .transport
+                            .host_request("assistant_tts_speak", &text);
+                    }
                     // Safety net: if Android TTS never reports `tts_done`,
                     // release the gate after 15 s so continuous voice resumes.
                     let worker_tx = self.assistant_worker_tx.clone();
@@ -1067,18 +1089,28 @@ impl super::Session {
                 .shared
                 .launcher()
                 .ok_or_else(|| "The terminal is not available for the CLI harness".to_owned())?;
-            let model =
-                CliPlannerModel::new(harness, launcher, Some(self.shared.pilot()), model_id)
-                    .with_workspace(None, None)
-                    .with_cancel(cancel);
+            // Assistant Planner uses its plain-text line protocol only, never
+            // MCP tools: passing `None` skips unnecessary `mesa-pilot` init.
+            let model = CliPlannerModel::new(harness, launcher, None, model_id)
+                .with_workspace(None, None)
+                .with_cancel(cancel);
             return Ok((Box::new(model), width, height));
         }
 
-        // A local GGUF pick with no reachable llama-server would otherwise wait
-        // out the whole generation timeout and answer nothing: start it when a
-        // model is installed and explain the failure on the first task (never
-        // refuse to listen, so the dock still opens and the reason is visible).
+        // Local GGUF: attach the auto-ensure handle so every turn verifies
+        // `/health` and transparently restarts `llama-server` if needed.
+        let mut local_ensure = None;
         if crate::provider::is_local_provider(&provider_id) {
+            match self.resolve_local_model(&model_id) {
+                Some(model_file) => {
+                    local_ensure = self.local_llm_ensure(model_file);
+                }
+                None => {
+                    self.assistant.status.error = format!(
+                        "Selected local GGUF model '{model_id}' is not installed. Download it in Settings → Local Models."
+                    );
+                }
+            }
             if let Err(err) = self.ensure_local_llm_for_assistant().await {
                 self.assistant.status.error = err;
             }
@@ -1090,7 +1122,11 @@ impl super::Session {
             self.assistant.grounder.set_grounding(Some(grounding));
         }
         Ok((
-            Box::new(ProviderPlannerModel::new(adapter, routed).with_cancel(cancel)),
+            Box::new(
+                ProviderPlannerModel::new(adapter, routed)
+                    .with_cancel(cancel)
+                    .with_local_llm(local_ensure),
+            ),
             width,
             height,
         ))
@@ -1181,6 +1217,12 @@ impl super::Session {
         if text.is_empty() {
             return;
         }
+        // 1. Explicit "remember this workflow [as <name>]" — strictly opt-in!
+        if let Some(requested_name) = mesa_core::assistant::parse_remember_workflow(&text) {
+            self.emit_assistant_transcript("user", text, true).await;
+            self.save_last_assistant_workflow(requested_name).await;
+            return;
+        }
         if !self.assistant.is_running() {
             self.assistant.status.error = "Assistant is not running".to_owned();
             self.emit_assistant_status().await;
@@ -1192,6 +1234,45 @@ impl super::Session {
             .await;
             return;
         }
+        // 2. Match saved procedural workflows before hitting any LLM.
+        if let Some(wf) =
+            mesa_core::assistant::match_workflow(&text, &self.assistant.workflows).cloned()
+        {
+            self.emit_assistant_transcript("user", text.clone(), true).await;
+            self.run_saved_workflow(wf).await;
+            return;
+        }
+        // Track the user request so an explicit later "remember this workflow"
+        // captures a clean semantic step trace (never auto-saved).
+        self.assistant.last_task = text.clone();
+        self.assistant.last_trace.clear();
+        if let Some(instant) = mesa_core::assistant::match_instant(&text, false) {
+            match instant {
+                mesa_core::assistant::InstantMatch::Open(target) => {
+                    self.assistant
+                        .last_trace
+                        .push(mesa_core::assistant::RecordedStep::Open { target });
+                }
+                mesa_core::assistant::InstantMatch::PressKey(key) => {
+                    self.assistant
+                        .last_trace
+                        .push(mesa_core::assistant::RecordedStep::Key {
+                            key: key.to_owned(),
+                        });
+                }
+                _ => {}
+            }
+        } else {
+            self.assistant
+                .last_trace
+                .push(mesa_core::assistant::RecordedStep::Goal {
+                    summary: text.clone(),
+                });
+        }
+        self.emit(DaemonBody::AssistantWorkflowSaveable(
+            !self.assistant.last_trace.is_empty(),
+        ))
+        .await;
         // Live backends consume text directly on their own channel.
         if let Some(live) = self.assistant.live.as_ref() {
             live.send_text(text.clone());
@@ -1210,6 +1291,147 @@ impl super::Session {
             return;
         }
         self.emit_assistant_transcript("user", text, true).await;
+        self.assistant
+            .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
+        self.emit_assistant_status().await;
+    }
+
+    /// Emit the persisted saved-workflow list plus whether the last trace is saveable.
+    pub(super) async fn emit_assistant_workflows(&self) {
+        self.emit(DaemonBody::AssistantWorkflows(
+            self.assistant.workflows.clone(),
+        ))
+        .await;
+        self.emit(DaemonBody::AssistantWorkflowSaveable(
+            !self.assistant.last_trace.is_empty(),
+        ))
+        .await;
+    }
+
+    /// Explicitly save the last completed task trace as a named workflow.
+    pub(super) async fn save_last_assistant_workflow(&mut self, requested_name: String) {
+        let steps = mesa_core::assistant::distill_trace(&self.assistant.last_trace);
+        if steps.is_empty() {
+            self.emit_assistant_transcript(
+                "assistant",
+                "There is no recent workflow to remember yet. Run a task first, then say \"remember this workflow\".".to_owned(),
+                true,
+            )
+            .await;
+            return;
+        }
+        let name = if requested_name.trim().is_empty() {
+            mesa_core::assistant::default_workflow_name(&self.assistant.last_task, &steps)
+        } else {
+            requested_name.trim().to_owned()
+        };
+        let now = mesa_core::now_ms() as i64;
+        let wf = mesa_proto::AssistantWorkflowInfo {
+            id: mesa_core::new_id("wf"),
+            name: name.clone(),
+            trigger_text: self.assistant.last_task.clone(),
+            steps,
+            use_count: 0,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        let step_count = wf.steps.len();
+        self.conv(ConvCmd::UpsertAssistantWorkflow(wf.clone()));
+        self.assistant.workflows.insert(0, wf);
+        self.emit_assistant_workflows().await;
+        self.emit_assistant_transcript(
+            "assistant",
+            format!("Saved workflow \"{name}\" ({step_count} steps)."),
+            true,
+        )
+        .await;
+    }
+
+    /// Rename one saved workflow.
+    async fn rename_assistant_workflow(&mut self, id: String, name: String) {
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let now = mesa_core::now_ms() as i64;
+        self.conv(ConvCmd::RenameAssistantWorkflow {
+            id: id.clone(),
+            name: trimmed.clone(),
+            now_ms: now,
+        });
+        if let Some(wf) = self.assistant.workflows.iter_mut().find(|w| w.id == id) {
+            wf.name = trimmed;
+            wf.updated_at_ms = now;
+        }
+        self.emit_assistant_workflows().await;
+    }
+
+    /// Delete one saved workflow.
+    async fn delete_assistant_workflow(&mut self, id: String) {
+        self.conv(ConvCmd::DeleteAssistantWorkflow { id: id.clone() });
+        self.assistant.workflows.retain(|w| w.id != id);
+        self.emit_assistant_workflows().await;
+    }
+
+    /// Execute a matched saved workflow using hybrid replay: deterministic
+    /// steps (`open`, `key`, `tap_label`) run directly with zero LLM calls,
+    /// and dynamic `act_goal` steps are handed as compact focused prompts.
+    async fn run_saved_workflow(&mut self, wf: mesa_proto::AssistantWorkflowInfo) {
+        let now = mesa_core::now_ms() as i64;
+        self.conv(ConvCmd::BumpAssistantWorkflowUse {
+            id: wf.id.clone(),
+            now_ms: now,
+        });
+        if let Some(entry) = self.assistant.workflows.iter_mut().find(|w| w.id == wf.id) {
+            entry.use_count = entry.use_count.saturating_add(1);
+            entry.updated_at_ms = now;
+        }
+        let count = wf.steps.len();
+        self.emit_assistant_transcript(
+            "system",
+            format!("Replaying workflow \"{}\" ({count} steps)", wf.name),
+            true,
+        )
+        .await;
+        // Build a compact deterministic-first step plan for the active backend.
+        let mut plan_lines = Vec::new();
+        let mut all_instant = true;
+        for step in &wf.steps {
+            match step.kind.as_str() {
+                "open" => plan_lines.push(format!("open {}", step.value)),
+                "key" => plan_lines.push(format!("key {}", step.value)),
+                "tap_label" => plan_lines.push(format!("tap @\"{}\"", step.value)),
+                _ => {
+                    all_instant = false;
+                    plan_lines.push(step.value.clone());
+                }
+            }
+        }
+        if all_instant {
+            for line in plan_lines {
+                if let Some(live) = self.assistant.live.as_ref() {
+                    live.send_text(line);
+                } else {
+                    let _ = self.assistant.enqueue_task(line);
+                }
+            }
+        } else {
+            let prompt = format!(
+                "Follow saved workflow \"{}\":\n{}",
+                wf.name,
+                plan_lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| format!("{}. {s}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            if let Some(live) = self.assistant.live.as_ref() {
+                live.send_text(prompt);
+            } else {
+                let _ = self.assistant.enqueue_task(prompt);
+            }
+        }
         self.assistant
             .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
         self.emit_assistant_status().await;

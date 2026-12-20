@@ -402,8 +402,18 @@ pub struct AppModel {
     pub voice_whisper_installing: bool,
     /// Selected local Whisper model id (`tiny` | `base` | `small`).
     pub voice_whisper_model: String,
-    /// Whisper model ids detected on disk in the guest.
+    /// Whisper model ids and custom filenames detected on disk in the guest.
     pub voice_whisper_installed_models: Vec<String>,
+    /// Selected TTS engine (`"android"` default, `"neural"` opt-in).
+    pub tts_engine: String,
+    /// Selected Neural TTS voice id.
+    pub tts_voice: String,
+    /// True when `sherpa-onnx-offline-tts` + at least one voice is installed.
+    pub tts_neural_available: bool,
+    /// True while a Neural TTS voice/binary install is running.
+    pub tts_neural_installing: bool,
+    /// Installed Neural TTS voice folder names detected in the guest.
+    pub tts_installed_voices: Vec<String>,
     /// Whether voice capture is currently running (mic pulses).
     pub voice_listening: bool,
     /// Latest interim transcript shown as the composer ghost line.
@@ -753,6 +763,33 @@ impl AppModel {
             "voice_whisper_installed_models" => {
                 if let Ok(value) = serde_json::from_str::<Vec<String>>(value_json) {
                     self.voice_whisper_installed_models = value;
+                }
+            }
+            "tts_engine" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    self.tts_engine = value;
+                }
+            }
+            "tts_voice" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    if !value.trim().is_empty() {
+                        self.tts_voice = value;
+                    }
+                }
+            }
+            "tts_neural_available" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.tts_neural_available = value;
+                }
+            }
+            "tts_neural_installing" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.tts_neural_installing = value;
+                }
+            }
+            "tts_installed_voices" => {
+                if let Ok(value) = serde_json::from_str::<Vec<String>>(value_json) {
+                    self.tts_installed_voices = value;
                 }
             }
             "pilot_overlay" => {

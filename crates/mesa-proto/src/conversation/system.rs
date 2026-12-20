@@ -471,12 +471,38 @@ pub struct LocalLlmStatus {
     pub model: String,
     pub ctx: u32,
     pub threads: u32,
+    /// Prompt/batch prefill threads (`-tb`).
+    #[serde(default)]
+    pub threads_batch: u32,
+    /// Flash Attention + Q8 KV cache enabled (`-fa -ctk q8_0 -ctv q8_0`).
+    #[serde(default = "default_true")]
+    pub flash_attn: bool,
+    /// Prefix KV cache reuse chunk size (`--cache-reuse`, 0 = off).
+    #[serde(default = "default_cache_reuse")]
+    pub cache_reuse: u32,
+    /// Idle shutdown timeout in minutes (0 = stay warm).
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u32,
+    /// Tool calling mode for local Chat turns (`"auto"` | `"on"` | `"off"`).
+    #[serde(default)]
+    pub tool_calling: String,
     pub rss_mb: u32,
     pub models: Vec<LocalModelInfo>,
     pub progress: u8,
     /// Short user-facing detail (busy step or last error); empty when idle.
     #[serde(default)]
     pub message: String,
+    /// Bounded last startup/runtime error detail (stderr tail).
+    #[serde(default)]
+    pub last_error: String,
+}
+
+fn default_cache_reuse() -> u32 {
+    256
+}
+
+fn default_idle_minutes() -> u32 {
+    10
 }
 
 /// One curated one-tap GGUF download preset. Names are plausible public
@@ -501,8 +527,22 @@ impl LocalModelPreset {
     }
 }
 
-/// Curated lightweight (2-4B, Q4_K_M) coding and general GGUF presets.
-pub const LOCAL_MODEL_PRESETS: [LocalModelPreset; 3] = [
+/// Curated lightweight (1-4B, Q4_K_M) fast-assistant, coding and general GGUF presets.
+pub const LOCAL_MODEL_PRESETS: [LocalModelPreset; 5] = [
+    LocalModelPreset {
+        id: "llama32-1b",
+        label: "Llama 3.2 1B Q4_K_M (fastest assistant)",
+        repo: "bartowski/Llama-3.2-1B-Instruct-GGUF",
+        file: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        approx_size_mb: 810,
+    },
+    LocalModelPreset {
+        id: "qwen25-1.5b",
+        label: "Qwen2.5 1.5B Q4_K_M (fast assistant)",
+        repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+        file: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        approx_size_mb: 1120,
+    },
     LocalModelPreset {
         id: "qwen25-coder-3b",
         label: "Qwen2.5-Coder 3B Q4_K_M (coding)",

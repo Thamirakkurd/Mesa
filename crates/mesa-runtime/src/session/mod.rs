@@ -301,11 +301,21 @@ struct VoiceState {
     whisper_available: bool,
     /// Whether a `whisper-cli` + model install task is currently running.
     whisper_installing: bool,
-    /// Selected Whisper model id (`tiny` | `base` | `small`), persisted under
+    /// Selected Whisper model id or custom `.bin` filename, persisted under
     /// the `voice_whisper_model` meta key.
     whisper_model: String,
-    /// Whisper model ids detected on disk in the guest.
+    /// Whisper model ids and custom filenames detected on disk in the guest.
     whisper_installed_models: Vec<String>,
+    /// TTS engine (`"android"` default, `"neural"` opt-in).
+    tts_engine: String,
+    /// Selected Neural TTS voice id (Piper / Kokoro / custom folder).
+    tts_voice: String,
+    /// Whether `sherpa-onnx-offline-tts` + at least one voice is installed.
+    tts_neural_available: bool,
+    /// Whether a Neural TTS install task is currently running.
+    tts_neural_installing: bool,
+    /// Installed Neural TTS voice folder names detected in the guest.
+    tts_installed_voices: Vec<String>,
     /// Whether a voice capture is currently running.
     listening: bool,
     /// Host WAV being recorded for the Whisper path, if any.
@@ -320,6 +330,11 @@ impl Default for VoiceState {
             whisper_installing: false,
             whisper_model: "base".to_owned(),
             whisper_installed_models: Vec::new(),
+            tts_engine: "android".to_owned(),
+            tts_voice: "piper-en-amy".to_owned(),
+            tts_neural_available: false,
+            tts_neural_installing: false,
+            tts_installed_voices: Vec::new(),
             listening: false,
             recording: None,
         }
@@ -572,6 +587,22 @@ pub(crate) enum AuxEvent {
     },
     /// Finished on-demand `whisper-cli` + model installation in the guest.
     VoiceWhisperInstalled(Result<String, String>),
+    /// Finished Whisper model deletion in the guest.
+    VoiceWhisperDeleted(Result<String, String>),
+    /// Guest `sherpa-onnx` Neural TTS detection result.
+    TtsProbed {
+        available: bool,
+        installed_voices: Vec<String>,
+    },
+    /// Finished Neural TTS binary/voice installation.
+    TtsInstalled(Result<String, String>),
+    /// Finished Neural TTS voice deletion.
+    TtsDeleted(Result<String, String>),
+    /// Finished Neural TTS WAV synthesis ready for host playback.
+    TtsWavReady {
+        result: Result<std::path::PathBuf, String>,
+        fallback_text: String,
+    },
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
     /// A background local-LLM task finished; carries the fresh status to
@@ -1070,6 +1101,8 @@ impl Session {
         self.restore_persisted_ui_draft().await;
         // The Whisper toggle exists only when the guest has `whisper-cli`.
         self.refresh_whisper_detection();
+        // Probe installed `sherpa-onnx` Neural TTS voices (Piper / Kokoro).
+        self.refresh_tts_detection();
         // Shizuku may already be connected on a cold start; one background
         // probe lets the built-in server auto-enable without a manual check.
         self.check_shizuku();
