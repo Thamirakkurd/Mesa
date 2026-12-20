@@ -32,17 +32,21 @@ otherwise exit.
 | `ui/files/` | file browser and code viewer (`⋯` menu includes **Draft UI** and **Local preview**) |
 | `ui/terminal/` | terminal view and key bar |
 | `ui/menu/` | Menu home (project action sheet includes **Draft UI**), Settings pages, updates, diagnostics and the Spike 1/2 views |
-| `ui/sheets/` | `model_picker/` (Single, Orchestrator and Table in one sheet with pushed pages), Add to chat, Git, Diff, Preview, Draft UI (`ui_draft_sheet.rs`), New project, Skills, MCP, Dev tools, CI, Backup and the permission approval sheet |
+| `ui/sheets/` | `model_picker/` (Single, Orchestrator and Table in one sheet with pushed pages), Git, Diff, Preview, Draft UI (`ui_draft_sheet.rs`), New project, Skills, MCP, Dev tools, CI, Backup and the permission approval sheet |
 
 ## Finding tools and settings
 
-- **Projects** searches project names and branches. Use the overflow button
+- Choose **View all** beside **Projects** to search names and branches.
+  Use the overflow button
   beside a project for files, Draft UI, Git and removal. **Recents** offers
   the same button for chat actions. Long presses still work.
-- **Tools** opens the CI Watcher, integrations, backup and common settings.
+- **Tools** in the Menu header contains Skills Hub, MCP servers, Developer
+  tools, CI Watcher and Backup & Restore. The chat **+** menu is for photos,
+  files, live screenshots and drafting a UI for the active project.
   In Skills Hub, try switching between Discover, Installed and Add while
   drafting a skill. The draft lasts until the sheet closes.
-- **Settings** searches category names and descriptions, including subpages
+- The sliders icon in the Menu header opens **Settings**. Search category
+  names and descriptions, including subpages
   such as Whisper and GGUF. Each parent page owns a scroll container so its
   query and position survive Back. Tapping the active Menu tab goes home.
 - **Providers & Models** lists providers and CLIs with setup status. Open one
@@ -61,11 +65,12 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
   control the phone. Engine and screen capture each have a choice list. The
   Planner model page lets you browse one provider or search across all
   providers. You can also follow the active chat. **Voice & safety** holds
-  spoken replies, approvals and shortcuts to phone and voice settings.
+  spoken replies, confirmations and approved providers. Configure voice input,
+  speech output and phone control separately in **Settings**.
 - Review access for the selected provider before starting. Changing the active
   chat can change which provider needs consent. A local model still requires
   the first-use disclosure.
-- During a run the voice switch and task input follow the daemon. A review
+- During a run the microphone and task input follow the daemon. A review
   takes priority over other pages. Answering from the dock or the sheet
   retires the same request. Expired requests are denied.
 - **Recent activity** searches the last 50 entries by text or type. During
@@ -76,12 +81,14 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
 
 ### Phone verification
 
-1. Try both entry points in Paper and Ink. Enable Reduce motion, switch modes,
-   search for a long model name, then use Android Back to return to setup.
+1. Try both entry points in Paper and Ink. Open Planner model, choose a
+   provider and press Back twice quickly. Check the sheet stays open on setup.
+   Open Workflows, inspect an item and return. The front page should slide
+   away as the previous one comes forward. Drag the sheet down to close.
 2. Follow a chat with a new provider. Check that Start waits for consent.
    Try the same flow with a local model and with no active chat.
 3. Type a task, close and reopen the sheet, rotate with the keyboard visible,
-   and send once using the keyboard. Check the voice switch from both surfaces.
+   and send once using the keyboard. Check the microphone from both surfaces.
 4. Drag the floating button to each corner. Check that a prompt stays on
    screen and that tapping between its buttons leaves the microphone alone.
    On a test device, deny a prompt, then verify expiry and Stop in separate runs.
@@ -93,6 +100,9 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
 7. Try the model picker with a narrow screen and keyboard. Verify the selected
    run mode changes only after tapping **Use**. Cancel a skill removal and a
    restore confirmation with Android Back.
+8. Verify the Menu header shows Tools and a single Settings icon. Check that
+   **View all** opens Projects. Enable **Settings → Appearance → Reduce motion**,
+   repeat the Assistant and Settings steps and verify the movement stops.
 
 ## Model picker and runs
 
@@ -131,13 +141,15 @@ with Send to chat and Build with Orchestrator.
   each project card. Same seed, same picture.
 - **Colour cards.** `--card-sage/-clay/-sand` (+ `-fg`) back run cards, seat
   cards and project cards; the tone repeats sage, clay, sand.
-- **Motion.** Short transitions use `--paper-ease`. Sheets slide up over
-  220 ms. Tabs share a 200 ms transition between the incoming and outgoing
-  panes. Segmented controls slide a paper indicator while the labels stay
-  in place. Closing a surface animates a short-lived, inert copy made by
-  `mesa-bridge.js`. Only Mesa's own Settings, Appearance, "Reduce motion" switch
-  (`data-motion="reduced"`) shortens motion; the phone's reduced-motion
-  request is ignored on purpose.
+- **Motion.** Menu, Assistant and model picker pages share the stack in
+  `ui/kit/stack.rs`. A page turns in over 420 ms as its parent recedes.
+  On Back the departing page is inert and slides away in 360 ms while the
+  parent returns in 400 ms. Only the active page accepts input. Tabs move
+  together over 350 ms. Sheets rise in 430 ms and dismiss in 330 ms.
+  `mesa-bridge.js` animates an inert copy during dismissal. It also watches
+  `data-nav-depth` on single views such as Files, so filtering a list or
+  streaming a reply leaves the view still. Mesa's **Reduce motion** preference
+  (`data-motion="reduced"`) controls these transitions independently of Android.
 - **Touch.** Every pointer-down leaves a `.touch-wash` colour bloom under the
   finger; only a long press buzzes (`Press` calls `MesaHaptics.tick("long")`
   through `HapticBridge.kt`). Cards and rows press down.

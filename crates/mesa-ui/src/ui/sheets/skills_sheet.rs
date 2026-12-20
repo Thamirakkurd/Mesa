@@ -130,6 +130,7 @@ fn InstalledTab(mut app: Signal<AppModel>) -> Element {
     let detail = app.read().skill_detail.clone();
     let close = use_callback(move |()| app.write().skill_detail = None);
     use_back_layer(detail.is_some(), close);
+    let depth = usize::from(detail.is_some());
     let detail_view = detail.map(|detail| {
         let scripts = if detail.scripts.is_empty() {
             String::new()
@@ -144,7 +145,7 @@ fn InstalledTab(mut app: Signal<AppModel>) -> Element {
         (detail, scripts, references)
     });
     rsx! {
-        div { class: "skill-installed", "data-nav-depth": usize::from(detail_view.is_some()).to_string(),
+        div { class: "skill-installed", "data-nav-depth": "{depth}",
             if let Some((detail, scripts, references)) = detail_view {
                 div { class: "skill-detail",
                     div { class: "row",
