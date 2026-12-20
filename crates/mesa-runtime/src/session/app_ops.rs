@@ -96,6 +96,13 @@ impl Session {
             self.emit_setting_patch("voice_whisper_installing", "true".to_owned())
                 .await;
         }
+        let model_json = serde_json::to_string(&self.voice.whisper_model).unwrap_or_default();
+        self.emit_setting_patch("voice_whisper_model", model_json)
+            .await;
+        let installed_json =
+            serde_json::to_string(&self.voice.whisper_installed_models).unwrap_or_default();
+        self.emit_setting_patch("voice_whisper_installed_models", installed_json)
+            .await;
     }
 
     /// Emit one targeted `AppPatch` instead of a full snapshot replay.
@@ -430,7 +437,9 @@ impl Session {
             command @ (ClientBody::StartVoice { .. }
             | ClientBody::StopVoice
             | ClientBody::SetVoiceEngine { .. }
-            | ClientBody::InstallWhisper) => {
+            | ClientBody::InstallWhisper
+            | ClientBody::SetWhisperModel { .. }
+            | ClientBody::InstallWhisperModel { .. }) => {
                 self.on_voice_command(command).await;
                 Ok(())
             }

@@ -544,6 +544,8 @@ button {
   max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
 }
 
 .md table {
@@ -732,6 +734,7 @@ button {
 .pill-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   min-width: 0;
   max-width: 100%;
@@ -5238,12 +5241,12 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .msg-user-bubble {
-  max-width: 78%;
+  max-width: 82%;
   border-radius: 0;
   background: var(--sage-soft);
   color: var(--ink);
   box-shadow: var(--lift-1);
-  transform: rotate(0.6deg);
+  transform: none;
 }
 
 .msg-row.assistant > .msg-assistant:not(.orch-run) {
@@ -5251,11 +5254,12 @@ button:not(.kit-row):not(.tab):active {
   border-radius: 0;
   background: var(--sheet);
   box-shadow: var(--lift-1);
-  transform: rotate(-0.3deg);
+  transform: none;
+  box-sizing: border-box;
 }
 
 .msg-row.assistant:nth-child(even) > .msg-assistant:not(.orch-run) {
-  transform: rotate(0.25deg);
+  transform: none;
 }
 
 .head-tag {
@@ -5666,15 +5670,8 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .dock::before {
-  content: "";
-  position: absolute;
-  top: -6px;
-  left: 14px;
-  right: 10px;
-  height: 20px;
-  z-index: -2;
-  background: var(--sage-soft);
-  transform: rotate(-1.2deg);
+  content: none;
+  display: none;
 }
 
 .dock::after {
@@ -5829,11 +5826,11 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .kit-group:nth-of-type(odd):not(:has(input, textarea, select)) {
-  rotate: -0.3deg;
+  rotate: 0deg;
 }
 
 .kit-group:nth-of-type(even):not(:has(input, textarea, select)) {
-  rotate: 0.3deg;
+  rotate: 0deg;
 }
 
 .kit-label {
@@ -5855,17 +5852,27 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .settings-card:nth-child(odd) {
-  rotate: -0.3deg;
+  rotate: 0deg;
 }
 
 .settings-card:nth-child(even) {
-  rotate: 0.3deg;
+  rotate: 0deg;
 }
 
 .settings-card .list-row {
   width: 100%;
   min-height: 64px;
-  padding: 14px;
+  padding: 14px 16px;
+  box-sizing: border-box;
+}
+
+.settings-card .list-row::after {
+  content: "›";
+  flex: 0 0 auto;
+  margin-left: 8px;
+  color: var(--ink-soft);
+  font-size: 20px;
+  line-height: 1;
 }
 
 .settings-card .list-title {
@@ -6053,10 +6060,12 @@ button:not(.kit-row):not(.tab):active {
 .sheet input[type="text"],
 .sheet input[type="password"],
 .sheet input[type="number"],
+.sheet input[type="url"],
 .sheet textarea,
 .page input[type="text"],
 .page input[type="password"],
 .page input[type="number"],
+.page input[type="url"],
 .page textarea,
 .page select {
   border: 0;
@@ -6064,6 +6073,7 @@ button:not(.kit-row):not(.tab):active {
   border-radius: 0;
   background: var(--base);
   color: var(--ink);
+  box-sizing: border-box;
 }
 
 .page .search-field,
@@ -6633,13 +6643,17 @@ button:not(.kit-row):not(.tab):active {
 .sheet-body,
 .file-list,
 .code-view,
-.table-wrap,
-.table-content,
 .projects-row,
 .attachment-strip,
 .media-row,
 .slash-picker {
   overscroll-behavior: contain;
+}
+
+.table-wrap,
+.table-content {
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
 }
 
 /* ---- Touch targets: 44x44 CSS px ------------------------------------------------ */
@@ -6848,4 +6862,169 @@ button:not(.kit-row):not(.tab):active {
 
 .code-copy.failed {
   color: var(--danger);
+}
+
+/* ---- Assistant sheet polish --------------------------------------------------- */
+.assistant-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 16px;
+}
+
+.assistant-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+}
+
+.assistant-controls .status-badge {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 10px;
+}
+
+.assistant-controls .btn {
+  flex: 0 0 auto;
+  min-width: 84px;
+  min-height: 40px;
+}
+
+.assistant-error,
+.assistant-disclosure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+}
+
+.assistant-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+}
+
+.assistant-task-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+}
+
+.assistant-transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 36vh;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.assistant-msg {
+  padding: 10px 12px;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+  border-left: 3px solid var(--line);
+}
+
+.assistant-msg.role-user {
+  border-left-color: var(--sage-deep);
+  background: var(--sage-soft);
+}
+
+.assistant-msg.role-system {
+  border-left-color: var(--butter-deep);
+}
+
+.assistant-role {
+  display: inline-block;
+  margin-bottom: 4px;
+  font: 700 11px/14px var(--font-sans);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-mute);
+}
+
+.assistant-text {
+  margin: 0;
+  font: var(--t-body);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Consistent button, checkbox, stepper & header spacing -------------------- */
+.settings-sheet {
+  padding-bottom: 24px !important;
+}
+
+.settings-sheet .pill-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-sheet .pill-row .status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-sheet .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-sheet .btn.outline {
+  border: 1px solid rgba(30, 31, 29, 0.16);
+  background: var(--base);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+:root:not([data-theme="light"]) .settings-sheet .btn.outline {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.chat-head .head-title-btn,
+.head-title-wrap {
+  min-width: 0;
+  gap: 6px;
+}
+
+.head-tag {
+  margin-top: 2px;
+  transform: none;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+.checkbox-row input[type="checkbox"] {
+  accent-color: var(--sage-deep);
+  width: 18px;
+  height: 18px;
 }

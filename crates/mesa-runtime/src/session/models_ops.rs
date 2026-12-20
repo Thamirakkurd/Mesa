@@ -122,8 +122,11 @@ impl Session {
             } => {
                 self.on_ci_fetched(result, previous_failures).await;
             }
-            AuxEvent::VoiceWhisperProbed(available) => {
-                self.on_whisper_probed(available).await;
+            AuxEvent::VoiceWhisperProbed {
+                available,
+                installed_models,
+            } => {
+                self.on_whisper_probed(available, installed_models).await;
             }
             AuxEvent::VoiceWhisperInstalled(result) => {
                 self.on_whisper_installed(result).await;

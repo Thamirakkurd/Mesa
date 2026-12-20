@@ -400,6 +400,10 @@ pub struct AppModel {
     pub voice_whisper_available: bool,
     /// True while the daemon is installing `whisper-cli` and its model.
     pub voice_whisper_installing: bool,
+    /// Selected local Whisper model id (`tiny` | `base` | `small`).
+    pub voice_whisper_model: String,
+    /// Whisper model ids detected on disk in the guest.
+    pub voice_whisper_installed_models: Vec<String>,
     /// Whether voice capture is currently running (mic pulses).
     pub voice_listening: bool,
     /// Latest interim transcript shown as the composer ghost line.
@@ -737,6 +741,18 @@ impl AppModel {
             "voice_whisper_installing" => {
                 if let Some(value) = patch_bool(value_json) {
                     self.voice_whisper_installing = value;
+                }
+            }
+            "voice_whisper_model" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    if !value.trim().is_empty() {
+                        self.voice_whisper_model = value;
+                    }
+                }
+            }
+            "voice_whisper_installed_models" => {
+                if let Ok(value) = serde_json::from_str::<Vec<String>>(value_json) {
+                    self.voice_whisper_installed_models = value;
                 }
             }
             "pilot_overlay" => {

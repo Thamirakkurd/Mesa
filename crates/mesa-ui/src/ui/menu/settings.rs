@@ -11,8 +11,7 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowTone, SwitchRow};
-use crate::ui::kit::ListRow;
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, RowTone, SwitchRow};
 use crate::ui::menu::harness::HarnessCard;
 use crate::ui::menu::local_llm_card::LocalLlmCard;
 use crate::ui::menu::updates::UpdatesCard;
@@ -151,42 +150,30 @@ fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
         .count();
     let dev_total = app.read().dev_tools.len();
     rsx! {
-        div { class: "group flat",
-            ListRow {
-                title: "MCP servers".to_owned(),
+        Group {
+            Row {
+                label: "MCP servers".to_owned(),
                 sub: format!("{mcp_active} active"),
-                trailing: String::new(),
-                busy: false,
-                active: false,
+                end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::McpServers),
-                on_long: move |_| {},
             }
-            ListRow {
-                title: "Skills Hub".to_owned(),
+            Row {
+                label: "Skills Hub".to_owned(),
                 sub: format!("{skills_count} active"),
-                trailing: String::new(),
-                busy: false,
-                active: false,
+                end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::Skills),
-                on_long: move |_| {},
             }
-            ListRow {
-                title: "Developer tools".to_owned(),
+            Row {
+                label: "Developer tools".to_owned(),
                 sub: format!("{dev_installed} / {dev_total} installed"),
-                trailing: String::new(),
-                busy: false,
-                active: false,
+                end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::DevTools),
-                on_long: move |_| {},
             }
-            ListRow {
-                title: "Backup & Restore".to_owned(),
+            Row {
+                label: "Backup & Restore".to_owned(),
                 sub: String::new(),
-                trailing: String::new(),
-                busy: false,
-                active: false,
+                end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::Backup),
-                on_long: move |_| {},
             }
         }
     }
@@ -456,13 +443,13 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                     "{badge}"
                 }
                 button {
-                    class: "btn ghost",
+                    class: "btn outline",
                     r#type: "button",
                     onclick: move |_| bridge::send_body(ClientBody::CheckShizuku),
                     "Check Shizuku"
                 }
                 button {
-                    class: "btn ghost",
+                    class: "btn outline",
                     r#type: "button",
                     disabled: selftest_running,
                     onclick: move |_| {
@@ -495,7 +482,7 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                 }
             }
             PilotSelfTestView { app }
-            if !status.message.is_empty() {
+            if !status.message.is_empty() && !badge.contains(&status.message) {
                 p { class: "menu-note", "{status.message}" }
             }
             p { class: "menu-note",
@@ -587,12 +574,32 @@ fn PilotSelfTestView(app: Signal<AppModel>) -> Element {
 fn VoicePanel(app: Signal<AppModel>) -> Element {
     let available = app.read().voice_whisper_available;
     let installing = app.read().voice_whisper_installing;
+    let selected_model = {
+        let raw = app.read().voice_whisper_model.clone();
+        if raw.trim().is_empty() {
+            "base".to_owned()
+        } else {
+            raw
+        }
+    };
+    let installed_models = app.read().voice_whisper_installed_models.clone();
     let whisper = available && app.read().voice_engine_is_whisper();
     let voice_notice = app
         .read()
         .notice
         .clone()
         .filter(|note| note.scope == "voice");
+    let models = [
+        ("tiny", "Tiny", "~77 MB · fastest"),
+        ("base", "Base", "~148 MB · balanced"),
+        ("small", "Small", "~488 MB · most accurate"),
+    ];
+    let selected_installed = installed_models.iter().any(|item| item == &selected_model);
+    let selected_label = models
+        .iter()
+        .find(|(id, _, _)| *id == selected_model)
+        .map_or("Base", |(_, label, _)| *label);
+    let install_id = selected_model.clone();
     rsx! {
         div { class: "menu-group",
             div { class: "menu-group-title", "Voice Input" }
@@ -604,6 +611,7 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
                     } else {
                         "Active · instant device recognizer".to_owned()
                     },
+                    end: if whisper { RowEnd::None } else { RowEnd::Check },
                     on_tap: move |_| app.write().set_voice_engine("speech"),
                 }
                 Row {
@@ -613,10 +621,11 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
                     } else if !available {
                         "Not installed".to_owned()
                     } else if whisper {
-                        "Active · records on-device, transcribes in the Ubuntu guest".to_owned()
+                        format!("Active · {selected_label} in the Ubuntu guest")
                     } else {
-                        "Installed · records on-device, transcribes in the Ubuntu guest".to_owned()
+                        format!("Installed · {selected_label} in the Ubuntu guest")
                     },
+                    end: if whisper { RowEnd::Check } else { RowEnd::None },
                     on_tap: move |_| {
                         if available {
                             app.write().set_voice_engine("whisper");
@@ -624,23 +633,58 @@ fn VoicePanel(app: Signal<AppModel>) -> Element {
                     },
                 }
             }
-            if !available {
+            div { class: "menu-group-title", "Whisper Model" }
+            Group {
+                for (id, label, desc) in models {
+                    {
+                        let id_owned = id.to_owned();
+                        let is_selected = selected_model == id;
+                        let is_installed = installed_models.iter().any(|item| item == id);
+                        let sub = if is_installed && is_selected {
+                            format!("{desc} · active")
+                        } else if is_installed {
+                            format!("{desc} · installed")
+                        } else {
+                            format!("{desc} · not downloaded")
+                        };
+                        rsx! {
+                            Row {
+                                key: "{id}",
+                                label: label.to_owned(),
+                                sub,
+                                end: if is_selected { RowEnd::Check } else { RowEnd::None },
+                                on_tap: move |_| {
+                                    bridge::send_body(ClientBody::SetWhisperModel {
+                                        model: id_owned.clone(),
+                                    });
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            if !available || !selected_installed {
                 div { class: "row",
                     button {
                         class: "btn primary",
                         r#type: "button",
                         disabled: installing,
-                        onclick: move |_| bridge::send_body(ClientBody::InstallWhisper),
-                        if installing { "Downloading…" } else { "Download Whisper" }
+                        onclick: move |_| bridge::send_body(ClientBody::InstallWhisperModel {
+                            model: install_id.clone(),
+                        }),
+                        if installing {
+                            "Downloading…"
+                        } else {
+                            "Download {selected_label}"
+                        }
                     }
                     if installing {
                         span { class: "status-badge", "Installing" }
                     }
                 }
                 p { class: "menu-note",
-                    "Builds whisper-cli (whisper.cpp) and downloads ggml-base.bin \
-                     (~148 MB) inside the Ubuntu guest. Android Speech stays \
-                     active until Local Whisper is installed and selected."
+                    "Builds whisper-cli (once) and downloads the selected \
+                     SHA-256 verified model inside the Ubuntu guest."
                 }
             }
             if let Some(note) = voice_notice {
@@ -720,7 +764,7 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
                     oninput: move |event| custom_models.set(event.value()),
                 }
             }
-            label { class: "row",
+            label { class: "checkbox-row",
                 input {
                     r#type: "checkbox",
                     checked: enabled(),

@@ -56,7 +56,9 @@ impl Session {
             ClientBody::StartVoice { lang } => self.start_voice(lang).await,
             ClientBody::StopVoice => self.stop_voice().await,
             ClientBody::SetVoiceEngine { engine } => self.set_voice_engine(engine).await,
-            ClientBody::InstallWhisper => self.install_whisper().await,
+            ClientBody::InstallWhisper => self.install_whisper("base".to_owned()).await,
+            ClientBody::SetWhisperModel { model } => self.set_whisper_model(model).await,
+            ClientBody::InstallWhisperModel { model } => self.install_whisper(model).await,
             _ => {}
         }
     }
@@ -74,6 +76,28 @@ impl Session {
             Ok(Err(err)) => log::error!("voice engine load failed: {err}"),
             Err(_) => log::error!("voice engine receiver was dropped"),
         }
+        let (model_reply, model_rx) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: "voice_whisper_model".to_owned(),
+            reply: model_reply,
+        });
+        if let Ok(Ok(Some(value))) = model_rx.await {
+            self.voice.whisper_model = devtools::whisper_model_spec(&value).id.to_owned();
+        }
+    }
+
+    /// Persist and republish the selected local Whisper model id.
+    async fn set_whisper_model(&mut self, model: String) {
+        let spec = devtools::whisper_model_spec(&model);
+        self.voice.whisper_model = spec.id.to_owned();
+        self.conv(ConvCmd::SetMeta {
+            key: "voice_whisper_model".to_owned(),
+            value: Some(self.voice.whisper_model.clone()),
+        });
+        let value_json = serde_json::to_string(&self.voice.whisper_model).unwrap_or_default();
+        self.emit_setting_patch("voice_whisper_model", value_json)
+            .await;
+        self.refresh_whisper_detection();
     }
 
     /// Normalize, persist and republish the voice engine selection. Picking
@@ -100,55 +124,78 @@ impl Session {
         tokio::spawn(async move {
             let raw = guest_output(
                 &launcher,
-                &devtools::whisper_detect_script(),
+                &devtools::whisper_detect_models_script(),
                 DETECT_TIMEOUT,
                 None,
             )
             .await;
-            let available = raw
-                .map(|bytes| devtools::parse_whisper_detection(&String::from_utf8_lossy(&bytes)))
-                .unwrap_or(false);
-            let _ = tx.send(AuxEvent::VoiceWhisperProbed(available));
+            let (available, installed_models) = raw
+                .map(|bytes| {
+                    devtools::parse_whisper_models_detection(&String::from_utf8_lossy(&bytes))
+                })
+                .unwrap_or((false, Vec::new()));
+            let _ = tx.send(AuxEvent::VoiceWhisperProbed {
+                available,
+                installed_models,
+            });
         });
     }
 
     /// Apply a detection result and republish the snapshot flag.
-    pub(super) async fn on_whisper_probed(&mut self, available: bool) {
+    pub(super) async fn on_whisper_probed(
+        &mut self,
+        available: bool,
+        installed_models: Vec<String>,
+    ) {
         self.voice.whisper_available = available;
+        self.voice.whisper_installed_models = installed_models;
         self.emit_setting_patch("voice_whisper_available", available.to_string())
+            .await;
+        let installed_json =
+            serde_json::to_string(&self.voice.whisper_installed_models).unwrap_or_default();
+        self.emit_setting_patch("voice_whisper_installed_models", installed_json)
             .await;
     }
 
-    /// Build `whisper-cli` and download `ggml-base.bin` in the guest behind
-    /// the serialized guest job mutex.
-    async fn install_whisper(&mut self) {
+    /// Build `whisper-cli` (if missing) and download the chosen Whisper model
+    /// in the guest behind the serialized guest job mutex.
+    async fn install_whisper(&mut self, model: String) {
         if self.voice.whisper_installing {
             return;
         }
+        let spec = devtools::whisper_model_spec(&model);
         let Some(launcher) = self.shared.launcher() else {
             self.emit_notice("voice", false, "Ubuntu guest is not ready")
                 .await;
             return;
         };
         self.voice.whisper_installing = true;
+        self.voice.whisper_model = spec.id.to_owned();
         self.emit_setting_patch("voice_whisper_installing", "true".to_owned())
+            .await;
+        let model_json = serde_json::to_string(&self.voice.whisper_model).unwrap_or_default();
+        self.emit_setting_patch("voice_whisper_model", model_json)
             .await;
         self.emit_notice(
             "voice",
             true,
-            "Installing whisper-cli and ggml-base.bin (~148 MB)…",
+            format!(
+                "Installing whisper-cli and {} ({})…",
+                spec.label, spec.size_label
+            ),
         )
         .await;
         let jobs = self.shared.guest_jobs();
         let tx = self.aux_tx.clone();
-        let script = devtools::whisper_install_script();
+        let model_id = spec.id.to_owned();
+        let script = devtools::whisper_install_model_script(&model_id);
         tokio::spawn(async move {
             let _guard = jobs.lock().await;
             let result = match guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None).await {
                 Some((stdout, stderr)) => {
                     if String::from_utf8_lossy(&stdout).contains(devtools::WHISPER_INSTALL_SENTINEL)
                     {
-                        Ok(())
+                        Ok(model_id)
                     } else {
                         Err(whisper_install_tail(&stdout, &stderr))
                     }
@@ -160,17 +207,43 @@ impl Session {
     }
 
     /// Apply a finished Whisper install result on the actor thread.
-    pub(super) async fn on_whisper_installed(&mut self, result: Result<(), String>) {
+    pub(super) async fn on_whisper_installed(&mut self, result: Result<String, String>) {
         self.voice.whisper_installing = false;
         self.emit_setting_patch("voice_whisper_installing", "false".to_owned())
             .await;
         match result {
-            Ok(()) => {
+            Ok(model_id) => {
+                let spec = devtools::whisper_model_spec(&model_id);
                 self.voice.whisper_available = true;
+                self.voice.whisper_model = spec.id.to_owned();
+                if !self
+                    .voice
+                    .whisper_installed_models
+                    .iter()
+                    .any(|item| item == spec.id)
+                {
+                    self.voice.whisper_installed_models.push(spec.id.to_owned());
+                }
+                self.conv(ConvCmd::SetMeta {
+                    key: "voice_whisper_model".to_owned(),
+                    value: Some(self.voice.whisper_model.clone()),
+                });
                 self.emit_setting_patch("voice_whisper_available", "true".to_owned())
                     .await;
-                self.emit_notice("voice", true, "Local Whisper installed")
+                let model_json =
+                    serde_json::to_string(&self.voice.whisper_model).unwrap_or_default();
+                self.emit_setting_patch("voice_whisper_model", model_json)
                     .await;
+                let installed_json =
+                    serde_json::to_string(&self.voice.whisper_installed_models).unwrap_or_default();
+                self.emit_setting_patch("voice_whisper_installed_models", installed_json)
+                    .await;
+                self.emit_notice(
+                    "voice",
+                    true,
+                    format!("Local Whisper {} installed", spec.label),
+                )
+                .await;
                 self.refresh_whisper_detection();
             }
             Err(err) => {
@@ -322,9 +395,12 @@ impl Session {
             return;
         };
         let data_dir = self.shared.data_dir().to_path_buf();
+        let model_path = devtools::whisper_model_spec(&self.voice.whisper_model)
+            .path
+            .to_owned();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            let result = transcribe_recording(&launcher, &data_dir, &host_wav).await;
+            let result = transcribe_recording(&launcher, &data_dir, &host_wav, &model_path).await;
             let _ = tx.send(AuxEvent::VoiceTranscribed(result));
         });
     }
@@ -336,6 +412,7 @@ pub(super) async fn transcribe_recording(
     launcher: &ShellLauncher,
     data_dir: &Path,
     host_wav: &Path,
+    model_path: &str,
 ) -> Result<String, String> {
     let staged = tokio::task::spawn_blocking({
         let launcher = launcher.clone();
@@ -348,10 +425,7 @@ pub(super) async fn transcribe_recording(
     if !staged {
         return Err("Could not stage the recording for transcription".to_owned());
     }
-    let script = devtools::whisper_transcribe_script(
-        devtools::WHISPER_MODEL_PATH,
-        devtools::WHISPER_GUEST_WAV_PATH,
-    );
+    let script = devtools::whisper_transcribe_script(model_path, devtools::WHISPER_GUEST_WAV_PATH);
     // Keep stderr: `whisper-cli` explains a failed run there (missing model,
     // corrupt WAV, bad flag), and reporting "No speech recognized" for those
     // sent the user hunting for a microphone problem that did not exist.

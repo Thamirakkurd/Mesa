@@ -19,7 +19,8 @@ use crate::generation::GenEventKind;
 use crate::harness::{self, HarnessRun};
 use crate::pilot::PilotService;
 use crate::provider::{
-    pump_sse, ChatTurn, ChunkSource, GenerationRequest, ProviderAdapter, PumpOutcome, StreamEvent,
+    apply_gateway_headers, pump_sse, ChatTurn, ChunkSource, GenerationRequest, ProviderAdapter,
+    PumpOutcome, StreamEvent,
 };
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 
@@ -131,7 +132,8 @@ impl PlannerModel for ProviderPlannerModel {
             if let Some(path) = staged_path {
                 let _ = std::fs::remove_file(path);
             }
-            let spec = spec_result?;
+            let mut spec = spec_result?;
+            apply_gateway_headers(&mut spec, &request);
             let mut builder = self.client.post(&spec.url).json(&spec.body);
             for (name, value) in &spec.headers {
                 builder = builder.header(name, value);

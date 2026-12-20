@@ -220,6 +220,54 @@ pub const WHISPER_INSTALL_SENTINEL: &str = "MESA_WHISPER_INSTALL_OK";
 /// transcription (guest `/tmp` maps into the PRoot rootfs on the host).
 pub const WHISPER_GUEST_WAV_PATH: &str = "/tmp/mesa-voice.wav";
 
+/// Specification for one downloadable `whisper.cpp` GGML model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhisperModelSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub size_label: &'static str,
+    pub path: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+}
+
+/// Curated multilingual Whisper models verified against Hugging Face SHA-256.
+pub const WHISPER_MODELS: [WhisperModelSpec; 3] = [
+    WhisperModelSpec {
+        id: "tiny",
+        label: "Tiny",
+        size_label: "~77 MB · fastest",
+        path: "/root/.local/share/whisper/ggml-tiny.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+        sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    },
+    WhisperModelSpec {
+        id: "base",
+        label: "Base",
+        size_label: "~148 MB · balanced",
+        path: WHISPER_MODEL_PATH,
+        url: WHISPER_MODEL_URL,
+        sha256: WHISPER_MODEL_SHA256,
+    },
+    WhisperModelSpec {
+        id: "small",
+        label: "Small",
+        size_label: "~488 MB · most accurate",
+        path: "/root/.local/share/whisper/ggml-small.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+        sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    },
+];
+
+/// Look up a Whisper model by id, defaulting unknown values to `base`.
+pub fn whisper_model_spec(id: &str) -> &'static WhisperModelSpec {
+    let trimmed = id.trim();
+    WHISPER_MODELS
+        .iter()
+        .find(|spec| spec.id.eq_ignore_ascii_case(trimmed))
+        .unwrap_or(&WHISPER_MODELS[1])
+}
+
 /// Build the detection script: `command -v whisper-cli` and a non-empty
 /// model file at [`WHISPER_MODEL_PATH`] pick the OK sentinel.
 pub fn whisper_detect_script() -> String {
@@ -231,12 +279,65 @@ pub fn whisper_detect_script() -> String {
     )
 }
 
+/// Probe `whisper-cli` and emit one `MODEL:<id>` line for every installed
+/// model in [`WHISPER_MODELS`], plus `MESA_WHISPER_OK` when `whisper-cli`
+/// exists with at least one model file.
+pub fn whisper_detect_models_script() -> String {
+    let mut script = format!(
+        "if command -v {WHISPER_BINARY} >/dev/null 2>&1; then\n\
+         \x20 found=0\n"
+    );
+    for spec in WHISPER_MODELS {
+        let quoted = shell_quote(spec.path);
+        script.push_str(&format!(
+            "\x20 if [ -s {quoted} ]; then echo MODEL:{}; found=1; fi\n",
+            spec.id
+        ));
+    }
+    script.push_str(
+        "\x20 if [ \"$found\" = 1 ]; then echo MESA_WHISPER_OK; \
+         else echo MESA_WHISPER_MISSING; fi\n\
+         else\n\
+         \x20 echo MESA_WHISPER_MISSING\n\
+         fi\n",
+    );
+    script
+}
+
+/// Parse the output of [`whisper_detect_models_script`] into
+/// `(cli_plus_model_available, installed_model_ids)`.
+pub fn parse_whisper_models_detection(raw: &str) -> (bool, Vec<String>) {
+    let mut installed = Vec::new();
+    for line in raw.lines() {
+        let cleaned = strip_ansi(line).trim().to_owned();
+        if let Some(id) = cleaned.strip_prefix("MODEL:") {
+            let id = id.trim();
+            if WHISPER_MODELS.iter().any(|spec| spec.id == id)
+                && !installed.iter().any(|item: &String| item == id)
+            {
+                installed.push(id.to_owned());
+            }
+        }
+    }
+    let available = parse_whisper_detection(raw) || !installed.is_empty();
+    (available, installed)
+}
+
 /// Build the idempotent guest installer for `whisper-cli` and
 /// `ggml-base.bin`. Compiles a static `whisper-cli` into `/root/.local/bin`
 /// only when missing, and downloads/verifies the model only when missing or
 /// mismatched (resuming interrupted transfers).
 pub fn whisper_install_script() -> String {
-    let model = shell_quote(WHISPER_MODEL_PATH);
+    whisper_install_model_script("base")
+}
+
+/// Build the idempotent guest installer for `whisper-cli` (when missing)
+/// and the chosen model from [`WHISPER_MODELS`].
+pub fn whisper_install_model_script(model_id: &str) -> String {
+    let spec = whisper_model_spec(model_id);
+    let model = shell_quote(spec.path);
+    let url = spec.url;
+    let sha256 = spec.sha256;
     format!(
         "set -e\n\
          export DEBIAN_FRONTEND=noninteractive\n\
@@ -264,7 +365,7 @@ pub fn whisper_install_script() -> String {
          \x20 hash -r\n\
          fi\n\
          model={model}\n\
-         if [ ! -s \"$model\" ] || ! printf '%s  %s\\n' '{WHISPER_MODEL_SHA256}' \"$model\" \
+         if [ ! -s \"$model\" ] || ! printf '%s  %s\\n' '{sha256}' \"$model\" \
          \x20 | sha256sum -c - >/dev/null 2>&1; then\n\
          \x20 if ! command -v curl >/dev/null 2>&1; then\n\
          \x20   apt-get -o DPkg::Lock::Timeout=60 update\n\
@@ -273,8 +374,8 @@ pub fn whisper_install_script() -> String {
          \x20 fi\n\
          \x20 mkdir -p \"$(dirname \"$model\")\"\n\
          \x20 part=\"${{model}}.part\"\n\
-         \x20 curl -fL -C - -o \"$part\" '{WHISPER_MODEL_URL}'\n\
-         \x20 if ! printf '%s  %s\\n' '{WHISPER_MODEL_SHA256}' \"$part\" | sha256sum -c -; then\n\
+         \x20 curl -fL -C - -o \"$part\" '{url}'\n\
+         \x20 if ! printf '%s  %s\\n' '{sha256}' \"$part\" | sha256sum -c -; then\n\
          \x20   rm -f \"$part\"\n\
          \x20   exit 1\n\
          \x20 fi\n\
@@ -483,5 +584,20 @@ mod tests {
         assert!(quoted.contains("-m '/tmp/a'\\''b.bin'"), "{quoted}");
         assert!(quoted.contains("-f '/tmp/x y.wav'"), "{quoted}");
         assert!(quoted.ends_with("-nt\n"), "{quoted}");
+    }
+
+    #[test]
+    fn whisper_model_picker_supports_tiny_base_and_small() {
+        assert_eq!(super::whisper_model_spec("tiny").id, "tiny");
+        assert_eq!(super::whisper_model_spec("small").id, "small");
+        assert_eq!(super::whisper_model_spec("unknown").id, "base");
+        let (ok, installed) = super::parse_whisper_models_detection(
+            "MODEL:tiny\nMODEL:base\nMODEL:bogus\nMESA_WHISPER_OK\n",
+        );
+        assert!(ok);
+        assert_eq!(installed, vec!["tiny".to_owned(), "base".to_owned()]);
+        let small = super::whisper_install_model_script("small");
+        assert!(small.contains("ggml-small.bin"));
+        assert!(small.contains("1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"));
     }
 }

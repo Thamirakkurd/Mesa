@@ -33,7 +33,7 @@ pub const WALL_CAP: Duration = Duration::from_secs(120);
 /// How long a risky action waits for the user before failing closed.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long to wait for the screen to react to an action.
-pub const SETTLE_TIMEOUT: Duration = Duration::from_millis(1500);
+pub const SETTLE_TIMEOUT: Duration = Duration::from_millis(800);
 /// Identical turns in a row before we warn, then stop.
 const STREAK_WARN: u32 = 2;
 const STREAK_STOP: u32 = 3;

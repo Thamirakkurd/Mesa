@@ -661,6 +661,15 @@ pub enum ClientBody {
     /// Build `whisper-cli` and download `ggml-base.bin` inside the Ubuntu
     /// guest for the optional local Whisper voice engine.
     InstallWhisper,
+    /// Select the active local Whisper model id (`tiny` | `base` | `small`).
+    SetWhisperModel {
+        model: String,
+    },
+    /// Build `whisper-cli` (if missing) and download the chosen Whisper model
+    /// inside the Ubuntu guest.
+    InstallWhisperModel {
+        model: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

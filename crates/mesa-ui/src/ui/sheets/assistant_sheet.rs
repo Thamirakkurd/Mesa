@@ -196,7 +196,7 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                 },
                             }
                             button {
-                                class: "btn ghost",
+                                class: "btn outline",
                                 r#type: "button",
                                 onclick: move |_| {
                                     let text = task_text().trim().to_owned();
@@ -210,7 +210,7 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                             // Push-to-talk: the same toggle the floating dock's
                             // mic button uses, so both surfaces share one flow.
                             button {
-                                class: "btn ghost",
+                                class: "btn outline",
                                 r#type: "button",
                                 onclick: move |_| {
                                     bridge::send_body(ClientBody::AssistantToggleMic);
@@ -223,9 +223,17 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                         FieldLabel { text: "Recent".to_owned() }
                         div { class: "assistant-transcript",
                             for (index, (role, text)) in transcript.iter().rev().take(8).enumerate().rev() {
-                                p { key: "{index}-{role}", class: "menu-note",
-                                    b { "{role}: " }
-                                    "{text}"
+                                div {
+                                    key: "{index}-{role}",
+                                    class: if role == "user" {
+                                        "assistant-msg role-user"
+                                    } else if role == "system" {
+                                        "assistant-msg role-system"
+                                    } else {
+                                        "assistant-msg role-assistant"
+                                    },
+                                    span { class: "assistant-role", "{role}" }
+                                    p { class: "assistant-text", "{text}" }
                                 }
                             }
                         }
@@ -283,8 +291,7 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                         Row {
                             label: "Engine".to_owned(),
                             sub: format!("{}{}", backend_label.clone(), backend_hint(backend)),
-                            // The label carries the open/closed arrow (▾/▸).
-                            end: RowEnd::None,
+                            end: RowEnd::Chevron,
                             on_tap: move |_| {
                                 if running {
                                     return;
@@ -317,9 +324,8 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                         // picker is closed by default, so a fast swipe can
                         // never land on a hidden model.
                         Row {
-                            label: model_picker.read().label(&selected_model_label),
-                            sub: String::new(),
-                            // The label carries the open/closed arrow (▾/▸).
+                            label: "Model".to_owned(),
+                            sub: selected_model_label.clone(),
                             end: RowEnd::Chevron,
                             on_tap: move |_| {
                                 if running {

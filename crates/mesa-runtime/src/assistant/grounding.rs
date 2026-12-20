@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::assistant::frame_ring::ScreenFrame;
 use crate::attachments::{AttachmentKind, StagedAttachment};
-use crate::provider::{ChatTurn, GenerationRequest, ProviderAdapter};
+use crate::provider::{apply_gateway_headers, ChatTurn, GenerationRequest, ProviderAdapter};
 
 /// How long a single grounding call may take before it is abandoned.
 const GROUNDING_TIMEOUT: Duration = Duration::from_secs(15);
@@ -64,13 +64,18 @@ pub trait GroundingClient: Send + Sync {
 pub struct ProviderGroundingClient {
     adapter: Box<dyn ProviderAdapter>,
     request: GenerationRequest,
+    client: reqwest::Client,
 }
 
 impl ProviderGroundingClient {
     /// Build a client for an already routed request, if its provider is known.
     pub fn from_request(request: GenerationRequest) -> Option<Self> {
         let (adapter, request) = crate::provider::resolve_adapter(&request)?;
-        Some(Self { adapter, request })
+        Some(Self {
+            adapter,
+            request,
+            client: reqwest::Client::new(),
+        })
     }
 
     /// One short completion, raced against Stop and bounded by a timeout.
@@ -101,8 +106,9 @@ impl ProviderGroundingClient {
         if let Some(path) = scratch {
             let _ = std::fs::remove_file(path);
         }
-        let spec = built.map_err(|err| format!("grounding request rejected: {err}"))?;
-        let work = collect_answer(spec, self.adapter.parser(), cancel.clone());
+        let mut spec = built.map_err(|err| format!("grounding request rejected: {err}"))?;
+        apply_gateway_headers(&mut spec, &request);
+        let work = collect_answer(&self.client, spec, self.adapter.parser(), cancel.clone());
         tokio::select! {
             biased;
             () = cancel.cancelled() => Err("cancelled".to_owned()),
@@ -147,11 +153,11 @@ pub(crate) fn stage_frame(
 /// Shares the run's `cancel`, so `pump_sse` returns `Cancelled` the moment the
 /// assistant is stopped and the socket is dropped with the future.
 async fn collect_answer(
+    client: &reqwest::Client,
     spec: crate::provider::HttpRequestSpec,
     parser: Box<dyn crate::provider::StreamParser>,
     cancel: CancellationToken,
 ) -> Result<String, String> {
-    let client = reqwest::Client::new();
     let mut builder = client.post(&spec.url).json(&spec.body);
     for (name, value) in &spec.headers {
         builder = builder.header(name, value);

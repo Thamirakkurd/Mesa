@@ -28,18 +28,30 @@ pub const UI_DUMP_TIMEOUT: Duration = Duration::from_secs(10);
 ///
 /// `am start` and `monkey` print `Error: Activity not started` /
 /// `No activities found` and still exit successfully, so the text decides.
+/// Bringing an already-running task forward (`Warning: Activity not started,
+/// its current task has been brought to the front` with `Status: ok`) is a
+/// success, not a failure.
 pub fn launch_output_failed(output: &str) -> bool {
     let lower = output.to_ascii_lowercase();
-    [
+    if [
         "error:",
         "no activities found",
-        "activity not started",
         "exception",
         "unable to resolve intent",
         "does not exist",
     ]
     .iter()
     .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    if lower.contains("activity not started") {
+        let brought_to_front = lower.contains("current task has been brought to the front")
+            || lower.contains("intent has been delivered to currently running top-most instance");
+        let status_ok = lower.contains("status: ok");
+        return !(brought_to_front && status_ok);
+    }
+    false
 }
 
 /// [`PlannerDevice`] backed by the live pilot service.
@@ -700,5 +712,33 @@ mod tests {
             "Share to",
         )];
         assert_eq!(dialog_text_of(&elements), "Share to");
+    }
+
+    #[test]
+    fn hot_launch_warning_with_status_ok_is_not_a_failure() {
+        let stdout = "Starting: Intent { cmp=com.facebook.katana/.LoginActivity }\n\
+             Warning: Activity not started, its current task has been brought to the front\n\
+             Status: ok\nLaunchState: HOT\n\
+             Activity: com.facebook.katana/.activity.FbMainTabActivity\n\
+             TotalTime: 127\nWaitTime: 129\nComplete";
+        assert!(!launch_output_failed(stdout));
+    }
+
+    #[test]
+    fn delivered_intent_warning_with_status_ok_is_not_a_failure() {
+        let stdout = "Warning: Activity not started, intent has been delivered to currently \
+             running top-most instance.\nStatus: ok";
+        assert!(!launch_output_failed(stdout));
+    }
+
+    #[test]
+    fn real_am_start_errors_still_fail() {
+        assert!(launch_output_failed(
+            "Error: Activity not started, unable to resolve Intent"
+        ));
+        assert!(launch_output_failed("Error type 3: Activity class does not exist."));
+        assert!(launch_output_failed("No activities found to run"));
+        assert!(launch_output_failed("java.lang.SecurityException: denied"));
+        assert!(launch_output_failed("Activity not started"));
     }
 }

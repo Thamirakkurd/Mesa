@@ -301,6 +301,11 @@ struct VoiceState {
     whisper_available: bool,
     /// Whether a `whisper-cli` + model install task is currently running.
     whisper_installing: bool,
+    /// Selected Whisper model id (`tiny` | `base` | `small`), persisted under
+    /// the `voice_whisper_model` meta key.
+    whisper_model: String,
+    /// Whisper model ids detected on disk in the guest.
+    whisper_installed_models: Vec<String>,
     /// Whether a voice capture is currently running.
     listening: bool,
     /// Host WAV being recorded for the Whisper path, if any.
@@ -313,6 +318,8 @@ impl Default for VoiceState {
             engine: mesa_proto::VOICE_ENGINE_SPEECH.to_owned(),
             whisper_available: false,
             whisper_installing: false,
+            whisper_model: "base".to_owned(),
+            whisper_installed_models: Vec::new(),
             listening: false,
             recording: None,
         }
@@ -559,9 +566,12 @@ pub(crate) enum AuxEvent {
         previous_failures: usize,
     },
     /// Guest `whisper-cli` detection result for the voice engine toggle.
-    VoiceWhisperProbed(bool),
+    VoiceWhisperProbed {
+        available: bool,
+        installed_models: Vec<String>,
+    },
     /// Finished on-demand `whisper-cli` + model installation in the guest.
-    VoiceWhisperInstalled(Result<(), String>),
+    VoiceWhisperInstalled(Result<String, String>),
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
     /// A background local-LLM task finished; carries the fresh status to

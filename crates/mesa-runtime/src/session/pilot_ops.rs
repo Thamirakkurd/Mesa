@@ -216,6 +216,9 @@ impl Session {
             );
         };
         let data_dir = self.shared.data_dir().to_path_buf();
+        let model_path = crate::devtools::whisper_model_spec(&self.voice.whisper_model)
+            .path
+            .to_owned();
         let cancel = self
             .assistant
             .active_run
@@ -227,7 +230,7 @@ impl Session {
             () = cancel.cancelled() => {
                 VoiceOutcome::Failed("Voice transcription cancelled".to_owned())
             }
-            res = transcribe_recording(&launcher, &data_dir, &path) => match res {
+            res = transcribe_recording(&launcher, &data_dir, &path, &model_path) => match res {
                 Ok(text) if text.trim().is_empty() => VoiceOutcome::Silent,
                 Ok(text) => VoiceOutcome::Text(text),
                 Err(reason) => VoiceOutcome::Failed(reason),
