@@ -1,11 +1,12 @@
 //! Explicit, single-choice pages. Only the open model page builds the catalog.
 
 use dioxus::prelude::*;
-use mesa_proto::{AssistantBackendKind, AssistantCaptureSource};
+use mesa_proto::{AssistantBackendKind, AssistantCaptureSource, ClientBody};
 
+use crate::bridge;
 use crate::model::assistant::AssistantUiState;
 use crate::model::{AppModel, ModelGroup};
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, RowTone};
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, RowTone, SwitchRow};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
@@ -41,8 +42,8 @@ pub(super) fn capture_label(source: AssistantCaptureSource) -> &'static str {
 
 fn capture_hint(source: AssistantCaptureSource) -> &'static str {
     match source {
-        AssistantCaptureSource::Shizuku => "Capture screenshots over the Shizuku connection.",
-        AssistantCaptureSource::MediaProjection => "Use Android screen sharing for live frames.",
+        AssistantCaptureSource::Shizuku => "Keep a live view while Assistant runs with Shizuku.",
+        AssistantCaptureSource::MediaProjection => "Share live frames with Android permission. Stopping sharing ends the session.",
     }
 }
 
@@ -80,9 +81,111 @@ pub(super) fn Choices(app: Signal<AppModel>, current: Page, back: Callback<()>) 
                         end: check(source == settings.capture_source),
                         on_tap: move |_| {
                             update_settings(app, |s| s.capture_source = source);
-                            back.call(());
                         },
                     }
+                }
+            }
+        }
+        if current == Page::Capture && settings.backend == AssistantBackendKind::Planner {
+            VisionSettings { app }
+        }
+    }
+}
+
+/// Pair two imported files together so an incomplete edit never affects a run.
+#[component]
+fn VisionSettings(app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let settings = &model.assistant.settings;
+    let mut reader = use_signal(|| settings.screen_model.clone());
+    let mut projector = use_signal(|| settings.screen_projector.clone());
+    let files = &model.local_llm.models;
+    let locked = model.assistant.saving || model.assistant.status.running;
+    let chosen = reader.read().clone();
+    let lens = projector.read().clone();
+    let valid = chosen != lens
+        && files.iter().any(|entry| entry.name == chosen)
+        && files.iter().any(|entry| entry.name == lens);
+    let paired = !settings.screen_model.is_empty();
+    let saved = chosen == settings.screen_model && lens == settings.screen_projector;
+    use_effect(move || bridge::send_body(ClientBody::LocalLlmRefresh));
+    rsx! {
+        section { class: "assistant-hearing",
+            strong { "Screen understanding" }
+            p { "Planner uses a recent frame when you ask a question or take a step. Image models receive screenshots. Text models receive controls and screen colors." }
+            Group {
+                SwitchRow {
+                    label: "Descriptions only for API models".to_owned(),
+                    sub: "Keep screenshots on this phone. Your provider can still receive text and visual descriptions.".to_owned(),
+                    on: settings.describe_only,
+                    on_toggle: move |_| {
+                        if !locked {
+                            update_settings(app, |s| s.describe_only = !s.describe_only);
+                        }
+                    },
+                }
+            }
+            strong { "On-device vision" }
+            p { "Import a vision GGUF and its matching mmproj file. Select the same vision model in Planner for direct image input. Other text models use it as a local reader." }
+            button {
+                class: "btn ghost",
+                disabled: locked,
+                onclick: move |_| bridge::send_body(ClientBody::LocalLlmImport),
+                "Import GGUF file"
+            }
+            if !files.is_empty() {
+                label { "Vision model" }
+                select {
+                    class: "btn",
+                    style: "width:100%; min-width:0; text-overflow:ellipsis;",
+                    aria_label: "On-device vision model",
+                    disabled: locked,
+                    value: "{chosen}",
+                    onchange: move |event| reader.set(event.value()),
+                    option { value: "", "Choose a model" }
+                    for file in files.iter() {
+                        option { key: "v-{file.name}", value: "{file.name}", "{file.name}" }
+                    }
+                }
+                label { "Matching projector" }
+                select {
+                    class: "btn",
+                    style: "width:100%; min-width:0; text-overflow:ellipsis;",
+                    aria_label: "Vision projector",
+                    disabled: locked,
+                    value: "{lens}",
+                    onchange: move |event| projector.set(event.value()),
+                    option { value: "", "Choose an mmproj file" }
+                    for file in files.iter() {
+                        option { key: "p-{file.name}", value: "{file.name}", "{file.name}" }
+                    }
+                }
+                button {
+                    class: "btn primary",
+                    disabled: locked || !valid || saved,
+                    onclick: move |_| update_settings(app, |s| {
+                        s.screen_model = reader.read().clone();
+                        s.screen_projector = projector.read().clone();
+                    }),
+                    if valid && saved { "Vision pair saved" } else { "Use this pair" }
+                }
+            }
+            if paired {
+                if saved && !valid {
+                    p { role: "alert", "A paired file is missing. Choose a new pair or clear the selection." }
+                }
+                button {
+                    class: "btn ghost",
+                    disabled: locked,
+                    onclick: move |_| {
+                        reader.set(String::new());
+                        projector.set(String::new());
+                        update_settings(app, |s| {
+                            s.screen_model.clear();
+                            s.screen_projector.clear();
+                        });
+                    },
+                    "Clear vision pair"
                 }
             }
         }

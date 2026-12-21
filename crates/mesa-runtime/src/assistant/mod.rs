@@ -15,6 +15,7 @@ pub mod live;
 pub mod model;
 pub mod packs;
 pub mod planner;
+pub mod screen;
 pub mod speech;
 mod speed;
 pub mod voice;
@@ -203,7 +204,7 @@ pub struct PlannerSpawnArgs {
     pub playback: control::Playback,
     pub worker_tx: tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
     pub confirmations: bool,
-    pub supports_vision: bool,
+    pub screen: screen::ScreenInput,
 }
 
 /// Send one worker event unless the run has been cancelled or the receiver dropped.
@@ -240,7 +241,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         playback,
         worker_tx,
         confirmations,
-        supports_vision,
+        screen,
     } = args;
     let RunLabels {
         backend,
@@ -255,7 +256,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             cancel.clone(),
         );
         device.fast = playback.fast.clone();
-        let mut state = PlannerState::with_vision(supports_vision);
+        let mut state = PlannerState::with_screen(screen);
         state.confirmations_enabled = confirmations;
         let mode_label = mode.label();
         log::info!(

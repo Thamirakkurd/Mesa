@@ -7,6 +7,7 @@
 use crate::assistant::device::PilotPlannerDevice;
 use crate::assistant::live::agent::AgentAction;
 use crate::assistant::model::{CliPlannerModel, ProviderPlannerModel};
+use crate::assistant::screen::ScreenInput;
 use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels};
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, AssistantLifecycleState, SETTINGS_KEY};
@@ -49,6 +50,13 @@ impl From<AgentAction> for LiveAction {
             AgentAction::SpokenStop => Self::SpokenStop,
         }
     }
+}
+
+struct PreparedPlanner {
+    model: Box<dyn crate::assistant::planner::PlannerModel>,
+    width: i32,
+    height: i32,
+    screen: ScreenInput,
 }
 
 impl super::Session {
@@ -688,7 +696,12 @@ impl super::Session {
             .planner_model(cancel.clone(), initial_task.is_none())
             .await
         {
-            Ok((model, width, height)) => {
+            Ok(PreparedPlanner {
+                model,
+                width,
+                height,
+                screen,
+            }) => {
                 let Some(ring) = self.assistant.active_ring() else {
                     self.refuse_assistant_start(
                         backend,
@@ -712,12 +725,6 @@ impl super::Session {
                 self.start_capture_loop();
                 self.show_assistant_dock().await;
                 let has_initial = initial_task.is_some();
-                let supports_vision =
-                    !crate::provider::is_local_provider(&self.assistant_provider_label)
-                        && crate::assistant::model::harness_for_provider(
-                            &self.assistant_provider_label,
-                        )
-                        .is_none();
                 let handle = crate::assistant::spawn_planner_task(PlannerSpawnArgs {
                     run_id,
                     pilot: self.shared.pilot(),
@@ -737,7 +744,7 @@ impl super::Session {
                     playback,
                     worker_tx: self.assistant_worker_tx.clone(),
                     confirmations: self.assistant.settings.confirmations,
-                    supports_vision,
+                    screen,
                 });
                 if let Some(run) = self.assistant.active_run.as_mut() {
                     run.planner_handle = Some(handle);
@@ -846,6 +853,7 @@ impl super::Session {
         // The overlay channel: the agent draws, the session paints and drains.
         let (draw_sink, draw_rx) = tokio::sync::mpsc::channel(16);
         let ring = self.assistant.active_ring().unwrap_or_default();
+        let delegate = self.planner_model(cancel.clone(), false).await.ok();
         let tools = std::sync::Arc::new(crate::assistant::live::runner::SessionLiveTools {
             mode: self.assistant.settings.mode,
             confirmations_enabled: self.assistant.settings.confirmations,
@@ -860,11 +868,11 @@ impl super::Session {
                 mesa_core::assistant::DrawBudget::new(),
             )),
             // Delegated tasks reuse the planner model when one is available.
-            model: self
-                .planner_model(cancel.clone(), false)
-                .await
-                .ok()
-                .map(|(model, _, _)| std::sync::Arc::from(model)),
+            screen: delegate
+                .as_ref()
+                .map(|plan| plan.screen.clone())
+                .unwrap_or_default(),
+            model: delegate.map(|plan| std::sync::Arc::from(plan.model)),
             cancel: cancel.clone(),
         });
         self.live_draw_rx = Some(draw_rx);
@@ -1178,13 +1186,84 @@ impl super::Session {
         request: &crate::provider::GenerationRequest,
     ) -> Option<std::sync::Arc<dyn crate::assistant::grounding::GroundingClient>> {
         // The fallback client posts screenshots over HTTP. Local turns use
-        // the on-device element tree and the native text worker exclusively.
+        // the on-device element tree and native inference exclusively.
         if crate::provider::is_local_provider(&request.provider_id) {
             return None;
         }
         let client =
             crate::assistant::grounding::ProviderGroundingClient::from_request(request.clone())?;
         Some(std::sync::Arc::new(client))
+    }
+
+    /// Pair two explicitly chosen, installed GGUF files. Never fall back to a
+    /// different model for a projector, even if a saved selection was removed.
+    fn vision_engine(&self) -> Result<Option<crate::local_llm::LocalLlmEnsure>, String> {
+        let settings = &self.assistant.settings;
+        let model = &settings.screen_model;
+        let projector = &settings.screen_projector;
+        if model.is_empty() && projector.is_empty() {
+            return Ok(None);
+        }
+        let installed = self.local_llm_status(100, "").models;
+        let exists = |name: &str| installed.iter().any(|entry| entry.name == name);
+        if model == projector || !exists(model) || !exists(projector) {
+            return Err("Choose both GGUF files or clear the pair in Screen capture.".into());
+        }
+        let mut engine = self
+            .local_llm_ensure(model.clone())
+            .ok_or("Invalid vision model")?;
+        let file = self
+            .local_llm_ensure(projector.clone())
+            .ok_or("Invalid projector")?;
+        engine.request.projector = Some(file.request.path);
+        Ok(Some(engine))
+    }
+
+    fn screen_input(
+        &self,
+        provider: &str,
+        model: &str,
+        cancel: CancellationToken,
+    ) -> Result<ScreenInput, String> {
+        let local = crate::provider::is_local_provider(provider);
+        let cli = crate::assistant::model::harness_for_provider(provider).is_some();
+        let mut screen = ScreenInput {
+            local,
+            direct: !local && !cli && !self.assistant.settings.describe_only,
+            reader: None,
+        };
+        let Some(mut engine) = self.vision_engine()? else {
+            return Ok(screen);
+        };
+        if local && engine.request.model_file == model {
+            screen.direct = true;
+            return Ok(screen);
+        }
+        // The reader lives only for this run. It must not evict the primary
+        // model after each step or inherit remote credentials and tools.
+        engine.service = std::sync::Arc::new(crate::local_llm::LocalLlmService::new());
+        let request = crate::provider::GenerationRequest {
+            provider_id: mesa_proto::LOCAL_GGUF_PROVIDER_ID.to_owned(),
+            base_url: mesa_proto::LOCAL_LLM_BASE_URL.to_owned(),
+            api_key: String::new(),
+            model: engine.request.model_file.clone(),
+            thinking: mesa_core::ThinkingLevel::Off,
+            turns: Vec::new(),
+            session_id: String::new(),
+            extra_headers: Vec::new(),
+            attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: 1,
+            quota: self.quota_settings.clone(),
+        };
+        let (adapter, routed) =
+            crate::provider::resolve_adapter(&request).ok_or("Local vision unavailable")?;
+        screen.reader = Some(std::sync::Arc::new(
+            ProviderPlannerModel::new(adapter, routed)
+                .with_cancel(cancel)
+                .with_local_llm(Some(engine)),
+        ));
+        Ok(screen)
     }
 
     /// Build the planner model from the active chat provider.
@@ -1195,7 +1274,7 @@ impl super::Session {
         &mut self,
         cancel: CancellationToken,
         warm: bool,
-    ) -> Result<(Box<dyn crate::assistant::planner::PlannerModel>, i32, i32), String> {
+    ) -> Result<PreparedPlanner, String> {
         let (provider_id, model_id) = self.resolve_assistant_model().await?;
         let device = PilotPlannerDevice::new(self.shared.pilot());
         // Fast `wm size` lookup (~20 ms) instead of blocking Start on a full
@@ -1206,6 +1285,7 @@ impl super::Session {
         self.assistant_provider_label = provider_id.clone();
         self.assistant_model_label = model_id.clone();
 
+        let screen = self.screen_input(&provider_id, &model_id, cancel.clone())?;
         // CLI harnesses authenticate inside the signed-in PRoot CLI, so they
         // are planned by the harness launcher and never need an HTTP key.
         if let Some(harness) = crate::assistant::model::harness_for_provider(&provider_id) {
@@ -1218,12 +1298,19 @@ impl super::Session {
             let model = CliPlannerModel::new(harness, launcher, None, model_id)
                 .with_workspace(None, None)
                 .with_cancel(cancel);
-            return Ok((Box::new(model), width, height));
+            return Ok(PreparedPlanner {
+                model: Box::new(model),
+                width,
+                height,
+                screen,
+            });
         }
 
         // Local commands (Back, scroll, open app) must not wait for weights
         // to load. Only turns that actually need inference acquire the worker.
-        let local_ensure = if crate::provider::is_local_provider(&provider_id) {
+        let local_ensure = if screen.local && screen.direct {
+            self.vision_engine()?
+        } else if screen.local {
             self.resolve_local_model(&model_id)
                 .and_then(|name| self.local_llm_ensure(name))
         } else {
@@ -1242,15 +1329,16 @@ impl super::Session {
         self.assistant
             .grounder
             .set_grounding(Self::grounding_client(&routed));
-        Ok((
-            Box::new(
+        Ok(PreparedPlanner {
+            model: Box::new(
                 ProviderPlannerModel::new(adapter, routed)
                     .with_cancel(cancel)
                     .with_local_llm(local_ensure),
             ),
             width,
             height,
-        ))
+            screen,
+        })
     }
 
     /// Stop the run idempotently, releasing every Assistant-owned resource.

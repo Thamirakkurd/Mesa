@@ -51,6 +51,7 @@ pub struct SessionLiveTools {
     /// Per-run drawing budget, shared by every draw call in the run.
     pub draw_budget: Arc<tokio::sync::Mutex<DrawBudget>>,
     /// The planner model delegated tasks run on, when one is configured.
+    pub screen: crate::assistant::screen::ScreenInput,
     pub model: Option<Arc<dyn PlannerModel>>,
     /// Cancelled when the session stops.
     pub cancel: CancellationToken,
@@ -257,7 +258,7 @@ impl SessionLiveTools {
             // A delegated task is the whole point of this run.
             task: Some(prompt.as_str()),
         };
-        let mut state = PlannerState::new();
+        let mut state = PlannerState::with_screen(self.screen.clone());
         state.confirmations_enabled = self.confirmations_enabled;
         let mut said: Vec<String> = Vec::new();
         let mut sink = |event: PlannerEvent| match event {
