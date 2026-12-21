@@ -7,6 +7,7 @@ use mesa_core::assistant::{compact, memory, ActionEdge};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 
+use super::ahead::on_phone_prompt;
 use super::annotate::som_overlay_items;
 use super::batch::{Batch, TurnResult};
 use super::prompt::{
@@ -14,45 +15,11 @@ use super::prompt::{
 };
 use super::reply::Reader;
 use super::{
-    max_turns, PlannerContext, PlannerDevice, PlannerEvent, PlannerModel, PlannerPrompt,
-    PlannerState, RunOutcome, FAST_FRAME_FRESH, STREAK_STOP, STREAK_WARN, WALL_CAP,
+    max_turns, PlannerContext, PlannerEvent, PlannerPrompt, PlannerState, RunOutcome,
+    FAST_FRAME_FRESH, STREAK_STOP, STREAK_WARN, WALL_CAP,
 };
 use crate::assistant::frame_ring::ScreenFrame;
 use crate::assistant::screen::Observation;
-
-/// Let an on-phone model read the current screen before there is a task.
-///
-/// `last` remembers what was read, so an unchanged screen costs nothing.
-pub async fn read_ahead(
-    mode: AssistantMode,
-    device: &dyn PlannerDevice,
-    model: &dyn PlannerModel,
-    size: (i32, i32),
-    state: &PlannerState,
-    last: &mut String,
-) {
-    if !state.on_phone() {
-        return;
-    }
-    let (activity, elements) = device.read_activity_and_elements().await;
-    if elements.is_empty() {
-        return;
-    }
-    let (width, height) = device.screen_size().unwrap_or(size);
-    let screen = compact::compact_screen(&activity, &elements, width, height);
-    let user = compact::screen_prefix(&screen, &state.earlier());
-    if user == *last {
-        return;
-    }
-    model
-        .read_ahead(PlannerPrompt {
-            system: compact::system_prompt(mode != AssistantMode::Guide).to_owned(),
-            user: user.clone(),
-            ..PlannerPrompt::default()
-        })
-        .await;
-    *last = user;
-}
 
 /// Run one task: one or more model turns, until it is done or needs the user.
 ///
@@ -273,7 +240,12 @@ impl Run {
 
         let asked = Instant::now();
         let retry = picture.clone();
-        let mut answer = self.ask(ctx, state, prompt, picture, on_event).await;
+        let early = match &picture {
+            None => state.ahead.take_reply(&prompt.user),
+            Some(_) => None,
+        };
+        let was_early = early.is_some();
+        let mut answer = self.ask(ctx, state, prompt, picture, early, on_event).await;
         // Retry in words only when the provider plainly rejected the picture and
         // nothing has been done yet (never on 401/403/429/5xx).
         if let Err(err) = &answer.reply {
@@ -295,11 +267,11 @@ impl Run {
                     state.screen.reader = None;
                 }
                 let prompt = self.prompt(turn, ctx, state, false, None, &words.description);
-                answer = self.ask(ctx, state, prompt, None, on_event).await;
+                answer = self.ask(ctx, state, prompt, None, None, on_event).await;
             }
         }
         log::info!(
-            "assistant: turn {turn} steps={} reply_ms={}",
+            "assistant: turn {turn} steps={} reply_ms={} prepared={was_early}",
             answer.batch.commands,
             asked.elapsed().as_millis()
         );
@@ -395,12 +367,7 @@ impl Run {
                     progress.push('\n');
                 }
             }
-            return PlannerPrompt {
-                system: compact::system_prompt(can_act).to_owned(),
-                history: Vec::new(),
-                user: compact::user_prompt(&screen, &state.earlier(), &self.task, &progress),
-                grammar: Some(compact::plan_grammar(&screen, can_act)),
-            };
+            return on_phone_prompt(can_act, &screen, &state.earlier(), &self.task, &progress);
         }
         let mut screen = describe_screen(&state.grounder, activity, picture);
         if vision && picture.is_none() {
@@ -433,13 +400,15 @@ impl Run {
         format!("Already done: {}.", steps.join(", "))
     }
 
-    /// Stream one reply and run its steps as they arrive.
+    /// Stream one reply and run its steps as they arrive. An `early` reply was
+    /// written while the user was still speaking.
     async fn ask(
         &self,
         ctx: &PlannerContext<'_>,
         state: &mut PlannerState,
         prompt: PlannerPrompt,
         picture: Option<ScreenFrame>,
+        early: Option<String>,
         on_event: &mut (dyn FnMut(PlannerEvent) + Send),
     ) -> Answer {
         let (tx, mut lines) = mpsc::unbounded_channel();
@@ -448,9 +417,17 @@ impl Run {
             let mut reader = Reader::new(tx);
             let result = {
                 let mut on_delta = |chunk: &str| reader.push(chunk);
-                ctx.model
-                    .stream_structured(prompt, picture, &mut on_delta)
-                    .await
+                match early {
+                    Some(text) => {
+                        on_delta(&text);
+                        Ok(())
+                    }
+                    None => {
+                        ctx.model
+                            .stream_structured(prompt, picture, &mut on_delta)
+                            .await
+                    }
+                }
             };
             reader.finish(result)
         };

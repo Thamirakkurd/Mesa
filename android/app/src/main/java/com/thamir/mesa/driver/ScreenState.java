@@ -39,6 +39,12 @@ public final class ScreenState {
         List<AccessibilityWindowInfo> windows(int displayId);
 
         AccessibilityNodeInfo activeRoot();
+
+        /**
+         * Forget remembered controls, so that the next look asks the app itself. Apps
+         * report changes up to 100 ms late, and until then the memory is out of date.
+         */
+        void refresh();
     }
 
     private final Source source;
@@ -100,6 +106,7 @@ public final class ScreenState {
     /** The visible controls and labels of one display, as one line of JSON. */
     public String dump(int displayId) throws Exception {
         long seen = version();
+        source.refresh();
         JSONArray nodes = new JSONArray();
         Rect bounds = new Rect();
         Rect screen = new Rect();

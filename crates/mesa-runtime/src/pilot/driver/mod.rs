@@ -116,6 +116,15 @@ impl DriverClient {
         }
     }
 
+    /// Wait until the driver is running. `false` when it cannot be started.
+    pub async fn ready(&self) -> bool {
+        self.wanted.store(true, Ordering::Release);
+        if let Err(err) = self.start().await {
+            log::debug!("the driver did not start: {err}");
+        }
+        self.is_connected()
+    }
+
     /// Start the driver again if it stopped while it was still needed.
     pub fn revive(self: &Arc<Self>) {
         let resting = lock(&self.failed_at).is_some_and(|at| at.elapsed() < START_BACKOFF);

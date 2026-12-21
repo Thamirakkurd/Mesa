@@ -39,6 +39,9 @@ class MesaAccessibilityService : AccessibilityService() {
     private val screen = ScreenState(object : ScreenState.Source {
         override fun windows(displayId: Int): List<AccessibilityWindowInfo> = windows
         override fun activeRoot(): AccessibilityNodeInfo? = rootInActiveWindow
+        override fun refresh() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) clearCache()
+        }
     })
     private val thread = HandlerThread("mesa-a11y").apply { start() }
     private val handler = Handler(thread.looper)

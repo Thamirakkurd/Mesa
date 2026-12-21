@@ -7,7 +7,8 @@
 # holds the Android NDK and Qualcomm's Hexagon SDK, which the NPU programs need.
 set -euo pipefail
 out="${1:?output directory}"
-image=ghcr.io/snapdragon-toolchain/arm64-android:v0.8
+# v0.8
+image=ghcr.io/snapdragon-toolchain/arm64-android@sha256:e39e5e9c0957550a92c0de756b7556d81196c7c7f7328ed80de252bfb4878adf
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/llama" "$work/headers" "$work/build"
@@ -23,7 +24,6 @@ bash scripts/patch-engine.sh "$work/llama"
 cp -R native/compute "$work/worker"
 
 docker pull --quiet "$image"
-docker image inspect --format 'Toolchain: {{index .RepoDigests 0}}' "$image"
 docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
     --volume "$work:/work" --workdir /work "$image" bash worker/build.sh
 

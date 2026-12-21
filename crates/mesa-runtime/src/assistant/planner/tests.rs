@@ -1296,17 +1296,14 @@ async fn the_screen_is_read_before_the_task_exists() {
     let phone = ScriptedPhone::new([("com.app/.Main", vec![node(1, "Button", "Next")])]);
     let model = PhoneModel::default();
     let mut state = on_phone();
-    let mut last = String::new();
+    let idle = Idle {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        size: (1080, 2400),
+    };
     for _ in 0..2 {
-        read_ahead(
-            AssistantMode::Act,
-            &phone,
-            &model,
-            (1080, 2400),
-            &state,
-            &mut last,
-        )
-        .await;
+        state.read_ahead(&idle).await;
     }
     run_on(&phone, &model, &mut state, "press next").await;
     let ahead = model.ahead.lock().unwrap().clone();
@@ -1320,14 +1317,35 @@ async fn the_screen_is_read_before_the_task_exists() {
     assert!(asked[0].grammar.as_ref().unwrap().contains("\"1\""));
 
     // Cloud models have nothing to keep, so nothing is sent early.
-    read_ahead(
-        AssistantMode::Act,
-        &phone,
-        &model,
-        (1080, 2400),
-        &PlannerState::new(),
-        &mut String::new(),
-    )
-    .await;
+    PlannerState::new().read_ahead(&idle).await;
     assert_eq!(model.ahead.lock().unwrap().len(), 1);
+}
+
+/// What was worked out while the user was speaking is used once they stop.
+#[tokio::test]
+async fn a_prepared_reply_saves_the_first_model_call() {
+    let phone = ScriptedPhone::new([("com.app/.Main", vec![node(1, "Button", "Next")])]);
+    let model = PhoneModel::default();
+    let mut state = on_phone();
+    let idle = Idle {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        size: (1080, 2400),
+    };
+    state.think_ahead(&idle, "press next").await;
+    assert!(
+        phone.executed.lock().unwrap().is_empty(),
+        "nothing is done yet"
+    );
+    let (outcome, _) = run_on(&phone, &model, &mut state, "Press next.").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(model.asked.lock().unwrap().len(), 1, "asked only once");
+
+    // The user went on speaking: what was prepared must not be used.
+    state.think_ahead(&idle, "press next").await;
+    run_on(&phone, &model, &mut state, "press next and then go back").await;
+    let asked = model.asked.lock().unwrap();
+    assert_eq!(asked.len(), 3);
+    assert!(asked[2].user.ends_with("press next and then go back"));
 }

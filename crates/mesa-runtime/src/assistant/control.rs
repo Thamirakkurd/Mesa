@@ -58,6 +58,8 @@ pub struct Playback {
     pub fast: Arc<AtomicBool>,
     /// The user started speaking: get the current screen ready for the model.
     pub heard: Arc<Notify>,
+    /// What the user has said so far, before they finish.
+    pub speech: watch::Sender<String>,
 }
 
 impl Playback {
@@ -67,6 +69,7 @@ impl Playback {
             paused: watch::channel(false).0,
             fast: Arc::default(),
             heard: Arc::default(),
+            speech: watch::Sender::default(),
         }
     }
 

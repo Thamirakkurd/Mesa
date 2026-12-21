@@ -380,11 +380,15 @@ impl super::Session {
                         && self.assistant.pending_confirm.is_none()
                     {
                         self.precapture_for_partial_speech();
+                        if let Some(run) = self.assistant.active_run.as_ref() {
+                            run.playback.speech.send_replace(text);
+                        }
                     }
                     return;
                 }
                 if let Some(run) = self.assistant.active_run.as_mut() {
                     run.speech_precapture_done = false;
+                    run.playback.speech.send_replace(String::new());
                 }
                 if !text.is_empty() {
                     let steering = crate::assistant::control::parse(&text);

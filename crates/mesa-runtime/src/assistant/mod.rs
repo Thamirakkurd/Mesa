@@ -332,7 +332,8 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         );
         device.fast = playback.fast.clone();
         let mut active_vd: u32 = 0;
-        if background_display && pilot_for_vd.driver().is_connected() {
+        // Only the driver can make one, so wait for it even though it has just started.
+        if background_display && pilot_for_vd.driver().ready().await {
             let vd_w = width.clamp(480, 1080) as u32;
             let vd_h = height.clamp(800, 2400) as u32;
             match pilot_for_vd
@@ -395,19 +396,20 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             (!trimmed.is_empty()).then(|| playback.queued(trimmed))
         });
         let mut next_task_id: u64 = 1;
-        let mut read = String::new();
         loop {
             let next = tokio::select! {
                 biased;
                 next = wait_for_task(&cancel, &mut task_rx, pending_initial.take()) => next,
-                () = keep_screen_read(
-                    mode,
+                () = get_ahead(
                     &device,
-                    &model,
-                    (width, height),
-                    &state,
-                    &playback.heard,
-                    &mut read,
+                    planner::Idle {
+                        mode,
+                        device: &device,
+                        model: &model,
+                        size: (width, height),
+                    },
+                    &mut state,
+                    &playback,
                 ) => continue,
             };
             let Some(control::Task(text, epoch)) = next else {
@@ -573,31 +575,60 @@ const READ_AHEAD_STILL: std::time::Duration = std::time::Duration::from_secs(20)
 /// Looks without a word from the user before it only waits to be spoken to.
 const READ_AHEAD_LOOKS: u32 = 75;
 
-/// While nothing is asked, keep the current screen read into an on-phone model.
-/// The next task then only costs its own few words. Dropping this future stops
-/// the engine at once, and it keeps whatever it already read.
-async fn keep_screen_read(
-    mode: mesa_proto::AssistantMode,
+/// A pause this long in the user's speech is worth answering ahead of time.
+const SPEECH_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// While nothing is asked, let an on-phone model get ahead: read the screen, and when
+/// the user pauses, work out what they have said so far. Dropping this future stops the
+/// engine at once, and it keeps whatever it already read.
+async fn get_ahead(
     device: &PilotPlannerDevice,
-    model: &dyn planner::PlannerModel,
-    size: (i32, i32),
-    state: &PlannerState,
-    heard: &tokio::sync::Notify,
-    last: &mut String,
+    idle: planner::Idle<'_>,
+    state: &mut PlannerState,
+    playback: &control::Playback,
 ) {
+    let mut speech = playback.speech.subscribe();
+    let mut answered = String::new();
     let mut looks = 0;
     loop {
-        planner::read_ahead(mode, device, model, size, state, last).await;
+        state.read_ahead(&idle).await;
         // Without a fast reader, looking around costs seconds of shell work.
-        let idle = looks >= READ_AHEAD_LOOKS || !device.reads_quickly();
+        let resting = looks >= READ_AHEAD_LOOKS || !device.reads_quickly();
         let next_look = async {
             tokio::time::sleep(READ_AHEAD_EVERY).await;
             // A screen that stays the same does not have to be read again.
             device.next_change(READ_AHEAD_STILL).await;
         };
         tokio::select! {
-            () = heard.notified() => looks = 0,
-            () = next_look, if !idle => looks += 1,
+            () = playback.heard.notified() => looks = 0,
+            words = pause_in(&mut speech, &answered) => {
+                // More speech makes this reply useless, so stop at the next word.
+                tokio::select! {
+                    () = state.think_ahead(&idle, &words) => {}
+                    _ = speech.changed() => {}
+                }
+                answered = words;
+            }
+            () = next_look, if !resting => looks += 1,
+        }
+    }
+}
+
+/// Wait until the user pauses after at least two words that were not answered yet.
+async fn pause_in(speech: &mut tokio::sync::watch::Receiver<String>, answered: &str) -> String {
+    loop {
+        let words = speech.borrow_and_update().trim().to_owned();
+        let changed = if words != answered && words.contains(' ') {
+            match tokio::time::timeout(SPEECH_PAUSE, speech.changed()).await {
+                Err(_) => return words,
+                Ok(changed) => changed,
+            }
+        } else {
+            speech.changed().await
+        };
+        if changed.is_err() {
+            // The run is over. Its worker ends by itself.
+            std::future::pending::<()>().await;
         }
     }
 }

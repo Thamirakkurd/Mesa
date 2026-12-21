@@ -70,6 +70,8 @@ public final class Main {
         final ImageReader reader;
         final int width;
         final int height;
+        /** The newest picture. The display only sends one when something changes. */
+        Bitmap last;
 
         VirtualDisplaySlot(VirtualDisplay display, ImageReader reader, int width, int height) {
             this.display = display;
@@ -113,6 +115,15 @@ public final class Main {
             @Override
             public AccessibilityNodeInfo activeRoot() {
                 return ui.getRootInActiveWindow();
+            }
+
+            @Override
+            public void refresh() {
+                // Before Android 14 the memory cannot be cleared. It is then as old as
+                // the newest change the app has reported.
+                if (Build.VERSION.SDK_INT >= 34) {
+                    ui.clearCache();
+                }
             }
         });
     }
@@ -711,7 +722,7 @@ public final class Main {
         try {
             image = slot.reader.acquireLatestImage();
             if (image == null) {
-                return null;
+                return slot.last == null ? null : slot.last.copy(Bitmap.Config.ARGB_8888, false);
             }
             Image.Plane[] planes = image.getPlanes();
             if (planes == null || planes.length == 0) {
@@ -724,12 +735,16 @@ public final class Main {
             int paddedWidth = slot.width + (pixelStride > 0 ? rowPadding / pixelStride : 0);
             Bitmap raw = Bitmap.createBitmap(paddedWidth, slot.height, Bitmap.Config.ARGB_8888);
             raw.copyPixelsFromBuffer(buffer);
-            if (paddedWidth == slot.width) {
-                return raw;
+            Bitmap picture = Bitmap.createBitmap(raw, 0, 0, slot.width, slot.height);
+            if (picture != raw) {
+                raw.recycle();
             }
-            Bitmap cropped = Bitmap.createBitmap(raw, 0, 0, slot.width, slot.height);
-            raw.recycle();
-            return cropped;
+            if (slot.last != null) {
+                slot.last.recycle();
+            }
+            // The caller recycles what it gets, so it gets a copy.
+            slot.last = picture;
+            return picture.copy(Bitmap.Config.ARGB_8888, false);
         } catch (Throwable ignored) {
             return null;
         } finally {

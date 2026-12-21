@@ -9,6 +9,7 @@
 //!
 //! Every device action goes through the same safety and confirmation path.
 
+mod ahead;
 mod annotate;
 mod batch;
 mod prompt;
@@ -33,9 +34,10 @@ use crate::assistant::frame_ring::{FrameRing, ScreenFrame};
 use crate::assistant::grounder::Grounder;
 use crate::assistant::screen::ScreenInput;
 
+pub use ahead::Idle;
 pub use annotate::draw_cmd_to_item;
 use prompt::truncate_history;
-pub use run::{read_ahead, run_planner};
+pub use run::run_planner;
 
 /// Model turns per run, by mode.
 pub fn max_turns(mode: AssistantMode) -> u32 {
@@ -370,6 +372,8 @@ pub struct PlannerState {
     /// Rolling session memory (user requests and assistant replies/actions)
     /// preserved across tasks so follow-up commands keep context.
     history: VecDeque<PlannerHistoryTurn>,
+    /// What was prepared before the task was known.
+    ahead: ahead::Ahead,
 }
 
 impl PlannerState {
