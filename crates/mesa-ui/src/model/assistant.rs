@@ -25,6 +25,9 @@ pub struct AssistantUiState {
     pub speech_installed: bool,
     pub speech_npu: bool,
     pub speech_busy: bool,
+    pub speech_testing: bool,
+    pub npu_paused: bool,
+    pub speech_report: String,
     pub speech_note: String,
     pub confirm: Option<AssistantConfirmPrompt>,
     /// Active overlay annotations synced from the daemon.
@@ -146,6 +149,7 @@ impl AssistantUiState {
 
     pub fn can_start(&self, active_provider: &str) -> bool {
         !self.saving
+            && !self.speech_testing
             && self.settings.disclosure_accepted
             && self.missing_vendors(active_provider).is_empty()
     }

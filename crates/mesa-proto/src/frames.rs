@@ -736,6 +736,10 @@ pub enum ClientBody {
         npu: bool,
         remove: bool,
     },
+    /// Run or cancel an offline speech benchmark with the assistant stopped.
+    TestAssistantNpu {
+        cancel: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -947,6 +951,11 @@ pub enum DaemonBody {
         accelerated: bool,
         busy: bool,
         note: String,
+    },
+    AssistantSpeechTest {
+        testing: bool,
+        paused: bool,
+        report: String,
     },
 }
 

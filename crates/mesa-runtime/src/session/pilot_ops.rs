@@ -108,6 +108,9 @@ impl Session {
     /// `MesaService` across turns and automatically resumes `Listening` after
     /// every task and spoken reply. Tapping Mic again mutes and stops capture.
     pub(super) async fn toggle_assistant_mic(&mut self) {
+        if self.assistant.speech_test.is_some() {
+            return;
+        }
         if self.assistant.pending_confirm.is_some() || self.assistant.denial_latch {
             return;
         }

@@ -224,6 +224,9 @@ pub struct AssistantActor {
     /// after each task / TTS reply until muted or stopped.
     pub voice_continuous: bool,
     pub speech: Option<crate::assistant::speech::Microphone>,
+    pub speech_test: Option<crate::assistant::speech::SpeechTest>,
+    pub speech_report: String,
+    pub npu_paused: bool,
     pub speech_busy: bool,
     pub speech_note: String,
     /// Android TTS is currently speaking a Planner reply; continuous listening

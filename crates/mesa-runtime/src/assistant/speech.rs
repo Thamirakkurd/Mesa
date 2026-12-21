@@ -1,16 +1,19 @@
 //! Continuous local EN transcription for the Planner. One process per mic
 //! session with fresh transducer state at each utterance boundary.
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod diagnostics;
+mod engine;
+
 use super::{packs, voice, AssistantWorkerEvent as Event};
+use engine::Engine;
 
 struct Frame {
     pcm: Vec<u8>,
@@ -38,9 +41,10 @@ impl Microphone {
         run_id: u64,
         output: mpsc::Sender<Event>,
         run: &CancellationToken,
+        try_npu: bool,
     ) -> Self {
-        // Bound startup audio and avoid an overflow while a slow DSP initializes.
-        let (input, mut frames) = mpsc::channel(800);
+        // Bounded 20 ms frames cover both startup deadlines plus handoff.
+        let (input, mut frames) = mpsc::channel(1600);
         let stop = run.child_token();
         let cancel = stop.clone();
         tokio::spawn(async move {
@@ -50,17 +54,38 @@ impl Microphone {
                 cancel: cancel.clone(),
             };
             let task = async {
-                if packs::installed(&data, true) {
-                    let _ = session(&data, true, &mut frames, &tx).await;
-                    if cancel.is_cancelled() {
-                        return;
+                if try_npu && packs::installed(&data, true) {
+                    let (reason, started) = match Engine::open(&data, true, false).await {
+                        Ok(mut engine) => {
+                            tx.status("English · NPU").await;
+                            let Err(reason) = live(&mut engine, &mut frames, &tx).await else {
+                                return;
+                            };
+                            (engine.failure(reason).await, true)
+                        }
+                        Err(reason) => (reason, false),
+                    };
+                    // Before ready, the engine has consumed no frames. Keep the
+                    // complete first command. Never replay a split utterance.
+                    if started {
+                        while frames.try_recv().is_ok() {}
                     }
-                    // Never execute an utterance split across two engines.
-                    while frames.try_recv().is_ok() {}
-                    tx.status("NPU unavailable. Switching to CPU. Please repeat.")
-                        .await;
+                    tx.send(Event::NpuFailed {
+                        run_id,
+                        reason,
+                        started,
+                    })
+                    .await;
                 }
-                if let Err(reason) = session(&data, false, &mut frames, &tx).await {
+                let cpu = async {
+                    let mut engine = Engine::open(&data, false, false).await?;
+                    tx.status("English · CPU").await;
+                    match live(&mut engine, &mut frames, &tx).await {
+                        Ok(()) => Ok(()),
+                        Err(reason) => Err(engine.failure(reason).await),
+                    }
+                };
+                if let Err(reason) = cpu.await {
                     tx.send(Event::VoiceFailed { run_id, reason }).await;
                 }
             };
@@ -72,6 +97,57 @@ impl Microphone {
         });
         Self { input, stop }
     }
+}
+
+/// A diagnostic has no microphone, planner or command sender. The actor
+/// serializes it with pack changes and waits for cancellation before reuse.
+pub struct SpeechTest(CancellationToken);
+
+impl Drop for SpeechTest {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl SpeechTest {
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    pub fn start(data: PathBuf, output: mpsc::Sender<Event>) -> Self {
+        let cancel = CancellationToken::new();
+        let signal = cancel.clone();
+        tokio::spawn(async move {
+            let work = async {
+                let npu = engine::benchmark(&data, true).await;
+                let cpu = engine::benchmark(&data, false).await;
+                (npu, cpu)
+            };
+            let results = tokio::select! {
+                biased;
+                () = signal.cancelled() => None,
+                results = work => Some(results),
+            };
+            let _ = output.send(Event::SpeechTest { results }).await;
+        });
+        Self(cancel)
+    }
+}
+
+pub type TestResults = (Result<String, String>, Result<String, String>);
+
+pub fn test_report((npu, cpu): TestResults) -> (bool, String) {
+    let passed = npu.is_ok();
+    let outcome = |result| match result {
+        Ok(times) => format!("passed · {times}"),
+        Err(reason) => format!("failed · {reason}"),
+    };
+    let report = format!("NPU {}\nCPU {}", outcome(npu), outcome(cpu));
+    (passed, report)
 }
 
 struct Reporter {
@@ -109,60 +185,17 @@ async fn read(reader: &mut ChildStdout) -> Result<(u8, String), String> {
     Ok((kind, String::from_utf8_lossy(&data).trim().to_owned()))
 }
 
-async fn session(
-    data: &Path,
-    npu: bool,
+async fn live(
+    engine: &mut Engine,
     frames: &mut mpsc::Receiver<Frame>,
     tx: &Reporter,
 ) -> Result<(), String> {
-    let worker = crate::local_llm::speech_binary().ok_or("Missing speech engine")?;
-    let lib = worker.parent().ok_or("Missing native libraries")?;
-    let dir = packs::directory(data, npu);
-    let mut command = Command::new(&worker);
-    command.env_clear().env("LD_LIBRARY_PATH", lib);
-    if npu {
-        command
-            .env(
-                "LD_LIBRARY_PATH",
-                format!("{}:{}", lib.display(), dir.display()),
-            )
-            .env(
-                "ADSP_LIBRARY_PATH",
-                format!(
-                    "{};/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp",
-                    dir.display()
-                ),
-            );
-    }
-    let mut child = command
-        .arg(&dir)
-        .arg(if npu { "qnn" } else { "cpu" })
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(failure)?;
-    let mut writer = child.stdin.take().ok_or("No speech input")?;
-    let mut reader = child.stdout.take().ok_or("No speech output")?;
-    let (kind, _) = tokio::time::timeout(Duration::from_secs(15), read(&mut reader))
-        .await
-        .map_err(|_| "English recognizer startup timed out")??;
-    if kind != b'R' {
-        return Err("English recognizer failed to start".into());
-    }
-    tx.status(if npu {
-        "English · NPU"
-    } else {
-        "English · CPU"
-    })
-    .await;
     let mut voice = Endpoint::default();
     let mut deadlines: VecDeque<(tokio::time::Instant, bool)> = VecDeque::new();
     let mut partial = String::new();
     loop {
         // Preserve the partially-read frame when another audio chunk arrives.
-        let result = read(&mut reader);
+        let result = read(&mut engine.output);
         tokio::pin!(result);
         let (kind, text) = loop {
             let deadline = deadlines
@@ -178,7 +211,7 @@ async fn session(
                 pcm = frames.recv() => {
                     let Some(frame) = pcm else { return Ok(()) };
                     let limit = Duration::from_secs(4);
-                    let push = voice.push(&mut writer, frame, &partial);
+                    let push = voice.push(&mut engine.input, frame, &partial);
                     if tokio::time::timeout(limit, push).await.map_err(|_| "Speech input stalled")?? {
                         let protected = std::mem::take(&mut voice.protected);
                         deadlines.push_back((tokio::time::Instant::now() + limit, protected));
@@ -296,6 +329,17 @@ impl Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_success_does_not_mask_npu_failure() {
+        let fail = Err("QNN deviceCreate · code 14001".into());
+        let ok = Ok("120 ms warm".into());
+        let (passed, report) = test_report((fail.clone(), ok.clone()));
+        assert!(!passed);
+        assert!(report.contains("14001"));
+        assert!(report.contains("CPU passed"));
+        assert!(test_report((ok, fail)).0);
+    }
 
     #[test]
     fn a_pause_inside_a_sentence_gets_more_time_than_an_explicit_control() {

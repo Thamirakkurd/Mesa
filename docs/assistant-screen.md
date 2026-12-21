@@ -41,6 +41,28 @@ near-duplicates between heartbeats and replaces unsent Live frames with the
 latest view. Capture rates do not measure response time. Device speed, model
 loading, screen complexity and provider latency affect each decision.
 
+## Test English speech on the phone
+
+1. Stop the Assistant. In **Planner → Voice & safety**, install English speech
+   and then the optional NPU pack. Existing packs work without a new download.
+2. Tap **Test NPU**. Mesa runs a built-in English clip twice on Qualcomm HTP
+   and twice on CPU, one engine at a time. The microphone stays off and the
+   test cannot submit commands. **Cancel test** keeps your previous results.
+3. Compare **startup**, **first** and **warm** in milliseconds. Startup ends
+   when the recognizer is ready. First and warm measure time spent recognizing
+   the same audio, including finalization. Each pass must recognize the sample
+   words. Lower times are faster. A warm time shorter than the audio duration
+   indicates faster-than-real-time decoding of this clip.
+4. If the NPU fails, keep the stage and code shown here. A library load
+   failure and a QNN device creation failure happen at different steps.
+   For example, a 14001 at deviceCreate alone cannot identify the cause.
+   Mesa skips automatic NPU retries until a test passes, the pack is removed
+   or the Mesa process restarts. CPU recognition remains available if its
+   own test succeeds.
+
+These timings cover English speech only. Compare typed and spoken versions
+of the same request to separate recognition from screen reading and planning.
+
 ## Phone checks
 
 - With **Guide**, show two different pictures with identical Android labels

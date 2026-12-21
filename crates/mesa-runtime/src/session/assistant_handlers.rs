@@ -76,6 +76,9 @@ impl super::Session {
             ClientBody::AssistantSendText { text } => {
                 self.send_assistant_text(text).await;
             }
+            ClientBody::TestAssistantNpu { cancel } => {
+                self.test_assistant_npu(cancel).await;
+            }
             ClientBody::AssistantSpeechPack { npu, remove } => {
                 self.change_speech_pack(npu, remove).await;
             }
@@ -119,10 +122,45 @@ impl super::Session {
             note: self.assistant.speech_note.clone(),
         })
         .await;
+        self.emit(DaemonBody::AssistantSpeechTest {
+            testing: self.assistant.speech_test.is_some(),
+            paused: self.assistant.npu_paused,
+            report: self.assistant.speech_report.clone(),
+        })
+        .await;
+    }
+
+    async fn test_assistant_npu(&mut self, cancel: bool) {
+        if cancel {
+            if let Some(test) = &self.assistant.speech_test {
+                test.cancel();
+            }
+            return;
+        }
+        let data = self.shared.data_dir().to_path_buf();
+        if self.assistant.speech_test.is_some()
+            || self.assistant.speech_busy
+            || self.assistant.is_running()
+            || self.assistant.voice_continuous
+            || self.assistant.speech.is_some()
+            || !crate::assistant::packs::installed(&data, false)
+            || !crate::assistant::packs::installed(&data, true)
+        {
+            return;
+        }
+        self.assistant.speech_test = Some(crate::assistant::speech::SpeechTest::start(
+            data,
+            self.assistant_worker_tx.clone(),
+        ));
+        self.assistant.speech_note = "Testing NPU and CPU with the same English sample…".into();
+        self.emit_speech_pack().await;
     }
 
     async fn change_speech_pack(&mut self, npu: bool, remove: bool) {
-        if self.assistant.speech_busy || self.assistant.voice_continuous {
+        if self.assistant.speech_busy
+            || self.assistant.voice_continuous
+            || self.assistant.speech_test.is_some()
+        {
             return;
         }
         let data = self.shared.data_dir().to_path_buf();
@@ -225,7 +263,26 @@ impl super::Session {
     /// Events belonging to a stopped or replaced run are discarded immediately.
     pub(super) async fn on_assistant_worker_event(&mut self, event: AssistantWorkerEvent) {
         let active_id = self.assistant.active_run_id();
+        if let AssistantWorkerEvent::SpeechTest { results } = event {
+            let Some(test) = self.assistant.speech_test.take() else {
+                return;
+            };
+            if let Some(results) = results.filter(|_| !test.cancelled()) {
+                let (passed, report) = crate::assistant::speech::test_report(results);
+                self.assistant.npu_paused = !passed;
+                self.assistant.speech_report = report;
+                self.assistant.speech_note = "Speech test complete".into();
+            } else {
+                self.assistant.speech_note = "Speech test cancelled".into();
+            }
+            self.emit_speech_pack().await;
+            return;
+        }
         if let AssistantWorkerEvent::Pack { busy, note } = event {
+            if !busy && !crate::assistant::packs::installed(self.shared.data_dir(), true) {
+                self.assistant.npu_paused = false;
+                self.assistant.speech_report.clear();
+            }
             self.assistant.speech_busy = busy;
             self.assistant.speech_note = note;
             self.emit_speech_pack().await;
@@ -242,7 +299,22 @@ impl super::Session {
             return;
         }
         match event {
-            AssistantWorkerEvent::Scoped { .. } | AssistantWorkerEvent::Pack { .. } => {}
+            AssistantWorkerEvent::Scoped { .. }
+            | AssistantWorkerEvent::SpeechTest { .. }
+            | AssistantWorkerEvent::Pack { .. } => {}
+            AssistantWorkerEvent::NpuFailed {
+                reason, started, ..
+            } => {
+                self.assistant.npu_paused = true;
+                self.assistant.speech_report = format!("NPU failed · {reason}");
+                self.assistant.speech_note = if started {
+                    "Switching to CPU. Please repeat."
+                } else {
+                    "Starting CPU…"
+                }
+                .into();
+                self.emit_speech_pack().await;
+            }
             AssistantWorkerEvent::SpeechStatus { text, .. } => {
                 self.assistant.speech_note = text;
                 self.emit_speech_pack().await;
@@ -630,6 +702,9 @@ impl super::Session {
         backend: AssistantBackendKind,
         prompt: String,
     ) {
+        if self.assistant.speech_test.is_some() {
+            return;
+        }
         let prompt = prompt.trim().to_owned();
         // Resolve the real provider/model BEFORE checking disclosure so
         // Follow Active Chat checks the actual session's vendor instead of "".
@@ -1833,6 +1908,7 @@ impl super::Session {
                                 run.run_id,
                                 self.assistant_worker_tx.clone(),
                                 &run.cancel,
+                                !self.assistant.npu_paused,
                             );
                             self.assistant.mic = true;
                             self.assistant.speech = Some(mic);
@@ -2489,6 +2565,76 @@ mod tests {
         )));
         // The text reaches this run's isolated task channel.
         assert_eq!(task_rx.try_recv().ok().as_deref(), Some("open YouTube"));
+    }
+
+    #[tokio::test]
+    async fn speech_test_is_exclusive_and_a_cancelled_result_cannot_enable_npu() {
+        use crate::assistant::{packs, AssistantWorkerEvent};
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        for npu in [false, true] {
+            let dir = packs::directory(session.shared.data_dir(), npu);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("ready"), b"160ms").unwrap();
+        }
+        session.assistant.npu_paused = true;
+        session.test_assistant_npu(false).await;
+        assert!(session.assistant.speech_test.is_some());
+        session.change_speech_pack(true, true).await;
+        assert!(!session.assistant.speech_busy);
+        session
+            .start_assistant(
+                AssistantMode::Act,
+                AssistantBackendKind::Planner,
+                String::new(),
+            )
+            .await;
+        assert!(!session.assistant.is_running());
+        session.test_assistant_npu(true).await;
+        let success = || AssistantWorkerEvent::SpeechTest {
+            results: Some((Ok("warm".into()), Ok("warm".into()))),
+        };
+        session.on_assistant_worker_event(success()).await;
+        assert!(session.assistant.speech_test.is_none());
+        assert!(session.assistant.npu_paused);
+        session.test_assistant_npu(false).await;
+        session.on_assistant_worker_event(success()).await;
+        assert!(!session.assistant.npu_paused);
+    }
+
+    #[tokio::test]
+    async fn npu_failure_survives_cpu_start_and_a_fresh_assistant_run() {
+        use crate::assistant::AssistantWorkerEvent;
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        session
+            .assistant
+            .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+        let run_id = session.assistant.active_run_id();
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::NpuFailed {
+                run_id,
+                reason: "QNN deviceCreate · code 14001".into(),
+                started: false,
+            })
+            .await;
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::SpeechStatus {
+                run_id,
+                text: "English · CPU".into(),
+            })
+            .await;
+        assert!(session.assistant.speech_report.contains("14001"));
+        assert_eq!(session.assistant.speech_note, "English · CPU");
+        session.stop_assistant().await;
+        session
+            .assistant
+            .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+        assert!(session.assistant.npu_paused);
+        session.test_assistant_npu(false).await;
+        assert!(session.assistant.speech_test.is_none());
     }
 
     #[tokio::test]

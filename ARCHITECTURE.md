@@ -913,10 +913,20 @@ text is historical.
 - **Planner voice.** An optional English Nemotron transducer streams PCM
   through a separate native sherpa-onnx worker. Install the CPU pack first.
   The optional Qualcomm pack starts with QNN and falls back to CPU if the
-  driver fails. Discard the split utterance when switching engines. Downloads
-  use pinned SHA-256 digests and private storage. Partial text is a preview.
+  driver fails. A startup failure preserves queued audio. A mid-stream
+  failure discards the split utterance. After failure the session skips QNN
+  until an explicit test passes or the pack is removed. Downloads use pinned
+  SHA-256 digests and private storage. Partial text is a preview.
   Only final text can enter the task queue. A selected cloud planner still
   receives task text and may receive screen context after disclosure.
+- **Test NPU.** With the Assistant stopped, run the isolated English speech
+  worker on Qualcomm HTP and CPU in sequence. The APK declares optional
+  FastRPC access. The worker loads the phone's bridge before starting QNN.
+  A built-in synthetic utterance exercises the same streaming recognizer
+  twice per engine. Only timing frames leave test mode. The session reports
+  allowlisted diagnostic stages and numeric return codes, discarding raw
+  stderr. Testing requires no live microphone, network, Shizuku or model
+  provider. Cancellation drops the worker and preserves the previous result.
 - **Interruptions.** Wait and continue suspend and resume the same Planner
   future. Corrections cancel that task and invalidate its queued work and
   events. Direct commands and a complete initial navigation line in Act

@@ -65,6 +65,14 @@ pub enum AssistantWorkerEvent {
         busy: bool,
         note: String,
     },
+    SpeechTest {
+        results: Option<speech::TestResults>,
+    },
+    NpuFailed {
+        run_id: u64,
+        reason: String,
+        started: bool,
+    },
     SpeechText {
         run_id: u64,
         text: String,
@@ -167,8 +175,9 @@ impl AssistantWorkerEvent {
     pub fn run_id(&self) -> u64 {
         match self {
             Self::Scoped { event, .. } => event.run_id(),
-            Self::Pack { .. } => 0,
-            Self::SpeechText { run_id, .. }
+            Self::Pack { .. } | Self::SpeechTest { .. } => 0,
+            Self::NpuFailed { run_id, .. }
+            | Self::SpeechText { run_id, .. }
             | Self::SpeechStatus { run_id, .. }
             | Self::Initialized { run_id }
             | Self::InitFailed { run_id, .. }
