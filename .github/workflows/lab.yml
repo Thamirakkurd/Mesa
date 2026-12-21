@@ -39,22 +39,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: LFM3-1.7B, url: LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf, booster: LiquidAI/LFM3-1.7B-DFlash2-GGUF/resolve/main/LFM3-1.7B-DFlash2-Q4_0.gguf }
-          - { name: LFM3-VL-2B, url: LiquidAI/LFM3-VL-2B-GGUF/resolve/main/LFM3-VL-2B-QAD-Q4_0.gguf, booster: LiquidAI/LFM3-VL-2B-DFlash2-GGUF/resolve/main/LFM3-VL-2B-DFlash2-Q4_0.gguf }
-          - { name: Llama-3.2-1B, url: bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf }
-          - { name: Qwen2.5-1.5B, url: Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf }
-          - { name: Llama-3.2-3B, url: bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf }
-          - { name: Phi-4-mini, url: bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/main/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf }
-          - { name: Qwen2.5-Coder-3B, url: Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf }
+          - { name: LFM3-1.7B, repo: LiquidAI/LFM3-1.7B-GGUF, file: "QAD-Q4_0.gguf$" }
+          - { name: LFM3-VL-2B, repo: LiquidAI/LFM3-VL-2B-GGUF, file: "QAD-Q4_0.gguf$" }
+          - { name: Qwen3.5-2B, repo: unsloth/Qwen3.5-2B-GGUF, file: "Q4_K_M.gguf$" }
+          - { name: Qwen3.5-4B, repo: unsloth/Qwen3.5-4B-GGUF, file: "Q4_K_M.gguf$" }
+          - { name: Gemma-4-E2B, repo: unsloth/gemma-4-E2B-it-qat-GGUF, file: "(?i)q4.*gguf$" }
+          - { name: Nemotron-3.5-E2B, repo: nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB, file: "gguf$" }
+          - { name: Nanbeige4.3-3B, repo: Nanbeige/Nanbeige4.3-3B-GGUF, file: "(?i)q4.*gguf$" }
+          - { name: Llama-3.2-1B, repo: bartowski/Llama-3.2-1B-Instruct-GGUF, file: "Q4_K_M.gguf$" }
+          - { name: Qwen2.5-1.5B, repo: Qwen/Qwen2.5-1.5B-Instruct-GGUF, file: "q4_k_m.gguf$" }
+          - { name: Llama-3.2-3B, repo: bartowski/Llama-3.2-3B-Instruct-GGUF, file: "Q4_K_M.gguf$" }
+          - { name: Phi-4-mini, repo: bartowski/microsoft_Phi-4-mini-instruct-GGUF, file: "Q4_K_M.gguf$" }
+          - { name: Qwen2.5-Coder-3B, repo: Qwen/Qwen2.5-Coder-3B-Instruct-GGUF, file: "q4_k_m.gguf$" }
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: worker, path: worker }
       - run: |
           chmod +x worker/mesa-smoke
-          curl -fsSL --retry 3 "https://huggingface.co/${{ matrix.url }}" -o model.gguf
-          python3 run.py worker/mesa-smoke model.gguf "${{ matrix.name }}" -fa off
-      - if: matrix.booster
-        run: |
-          curl -fsSL --retry 3 "https://huggingface.co/${{ matrix.booster }}" -o booster.gguf
-          python3 run.py worker/mesa-smoke model.gguf "${{ matrix.name }} + booster" -fa on --model-draft booster.gguf -ngld 0 --spec-type draft-dflash --spec-draft-n-max 15
+          python3 fetch.py "${{ matrix.repo }}" "${{ matrix.file }}" model.gguf
+          python3 run2.py worker/mesa-smoke model.gguf "${{ matrix.name }}" -fa off
