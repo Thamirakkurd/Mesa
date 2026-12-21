@@ -19,9 +19,13 @@ set(LLAMA_BUILD_SERVER ON)
 set(LLAMA_BUILD_APP OFF)
 set(LLAMA_BUILD_UI OFF CACHE BOOL "")
 set(LLAMA_TOOLS_INSTALL OFF)
-# The Android NDK has no OpenCL stub. Resolve the optional public driver
-# through libdl, so the CPU path works on devices with no OpenCL library.
-find_library(OpenCL_LIBRARY dl REQUIRED)
+# The phone's own NPU, where the Hexagon SDK is at hand to build for it.
+option(MESA_NPU "Build the Snapdragon NPU backend" OFF)
+set(GGML_HEXAGON ${MESA_NPU} CACHE BOOL "" FORCE)
+# See opencl_loader.cpp: the GPU driver is looked up on the phone, at start.
+add_library(mesa_opencl STATIC opencl_loader.cpp)
+target_link_libraries(mesa_opencl PUBLIC dl)
+set(OpenCL_LIBRARY mesa_opencl)
 set(OpenCL_INCLUDE_DIR "${CL_HEADERS}" CACHE PATH "")
 add_subdirectory("${LLAMA_SOURCE}" core EXCLUDE_FROM_ALL)
 add_executable(mesa-compute main.cpp)

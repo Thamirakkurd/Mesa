@@ -298,7 +298,7 @@ async fn start(config: &EnsureRequest, safe: bool) -> Result<(Worker, String), S
     });
     let ready = tokio::time::timeout(Duration::from_secs(120), read_frame(&mut output)).await;
     let backend = match ready {
-        Ok(Ok(frame)) if frame == b"CPU" || frame == b"GPU + CPU" => {
+        Ok(Ok(frame)) if matches!(&frame[..], b"CPU" | b"GPU" | b"NPU") => {
             String::from_utf8_lossy(&frame).to_string()
         }
         Err(_) => return Err("Model preparation exceeded two minutes".to_owned()),

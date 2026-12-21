@@ -10,3 +10,8 @@ queue="${1:?llama.cpp directory}/tools/server/server-queue.cpp"
 # looks once a second, which is long enough to seem like a hung worker.
 sed -i 's/std::chrono::seconds(timeout)/std::chrono::milliseconds(20)/' "$queue"
 grep -q 'std::chrono::milliseconds(20)' "$queue"
+
+# Starting the NPU takes time and memory, so do it only when Mesa asks for it.
+npu="$1/ggml/src/ggml-hexagon/ggml-hexagon.cpp"
+sed -i 's/^            auto nErr = htpdrv_init();$/            if (!getenv("MESA_NPU")) return NULL;\n&/' "$npu"
+grep -q 'if (!getenv("MESA_NPU")) return NULL;' "$npu"
