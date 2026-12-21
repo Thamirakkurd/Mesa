@@ -272,6 +272,7 @@ pub fn spawn_shizuku_capture_loop(
     // when the assistant token is not the one being cancelled.
     let stop_epoch = pilot.stop_epoch();
     tokio::spawn(async move {
+        let mut last_driver_version: u64 = 0;
         while !cancel.is_cancelled() && pilot.stop_epoch() == stop_epoch {
             if FrameRing::is_held(&ring).is_some() {
                 if !sleep_unless_cancelled(IDLE_POLL, &cancel).await {
@@ -288,21 +289,58 @@ pub fn spawn_shizuku_capture_loop(
                 }
                 continue;
             }
-            let result = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                result = capture_frame_fast(&pilot) => result,
-            };
-            match result {
-                Ok((jpeg, width, height, thumb)) => {
-                    let current = activity
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .clone();
-                    ring.push_with_thumb(jpeg, width, height, thumb, current);
+            // Fast path (#4): change-gated persistent driver frame. When nothing
+            // on screen changed, the driver replies UNCHANGED in <1 ms with zero
+            // screenshot capture or JPEG encoding.
+            let mut handled_by_driver = false;
+            if pilot.driver_available() {
+                let drv = pilot.driver();
+                let res = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    res = drv.frame(last_driver_version, MAX_EDGE, JPEG_QUALITY, None) => res,
+                };
+                match res {
+                    Ok(crate::pilot::driver::DriverFrame::Unchanged { ui_version }) => {
+                        last_driver_version = ui_version;
+                        handled_by_driver = true;
+                    }
+                    Ok(crate::pilot::driver::DriverFrame::Changed {
+                        ui_version,
+                        width,
+                        height,
+                        jpeg,
+                    }) => {
+                        last_driver_version = ui_version;
+                        handled_by_driver = true;
+                        let current = activity
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .clone();
+                        let _ = push_external_frame(&ring, jpeg, width, height, current).await;
+                    }
+                    Err(err) => {
+                        log::debug!("assistant driver frame unavailable ({err}), using screencap");
+                    }
                 }
-                Err(err) => {
-                    log::debug!("assistant capture failed: {err}");
+            }
+            if !handled_by_driver {
+                let result = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    result = capture_frame_fast(&pilot) => result,
+                };
+                match result {
+                    Ok((jpeg, width, height, thumb)) => {
+                        let current = activity
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .clone();
+                        ring.push_with_thumb(jpeg, width, height, thumb, current);
+                    }
+                    Err(err) => {
+                        log::debug!("assistant capture failed: {err}");
+                    }
                 }
             }
             let poll = if burst_active() {

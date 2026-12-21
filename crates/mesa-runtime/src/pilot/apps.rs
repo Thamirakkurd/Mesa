@@ -190,6 +190,15 @@ pub fn view_url_command(url: &str) -> Result<String, String> {
     ))
 }
 
+/// `am start -a <action> [-d <data>]` for an intent already validated by
+/// `mesa_core::assistant::intents`.
+pub fn intent_command(action: &str, data: Option<&str>) -> String {
+    match data.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(uri) => format!("am start -a {} -d {}", shell_quote(action), shell_quote(uri)),
+        None => format!("am start -a {}", shell_quote(action)),
+    }
+}
+
 /// Trim and validate a package name.
 fn require_package(package: &str) -> Result<&str, String> {
     let package = package.trim();

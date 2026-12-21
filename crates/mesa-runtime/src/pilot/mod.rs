@@ -12,6 +12,7 @@ pub mod apps;
 pub mod bridge;
 pub mod burst;
 pub mod ci_tools;
+pub mod driver;
 pub mod framing;
 pub mod input;
 pub mod mcp;
@@ -187,6 +188,9 @@ pub struct PilotService {
     /// Minted from `/dev/urandom` by [`bridge::start_pilot_bridge`], embedded
     /// in the `0700` guest script, compared in constant time, never logged.
     bridge_token: Mutex<String>,
+    /// Persistent `app_process` helper (`com.thamir.mesa.driver.Main`) for
+    /// ~13 ms `UiAutomation` tree reads, <5 ms taps, Unicode text and frames.
+    driver: Arc<driver::DriverClient>,
 }
 
 /// [`PilotService::capture_guard`] handle: dropping it shows the
@@ -268,6 +272,7 @@ impl PilotService {
             log::warn!("could not prepare the Shizuku bridge: {err}");
         }
         let status = rish::initial_status(data_dir);
+        let driver = Arc::new(driver::DriverClient::new(Arc::clone(&runner), app_id));
         Self {
             data_dir: data_dir.to_path_buf(),
             app_id: Mutex::new(app_id.to_owned()),
@@ -298,6 +303,31 @@ impl PilotService {
             rotation_saved: Mutex::new(false),
             guest_launcher: Mutex::new(None),
             bridge_token: Mutex::new(String::new()),
+            driver,
+        }
+    }
+
+    /// Shared handle to the persistent `mesa-driver` client.
+    pub fn driver(&self) -> Arc<driver::DriverClient> {
+        Arc::clone(&self.driver)
+    }
+
+    /// Whether the persistent driver is already connected or Shizuku is live
+    /// so it can be started on demand.
+    pub fn driver_available(&self) -> bool {
+        self.driver.is_connected() || self.status().state == ShizukuState::Connected
+    }
+
+    /// Tear down the persistent `mesa-driver` helper cleanly if running.
+    pub fn stop_driver(&self) {
+        if !self.driver.is_connected() {
+            return;
+        }
+        let drv = Arc::clone(&self.driver);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                drv.stop().await;
+            });
         }
     }
 

@@ -372,6 +372,13 @@ fn floor(
             return Some((format!("opens {target}"), false));
         }
     }
+    if let AssistantCmd::Intent { action, data } = cmd {
+        if let Ok(resolved) = super::intents::validate_intent(action, data.as_deref()) {
+            if resolved.requires_confirm {
+                return Some((format!("runs intent {action}"), false));
+            }
+        }
+    }
     None
 }
 
@@ -387,6 +394,11 @@ pub fn assess_command(
     if let AssistantCmd::Draw(draw) = cmd {
         if draw.has_user_text() && asks_for_secret(&draw.text) {
             return SafetyVerdict::deny("annotation asks for a credential");
+        }
+    }
+    if let AssistantCmd::Intent { action, data } = cmd {
+        if let Err(reason) = super::intents::validate_intent(action, data.as_deref()) {
+            return SafetyVerdict::deny(reason);
         }
     }
     if fast_path(cmd, target_el) {

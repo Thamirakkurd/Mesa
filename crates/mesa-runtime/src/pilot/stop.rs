@@ -843,6 +843,7 @@ impl PilotService {
     ///
     /// Returns whether anything was actually running.
     pub fn stop_active(&self) -> bool {
+        self.stop_driver();
         let state = self.stop_state();
         let mut cancelled = false;
         for call in state.live.values() {

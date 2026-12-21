@@ -44,6 +44,21 @@ const KEY_CODES: [(&str, u32); 26] = [
     ("PASTE", 279),
 ];
 
+/// Map a canonical or alias key name to its Android `KeyEvent` keycode.
+pub fn key_code_for_name(key: &str) -> Option<u32> {
+    let upper = key.trim().to_ascii_uppercase();
+    if let Some((_, code)) = KEY_CODES.iter().find(|(name, _)| *name == upper) {
+        return Some(*code);
+    }
+    match upper.as_str() {
+        "RECENTS" => Some(187),
+        "VOLUME_UP" => Some(24),
+        "VOLUME_DOWN" => Some(25),
+        "MEDIA_PLAY_PAUSE" => Some(85),
+        _ => None,
+    }
+}
+
 /// Keys documented in the tool description.
 pub const ACCEPTED_KEYS: &str = concat!(
     "BACK, HOME, ENTER, TAB, DEL, FORWARD_DEL, ESCAPE, RECENT, ",

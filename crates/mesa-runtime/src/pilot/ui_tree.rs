@@ -95,6 +95,27 @@ pub const MAX_TEXT_LABELS: usize = 80;
 pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
     let parsed = parse_nodes(xml);
     let screen = largest_screen_bounds(&parsed);
+    filter_and_number_with_screen(parsed, screen)
+}
+
+/// Filter and number pre-parsed elements (used by `mesa-driver` JSON trees).
+pub(crate) fn filter_and_number_elements(
+    parsed: Vec<UiElement>,
+    width: i32,
+    height: i32,
+) -> Vec<UiElement> {
+    let screen = if width > 0 && height > 0 {
+        Some((0, 0, width, height))
+    } else {
+        largest_screen_bounds(&parsed)
+    };
+    filter_and_number_with_screen(parsed, screen)
+}
+
+fn filter_and_number_with_screen(
+    parsed: Vec<UiElement>,
+    screen: Option<(i32, i32, i32, i32)>,
+) -> Vec<UiElement> {
     let mut elements: Vec<UiElement> = Vec::new();
     let mut text_labels = 0usize;
     for mut element in parsed {

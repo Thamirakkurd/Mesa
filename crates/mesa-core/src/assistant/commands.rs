@@ -67,6 +67,10 @@ pub enum AssistantCmd {
     Open {
         target: String,
     },
+    Intent {
+        action: String,
+        data: Option<String>,
+    },
     Wait {
         ms: u32,
     },
@@ -123,6 +127,10 @@ impl AssistantCmd {
             Self::TypeElement { index, text } => format!("type #{index} \"{text}\""),
             Self::PressKey { key } => format!("key {key}"),
             Self::Open { target } => format!("open {target}"),
+            Self::Intent { action, data } => match data {
+                Some(uri) => format!("intent {action} {uri}"),
+                None => format!("intent {action}"),
+            },
             Self::Wait { ms } => format!("wait {ms}"),
             Self::Inspect { x, y, w, h } => format!("inspect {x} {y} {w} {h}"),
             Self::Say { text } => format!("say \"{text}\""),
@@ -342,6 +350,15 @@ pub fn parse_command_line(
         "open" => AssistantCmd::Open {
             target: args.join(" "),
         },
+        "intent" => {
+            let action = arg(0).ok_or("intent needs an action")?;
+            let data = arg(1).map(String::as_str);
+            let resolved = super::intents::validate_intent(action, data)?;
+            AssistantCmd::Intent {
+                action: resolved.action,
+                data: resolved.data,
+            }
+        }
         "wait" | "sleep" => AssistantCmd::Wait {
             ms: number(arg(0), 500, 0, 10_000, "wait")?,
         },

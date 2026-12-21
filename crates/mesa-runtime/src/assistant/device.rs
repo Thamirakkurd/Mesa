@@ -165,6 +165,32 @@ impl PilotPlannerDevice {
         if self.pilot.status().state != ShizukuState::Connected {
             return None;
         }
+        if self.pilot.driver_available() {
+            let drv = self.pilot.driver();
+            if let Ok(crate::pilot::driver::DriverFrame::Changed {
+                width,
+                height,
+                jpeg,
+                ..
+            }) = drv
+                .frame(
+                    0,
+                    crate::assistant::capture::MAX_EDGE,
+                    crate::assistant::capture::JPEG_QUALITY,
+                    None,
+                )
+                .await
+            {
+                return crate::assistant::capture::push_external_frame(
+                    ring,
+                    jpeg,
+                    width,
+                    height,
+                    String::new(),
+                )
+                .await;
+            }
+        }
         let (jpeg, width, height, thumb) =
             match crate::assistant::capture::capture_frame_fast(&self.pilot).await {
                 Ok(frame) => frame,
@@ -189,8 +215,22 @@ impl PilotPlannerDevice {
         }
     }
 
-    /// Read foreground activity and UI elements in ONE `rish` round-trip.
+    /// Read foreground activity and UI elements, preferring the ~13 ms
+    /// persistent `mesa-driver` and falling back to one `rish` round-trip.
     async fn read_activity_and_elements_combined(&self) -> (String, Vec<UiElement>) {
+        if self.pilot.driver_available() {
+            if let Ok(tree) = self.pilot.driver().ui_tree(None).await {
+                if !tree.elements.is_empty() {
+                    self.pilot.cache_snapshot(tree.elements.clone());
+                    let activity = if tree.activity.is_empty() {
+                        self.read_activity().await
+                    } else {
+                        tree.activity
+                    };
+                    return (activity, tree.elements);
+                }
+            }
+        }
         let combined = format!(
             "({}); echo {ACTIVITY_UI_SPLIT}; ({})",
             apps::CURRENT_ACTIVITY_COMMAND,
@@ -224,8 +264,16 @@ impl PilotPlannerDevice {
         }
     }
 
-    /// Current elements, falling back to the pilot's cached snapshot.
+    /// Current elements, preferring `mesa-driver` and falling back to `rish`.
     async fn read_elements(&self) -> Vec<UiElement> {
+        if self.pilot.driver_available() {
+            if let Ok(tree) = self.pilot.driver().ui_tree(None).await {
+                if !tree.elements.is_empty() {
+                    self.pilot.cache_snapshot(tree.elements.clone());
+                    return tree.elements;
+                }
+            }
+        }
         let call = self.pilot.begin_call();
         match self
             .pilot
@@ -271,6 +319,13 @@ impl PilotPlannerDevice {
         let target = target.trim();
         if target.is_empty() {
             return Err("open: empty target".to_owned());
+        }
+        if let Some(resolved) = mesa_core::assistant::intents::resolve_open_intent(target) {
+            let intent = resolved?;
+            return Ok((
+                None,
+                vec![apps::intent_command(&intent.action, intent.data.as_deref())],
+            ));
         }
         if apps::looks_like_url(target) {
             let cmds = apps::view_url_command(target).map(|command| vec![command])?;
@@ -365,6 +420,50 @@ impl PlannerDevice for PilotPlannerDevice {
 
     fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
         Box::pin(async move {
+            // Fast path: persistent Shizuku `mesa-driver` (<5 ms taps/keys,
+            // ~5 ms full-Unicode ACTION_SET_TEXT) with automatic `rish` fallback.
+            if self.pilot.driver_available() {
+                let drv = self.pilot.driver();
+                let fast_res: Option<Result<u64, String>> = match &cmd {
+                    AssistantCmd::Tap { x, y } => Some(drv.tap(*x, *y, None).await),
+                    AssistantCmd::DoubleTap { x, y } => Some(drv.double_tap(*x, *y, None).await),
+                    AssistantCmd::LongPress { x, y, duration_ms } => {
+                        Some(drv.swipe(*x, *y, *x, *y, *duration_ms, None).await)
+                    }
+                    AssistantCmd::Swipe {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        duration_ms,
+                    } => Some(drv.swipe(*x1, *y1, *x2, *y2, *duration_ms, None).await),
+                    AssistantCmd::Scroll { x, y, dx, dy } => {
+                        Some(drv.swipe(*x, *y, x - dx, y - dy, 280, None).await)
+                    }
+                    AssistantCmd::TypeText { text } => {
+                        if text.is_empty() {
+                            return ExecOutcome::Executed;
+                        }
+                        Some(drv.set_text(text, None).await)
+                    }
+                    AssistantCmd::PressKey { key } => {
+                        if let Some(code) = input::key_code_for_name(key) {
+                            Some(drv.key(code, None).await)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(res) = fast_res {
+                    match res {
+                        Ok(_) => return ExecOutcome::Executed,
+                        Err(err) => {
+                            log::debug!("assistant driver action fallback ({err})");
+                        }
+                    }
+                }
+            }
             let commands: Vec<String> = match &cmd {
                 AssistantCmd::Tap { x, y } => vec![input::tap_command(*x, *y, None)],
                 AssistantCmd::DoubleTap { x, y } => vec![
@@ -446,6 +545,17 @@ impl PlannerDevice for PilotPlannerDevice {
                         }
                     }
                     return ExecOutcome::Executed;
+                }
+                AssistantCmd::Intent { action, data } => {
+                    let resolved = match mesa_core::assistant::intents::validate_intent(
+                        action,
+                        data.as_deref(),
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => return ExecOutcome::Failed(err),
+                    };
+                    let command = apps::intent_command(&resolved.action, resolved.data.as_deref());
+                    return self.run_action(command).await;
                 }
                 AssistantCmd::Wait { ms } => {
                     let delay = Duration::from_millis(u64::from((*ms).min(10_000)));
@@ -553,6 +663,27 @@ impl PlannerDevice for PilotPlannerDevice {
 
     fn wait_screen_change(&self, after_seq: u64) -> BoxFuture<'_, bool> {
         Box::pin(async move {
+            // Event-driven settle (#4): when the persistent driver is live,
+            // wake the millisecond an AccessibilityEvent fires instead of
+            // sleeping blindly for SETTLE_TIMEOUT.
+            if self.pilot.driver().is_connected() {
+                let drv = self.pilot.driver();
+                let before = drv.last_ui_version();
+                let wait_ms = if self.fast.load(std::sync::atomic::Ordering::Acquire) {
+                    250
+                } else {
+                    450
+                };
+                let changed = tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => return false,
+                    res = drv.wait_change(before, wait_ms) => matches!(res, Ok(Some(_))),
+                };
+                if changed {
+                    let _ = self.capture_on_demand_frame().await;
+                    return true;
+                }
+            }
             let Some(ring) = self.ring.as_ref() else {
                 return false;
             };
@@ -902,5 +1033,36 @@ mod tests {
         assert!(launch_output_failed("No activities found to run"));
         assert!(launch_output_failed("java.lang.SecurityException: denied"));
         assert!(launch_output_failed("Activity not started"));
+    }
+
+    #[tokio::test]
+    async fn open_shortcut_and_explicit_intent_run_am_start() {
+        let (device, runner, _dir) = rig();
+        let outcome = device
+            .execute(AssistantCmd::Open {
+                target: "settings:wifi".to_owned(),
+            })
+            .await;
+        assert_eq!(outcome, ExecOutcome::Executed);
+        let outcome = device
+            .execute(AssistantCmd::Intent {
+                action: "VIEW".to_owned(),
+                data: Some("https://mesa.app".to_owned()),
+            })
+            .await;
+        assert_eq!(outcome, ExecOutcome::Executed);
+        let calls = runner.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("am start -a 'android.settings.WIFI_SETTINGS'")),
+            "{calls:?}"
+        );
+        assert!(
+            calls.iter().any(|c| {
+                c.contains("am start -a 'android.intent.action.VIEW' -d 'https://mesa.app'")
+            }),
+            "{calls:?}"
+        );
     }
 }

@@ -1516,6 +1516,7 @@ impl super::Session {
         error: Option<String>,
     ) {
         self.shared.set_assistant_run_id(0);
+        self.shared.pilot().stop_driver();
         let (was_running, handles) = self.assistant.stop_with_handles(final_state, error.clone());
         // Always flush playback, stop TTS, stop mic, stop capture, hide dock.
         let _ = self
