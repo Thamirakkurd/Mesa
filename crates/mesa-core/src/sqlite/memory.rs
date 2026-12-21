@@ -81,25 +81,28 @@ impl SqliteStore {
 
     /// Prune one stale or failing learned edge.
     pub fn delete_action_edge(&self, id: &str) -> Result<bool, StoreError> {
-        let changed = self
-            .conn
-            .execute("DELETE FROM assistant_action_edges WHERE id = ?1", params![id])?;
+        let changed = self.conn.execute(
+            "DELETE FROM assistant_action_edges WHERE id = ?1",
+            params![id],
+        )?;
         Ok(changed > 0)
     }
 
     /// Clear all learned action edges.
     pub fn clear_action_edges(&self) -> Result<usize, StoreError> {
-        let changed = self.conn.execute("DELETE FROM assistant_action_edges", [])?;
+        let changed = self
+            .conn
+            .execute("DELETE FROM assistant_action_edges", [])?;
         Ok(changed)
     }
 
     /// Count how many learned action edges are currently stored.
     pub fn count_action_edges(&self) -> Result<u32, StoreError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM assistant_action_edges",
-            [],
-            |row| row.get(0),
-        )?;
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM assistant_action_edges", [], |row| {
+                    row.get(0)
+                })?;
         Ok(count.max(0) as u32)
     }
 }
@@ -147,7 +150,9 @@ mod tests {
         assert!(store.delete_action_edge("edge-1").expect("delete"));
         assert_eq!(store.count_action_edges().expect("count"), 0);
 
-        store.upsert_action_edge(&sample_edge("edge-2")).expect("ins2");
+        store
+            .upsert_action_edge(&sample_edge("edge-2"))
+            .expect("ins2");
         assert_eq!(store.clear_action_edges().expect("clear"), 1);
         assert_eq!(store.count_action_edges().expect("count"), 0);
     }

@@ -459,7 +459,8 @@ mod tests {
 
         // If the target vanished on a redesigned screen, replay returns None safely.
         let different = vec![el(1, "Button", "Sign in")];
-        let missing = match_action_edge(&[edge], &tmpl_new, &different, &params_new, 1080, 2400);
+        let single = [edge];
+        let missing = match_action_edge(&single, &tmpl_new, &different, &params_new, 1080, 2400);
         assert!(missing.is_none());
     }
 

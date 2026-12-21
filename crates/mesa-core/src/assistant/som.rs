@@ -117,7 +117,12 @@ impl UiTreeDiff {
         }
         let mut parts = Vec::new();
         if !self.added_labels.is_empty() {
-            let sample: Vec<&str> = self.added_labels.iter().take(4).map(String::as_str).collect();
+            let sample: Vec<&str> = self
+                .added_labels
+                .iter()
+                .take(4)
+                .map(String::as_str)
+                .collect();
             parts.push(format!("added [{}]", sample.join(", ")));
         }
         if !self.removed_labels.is_empty() {
@@ -130,7 +135,12 @@ impl UiTreeDiff {
             parts.push(format!("removed [{}]", sample.join(", ")));
         }
         if !self.state_changes.is_empty() {
-            let sample: Vec<&str> = self.state_changes.iter().take(3).map(String::as_str).collect();
+            let sample: Vec<&str> = self
+                .state_changes
+                .iter()
+                .take(3)
+                .map(String::as_str)
+                .collect();
             parts.push(format!("updated [{}]", sample.join(", ")));
         }
         if parts.is_empty() {

@@ -837,7 +837,7 @@ pub async fn run_planner(
                         TurnResult::Continue { completed, issues }
                             if !completed.is_empty() && issues.is_empty() =>
                         {
-                            mem.bump_edge(edge_id, mesa_core::now_ms()).await;
+                            mem.bump_edge(edge_id, mesa_core::now_ms() as i64).await;
                             feedback.push_str(&format!(
                                 "Replayed learned step: {}\n",
                                 completed.join(" ")
@@ -846,7 +846,7 @@ pub async fn run_planner(
                             continue;
                         }
                         TurnResult::Done(summary) => {
-                            mem.bump_edge(edge_id, mesa_core::now_ms()).await;
+                            mem.bump_edge(edge_id, mesa_core::now_ms() as i64).await;
                             state.record_exchange(&task, &summary);
                             return RunOutcome::Listening(finish(status, "Done"));
                         }
@@ -1161,12 +1161,14 @@ fn early_navigation(ctx: &PlannerContext<'_>, line: &str) -> bool {
     match parse_command_line(line, ctx.width, ctx.height, CoordSpace::Pixels) {
         Ok(Some(AssistantCmd::Scroll { .. })) => true,
         Ok(Some(AssistantCmd::Open { target })) => {
-            mesa_core::assistant::intents::resolve_shortcut(&target).is_some()
-                || (!target.is_empty()
-                    && target.len() <= 48
-                    && target
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == ' '))
+            matches!(
+                mesa_core::assistant::intents::resolve_open_intent(&target),
+                Some(Ok(resolved)) if resolved.action.starts_with("android.settings.")
+            ) || (!target.is_empty()
+                && target.len() <= 48
+                && target
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == ' '))
         }
         Ok(Some(AssistantCmd::PressKey { key })) => matches!(
             key.to_ascii_uppercase().as_str(),
@@ -1585,9 +1587,8 @@ async fn dispatch_lines(
                                     goal_params,
                                 )
                             {
-                                let slots: Vec<String> = (0..goal_params.len())
-                                    .map(|i| format!("arg{i}"))
-                                    .collect();
+                                let slots: Vec<String> =
+                                    (0..goal_params.len()).map(|i| format!("arg{i}")).collect();
                                 let edge = mesa_core::assistant::ActionEdge {
                                     id: mesa_core::assistant::memory::action_edge_id(
                                         pkg,
@@ -1604,7 +1605,7 @@ async fn dispatch_lines(
                                     param_slots_json: serde_json::to_string(&slots)
                                         .unwrap_or_else(|_| "[]".to_owned()),
                                     success_count: 1,
-                                    last_used_ms: mesa_core::now_ms(),
+                                    last_used_ms: mesa_core::now_ms() as i64,
                                 };
                                 mem.record_edge(edge).await;
                             }
@@ -2508,7 +2509,9 @@ mod tests {
             .flatten()
             .collect();
         assert!(draws.iter().any(|item| item.kind == "clear"));
-        assert!(draws.iter().any(|item| item.kind == "step" && item.step == 1));
+        assert!(draws
+            .iter()
+            .any(|item| item.kind == "step" && item.step == 1));
     }
 
     struct ChangingElementsDevice {
@@ -2591,9 +2594,15 @@ mod tests {
         assert!(early_navigation(&ctx, "key BACK"));
         assert!(early_navigation(&ctx, "key home"));
         assert!(early_navigation(&ctx, "open settings:wifi"));
-        assert!(early_navigation(&ctx, "intent android.settings.BLUETOOTH_SETTINGS"));
+        assert!(early_navigation(
+            &ctx,
+            "intent android.settings.BLUETOOTH_SETTINGS"
+        ));
         assert!(!early_navigation(&ctx, "tap #1"));
-        assert!(!early_navigation(&ctx, "intent android.intent.action.DIAL tel:123"));
+        assert!(!early_navigation(
+            &ctx,
+            "intent android.intent.action.DIAL tel:123"
+        ));
     }
 
     #[derive(Default)]
@@ -2705,17 +2714,20 @@ mod tests {
         let elements = vec![node(1, "Button", "Search")];
         let pkg = mesa_core::assistant::memory::extract_package("com.example/.Main");
         let sig = mesa_core::assistant::memory::screen_signature(&pkg, &elements);
-        mem.edges.lock().unwrap().push(mesa_core::assistant::ActionEdge {
-            id: "stale-edge".to_owned(),
-            package: pkg,
-            screen_sig: sig,
-            goal_template: "open search".to_owned(),
-            action_template: "tap_target".to_owned(),
-            target_sig: "button|search".to_owned(),
-            param_slots_json: "[]".to_owned(),
-            success_count: 1,
-            last_used_ms: 10,
-        });
+        mem.edges
+            .lock()
+            .unwrap()
+            .push(mesa_core::assistant::ActionEdge {
+                id: "stale-edge".to_owned(),
+                package: pkg,
+                screen_sig: sig,
+                goal_template: "open search".to_owned(),
+                action_template: "tap_target".to_owned(),
+                target_sig: "button|search".to_owned(),
+                param_slots_json: "[]".to_owned(),
+                success_count: 1,
+                last_used_ms: 10,
+            });
 
         let device = MockDevice::new(elements);
         // First tap (the stale replayed edge) produces no change; fallback succeeds.
@@ -2738,7 +2750,11 @@ mod tests {
         let out = run_planner(ctx, &mut state, &mut sink).await;
         assert_eq!(out.status().label, "Done");
         assert!(
-            !mem.edges.lock().unwrap().iter().any(|e| e.id == "stale-edge"),
+            !mem.edges
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.id == "stale-edge"),
             "stale edge must be pruned after failing to change the screen"
         );
     }

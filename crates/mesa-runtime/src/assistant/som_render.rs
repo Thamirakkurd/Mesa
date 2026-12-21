@@ -209,9 +209,15 @@ mod tests {
             cy: 280,
             label: "Send".to_owned(),
         }];
-        let (annotated, w, h) =
-            annotate_som_jpeg(&raw, &boxes, 1080, 2400, SOM_OVERVIEW_EDGE, SOM_JPEG_QUALITY)
-                .expect("annotated");
+        let (annotated, w, h) = annotate_som_jpeg(
+            &raw,
+            &boxes,
+            1080,
+            2400,
+            SOM_OVERVIEW_EDGE,
+            SOM_JPEG_QUALITY,
+        )
+        .expect("annotated");
         assert_eq!(w.max(h), SOM_OVERVIEW_EDGE);
         assert!(annotated.starts_with(&[0xFF, 0xD8]));
         let decoded = image::load_from_memory(&annotated)

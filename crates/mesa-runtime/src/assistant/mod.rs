@@ -542,7 +542,10 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             }
         }
         if active_vd > 0 {
-            let _ = pilot_for_vd.driver().destroy_virtual_display(active_vd).await;
+            let _ = pilot_for_vd
+                .driver()
+                .destroy_virtual_display(active_vd)
+                .await;
         }
         log::info!("assistant: worker exited run={run_id}");
         // Notify the session without overwriting the published result label.

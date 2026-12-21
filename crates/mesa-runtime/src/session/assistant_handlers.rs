@@ -874,9 +874,9 @@ impl super::Session {
                     show_numbers: self.assistant.settings.show_numbers,
                     background_display: self.assistant.settings.background_display,
                     action_memory_enabled: self.assistant.settings.action_memory_enabled,
-                    memory: Some(Arc::new(crate::assistant::ConvActionMemory::new(
-                        self.writer_tx.clone(),
-                    ))),
+                    memory: Some(std::sync::Arc::new(
+                        crate::assistant::ConvActionMemory::new(self.writer_tx.clone()),
+                    )),
                     screen,
                 });
                 if let Some(run) = self.assistant.active_run.as_mut() {

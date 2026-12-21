@@ -1143,7 +1143,10 @@ mod tests {
         assert!(launch.contains("-p com.android.settings"));
 
         let intent = intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(7));
-        assert_eq!(intent, "am start --display 7 -a android.settings.WIFI_SETTINGS");
+        assert_eq!(
+            intent,
+            "am start --display 7 -a android.settings.WIFI_SETTINGS"
+        );
         assert_eq!(
             intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(0)),
             "am start -a android.settings.WIFI_SETTINGS"
