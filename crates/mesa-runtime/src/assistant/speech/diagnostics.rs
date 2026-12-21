@@ -104,7 +104,8 @@ mod tests {
 
     #[tokio::test]
     async fn device_create_keeps_the_code_and_drops_private_paths() {
-        let log = b"mesa:htp-loaded\n/private/path/qnn-backend.cc:InitDevice:214 Return code is: 14001\n\
+        let log =
+            b"mesa:htp-loaded\n/private/path/qnn-backend.cc:InitDevice:214 Return code is: 14001\n\
                     /private/path/qnn-backend.cc:InitDevice:214 Failed to call deviceCreate";
         let reason = drain(&log[..]).await.describe("Stopped".into());
         assert_eq!(
