@@ -17,6 +17,9 @@ use super::{normalize_ctx, normalize_threads, normalize_threads_batch, WORKER};
 use crate::provider::ChunkSource;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// How long an interrupted turn may take to reach its end marker. The worker
+/// can only stop between batches, and killing it costs a full model reload.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct EnsureRequest {
@@ -194,6 +197,11 @@ fn worker_args(config: &EnsureRequest, safe: bool) -> Vec<String> {
         normalize_threads_batch(config.threads_batch).to_string(),
         "-np".to_owned(),
         "1".to_owned(),
+        // One physical batch per step, so an interruption never waits for more.
+        "-b".to_owned(),
+        "512".to_owned(),
+        "-ub".to_owned(),
+        "512".to_owned(),
         "-cram".to_owned(),
         "512".to_owned(),
         "--jinja".to_owned(),
@@ -528,7 +536,7 @@ impl Drop for NativeStream<'_> {
                 None
             };
             if !matches!(
-                tokio::time::timeout(Duration::from_secs(1), drain).await,
+                tokio::time::timeout(DRAIN_TIMEOUT, drain).await,
                 Ok(Some(()))
             ) {
                 lease.take();

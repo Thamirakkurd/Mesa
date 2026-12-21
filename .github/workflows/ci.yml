@@ -8,15 +8,21 @@ name: Mesa CI
 #   ndk-checks      cargo-ndk check + clippy for mesa-runtime
 #   web-bundle      Dioxus WASM bundle -> web assets -> rootfs  (artifact)
 #   native-payload  daemon + validated PRoot libs, arm64-v8a      (artifact)
+#   engine-*        speech and AI engines, and a real run of both
 #   package         one signed production ARM64 APK, checks, optional release
 #
 # Only small, named, manifest-stamped artifacts move between jobs. If the
 # artifact service fails, `package` rebuilds the missing payload itself.
+#
+# Engines take minutes to compile and rarely change. actions/engine keeps each
+# one under a hash of its sources, shared by every branch and tag, and builds a
+# changed engine in its own lane next to the others.
 
 on:
   push:
     branches: ['**']
     tags: ['v*']
+    paths-ignore: ['**/*.md', 'docs/**']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -27,6 +33,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # look up engines stored by earlier runs
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -40,6 +47,8 @@ env:
 jobs:
   quick-checks:
     name: Quick checks
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -98,6 +107,8 @@ jobs:
 
   clippy:
     name: Clippy and dependency bans
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -148,6 +159,8 @@ jobs:
 
   tests:
     name: Unit tests
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -210,6 +223,8 @@ jobs:
 
   ndk-checks:
     name: Android NDK checks
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -262,6 +277,8 @@ jobs:
 
   web-bundle:
     name: Web bundle payload
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     outputs:
       uploaded: ${{ steps.upload.outcome == 'success' }}
@@ -300,6 +317,8 @@ jobs:
 
   native-payload:
     name: Native ARM64 payload
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     outputs:
       uploaded: ${{ steps.upload.outcome == 'success' }}
@@ -335,6 +354,100 @@ jobs:
           bash scripts/ci-timing.sh mark "upload"
           bash scripts/ci-timing.sh summary "Native ARM64 payload"
 
+  engine-speech:
+    name: Speech engine
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start timing
+        run: bash scripts/ci-timing.sh start
+
+      - name: Speech engine (sherpa-onnx, tested with real speech)
+        uses: ./.github/actions/engine
+        with:
+          name: speech
+          hash: ${{ hashFiles('scripts/build-speech.sh', 'scripts/check-speech.py', 'native/speech/**') }}
+          path: .speech-cache
+          build: bash scripts/build-speech.sh .speech-cache
+          ndk-version: ${{ env.NDK_VERSION }}
+
+      - name: Gate the speech engine
+        run: |
+          bash scripts/check-elf-align.sh .speech-cache/*.so
+          bash scripts/check-jni-symbols.sh .speech-cache/libmesa_speech.so \
+            android/app/src/main/java/com/thamir/mesa/SpeechNative.kt
+          bash scripts/ci-timing.sh mark "engine and gates"
+
+      - name: Timing summary
+        if: always()
+        run: bash scripts/ci-timing.sh summary "Speech engine"
+
+  engine-compute:
+    name: AI engine
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start timing
+        run: bash scripts/ci-timing.sh start
+
+      - name: AI engine (llama.cpp)
+        uses: ./.github/actions/engine
+        with:
+          name: compute
+          hash: ${{ hashFiles('scripts/build-compute.sh', 'scripts/patch-engine.sh', 'native/compute/**') }}
+          path: .compute-cache
+          build: bash scripts/build-compute.sh .compute-cache
+          ndk-version: ${{ env.NDK_VERSION }}
+
+      - name: Gate the AI engine
+        run: |
+          bash scripts/check-elf-align.sh .compute-cache/libmesa_compute.so
+          bash scripts/ci-timing.sh mark "engine and gates"
+
+      - name: Timing summary
+        if: always()
+        run: bash scripts/ci-timing.sh summary "AI engine"
+
+  engine-checks:
+    name: Engine checks
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start timing
+        run: bash scripts/ci-timing.sh start
+
+      - name: Run speech synthesis and the AI worker for real
+        uses: ./.github/actions/engine
+        with:
+          name: checks
+          hash: ${{ hashFiles('scripts/check-engines.sh', 'scripts/check-worker.py', 'scripts/patch-engine.sh', 'native/compute/main.cpp', 'scripts/build-compute.sh', 'crates/mesa-runtime/src/tts/mod.rs') }}
+          path: .engine-checks
+          build: |
+            bash scripts/check-engines.sh speech &
+            speech=$!
+            status=0
+            bash scripts/check-engines.sh model || status=1
+            wait "$speech" || status=1
+            (( status == 0 ))
+            mkdir -p .engine-checks
+            date -u > .engine-checks/verified
+
+      - name: Timing summary
+        if: always()
+        run: bash scripts/ci-timing.sh summary "Engine checks"
+
   package:
     name: Package APK
     # Runs only when every lane above succeeded (default `needs` semantics),
@@ -346,18 +459,20 @@ jobs:
       - ndk-checks
       - web-bundle
       - native-payload
+      - engine-speech
+      - engine-compute
+      - engine-checks
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     outputs:
       version_code: ${{ steps.version.outputs.code }}
       version_name: ${{ steps.version.outputs.name }}
       release_tag: ${{ steps.version.outputs.tag }}
     env:
       HAS_KEYSTORE: ${{ secrets.MESA_KEYSTORE_B64 != '' }}
-      # Authorized only on the release merge into main, after all six gates.
-      ASSISTANT_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Mesa v5.2.94 (#4)') }}
-      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Mesa v5.2.94 (#4)')) }}
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -372,14 +487,7 @@ jobs:
         run: |
           # Monotonic across runs: the run number only ever grows.
           CODE=$((1000 + GITHUB_RUN_NUMBER))
-          if [[ "$ASSISTANT_RELEASE" == true ]]; then
-            NAME=5.2.94
-            TAG="v$NAME"
-            # Never replace assets of an unrelated existing tag.
-            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-              test "$(git rev-list -1 "$TAG")" = "$GITHUB_SHA" || exit 1
-            fi
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             NAME="${GITHUB_REF#refs/tags/v}"
             TAG="$GITHUB_REF_NAME"
           else
@@ -464,6 +572,31 @@ jobs:
           rust-version: ${{ env.RUST_VERSION }}
           ndk-version: ${{ env.NDK_VERSION }}
 
+      # ---- engines: stored by the lanes above, so this only copies them
+      - name: Speech engine
+        uses: ./.github/actions/engine
+        with:
+          name: speech
+          hash: ${{ hashFiles('scripts/build-speech.sh', 'scripts/check-speech.py', 'native/speech/**') }}
+          path: .speech-cache
+          build: bash scripts/build-speech.sh .speech-cache
+          ndk-version: ${{ env.NDK_VERSION }}
+
+      - name: AI engine
+        uses: ./.github/actions/engine
+        with:
+          name: compute
+          hash: ${{ hashFiles('scripts/build-compute.sh', 'scripts/patch-engine.sh', 'native/compute/**') }}
+          path: .compute-cache
+          build: bash scripts/build-compute.sh .compute-cache
+          ndk-version: ${{ env.NDK_VERSION }}
+
+      - name: Place engines
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp .speech-cache/*.so .compute-cache/libmesa_compute.so \
+            android/app/src/main/jniLibs/arm64-v8a/
+
       - name: Record payload sources
         run: |
           {
@@ -491,13 +624,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Android SDK and NDK
-        uses: ./.github/actions/android-sdk
-        with:
-          ndk-version: ${{ env.NDK_VERSION }}
-          need-platform: "false"
-          need-build-tools: "false"
 
       - name: Set up Gradle 8.14.3
         uses: gradle/actions/setup-gradle@v4
@@ -596,20 +722,6 @@ jobs:
             echo "mesa-version-name: $MESA_VERSION_NAME"
             echo "commit: $GITHUB_SHA"
             echo
-            if [[ "$ASSISTANT_RELEASE" == true ]]; then
-              echo "### Mesa Assistant"
-              echo
-              echo "- In Planner, open **Screen capture** to use Android screen sharing or Shizuku. Compatible vision models can see the latest frame. Text models can use an optional local vision reader."
-              echo "- Open YouTube history, subscriptions, searches and channel handles directly in Act mode."
-              echo "- For English speech, Mesa now requests access to the Qualcomm FastRPC library and reports the failing stage and error code. After a failure, it switches to CPU and skips repeated NPU startup attempts."
-              echo
-              echo "### Test speech on your phone"
-              echo
-              echo "Stop the Assistant and open **Planner → Voice & safety**. Install the English and NPU packs if needed, then tap **Test NPU**. The offline test compares startup and recognition times on the same sample without opening the microphone."
-              echo
-              echo "NPU support and speed depend on the phone and firmware. These timings cover English speech only."
-              echo
-            fi
             PREV="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)"
             if [[ -n "$PREV" ]]; then
               git log --oneline -n 30 "$PREV..$GITHUB_SHA"

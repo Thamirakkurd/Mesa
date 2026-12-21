@@ -18,5 +18,9 @@ keystore.properties
 
 node_modules/
 
-# Cached PRoot/talloc build outputs (CI only).
+# Compiled engines (CI only).
 .proot-cache/
+.speech-cache/
+.compute-cache/
+.engine-checks/
+payload/

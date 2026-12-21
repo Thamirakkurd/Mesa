@@ -1,10 +1,10 @@
 name: Native ARM64 payload
 description: >-
-  Build libmesa_daemon.so (arm64-v8a, 16 KB pages) and the PRoot libraries,
-  gate their ELF alignment and JNI symbols, stage them into
-  android/app/src/main/jniLibs and stamp a provenance-checked copy under
-  payload/native. Runs in the native-payload lane and, on an artifact-service
-  failure, directly inside the package job.
+  Collect the speech engine, AI engine and PRoot libraries, build
+  libmesa_daemon.so (arm64-v8a, 16 KB pages), gate ELF alignment and JNI symbols,
+  stage everything into android/app/src/main/jniLibs and stamp a
+  provenance-checked copy under payload/native. Runs in the native-payload lane
+  and, on an artifact-service failure, directly inside the package job.
 inputs:
   rust-version:
     description: Pinned Rust toolchain
@@ -16,26 +16,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Check previous local engine smoke tests
-      uses: actions/cache@v4
-      id: checked
-      with:
-        path: .engine-checks
-        key: engine-test-${{ hashFiles('scripts/check-engines.sh', 'scripts/check-worker.py', 'native/compute/**', 'scripts/build-compute.sh', 'crates/mesa-runtime/src/tts/mod.rs', 'crates/mesa-runtime/src/local_llm/native.rs') }}
-
-    - name: Check speech synthesis, CPU inference and warm reuse
-      if: steps.checked.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        bash scripts/check-engines.sh speech &
-        speech=$!
-        status=0
-        bash scripts/check-engines.sh model || status=1
-        wait "$speech" || status=1
-        if (( status )); then exit 1; fi
-        mkdir -p .engine-checks
-        touch .engine-checks/verified
-
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@master
       with:
@@ -55,41 +35,14 @@ runs:
         need-platform: "false"
         need-build-tools: "false"
 
-    - name: Cache tested Android English recognizer
-      id: speech-cache
-      uses: actions/cache@v4
+    - name: PRoot (16 KB)
+      uses: ./.github/actions/engine
       with:
-        path: .speech-cache
-        key: speech-${{ hashFiles('scripts/build-speech.sh', 'scripts/check-speech.py', 'native/speech/**') }}-ndk-${{ inputs.ndk-version }}
-
-    - name: Build sherpa-onnx and verify Nemotron streaming
-      if: steps.speech-cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: bash scripts/build-speech.sh .speech-cache
-
-    - name: Cache Android inference worker
-      id: compute-cache
-      uses: actions/cache@v4
-      with:
-        path: .compute-cache
-        key: compute-${{ hashFiles('scripts/build-compute.sh', 'native/compute/**') }}-ndk-${{ inputs.ndk-version }}
-
-    - name: Build Android inference worker
-      if: steps.compute-cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: bash scripts/build-compute.sh .compute-cache
-
-    - name: Cache PRoot build
-      id: proot-cache
-      uses: actions/cache@v4
-      with:
+        name: proot
+        hash: ${{ hashFiles('scripts/build-proot.sh', 'scripts/audit-proot-pagesize.sh', 'scripts/proot-pins.env') }}
         path: .proot-cache
-        key: proot-${{ hashFiles('scripts/build-proot.sh', 'scripts/audit-proot-pagesize.sh', 'scripts/proot-pins.env') }}-ndk-${{ inputs.ndk-version }}
-
-    - name: Build PRoot (16 KB)
-      if: steps.proot-cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: bash scripts/build-proot.sh .proot-cache
+        build: bash scripts/build-proot.sh .proot-cache
+        ndk-version: ${{ inputs.ndk-version }}
 
     - name: Set up cargo-binstall
       uses: cargo-bins/cargo-binstall@main
@@ -113,28 +66,20 @@ runs:
           build --release -p mesa-runtime --lib
         bash scripts/ci-timing.sh mark "native: cargo ndk build"
 
-    - name: Stage PRoot binaries and gate the native payload
+    - name: Stage and gate the native payload
       shell: bash
       run: |
-        cp .speech-cache/*.so .compute-cache/libmesa_compute.so .proot-cache/libproot.so .proot-cache/libproot_loader.so \
-          android/app/src/main/jniLibs/arm64-v8a/
+        libs=android/app/src/main/jniLibs/arm64-v8a
+        cp .proot-cache/libproot.so .proot-cache/libproot_loader.so "$libs/"
         bash scripts/check-elf-align.sh \
-          android/app/src/main/jniLibs/arm64-v8a/libmesa_speech.so \
-          android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \
-          android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
-          android/app/src/main/jniLibs/arm64-v8a/libproot.so \
-          android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so
-        bash scripts/check-jni-symbols.sh \
-          android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so
-        bash scripts/check-jni-symbols.sh \
-          android/app/src/main/jniLibs/arm64-v8a/libmesa_speech.so \
-          android/app/src/main/java/com/thamir/mesa/SpeechNative.kt
+          "$libs"/{libmesa_daemon,libproot,libproot_loader}.so
+        bash scripts/check-jni-symbols.sh "$libs/libmesa_daemon.so"
+        # Stripped here, so packaging needs no NDK. JNI symbols are exported and stay.
+        "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+          --strip-unneeded "$libs/libmesa_daemon.so"
+        bash scripts/check-jni-symbols.sh "$libs/libmesa_daemon.so"
         rm -rf payload/native
         mkdir -p payload/native/arm64-v8a
-        cp .speech-cache/*.so android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \
-          android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
-          android/app/src/main/jniLibs/arm64-v8a/libproot.so \
-          android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so \
-          payload/native/arm64-v8a/
+        cp "$libs"/{libmesa_daemon,libproot,libproot_loader}.so payload/native/arm64-v8a/
         bash scripts/payload-manifest.sh write payload/native native
         bash scripts/ci-timing.sh mark "native: stage and gate"

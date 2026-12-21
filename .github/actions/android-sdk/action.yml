@@ -5,7 +5,7 @@ description: >-
   directories.
 inputs:
   ndk-version:
-    description: Pinned NDK version (must match android/app/build.gradle.kts)
+    description: Pinned NDK version
     required: true
   platform:
     description: Android platform API level

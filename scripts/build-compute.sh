@@ -37,6 +37,7 @@ sed -i 's/^static cl_program build_program_from_source_ex(/static cl_program mes
 sed -i '/^static cl_program build_program_from_source(/i #include "mesa-opencl-cache.h"' "$dir/ggml-opencl.cpp"
 grep -q '^static cl_program mesa_build_program_from_source_raw(' "$dir/ggml-opencl.cpp"
 grep -q '^#include "mesa-opencl-cache.h"$' "$dir/ggml-opencl.cpp"
+bash scripts/patch-engine.sh "$work/llama"
 cmake -G Ninja -S native/compute -B "$work/build" \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static \

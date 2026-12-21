@@ -5,6 +5,7 @@
 //! the UI and the live voice backends.
 
 pub mod commands;
+pub mod compact;
 pub mod draw;
 pub mod intents;
 pub mod memory;
@@ -48,6 +49,9 @@ pub struct ElementNode {
     pub focused: bool,
     /// Android `password="true"` attribute.
     pub password: bool,
+    /// Whether a switch, checkbox or radio button is on.
+    pub checked: bool,
+    pub scrollable: bool,
     pub cx: i32,
     pub cy: i32,
     pub width: i32,

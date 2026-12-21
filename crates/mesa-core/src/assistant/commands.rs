@@ -172,13 +172,21 @@ fn normalize_key(raw: &str) -> Option<&'static str> {
 /// Split an argument string into whitespace-separated tokens, honouring
 /// double-quoted spans with `\"`, `\\`, `\n` and `\t` escapes.
 pub fn tokenize(raw: &str) -> Result<Vec<String>, String> {
+    Ok(scan(raw)?.into_iter().map(|(token, _)| token).collect())
+}
+
+/// As [`tokenize`], also reporting which tokens started with a quote, so typed
+/// text such as `"#sale"` or `"42"` is never mistaken for an element.
+fn scan(raw: &str) -> Result<Vec<(String, bool)>, String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
+    let mut quoted = false;
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
         match c {
             '"' => {
+                quoted |= !in_token;
                 in_token = true;
                 loop {
                     match chars.next() {
@@ -201,8 +209,9 @@ pub fn tokenize(raw: &str) -> Result<Vec<String>, String> {
             }
             c if c.is_whitespace() => {
                 if in_token {
-                    tokens.push(std::mem::take(&mut current));
+                    tokens.push((std::mem::take(&mut current), quoted));
                     in_token = false;
+                    quoted = false;
                 }
             }
             c => {
@@ -212,7 +221,7 @@ pub fn tokenize(raw: &str) -> Result<Vec<String>, String> {
         }
     }
     if in_token {
-        tokens.push(current);
+        tokens.push((current, quoted));
     }
     Ok(tokens)
 }
@@ -250,6 +259,26 @@ fn capped(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// `#7` or a bare `7`, as written for one listed element.
+fn element_index(raw: &str) -> Option<u32> {
+    let digits = raw.strip_prefix('#').unwrap_or(raw);
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// `scroll down` and friends, as a drag across the middle of the screen.
+fn scroll_direction(raw: &str, width: i32, height: i32) -> Option<AssistantCmd> {
+    let (x, y, dx, dy) = match raw.to_ascii_lowercase().as_str() {
+        "down" => (width / 2, height * 7 / 10, 0, height * 9 / 20),
+        "up" => (width / 2, height * 3 / 10, 0, -(height * 9 / 20)),
+        "right" => (width * 4 / 5, height / 2, width * 3 / 5, 0),
+        "left" => (width / 5, height / 2, -(width * 3 / 5), 0),
+        _ => return None,
+    };
+    Some(AssistantCmd::Scroll { x, y, dx, dy })
+}
+
 /// Parse one line. Blank lines and comments yield `Ok(None)`.
 pub fn parse_command_line(
     raw: &str,
@@ -264,7 +293,9 @@ pub fn parse_command_line(
     if width <= 0 || height <= 0 {
         return Err(format!("invalid screen size {width}x{height}"));
     }
-    let tokens = tokenize(line)?;
+    let scanned = scan(line)?;
+    let first_quoted = scanned.get(1).is_some_and(|(_, quoted)| *quoted);
+    let tokens: Vec<String> = scanned.into_iter().map(|(token, _)| token).collect();
     let Some(verb) = tokens.first() else {
         return Ok(None);
     };
@@ -285,6 +316,10 @@ pub fn parse_command_line(
             (Some(x), Some(y)) => AssistantCmd::Tap {
                 x: coord(x, width, space)?,
                 y: coord(y, height, space)?,
+            },
+            // Small models often drop the `#`; one number can only be an item.
+            (Some(only), None) if element_index(only).is_some() => AssistantCmd::TapElement {
+                index: element_index(only).unwrap_or_default(),
             },
             _ => return Err("tap needs coordinates, #N or @\"target\"".to_owned()),
         },
@@ -314,6 +349,8 @@ pub fn parse_command_line(
             y2: coord(arg(3).ok_or("swipe needs y2")?, height, space)?,
             duration_ms: number(arg(4), 350, 100, 5000, "duration")?,
         },
+        "scroll" if args.len() == 1 => scroll_direction(&args[0], width, height)
+            .ok_or("scroll needs a direction or coordinates")?,
         "scroll" => AssistantCmd::Scroll {
             x: coord(arg(0).ok_or("scroll needs x")?, width, space)?,
             y: coord(arg(1).ok_or("scroll needs y")?, height, space)?,
@@ -328,16 +365,11 @@ pub fn parse_command_line(
                 .map_err(|_| "invalid dy".to_owned())?
                 .unwrap_or(0),
         },
-        "type" | "input" => match arg(0) {
-            Some(first) if first.starts_with('#') => {
-                let index = first[1..]
-                    .parse()
-                    .map_err(|_| format!("invalid element {first:?}"))?;
-                AssistantCmd::TypeElement {
-                    index,
-                    text: args[1..].join(" "),
-                }
-            }
+        "type" | "input" => match arg(0).filter(|_| !first_quoted && args.len() > 1) {
+            Some(first) if element_index(first).is_some() => AssistantCmd::TypeElement {
+                index: element_index(first).unwrap_or_default(),
+                text: args[1..].join(" "),
+            },
             _ => AssistantCmd::TypeText {
                 text: args.join(" "),
             },
@@ -425,6 +457,47 @@ mod tests {
                 target: "Send button".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn bare_numbers_name_elements_but_quoted_text_never_does() {
+        assert_eq!(parse("tap 12"), Some(AssistantCmd::TapElement { index: 12 }));
+        for line in ["type 7 \"hi you\"", "type #7 \"hi you\""] {
+            assert_eq!(
+                parse(line),
+                Some(AssistantCmd::TypeElement {
+                    index: 7,
+                    text: "hi you".to_owned()
+                })
+            );
+        }
+        for text in ["#sale", "42", "#1 fan", "42 km"] {
+            assert_eq!(
+                parse(&format!("type \"{text}\"")),
+                Some(AssistantCmd::TypeText {
+                    text: text.to_owned()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_directions_stay_on_the_screen() {
+        for (word, sign_x, sign_y) in [
+            ("down", 0, 1),
+            ("up", 0, -1),
+            ("right", 1, 0),
+            ("left", -1, 0),
+        ] {
+            let Some(AssistantCmd::Scroll { x, y, dx, dy }) = parse(&format!("scroll {word}"))
+            else {
+                panic!("{word} is a scroll");
+            };
+            assert_eq!((dx.signum(), dy.signum()), (sign_x, sign_y), "{word}");
+            assert!((0..1080).contains(&(x - dx)), "{word}");
+            assert!((0..2400).contains(&(y - dy)), "{word}");
+        }
+        assert!(parse_command_line("scroll sideways", 1080, 2400, CoordSpace::Pixels).is_err());
     }
 
     #[test]

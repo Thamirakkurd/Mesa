@@ -237,12 +237,108 @@ pub const BACKS_OUT: [&str; 13] = [
     "ڕەتکردنەوە",
 ];
 
+/// Split a label or resource id into lowercase words with a space around each:
+/// `id/sendButton` becomes ` id send button `.
+fn words(text: &str) -> String {
+    let mut spaced = String::with_capacity(text.len() + 8);
+    let mut previous_lower = false;
+    for c in text.chars().filter(|c| !is_format_char(*c)) {
+        if c.is_uppercase() && previous_lower {
+            spaced.push(' ');
+        }
+        previous_lower = c.is_lowercase();
+        spaced.push(if c.is_alphanumeric() { c } else { ' ' });
+    }
+    let mut out = String::from(" ");
+    for word in spaced.to_lowercase().split_whitespace() {
+        out.push_str(word);
+        out.push(' ');
+    }
+    out
+}
+
+/// Find a listed term in `text`.
+///
+/// English terms match whole words, so "Information" is not "format" and
+/// "Shopping" is not "pin". Arabic and Kurdish attach prefixes and endings to a
+/// word, so those terms still match anywhere.
 fn matches_any(text: &str, terms: &[&str]) -> Option<String> {
     let normalized = normalize_for_match(text);
+    let words = words(text);
     terms
         .iter()
-        .find(|term| normalized.contains(&normalize_for_match(term)))
+        .find(|term| {
+            if term.is_ascii() {
+                words.contains(&format!(" {term} "))
+            } else {
+                normalized.contains(&normalize_for_match(term))
+            }
+        })
         .map(|term| (*term).to_owned())
+}
+
+/// As [`matches_any`], also finding longer words inside run-together ids such as
+/// `newpassword`. Missing a secret field is worse than asking once too often.
+fn matches_secret(text: &str) -> Option<String> {
+    matches_any(text, &SENSITIVE_FIELD_TERMS).or_else(|| {
+        let normalized = normalize_for_match(text);
+        SENSITIVE_FIELD_TERMS
+            .iter()
+            .find(|term| term.len() >= 6 && normalized.contains(*term))
+            .map(|term| (*term).to_owned())
+    })
+}
+
+/// The risky word on a button, if its label names a risky action.
+///
+/// A long label is content, such as a video title, unless it starts with the
+/// action itself ("Pay 50 dollars to ...").
+fn risky_label(label: &str) -> Option<String> {
+    let term = matches_any(label, &RISKY_ACTION_TERMS)?;
+    let words = words(label);
+    let long = words.split_whitespace().count() > 8;
+    (!long || !term.is_ascii() || words.starts_with(&format!(" {term} "))).then_some(term)
+}
+
+/// The risky action behind an element, judged by what the user can read.
+///
+/// Developer ids only count when the visible label says nothing useful: a feed
+/// row with the id `post_title` is not a Post button, but an unnamed icon with
+/// the id `send` is a Send button.
+fn risky_element(el: &ElementNode) -> Option<String> {
+    const VAGUE: [&str; 8] = [
+        "ok", "yes", "continue", "next", "done", "proceed", "go", "agree",
+    ];
+    let visible = [&el.text, &el.content_desc, &el.hint];
+    if let Some(term) = visible.iter().find_map(|label| risky_label(label)) {
+        return Some(term);
+    }
+    let vague = visible.iter().all(|label| {
+        let normalized = normalize_for_match(label);
+        normalized.is_empty() || VAGUE.contains(&normalized.as_str())
+    });
+    let id = el.resource_id.rsplit('/').next().unwrap_or_default();
+    vague.then(|| risky_label(id)).flatten()
+}
+
+/// Whether Enter in this field looks something up instead of sending it.
+fn is_search_field(el: &ElementNode) -> bool {
+    const TERMS: [&str; 9] = [
+        "search",
+        "find",
+        "url",
+        "address bar",
+        "omnibox",
+        "query",
+        "بحث",
+        "گەڕان",
+        "لێگەڕین",
+    ];
+    el.role.to_ascii_lowercase().contains("search")
+        || el
+            .labels()
+            .iter()
+            .any(|label| matches_any(label, &TERMS).is_some())
 }
 
 fn matches_any_exact(text: &str, terms: &[&str]) -> Option<String> {
@@ -277,7 +373,7 @@ pub fn fast_name_ok(label: &str) -> bool {
     if matches_any(label, &RISKY_ACTION_TERMS).is_some() {
         return false;
     }
-    matches_any(label, &SENSITIVE_FIELD_TERMS).is_none()
+    matches_secret(label).is_none()
 }
 
 fn is_plain_single_line(text: &str) -> bool {
@@ -296,7 +392,7 @@ fn is_credential_target(el: &ElementNode) -> Option<String> {
     }
     el.labels()
         .iter()
-        .find_map(|label| matches_any(label, &SENSITIVE_FIELD_TERMS))
+        .find_map(|label| matches_secret(label))
         .map(|term| format!("sensitive field ({term})"))
 }
 
@@ -336,30 +432,32 @@ fn floor(
         }
     }
     if let AssistantCmd::PressKey { key } = cmd {
-        if key == "ENTER" && focused.map(|el| el.is_text_input()).unwrap_or(true) {
+        let submits = focused.is_none_or(|el| el.is_text_input() && !is_search_field(el));
+        if key == "ENTER" && submits {
             return Some(("submits a text field".to_owned(), false));
+        }
+    }
+    if let (AssistantCmd::TypeText { .. }, Some(el)) = (cmd, focused) {
+        if let Some(reason) = is_credential_target(el) {
+            return Some((reason, true));
         }
     }
     if let Some(el) = target {
         if let Some(reason) = is_credential_target(el) {
             return Some((reason, true));
         }
-        let backout = el
-            .labels()
+        // Leaving a dialog is always safe, whatever the dialog is about.
+        let backs_out = [&el.text, &el.content_desc]
             .iter()
             .any(|label| matches_any_exact(label, &BACKS_OUT).is_some());
-        if !backout {
-            if let Some(term) = el
-                .labels()
-                .iter()
-                .find_map(|label| matches_any(label, &RISKY_ACTION_TERMS))
-            {
+        if !backs_out {
+            if let Some(term) = risky_element(el) {
                 return Some((format!("risky action ({term})"), false));
             }
-        }
-        // Dialog context is risky regardless of the button label.
-        if let Some(term) = matches_any(&el.dialog_text, &RISKY_ACTION_TERMS) {
-            return Some((format!("risky dialog ({term})"), false));
+            // Dialog context is risky regardless of the button label.
+            if let Some(term) = matches_any(&el.dialog_text, &RISKY_ACTION_TERMS) {
+                return Some((format!("risky dialog ({term})"), false));
+            }
         }
     }
     if let AssistantCmd::Open { target } = cmd {
@@ -655,6 +753,93 @@ mod tests {
             true,
         );
         assert_eq!(enter.action, SafetyAction::Allow);
+    }
+
+    fn tap(el: &ElementNode) -> SafetyAction {
+        assess_command(&AssistantCmd::TapElement { index: 1 }, Some(el), None, true).action
+    }
+
+    #[test]
+    fn risky_words_must_be_whole_words() {
+        for label in [
+            "Information",
+            "Shopping",
+            "Pinterest",
+            "Recordings",
+            "Automatically adjust",
+            "Comments",
+            "Border style",
+        ] {
+            assert_eq!(tap(&node("Button", label)), SafetyAction::Allow, "{label}");
+        }
+        for label in [
+            "Send",
+            "Send message",
+            "Post",
+            "Pay $20",
+            "Log out",
+            "إرسال الرسالة",
+        ] {
+            assert_eq!(
+                tap(&node("Button", label)),
+                SafetyAction::Confirm,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn content_is_not_a_button_unless_it_starts_with_the_action() {
+        let title = "How I learned to order food in Kurdish in only ten days";
+        assert_eq!(tap(&node("ViewGroup", title)), SafetyAction::Allow);
+        let pay = "Pay 50.00 dollars to John Smith with the Visa card on file";
+        assert_eq!(tap(&node("Button", pay)), SafetyAction::Confirm);
+    }
+
+    #[test]
+    fn ids_decide_only_when_nothing_is_readable() {
+        let mut row = node("TextView", "Morning news");
+        row.resource_id = "com.app:id/post_title".to_owned();
+        assert_eq!(tap(&row), SafetyAction::Allow);
+        for text in ["", "OK"] {
+            let mut icon = node("ImageButton", text);
+            icon.resource_id = "com.whatsapp:id/sendButton".to_owned();
+            assert_eq!(tap(&icon), SafetyAction::Confirm, "{text:?}");
+        }
+        let mut secret = node("EditText", "");
+        secret.resource_id = "com.app:id/newpassword".to_owned();
+        assert_eq!(tap(&secret), SafetyAction::Confirm);
+    }
+
+    #[test]
+    fn enter_searches_freely_but_asks_before_sending() {
+        let enter = AssistantCmd::PressKey {
+            key: "ENTER".to_owned(),
+        };
+        let ask =
+            |label: &str| assess_command(&enter, None, Some(&node("EditText", label)), true).action;
+        assert_eq!(ask("Search YouTube"), SafetyAction::Allow);
+        assert_eq!(ask("Message"), SafetyAction::Confirm);
+    }
+
+    #[test]
+    fn typing_into_a_focused_secret_field_always_asks() {
+        let mut field = node("EditText", "");
+        field.password = true;
+        let typed = AssistantCmd::TypeText {
+            text: "abc".to_owned(),
+        };
+        for enabled in [true, false] {
+            let verdict = assess_command(&typed, None, Some(&field), enabled);
+            assert_eq!(verdict.action, SafetyAction::Confirm);
+        }
+    }
+
+    #[test]
+    fn leaving_a_risky_dialog_never_asks() {
+        let mut cancel = node("Button", "Cancel");
+        cancel.dialog_text = "Delete 3 photos?".to_owned();
+        assert_eq!(tap(&cancel), SafetyAction::Allow);
     }
 
     #[test]

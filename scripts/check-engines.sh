@@ -46,6 +46,7 @@ test_worker() {
     mkdir "$work/llama"
     curl -fsSL --retry 3 "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/$revision" |
         tar -xz --strip-components=1 -C "$work/llama"
+    bash scripts/patch-engine.sh "$work/llama"
     # A tiny model from the upstream inference test suite.
     fetch https://huggingface.co/ggml-org/models-moved/resolve/main/tinyllamas/stories260K.gguf \
         fixture.gguf 270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d

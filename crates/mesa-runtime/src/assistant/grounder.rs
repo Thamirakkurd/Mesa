@@ -34,6 +34,8 @@ pub fn ui_element_to_node(element: &UiElement, index: u32, dialog_text: &str) ->
         enabled: element.enabled,
         focused: element.focused,
         password: element.password,
+        checked: element.checked,
+        scrollable: element.scrollable,
         cx: (left + right) / 2,
         cy: (top + bottom) / 2,
         width: (right - left).max(0),
@@ -304,6 +306,25 @@ impl Grounder {
         self.elements.iter().find(|el| el.index == index)
     }
 
+    /// The control that would receive typed text.
+    pub fn focused(&self) -> Option<&ElementNode> {
+        self.elements
+            .iter()
+            .find(|el| el.focused && (el.is_text_input() || el.password))
+            .or_else(|| self.elements.iter().find(|el| el.focused))
+    }
+
+    /// The smallest named or clickable control under a point.
+    pub fn at_point(&self, x: i32, y: i32) -> Option<&ElementNode> {
+        self.elements
+            .iter()
+            .filter(|el| el.clickable || el.password || !el.labels().is_empty())
+            .filter(|el| {
+                (el.cx - x).abs() * 2 <= el.width && (el.cy - y).abs() * 2 <= el.height
+            })
+            .min_by_key(|el| i64::from(el.width) * i64::from(el.height))
+    }
+
     /// Resolve `@"target"` fuzzy-first, then by ref id.
     pub fn by_target(&self, target: &str) -> Option<ElementNode> {
         if let Some(element) = self.elements.iter().find(|el| el.ref_id == target) {
@@ -525,6 +546,22 @@ mod tests {
         assert!(match_confident("create video", &elements).is_none());
         assert!(match_confident("video", &elements).is_none());
         assert!(match_confident("second button", &elements).is_none());
+    }
+
+    #[test]
+    fn a_point_resolves_to_the_smallest_control_under_it() {
+        let mut row = node(1, "ViewGroup", "Chat with Ann", 500, 500);
+        row.width = 1000;
+        row.height = 300;
+        let send = node(2, "Button", "Send", 900, 500);
+        let mut field = node(3, "EditText", "Message", 300, 900);
+        field.focused = true;
+        let mut grounder = Grounder::new();
+        grounder.update("a/.B", vec![row, send, field]);
+        assert_eq!(grounder.at_point(905, 505).map(|el| el.index), Some(2));
+        assert_eq!(grounder.at_point(200, 450).map(|el| el.index), Some(1));
+        assert_eq!(grounder.at_point(5, 2000).map(|el| el.index), None);
+        assert_eq!(grounder.focused().map(|el| el.index), Some(3));
     }
 
     #[test]
