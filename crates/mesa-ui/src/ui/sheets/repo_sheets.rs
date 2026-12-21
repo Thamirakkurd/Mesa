@@ -251,11 +251,38 @@ pub fn ReleaseSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
     }
 }
 
+/// True when the last pull failed because the project folder has no `.git`.
+fn missing_git_repo(result: Option<&GitResult>) -> bool {
+    result.is_some_and(|result| {
+        result.op == "pull"
+            && !result.ok
+            && result.output.to_lowercase().contains("not a git repository")
+    })
+}
+
 /// Pull the active project, or clone a repository into a new project.
 #[component]
 pub fn GetCodeSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
-    let project_id = app.read().active_project_id.clone().unwrap_or_default();
-    let name = app.read().active_project_name();
+    let (project_id, name, git_remote) = {
+        let model = app.read();
+        let active = model.active_project_id.as_deref();
+        let project = model
+            .projects
+            .iter()
+            .find(|project| Some(project.id.as_str()) == active);
+        match project {
+            Some(project) => (
+                project.id.clone(),
+                project.name.clone(),
+                project.git_remote.trim().to_owned(),
+            ),
+            None => (
+                active.unwrap_or_default().to_owned(),
+                model.active_project_name(),
+                String::new(),
+            ),
+        }
+    };
     let repos = app.read().github_repos.clone();
     let has_pat = app.read().has_git_pat;
     let mut url = use_signal(String::new);
@@ -264,8 +291,12 @@ pub fn GetCodeSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
             bridge::send_body(ClientBody::ListGitHubRepos);
         }
     });
-    let done = outcome(app, &["pull"]);
+    let done = outcome(app, &["pull", "clone"]);
+    let needs_clone = missing_git_repo(done.as_ref());
     let can_clone = !url.read().trim().is_empty();
+    let pull_id = project_id.clone();
+    let clone_id = project_id.clone();
+    let remote_url = git_remote.clone();
     rsx! {
         Sheet {
             title: "Get code".to_owned(),
@@ -277,11 +308,36 @@ pub fn GetCodeSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                         label: format!("Pull latest into {name}"),
                         sub: "Fast-forward from its remote".to_owned(),
                         end: RowEnd::Chevron,
-                        on_tap: move |_| send_git(&project_id, GitOp::Pull),
+                        on_tap: move |_| send_git(&pull_id, GitOp::Pull),
+                    }
+                    if needs_clone && !git_remote.is_empty() {
+                        Row {
+                            label: format!("Download {name} from remote"),
+                            sub: git_remote.clone(),
+                            end: RowEnd::Chevron,
+                            on_tap: move |_| {
+                                send_git(
+                                    &clone_id,
+                                    GitOp::Clone {
+                                        url: remote_url.clone(),
+                                    },
+                                );
+                            },
+                        }
                     }
                 }
                 if let Some(result) = done {
-                    GroupNote { text: if result.ok { "Up to date.".to_owned() } else { "Failed.".to_owned() } }
+                    GroupNote {
+                        text: if result.ok {
+                            if result.op == "clone" {
+                                "Downloaded.".to_owned()
+                            } else {
+                                "Up to date.".to_owned()
+                            }
+                        } else {
+                            "Failed.".to_owned()
+                        },
+                    }
                     pre { class: "git-output", "{result.output}" }
                 }
             }
@@ -377,5 +433,28 @@ mod tests {
         assert!(valid_tag("v1.0.0"));
         assert!(!valid_tag("v 1"));
         assert!(!valid_tag(""));
+    }
+
+    #[test]
+    fn detects_missing_git_repo_after_pull() {
+        let missing = GitResult {
+            op: "pull".to_owned(),
+            ok: false,
+            output: "fatal: not a git repository (or any of the parent directories): .git"
+                .to_owned(),
+            has_pat: true,
+        };
+        assert!(missing_git_repo(Some(&missing)));
+        let ok = GitResult {
+            ok: true,
+            ..missing.clone()
+        };
+        assert!(!missing_git_repo(Some(&ok)));
+        let clone_fail = GitResult {
+            op: "clone".to_owned(),
+            ..missing
+        };
+        assert!(!missing_git_repo(Some(&clone_fail)));
+        assert!(!missing_git_repo(None));
     }
 }

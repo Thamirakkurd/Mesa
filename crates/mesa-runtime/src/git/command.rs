@@ -47,9 +47,13 @@ fn git_argv(op: &GitOp) -> String {
         // Full clone: complete history and the repository's current branch.
         // Cloned beside Mesa's hidden `.mesa/` folder (attachments may
         // already live there), so the target never has to be empty.
+        // Pin `core.hooksPath=/dev/null` on both `clone` and `reset` so a
+        // remote's config or hooks can never execute during initial checkout.
         GitOp::Clone { url } => format!(
-            "git clone --no-checkout -- {} .mesa-clone && mv .mesa-clone/.git .git && \
-             rm -rf .mesa-clone && git reset -q --hard",
+            "if [ -d .git ]; then echo 'Already a Git repository.' >&2; exit 1; fi; \
+             rm -rf .mesa-clone && git -c core.hooksPath=/dev/null clone --no-checkout -- {} \
+             .mesa-clone && mv .mesa-clone/.git .git && rm -rf .mesa-clone && \
+             git -c core.hooksPath=/dev/null reset -q --hard",
             shell_quote(url)
         ),
         // Existing files become the first commit so worktrees see them;
@@ -91,6 +95,11 @@ pub fn valid_tag_name(name: &str) -> bool {
         && !name.contains("..")
         && !name.ends_with('/')
         && !name.ends_with(".lock")
+}
+
+/// Arguments appended to the shell exec plan so the guest shell runs `script`.
+fn shell_args(script: &str) -> [&str; 2] {
+    ["-c", script]
 }
 
 /// Build a script whose final line reports the real git exit code in-band.
@@ -218,15 +227,7 @@ pub fn run_git(
     };
     let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
     let script = script_for(&op);
-    // A clone runs the remote's config and hooks for the first time, so its
-    // hooks path is pinned to /dev/null.
-    let hooks = matches!(op, GitOp::Clone { .. }).then_some("core.hooksPath=/dev/null");
-    let mut args: Vec<&str> = Vec::new();
-    if let Some(hooks) = hooks {
-        args.extend(["-c", hooks]);
-    }
-    args.extend(["-c", &script]);
-    let mut command = plan.into_std_command(&args);
+    let mut command = plan.into_std_command(&shell_args(&script));
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.env("GIT_AUTHOR_NAME", "Mesa");
     command.env("GIT_AUTHOR_EMAIL", "mesa@localhost");
@@ -280,7 +281,7 @@ mod tests {
 
     use super::{
         basic_header, git_argv, git_auth_env_value, needs_network_auth, redact_secrets,
-        repo_name_from_url, script_for, valid_tag_name, ENSURE_GIT,
+        repo_name_from_url, script_for, shell_args, valid_tag_name, ENSURE_GIT,
     };
     use crate::util::shell::shell_quote;
 
@@ -297,8 +298,10 @@ mod tests {
             git_argv(&GitOp::Clone {
                 url: "https://x/y".into(),
             }),
-            "git clone --no-checkout -- 'https://x/y' .mesa-clone && mv .mesa-clone/.git .git && \
-             rm -rf .mesa-clone && git reset -q --hard"
+            "if [ -d .git ]; then echo 'Already a Git repository.' >&2; exit 1; fi; \
+             rm -rf .mesa-clone && git -c core.hooksPath=/dev/null clone --no-checkout -- \
+             'https://x/y' .mesa-clone && mv .mesa-clone/.git .git && rm -rf .mesa-clone && \
+             git -c core.hooksPath=/dev/null reset -q --hard"
         );
         assert_eq!(
             git_argv(&GitOp::CommitAll {
@@ -376,12 +379,17 @@ mod tests {
         assert_eq!(
             script,
             format!(
-                "set +e\n{ENSURE_GIT}\ngit clone --no-checkout -- \
+                "set +e\n{ENSURE_GIT}\n\
+                 if [ -d .git ]; then echo 'Already a Git repository.' >&2; exit 1; fi; \
+                 rm -rf .mesa-clone && git -c core.hooksPath=/dev/null clone --no-checkout -- \
                  'https://github.com/owner/repo.git' .mesa-clone && mv .mesa-clone/.git .git && \
-                 rm -rf .mesa-clone && git reset -q --hard\n\
+                 rm -rf .mesa-clone && git -c core.hooksPath=/dev/null reset -q --hard\n\
                  code=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n"
             )
         );
+        assert!(script.contains("git -c core.hooksPath=/dev/null clone"));
+        assert!(script.contains("git -c core.hooksPath=/dev/null reset"));
+        assert_eq!(shell_args(&script), ["-c", script.as_str()]);
         assert!(!script.contains(token));
         assert!(!script.contains(&basic_header(token)));
         assert!(!script.contains("@github.com"));

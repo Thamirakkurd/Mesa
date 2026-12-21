@@ -65,6 +65,19 @@ impl Session {
                 self.emit_notice("toolchain", ok, text).await;
             }
             AuxEvent::GitResult(result) => {
+                if result.op == "clone" {
+                    if result.ok {
+                        self.emit_notice("git", true, "Repository cloned").await;
+                    } else {
+                        let detail = result.output.trim();
+                        let message = if detail.is_empty() {
+                            "Clone failed".to_owned()
+                        } else {
+                            format!("Clone failed: {detail}")
+                        };
+                        self.emit_notice("git", false, message).await;
+                    }
+                }
                 self.emit(DaemonBody::GitResult(result)).await;
             }
             AuxEvent::GitHubDeviceFlow(flow) => {

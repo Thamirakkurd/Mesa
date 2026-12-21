@@ -198,7 +198,7 @@ fn RunNotStarted(
     let fix = start_fix(&reason);
     let prompt = run.prompt.clone();
     let (label, primary) = match fix {
-        StartFix::GetCode => ("Get the code", true),
+        StartFix::GetCode => ("Get code", true),
         StartFix::MakeRepo => ("Make it a Git repo", true),
         StartFix::TryAgain => ("Try again", false),
     };
