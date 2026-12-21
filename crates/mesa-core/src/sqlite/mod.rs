@@ -20,6 +20,7 @@ mod snapshot;
 mod table;
 mod ui_drafts;
 pub mod usage;
+mod workflows;
 
 use std::path::Path;
 
@@ -653,5 +654,35 @@ impl ConversationStore for SqliteStore {
         project_id: &str,
     ) -> Result<Vec<mesa_proto::UiDraftRevision>, StoreError> {
         SqliteStore::list_ui_draft_revisions(self, project_id)
+    }
+
+    fn upsert_assistant_workflow(
+        &self,
+        workflow: &mesa_proto::AssistantWorkflowInfo,
+    ) -> Result<(), StoreError> {
+        SqliteStore::upsert_assistant_workflow(self, workflow)
+    }
+
+    fn list_assistant_workflows(
+        &self,
+    ) -> Result<Vec<mesa_proto::AssistantWorkflowInfo>, StoreError> {
+        SqliteStore::list_assistant_workflows(self)
+    }
+
+    fn rename_assistant_workflow(
+        &self,
+        id: &str,
+        name: &str,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
+        SqliteStore::rename_assistant_workflow(self, id, name, now_ms)
+    }
+
+    fn bump_assistant_workflow_use(&self, id: &str, now_ms: i64) -> Result<(), StoreError> {
+        SqliteStore::bump_assistant_workflow_use(self, id, now_ms)
+    }
+
+    fn delete_assistant_workflow(&self, id: &str) -> Result<bool, StoreError> {
+        SqliteStore::delete_assistant_workflow(self, id)
     }
 }

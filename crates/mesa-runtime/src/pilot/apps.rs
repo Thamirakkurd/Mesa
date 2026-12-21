@@ -1,5 +1,7 @@
 //! App lifecycle and log tools (`pm`, `am`, `monkey`, `logcat`) via `rish`.
 
+use std::time::Duration;
+
 use mesa_core::pilot_safety;
 
 use super::rish::RishOutput;
@@ -21,6 +23,171 @@ pub fn valid_package(package: &str) -> bool {
         && package
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_')
+}
+
+/// Common Android packages for friendly app names the user is likely to say.
+///
+/// Keys are lowercase and matched case-insensitively against the spoken name
+/// (`"YouTube"`, `"Play Store"`, ...); values are candidate package ids, most
+/// preferred first. A candidate is only used when it is really installed, so a
+/// name can never launch a different app that merely shares a word with it.
+pub const KNOWN_APP_PACKAGES: &[(&str, &[&str])] = &[
+    ("facebook", &["com.facebook.katana", "com.facebook.lite"]),
+    ("messenger", &["com.facebook.orca"]),
+    (
+        "youtube",
+        &[
+            "com.google.android.youtube",
+            "app.revanced.android.youtube",
+            "app.rvx.android.youtube",
+        ],
+    ),
+    ("youtube music", &["com.google.android.apps.youtube.music"]),
+    (
+        "tiktok",
+        &["com.zhiliaoapp.musically", "com.ss.android.ugc.trill"],
+    ),
+    ("x", &["com.twitter.android"]),
+    ("twitter", &["com.twitter.android"]),
+    ("instagram", &["com.instagram.android"]),
+    ("whatsapp", &["com.whatsapp", "com.whatsapp.w4b"]),
+    (
+        "telegram",
+        &["org.telegram.messenger", "org.telegram.messenger.web"],
+    ),
+    ("chrome", &["com.android.chrome"]),
+    (
+        "firefox",
+        &[
+            "org.mozilla.firefox",
+            "org.mozilla.firefox_beta",
+            "org.mozilla.fenix",
+        ],
+    ),
+    ("settings", &["com.android.settings"]),
+    ("camera", &["com.android.camera"]),
+    ("files", &["com.google.android.documentsui"]),
+    ("play store", &["com.android.vending"]),
+    ("gmail", &["com.google.android.gm"]),
+    ("maps", &["com.google.android.apps.maps"]),
+    ("calculator", &["com.google.android.calculator"]),
+];
+
+/// Candidate packages a spoken app name maps to, most preferred first.
+pub fn known_app_packages(name: &str) -> Option<&'static [&'static str]> {
+    let name = name.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    KNOWN_APP_PACKAGES
+        .iter()
+        .find(|(app, _)| *app == name)
+        .map(|(_, packages)| *packages)
+}
+
+/// The first curated package for a spoken app name, when it is well known.
+pub fn known_app_package(name: &str) -> Option<&'static str> {
+    known_app_packages(name).and_then(|packages| packages.first().copied())
+}
+
+/// Resolve `open <target>` to one installed package id.
+///
+/// Order: an explicit package id, then the curated alias list (exact label
+/// wins over a substring guess, so "Facebook" is `com.facebook.katana` and not
+/// `com.facebook.orca`), then a whole-word search over installed packages. A
+/// name that resolves to nothing installed is an explicit error, never a
+/// silent `Done`.
+pub fn resolve_open_target(target: &str, packages: &[String]) -> Result<String, String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("open: empty target".to_owned());
+    }
+    let installed = |package: &str| packages.iter().any(|p| p == package);
+    if looks_like_package(target) {
+        if installed(target) {
+            return Ok(target.to_owned());
+        }
+        return Err(format!("App '{target}' is not installed."));
+    }
+    if let Some(candidates) = known_app_packages(target) {
+        if let Some(package) = candidates.iter().find(|package| installed(package)) {
+            return Ok((*package).to_owned());
+        }
+        return Err(format!("App '{target}' is not installed."));
+    }
+    match best_package_match(packages, target) {
+        Some(package) => Ok(package),
+        None => Err(format!("App '{target}' is not installed.")),
+    }
+}
+
+/// Whether `target` is already a package id (`com.google.android.youtube`)
+/// rather than a human app name (`"YouTube"`).
+pub fn looks_like_package(target: &str) -> bool {
+    let target = target.trim();
+    !target.contains(' ') && target.contains('.') && valid_package(target)
+}
+
+/// Whether `target` is a web URL to hand to the VIEW intent.
+pub fn looks_like_url(target: &str) -> bool {
+    let target = target.trim().to_ascii_lowercase();
+    target.starts_with("http://") || target.starts_with("https://")
+}
+
+/// Best installed package matching a friendly app name.
+///
+/// Tries the whole name, then each word of it, as a case-insensitive
+/// substring of the package id, preferring whole-segment matches (a needle
+/// surrounded by `.` or the ends of the id) over loose substrings. Ties prefer
+/// the shortest package id, so the app itself wins over a plugin of it
+/// (`com.spotify.music` over `com.spotify.music.widget`).
+pub fn best_package_match(packages: &[String], name: &str) -> Option<String> {
+    let name = name.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let mut needles: Vec<String> = vec![name.clone()];
+    needles.extend(
+        name.split_whitespace()
+            .filter(|word| word.len() >= 2 && *word != name)
+            .map(str::to_owned),
+    );
+    for needle in needles {
+        // Whole-word hits first, then any substring hit.
+        for whole_word in [true, false] {
+            let hit = packages
+                .iter()
+                .filter(|package| {
+                    let package = package.to_ascii_lowercase();
+                    if whole_word {
+                        package_segments(&package).any(|segment| segment == needle)
+                    } else {
+                        package.contains(&needle)
+                    }
+                })
+                .min_by_key(|package| package.len());
+            if let Some(package) = hit {
+                return Some(package.clone());
+            }
+        }
+    }
+    None
+}
+
+/// The `.`-separated segments of a package id.
+fn package_segments(package: &str) -> impl Iterator<Item = &str> {
+    package.split('.').filter(|segment| !segment.is_empty())
+}
+
+/// `am start -a android.intent.action.VIEW -d <url>` for a web link.
+pub fn view_url_command(url: &str) -> Result<String, String> {
+    if !looks_like_url(url) {
+        return Err(format!("not a web URL: {url}"));
+    }
+    Ok(format!(
+        "am start -a android.intent.action.VIEW -d {}",
+        shell_quote(url.trim())
+    ))
 }
 
 /// Trim and validate a package name.
@@ -331,6 +498,75 @@ pub fn force_stop_command(package: &str) -> Result<String, String> {
     Ok(format!("am force-stop {}", shell_quote(package)))
 }
 
+/// Host request asking the Android `PackageManager` to resolve a spoken app
+/// name against the real launcher labels.
+///
+/// The host answers through `nativePilotAction("resolve_app_reply\t<name>\t<pkg>")`,
+/// which [`complete_label_lookup`] applies. Label search is the accurate path
+/// (`"Facebook"` is `com.facebook.katana`, not `com.facebook.orca`), but it is
+/// best-effort: a missing host answer just falls back to the curated map.
+pub const RESOLVE_APP_HOST_REQUEST: &str = "resolve_app";
+
+/// How long a label lookup waits for the host before giving up.
+pub const LABEL_LOOKUP_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// Pending label lookups, keyed by the lowercase spoken name.
+static PENDING_LABELS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
+> = std::sync::OnceLock::new();
+
+fn pending_labels() -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>,
+> {
+    PENDING_LABELS.get_or_init(Default::default)
+}
+
+static NEXT_LABEL_REQ_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Register a lookup for `name` under a unique correlation ID so concurrent
+/// lookups for the same app name never overwrite each other.
+pub fn register_label_lookup_correlated() -> (String, tokio::sync::oneshot::Receiver<String>) {
+    let id = format!(
+        "lr-{}",
+        NEXT_LABEL_REQ_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let rx = register_label_lookup(&id);
+    (id, rx)
+}
+
+/// Register a lookup for `name` and hand back the receiver for the answer.
+pub fn register_label_lookup(name: &str) -> tokio::sync::oneshot::Receiver<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    pending_labels()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(name.trim().to_ascii_lowercase(), tx);
+    rx
+}
+
+/// Deliver a host answer; false when nothing was waiting for that name.
+pub fn complete_label_lookup(name: &str, package: &str) -> bool {
+    let sender = pending_labels()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&name.trim().to_ascii_lowercase());
+    match sender {
+        Some(tx) => tx.send(package.trim().to_owned()).is_ok(),
+        None => false,
+    }
+}
+
+/// Drop a lookup that timed out, so a late answer has nobody to wake.
+pub fn forget_label_lookup(name: &str) {
+    pending_labels()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&name.trim().to_ascii_lowercase());
+}
+
+/// `pm list packages`; filtering happens in Rust via [`parse_packages`].
+pub const LIST_PACKAGES_COMMAND: &str = "pm list packages";
+
 /// Parse `pm list packages` output, filtering in Rust (never in the shell).
 pub fn parse_packages(output: &str, filter: Option<&str>) -> Vec<String> {
     let filter = filter
@@ -441,13 +677,14 @@ pub fn log_output(output: &RishOutput) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_log, crash_only_command, dumpsys_package_command, force_stop_command,
-        install_apk_stdin_command, install_apk_stdin_command_at, install_staged_command,
-        install_staging_path, is_update_incompatible, launch_app_command, log_output,
-        parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
-        parse_pids, parse_resumed_activity, pidof_command, return_to_mesa_command,
+        best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
+        force_stop_command, install_apk_stdin_command, install_apk_stdin_command_at,
+        install_staged_command, install_staging_path, is_update_incompatible, known_app_package,
+        launch_app_command, log_output, looks_like_package, looks_like_url, parse_dumpsys_version,
+        parse_incompatible_package, parse_installed_package, parse_packages, parse_pids,
+        parse_resumed_activity, pidof_command, resolve_open_target, return_to_mesa_command,
         return_to_mesa_component, uninstall_command, valid_package, validate_apk_path,
-        watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
+        view_url_command, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
     };
     use crate::pilot::rish::RishOutput;
     use crate::util::shell::shell_quote;
@@ -747,5 +984,121 @@ mod tests {
             &text[text.len().saturating_sub(60)..]
         );
         assert!(text.contains("5000 lines total"), "{:.200}", text);
+    }
+
+    #[test]
+    fn friendly_names_map_to_real_packages() {
+        assert_eq!(
+            known_app_package("YouTube"),
+            Some("com.google.android.youtube")
+        );
+        assert_eq!(
+            known_app_package("  settings "),
+            Some("com.android.settings")
+        );
+        assert_eq!(known_app_package("Play Store"), Some("com.android.vending"));
+        assert_eq!(known_app_package("WhatsApp"), Some("com.whatsapp"));
+        assert_eq!(known_app_package("Zzz"), None);
+        assert!(!looks_like_package("YouTube"));
+        assert!(looks_like_package("com.google.android.youtube"));
+        assert!(looks_like_url("https://youtube.com"));
+        assert!(!looks_like_url("youtube.com"));
+    }
+
+    #[test]
+    fn open_target_resolves_labels_not_substrings() {
+        let installed = vec![
+            "com.facebook.katana".to_owned(),
+            "com.facebook.orca".to_owned(),
+            "com.twitter.android".to_owned(),
+            "com.zhiliaoapp.musically".to_owned(),
+            "com.google.android.youtube".to_owned(),
+        ];
+        // "Facebook" must never fall through to Messenger.
+        assert_eq!(
+            resolve_open_target("Facebook", &installed).as_deref(),
+            Ok("com.facebook.katana")
+        );
+        assert_eq!(
+            resolve_open_target("Messenger", &installed).as_deref(),
+            Ok("com.facebook.orca")
+        );
+        assert_eq!(
+            resolve_open_target("X", &installed).as_deref(),
+            Ok("com.twitter.android")
+        );
+        assert_eq!(
+            resolve_open_target("TikTok", &installed).as_deref(),
+            Ok("com.zhiliaoapp.musically")
+        );
+        assert_eq!(
+            resolve_open_target("YouTube", &installed).as_deref(),
+            Ok("com.google.android.youtube")
+        );
+        // A package id that is not installed is an error, not a guess.
+        assert_eq!(
+            resolve_open_target("com.facebook.katana", &[]),
+            Err("App 'com.facebook.katana' is not installed.".to_owned())
+        );
+    }
+
+    #[test]
+    fn open_target_reports_uninstalled_apps() {
+        let installed = vec!["com.android.settings".to_owned()];
+        assert_eq!(
+            resolve_open_target("YouTube", &installed),
+            Err("App 'YouTube' is not installed.".to_owned())
+        );
+        assert_eq!(
+            resolve_open_target("TikTok", &installed),
+            Err("App 'TikTok' is not installed.".to_owned())
+        );
+        assert_eq!(
+            resolve_open_target("Zzz", &installed),
+            Err("App 'Zzz' is not installed.".to_owned())
+        );
+        assert_eq!(
+            resolve_open_target("  ", &installed),
+            Err("open: empty target".to_owned())
+        );
+    }
+
+    #[test]
+    fn tiktok_prefers_the_first_installed_alias() {
+        let installed = vec!["com.ss.android.ugc.trill".to_owned()];
+        assert_eq!(
+            resolve_open_target("TikTok", &installed).as_deref(),
+            Ok("com.ss.android.ugc.trill")
+        );
+    }
+
+    #[test]
+    fn best_package_match_prefers_the_shortest_hit() {
+        let installed = vec![
+            "com.spotify.music".to_owned(),
+            "com.spotify.music.widget".to_owned(),
+            "com.android.settings".to_owned(),
+        ];
+        assert_eq!(
+            best_package_match(&installed, "Spotify").as_deref(),
+            Some("com.spotify.music")
+        );
+        assert_eq!(
+            best_package_match(&installed, "Settings").as_deref(),
+            Some("com.android.settings")
+        );
+        assert_eq!(best_package_match(&installed, "Nope"), None);
+    }
+
+    #[test]
+    fn view_url_command_quotes_the_url() {
+        assert_eq!(
+            view_url_command("https://example.com/a b").expect("url"),
+            format!(
+                "am start -a android.intent.action.VIEW -d {}",
+                shell_quote("https://example.com/a b")
+            )
+        );
+        assert!(view_url_command("YouTube").is_err());
     }
 }

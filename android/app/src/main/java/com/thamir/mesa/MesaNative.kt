@@ -103,6 +103,38 @@ object MesaNative {
     @JvmStatic
     external fun nativeDeviceSelfTestResult(kind: String, ok: Boolean, detail: String)
 
+    /**
+     * Stream one microphone chunk (16 kHz PCM16 mono) to the assistant.
+     * Returns false when the assistant is not running, so the shim can stop
+     * capturing instead of holding the microphone.
+     */
+    @JvmStatic
+    external fun nativeAssistantAudioIn(pcm: ByteArray): Boolean
+
+    /**
+     * Hand one MediaProjection JPEG frame to the assistant. Returns false
+     * when the frame was rejected (too large, undecodable, or not running).
+     */
+    @JvmStatic
+    external fun nativeAssistantFrame(jpeg: ByteArray, width: Int, height: Int): Boolean
+
+    /** Answer a risky-action confirmation (`approved` = false denies). */
+    @JvmStatic
+    external fun nativeAssistantConfirm(confirmId: String, approved: Boolean)
+
+    /** Text typed or dictated in the floating dock; true when it was queued. */
+    @JvmStatic
+    external fun nativeAssistantText(text: String): Boolean
+
+    /** Report real Android microphone/AudioRecord state directly to the daemon actor. */
+    @JvmStatic
+    external fun nativeAssistantAudioState(
+        runId: Long,
+        requestId: Long,
+        state: String,
+        message: String,
+    )
+
     /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
     @JvmStatic
     external fun nativeStopSessions(): Int

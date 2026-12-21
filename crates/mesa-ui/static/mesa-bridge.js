@@ -680,11 +680,17 @@
       if (!cancelled && (dy > 120 || (dy > 40 && speed > 0.6))) {
         var close = sheet.querySelector('.sheet-close');
         if (close) {
-          // On sub-pages .sheet-close is a Back button and the sheet stays
-          // mounted: always put it back, or it is left stuck off-screen.
-          sheet.style.transition = 'transform 0.18s ease-out';
+          // Continue from the release position. A Back action leaves the
+          // frame mounted so the sheet itself must return to rest.
+          if (!close.classList.contains('sheet-back')) {
+            sheet.style.setProperty('--release-y', dy + 'px');
+          }
+          sheet.style.transition = 'transform 0.24s var(--travel)';
           sheet.style.transform = '';
-          window.setTimeout(function () { sheet.style.transition = ''; }, 220);
+          window.setTimeout(function () {
+            sheet.style.transition = '';
+            sheet.style.removeProperty('--release-y');
+          }, 280);
           close.click();
           return;
         }
@@ -1032,7 +1038,15 @@
 (function paperExit() {
   'use strict';
   var SEL = '.sheet, .scrim, .popover, .pop-scrim, .action-sheet';
-  var LIFE_MS = 220;
+  // A detached scroller reports zero. Remember its position until exit.
+  var offsets = new WeakMap();
+  var scrollers = '.sheet-body, .skill-pane, .pop-body';
+  document.addEventListener('scroll', function (event) {
+    var node = event.target;
+    if (node instanceof Element && node.matches(scrollers)) {
+      offsets.set(node, node.scrollTop);
+    }
+  }, true);
   function ghost(node) {
     if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
     var copy = node.cloneNode(true);
@@ -1041,16 +1055,33 @@
     copy.style.transform = '';
     copy.classList.add('leaving');
     copy.setAttribute('aria-hidden', 'true');
+    copy.setAttribute('inert', '');
+    copy.querySelectorAll('input[type=password]').forEach(function (input) {
+      input.value = '';
+      input.removeAttribute('value');
+    });
+    copy.querySelectorAll('[id]').forEach(function (child) { child.removeAttribute('id'); });
     copy.style.pointerEvents = 'none';
+    var original = node.querySelectorAll(scrollers);
     document.body.appendChild(copy);
-    setTimeout(function () { copy.remove(); }, LIFE_MS);
+    copy.querySelectorAll(scrollers).forEach(function (child, index) {
+      var offset = offsets.get(original[index]);
+      if (offset) { child.scrollTop = offset; }
+    });
+    var fallback = window.setTimeout(function () { copy.remove(); }, 450);
+    copy.addEventListener('animationend', function (event) {
+      if (event.target !== copy) { return; }
+      window.clearTimeout(fallback);
+      copy.remove();
+    });
   }
   function start() {
-    if (document.documentElement.dataset.motion === 'reduced') { return; }
     new MutationObserver(function (records) {
+      // Re-evaluate on dismissal so changing the preference takes effect now.
+      if (document.documentElement.dataset.motion === 'reduced') { return; }
       records.forEach(function (record) {
         record.removedNodes.forEach(function (node) {
-          if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
+          if (!(node instanceof Element) || node.isConnected || node.classList.contains('leaving')) { return; }
           if (node.matches(SEL)) { ghost(node); return; }
           node.querySelectorAll(SEL).forEach(ghost);
         });
@@ -1058,6 +1089,45 @@
     }).observe(document.body, { childList: true, subtree: true });
   }
   if (document.body) { start(); } else { document.addEventListener('DOMContentLoaded', start); }
+}());
+
+// Views with a single scroll host animate only when their depth changes.
+// Streaming messages and edits to a filter leave the screen still.
+(function detailMotion() {
+  'use strict';
+  var attribute = 'data-nav-depth';
+  var moving = new Map();
+  new MutationObserver(function (records) {
+    if (document.documentElement.dataset.motion === 'reduced') {
+      moving.forEach(function (animation) { animation.cancel(); });
+      moving.clear();
+      return;
+    }
+    records.forEach(function (record) {
+      var node = record.target;
+      if (record.attributeName !== attribute || record.oldValue === null ||
+          !node.isConnected || !node.animate || node.closest('.hidden, .leaving')) { return; }
+      var before = Number(record.oldValue);
+      var after = Number(node.getAttribute(attribute));
+      if (before === after) { return; }
+      var previous = moving.get(node);
+      if (previous) { previous.cancel(); }
+      var startPose = after > before
+        ? 'perspective(950px) translate3d(36%,0,-42px) rotateY(-12deg)'
+        : 'perspective(950px) translate3d(-22%,0,-105px) rotateY(9deg)';
+      var animation = node.animate([
+        { opacity: 0.45, transform: startPose },
+        { opacity: 1, transform: 'perspective(950px) translate3d(0,0,0) rotateY(0)' }
+      ], { duration: 380, easing: 'cubic-bezier(.25,.62,.24,1)' });
+      moving.set(node, animation);
+      animation.onfinish = animation.oncancel = function () {
+        if (moving.get(node) === animation) { moving.delete(node); }
+      };
+    });
+  }).observe(document.documentElement, {
+    subtree: true, attributes: true, attributeOldValue: true,
+    attributeFilter: [attribute, 'data-motion']
+  });
 }());
 
 // Touch haptics helper (avoid appending/removing DOM wash spans on every tap,
@@ -1083,7 +1153,7 @@
   var swipe = null;
 
   function overlayOpen() {
-    return !!document.querySelector('.scrim, .pop-scrim, .action-scrim, .sheet, .action-sheet');
+    return !!document.querySelector(':is(.scrim, .pop-scrim, .action-scrim, .sheet, .action-sheet):not(.leaving)');
   }
 
   function scrollsSideways(node, stop) {
@@ -1102,12 +1172,8 @@
 
   function reset(el, animate) {
     if (!el) { return; }
-    if (animate) {
-      el.style.transition = 'translate 260ms var(--paper-ease), rotate 260ms var(--paper-ease)';
-      setTimeout(function () { el.style.transition = ''; }, 300);
-    }
+    el.style.transition = animate ? 'translate 180ms var(--paper-ease)' : '';
     el.style.translate = '';
-    el.style.rotate = '';
   }
 
   document.addEventListener('touchstart', function (event) {
@@ -1150,9 +1216,10 @@
     // The only non-passive document touchmove listener, and it only claims
     // the gesture once a horizontal swipe is confirmed (swipe.live).
     if (event.cancelable) { event.preventDefault(); }
-    swipe.pane.style.transition = '';
-    swipe.pane.style.translate = (dx * 0.6) + 'px 0';
-    swipe.pane.style.rotate = (dx * 0.004) + 'deg';
+    if (document.documentElement.dataset.motion !== 'reduced') {
+      swipe.pane.style.transition = '';
+      swipe.pane.style.translate = (dx * 0.6) + 'px 0';
+    }
   }, { passive: false });
 
   function finish(event, cancelled) {
@@ -1163,21 +1230,25 @@
     var speed = Math.abs(state.dx) / Math.max(1, event.timeStamp - state.t0);
     var go = !cancelled && (Math.abs(state.dx) > 80 || speed > 0.5);
     if (go && typeof window.onMesaSwipe === 'function') {
-      // No reset before the tab change: clearing the offset first would flash
-      // the old pane back to centre before the .leave-* transition starts.
-      // The incoming pane is a new element; the old one is removed by Rust.
-      var leaving = state.pane;
-      window.onMesaSwipe(state.dx < 0 ? 1 : -1);
-      window.setTimeout(function () {
-        if (leaving && leaving.isConnected && leaving.classList.contains('leaving') === false &&
-            leaving === pane()) {
-          reset(leaving, true);
-        }
-      }, 60);
+      // All panes stay mounted. Hand the drag offset to the outgoing keyframe
+      // only, so a fast return to this tab cannot inherit a stale translation.
+      var moved = window.onMesaSwipe(state.dx < 0 ? 1 : -1);
+      if (moved) {
+        var el = state.pane;
+        el.style.setProperty('--swipe-origin', (el.style.translate ? state.dx * 0.6 : 0) + 'px');
+        reset(el, false);
+      } else {
+        reset(state.pane, true);
+      }
     } else {
       reset(state.pane, true);
     }
   }
+  document.addEventListener('animationstart', function (event) {
+    if (event.animationName === 'paper-tab-left' || event.animationName === 'paper-tab-right') {
+      event.target.style.removeProperty('--swipe-origin');
+    }
+  });
   document.addEventListener('touchend', function (event) { finish(event, false); }, { passive: true });
   document.addEventListener('touchcancel', function (event) { finish(event, true); }, { passive: true });
 }());

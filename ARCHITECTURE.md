@@ -869,14 +869,50 @@ text is historical.
   appends to the draft without wiping existing text. Default engine is the
   Android recogniser (`speech`); local Whisper (`whisper-cli` in PRoot) is
   an opt-in Settings toggle, detected at runtime.
-- **Local GGUF**: `llama-server` is an on-demand, keyless OpenAI-compatible
-  provider at `http://127.0.0.1:9931/v1` (ctx ladder 4K/8K/16K, idle
-  auto-stop). **On-demand rule:** the ARM64 `llama-server` binary and any
-  `.gguf` models are downloaded into app-private/PRoot storage at runtime
-  (resumable, HF-URL-validated) — large native binaries are **never**
-  bundled into the base APK `jniLibs`, so 16 KB alignment and APK size are
-  unaffected. The provider works across Single Agent, Orchestrator Mode
-  quota-fallback/helper roles and Table Mode.
+- **Speech output.** Android TTS is available independently. The opt-in
+  neural voices run in the Ubuntu guest. The installer checks SHA-256 for
+  the pinned ARM64 engine and each curated Piper or Kokoro archive before
+  extraction. Version 1.12.23 includes the Piper phonemizer. A replacement
+  must synthesize speech with the bundled voice data before upgrading.
+- **Local GGUF.** Rust supervises one Android-native ARM64 worker, compiled
+  from a pinned llama.cpp core and shipped as a stripped PIE in the signed
+  APK. The provider adapter builds the chat body. Rust sends it over private
+  length-prefixed pipes and feeds streamed events to the normal parser. The
+  old loopback URL remains an adapter placeholder. Local Chat and Planner
+  start no HTTP listener and send no inference requests over the network.
+  Model weights stay in the existing app-private models directory. Import
+  and resumable HTTPS downloads are available on demand. Preset downloads
+  check a pinned SHA-256 digest. Imports and custom URLs check the GGUF
+  signature and minimum header length before replacing an existing file.
+- **Lifecycle.** Each turn holds an exclusive worker lease. A completed
+  turn can reuse the warm model. A submitted request can be interrupted.
+  The lease stays locked until the worker acknowledges the frame boundary.
+  Partial writes, broken streams and a two-second drain timeout discard the
+  worker to prevent stale output entering another chat. Auto attempts OpenCL when
+  available, then retries startup on the CPU with accelerated attention
+  disabled. CPU only skips the driver. Both paths warm the model. A crash
+  in native code terminates the worker independently of the UI. The local
+  planner uses text, with no image projector. Direct commands can run
+  before model initialization and use the existing action permissions.
+- **Planner voice.** An optional English Nemotron transducer streams PCM
+  through a separate native sherpa-onnx worker. Install the CPU pack first.
+  The optional Qualcomm pack starts with QNN and falls back to CPU if the
+  driver fails. Discard the split utterance when switching engines. Downloads
+  use pinned SHA-256 digests and private storage. Partial text is a preview.
+  Only final text can enter the task queue. A selected cloud planner still
+  receives task text and may receive screen context after disclosure.
+- **Interruptions.** Wait and continue suspend and resume the same Planner
+  future. Corrections cancel that task and invalidate its queued work and
+  events. Direct commands and a complete initial navigation line in Act
+  pass through the same safety checks. After early navigation the planner
+  observes a fresh screen before acting again. Faster settles sooner and
+  retains confirmations. Planner inference requests use model-specific
+  low or disabled reasoning where supported. Other chats keep their settings.
+- **Build gates.** The native lane checks speech synthesis with the ARM64
+  vendor CLI under emulation, streaming recognition of a real English
+  recording twice and two complete chats separated by a cancelled request
+  on a host CPU build of the chat worker. The Android worker has its own 16 KB alignment
+  and APK presence checks. Device driver and thermal testing remain separate.
 
 ### Session search, forking, export & USD telemetry (Schema V16/V17)
 

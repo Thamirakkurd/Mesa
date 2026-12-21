@@ -852,8 +852,8 @@ impl PilotServer {
         call: &PilotCall,
     ) -> Result<Vec<String>, String> {
         let display_id = optional_u32(args, "display_id");
-        let args = self.resolve_text_target(name, args, call).await?;
-        let commands = self.input_commands(name, &args, display_id)?;
+        let resolved = self.resolve_text_target(name, args, call).await?;
+        let commands = self.input_commands(name, &resolved, display_id)?;
         let mut lines: Vec<String> = Vec::new();
         for (index, command) in commands.iter().enumerate() {
             let result = self.run_input_command(call, command).await?;

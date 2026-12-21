@@ -470,7 +470,7 @@ button {
 .md ul,
 .md ol {
   margin: 0 0 12px;
-  padding-left: 22px;
+  padding-inline-start: 1.5em;
 }
 
 .md li {
@@ -544,6 +544,8 @@ button {
   max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
 }
 
 .md table {
@@ -732,6 +734,7 @@ button {
 .pill-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   min-width: 0;
   max-width: 100%;
@@ -1281,17 +1284,22 @@ pre > code {
 .mcp-settings-label {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.mcp-sheet > .btn {
+  margin-bottom: 12px;
+  width: 100%;
+}
+
+.mcp-sheet .menu-group {
+  padding: 10px 12px;
 }
 
 .mcp-row {
-  margin: 0 0 12px;
-  padding: 12px;
-  border-radius: 14px;
-  background: var(--surface);
-  overflow-x: hidden;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .mcp-row-head {
@@ -1312,9 +1320,10 @@ pre > code {
 }
 
 .mcp-tag {
-  flex: 0 0 auto;
-  padding: 3px 8px;
-  border-radius: 999px;
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 4px 6px;
   background: var(--surface-2);
   color: var(--muted);
   font-size: 10px;
@@ -1338,6 +1347,7 @@ pre > code {
 
 .mcp-toggle {
   display: inline-flex;
+  min-height: 44px;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -1431,7 +1441,9 @@ pre > code {
 }
 
 .skill-tabs {
-  margin-bottom: 4px;
+  flex: none;
+  background: var(--sheet);
+  padding-bottom: 6px;
 }
 
 .skill-discover,
@@ -1442,7 +1454,6 @@ pre > code {
   gap: 8px;
 }
 
-.skill-search,
 .field-input {
   width: 100%;
   min-width: 0;
@@ -1474,7 +1485,8 @@ pre > code {
 }
 
 .skill-category {
-  margin-left: 6px;
+  display: block;
+  margin-block: 3px;
   font-size: 11px;
   color: var(--muted);
 }
@@ -1607,8 +1619,8 @@ pre > code {
 }
 
 .devtool-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -1628,12 +1640,29 @@ pre > code {
   overflow-wrap: anywhere;
 }
 
-.devtool-row > .status-badge,
-.devtool-row > .btn {
-  flex-shrink: 0;
+.devtools-sheet .btn,
+.backup-sheet .btn {
+  min-height: 44px;
+}
+
+.devtools-sheet .devtools-head,
+.backup-actions {
+  justify-content: space-between;
+}
+
+.backup-actions .kit-label {
+  margin: 0;
+  padding: 0;
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.backup-text {
+  flex: 1 0 100%;
 }
 
 .devtool-version {
+  align-self: flex-start;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1642,8 +1671,9 @@ pre > code {
 
 .devtool-desc,
 .backup-meta {
-  color: var(--muted);
-  font-size: 11px;
+  margin: 3px 0;
+  color: var(--ink-soft);
+  font: var(--t-sub);
   min-width: 0;
   max-width: 100%;
 }
@@ -1671,6 +1701,8 @@ pre > code {
 }
 
 .backup-confirm {
+  flex-basis: 100%;
+  animation: assistant-in var(--t-base) var(--paper-ease);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2331,19 +2363,6 @@ input {
 
 /* Outside-tap dismiss layer behind the open message menu. */
 
-.usage-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.usage-line {
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
 /* Zero-token background pilot self-test timeline (Settings → Shizuku)
    and the Full Device Self-Test timeline (Diagnostics). */
 .pilot-selftest,
@@ -2504,13 +2523,7 @@ input {
 .menu-pane {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
+  overflow: hidden;
 }
 
 /* The dock is the only element that owns the keyboard inset. */
@@ -3252,14 +3265,69 @@ html[data-ime="open"] .tabbar {
 
 .error-card {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: 10px;
   padding: 10px 14px;
   border-radius: var(--r-card);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--warning-text);
   font: var(--t-sub);
+}
+
+.reply-problem,
+.error-card > .diagnostic-details {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+
+.reply-problem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  color: var(--ink);
+}
+
+.reply-problem strong {
+  font: 700 16px/1.25 var(--font-slab);
+  color: var(--warning-text);
+}
+
+.reply-problem .pill-btn {
+  justify-self: start;
+  min-height: 44px;
+  background: var(--sheet);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.diagnostic-details {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink-soft);
+  font: var(--t-sub);
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-details summary {
+  padding-block: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.diagnostic-details pre {
+  max-height: min(30vh, 220px);
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--paper);
+  color: var(--ink);
+  text-align: start;
+  user-select: text;
+  font: 12px/1.55 var(--font-mono);
 }
 
 .error-text {
@@ -3902,30 +3970,48 @@ button.kit-row:active {
   font: var(--t-body);
 }
 
+/* One sliding surface for every segmented menu. Equal columns keep the
+   thumb aligned even when a translation needs a second line. */
 .kit-seg {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(var(--choices), minmax(0, 1fr));
+  padding: 4px;
+  background: var(--base);
+}
+
+.kit-seg::before {
+  content: "";
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 8px) / var(--choices));
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+  transform: translate3d(calc(100% * var(--choice)), 0, 0);
+  transition: transform var(--t-base) var(--paper-ease);
 }
 
 .kit-seg-btn {
-  flex: 1 1 0;
-  min-height: 34px;
-  padding: 0 10px;
+  position: relative;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px;
   border: 0;
-  border-radius: var(--r-pill);
   background: transparent;
-  color: var(--muted);
+  color: var(--ink-soft);
   font: var(--t-sub);
   font-weight: 600;
+  overflow-wrap: anywhere;
+  transition: transform var(--t-fast) var(--paper-ease);
+}
+
+.kit-seg-btn:active {
+  transform: scale(0.96);
 }
 
 .kit-seg-btn.on {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  color: var(--ink);
 }
 
 .kit-dots {
@@ -3959,10 +4045,6 @@ button.kit-row:active {
   display: flex;
   flex-direction: column;
   padding-bottom: 8px;
-}
-
-.kit-pad {
-  padding: 0 16px;
 }
 
 .kit-spacer {
@@ -4165,7 +4247,8 @@ button.kit-row:active {
 }
 
 .head-title-main {
-  font-size: 19px;
+  font-size: 21px;
+  letter-spacing: -0.02em;
 }
 
 .sheet-title {
@@ -4543,72 +4626,62 @@ button.kit-row:active {
   color: var(--text);
 }
 
-/* ==== Paper motion (Phase 40) =================================================
-   One motion everywhere: a surface slides in like a sheet of paper and settles
-   flat over 500 ms; the page underneath sinks, tilts and dims; closing plays
-   the reverse. Only transform and opacity animate, so the compositor runs it at
-   the panel's refresh rate. A closed surface is removed at once, so
-   mesa-bridge.js keeps a short-lived copy playing the "leaving" half. Motion is
-   switched off only by Mesa's own "Reduce motion" setting (data-motion), never
-   by the phone's. */
+/* Page motion. Navigation owns the two live surfaces until the old one
+   settles. The bridge keeps a short, inert exit copy for dismissed overlays. */
 :root[data-motion="reduced"] *,
 :root[data-motion="reduced"] *::before,
 :root[data-motion="reduced"] *::after {
   animation-duration: 1ms !important;
   animation-delay: 0ms !important;
-  transition-duration: 1ms !important;
+  transition: none !important;
 }
 
-.app > .stage,
-.app > .topbar,
-.app > .dock {
-  transition: none;
+.app > .stage {
+  transform-origin: 50% 20%;
+  transition: transform 390ms var(--travel), opacity 320ms ease-out;
+}
+
+/* Keep fixed sheets, keyboard and popovers out of this transform. */
+:root:not([data-motion="reduced"]) .app.covered > .stage {
+  transform: perspective(1100px) translate3d(0, -8px, -90px) rotateX(5deg);
+  opacity: 0.8;
+}
+
+.sheet,
+.action-sheet {
+  transform-origin: 50% 100%;
+  animation: paper-up 430ms var(--travel) both;
 }
 
 .sheet {
-  box-shadow: var(--lift-up);
-  will-change: transform;
   contain: layout style;
-  animation: paper-up 220ms var(--paper-ease) both;
 }
 
 .sheet.leaving,
 .action-sheet.leaving {
-  will-change: transform;
-  animation: paper-away 200ms var(--paper-out) both;
+  animation: paper-away 330ms var(--depart) both;
 }
 
 .scrim,
 .pop-scrim,
 .action-scrim {
   background: var(--dim);
-  animation: paper-fade-in 180ms ease-out both;
+  animation: paper-fade-in 320ms ease-out both;
 }
 
 .scrim.leaving,
 .pop-scrim.leaving,
 .action-scrim.leaving {
-  animation: paper-fade-out 180ms ease-in both;
+  animation: paper-fade-out 310ms ease-in-out both;
 }
 
 .popover {
   transform-origin: 12% 0;
-  box-shadow: var(--lift-1);
-  will-change: transform, opacity;
-  animation: paper-pop 180ms var(--paper-ease) both;
-}
-
-.popover.above-dock {
-  transform-origin: 12% 100%;
+  animation: paper-pop 340ms var(--travel) both;
 }
 
 .popover.leaving {
-  animation: paper-pop-away 160ms var(--paper-out) both;
-}
-
-.action-sheet {
-  will-change: transform;
-  animation: paper-up 220ms var(--paper-ease) both;
+  animation: paper-pop-away 250ms var(--depart) both;
 }
 
 .action-sheet .group,
@@ -4621,9 +4694,200 @@ button.kit-row:active {
   animation: none;
 }
 
+/* The sheet header stays anchored. Both child pages can move and clip
+   independently, including the old page's scroll position on Back. */
+.sheet-stack {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--base);
+}
+
+.stack-page {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  backface-visibility: hidden;
+}
+
 .menu-page {
-  will-change: transform;
-  animation: paper-page 200ms var(--paper-ease) both;
+  display: block;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  background: var(--paper);
+  animation: none;
+}
+
+.sheet-stack > .stack-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--sheet);
+}
+
+.stack-page[aria-hidden="true"] {
+  pointer-events: none;
+}
+
+.stack-page.stack-hidden {
+  visibility: hidden;
+}
+
+.stack-open,
+.stack-exit {
+  z-index: 2;
+  box-shadow: -5px 0 0 var(--edge), -16px 0 32px var(--cast);
+}
+
+.stack-open {
+  animation: surface-open 420ms var(--travel) both;
+}
+
+.stack-exit {
+  animation: surface-exit 360ms var(--depart) both;
+}
+
+.stack-recede {
+  animation: surface-recede 420ms var(--travel) both;
+}
+
+.stack-return {
+  animation: surface-return 400ms var(--travel) both;
+}
+
+@keyframes surface-open {
+  from { transform: perspective(1100px) translate3d(105%, 0, 20px) rotateY(-12deg); }
+  to { transform: perspective(1100px) translate3d(0, 0, 0) rotateY(0); }
+}
+
+@keyframes surface-exit {
+  from { transform: perspective(1100px) translate3d(0, 0, 0) rotateY(0); }
+  to { transform: perspective(1100px) translate3d(110%, 0, 20px) rotateY(-12deg); }
+}
+
+@keyframes surface-recede {
+  from { opacity: 1; transform: perspective(1000px) translate3d(0, 0, 0) rotateY(0); }
+  to { opacity: 0.56; transform: perspective(1000px) translate3d(-23%, 0, -115px) rotateY(9deg); }
+}
+
+@keyframes surface-return {
+  from { opacity: 0.56; transform: perspective(1000px) translate3d(-23%, 0, -115px) rotateY(9deg); }
+  to { opacity: 1; transform: perspective(1000px) translate3d(0, 0, 0) rotateY(0); }
+}
+
+/* A destination keeps its entry pose on the way back. The underlay
+   moves straight into the stack for sheets that open along the Y axis. */
+.menu-page[data-destination="projects"] {
+  --pose: perspective(1000px) translate3d(0, 37%, -250px) rotateX(16deg) rotateZ(-3deg);
+  transform-origin: 35% 68%;
+}
+
+.menu-page[data-destination="tools"] {
+  --pose: perspective(950px) translate3d(1%, -12%, -180px) rotateX(-52deg) rotateZ(2deg);
+  transform-origin: 88% 0;
+}
+
+.assistant-sheet .stack-page {
+  --pose: perspective(850px) translate3d(0, 0, -310px) rotateX(-7deg);
+  transform-origin: center;
+}
+
+.assistant-sheet [data-panel="History"] {
+  --pose: perspective(920px) translate3d(-55%, 0, -90px) rotateY(20deg);
+  transform-origin: left center;
+}
+
+.assistant-sheet [data-panel="Workflows"] {
+  --pose: perspective(920px) translate3d(15%, 35%, -180px) rotateX(12deg) rotateZ(5deg);
+  transform-origin: right bottom;
+}
+
+:is(.menu-page[data-destination="projects"], .menu-page[data-destination="tools"],
+    .assistant-sheet:not(.leaving) .stack-page):is(.stack-open, .stack-exit) {
+  box-shadow: 0 5px 0 var(--edge), 0 18px 36px var(--cast);
+  animation-name: unfold;
+}
+
+:is(.menu-page[data-destination="projects"], .menu-page[data-destination="tools"],
+    .assistant-sheet:not(.leaving) .stack-page).stack-exit {
+  animation-direction: reverse;
+  animation-timing-function: var(--travel);
+  animation-duration: 315ms;
+}
+
+.assistant-sheet .stack-page.stack-open {
+  animation-duration: 370ms;
+}
+
+:is(.assistant-sheet, .menu-pane:has([data-destination="projects"], [data-destination="tools"]))
+    :is(.stack-recede, .stack-return) {
+  transform-origin: 50% 30%;
+  animation-name: sink;
+}
+
+:is(.assistant-sheet, .menu-pane:has([data-destination="projects"], [data-destination="tools"]))
+    .stack-return {
+  animation-direction: reverse;
+  animation-timing-function: var(--depart);
+  animation-duration: 325ms;
+}
+
+@keyframes unfold {
+  from { opacity: 0; transform: var(--pose); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes sink {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0.46; transform: perspective(1100px) translateZ(-155px) rotateX(6deg); }
+}
+
+/* The assistant lifts into focus. Keep a dismissal continuous after dragging. */
+.sheet.assistant-sheet {
+  transform-origin: 50% 72%;
+  animation-name: assistant-lift;
+}
+
+.sheet.assistant-sheet.leaving {
+  animation-name: assistant-dismiss;
+}
+
+@keyframes assistant-lift {
+  from { opacity: 0; transform: perspective(1100px) translate3d(0, 35%, -360px) rotateX(24deg); }
+  68% { opacity: 1; transform: perspective(1100px) translate3d(0, -5px, 5px) rotateX(-1deg); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes assistant-dismiss {
+  from { opacity: 1; transform: perspective(1100px) translate3d(0, var(--release-y, 0px), 0) rotateX(0); }
+  to { opacity: 0; transform: perspective(1100px) translate3d(0, calc(52% + var(--release-y, 0px)), -300px) rotateX(20deg); }
+}
+
+:root:not([data-motion="reduced"]) .menu-pane:is(.enter-right, .enter-left) .shortcut-sun {
+  animation: sunrise 440ms 45ms var(--travel) backwards;
+}
+
+:root:not([data-motion="reduced"]) .menu-pane:is(.enter-right, .enter-left) .shortcut-ridge.near {
+  animation: foothill 360ms var(--travel) backwards;
+}
+
+@keyframes sunrise {
+  from { transform: translate3d(0, 125%, 0); }
+}
+
+@keyframes foothill {
+  from { transform: translate3d(12%, 15%, 0); }
+}
+
+/* Accessibility changes take effect even in the middle of a transition. */
+:root[data-motion="reduced"] :is(.stack-recede, .stack-exit, .leaving) {
+  visibility: hidden;
+}
+
+:root[data-motion="reduced"] .stack-page {
+  animation: none !important;
 }
 
 .stage > .enter-right {
@@ -4631,7 +4895,7 @@ button.kit-row:active {
   background: var(--paper);
   will-change: transform;
   contain: layout paint;
-  animation: paper-tab-right 200ms var(--paper-ease) both;
+  animation: paper-tab-right 350ms var(--travel) both;
 }
 
 .stage > .enter-left {
@@ -4639,7 +4903,7 @@ button.kit-row:active {
   background: var(--paper);
   will-change: transform;
   contain: layout paint;
-  animation: paper-tab-left 200ms var(--paper-ease) both;
+  animation: paper-tab-left 350ms var(--travel) both;
 }
 
 .stage > .leave-left,
@@ -4651,99 +4915,66 @@ button.kit-row:active {
 }
 
 .stage > .leave-left {
-  animation: paper-leave-left 200ms var(--paper-ease) both;
+  animation: paper-leave-left 350ms var(--travel) both;
 }
 
 .stage > .leave-right {
-  animation: paper-leave-right 200ms var(--paper-ease) both;
+  animation: paper-leave-right 350ms var(--travel) both;
 }
 
 @keyframes paper-up {
-  from {
-    transform: translate3d(0, 100%, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
+  from { transform: perspective(1150px) translate3d(0, calc(100% + 32px), -80px) rotateX(16deg); }
+  78% { transform: perspective(1150px) translate3d(0, -4px, 0) rotateX(-0.6deg); }
+  to { transform: perspective(1150px) translate3d(0, 0, 0) rotateX(0); }
 }
 
 @keyframes paper-away {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 100%, 0);
-  }
+  from { transform: perspective(1150px) translate3d(0, var(--release-y, 0px), 0) rotateX(0); }
+  to { transform: perspective(1150px) translate3d(0, calc(100% + 48px), -65px) rotateX(14deg); }
 }
 
 @keyframes paper-pop {
   from {
     opacity: 0;
-    transform: scale(0.92);
+    transform: perspective(780px) translateZ(-110px) rotateX(-18deg) rotate(var(--pop-from, -7deg)) scale(0.74);
   }
   to {
     opacity: 1;
-    transform: none;
+    transform: perspective(780px) translateZ(0) rotateX(0) rotate(var(--tilt, 0deg)) scale(1);
   }
 }
 
 @keyframes paper-pop-away {
-  from {
-    opacity: 1;
-    transform: none;
-  }
+  from { opacity: 1; transform: perspective(780px) translateZ(0) rotateX(0) rotate(var(--tilt, 0deg)); }
   to {
     opacity: 0;
-    transform: scale(0.94);
-  }
-}
-
-@keyframes paper-page {
-  from {
-    transform: translate3d(24%, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
+    transform: perspective(780px) translateZ(-130px) rotateX(-14deg) rotate(var(--pop-away, -5deg));
   }
 }
 
 @keyframes paper-tab-right {
-  from {
-    transform: translate3d(100%, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
+  from { transform: perspective(1050px) translate3d(100%, 0, -36px) rotateY(-11deg); }
+  to { transform: perspective(1050px) translate3d(0, 0, 0) rotateY(0); }
 }
 
 @keyframes paper-tab-left {
-  from {
-    transform: translate3d(-100%, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
+  from { transform: perspective(1050px) translate3d(-100%, 0, -36px) rotateY(11deg); }
+  to { transform: perspective(1050px) translate3d(0, 0, 0) rotateY(0); }
 }
 
 @keyframes paper-leave-left {
-  from {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
+  from { opacity: 1; transform: perspective(1050px) translate3d(var(--swipe-origin, 0px), 0, 0) rotateY(0); }
   to {
-    opacity: 0.4;
-    transform: translate3d(-16%, 0, 0);
+    opacity: 0.42;
+    transform: perspective(1050px) translate3d(calc(var(--swipe-origin, 0px) - 23%), 0, -100px) rotateY(9deg);
   }
 }
 
 @keyframes paper-leave-right {
-  from {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
+  from { opacity: 1; transform: perspective(1050px) translate3d(var(--swipe-origin, 0px), 0, 0) rotateY(0); }
   to {
-    opacity: 0.4;
-    transform: translate3d(16%, 0, 0);
+    opacity: 0.42;
+    transform: perspective(1050px) translate3d(calc(var(--swipe-origin, 0px) + 23%), 0, -100px) rotateY(-9deg);
   }
 }
 
@@ -5003,8 +5234,9 @@ button.kit-row:active {
   display: flex;
   gap: 10px;
   margin: 0 -16px 6px;
-  padding: 2px 16px 8px;
+  padding: 4px 16px 20px;
   overflow-x: auto;
+  scroll-padding-inline: 16px;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
 }
@@ -5014,10 +5246,10 @@ button.kit-row:active {
 }
 
 .projects-row .project-card {
-  flex: 0 0 68%;
+  flex: 0 0 min(72%, 330px);
   margin: 0;
   scroll-snap-align: start;
-  box-shadow: var(--lift-1);
+  box-shadow: var(--raised);
 }
 
 .project-new {
@@ -5072,12 +5304,32 @@ button.kit-row:active {
   --lift-2: 0 2px 3px rgba(30, 31, 29, 0.10), 0 18px 36px rgba(30, 31, 29, 0.22);
   --lift-up: 0 -1px 2px rgba(30, 31, 29, 0.06), 0 -10px 24px rgba(30, 31, 29, 0.10);
   --dim: rgba(30, 31, 29, 0.28);
-  --paper-ms: 500ms;
+  --paper-ms: 360ms;
+  --travel: cubic-bezier(0.25, 0.62, 0.24, 1);
+  --depart: cubic-bezier(0.36, 0.08, 0.68, 0.92);
+  --edge: rgba(56, 49, 34, 0.16);
+  --cast: rgba(31, 27, 17, 0.21);
+  /* Strong foregrounds for small type on paper and tinted surfaces. */
+  --emphasis: #A8E1B9;
+  --reference: #A6D9FF;
+  --annotation: #FFCB9A;
+  --warning-text: #FFB8AD;
+  --secondary: #C4C4B8;
+  --raised: 0 3px 0 var(--edge), 0 7px 11px rgba(31, 27, 17, 0.09), 0 13px 24px rgba(31, 27, 17, 0.055);
   --paper-ease: cubic-bezier(0.2, 0.9, 0.25, 1);
-  --paper-out: cubic-bezier(0.5, 0, 0.75, 0.3);
+}
+
+:root:not([data-theme="light"]) {
+  --edge: rgba(0, 0, 0, 0.42);
+  --cast: rgba(0, 0, 0, 0.6);
 }
 
 :root[data-theme="light"] {
+  --emphasis: #23583E;
+  --reference: #204F73;
+  --annotation: #82421F;
+  --warning-text: #932F24;
+  --secondary: #5E6057;
   --paper: #FBF9F4;
   --sheet: #FFFFFF;
   --base: #F1ECE2;
@@ -5123,8 +5375,7 @@ button.kit-row:active {
 
 .paper-press:active {
   transform: translateY(1px) scale(0.99);
-  box-shadow: 0 0 1px rgba(30, 31, 29, 0.08), 0 2px 5px rgba(30, 31, 29, 0.08);
-  transition: transform 160ms var(--paper-ease), box-shadow 160ms var(--paper-ease);
+  transition: transform 160ms var(--paper-ease);
 }
 
 /* ==== Phase 41: touch wash and paper press ==================================
@@ -5206,7 +5457,7 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .tab.on {
-  color: var(--ink, var(--text));
+  color: var(--emphasis);
 }
 
 /* ==== Phase 43: message papers, styled text, coloured code ====================
@@ -5238,12 +5489,12 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .msg-user-bubble {
-  max-width: 78%;
+  max-width: 82%;
   border-radius: 0;
   background: var(--sage-soft);
   color: var(--ink);
   box-shadow: var(--lift-1);
-  transform: rotate(0.6deg);
+  transform: none;
 }
 
 .msg-row.assistant > .msg-assistant:not(.orch-run) {
@@ -5251,11 +5502,12 @@ button:not(.kit-row):not(.tab):active {
   border-radius: 0;
   background: var(--sheet);
   box-shadow: var(--lift-1);
-  transform: rotate(-0.3deg);
+  transform: none;
+  box-sizing: border-box;
 }
 
 .msg-row.assistant:nth-child(even) > .msg-assistant:not(.orch-run) {
-  transform: rotate(0.25deg);
+  transform: none;
 }
 
 .head-tag {
@@ -5307,43 +5559,63 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .msg-assistant .md h1 {
-  font-size: 22px;
+  font-size: 1.48em;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
 }
 
 .msg-assistant .md h2 {
-  font-size: 18px;
+  color: var(--emphasis);
+  font-size: 1.24em;
+  letter-spacing: -0.012em;
 }
 
 .msg-assistant .md h3,
 .msg-assistant .md h4 {
-  font-size: 16px;
+  font: 700 1.06em/1.35 var(--font-sans);
+}
+
+.msg-assistant .md :is(h1, h2, h3, h4):first-child {
+  margin-block-start: 0;
+}
+
+.md :is(strong, b) {
+  color: var(--emphasis);
+  font-weight: 700;
+}
+
+.md a :is(strong, b) {
+  color: inherit;
 }
 
 .md :not(pre) > code {
   padding: 0 4px;
   border-radius: 0;
   background: var(--butter-soft);
-  color: #7A5410;
+  color: var(--annotation);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 0.9em;
 }
 
 .md blockquote {
-  padding-left: 12px;
-  border-left: 3px solid var(--sage);
+  margin: 14px 0;
+  padding: 4px 14px;
+  border-left: 0;
+  border-inline-start: 3px solid var(--sage);
   color: var(--ink-soft);
   font-style: italic;
 }
 
 .md a {
-  color: var(--sky-deep);
+  color: var(--reference);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 
 .md li::marker {
-  color: var(--clay-deep);
+  font-weight: 700;
+  color: var(--annotation);
 }
 
 .md th {
@@ -5592,6 +5864,14 @@ button:not(.kit-row):not(.tab):active {
   box-shadow: none;
 }
 
+.sheet.leaving .stack-page[aria-hidden="true"] {
+  display: none;
+}
+
+.sheet.leaving .stack-page {
+  animation: none;
+}
+
 .sheet::before {
   content: "";
   position: absolute;
@@ -5599,7 +5879,7 @@ button:not(.kit-row):not(.tab):active {
   z-index: -1;
   border-radius: 18px 18px 0 0;
   background: var(--sheet);
-  box-shadow: var(--lift-up);
+  box-shadow: 0 -1px 1px var(--edge), 0 -18px 46px var(--cast);
 }
 
 .sheet-body {
@@ -5610,7 +5890,7 @@ button:not(.kit-row):not(.tab):active {
   position: absolute;
   z-index: -2;
   height: 40px;
-  box-shadow: 0 2px 6px rgba(30, 31, 29, 0.12);
+  box-shadow: 0 -3px 8px var(--edge);
 }
 
 .sheet-edge.e1 {
@@ -5655,6 +5935,29 @@ button:not(.kit-row):not(.tab):active {
   display: none;
 }
 
+.sheet-head:has(.sheet-back) {
+  grid-template-columns: 48px minmax(0, 1fr) 48px;
+  padding-inline: 4px;
+}
+
+.sheet-head .sheet-back {
+  order: 0;
+}
+
+.sheet-head .sheet-dismiss {
+  order: 2;
+}
+
+.sheet-head :is(.sheet-close, .sheet-dismiss) {
+  width: 48px;
+  min-height: 48px;
+}
+
+.sheet-head:has(.sheet-back) .sheet-title {
+  text-align: center;
+  padding-inline: 2px;
+}
+
 /* ==== Phase 45: the bottom paper ================================================
    The composer and the tab bar share one white paper with a sage edge peeking
    out behind it. The paper itself is straight (it holds the text field); only
@@ -5666,15 +5969,8 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .dock::before {
-  content: "";
-  position: absolute;
-  top: -6px;
-  left: 14px;
-  right: 10px;
-  height: 20px;
-  z-index: -2;
-  background: var(--sage-soft);
-  transform: rotate(-1.2deg);
+  content: none;
+  display: none;
 }
 
 .dock::after {
@@ -5829,11 +6125,11 @@ button:not(.kit-row):not(.tab):active {
 }
 
 .kit-group:nth-of-type(odd):not(:has(input, textarea, select)) {
-  rotate: -0.3deg;
+  rotate: 0deg;
 }
 
 .kit-group:nth-of-type(even):not(:has(input, textarea, select)) {
-  rotate: 0.3deg;
+  rotate: 0deg;
 }
 
 .kit-label {
@@ -5842,39 +6138,56 @@ button:not(.kit-row):not(.tab):active {
   font-size: 12px;
 }
 
+.menu-page .recents-heading {
+  justify-content: flex-start;
+  gap: 8px;
+  margin-block: 18px 10px;
+}
+
+.recents-count {
+  color: var(--secondary);
+  font: 600 13px/20px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.recents-paper .list-title {
+  font-weight: 500;
+}
+
+.recents-paper .list-sub {
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.recents-paper .list-row.active .list-title {
+  color: var(--emphasis);
+  font-weight: 700;
+}
+
+.recents-paper .menu-action-row:has(.list-row.active) {
+  background: var(--tone-body, var(--sage-soft));
+  box-shadow: inset 3px 0 0 var(--emphasis);
+}
+
 .recents-paper .recent-item .date-label {
+  color: var(--secondary);
+  font: 600 12px/18px var(--font-sans);
+  letter-spacing: 0.04em;
   margin: 0;
   padding: 10px 14px 0;
 }
 
-/* Settings: one coloured paper per page. */
-.settings-card {
-  margin: 0 0 12px;
-  background: var(--tone);
-  box-shadow: var(--lift-1);
+/* Settings: a left edge distinguishes each section. */
+.setting-entry {
+  border-inline-start: 5px solid var(--tone);
 }
 
-.settings-card:nth-child(odd) {
-  rotate: -0.3deg;
+.setting-entry .kit-row-label {
+  font: 700 16px/22px var(--font-slab);
 }
 
-.settings-card:nth-child(even) {
-  rotate: 0.3deg;
-}
-
-.settings-card .list-row {
-  width: 100%;
-  min-height: 64px;
-  padding: 14px;
-}
-
-.settings-card .list-title {
-  font: 700 15px/20px var(--font-slab);
-}
-
-.settings-card .list-sub {
+.setting-entry .kit-row-sub {
   color: var(--ink-soft);
-  font-size: 12px;
 }
 
 /* Menu home: search paper, crooked project cards, dashed New project. */
@@ -5905,6 +6218,12 @@ button:not(.kit-row):not(.tab):active {
 
 .project-card .card-band {
   background: rgba(30, 31, 29, 0.08);
+}
+
+.project-card .tag.quiet {
+  color: var(--emphasis);
+  font-weight: 700;
+  opacity: 1;
 }
 
 .project-card .tag {
@@ -6053,10 +6372,12 @@ button:not(.kit-row):not(.tab):active {
 .sheet input[type="text"],
 .sheet input[type="password"],
 .sheet input[type="number"],
+.sheet input[type="url"],
 .sheet textarea,
 .page input[type="text"],
 .page input[type="password"],
 .page input[type="number"],
+.page input[type="url"],
 .page textarea,
 .page select {
   border: 0;
@@ -6064,6 +6385,7 @@ button:not(.kit-row):not(.tab):active {
   border-radius: 0;
   background: var(--base);
   color: var(--ink);
+  box-sizing: border-box;
 }
 
 .page .search-field,
@@ -6115,85 +6437,49 @@ button:not(.kit-row):not(.tab):active {
   animation: none;
 }
 
-.model-sheet .kit-seg {
-  gap: 6px;
-  padding: 0;
-  background: transparent;
-  border-radius: 0;
+.model-tabs {
+  flex: none;
+  padding: 0 16px 8px;
 }
 
-.model-sheet .kit-seg-btn {
-  border-radius: 0;
-  background: var(--sage-soft);
-  color: var(--ink-soft);
-  box-shadow: none;
-  opacity: 0.8;
+.model-page {
+  padding-top: 0;
 }
 
-.model-sheet .kit-seg-btn:nth-child(2) { background: var(--butter-soft); }
-.model-sheet .kit-seg-btn:nth-child(3) { background: var(--sky-soft); }
-
-.model-sheet .kit-seg-btn.on {
-  opacity: 1;
-  box-shadow: var(--lift-1);
-  rotate: -2deg;
-  color: var(--sage-deep);
+.model-page .kit-label {
+  margin: 0;
+  padding: 16px 4px 8px;
   font-weight: 600;
+  color: var(--ink-soft);
 }
 
-.model-sheet .kit-seg-btn.on:nth-child(2) { color: var(--butter-deep); }
-.model-sheet .kit-seg-btn.on:nth-child(3) { color: var(--sky-deep); }
-
-.model-sheet .kit-page .kit-group {
-  background: transparent;
-  box-shadow: none;
-  overflow: visible;
-  rotate: 0deg;
-}
-
-.model-sheet .kit-page .kit-group > * + * {
-  border-top: 0;
-}
-
-.model-sheet .kit-page .kit-group > .kit-row {
-  margin: 0 0 6px;
-  border-radius: 0;
-  background: var(--sheet);
-  box-shadow: var(--lift-1);
-}
-
-.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n + 1) { rotate: -0.4deg; }
-.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n + 2) { rotate: 0.3deg; }
-.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n) { rotate: -0.2deg; }
-
-.model-sheet .kit-page .kit-group > .kit-row:has(.kit-row-end.check) {
+.model-sheet .kit-group > .kit-row:has(.kit-row-end.check) {
   background: var(--sage-soft);
 }
 
-.model-sheet .kit-row:has(.kit-row-end.check) .kit-row-label,
-.model-sheet .kit-row:has(.kit-row-end.check) .kit-row-end {
+.model-sheet .kit-row:has(.check) :is(.kit-row-label, .kit-row-end) {
   color: var(--sage-deep);
 }
 
-.model-sheet .kit-row .kit-row-sub {
-  display: inline-block;
-  width: fit-content;
-  padding: 0 5px;
-  background: var(--butter-soft);
-  color: #7A5410;
-  font-size: 11px;
+.model-sheet .kit-row-sub {
+  color: var(--ink-soft);
 }
 
-.model-sheet .kit-page .kit-group.pick-extra > .kit-row {
+.model-sheet .kit-group.pick-extra {
   background: var(--sky-soft);
-  color: var(--sky-deep);
-  rotate: 0.6deg;
 }
 
-.model-sheet .kit-page .kit-group.pick-extra .kit-row-label,
-.model-sheet .kit-page .kit-group.pick-extra .kit-row-value,
-.model-sheet .kit-page .kit-group.pick-extra .kit-row-end {
-  color: var(--sky-deep);
+.model-apply {
+  flex: none;
+  padding: 10px 16px calc(12px + var(--sab));
+  box-shadow: var(--lift-up);
+}
+
+.model-apply .btn.primary {
+  background: var(--sage-deep);
+  color: var(--sheet);
+  min-height: 48px;
+  width: 100%;
 }
 
 /* ==== Phase 51: pop-ups mirrored by corner ====================================== */
@@ -6443,7 +6729,7 @@ button:not(.kit-row):not(.tab):active {
 }
 
 /* Light ink on the dark tones: secondary text stays above 4.5:1. */
-:root:not([data-theme="light"]) .settings-card,
+:root:not([data-theme="light"]) .setting-entry,
 :root:not([data-theme="light"]) .pop-front,
 :root:not([data-theme="light"]) .action-sheet .pop-front {
   --ink: #F2EEE6;
@@ -6633,13 +6919,17 @@ button:not(.kit-row):not(.tab):active {
 .sheet-body,
 .file-list,
 .code-view,
-.table-wrap,
-.table-content,
 .projects-row,
 .attachment-strip,
 .media-row,
 .slash-picker {
   overscroll-behavior: contain;
+}
+
+.table-wrap,
+.table-content {
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
 }
 
 /* ---- Touch targets: 44x44 CSS px ------------------------------------------------ */
@@ -6848,4 +7138,1160 @@ button:not(.kit-row):not(.tab):active {
 
 .code-copy.failed {
   color: var(--danger);
+}
+
+/* ---- Mesa Assistant and Menu shortcuts ------------------------------------ */
+.assistant-shortcut {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(31%, 156px) 18px;
+  align-items: center;
+  min-height: 104px;
+  gap: 10px;
+  width: 100%;
+  margin: 6px 0 20px;
+  padding: 0 12px 0 18px;
+  border: 0;
+  background: linear-gradient(110deg, var(--tone-body) 32%, var(--tone));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 0 var(--tone-ink),
+    0 10px 17px var(--edge), 0 18px 30px rgba(30, 31, 29, 0.055);
+  color: var(--emphasis);
+  text-align: start;
+  transition: transform var(--t-fast) var(--paper-ease);
+}
+
+.assistant-shortcut.tone-butter {
+  color: var(--annotation);
+}
+
+.assistant-shortcut-copy {
+  display: grid;
+  gap: 6px;
+  padding-block: 16px;
+  font: var(--t-sub);
+  overflow-wrap: anywhere;
+}
+
+.assistant-shortcut-copy strong {
+  font: 700 clamp(19px, 5.6vw, 24px)/1.14 var(--font-slab);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.shortcut-caption {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.assistant-state {
+  font-weight: 700;
+  font-size: 12px;
+}
+
+/* The sun rises behind two clipped layers on Menu entry. */
+.shortcut-art {
+  position: relative;
+  align-self: stretch;
+  overflow: hidden;
+  background: linear-gradient(150deg, var(--tone), var(--tone-body));
+}
+
+.shortcut-sun {
+  position: absolute;
+  top: 15%;
+  left: 18%;
+  width: min(45%, 56px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #E88354;
+  box-shadow: 0 3px 0 #AC573B;
+}
+
+.shortcut-ridge {
+  position: absolute;
+  inset: 33% -8% -2%;
+  clip-path: polygon(0 62%, 25% 46%, 36% 47%, 59% 14%, 76% 14%, 100% 0, 100% 100%, 0 100%);
+  background: var(--sage);
+}
+
+.shortcut-ridge.near {
+  inset-block-start: 58%;
+  clip-path: polygon(0 16%, 28% 36%, 48% 35%, 80% 67%, 100% 62%, 100% 100%, 0 100%);
+  background: repeating-linear-gradient(120deg, transparent 0 4px, #ffffff24 4px 5px), #356249;
+}
+
+@media (max-width: 359px) {
+  .assistant-shortcut {
+    grid-template-columns: minmax(0, 1fr) 22% 16px;
+    padding-inline: 12px 8px;
+    gap: 6px;
+  }
+}
+
+.assistant-live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-inline-end: 8px;
+  vertical-align: 0.1em;
+  background: var(--sage-deep);
+  box-shadow: 0 0 0 4px var(--sage-soft);
+  animation: live-pulse 1.2s ease-in-out 3;
+}
+
+.page .search-field.chat-search {
+  gap: 0;
+  padding: 0;
+  min-height: 48px;
+}
+
+.chat-search .search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.chat-search .icon-btn,
+.assistant-task .icon-btn,
+.assistant-sheet .sheet-close {
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  color: var(--ink);
+}
+
+.chat-search + .search-hit,
+.search-hit + .search-hit {
+  margin-top: 6px;
+  min-height: 48px;
+  background: var(--sheet);
+  border: 0;
+  border-radius: 0;
+  box-shadow: var(--lift-1);
+}
+
+.assistant-shortcut:focus-visible,
+.chat-search:focus-within,
+.assistant-sheet :is(button, input):focus-visible {
+  outline: 2px solid var(--sage-deep);
+  outline-offset: -3px;
+}
+
+/* The frame stays in place when switching pages. Only the body scrolls.
+   Offset the frame for the keyboard instead of padding the body twice. */
+:is(.sheet.assistant-sheet, .sheet.model-sheet, .sheet:has(.skills-sheet, .devtools-sheet)) {
+  width: min(100%, 620px);
+  margin-inline: auto;
+  bottom: var(--ime);
+  height: min(88%, 740px);
+  max-height: calc(100% - var(--sat) - var(--ime) - 22px);
+  color: var(--ink);
+  font: var(--t-body);
+}
+
+/* Mode is always named. Colour carries through the switch, hint and status. */
+[data-mode="Guide"] {
+  --mode-color: var(--reference);
+  --mode-paper: var(--sky-soft);
+}
+
+[data-mode="Act"] {
+  --mode-color: var(--emphasis);
+  --mode-paper: var(--sage-soft);
+}
+
+[data-mode="DryRun"] {
+  --mode-color: var(--annotation);
+  --mode-paper: var(--butter-soft);
+}
+
+.assistant-modes .kit-seg::before {
+  background: var(--mode-paper);
+  box-shadow: inset 0 -3px var(--mode-color), var(--lift-1);
+}
+
+.assistant-modes .kit-seg-btn.on {
+  font-weight: 700;
+  color: var(--mode-color);
+}
+
+.assistant-modes .kit-seg-btn,
+.local-models .kit-seg-btn {
+  min-height: 48px;
+  font-size: 14px;
+}
+
+.assistant-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 16px;
+  padding: 10px 12px;
+  background: var(--mode-paper);
+  border-inline-start: 4px solid var(--mode-color);
+  overflow-wrap: anywhere;
+}
+
+.assistant-controls strong,
+.assistant-review strong {
+  font: var(--t-title);
+}
+
+.assistant-controls strong {
+  color: var(--mode-color);
+  font: 700 18px/1.25 var(--font-slab);
+}
+
+.assistant-controls .btn {
+  min-width: 88px;
+  flex: none;
+}
+
+.assistant-sheet .btn {
+  min-height: 48px;
+  font: var(--t-body);
+  font-weight: 600;
+  box-shadow: none;
+  background: var(--base);
+}
+
+.assistant-sheet .btn.primary,
+.assistant-task .assistant-send {
+  color: var(--primary-btn-text);
+  background: var(--primary-btn);
+}
+
+.assistant-controls .btn.primary,
+.assistant-task .assistant-send {
+  color: var(--sheet);
+  background: var(--emphasis);
+  font-weight: 700;
+}
+
+.assistant-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.assistant-quick button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 0 auto;
+  min-height: 48px;
+  padding: 6px 8px;
+  background: var(--base);
+  color: var(--emphasis);
+  font: 600 13px/18px var(--font-sans);
+  border: 0;
+}
+
+.assistant-sheet .btn.danger {
+  color: var(--ink);
+  background: var(--danger-soft);
+  box-shadow: inset 0 -3px var(--danger);
+}
+
+.assistant-sheet button:disabled {
+  cursor: default;
+  opacity: 0.52;
+}
+
+.assistant-sheet :is(.btn, .icon-btn, .kit-seg-btn) {
+  transition: transform var(--t-fast) var(--paper-ease);
+}
+
+.assistant-sheet :is(.btn, .icon-btn, .kit-seg-btn):enabled:active {
+  transform: scale(0.96);
+}
+
+.assistant-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px calc(20px + var(--sab));
+  overflow-wrap: anywhere;
+}
+
+.assistant-page > * {
+  flex: none;
+  min-width: 0;
+}
+
+.assistant-page p {
+  margin: 0;
+}
+
+.assistant-page .kit-row-label {
+  white-space: normal;
+}
+
+.assistant-page .kit-row-sub,
+.assistant-page .kit-row-value,
+.assistant-page .kit-label,
+.assistant-caption {
+  color: var(--ink-soft);
+  font: var(--t-sub);
+}
+
+.assistant-page .kit-label {
+  margin: 0;
+  padding: 4px 4px 8px;
+  font-weight: 600;
+}
+
+.assistant-page .kit-row-end.check {
+  color: var(--sage-deep);
+}
+
+.assistant-page .kit-row:has(.check) {
+  background: var(--sage-soft);
+  font-weight: 600;
+}
+
+.assistant-error {
+  padding: 12px 14px;
+  font: var(--t-sub);
+  background: var(--danger-soft);
+  border-inline-start: 3px solid var(--danger);
+}
+
+.assistant-hearing {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--sage-soft);
+  border-inline-start: 3px solid var(--sage-deep);
+  font: var(--t-sub);
+  overflow-wrap: anywhere;
+}
+
+.assistant-hearing strong {
+  font: 700 15px/1.3 var(--font-sans);
+  color: var(--emphasis);
+}
+
+.assistant-hearing .btn {
+  min-height: 48px;
+  white-space: normal;
+}
+
+.assistant-disclosure,
+.assistant-review {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  background: var(--butter-soft);
+}
+
+.assistant-disclosure {
+  font: var(--t-sub);
+}
+
+.assistant-review p {
+  margin-top: 8px;
+  white-space: pre-wrap;
+}
+
+.assistant-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Reserve the height of the longest mode hint at the current font scale. */
+.mode-hints {
+  display: grid;
+  padding: 8px 4px 0;
+}
+
+.mode-hints .assistant-caption {
+  grid-area: 1 / 1;
+  transition: opacity 150ms ease-out, transform var(--t-base) var(--paper-ease);
+}
+
+.mode-hints [aria-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+}
+
+.assistant-task {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--base);
+}
+
+.assistant-task .icon-btn {
+  border-radius: 50%;
+}
+
+.assistant-task .assistant-mic[aria-pressed="true"] {
+  color: var(--sage-deep);
+  background: var(--sheet);
+}
+
+.assistant-mic[aria-pressed="true"] .icon {
+  animation: assistant-in var(--t-base) var(--paper-ease);
+}
+
+.assistant-sheet .assistant-task input[type="text"],
+.assistant-sheet input.assistant-name,
+.assistant-search {
+  min-width: 0;
+  min-height: 48px;
+  padding: 10px 12px;
+  background: var(--base);
+  color: var(--ink);
+  font: var(--t-body);
+  border: 0;
+  border-radius: 0;
+}
+
+.assistant-sheet .assistant-task input[type="text"] {
+  flex: 1;
+  padding-inline: 8px;
+}
+
+.assistant-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.assistant-steps {
+  padding-inline-start: 24px;
+  margin: 0;
+}
+
+.assistant-steps li {
+  padding: 6px 0;
+}
+
+.assistant-transcript {
+  display: grid;
+  gap: 10px;
+}
+
+.assistant-msg {
+  min-width: 0;
+  padding: 10px 14px;
+  background: var(--paper);
+  border-inline-start: 3px solid var(--line);
+  white-space: pre-wrap;
+}
+
+.assistant-msg.role-user {
+  background: var(--sage-soft);
+  border-inline-start-color: var(--sage-deep);
+}
+
+.assistant-msg.role-system {
+  border-inline-start-color: var(--butter-deep);
+  font: var(--t-sub);
+}
+
+.assistant-msg.role-assistant {
+  border-inline-start-color: var(--reference);
+}
+
+.role-assistant .assistant-role,
+.assistant-library button:first-child {
+  color: var(--reference);
+}
+
+.role-system .assistant-role,
+.assistant-page .assistant-library button + button {
+  color: var(--annotation);
+}
+
+.role-user .assistant-role {
+  color: var(--emphasis);
+}
+
+.assistant-msg.role-assistant p {
+  font: var(--t-prose);
+}
+
+.assistant-role {
+  color: var(--ink-soft);
+  font: var(--t-sub);
+  font-weight: 600;
+}
+
+.assistant-transcript.compact p {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+@keyframes assistant-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .assistant-shortcut {
+    grid-template-columns: minmax(0, 1fr) 60px auto;
+  }
+
+  .assistant-controls {
+    margin-inline: 10px;
+  }
+
+  .assistant-page {
+    padding-inline: 10px;
+  }
+}
+
+@media (max-height: 520px) {
+  html[data-ime="open"] .sheet.assistant-sheet {
+    max-height: calc(100% - var(--sat) - var(--ime));
+  }
+
+  html[data-ime="open"] .assistant-sheet :is(.sheet-grab, .sheet-edge) {
+    display: none;
+  }
+
+  html[data-ime="open"] .assistant-sheet:has(.stack-page[aria-hidden="false"] .assistant-task) .sheet-head {
+    position: absolute;
+    right: 8px;
+    top: 2px;
+    display: block;
+    padding: 0;
+  }
+
+  html[data-ime="open"] .assistant-sheet:has(.stack-page[aria-hidden="false"] .assistant-task) .sheet-title {
+    display: none;
+  }
+
+  html[data-ime="open"] .assistant-sheet:has(.stack-page[aria-hidden="false"] .assistant-task) .assistant-controls {
+    margin-right: 60px;
+  }
+
+  .assistant-sheet .sheet-head {
+    padding-block: 0;
+  }
+
+  .assistant-controls {
+    padding-block: 2px;
+  }
+
+  .assistant-page {
+    gap: 10px;
+    padding-top: 8px;
+  }
+}
+
+/* ---- Consistent button, checkbox, stepper & header spacing -------------------- */
+.settings-sheet {
+  padding-bottom: 24px !important;
+}
+
+.settings-sheet .pill-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-sheet .pill-row .status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-sheet .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-sheet .btn.outline {
+  border: 1px solid rgba(30, 31, 29, 0.16);
+  background: var(--base);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+:root:not([data-theme="light"]) .settings-sheet .btn.outline {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.chat-head .head-title-btn,
+.head-title-wrap {
+  min-width: 0;
+  gap: 6px;
+}
+
+.head-tag {
+  margin-top: 2px;
+  transform: none;
+  color: var(--reference);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+.checkbox-row input[type="checkbox"] {
+  accent-color: var(--sage-deep);
+  width: 18px;
+  height: 18px;
+}
+
+/* Menu, settings and shared phone controls */
+.menu-page > .page {
+  padding-block: 0 12px;
+}
+
+.assistant-library {
+  display: grid;
+  gap: 8px;
+}
+
+.menu-tools,
+.projects-heading button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--sage-deep);
+  font: var(--t-sub);
+  font-weight: 600;
+}
+
+.menu-tools {
+  padding-inline: 14px;
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.menu-page .kit-group,
+.sheet-stack .kit-group:not(:empty),
+.menu-page .provider-block,
+.menu-page .harness-block,
+.assistant-library button,
+.assistant-controls {
+  box-shadow: var(--raised);
+}
+
+:root:not([data-motion="reduced"]) :is(.assistant-shortcut, .project-card, .assistant-library button):active {
+  transform: perspective(820px) translate3d(0, 4px, -12px) rotateX(-5deg);
+  transition: transform 105ms ease-out;
+  box-shadow: var(--lift-1);
+}
+
+:root:not([data-motion="reduced"]) .kit-row:active {
+  transform: perspective(800px) translateZ(-12px) rotateX(-3deg);
+}
+
+:root:not([data-motion="reduced"]) .stack-open .kit-group,
+:root:not([data-motion="reduced"]) .stack-open .assistant-library {
+  animation: content-settle 295ms 95ms var(--travel) both;
+}
+
+@keyframes content-settle {
+  from { opacity: 0.5; transform: translate3d(0, 14px, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+.recents-heading,
+.projects-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0 6px 2px;
+  font: 700 18px/24px var(--font-slab);
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.menu-page .projects-heading button,
+.menu-page .menu-index .section-label,
+.menu-page .settings-sheet .kit-label,
+.assistant-page .kit-label {
+  color: var(--emphasis);
+  font-weight: 700;
+}
+
+.menu-page .menu-index .section-label {
+  font-size: 12px;
+  letter-spacing: 0.055em;
+}
+
+:is(.menu-index, .assistant-page, .settings-sheet) .kit-row-label {
+  font-weight: 600;
+}
+
+.menu-page .setting-entry .kit-row-label {
+  font-weight: 700;
+}
+
+.assistant-library button {
+  min-width: 0;
+  min-height: 48px;
+  border: 0;
+  color: var(--ink);
+  font: var(--t-sub);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  transition: transform var(--t-fast) var(--paper-ease);
+}
+
+.menu-index,
+.usage-panel,
+.voice-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.menu-index .section-label {
+  margin: 6px 2px 0;
+}
+
+.menu-index .kit-group:empty {
+  display: none;
+}
+
+.menu-action-row {
+  display: flex;
+  align-items: center;
+}
+
+.menu-action-row > :is(.kit-row, .list-row) {
+  flex: 1;
+  min-width: 0;
+  padding-inline-end: 4px;
+}
+
+.menu-more.icon-btn {
+  flex: none;
+  min-width: 48px;
+  min-height: 48px;
+  color: var(--ink-soft);
+}
+
+.menu-filter,
+.ci-controls input.text-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  border: none;
+  border-radius: 0;
+  padding: 10px 12px;
+  background: var(--base);
+  color: var(--ink);
+  font: var(--t-body);
+}
+
+.menu-index > .menu-filter,
+.model-page .menu-filter,
+.activity-filter {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  box-shadow: var(--lift-1);
+}
+
+.menu-filter::placeholder {
+  color: var(--ink-soft);
+}
+
+:is(.sheet, .menu-page) :is(button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--sage-deep);
+  outline-offset: -2px;
+}
+
+:is(.sheet, .menu-page) .kit-row-label,
+:is(.sheet, .menu-page) .kit-row-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+:is(.sheet, .menu-page) .kit-row-value {
+  text-align: end;
+  flex-shrink: 0;
+}
+
+:is(.sheet, .menu-page) .kit-row-sub {
+  overflow-wrap: anywhere;
+}
+
+:is(.menu-page, .model-page, .assistant-page, .skills-sheet) .kit-row {
+  min-height: 52px;
+  padding-block: 11px;
+  padding-inline: 14px;
+  gap: 10px;
+}
+
+.settings-sheet .kit-label,
+.usage-panel .kit-label {
+  margin: 0;
+  padding: 16px 4px 8px;
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.settings-sheet :is(.menu-group, .provider-block, .harness-block) {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.settings-sheet :is(.btn, .level-pill),
+.skills-sheet .btn,
+.ci-controls .btn,
+.mcp-sheet .btn {
+  min-height: 44px;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.settings-sheet .row,
+.settings-sheet .pill-row {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.settings-sheet .row > :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.local-engine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  margin-block-end: 16px;
+  color: var(--ink);
+  background: var(--sage-soft);
+  border-inline-start: 4px solid var(--emphasis);
+  box-shadow: var(--raised);
+}
+
+.engine-info {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  font: var(--t-sub);
+}
+
+.engine-info strong {
+  font: 700 20px/1.2 var(--font-slab);
+  color: var(--emphasis);
+}
+
+.engine-kicker {
+  font: 700 11px/16px var(--font-sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.engine-info small {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.local-engine .btn {
+  flex: none;
+  min-height: 48px;
+  background: var(--sheet);
+  color: var(--emphasis);
+  font-weight: 600;
+}
+
+.model-progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  accent-color: var(--emphasis);
+}
+
+.voice-install-note {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--reference);
+  background: var(--sky-soft);
+  font: var(--t-sub);
+}
+
+.voice-install-note.failed {
+  color: var(--warning-text);
+  background: var(--danger-soft);
+  overflow-wrap: anywhere;
+}
+
+.local-models .kit-seg {
+  margin-block: 10px;
+}
+
+.local-tab:not([hidden]),
+.skill-pane:not([hidden]),
+.skill-create > div:not([hidden], .kit-seg),
+.usage-overview {
+  animation: assistant-in var(--t-base) var(--paper-ease);
+}
+
+.local-models .model-file {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.model-file .mcp-settings-label,
+.local-tuning .row .menu-note {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.local-tuning .row .menu-note,
+.local-models .model-file .mcp-settings-label {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.local-tuning .row {
+  margin-block: 16px;
+  gap: 4px;
+}
+
+.local-tuning .level-pill {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 4px;
+}
+
+.voice-options .kit-label {
+  padding: 6px 2px 0;
+}
+
+.voice-options .kit-group > div > .row {
+  padding: 0 14px 10px;
+  margin: 0;
+}
+
+.usage-panel .kit-label {
+  padding-block: 6px 0;
+}
+
+.usage-overview {
+  padding: 16px;
+  background: var(--sage-soft);
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--lift-1);
+}
+
+.usage-cost {
+  display: block;
+  margin: 4px 0 16px;
+  font: 700 28px/34px var(--font-slab);
+  overflow-wrap: anywhere;
+}
+
+.usage-tokens {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.usage-tokens div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.usage-tokens span,
+.usage-cache {
+  color: var(--ink-soft);
+  font: var(--t-sub);
+}
+
+.usage-cache {
+  display: flex;
+  justify-content: space-between;
+  margin-block: 18px 6px;
+}
+
+.cache-track {
+  height: 6px;
+  overflow: hidden;
+  background: var(--sheet);
+}
+
+.cache-track span {
+  display: block;
+  height: 100%;
+  background: var(--sage-deep);
+  transform-origin: left;
+  animation: cache-fill 280ms var(--paper-ease);
+}
+
+@keyframes cache-fill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+/* Assistant, run mode and skills stay anchored above the keyboard. */
+.assistant-library {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding-bottom: 2px;
+}
+
+.assistant-library button {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 14px 12px;
+  text-align: start;
+  background: var(--sky-soft);
+}
+
+.assistant-library button + button {
+  background: var(--butter-soft);
+}
+
+.assistant-library strong {
+  font: 700 16px/1.25 var(--font-slab);
+}
+
+.activity-filter {
+  display: grid;
+  gap: 6px;
+  background: var(--sheet);
+}
+
+.assistant-msg .btn {
+  margin-top: 8px;
+}
+
+.sheet.model-sheet .sheet-body,
+.sheet:has(.skills-sheet, .devtools-sheet) .sheet-body {
+  padding-block: 0 calc(16px + var(--sab));
+}
+
+.sheet:has(.skills-sheet) .sheet-body {
+  display: flex;
+  overflow: hidden;
+  padding: 0;
+}
+
+.skills-sheet {
+  width: 100%;
+  min-height: 0;
+}
+
+.skills-sheet .skill-tabs {
+  padding-inline: 16px;
+}
+
+.skill-pane {
+  flex: 1;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 0 16px calc(20px + var(--sab));
+}
+
+.skill-categories {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding-block: 4px;
+}
+
+.skill-categories .level-pill {
+  flex: none;
+  white-space: nowrap;
+  min-height: 44px;
+  padding-inline: 14px;
+  background: var(--base);
+  color: var(--ink-soft);
+}
+
+.skill-categories .level-pill.on {
+  background: var(--sage-soft);
+  color: var(--sage-deep);
+}
+
+.skill-row-text strong {
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.skill-row-text .skill-description {
+  margin: 6px 0;
+  color: var(--ink-soft);
+  font: var(--t-sub);
+}
+
+.skill-installed .skill-actions {
+  width: 100%;
+}
+
+.skills-sheet .skill-form :is(input, textarea) {
+  min-height: 48px;
+  font: var(--t-body);
+}
+
+.ci-controls {
+  gap: 10px;
+}
+
+.ci-controls .text-input {
+  flex: 1 1 160px;
+}
+
+@media (max-width: 360px) {
+  .menu-page, .skill-pane, .skills-sheet .skill-tabs, .model-tabs,
+  .model-sheet .model-page {
+    padding-inline: 10px;
+  }
+
+  .kit-seg-btn {
+    font-size: 12px;
+    padding-inline: 2px;
+  }
+
+  .kit-row {
+    gap: 6px;
+  }
+}
+
+@media (min-width: 720px) {
+  .menu-page > .page {
+    max-width: 680px;
+    margin-inline: auto;
+  }
 }

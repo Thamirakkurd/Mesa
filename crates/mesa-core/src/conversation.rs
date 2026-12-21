@@ -467,4 +467,39 @@ pub trait ConversationStore {
     ) -> Result<Vec<mesa_proto::UiDraftRevision>, StoreError> {
         Ok(Vec::new())
     }
+
+    /// Persist a user-saved procedural Assistant workflow (Schema V21).
+    fn upsert_assistant_workflow(
+        &self,
+        _workflow: &mesa_proto::AssistantWorkflowInfo,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// List saved procedural Assistant workflows, newest first.
+    fn list_assistant_workflows(
+        &self,
+    ) -> Result<Vec<mesa_proto::AssistantWorkflowInfo>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Rename one saved Assistant workflow.
+    fn rename_assistant_workflow(
+        &self,
+        _id: &str,
+        _name: &str,
+        _now_ms: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
+    /// Increment usage count for a saved Assistant workflow.
+    fn bump_assistant_workflow_use(&self, _id: &str, _now_ms: i64) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Delete one saved Assistant workflow by id.
+    fn delete_assistant_workflow(&self, _id: &str) -> Result<bool, StoreError> {
+        Ok(false)
+    }
 }

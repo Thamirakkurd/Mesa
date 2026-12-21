@@ -76,7 +76,12 @@ pub const LOCAL_LLM_PORT: u16 = 9931;
 /// Custom OpenAI-compatible endpoints and the keyless local GGUF runtime are
 /// the only exemptions; every other built-in provider must have a key.
 pub fn provider_needs_api_key(provider_id: &str) -> bool {
-    provider_id != "custom" && provider_id != LOCAL_GGUF_PROVIDER_ID
+    // Keyless picks: `custom` may point at any endpoint, the local GGUF server
+    // is loopback-only, and the CLI harnesses authenticate inside their own
+    // signed-in CLI.
+    provider_id != "custom"
+        && provider_id != LOCAL_GGUF_PROVIDER_ID
+        && !is_harness_provider(provider_id)
 }
 
 /// Provider ids used by the hosted CLI harnesses in chat sessions.
@@ -138,7 +143,19 @@ pub fn is_mcp_secret_id(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }
 
+/// Isolated Assistant HTTP vault slots (never collide with CLI `deepseek`).
+pub const ASSISTANT_HTTP_SECRET_IDS: [&str; 2] =
+    ["assistant_http_deepseek", "assistant_http_openrouter"];
+
+/// Whether `id` is an isolated Assistant HTTP credential slot.
+pub fn is_assistant_http_secret_id(id: &str) -> bool {
+    ASSISTANT_HTTP_SECRET_IDS.contains(&id)
+}
+
 /// Whether `id` may be loaded into the daemon's in-memory vault at all.
 pub fn is_vault_id(id: &str) -> bool {
-    is_known_provider(id) || is_known_secret_id(id) || is_mcp_secret_id(id)
+    is_known_provider(id)
+        || is_known_secret_id(id)
+        || is_mcp_secret_id(id)
+        || is_assistant_http_secret_id(id)
 }

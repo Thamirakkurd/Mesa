@@ -1,0 +1,473 @@
+//! Assistant (Skydive) runtime: capture, grounding, planning and live backends.
+//!
+//! Every running Assistant session owns an isolated [`FrameRing`], task channel,
+//! cancellation token and worker-event sender. Nothing in this module holds
+//! process-global mutable session state or pushes `DaemonBody` frames through
+//! Android host requests.
+
+pub mod capture;
+pub mod control;
+pub mod device;
+pub mod frame_ring;
+pub mod grounder;
+pub mod grounding;
+pub mod live;
+pub mod model;
+pub mod packs;
+pub mod planner;
+pub mod speech;
+mod speed;
+pub mod voice;
+
+use std::sync::Arc;
+
+pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop};
+pub use device::PilotPlannerDevice;
+pub use frame_ring::{FrameRing, ScreenFrame};
+pub use grounder::{match_fuzzy, ui_element_to_node, Grounder};
+pub use planner::{
+    run_planner, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL,
+    LISTENING_FALLBACK, SETTLE_TIMEOUT, WALL_CAP,
+};
+#[cfg(test)]
+mod mod_tests;
+
+/// Bounded buffer for typed worker-to-session events.
+pub const ASSISTANT_WORKER_CAPACITY: usize = 64;
+/// Bounded buffer for queued user tasks inside one active run.
+pub const ASSISTANT_TASK_CAPACITY: usize = 16;
+/// Bounded Recent transcript entries kept in the session actor for replay.
+pub const MAX_RECENT_TRANSCRIPT: usize = 50;
+
+/// Which model a run uses, for the `assistant: started ...` line only.
+///
+/// Names and ids only: never a key or token.
+#[derive(Debug, Clone, Default)]
+pub struct RunLabels {
+    pub backend: String,
+    pub provider: String,
+    pub model: String,
+}
+
+/// Typed events sent from an Assistant worker task back to `Session`.
+///
+/// Every event carries `run_id` so the session can drop stale events produced
+/// by a stopped or replaced run without letting them mutate the current run.
+#[derive(Debug)]
+pub enum AssistantWorkerEvent {
+    /// A queued message can outlive the instruction that produced it.
+    Scoped {
+        epoch: tokio_util::sync::CancellationToken,
+        event: Box<AssistantWorkerEvent>,
+    },
+    Pack {
+        busy: bool,
+        note: String,
+    },
+    SpeechText {
+        run_id: u64,
+        text: String,
+        done: bool,
+    },
+    SpeechStatus {
+        run_id: u64,
+        text: String,
+    },
+    /// Background initialization finished and the backend is ready.
+    Initialized {
+        run_id: u64,
+    },
+    /// Background initialization failed before the run could accept tasks.
+    InitFailed {
+        run_id: u64,
+        error: String,
+    },
+    /// A queued task started executing.
+    TaskStarted {
+        run_id: u64,
+        task_id: u64,
+    },
+    /// One user-visible reply line from the assistant or system.
+    Reply {
+        run_id: u64,
+        task_id: u64,
+        text: String,
+        final_turn: bool,
+    },
+    /// A non-fatal operational notice from the worker.
+    Notice {
+        run_id: u64,
+        task_id: u64,
+        text: String,
+    },
+    /// A recoverable error during a task; the session returns to Ready.
+    RecoverableError {
+        run_id: u64,
+        task_id: u64,
+        error: String,
+    },
+    /// An unrecoverable session error that ends the run.
+    FatalError {
+        run_id: u64,
+        error: String,
+    },
+    /// A task finished; `keeps_ready` distinguishes staying alive from stopping.
+    TaskCompleted {
+        run_id: u64,
+        task_id: u64,
+        summary: String,
+        label: String,
+        error: String,
+        keeps_ready: bool,
+    },
+    /// A risky action needs explicit user approval via the session actor.
+    ConfirmRequested {
+        run_id: u64,
+        confirm_id: String,
+        summary: String,
+        reason: String,
+        countdown_s: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// Overlay annotations to publish to both the UI and Android overlay.
+    DrawRequested {
+        run_id: u64,
+        items: Vec<mesa_proto::AssistantDrawItem>,
+    },
+    /// Planner push-to-talk transcription completed.
+    VoiceTranscribed {
+        run_id: u64,
+        text: String,
+    },
+    /// Planner push-to-talk transcription failed or produced no usable speech.
+    VoiceFailed {
+        run_id: u64,
+        reason: String,
+    },
+    /// Safety timeout when Android TTS did not emit `tts_done` in time.
+    TtsTimeout {
+        run_id: u64,
+    },
+    /// The worker task exited (never overwrites an already published result).
+    WorkerExited {
+        run_id: u64,
+    },
+}
+
+impl AssistantWorkerEvent {
+    pub fn scoped(self, epoch: &tokio_util::sync::CancellationToken) -> Self {
+        Self::Scoped {
+            epoch: epoch.clone(),
+            event: Box::new(self),
+        }
+    }
+
+    /// The run identity carried by this event.
+    pub fn run_id(&self) -> u64 {
+        match self {
+            Self::Scoped { event, .. } => event.run_id(),
+            Self::Pack { .. } => 0,
+            Self::SpeechText { run_id, .. }
+            | Self::SpeechStatus { run_id, .. }
+            | Self::Initialized { run_id }
+            | Self::InitFailed { run_id, .. }
+            | Self::TaskStarted { run_id, .. }
+            | Self::Reply { run_id, .. }
+            | Self::Notice { run_id, .. }
+            | Self::RecoverableError { run_id, .. }
+            | Self::FatalError { run_id, .. }
+            | Self::TaskCompleted { run_id, .. }
+            | Self::ConfirmRequested { run_id, .. }
+            | Self::DrawRequested { run_id, .. }
+            | Self::VoiceTranscribed { run_id, .. }
+            | Self::VoiceFailed { run_id, .. }
+            | Self::TtsTimeout { run_id }
+            | Self::WorkerExited { run_id } => *run_id,
+        }
+    }
+}
+
+/// Parameters for spawning one per-run planner worker.
+pub struct PlannerSpawnArgs {
+    pub run_id: u64,
+    pub pilot: Arc<crate::pilot::PilotService>,
+    pub mode: mesa_proto::AssistantMode,
+    pub cancel: tokio_util::sync::CancellationToken,
+    pub initial_task: Option<String>,
+    pub model: Box<dyn planner::PlannerModel>,
+    pub width: i32,
+    pub height: i32,
+    pub labels: RunLabels,
+    pub ring: FrameRing,
+    pub task_rx: tokio::sync::mpsc::Receiver<control::Task>,
+    pub playback: control::Playback,
+    pub worker_tx: tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
+    pub confirmations: bool,
+    pub supports_vision: bool,
+}
+
+/// Send one worker event unless the run has been cancelled or the receiver dropped.
+pub async fn send_worker_event(
+    worker_tx: &tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
+    cancel: &tokio_util::sync::CancellationToken,
+    event: AssistantWorkerEvent,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => false,
+        res = worker_tx.send(event) => res.is_ok(),
+    }
+}
+
+/// Entry point for the session: run a planner worker on its own Tokio task.
+///
+/// The worker owns its own `task_rx`, `ring`, `cancel` and `worker_tx`, so a
+/// second run can never consume queued tasks, confirmations, frames or replies
+/// from an earlier run.
+pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()> {
+    let PlannerSpawnArgs {
+        run_id,
+        pilot,
+        mode,
+        cancel,
+        initial_task,
+        model,
+        width,
+        height,
+        labels,
+        ring,
+        mut task_rx,
+        playback,
+        worker_tx,
+        confirmations,
+        supports_vision,
+    } = args;
+    let RunLabels {
+        backend,
+        provider,
+        model: model_id,
+    } = labels;
+    tokio::spawn(async move {
+        let mut device = PilotPlannerDevice::new(pilot).with_run(
+            run_id,
+            ring.clone(),
+            worker_tx.clone(),
+            cancel.clone(),
+        );
+        device.fast = playback.fast.clone();
+        let mut state = PlannerState::with_vision(supports_vision);
+        state.confirmations_enabled = confirmations;
+        let mode_label = mode.label();
+        log::info!(
+            "assistant: started run={run_id} mode={mode_label} backend={backend} provider={provider} model={model_id}"
+        );
+        // Empty Start has no initial task: wait until a task arrives with zero
+        // LLM generation calls.
+        let mut pending_initial = initial_task.and_then(|raw| {
+            let trimmed = raw.trim().to_owned();
+            (!trimmed.is_empty()).then(|| playback.queued(trimmed))
+        });
+        let mut next_task_id: u64 = 1;
+        loop {
+            let next = wait_for_task(&cancel, &mut task_rx, pending_initial.take()).await;
+            let Some(control::Task(text, epoch)) = next else {
+                break;
+            };
+            if epoch.is_cancelled() {
+                continue;
+            }
+            device.bind_task(&epoch);
+            let task_id = next_task_id;
+            next_task_id = next_task_id.saturating_add(1);
+            // Fresh per-task turn/repeat/drawing budget state; session-wide
+            // safety (denial latch) and vision capability carry over.
+            state.reset_for_task();
+            let _ = send_worker_event(
+                &worker_tx,
+                &cancel,
+                AssistantWorkerEvent::TaskStarted { run_id, task_id }.scoped(&epoch),
+            )
+            .await;
+            let ctx = PlannerContext {
+                mode,
+                device: &device,
+                model: &model,
+                ring: Some(&ring),
+                cancel: epoch.clone(),
+                width,
+                height,
+                utterance: Some(text.as_str()),
+                task: Some(text.as_str()),
+            };
+            let mut last_emitted = String::new();
+            let mut said_reply = false;
+            let mut overflow: Vec<AssistantWorkerEvent> = Vec::new();
+            let mut emit_now = |ev: AssistantWorkerEvent| {
+                let ev = ev.scoped(&epoch);
+                if !overflow.is_empty() {
+                    overflow.push(ev);
+                    return;
+                }
+                if let Err(tokio::sync::mpsc::error::TrySendError::Full(ev)) =
+                    worker_tx.try_send(ev)
+                {
+                    overflow.push(ev);
+                }
+            };
+            let mut sink = |event: PlannerEvent| {
+                log::debug!("assistant event run={run_id} task={task_id}: {event:?}");
+                use PlannerEvent as E;
+                match event {
+                    E::Say(ref text) => {
+                        let cleaned = text.trim().to_owned();
+                        if !cleaned.is_empty() && cleaned != last_emitted {
+                            said_reply = true;
+                            last_emitted = cleaned.clone();
+                            emit_now(AssistantWorkerEvent::Reply {
+                                run_id,
+                                task_id,
+                                text: cleaned,
+                                final_turn: true,
+                            });
+                        }
+                    }
+                    E::Done(ref text) => {
+                        let cleaned = text.trim().to_owned();
+                        // When the model already emitted `say "..."` in this
+                        // task, skip a redundant meta-summary bubble so Recent
+                        // and TTS speak the real answer once.
+                        if !said_reply && !cleaned.is_empty() && cleaned != last_emitted {
+                            last_emitted = cleaned.clone();
+                            emit_now(AssistantWorkerEvent::Reply {
+                                run_id,
+                                task_id,
+                                text: cleaned,
+                                final_turn: true,
+                            });
+                        }
+                    }
+                    E::Reply(ref text) | E::Finished(ref text) => {
+                        let cleaned = text.trim().to_owned();
+                        if !cleaned.is_empty() && cleaned != last_emitted {
+                            last_emitted = cleaned.clone();
+                            emit_now(AssistantWorkerEvent::Reply {
+                                run_id,
+                                task_id,
+                                text: cleaned,
+                                final_turn: true,
+                            });
+                        }
+                    }
+                    E::Notice(text) => {
+                        let cleaned = text.trim().to_owned();
+                        if !cleaned.is_empty() {
+                            emit_now(AssistantWorkerEvent::Notice {
+                                run_id,
+                                task_id,
+                                text: cleaned,
+                            });
+                        }
+                    }
+                    E::Draw(items) => {
+                        if !items.is_empty() {
+                            emit_now(AssistantWorkerEvent::DrawRequested { run_id, items });
+                        }
+                    }
+                    _ => {}
+                }
+            };
+            let work = run_planner(ctx, &mut state, &mut sink);
+            let Some(outcome) = control::drive(work, &epoch, &playback.paused).await else {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                continue;
+            };
+            // Flush any events that overflowed try_send before TaskCompleted.
+            for ev in overflow {
+                let _ = send_worker_event(&worker_tx, &cancel, ev).await;
+            }
+            if cancel.is_cancelled() {
+                break;
+            }
+            let (status, summary) = outcome.end_status();
+            let keeps_ready = outcome.keeps_listening();
+            let summary = if summary.trim().is_empty() {
+                last_emitted
+            } else {
+                summary
+            };
+            let _ = send_worker_event(
+                &worker_tx,
+                &cancel,
+                AssistantWorkerEvent::TaskCompleted {
+                    run_id,
+                    task_id,
+                    summary,
+                    label: status.label,
+                    error: status.error,
+                    keeps_ready,
+                }
+                .scoped(&epoch),
+            )
+            .await;
+            if !keeps_ready {
+                break;
+            }
+        }
+        log::info!("assistant: worker exited run={run_id}");
+        // Notify the session without overwriting the published result label.
+        let _ = worker_tx.try_send(AssistantWorkerEvent::WorkerExited { run_id });
+    })
+}
+
+/// Wait until a task exists: the initial prompt, or the next task on `task_rx`.
+///
+/// Returns `None` when the run is cancelled or the task sender closes.
+pub async fn wait_for_task(
+    cancel: &tokio_util::sync::CancellationToken,
+    task_rx: &mut tokio::sync::mpsc::Receiver<control::Task>,
+    initial: Option<control::Task>,
+) -> Option<control::Task> {
+    if let Some(task) = initial {
+        let trimmed = task.trim().to_owned();
+        if !trimmed.is_empty() {
+            return Some(control::Task(trimmed, task.1));
+        }
+    }
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return None,
+            next = task_rx.recv() => match next {
+                Some(text) => {
+                    let trimmed = text.trim().to_owned();
+                    if !trimmed.is_empty() {
+                        return Some(control::Task(trimmed, text.1));
+                    }
+                }
+                None => return None,
+            }
+        }
+    }
+}
+
+/// Push a MediaProjection frame into a run-owned ring.
+///
+/// The thumbnail is computed synchronously here because this runs off the
+/// session event loop's critical path (or bounded media path).
+pub fn push_projection_frame(
+    ring: &FrameRing,
+    jpeg: Vec<u8>,
+    width: u32,
+    height: u32,
+    activity: String,
+) -> bool {
+    capture::note_external_frame();
+    let Ok(thumb) = FrameRing::compute_thumb_96x60(&jpeg) else {
+        log::error!("cannot decode MediaProjection frame");
+        return false;
+    };
+    ring.push_with_thumb(jpeg, width, height, thumb, activity)
+        .is_some()
+}

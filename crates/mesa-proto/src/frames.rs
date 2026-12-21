@@ -7,16 +7,17 @@
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
-    AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
-    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
-    HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
-    MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, RecentMediaItem, RestoreReport, RootfsProgress, SearchHit,
-    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus,
-    SkillDetail, SkillSummary, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
-    TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
-    UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport, UiFramework,
-    UpdateStatus, UsageSummary,
+    AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
+    AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
+    BackupFile, ChatMessage, CiStatus, DevToolInfo, FileContent, FilesListing, GitHubDeviceFlow,
+    GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus,
+    McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, PermissionDecision,
+    PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
+    RecentMediaItem, RestoreReport, RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary,
+    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StreamDelta,
+    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
+    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UiDraftEngine, UiDraftInfo, UiDraftRevision,
+    UiDraftStage, UiDraftViewport, UiFramework, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -632,6 +633,109 @@ pub enum ClientBody {
     DiscardUiDraft {
         project_id: String,
     },
+    /// Start the assistant (Skydive) in a mode with an optional first prompt.
+    StartAssistant {
+        mode: AssistantMode,
+        backend: AssistantBackendKind,
+        prompt: String,
+    },
+    /// Stop the assistant and cancel anything in flight.
+    StopAssistant,
+    /// Feed typed text to the assistant as if it had been spoken.
+    AssistantSendText {
+        text: String,
+    },
+    /// Toggle push-to-talk: start recording, or stop and transcribe.
+    AssistantToggleMic,
+    /// Answer a pending risky-action confirmation.
+    AssistantConfirmReply {
+        confirm_id: String,
+        approved: bool,
+    },
+    /// Replace the persisted assistant settings.
+    SetAssistantSettings(AssistantSettings),
+    /// Record that the user accepted the disclosure naming `providers`.
+    AcceptAssistantDisclosure {
+        providers: Vec<String>,
+    },
+    /// Build `whisper-cli` and download `ggml-base.bin` inside the Ubuntu
+    /// guest for the optional local Whisper voice engine.
+    InstallWhisper,
+    /// Select the active local Whisper model id (`tiny` | `base` | `small`).
+    SetWhisperModel {
+        model: String,
+    },
+    /// Build `whisper-cli` (if missing) and download the chosen Whisper model
+    /// inside the Ubuntu guest.
+    InstallWhisperModel {
+        model: String,
+    },
+    /// Persist local GGUF runtime tuning knobs without requiring a restart.
+    SetLocalLlmSettings {
+        ctx: u32,
+        threads: u32,
+        threads_batch: u32,
+        flash_attn: bool,
+        cache_reuse: u32,
+        idle_minutes: u32,
+        tool_calling: String,
+    },
+    /// Download a custom GGML Whisper model from an HTTPS URL (e.g. Hugging Face).
+    InstallWhisperCustomUrl {
+        url: String,
+    },
+    /// Delete one installed local Whisper model file inside the guest.
+    DeleteWhisperModel {
+        model: String,
+    },
+    /// Select TTS engine (`"android"` or `"neural"`).
+    SetTtsEngine {
+        engine: String,
+    },
+    /// Select active Neural TTS voice id.
+    SetTtsVoice {
+        voice: String,
+    },
+    /// Install `sherpa-onnx` (if missing) and download a curated Neural TTS voice.
+    InstallTtsVoice {
+        voice: String,
+    },
+    /// Download and unpack a custom Piper/Kokoro voice archive URL.
+    InstallTtsCustomUrl {
+        url: String,
+    },
+    /// Delete one installed Neural TTS voice folder.
+    DeleteTtsVoice {
+        voice: String,
+    },
+    /// Speak a short preview sentence using the selected Neural TTS voice.
+    PreviewTtsVoice {
+        voice: String,
+    },
+    /// Request the persisted list of user-saved Assistant workflows.
+    ListAssistantWorkflows,
+    /// Explicitly save the last completed Assistant run as a named workflow.
+    SaveLastAssistantWorkflow {
+        name: String,
+    },
+    /// Rename a saved Assistant workflow's display name/trigger.
+    RenameAssistantWorkflow {
+        id: String,
+        name: String,
+    },
+    /// Delete a saved Assistant workflow.
+    DeleteAssistantWorkflow {
+        id: String,
+    },
+    /// Restrict the next native GGUF load to baseline ARM64 kernels.
+    SetLocalCpuOnly {
+        enabled: bool,
+    },
+    /// Manage the built-in, pinned local English recognizer.
+    AssistantSpeechPack {
+        npu: bool,
+        remove: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -813,6 +917,36 @@ pub enum DaemonBody {
     UiDraftRevisions {
         project_id: String,
         revisions: Vec<UiDraftRevision>,
+    },
+    /// Current assistant state.
+    AssistantStatus(AssistantStatus),
+    /// One assistant transcript entry; `final_turn` marks end of utterance.
+    AssistantTranscript {
+        role: String,
+        text: String,
+        final_turn: bool,
+    },
+    /// A risky action waiting for the user's decision.
+    AssistantConfirmRequest(AssistantConfirmPrompt),
+    /// Annotations to paint over the screen (empty vector clears).
+    AssistantDraw(Vec<AssistantDrawItem>),
+    /// Saved procedural workflows (replayed on open and after save/rename/delete).
+    AssistantWorkflows(Vec<AssistantWorkflowInfo>),
+    /// True when the active Assistant session has a distillable run trace ready
+    /// for an explicit "Remember this workflow" save.
+    AssistantWorkflowSaveable(bool),
+    /// Companion to AssistantStatus, including on reattach. Keep this last to
+    /// preserve existing postcard discriminants and the snapshot layout.
+    AssistantControls {
+        voice_on: bool,
+        input_enabled: bool,
+        confirm_id: Option<String>,
+    },
+    AssistantSpeech {
+        installed: bool,
+        accelerated: bool,
+        busy: bool,
+        note: String,
     },
 }
 

@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AppearanceMode, CatalogSkill, ChatMessage, DevToolInfo, HarnessInfo, McpServerConfig,
-    PermissionPrompt, ProjectSummary, ProviderInfo, RootfsProgress, SectionedRunSummary,
-    SectionedSettings, SessionSummary, SkillSummary, TableRunSummary, UiDraftInfo,
+    AppearanceMode, AssistantSettings, AssistantStatus, CatalogSkill, ChatMessage, DevToolInfo,
+    HarnessInfo, McpServerConfig, PermissionPrompt, ProjectSummary, ProviderInfo, RootfsProgress,
+    SectionedRunSummary, SectionedSettings, SessionSummary, SkillSummary, TableRunSummary,
+    UiDraftInfo,
 };
 use crate::frames::ProcHealth;
 
@@ -214,6 +215,9 @@ pub struct QuotaSettings {
     #[serde(default = "default_tool_output_cap_bytes")]
     pub tool_output_cap_bytes: u32,
     /// Tool turns kept verbatim; older results replay as one-line digests.
+    /// `0` is NOT "off": it means "keep only the newest tool turn", because
+    /// `apply_tool_digest` enforces `keep.max(1)` so a tool result that just
+    /// executed is always delivered verbatim. Values pass through unchanged.
     #[serde(default = "default_digest_after_tool_turns")]
     pub digest_after_tool_turns: u32,
     /// Use a prompt-derived commit message instead of the deterministic
@@ -242,7 +246,11 @@ impl Default for QuotaSettings {
 
 impl QuotaSettings {
     /// Clamp the tool-output cap into its supported range; other fields pass
-    /// through verbatim (zero prune/digest keeps are meaningful). The
+    /// through verbatim, since zero prune keeps and zero digest keeps are
+    /// meaningful. `digest_after_tool_turns == 0` is NOT "digesting off": it
+    /// means "keep only the newest tool turn", matching the runtime's
+    /// `apply_tool_digest(turns, keep)`, which enforces `keep.max(1)` so the
+    /// just-executed tool result always reaches the model verbatim. The
     /// tool-loop cap normalizes `0` to the default and clamps the rest.
     pub fn normalized(mut self) -> Self {
         self.tool_output_cap_bytes = self
@@ -377,6 +385,12 @@ pub struct AppSnapshot {
     /// Non-secret Draft UI state rows for projects with an active or saved draft.
     #[serde(default)]
     pub ui_drafts: Vec<UiDraftInfo>,
+    /// Live assistant (Skydive) state; non-secret.
+    #[serde(default)]
+    pub assistant: AssistantStatus,
+    /// Persisted assistant preferences; non-secret.
+    #[serde(default)]
+    pub assistant_settings: AssistantSettings,
 }
 
 impl Default for AppSnapshot {
@@ -420,6 +434,8 @@ impl Default for AppSnapshot {
             pending_permissions: Vec::new(),
             usage_footer: true,
             ui_drafts: Vec::new(),
+            assistant: AssistantStatus::default(),
+            assistant_settings: AssistantSettings::default(),
         }
     }
 }
@@ -449,28 +465,61 @@ pub struct LocalModelInfo {
 /// model file names ever travel on the wire.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalLlmStatus {
-    /// The `llama-server` binary is installed in the guest.
+    /// The signed native inference worker is available.
     pub installed: bool,
     pub running: bool,
     pub model: String,
     pub ctx: u32,
     pub threads: u32,
+    /// Prompt/batch prefill threads (`-tb`).
+    #[serde(default)]
+    pub threads_batch: u32,
+    /// Flash Attention + Q8 KV cache enabled (`-fa -ctk q8_0 -ctv q8_0`).
+    #[serde(default = "default_true")]
+    pub flash_attn: bool,
+    /// Prefix KV cache reuse chunk size (`--cache-reuse`, 0 = off).
+    #[serde(default = "default_cache_reuse")]
+    pub cache_reuse: u32,
+    /// Idle shutdown timeout in minutes (0 = stay warm).
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u32,
+    /// Tool calling mode for local Chat turns (`"auto"` | `"on"` | `"off"`).
+    #[serde(default)]
+    pub tool_calling: String,
     pub rss_mb: u32,
     pub models: Vec<LocalModelInfo>,
+    /// Remains true while the file is checked and promoted.
+    #[serde(default)]
+    pub downloading: bool,
     pub progress: u8,
     /// Short user-facing detail (busy step or last error); empty when idle.
     #[serde(default)]
     pub message: String,
+    /// Bounded last startup/runtime error detail (stderr tail).
+    #[serde(default)]
+    pub last_error: String,
+    #[serde(default)]
+    pub cpu_only: bool,
+    #[serde(default)]
+    pub backend: String,
 }
 
-/// One curated one-tap GGUF download preset. Names are plausible public
-/// Hugging Face repos/files and are editable in the UI (custom URL field).
+fn default_cache_reuse() -> u32 {
+    256
+}
+
+fn default_idle_minutes() -> u32 {
+    10
+}
+
+/// A curated GGUF download with a pinned digest. Custom URLs are separate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModelPreset {
     pub id: &'static str,
     pub label: &'static str,
     pub repo: &'static str,
     pub file: &'static str,
+    pub sha256: &'static str,
     /// Approximate download size in megabytes, for display only.
     pub approx_size_mb: u32,
 }
@@ -485,27 +534,46 @@ impl LocalModelPreset {
     }
 }
 
-/// Curated lightweight (2-4B, Q4_K_M) coding and general GGUF presets.
-pub const LOCAL_MODEL_PRESETS: [LocalModelPreset; 3] = [
+/// Curated lightweight (1-4B, Q4_K_M) fast-assistant, coding and general GGUF presets.
+pub const LOCAL_MODEL_PRESETS: [LocalModelPreset; 5] = [
+    LocalModelPreset {
+        id: "llama32-1b",
+        label: "Llama 3.2 1B Q4_K_M (lightweight)",
+        repo: "bartowski/Llama-3.2-1B-Instruct-GGUF",
+        file: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        sha256: "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83",
+        approx_size_mb: 810,
+    },
+    LocalModelPreset {
+        id: "qwen25-1.5b",
+        label: "Qwen2.5 1.5B Q4_K_M (fast assistant)",
+        repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+        file: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+        approx_size_mb: 1120,
+    },
     LocalModelPreset {
         id: "qwen25-coder-3b",
         label: "Qwen2.5-Coder 3B Q4_K_M (coding)",
         repo: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
         file: "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
-        approx_size_mb: 1930,
+        sha256: "724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7",
+        approx_size_mb: 2100,
     },
     LocalModelPreset {
         id: "llama32-3b",
         label: "Llama 3.2 3B Q4_K_M (general)",
         repo: "bartowski/Llama-3.2-3B-Instruct-GGUF",
         file: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        sha256: "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff",
         approx_size_mb: 2020,
     },
     LocalModelPreset {
         id: "phi4-mini",
         label: "Phi-4-mini 3.8B Q4_K_M (general)",
-        repo: "microsoft/Phi-4-mini-instruct-GGUF",
-        file: "Phi-4-mini-instruct-Q4_K_M.gguf",
+        repo: "bartowski/microsoft_Phi-4-mini-instruct-GGUF",
+        file: "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",
+        sha256: "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2",
         approx_size_mb: 2490,
     },
 ];

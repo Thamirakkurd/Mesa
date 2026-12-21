@@ -42,6 +42,37 @@ object HostStatusProbe {
         }
     }
 
+    /**
+     * Resolve a friendly app name to an installed launcher package.
+     *
+     * Queries every activity that answers MAIN/LAUNCHER and compares the name
+     * against the real labels the launcher shows, so "Facebook" finds
+     * `com.facebook.katana` and never `com.facebook.orca` (Messenger) just
+     * because its package id contains the word. Exact label first, then
+     * starts-with, then a whole-word match; empty when nothing matches.
+     */
+    fun resolveLauncherPackage(ctx: Context, name: String): String {
+        val wanted = name.trim().lowercase()
+        if (wanted.isEmpty()) return ""
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val matches = ctx.packageManager
+            .queryIntentActivities(intent, 0)
+            .mapNotNull { info ->
+                val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
+                val label = (info.loadLabel(ctx.packageManager) ?: "").toString().lowercase()
+                if (label.isEmpty()) null else Triple(label, packageName, info)
+            }
+        fun first(predicate: (String) -> Boolean): String =
+            matches.firstOrNull { (label, _, _) -> predicate(label) }?.second ?: ""
+        val exact = first { it == wanted }
+        if (exact.isNotEmpty()) return exact
+        val prefix = first { it.startsWith(wanted) }
+        if (prefix.isNotEmpty()) return prefix
+        return first { label ->
+            label.split(' ', '-', '_', '.', '(', ')').any { it == wanted }
+        }
+    }
+
     /** Forward the most recent OS kill reason recorded for this package. */
     fun forwardLatestExitReason(ctx: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return

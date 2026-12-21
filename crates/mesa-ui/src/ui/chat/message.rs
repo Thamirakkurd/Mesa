@@ -469,6 +469,23 @@ fn AssistantBody(
     }
 }
 
+fn local_failure(text: &str) -> Option<&'static str> {
+    if !text.starts_with("Local model failed")
+        && !text.contains("Native engine exited")
+        && !text.starts_with("Local engine stopped")
+        && !text.starts_with("llama-server exited")
+    {
+        return None;
+    }
+    if text.contains("signal 4") || text.contains("SIGILL") || text.contains("signal: 4") {
+        Some("The engine hit an unsupported instruction. Try CPU only in Tuning, then reload the model.")
+    } else if text.contains("missing") || text.contains("Invalid model file") {
+        Some("The model file is missing or incomplete. Import it again or download a fresh copy.")
+    } else {
+        Some("Reload the model in Local models. If it stops again, try CPU only in Tuning.")
+    }
+}
+
 /// Continue pill, stopped note and the error card under a reply.
 #[component]
 fn ReplyNotes(app: Signal<AppModel>, view: MessageView, is_last: bool) -> Element {
@@ -483,6 +500,7 @@ fn ReplyNotes(app: Signal<AppModel>, view: MessageView, is_last: bool) -> Elemen
             .trim()
             .to_owned()
     });
+    let guidance = shown.as_deref().and_then(local_failure);
     let continue_session = msg.session_id.clone();
     let show_continue = show_continue_chip(view.tool_capped, is_last, msg.status);
     rsx! {
@@ -504,9 +522,31 @@ fn ReplyNotes(app: Signal<AppModel>, view: MessageView, is_last: bool) -> Elemen
             div { class: "msg-meta", "Stopped" }
         }
         if let Some(text) = shown {
-            div { class: "error-card",
+            div { class: "error-card", role: "alert",
                 Icon { name: IconName::Alert, size: 18 }
-                span { class: "error-text", "{text}" }
+                if let Some(help) = guidance {
+                    div { class: "reply-problem",
+                        strong { "Local model stopped" }
+                        span { "{help}" }
+                        button {
+                            class: "pill-btn",
+                            r#type: "button",
+                            onclick: move |_| nav.open_settings(app, SettingsPage::Local),
+                            "Local models"
+                        }
+                        details { class: "diagnostic-details",
+                            summary { "Technical details" }
+                            pre { dir: "ltr", "{text}" }
+                        }
+                    }
+                } else if text.chars().count() > 360 || text.lines().count() > 6 {
+                    details { class: "diagnostic-details",
+                        summary { "Couldn’t finish the reply · Show details" }
+                        pre { dir: "ltr", "{text}" }
+                    }
+                } else {
+                    span { class: "error-text", "{text}" }
+                }
                 if let Some(harness) = auth {
                     button {
                         class: "pill-btn primary",
@@ -554,6 +594,18 @@ mod tests {
 
     use super::{files_label, group_icon, show_continue_chip, visible_thinking_text};
     use crate::ui::kit::icons::IconName;
+
+    #[test]
+    fn local_errors_keep_the_log_behind_an_actionable_summary() {
+        for log in [
+            "Local model failed to start: llama-server exited\nproot info: terminated with signal 4",
+            "Native engine exited (signal: 4 (SIGILL))",
+        ] {
+            assert!(super::local_failure(log).unwrap().contains("CPU only"));
+        }
+        assert!(super::local_failure("Provider unavailable").is_none());
+        assert!(super::local_failure("Remote process got signal 4").is_none());
+    }
 
     #[test]
     fn continue_chip_covers_paused_stopped_and_errored_last_turns() {

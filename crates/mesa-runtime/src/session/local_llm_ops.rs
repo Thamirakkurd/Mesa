@@ -1,17 +1,7 @@
-//! Local GGUF commands: pinned `llama-server` install, model import /
-//! resumable download / delete, start/stop, picker gating and the idle
-//! shutdown checked on the session tick.
-//!
-//! The binary and models live in the Ubuntu PRoot guest; the only persisted
-//! selections are the non-secret model file name, ctx and threads under the
-//! `local_llm_settings` meta key. The `local-gguf` provider row is
-//! synthesized in every snapshot from the scanned models, so the provider
-//! is offered in Chat, the Orchestrator role pickers (including
-//! Quota-Fallback) and Table seats exactly when a model is installed —
-//! reported as "Local" at $0 cost, never needing an API key.
+//! Native Android GGUF loading and the model library. Downloaded weights
+//! stay in the existing model directory across app upgrades.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use mesa_core::{new_id, now_ms, ProviderConfig};
 use mesa_proto::{
@@ -20,7 +10,6 @@ use mesa_proto::{
 };
 use tokio::sync::oneshot;
 
-use super::tools_ops::guest_output_full;
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::local_llm::{
@@ -28,14 +17,26 @@ use crate::local_llm::{
     LocalLlmService, LocalLlmSettings,
 };
 
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 const DISPLAY_NAME: &str = "Local GGUF (llama.cpp)";
+
+fn download_label(progress: u8) -> String {
+    match progress {
+        0 => "Downloading model…".to_owned(),
+        100 => "Verifying model…".to_owned(),
+        _ => format!("Downloading model… {progress}%"),
+    }
+}
 
 impl Session {
     /// Dispatch local-LLM control bodies; other commands are ignored.
     pub(super) async fn on_local_llm_command(&mut self, body: ClientBody) {
         match body {
-            ClientBody::LocalLlmInstall => self.install_llama_server().await,
+            ClientBody::LocalLlmInstall => self.emit_local_llm_status(100, "").await,
+            ClientBody::SetLocalCpuOnly { enabled } => {
+                self.local_llm_settings.cpu_only = enabled;
+                self.persist_local_llm_settings();
+                self.emit_local_llm_status(100, "").await;
+            }
             ClientBody::LocalLlmStart {
                 model,
                 ctx,
@@ -48,6 +49,25 @@ impl Session {
             ClientBody::LocalLlmRefresh => {
                 self.emit_local_llm_status(100, "").await;
             }
+            ClientBody::SetLocalLlmSettings {
+                ctx,
+                threads,
+                threads_batch,
+                flash_attn,
+                cache_reuse,
+                idle_minutes,
+                tool_calling,
+            } => {
+                self.local_llm_settings.ctx = ctx;
+                self.local_llm_settings.threads = threads;
+                self.local_llm_settings.threads_batch = threads_batch;
+                self.local_llm_settings.flash_attn = flash_attn;
+                self.local_llm_settings.cache_reuse = cache_reuse;
+                self.local_llm_settings.idle_minutes = idle_minutes;
+                self.local_llm_settings.tool_calling = tool_calling;
+                self.persist_local_llm_settings();
+                self.emit_local_llm_status(100, "").await;
+            }
             _ => {}
         }
     }
@@ -55,14 +75,19 @@ impl Session {
     /// Fresh status built from the guest scan + live service state.
     pub(super) fn local_llm_status(&self, progress: u8, message: &str) -> LocalLlmStatus {
         let launcher = self.shared.launcher();
-        local_llm::build_status(
+        let mut status = local_llm::build_status(
             launcher.as_ref(),
             self.shared.data_dir(),
             &self.shared.local_llm(),
             &self.local_llm_settings,
             progress,
             message,
-        )
+        );
+        if status.downloading && message.is_empty() {
+            status.progress = self.local_download_progress;
+            status.message = download_label(status.progress);
+        }
+        status
     }
 
     /// Emit one status frame without a full snapshot (progress ticks).
@@ -136,17 +161,24 @@ impl Session {
         status.models.first().map(|model| model.name.clone())
     }
 
-    /// Auto-start handle for one generation job (`None` without a launcher
-    /// or an installed model, leaving the turn to fail with a clear error).
+    /// Resolve the host file directly. No shell or Ubuntu process is required.
     pub(super) fn local_llm_ensure(&self, model_file: String) -> Option<LocalLlmEnsure> {
-        let launcher = self.shared.launcher()?;
+        if llm_models::sanitize_model_name(&model_file).as_deref() != Some(model_file.as_str()) {
+            return None;
+        }
+        let launcher = self.shared.launcher();
+        let folder = local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir());
         Some(LocalLlmEnsure {
             service: self.shared.local_llm(),
             request: EnsureRequest {
-                launcher,
+                path: folder.join(&model_file),
+                cpu_only: self.local_llm_settings.cpu_only,
                 model_file,
                 ctx: self.local_llm_settings.ctx,
                 threads: self.local_llm_settings.threads,
+                threads_batch: self.local_llm_settings.threads_batch,
+                flash_attn: self.local_llm_settings.flash_attn,
+                cache_reuse: self.local_llm_settings.cache_reuse,
             },
         })
     }
@@ -159,6 +191,21 @@ impl Session {
     /// Session-tick idle shutdown: stop an unused server (never while a
     /// local generation is live) after the configured idle window.
     pub(super) async fn on_local_llm_tick(&mut self) {
+        // Also idle-stop persistent `whisper-server` when voice is quiet.
+        let whisper_srv = self.shared.whisper_server();
+        if whisper_srv.is_running()
+            && !self.assistant.is_running()
+            && !self.voice.listening
+            && llm_server::should_idle_stop(
+                whisper_srv.last_used_ms(),
+                now_ms(),
+                crate::voice_server::WHISPER_IDLE_MINUTES,
+            )
+        {
+            tokio::spawn(async move {
+                whisper_srv.stop().await;
+            });
+        }
         if self.local_llm_stopping {
             return;
         }
@@ -169,7 +216,8 @@ impl Session {
         let busy = self
             .gens
             .values()
-            .any(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID);
+            .any(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID)
+            || self.assistant.is_running();
         if busy {
             service.touch();
             return;
@@ -177,7 +225,7 @@ impl Session {
         if !llm_server::should_idle_stop(
             service.last_used_ms(),
             now_ms(),
-            llm_server::DEFAULT_IDLE_MINUTES,
+            u64::from(self.local_llm_settings.idle_minutes),
         ) {
             return;
         }
@@ -204,64 +252,25 @@ impl Session {
     /// picker gating (enabled only with models) is always current.
     pub(super) async fn on_local_llm_updated(&mut self, status: LocalLlmStatus) {
         self.local_llm_stopping = false;
-        self.emit(DaemonBody::LocalLlmStatus(status)).await;
+        // Publish the completion message last. A blank snapshot used to
+        // immediately erase download failures and stale settings from a
+        // background task could undo a user's more recent tuning changes.
         self.send_app_snapshot().await;
+        if !status.message.is_empty() {
+            self.emit_local_llm_status(status.progress, &status.message)
+                .await;
+        }
     }
 
     /// Forward one download progress tick as a status frame.
     pub(super) async fn on_local_llm_progress(&mut self, done: u64, total: u64) {
         let percent = crate::ubuntu::percent(done, total);
-        let message = if total > 0 {
-            format!("Downloading model… {percent}%")
-        } else {
-            "Downloading model…".to_owned()
-        };
-        self.emit_local_llm_status(percent, &message).await;
-    }
-
-    /// Install `llama-server` in the guest behind the serialized guest jobs.
-    async fn install_llama_server(&mut self) {
-        let Some(launcher) = self.shared.launcher() else {
-            self.emit_local_llm_status(0, "Ubuntu guest is not ready")
-                .await;
-            return;
-        };
-        self.emit_local_llm_status(0, "Installing llama-server…")
+        self.local_download_progress = percent;
+        self.emit_local_llm_status(percent, &download_label(percent))
             .await;
-        let tx = self.aux_tx.clone();
-        let jobs = self.shared.guest_jobs();
-        let service = self.shared.local_llm();
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let settings = self.local_llm_settings.clone();
-        let script = llm_server::install_script();
-        tokio::spawn(async move {
-            let _guard = jobs.lock().await;
-            let (stdout, stderr) = guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None)
-                .await
-                .unwrap_or_default();
-            let ok = String::from_utf8_lossy(&stdout).contains(llm_server::INSTALL_SENTINEL);
-            let message = if ok {
-                "llama-server installed".to_owned()
-            } else {
-                // apt/curl diagnostics land on stderr; surface a bounded
-                // tail of whichever stream said something instead of
-                // sending the user to hunt through a Terminal.
-                let tail = install_tail(&stdout, &stderr);
-                format!("llama-server install failed: {tail}")
-            };
-            let status = local_llm::build_status(
-                Some(&launcher),
-                &data_dir,
-                &service,
-                &settings,
-                if ok { 100 } else { 0 },
-                &message,
-            );
-            let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
-        });
     }
 
-    /// Persist selections and start (or restart) the server in the background.
+    /// Persist selections and warm the model outside the actor.
     async fn start_local_llm(&mut self, model: String, ctx: u32, threads: u32) {
         let Some(model_file) = self.resolve_local_model(&model) else {
             self.emit_local_llm_status(0, "No GGUF model installed")
@@ -274,18 +283,23 @@ impl Session {
             model: model_file.clone(),
             ctx: local_llm::normalize_ctx(ctx),
             threads: local_llm::normalize_threads(threads),
+            ..self.local_llm_settings.clone()
         };
         self.persist_local_llm_settings();
         let Some(ensure) = self.local_llm_ensure(model_file) else {
-            self.emit_local_llm_status(0, "Ubuntu guest is not ready")
+            self.emit_local_llm_status(0, "Select a valid GGUF file")
                 .await;
             return;
         };
         if !self.local_llm_status(100, "").installed {
-            self.emit_local_llm_status(0, "Install llama-server first")
+            self.emit_local_llm_status(0, "The native engine is missing from this build")
                 .await;
-            self.emit_notice("local_llm", false, "Install llama-server first")
-                .await;
+            self.emit_notice(
+                "local_llm",
+                false,
+                "The native engine is missing from this build",
+            )
+            .await;
             return;
         }
         self.emit_local_llm_status(0, "Starting local model…").await;
@@ -311,7 +325,7 @@ impl Session {
         });
     }
 
-    /// Stop the server in the background and republish the status.
+    /// Stop the worker in the background and republish the status.
     async fn stop_local_llm(&mut self) {
         let service = self.shared.local_llm();
         let tx = self.aux_tx.clone();
@@ -382,6 +396,12 @@ impl Session {
         let service: std::sync::Arc<LocalLlmService> = self.shared.local_llm();
         let data_dir = self.shared.data_dir().to_path_buf();
         let settings = self.local_llm_settings.clone();
+        let Ok(download) = service.download.clone().try_lock_owned() else {
+            self.emit_notice("local_llm", false, "A model is already downloading")
+                .await;
+            return;
+        };
+        self.local_download_progress = 0;
         self.emit_local_llm_status(0, "Downloading model…").await;
         tokio::spawn(async move {
             let client = crate::generation::build_client();
@@ -395,6 +415,7 @@ impl Session {
                 }
             })
             .await;
+            drop(download);
             let (progress, message) = match &result {
                 Ok(name) => (100, format!("Downloaded {name}")),
                 Err(err) => (0, format!("Model download failed: {err}")),
@@ -411,7 +432,7 @@ impl Session {
         });
     }
 
-    /// Delete one model file, stopping the server first if it is loaded.
+    /// Delete one model file, stopping the worker first if it is loaded.
     async fn delete_local_model(&mut self, name: &str) {
         let Some(file_name) = llm_models::sanitize_model_name(name) else {
             self.emit_notice("local_llm", false, "Invalid model name")
@@ -450,25 +471,5 @@ impl Session {
             );
             let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
         });
-    }
-}
-
-/// Bounded tail of an install's output for the failure message: stderr when
-/// it said anything, else stdout, trimmed on a char boundary. Falls back to
-/// a fixed phrase so the message never ends in a bare colon.
-fn install_tail(stdout: &[u8], stderr: &[u8]) -> String {
-    let stderr_text = String::from_utf8_lossy(stderr);
-    let source = if stderr_text.trim().is_empty() {
-        String::from_utf8_lossy(stdout).into_owned()
-    } else {
-        stderr_text.into_owned()
-    };
-    let mut tail = source.trim().to_owned();
-    llm_server::trim_tail(&mut tail, 512);
-    let tail = tail.trim().to_owned();
-    if tail.is_empty() {
-        "no output captured".to_owned()
-    } else {
-        tail
     }
 }

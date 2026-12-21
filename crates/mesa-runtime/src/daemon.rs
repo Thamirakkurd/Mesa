@@ -22,12 +22,40 @@ use crate::shell::ShellLauncher;
 use crate::transport::Transport;
 use crate::writer::{spawn_writer, WriterCmd};
 
+/// Bounded PCM chunk buffer: high-rate mic audio never starves control commands.
+const ASSISTANT_AUDIO_CAPACITY: usize = 32;
+
+/// One unconsumed MediaProjection frame awaiting delivery to `Session`.
+pub struct PendingMediaFrame {
+    pub run_id: u64,
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Latest-frame-wins slot for MediaProjection screenshots.
+pub struct LatestFrameSlot {
+    pub slot: Mutex<Option<PendingMediaFrame>>,
+    pub notify: tokio::sync::Notify,
+}
+
+impl Default for LatestFrameSlot {
+    fn default() -> Self {
+        Self {
+            slot: Mutex::new(None),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+}
+
 /// Owns the writer thread, the Tokio runtime and the session actor.
 pub struct MesaDaemon {
     shared: Arc<Shared>,
     cmd_tx: mpsc::UnboundedSender<SessionCmd>,
     inbound_tx: mpsc::Sender<Vec<u8>>,
     writer_tx: std::sync::mpsc::Sender<WriterCmd>,
+    assistant_audio_tx: mpsc::Sender<(u64, Vec<u8>)>,
+    assistant_frame_slot: Arc<LatestFrameSlot>,
     /// Highest already-persisted OS exit timestamp, for cold-start dedupe.
     last_os_exit_at: AtomicU64,
     runtime: Mutex<Option<Runtime>>,
@@ -49,6 +77,16 @@ impl MesaDaemon {
                 );
             }
         }
+
+        // rustls has no compiled-in default provider: the WebSocket backends
+        // would panic on their first TLS handshake without this. Installing it
+        // twice is harmless (the second call returns an error we ignore).
+        //
+        // `ring` is the provider this build targets, and it has no post-quantum
+        // key-exchange group (only X25519/P-256/P-384), so the deprecation note
+        // cannot be acted on here without switching crypto backends.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
 
         let mut store = SqliteStore::open(db_path)?;
         let interrupted = store.mark_stale_running_interrupted()?;
@@ -103,8 +141,11 @@ impl MesaDaemon {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_CAPACITY);
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CAPACITY);
+        let (assistant_audio_tx, assistant_audio_rx) = mpsc::channel(ASSISTANT_AUDIO_CAPACITY);
+        let assistant_frame_slot = Arc::new(LatestFrameSlot::default());
 
-        let session = Session::new(Arc::clone(&shared), writer_tx.clone(), outbound_tx);
+        let mut session = Session::new(Arc::clone(&shared), writer_tx.clone(), outbound_tx);
+        session.set_assistant_media_channels(assistant_audio_rx, Arc::clone(&assistant_frame_slot));
         let session_handle = runtime.spawn(session.run(cmd_rx, inbound_rx));
 
         let pump_shared = Arc::clone(&shared);
@@ -115,6 +156,8 @@ impl MesaDaemon {
             cmd_tx,
             inbound_tx,
             writer_tx,
+            assistant_audio_tx,
+            assistant_frame_slot,
             last_os_exit_at,
             runtime: Mutex::new(Some(runtime)),
             session: Mutex::new(Some(session_handle)),
@@ -221,6 +264,69 @@ impl MesaDaemon {
         let _ = self.cmd_tx.send(SessionCmd::PilotAction {
             action: action.to_owned(),
         });
+    }
+
+    /// Microphone audio from the host audio shim. Returns false when no run
+    /// is active or the bounded media queue is full (the shim stops/logs).
+    pub fn assistant_audio_in(&self, pcm: Vec<u8>) -> bool {
+        let run_id = self.shared.active_assistant_run_id();
+        if run_id == 0 {
+            return false;
+        }
+        self.assistant_audio_tx.try_send((run_id, pcm)).is_ok()
+    }
+
+    /// One MediaProjection frame. Latest frame replaces any unconsumed frame so
+    /// screenshots never pile up or starve Stop/Deny commands.
+    pub fn assistant_frame(&self, jpeg: Vec<u8>, width: u32, height: u32) -> bool {
+        let run_id = self.shared.active_assistant_run_id();
+        if run_id == 0 {
+            return false;
+        }
+        let mut guard = self
+            .assistant_frame_slot
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(PendingMediaFrame {
+            run_id,
+            jpeg,
+            width,
+            height,
+        });
+        drop(guard);
+        self.assistant_frame_slot.notify.notify_one();
+        true
+    }
+
+    /// Forward real Android microphone/AudioRecord state straight to Session.
+    pub fn assistant_audio_state(
+        &self,
+        run_id: u64,
+        request_id: u64,
+        state: String,
+        message: String,
+    ) {
+        let _ = self.cmd_tx.send(SessionCmd::AssistantAudioState {
+            run_id,
+            request_id,
+            state,
+            message,
+        });
+    }
+
+    /// The user's answer to a pending confirmation.
+    pub fn assistant_confirm_reply(&self, confirm_id: String, approved: bool) {
+        let _ = self.cmd_tx.send(SessionCmd::AssistantConfirmReply {
+            confirm_id,
+            approved,
+        });
+    }
+
+    /// Text typed (or dictated) in the floating dock. Returns false when the
+    /// daemon is gone, so the dock can clear its input only on success.
+    pub fn assistant_text(&self, text: String) -> bool {
+        self.cmd_tx.send(SessionCmd::AssistantText { text }).is_ok()
     }
 
     /// Forward preview WebView console lines from the host shim to the actor.
@@ -360,6 +466,8 @@ mod tests {
             cmd_tx,
             inbound_tx: mpsc::channel(INBOUND_CAPACITY).0,
             writer_tx: std_mpsc::channel().0,
+            assistant_audio_tx: mpsc::channel(ASSISTANT_AUDIO_CAPACITY).0,
+            assistant_frame_slot: Arc::new(LatestFrameSlot::default()),
             last_os_exit_at: AtomicU64::new(0),
             runtime: Mutex::new(None),
             session: Mutex::new(None),

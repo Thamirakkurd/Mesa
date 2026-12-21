@@ -227,13 +227,9 @@ fn TerminalHeader(app: Signal<AppModel>) -> Element {
 #[component]
 fn MenuHeader(app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
-    let top = nav.route.read().last().copied().unwrap_or(MenuRoute::Home);
+    let top = nav.route.read().last().cloned().unwrap_or(MenuRoute::Home);
     let is_dev = app.read().is_dev_flavor;
-    let page_title = match top {
-        MenuRoute::Home => "",
-        MenuRoute::Settings => "Settings",
-        MenuRoute::Page(page) => page.title(),
-    };
+    let page_title = top.title();
     rsx! {
         header { class: "topbar",
             if top == MenuRoute::Home {
@@ -247,13 +243,16 @@ fn MenuHeader(app: Signal<AppModel>) -> Element {
                     }
                 }
                 div { class: "head-actions",
+                    button {
+                        class: "menu-tools",
+                        r#type: "button",
+                        onclick: move |_| nav.push(MenuRoute::Tools),
+                        "Tools"
+                    }
                     HeadButton {
                         icon: IconName::Settings,
                         title: "Settings".to_owned(),
-                        on_tap: move |_| {
-                            let mut route = nav.route;
-                            route.write().push(MenuRoute::Settings);
-                        },
+                        on_tap: move |_| nav.push(MenuRoute::Settings),
                     }
                 }
             } else {

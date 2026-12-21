@@ -23,6 +23,7 @@ use mesa_proto::{
 use crate::bridge;
 use crate::chat::StreamingDoc;
 
+pub mod assistant;
 mod chat;
 mod composer;
 mod files;
@@ -35,9 +36,7 @@ mod table;
 pub mod ui_draft;
 mod usage;
 pub use table::{seat_value, table_status_settled};
-#[cfg(test)]
-use usage::compact_tokens;
-pub use usage::{usage_bucket_line, usage_footer_text};
+pub use usage::{compact_tokens, usage_bucket_line, usage_footer_text};
 
 #[cfg(test)]
 mod tests;
@@ -282,6 +281,8 @@ pub struct AppModel {
     pub appearance: AppearanceMode,
     /// Non-secret Shizuku/`mesa-pilot` bridge status.
     pub shizuku: ShizukuStatus,
+    /// Assistant (Skydive) status, settings, transcript and pending confirm.
+    pub assistant: assistant::AssistantUiState,
     /// Whether a `mesa-pilot` MCP tool call is running right now.
     pub pilot_active: bool,
     /// Optional floating pilot-progress pill overlay toggle.
@@ -319,7 +320,7 @@ pub struct AppModel {
     pub auto_commit_global: bool,
     /// Quota Saver controls mirrored from the daemon snapshot.
     pub quota_settings: QuotaSettings,
-    /// Local GGUF (`llama-server`) status mirrored from the snapshot and
+    /// Local GGUF worker status mirrored from the snapshot and
     /// live `LocalLlmStatus` frames.
     pub local_llm: LocalLlmStatus,
     /// Checkpoint summaries of the current session, keyed by message id.
@@ -393,8 +394,26 @@ pub struct AppModel {
     pub preview_console: Vec<String>,
     /// Voice-to-prompt engine selection (`speech` default, `whisper`).
     pub voice_engine: String,
-    /// True when `whisper-cli` was detected in the guest (toggle visible).
+    /// True when `whisper-cli` and its model were detected in the guest.
     pub voice_whisper_available: bool,
+    /// True while the daemon is installing `whisper-cli` and its model.
+    pub voice_whisper_installing: bool,
+    /// Selected local Whisper model id (`tiny` | `base` | `small`).
+    pub voice_whisper_model: String,
+    /// Whisper model ids and custom filenames detected on disk in the guest.
+    pub voice_whisper_installed_models: Vec<String>,
+    /// Selected TTS engine (`"android"` default, `"neural"` opt-in).
+    pub tts_engine: String,
+    /// Selected Neural TTS voice id.
+    pub tts_voice: String,
+    /// True when `sherpa-onnx-offline-tts` + at least one voice is installed.
+    pub tts_neural_available: bool,
+    /// True while a Neural TTS voice/binary install is running.
+    pub tts_neural_installing: bool,
+    pub tts_download: String,
+    pub tts_error: String,
+    /// Installed Neural TTS voice folder names detected in the guest.
+    pub tts_installed_voices: Vec<String>,
     /// Whether voice capture is currently running (mic pulses).
     pub voice_listening: bool,
     /// Latest interim transcript shown as the composer ghost line.
@@ -459,6 +478,9 @@ impl AppModel {
 
     /// Replace all state from an authoritative snapshot (attach or reattach).
     pub fn apply_snapshot(&mut self, snapshot: AppSnapshot) {
+        // The assistant fields are read by reference before anything moves out
+        // of `snapshot`, so they must be applied first.
+        self.assistant.apply_snapshot(&snapshot);
         let changed = self.active_session_id != snapshot.active_session_id;
         let prev_project = self.active_project_id.clone();
         self.sessions = snapshot.sessions;
@@ -546,6 +568,7 @@ impl AppModel {
         self.quota_settings = snapshot.quota_settings.normalized();
         self.voice_engine = mesa_proto::normalize_voice_engine(&snapshot.voice_engine);
         self.voice_whisper_available = snapshot.voice_whisper_available;
+        self.voice_whisper_installing = false;
         self.local_llm = snapshot.local_llm;
         self.ui_draft.apply_snapshot(snapshot.ui_drafts);
         // Keep a still-valid local selection on an unchanged session; on a
@@ -725,6 +748,56 @@ impl AppModel {
                     self.voice_whisper_available = value;
                 }
             }
+            "voice_whisper_installing" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.voice_whisper_installing = value;
+                }
+            }
+            "voice_whisper_model" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    if !value.trim().is_empty() {
+                        self.voice_whisper_model = value;
+                    }
+                }
+            }
+            "voice_whisper_installed_models" => {
+                if let Ok(value) = serde_json::from_str::<Vec<String>>(value_json) {
+                    self.voice_whisper_installed_models = value;
+                }
+            }
+            "tts_engine" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    self.tts_engine = value;
+                }
+            }
+            "tts_voice" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    if !value.trim().is_empty() {
+                        self.tts_voice = value;
+                    }
+                }
+            }
+            "tts_neural_available" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.tts_neural_available = value;
+                }
+            }
+            "tts_neural_installing" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.tts_neural_installing = value;
+                }
+            }
+            "tts_download" => {
+                if let Ok((voice, error)) = serde_json::from_str::<(String, String)>(value_json) {
+                    self.tts_download = voice;
+                    self.tts_error = error;
+                }
+            }
+            "tts_installed_voices" => {
+                if let Ok(value) = serde_json::from_str::<Vec<String>>(value_json) {
+                    self.tts_installed_voices = value;
+                }
+            }
             "pilot_overlay" => {
                 if let Some(value) = patch_bool(value_json) {
                     self.pilot_overlay = value;
@@ -738,6 +811,13 @@ impl AppModel {
             "has_git_pat" => {
                 if let Some(value) = patch_bool(value_json) {
                     self.has_git_pat = value;
+                }
+            }
+            "assistant_settings" => {
+                if let Ok(settings) =
+                    serde_json::from_str::<mesa_proto::AssistantSettings>(value_json)
+                {
+                    self.assistant.apply_settings(settings);
                 }
             }
             _ => {}

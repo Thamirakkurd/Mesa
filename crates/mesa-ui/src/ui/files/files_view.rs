@@ -43,33 +43,33 @@ pub fn FilesView(
 
     let snapshot = app.read();
     let has_project = snapshot.active_project_id.is_some();
-    let rel = snapshot.files_rel.clone();
-    let open_file = snapshot.files_file.clone();
-    let listing = snapshot.files_listing.clone();
-    drop(snapshot);
-
-    if let Some(file) = open_file {
-        return rsx! {
-            div { class: "files-pane",
+    let folder = snapshot.files_rel.split('/').filter(|s| !s.is_empty());
+    let file = snapshot.files_file.is_some();
+    let depth = usize::from(has_project) + folder.count() + usize::from(file);
+    rsx! {
+        div { class: "files-pane", "data-nav-depth": "{depth}",
+            if let Some(file) = &snapshot.files_file {
                 CodeView { key: "{file.rel}", app }
-            }
-        };
-    }
-    if !has_project {
-        return rsx! {
-            div { class: "files-pane",
+            } else if !has_project {
                 ProjectChooser { app, overlay }
+            } else {
+                Directory { app, filter, files_search }
             }
-        };
+        }
     }
+}
 
+#[component]
+fn Directory(app: Signal<AppModel>, filter: Signal<String>, files_search: Signal<bool>) -> Element {
+    let snapshot = app.read();
+    let rel = &snapshot.files_rel;
+    let listing = snapshot.files_listing.as_ref();
     let needle = if files_search() {
         filter.read().trim().to_lowercase()
     } else {
         String::new()
     };
     let entries: Vec<FileEntry> = listing
-        .as_ref()
         .map(|listing| {
             listing
                 .entries
@@ -79,21 +79,19 @@ pub fn FilesView(
                 .collect()
         })
         .unwrap_or_default();
-    let truncated = listing.as_ref().is_some_and(|listing| listing.truncated);
-    let crumbs: Vec<(String, String)> = breadcrumb(&rel);
+    let truncated = listing.is_some_and(|listing| listing.truncated);
+    let crumbs: Vec<(String, String)> = breadcrumb(rel);
 
     rsx! {
-        div { class: "files-pane",
-            FilesBody {
-                app,
-                filter,
-                show_filter: files_search(),
-                crumbs,
-                needle,
-                entries,
-                loading: listing.is_none(),
-                truncated,
-            }
+        FilesBody {
+            app,
+            filter,
+            show_filter: files_search(),
+            crumbs,
+            needle,
+            entries,
+            loading: listing.is_none(),
+            truncated,
         }
     }
 }

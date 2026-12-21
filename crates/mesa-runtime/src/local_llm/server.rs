@@ -1,23 +1,11 @@
-//! Managed `llama-server` process: argument builder, spawn, health poll,
-//! idle shutdown and the pinned guest install script.
-//!
-//! The binary lives only inside the Ubuntu PRoot guest (apt `llama.cpp` or
-//! the pinned download below in `/root/.local/bin`); nothing llama-sized is
-//! bundled into the APK or `jniLibs`.
+//! Shared model tuning, memory accounting and legacy guest argument helpers.
+//! Android runs the pipe worker in native.rs.
 
-use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use mesa_core::now_ms;
 use mesa_proto::LOCAL_LLM_PORT;
-use tokio::io::AsyncReadExt;
-use tokio::process::Child;
-use tokio::sync::Mutex as AsyncMutex;
 
-use super::models::guest_model_path;
 use crate::procmon::online_cpus;
-use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 
 /// Health endpoint of the managed server.
 pub const HEALTH_URL: &str = "http://127.0.0.1:9931/health";
@@ -28,8 +16,68 @@ pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(90);
 /// Default idle window before the server is stopped to save battery/RAM.
 pub const DEFAULT_IDLE_MINUTES: u64 = 10;
 
+/// Default prefix KV cache reuse chunk size (`--cache-reuse`).
+pub const DEFAULT_CACHE_REUSE: u32 = 256;
+
 /// Context sizes offered by the UI (`-c` values).
 pub const ALLOWED_CTX: [u32; 3] = [4096, 8192, 16384];
+
+/// Options controlling one `llama-server` launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerLaunchOpts {
+    pub ctx: u32,
+    pub threads: u32,
+    pub threads_batch: u32,
+    pub flash_attn: bool,
+    pub cache_reuse: u32,
+}
+
+impl Default for ServerLaunchOpts {
+    fn default() -> Self {
+        Self {
+            ctx: ALLOWED_CTX[0],
+            threads: 0,
+            threads_batch: 0,
+            flash_attn: true,
+            cache_reuse: DEFAULT_CACHE_REUSE,
+        }
+    }
+}
+
+/// Default batch/prefill thread count: uses more cores than decode on 6-8 core
+/// phones so prompt evaluation finishes much faster.
+pub fn default_threads_batch() -> u32 {
+    let cpus = online_cpus() as u32;
+    cpus.clamp(1, 8)
+}
+
+/// Normalize a requested batch thread count (0 means "use the default").
+pub fn normalize_threads_batch(threads_batch: u32) -> u32 {
+    if threads_batch == 0 {
+        default_threads_batch()
+    } else {
+        threads_batch.clamp(1, 16)
+    }
+}
+
+/// Normalize `--cache-reuse` (0 = disabled, otherwise snapped to safe range).
+pub fn normalize_cache_reuse(cache_reuse: u32) -> u32 {
+    if cache_reuse == 0 {
+        0
+    } else {
+        cache_reuse.clamp(64, 1024)
+    }
+}
+
+/// Normalize idle shutdown minutes (0 = never while alive/active).
+pub fn normalize_idle_minutes(idle_minutes: u32) -> u32 {
+    match idle_minutes {
+        0 => 0,
+        1..=5 => 5,
+        6..=15 => 10,
+        _ => 30,
+    }
+}
 
 /// Success sentinel printed by [`install_script`].
 pub const INSTALL_SENTINEL: &str = "MESA_LLAMA_OK";
@@ -77,11 +125,12 @@ pub fn normalize_threads(threads: u32) -> u32 {
 
 /// Exact `llama-server` argv (without the binary name) for one launch.
 ///
-/// `ctx` is normalized to 4096/8192/16384 and `threads` 0 resolves to
-/// `min(4, cpus)`, so the returned vector always has the pinned shape
-/// `--host 127.0.0.1 --port 9931 -m <model> -c <ctx> -t <threads>`.
-pub fn server_args(model_guest_path: &str, ctx: u32, threads: u32) -> Vec<String> {
-    vec![
+/// Always passes `--jinja` (so tool-calling requests never HTTP 500),
+/// `--no-webui`, `-np 1` (single slot for prefix KV reuse), `-t` decode
+/// threads, `-tb` prefill threads, and optionally `-fa -ctk q8_0 -ctv q8_0`
+/// plus `--cache-reuse`.
+pub fn server_args_opts(model_guest_path: &str, opts: &ServerLaunchOpts) -> Vec<String> {
+    let mut args = vec![
         "--host".to_owned(),
         "127.0.0.1".to_owned(),
         "--port".to_owned(),
@@ -89,16 +138,47 @@ pub fn server_args(model_guest_path: &str, ctx: u32, threads: u32) -> Vec<String
         "-m".to_owned(),
         model_guest_path.to_owned(),
         "-c".to_owned(),
-        normalize_ctx(ctx).to_string(),
+        normalize_ctx(opts.ctx).to_string(),
         "-t".to_owned(),
-        normalize_threads(threads).to_string(),
-    ]
+        normalize_threads(opts.threads).to_string(),
+        "-tb".to_owned(),
+        normalize_threads_batch(opts.threads_batch).to_string(),
+        "-np".to_owned(),
+        "1".to_owned(),
+        "--jinja".to_owned(),
+        "--no-webui".to_owned(),
+    ];
+    let reuse = normalize_cache_reuse(opts.cache_reuse);
+    if reuse > 0 {
+        args.push("--cache-reuse".to_owned());
+        args.push(reuse.to_string());
+    }
+    if opts.flash_attn {
+        args.push("-fa".to_owned());
+        args.push("-ctk".to_owned());
+        args.push("q8_0".to_owned());
+        args.push("-ctv".to_owned());
+        args.push("q8_0".to_owned());
+    }
+    args
+}
+
+/// Legacy signature kept for callers that only pass `(model, ctx, threads)`.
+pub fn server_args(model_guest_path: &str, ctx: u32, threads: u32) -> Vec<String> {
+    server_args_opts(
+        model_guest_path,
+        &ServerLaunchOpts {
+            ctx,
+            threads,
+            ..ServerLaunchOpts::default()
+        },
+    )
 }
 
 /// Pure idle check evaluated on the session tick: stop when the server has
-/// been unused for at least `idle_minutes` (saturating, clock-skew safe).
+/// been unused for at least `idle_minutes` (0 disables idle stop).
 pub fn should_idle_stop(last_used_ms: u64, now_ms: u64, idle_minutes: u64) -> bool {
-    if last_used_ms == 0 {
+    if last_used_ms == 0 || idle_minutes == 0 {
         return false;
     }
     let idle_ms = idle_minutes.saturating_mul(60_000);
@@ -121,7 +201,7 @@ pub fn parse_rss_mb(status_text: &str) -> u32 {
 }
 
 /// Read the resident set size of a host pid from `/proc` (0 when unavailable).
-fn rss_mb_for_pid(pid: i32) -> u32 {
+pub(super) fn rss_mb_for_pid(pid: i32) -> u32 {
     if pid <= 0 {
         return 0;
     }
@@ -158,216 +238,6 @@ pub fn install_script() -> String {
     )
 }
 
-/// Mutable runtime state of one managed server child.
-struct ServerState {
-    child: Option<Child>,
-    pid: i32,
-    model: String,
-    ctx: u32,
-    threads: u32,
-    last_used_ms: u64,
-    stderr_tail: String,
-}
-
-impl ServerState {
-    fn new() -> Self {
-        Self {
-            child: None,
-            pid: 0,
-            model: String::new(),
-            ctx: 0,
-            threads: 0,
-            last_used_ms: 0,
-            stderr_tail: String::new(),
-        }
-    }
-
-    /// Whether the managed child is still running.
-    ///
-    /// Only the child we own is probed: `kill(pid, 0)` would also report a
-    /// recycled PID as alive, and after a crash it would keep pointing at a
-    /// process that is no longer ours. `try_wait` reaps the exit instead and
-    /// clears the handle so a restart starts from a clean state.
-    fn alive(&mut self) -> bool {
-        let Some(child) = self.child.as_mut() else {
-            self.pid = 0;
-            return false;
-        };
-        match child.try_wait() {
-            Ok(None) => true,
-            Ok(Some(_)) | Err(_) => {
-                self.child = None;
-                self.pid = 0;
-                false
-            }
-        }
-    }
-}
-
-/// Expensive one-time parameters for [`LocalLlmService::ensure_running`].
-pub struct EnsureRequest {
-    pub launcher: ShellLauncher,
-    pub model_file: String,
-    pub ctx: u32,
-    pub threads: u32,
-}
-
-/// Handle shared by the session actor and generation tasks for the one
-/// managed `llama-server` child. Serializes (re)starts behind a lock so a
-/// chat turn and a table seat can never spawn competing servers.
-pub struct LocalLlmService {
-    state: Arc<Mutex<ServerState>>,
-    start_lock: AsyncMutex<()>,
-}
-
-impl Default for LocalLlmService {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl LocalLlmService {
-    pub fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(ServerState::new())),
-            start_lock: AsyncMutex::new(()),
-        }
-    }
-
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, ServerState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Record a generation through the local provider (idle timer input).
-    pub fn touch(&self) {
-        self.lock_state().last_used_ms = now_ms();
-    }
-
-    /// When the local provider was last used (0 = never).
-    pub fn last_used_ms(&self) -> u64 {
-        self.lock_state().last_used_ms
-    }
-
-    /// Whether a server child is currently alive.
-    pub fn is_running(&self) -> bool {
-        self.lock_state().alive()
-    }
-
-    /// Model file of the running server (empty when stopped).
-    pub fn running_model(&self) -> String {
-        let mut state = self.lock_state();
-        if state.alive() {
-            state.model.clone()
-        } else {
-            String::new()
-        }
-    }
-
-    /// Resident set size of the server child in megabytes (0 when stopped).
-    pub fn rss_mb(&self) -> u32 {
-        let pid = self.lock_state().pid;
-        rss_mb_for_pid(pid)
-    }
-
-    /// Bounded tail of the server's stderr, for startup failure reports.
-    pub fn stderr_tail(&self) -> String {
-        self.lock_state().stderr_tail.trim().to_owned()
-    }
-
-    /// Ensure the server is up with the requested model/context/threads.
-    ///
-    /// A matching running server is reused (and touched); a mismatched one
-    /// is stopped and replaced. Startup polls `GET /health` for up to
-    /// [`HEALTH_TIMEOUT`].
-    pub async fn ensure_running(&self, request: EnsureRequest) -> Result<(), String> {
-        let _guard = self.start_lock.lock().await;
-        let ctx = normalize_ctx(request.ctx);
-        let threads = normalize_threads(request.threads);
-        {
-            let mut state = self.lock_state();
-            if state.alive()
-                && state.model == request.model_file
-                && state.ctx == ctx
-                && state.threads == threads
-            {
-                drop(state);
-                self.touch();
-                return Ok(());
-            }
-        }
-        self.stop_child().await;
-        let model_guest_path = guest_model_path(&request.model_file);
-        let mut child = spawn_server(&request.launcher, &model_guest_path, ctx, threads)?;
-        let pid = child
-            .id()
-            .ok_or_else(|| "llama-server has no pid".to_owned())? as i32;
-        if let Some(stderr) = child.stderr.take() {
-            spawn_stderr_drain(stderr, Arc::clone(&self.state));
-        }
-        {
-            let mut state = self.lock_state();
-            state.child = Some(child);
-            state.pid = pid;
-            state.model = request.model_file.clone();
-            state.ctx = ctx;
-            state.threads = threads;
-            state.last_used_ms = now_ms();
-            state.stderr_tail.clear();
-        }
-        // A server that never answers the health probe must not be left
-        // running: the next start would spawn a second llama-server on the
-        // same port and leak the first one for the life of the app.
-        if let Err(err) = wait_healthy(self).await {
-            self.stop_child().await;
-            return Err(err);
-        }
-        self.touch();
-        Ok(())
-    }
-
-    /// Stop the managed server process group (`killpg` TERM, then KILL).
-    pub async fn stop(&self) {
-        let _guard = self.start_lock.lock().await;
-        self.stop_child().await;
-    }
-
-    /// Stop without the start lock; caller must hold it (or be ensure).
-    async fn stop_child(&self) {
-        let (mut child, pid) = {
-            let mut state = self.lock_state();
-            (state.child.take(), std::mem::replace(&mut state.pid, 0))
-        };
-        if pid > 0 {
-            // SAFETY: scalar signal calls on our own child process group.
-            unsafe {
-                libc::killpg(pid, libc::SIGTERM);
-            }
-        }
-        if let Some(mut child) = child.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
-            if pid > 0 {
-                unsafe {
-                    libc::killpg(pid, libc::SIGKILL);
-                }
-            }
-            let _ = child.wait().await;
-        }
-        let mut state = self.lock_state();
-        state.model.clear();
-        state.ctx = 0;
-        state.threads = 0;
-    }
-
-    /// Whether the spawned child has already exited (startup failure).
-    fn child_exited(&self) -> bool {
-        let mut state = self.lock_state();
-        match state.child.as_mut() {
-            Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
-            None => false,
-        }
-    }
-}
-
 /// Trim `s` down to its last `max` bytes, starting on a char boundary.
 ///
 /// Draining at an arbitrary byte offset panics inside `String` when the
@@ -391,7 +261,7 @@ pub(crate) fn trim_tail(s: &mut String, max: usize) {
 /// reads into replacement characters; `valid_up_to` from the UTF-8 error
 /// identifies the safe prefix, and a genuinely invalid sequence
 /// (`error_len` present) falls back to lossy decoding of the whole buffer.
-fn take_utf8_text(carry: &mut Vec<u8>) -> String {
+pub(super) fn take_utf8_text(carry: &mut Vec<u8>) -> String {
     match std::str::from_utf8(carry) {
         Ok(text) => {
             let text = text.to_owned();
@@ -414,121 +284,6 @@ fn take_utf8_text(carry: &mut Vec<u8>) -> String {
     }
 }
 
-/// Drain server stderr into the bounded tail kept in the shared state.
-fn spawn_stderr_drain(mut stderr: tokio::process::ChildStderr, state: Arc<Mutex<ServerState>>) {
-    tokio::spawn(async move {
-        let mut buffer = [0_u8; 4096];
-        let mut carry: Vec<u8> = Vec::new();
-        loop {
-            match stderr.read(&mut buffer).await {
-                Ok(0) | Err(_) => break,
-                Ok(read) => {
-                    carry.extend_from_slice(&buffer[..read]);
-                    let text = take_utf8_text(&mut carry);
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-                    state.stderr_tail.push_str(&text);
-                    trim_tail(&mut state.stderr_tail, 2048);
-                }
-            }
-        }
-    });
-}
-
-/// Spawn `llama-server` through the PRoot exec plan in its own process
-/// group (via `exec "$@"`), ready for `killpg` teardown.
-fn spawn_server(
-    launcher: &ShellLauncher,
-    model_guest_path: &str,
-    ctx: u32,
-    threads: u32,
-) -> Result<Child, String> {
-    let mut args = vec!["llama-server".to_owned()];
-    args.extend(server_args(model_guest_path, ctx, threads));
-    let plan = build_exec_plan(
-        launcher,
-        &LaunchOptions {
-            no_seccomp: false,
-            cols: 80,
-            rows: 24,
-            workspace: None,
-            guest_cwd: Some("/root".to_owned()),
-            exec: Some(GuestExec {
-                script: "unset ANTHROPIC_API_KEY; exec \"$@\"".to_owned(),
-                args,
-            }),
-            extra_env: vec![(
-                "LD_LIBRARY_PATH".to_owned(),
-                "/root/.local/lib:/root/.local/bin".to_owned(),
-            )],
-        },
-    )
-    .map_err(|err| err.to_string())?;
-    let mut cmd = plan.into_tokio_command(&[]);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-    cmd.spawn().map_err(|err| err.to_string())
-}
-
-/// Poll `GET /health` until 200, the child dies, or the timeout elapses.
-async fn wait_healthy(service: &LocalLlmService) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|err| err.to_string())?;
-    let deadline = tokio::time::Instant::now() + HEALTH_TIMEOUT;
-    loop {
-        if service.child_exited() {
-            let tail = service.stderr_tail();
-            return Err(if tail.is_empty() {
-                "llama-server exited during startup".to_owned()
-            } else {
-                format!("llama-server exited during startup: {tail}")
-            });
-        }
-        if let Ok(response) = client.get(HEALTH_URL).send().await {
-            if response.status().is_success() {
-                return Ok(());
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!(
-                "llama-server did not become healthy within {}s",
-                HEALTH_TIMEOUT.as_secs()
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-}
-
-/// One-shot ensure handle carried by a generation job: auto-starts the
-/// server (and refreshes `last_used`) before the first local stream.
-pub struct LocalLlmEnsure {
-    pub service: Arc<LocalLlmService>,
-    pub request: EnsureRequest,
-}
-
-impl LocalLlmEnsure {
-    /// Start the server if needed, then mark it as just used.
-    pub async fn ensure(&self) -> Result<(), String> {
-        // EnsureRequest is not Clone (launcher), so rebuild it from fields.
-        let request = EnsureRequest {
-            launcher: self.request.launcher.clone(),
-            model_file: self.request.model_file.clone(),
-            ctx: self.request.ctx,
-            threads: self.request.threads,
-        };
-        self.service.ensure_running(request).await?;
-        self.service.touch();
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -538,8 +293,9 @@ mod tests {
 
     #[test]
     fn server_args_have_the_exact_pinned_shape() {
+        let args = server_args("/root/.mesa/models/m.gguf", 8192, 4);
         assert_eq!(
-            server_args("/root/.mesa/models/m.gguf", 8192, 4),
+            &args[..10],
             [
                 "--host",
                 "127.0.0.1",
@@ -553,6 +309,12 @@ mod tests {
                 "4",
             ]
         );
+        assert!(args.contains(&"--jinja".to_owned()));
+        assert!(args.contains(&"--no-webui".to_owned()));
+        assert!(args.contains(&"-np".to_owned()));
+        assert!(args.contains(&"-fa".to_owned()));
+        assert!(args.contains(&"--cache-reuse".to_owned()));
+        assert!(args.contains(&"-tb".to_owned()));
         // Defaults: ctx snaps to the allowed ladder, threads 0 -> min(4, cpus).
         let args = server_args("/root/.mesa/models/m.gguf", 1000, 0);
         assert_eq!(args[7], "4096");
@@ -562,6 +324,7 @@ mod tests {
         assert_eq!(server_args("m", 4097, 1)[7], "8192");
         assert_eq!(normalize_ctx(16384), 16384);
         assert_eq!(normalize_threads(0), super::default_threads());
+        assert!(!should_idle_stop(1_000_000, u64::MAX, 0));
     }
 
     #[test]

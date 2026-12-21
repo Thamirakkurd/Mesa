@@ -122,8 +122,35 @@ impl Session {
             } => {
                 self.on_ci_fetched(result, previous_failures).await;
             }
-            AuxEvent::VoiceWhisperProbed(available) => {
-                self.on_whisper_probed(available).await;
+            AuxEvent::VoiceWhisperProbed {
+                available,
+                installed_models,
+            } => {
+                self.on_whisper_probed(available, installed_models).await;
+            }
+            AuxEvent::VoiceWhisperInstalled(result) => {
+                self.on_whisper_installed(result).await;
+            }
+            AuxEvent::VoiceWhisperDeleted(result) => {
+                self.on_whisper_deleted(result).await;
+            }
+            AuxEvent::TtsProbed {
+                available,
+                installed_voices,
+            } => {
+                self.on_tts_probed(available, installed_voices).await;
+            }
+            AuxEvent::TtsInstalled(result) => {
+                self.on_tts_installed(result).await;
+            }
+            AuxEvent::TtsDeleted(result) => {
+                self.on_tts_deleted(result).await;
+            }
+            AuxEvent::TtsWavReady {
+                result,
+                fallback_text,
+            } => {
+                self.on_tts_wav_ready(result, fallback_text).await;
             }
             AuxEvent::VoiceTranscribed(result) => {
                 self.on_voice_transcribed(result).await;

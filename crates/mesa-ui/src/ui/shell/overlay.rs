@@ -10,7 +10,6 @@
 pub enum Overlay {
     None,
     ModelPicker,
-    AddToChat,
     Diagnostics,
     Git,
     Commit,
@@ -26,4 +25,5 @@ pub enum Overlay {
     Preview,
     UiDraft,
     Steps,
+    Assistant,
 }

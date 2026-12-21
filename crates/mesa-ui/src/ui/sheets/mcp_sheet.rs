@@ -16,10 +16,14 @@ use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::sheet::Sheet;
+use crate::ui::shell::nav::use_back_layer;
 use crate::ui::shell::overlay::Overlay;
 
 #[component]
 pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let mut creating = use_signal(|| false);
+    let cancel = use_callback(move |()| creating.set(false));
+    use_back_layer(creating(), cancel);
     let servers = app.read().mcp_servers.clone();
     let tests = app.read().mcp_tests.clone();
     let shizuku = app.read().shizuku.clone();
@@ -49,13 +53,11 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
 
     rsx! {
         Sheet {
-            title: "MCP Servers".to_string(),
+            title: if creating() { "Add MCP server".to_owned() } else { "MCP servers".to_owned() },
             on_close: move |_| overlay.set(Overlay::None),
-            div { class: "mcp-sheet",
+            div { class: "mcp-sheet", "data-nav-depth": usize::from(creating()).to_string(),
                 p { class: "mcp-note",
-                    "Secret env/header values are stored in AndroidKeyStore and resolved \
-                     from daemon memory when Mesa syncs enabled servers into Antigravity \
-                     and Claude Code."
+                    "Mesa keeps secret environment variables and headers in AndroidKeyStore and supplies them when syncing enabled servers."
                 }
                 if let Some(mcp_notice) = mcp_notice {
                     p {
@@ -63,33 +65,38 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
                         "{mcp_notice.text}"
                     }
                 }
-                McpRow {
-                    server: pilot,
-                    scope: "Global".to_owned(),
-                    shizuku: shizuku.clone(),
-                    result: pilot_test,
-                    builtin: true,
-                }
-                div { class: "menu-group",
-                    div { class: "menu-group-title", "Configured" }
-                    if rows.is_empty() {
-                        p { class: "mcp-detail", "No extra MCP servers yet." }
+                if creating() {
+                    McpAddForm { active_project, projects, existing_names, open: creating }
+                } else {
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        onclick: move |_| creating.set(true),
+                        "Add MCP server"
                     }
-                    for (server, scope, result) in rows {
-                        McpRow {
-                            key: "{server.id}",
-                            server,
-                            scope,
-                            result,
-                            shizuku: shizuku.clone(),
-                            builtin: false,
+                    McpRow {
+                        server: pilot,
+                        scope: "Global".to_owned(),
+                        shizuku: shizuku.clone(),
+                        result: pilot_test,
+                        builtin: true,
+                    }
+                    div { class: "menu-group",
+                        div { class: "menu-group-title", "Configured" }
+                        if rows.is_empty() {
+                            p { class: "mcp-detail", "No extra MCP servers yet." }
+                        }
+                        for (server, scope, result) in rows {
+                            McpRow {
+                                key: "{server.id}",
+                                server,
+                                scope,
+                                result,
+                                shizuku: shizuku.clone(),
+                                builtin: false,
+                            }
                         }
                     }
-                }
-                McpAddForm {
-                    active_project,
-                    projects,
-                    existing_names,
                 }
             }
         }
@@ -105,6 +112,9 @@ fn McpRow(
     result: Option<McpTestResult>,
     builtin: bool,
 ) -> Element {
+    let mut deleting = use_signal(|| false);
+    let cancel = use_callback(move |()| deleting.set(false));
+    use_back_layer(deleting(), cancel);
     let enabled = server.enabled;
     let toggle_id = server.id.clone();
     let test_id = server.id.clone();
@@ -168,13 +178,29 @@ fn McpRow(
                     "Test"
                 }
                 if !builtin {
-                    button {
-                        class: "btn danger",
-                        r#type: "button",
-                        onclick: move |_| bridge::send_body(ClientBody::DeleteMcpServer {
-                            id: delete_id.clone(),
-                        }),
-                        "Delete"
+                    if deleting() {
+                        button {
+                            class: "btn",
+                            r#type: "button",
+                            onclick: move |_| cancel.call(()),
+                            "Keep"
+                        }
+                        button {
+                            class: "btn danger",
+                            r#type: "button",
+                            onclick: move |_| {
+                                cancel.call(());
+                                bridge::send_body(ClientBody::DeleteMcpServer { id: delete_id.clone() });
+                            },
+                            "Confirm delete"
+                        }
+                    } else {
+                        button {
+                            class: "btn danger",
+                            r#type: "button",
+                            onclick: move |_| deleting.set(true),
+                            "Delete…"
+                        }
                     }
                 }
                 if secret_count > 0 {
@@ -188,14 +214,14 @@ fn McpRow(
     }
 }
 
-/// Inline "Add MCP Server" form; collapsed until the user needs it.
+/// A separate page keeps the server form and its password fields out of the list.
 #[component]
 fn McpAddForm(
     active_project: Option<String>,
     projects: Vec<ProjectSummary>,
     existing_names: Vec<String>,
+    open: Signal<bool>,
 ) -> Element {
-    let mut open = use_signal(|| false);
     let mut form = use_signal({
         let scope = active_project.unwrap_or_default();
         move || McpFormState {
@@ -203,7 +229,6 @@ fn McpAddForm(
             ..McpFormState::default()
         }
     });
-    let is_open = open();
     let transport = form.read().transport;
     let transport_label = transport.as_str();
     let name = form.read().name.clone();
@@ -212,57 +237,49 @@ fn McpAddForm(
 
     rsx! {
         div { class: "menu-group mcp-add",
-            button {
-                class: "btn",
-                r#type: "button",
-                onclick: move |_| open.set(!open()),
-                if is_open { "− Close" } else { "+ Add MCP Server" }
-            }
-            if is_open {
-                div { class: "mcp-form",
-                    label { class: "field",
-                        span { "Name" }
-                        input {
-                            r#type: "text",
-                            placeholder: "filesystem",
-                            value: "{name}",
-                            oninput: move |event| form.write().name = event.value(),
-                        }
+            div { class: "mcp-form",
+                label { class: "field",
+                    span { "Name" }
+                    input {
+                        r#type: "text",
+                        placeholder: "filesystem",
+                        value: "{name}",
+                        oninput: move |event| form.write().name = event.value(),
                     }
-                    label { class: "field",
-                        span { "Transport" }
-                        select {
-                            value: "{transport_label}",
-                            onchange: move |event| {
-                                form.write().transport =
-                                    McpTransport::parse(&event.value()).unwrap_or_default();
-                            },
-                            option { value: "stdio", "stdio" }
-                            option { value: "http", "http" }
-                        }
+                }
+                label { class: "field",
+                    span { "Transport" }
+                    select {
+                        value: "{transport_label}",
+                        onchange: move |event| {
+                            form.write().transport =
+                                McpTransport::parse(&event.value()).unwrap_or_default();
+                        },
+                        option { value: "stdio", "stdio" }
+                        option { value: "http", "http" }
                     }
-                    if transport == McpTransport::Stdio {
-                        StdioFields { form }
-                    } else {
-                        HttpFields { form }
-                    }
-                    label { class: "field",
-                        span { "Scope" }
-                        select {
-                            value: "{scope}",
-                            onchange: move |event| form.write().scope = event.value(),
-                            option { value: "", "Global" }
-                            for project in choices {
-                                option {
-                                    value: "{project.id}",
-                                    selected: scope.as_str() == project.id.as_str(),
-                                    "{project.name}"
-                                }
+                }
+                if transport == McpTransport::Stdio {
+                    StdioFields { form }
+                } else {
+                    HttpFields { form }
+                }
+                label { class: "field",
+                    span { "Scope" }
+                    select {
+                        value: "{scope}",
+                        onchange: move |event| form.write().scope = event.value(),
+                        option { value: "", "Global" }
+                        for project in choices {
+                            option {
+                                value: "{project.id}",
+                                selected: scope.as_str() == project.id.as_str(),
+                                "{project.name}"
                             }
                         }
                     }
-                    FormFooter { form, open, existing_names }
                 }
+                FormFooter { form, open, existing_names }
             }
         }
     }

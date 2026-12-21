@@ -4,16 +4,17 @@
 //! resumable HTTPS download from a validated Hugging Face `resolve` URL.
 //! Nothing model-sized is ever bundled into the APK.
 
-use std::io::SeekFrom;
+use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use mesa_proto::{LocalModelInfo, LocalModelPreset, LOCAL_MODEL_PRESETS};
 use reqwest::{Client, StatusCode};
+use sha2::{Digest, Sha256};
 
 use super::MODELS_GUEST_DIR;
 
 /// Curated download presets, re-exported under the module-local name.
-pub const PRESETS: [LocalModelPreset; 3] = LOCAL_MODEL_PRESETS;
+pub const PRESETS: [LocalModelPreset; 5] = LOCAL_MODEL_PRESETS;
 
 /// Guest directory holding every imported/downloaded `.gguf` file.
 pub fn guest_model_path(file_name: &str) -> String {
@@ -154,7 +155,11 @@ pub fn scan_models(dir: &Path) -> Vec<LocalModelInfo> {
             if sanitize_model_name(&name).as_deref() != Some(name.as_str()) {
                 return None;
             }
-            let size_bytes = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let size_bytes = meta.len();
             Some(LocalModelInfo { name, size_bytes })
         })
         .collect();
@@ -162,17 +167,38 @@ pub fn scan_models(dir: &Path) -> Vec<LocalModelInfo> {
     models
 }
 
-/// Copy a picked/staged file into the models directory under a safe name.
-///
-/// Runs on a blocking thread (multi-gigabyte copy). The staged source is
-/// removed afterwards so picked bytes never linger in app storage.
+/// The picker stages files in private storage. Validate before replacing
+/// a model, then rename atomically so a live mmap can finish using its inode.
 pub fn import_model(source: &Path, picked_name: &str, models_dir: &Path) -> Result<String, String> {
     let name = sanitize_model_name(picked_name).ok_or_else(|| "Not a .gguf file".to_owned())?;
+    verify_file(source, None)?;
     std::fs::create_dir_all(models_dir).map_err(|err| err.to_string())?;
-    let dest = models_dir.join(&name);
-    std::fs::copy(source, &dest).map_err(|err| err.to_string())?;
-    let _ = std::fs::remove_file(source);
+    std::fs::rename(source, models_dir.join(&name)).map_err(|err| err.to_string())?;
     Ok(name)
+}
+
+/// Runs on a blocking thread, including when checking resumed downloads.
+fn verify_file(path: &Path, expected: Option<&str>) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|err| err.to_string())?;
+    if !meta.is_file() || meta.len() < 32 {
+        return Err("Incomplete GGUF model.".to_owned());
+    }
+    let mut file = std::fs::File::open(path).map_err(|err| err.to_string())?;
+    let mut header = [0; 4];
+    file.read_exact(&mut header)
+        .map_err(|err| err.to_string())?;
+    if &header != b"GGUF" {
+        return Err("Invalid GGUF file. Check the model link.".to_owned());
+    }
+    if let Some(hash) = expected {
+        let mut hasher = Sha256::new();
+        hasher.update(header);
+        std::io::copy(&mut file, &mut hasher).map_err(|err| err.to_string())?;
+        if format!("{:x}", hasher.finalize()) != hash {
+            return Err("Model verification failed. Download a fresh copy.".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// Download `url` into `models_dir/<file>` with HTTP Range resume.
@@ -224,8 +250,8 @@ where
     }
     let total = response
         .content_length()
-        .unwrap_or(0)
-        .saturating_add(offset);
+        .map(|remaining| offset.saturating_add(remaining))
+        .unwrap_or(0);
     // Async file I/O: a multi-GB download written with blocking std::fs
     // calls would starve the two Tokio worker threads (chat/PTY) for its
     // whole duration.
@@ -253,6 +279,21 @@ where
         .await
         .map_err(|err| err.to_string())?;
     drop(file);
+    if total > 0 && done != total {
+        return Err("Incomplete model. Retry to resume the download.".to_owned());
+    }
+    let digest = PRESETS
+        .iter()
+        .find(|preset| preset.url() == url)
+        .map(|preset| preset.sha256);
+    let path = part.clone();
+    let verified = tokio::task::spawn_blocking(move || verify_file(&path, digest))
+        .await
+        .map_err(|err| err.to_string())?;
+    if let Err(err) = verified {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(err);
+    }
     tokio::fs::rename(&part, &dest)
         .await
         .map_err(|err| err.to_string())?;
@@ -381,16 +422,40 @@ mod tests {
     }
 
     #[test]
-    fn import_copies_into_the_models_dir_and_removes_the_staging_file() {
+    fn invalid_import_keeps_the_existing_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("staged");
+        let current = dir.path().join("one.gguf");
+        std::fs::write(&current, b"original").unwrap();
+        std::fs::write(&staged, [0; 64]).unwrap();
+        assert!(super::import_model(&staged, "one.gguf", dir.path()).is_err());
+        assert_eq!(std::fs::read(current).unwrap(), b"original");
+    }
+
+    #[test]
+    fn verify_checks_the_entire_file_including_the_header() {
+        use sha2::{Digest, Sha256};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.gguf");
+        let data = b"GGUF test data for checking resumed downloads";
+        std::fs::write(&path, data).unwrap();
+        let hash = format!("{:x}", Sha256::digest(data));
+        assert!(super::verify_file(&path, Some(&hash)).is_ok());
+        assert!(super::verify_file(&path, Some("wrong")).is_err());
+    }
+
+    #[test]
+    fn import_moves_into_the_models_dir_and_removes_the_staging_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let source = dir.path().join("staged");
-        std::fs::write(&source, b"weights").unwrap();
+        std::fs::write(&source, b"GGUF example data for testing import").unwrap();
         let models = dir.path().join("models");
         let name = super::import_model(&source, "picked.gguf", &models).expect("import");
         assert_eq!(name, "picked.gguf");
         assert_eq!(
             std::fs::read(models.join("picked.gguf")).unwrap(),
-            b"weights"
+            b"GGUF example data for testing import"
         );
         assert!(!source.exists());
         assert!(super::import_model(&source, "x.bin", &models).is_err());

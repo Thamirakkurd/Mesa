@@ -43,6 +43,24 @@ object PilotOverlay {
     @Volatile
     private var suppressed: Boolean = false
 
+    /**
+     * The assistant dock owns the same screen corner; while it is up the
+     * pilot pill stays down so the two never overlap.
+     */
+    @Volatile
+    private var dockSuppressed: Boolean = false
+
+    /** Suppress (or release) the pill because the assistant dock is showing. */
+    fun suppressForDock(context: Context, suppressedByDock: Boolean) {
+        if (dockSuppressed == suppressedByDock) return
+        dockSuppressed = suppressedByDock
+        if (suppressedByDock) {
+            postToMain { hideOnMain(context) }
+        } else if (active) {
+            showIfEnabled(context)
+        }
+    }
+
     /** Overlapping captures: the pill returns only when the last one ends. */
     private var captureDepth: Int = 0
     private val captureLock = Any()
@@ -74,7 +92,7 @@ object PilotOverlay {
             lastStep = step
             active = true
         }
-        if (!enabled || !active || suppressed || !Settings.canDrawOverlays(context)) {
+        if (!enabled || !active || suppressed || dockSuppressed || !Settings.canDrawOverlays(context)) {
             return
         }
         postToMain { showOnMain(context) }
@@ -99,7 +117,7 @@ object PilotOverlay {
             suppressed = captureDepth > 0
             suppressed
         }
-        if (!stillCapturing && active) showIfEnabled(context)
+        if (!stillCapturing && active && !dockSuppressed) showIfEnabled(context)
     }
 
     /** Remove the pill if it is up; safe to call from any thread. */
@@ -110,6 +128,7 @@ object PilotOverlay {
             captureDepth = 0
             suppressed = false
         }
+        // Pilot cleanup must never hide an active Assistant dock.
         postToMain { hideOnMain(context) }
     }
 
@@ -122,7 +141,7 @@ object PilotOverlay {
     }
 
     private fun showOnMain(context: Context) {
-        if (!enabled || !active || suppressed || !Settings.canDrawOverlays(context)) {
+        if (!enabled || !active || suppressed || dockSuppressed || !Settings.canDrawOverlays(context)) {
             return
         }
         try {

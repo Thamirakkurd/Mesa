@@ -5,6 +5,7 @@
 //! request to an `opencode.ai` host — preset or Custom — carries a stable
 //! session id derived from Mesa's SQLite session id, plus the pinned UA.
 
+use mesa_proto::ProviderConfig;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -56,13 +57,38 @@ pub fn opencode_route(model: &str) -> Route {
 /// All non-OpenCode providers defer to [`adapter_for`]. For OpenCode the
 /// Anthropic route keeps the base unchanged (the adapter appends `v1/messages`)
 /// while the OpenAI route gains `/v1` (the adapter appends `chat/completions`).
+/// Whether `provider_id` names the on-device GGUF runtime.
+///
+/// `"local-llm"` is accepted as an alias because older Assistant settings and
+/// the model picker have used that spelling; the canonical id is
+/// [`mesa_proto::LOCAL_GGUF_PROVIDER_ID`].
+pub fn is_local_provider(provider_id: &str) -> bool {
+    provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID || provider_id == "local-llm"
+}
+
+/// Canonical provider id for a picker value.
+pub fn canonical_provider_id(provider_id: &str) -> &str {
+    if is_local_provider(provider_id) {
+        mesa_proto::LOCAL_GGUF_PROVIDER_ID
+    } else {
+        provider_id
+    }
+}
+
+/// Loopback provider config used when no stored row exists for local GGUF.
+pub fn local_provider_config() -> ProviderConfig {
+    ProviderConfig {
+        base_url: mesa_proto::LOCAL_LLM_BASE_URL.to_owned(),
+        ..ProviderConfig::default()
+    }
+}
+
 pub fn resolve_adapter(
     req: &GenerationRequest,
 ) -> Option<(Box<dyn ProviderAdapter>, GenerationRequest)> {
-    if req.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
-        // The managed `llama-server` is loopback-only and keyless: pin the
-        // base URL and drop any stray key so a stale provider row can never
-        // point a local turn at a remote endpoint.
+    if is_local_provider(&req.provider_id) {
+        // The adapter still expects a base URL while constructing its JSON.
+        // Only the body reaches the native pipe. Drop stale URL and key data.
         let mut routed = req.clone();
         routed.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
         routed.api_key.clear();

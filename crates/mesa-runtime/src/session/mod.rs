@@ -1,6 +1,8 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
 mod app_ops;
+mod assistant_handlers;
+mod assistant_ops;
 mod attach_ops;
 mod backup_ops;
 mod checkpoint_ops;
@@ -105,6 +107,32 @@ pub enum SessionCmd {
     PilotAction {
         action: String,
     },
+    /// Microphone audio from the host audio shim (16 kHz PCM16).
+    AssistantAudioIn {
+        pcm: Vec<u8>,
+    },
+    /// One screen frame from MediaProjection.
+    AssistantFrame {
+        jpeg: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
+    /// The user's answer to a risky-action confirmation.
+    AssistantConfirmReply {
+        confirm_id: String,
+        approved: bool,
+    },
+    /// Text typed or dictated in the floating dock or the Assistant sheet.
+    AssistantText {
+        text: String,
+    },
+    /// Real Android microphone/AudioRecord state reported via JNI.
+    AssistantAudioState {
+        run_id: u64,
+        request_id: u64,
+        state: String,
+        message: String,
+    },
     /// Preview WebView console lines relayed by the host shim (plain strings).
     PreviewConsole {
         lines: Vec<String>,
@@ -197,6 +225,23 @@ pub struct Session {
     pilot: PilotSessionState,
     /// Phase 5 Draft UI session state (at most one active draft at a time).
     ui_draft: ui_draft_ops::UiDraftSessionState,
+    /// Assistant (Skydive) settings, status and the running task's cancel handle.
+    assistant: assistant_ops::AssistantActor,
+    /// Bounded producer half for Assistant worker events.
+    assistant_worker_tx: mpsc::Sender<crate::assistant::AssistantWorkerEvent>,
+    /// Receiver half taken once by `run`.
+    assistant_worker_rx: Option<mpsc::Receiver<crate::assistant::AssistantWorkerEvent>>,
+    /// Bounded microphone PCM receiver separated from priority `cmd_rx`.
+    assistant_audio_rx: Option<mpsc::Receiver<(u64, Vec<u8>)>>,
+    /// Latest-frame-wins slot for MediaProjection screenshots.
+    assistant_frame_slot: Option<Arc<crate::daemon::LatestFrameSlot>>,
+    /// Backend/provider/model labels of the last Assistant start, for the
+    /// `assistant: started ...` log line only (never a key or token).
+    assistant_backend_label: String,
+    assistant_provider_label: String,
+    assistant_model_label: String,
+    /// Overlay items the live agent drew; drained on the session tick.
+    live_draw_rx: Option<mpsc::Receiver<mesa_proto::AssistantDrawItem>>,
     /// Full Device Self-Test run state (see `selftest`): the
     /// single-flight flag, live step rows behind the Diagnostics timeline
     /// and the device-info lines folded into the final Markdown report.
@@ -221,6 +266,7 @@ pub struct Session {
     local_llm_settings: crate::local_llm::LocalLlmSettings,
     /// Guards overlapping idle-stop tasks for the local server.
     local_llm_stopping: bool,
+    local_download_progress: u8,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -254,6 +300,25 @@ struct VoiceState {
     engine: String,
     /// Whether the latest guest probe found `whisper-cli`.
     whisper_available: bool,
+    /// Whether a `whisper-cli` + model install task is currently running.
+    whisper_installing: bool,
+    /// Selected Whisper model id or custom `.bin` filename, persisted under
+    /// the `voice_whisper_model` meta key.
+    whisper_model: String,
+    /// Whisper model ids and custom filenames detected on disk in the guest.
+    whisper_installed_models: Vec<String>,
+    /// TTS engine (`"android"` default, `"neural"` opt-in).
+    tts_engine: String,
+    /// Selected Neural TTS voice id (Piper / Kokoro / custom folder).
+    tts_voice: String,
+    /// Whether `sherpa-onnx-offline-tts` + at least one voice is installed.
+    tts_neural_available: bool,
+    /// Whether a Neural TTS install task is currently running.
+    tts_neural_installing: bool,
+    tts_download: String,
+    tts_error: String,
+    /// Installed Neural TTS voice folder names detected in the guest.
+    tts_installed_voices: Vec<String>,
     /// Whether a voice capture is currently running.
     listening: bool,
     /// Host WAV being recorded for the Whisper path, if any.
@@ -265,6 +330,16 @@ impl Default for VoiceState {
         Self {
             engine: mesa_proto::VOICE_ENGINE_SPEECH.to_owned(),
             whisper_available: false,
+            whisper_installing: false,
+            whisper_model: "base".to_owned(),
+            whisper_installed_models: Vec::new(),
+            tts_engine: "android".to_owned(),
+            tts_voice: "piper-en-amy".to_owned(),
+            tts_neural_available: false,
+            tts_neural_installing: false,
+            tts_download: String::new(),
+            tts_error: String::new(),
+            tts_installed_voices: Vec::new(),
             listening: false,
             recording: None,
         }
@@ -511,7 +586,28 @@ pub(crate) enum AuxEvent {
         previous_failures: usize,
     },
     /// Guest `whisper-cli` detection result for the voice engine toggle.
-    VoiceWhisperProbed(bool),
+    VoiceWhisperProbed {
+        available: bool,
+        installed_models: Vec<String>,
+    },
+    /// Finished on-demand `whisper-cli` + model installation in the guest.
+    VoiceWhisperInstalled(Result<String, String>),
+    /// Finished Whisper model deletion in the guest.
+    VoiceWhisperDeleted(Result<String, String>),
+    /// Guest `sherpa-onnx` Neural TTS detection result.
+    TtsProbed {
+        available: bool,
+        installed_voices: Vec<String>,
+    },
+    /// Finished Neural TTS binary/voice installation.
+    TtsInstalled(Result<String, String>),
+    /// Finished Neural TTS voice deletion.
+    TtsDeleted(Result<String, String>),
+    /// Finished Neural TTS WAV synthesis ready for host playback.
+    TtsWavReady {
+        result: Result<std::path::PathBuf, String>,
+        fallback_text: String,
+    },
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
     /// A background local-LLM task finished; carries the fresh status to
@@ -672,6 +768,8 @@ impl Session {
         let (gen_tx, gen_rx) = mpsc::unbounded_channel();
         let (permission_tx, permission_rx) = mpsc::unbounded_channel();
         let (aux_tx, aux_rx) = mpsc::unbounded_channel();
+        let (assistant_worker_tx, assistant_worker_rx) =
+            mpsc::channel(crate::assistant::ASSISTANT_WORKER_CAPACITY);
         let harness_prefs = harness_ops::HarnessPrefs::load(shared.data_dir());
         let pilot = shared.pilot();
         let shizuku = pilot.status();
@@ -738,6 +836,15 @@ impl Session {
                 ..PilotSessionState::default()
             },
             ui_draft: ui_draft_ops::UiDraftSessionState::default(),
+            assistant: assistant_ops::AssistantActor::default(),
+            assistant_worker_tx,
+            assistant_worker_rx: Some(assistant_worker_rx),
+            assistant_audio_rx: None,
+            assistant_frame_slot: None,
+            assistant_backend_label: String::new(),
+            assistant_provider_label: String::new(),
+            assistant_model_label: String::new(),
+            live_draw_rx: None,
             device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
             pricing_overrides: String::new(),
@@ -746,6 +853,7 @@ impl Session {
             voice: VoiceState::default(),
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
+            local_download_progress: 0,
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -766,6 +874,16 @@ impl Session {
             bg_cpu_permille: 0,
             last_proc_at: now,
         }
+    }
+
+    /// Attach the bounded Assistant media channels owned by the daemon.
+    pub fn set_assistant_media_channels(
+        &mut self,
+        audio_rx: mpsc::Receiver<(u64, Vec<u8>)>,
+        frame_slot: Arc<crate::daemon::LatestFrameSlot>,
+    ) {
+        self.assistant_audio_rx = Some(audio_rx);
+        self.assistant_frame_slot = Some(frame_slot);
     }
 
     /// Drive the actor until shutdown or until both channels close.
@@ -802,6 +920,12 @@ impl Session {
             .permission_rx
             .take()
             .expect("permission receiver is taken exactly once");
+        let mut assistant_worker_rx = self
+            .assistant_worker_rx
+            .take()
+            .expect("assistant worker receiver is taken exactly once");
+        let mut assistant_audio_rx = self.assistant_audio_rx.take();
+        let assistant_frame_slot = self.assistant_frame_slot.take();
 
         self.cold_start_init().await;
 
@@ -812,7 +936,8 @@ impl Session {
                     Some(SessionCmd::Reattach { epoch }) => self.on_reattach(epoch).await,
                     Some(SessionCmd::StopSessions { done }) => {
                         // The notification Stop action aborts pilot automation
-                        // first, so no `rish` child outlives the teardown.
+                        // and Assistant cleanly so no child outlives teardown.
+                        self.stop_assistant().await;
                         self.shared.pilot().stop_active();
                         let survivors = self.stop_shell("notification stop").await;
                         let _ = done.send(survivors);
@@ -831,6 +956,27 @@ impl Session {
                     Some(SessionCmd::PilotAction { action }) => {
                         self.on_pilot_action(action).await;
                     }
+                    Some(SessionCmd::AssistantAudioIn { pcm }) => {
+                        self.on_assistant_audio(pcm).await;
+                    }
+                    Some(SessionCmd::AssistantFrame { jpeg, width, height }) => {
+                        self.on_assistant_frame(jpeg, width, height).await;
+                    }
+                    Some(SessionCmd::AssistantConfirmReply { confirm_id, approved }) => {
+                        self.answer_assistant_confirm(&confirm_id, approved).await;
+                    }
+                    Some(SessionCmd::AssistantText { text }) => {
+                        self.send_assistant_text(text).await;
+                    }
+                    Some(SessionCmd::AssistantAudioState {
+                        run_id,
+                        request_id,
+                        state,
+                        message,
+                    }) => {
+                        self.on_assistant_audio_state(run_id, request_id, state, message)
+                            .await;
+                    }
                     Some(SessionCmd::PreviewConsole { lines }) => {
                         self.on_preview_console(lines).await;
                     }
@@ -838,6 +984,7 @@ impl Session {
                         self.on_speech_event(kind, text).await;
                     }
                     Some(SessionCmd::Shutdown) | None => {
+                        self.stop_assistant().await;
                         self.finalize_all_generations_cancelled().await;
                         self.voice.reset();
                         self.ci.reset();
@@ -857,9 +1004,41 @@ impl Session {
                 Some(ev) = gen_rx.recv() => self.on_gen_event(ev).await,
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
+                Some(ev) = assistant_worker_rx.recv() => self.on_assistant_worker_event(ev).await,
+                Some((run_id, pcm)) = async {
+                    match assistant_audio_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if run_id == self.assistant.active_run_id() && run_id != 0 {
+                        self.on_assistant_audio(pcm).await;
+                    }
+                },
+                () = async {
+                    match assistant_frame_slot.as_ref() {
+                        Some(slot) => slot.notify.notified().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(slot) = assistant_frame_slot.as_ref() {
+                        let next = slot
+                            .slot
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take();
+                        if let Some(frame) = next {
+                            if frame.run_id == self.assistant.active_run_id() && frame.run_id != 0 {
+                                self.on_assistant_frame(frame.jpeg, frame.width, frame.height)
+                                    .await;
+                            }
+                        }
+                    }
+                },
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;
                     self.flush_generations().await;
+                    self.pump_live_actions().await;
                 }
                 _ = pty_tick.tick() => self.on_pty_tick().await,
                 _ = stats_tick.tick() => {
@@ -928,6 +1107,8 @@ impl Session {
         self.restore_persisted_ui_draft().await;
         // The Whisper toggle exists only when the guest has `whisper-cli`.
         self.refresh_whisper_detection();
+        // Probe installed `sherpa-onnx` Neural TTS voices (Piper / Kokoro).
+        self.refresh_tts_detection();
         // Shizuku may already be connected on a cold start; one background
         // probe lets the built-in server auto-enable without a manual check.
         self.check_shizuku();

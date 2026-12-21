@@ -61,6 +61,11 @@ class MainActivity : ComponentActivity() {
     // same millisecond) must never stage onto the same name.
     private val pickSeq = java.util.concurrent.atomic.AtomicLong(0)
     private lateinit var backCallback: OnBackPressedCallback
+    private lateinit var captureConsent: ActivityResultLauncher<Intent>
+    private lateinit var assistantAudioPermission: ActivityResultLauncher<String>
+
+    /** The running service, if attached. */
+    private var mesaService: MesaService? = null
     // Frame 0 is Dark: the palette is applied from JS before paint, and a
     // light default flashed white on every cold start.
     private var themeMode = THEME_DARK
@@ -107,6 +112,44 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        // One fresh consent Intent per capture session: Android 14+ rejects a
+        // reused Intent, so it is requested here and never cached.
+        assistantAudioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                MesaNative.nativeAssistantAudioState(0L, 0L, "prepared", "")
+            } else {
+                MesaNative.nativeAssistantAudioState(
+                    0L,
+                    0L,
+                    "permission_denied",
+                    "Microphone permission was denied",
+                )
+            }
+        }
+        captureConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            result ->
+            val data = result.data
+            val service = mesaService
+            if (result.resultCode == RESULT_OK && data != null && service != null) {
+                // Promote the service FIRST and verify success before calling
+                // getMediaProjection (Android 14+ throws otherwise).
+                if (!service.setProjectionActive(true)) {
+                    MesaNative.nativeReportHostNotice(
+                        "assistant",
+                        false,
+                        "Screen share could not start: foreground media projection promotion failed",
+                    )
+                } else {
+                    ScreenCaptureShim.start(this, result.resultCode, data, service)
+                }
+            } else {
+                MesaNative.nativeReportHostNotice(
+                    "assistant",
+                    false,
+                    "Screen share permission was declined",
+                )
+            }
+        }
         // Disabled until the web UI is attached, so the system (Android 16
         // predictive back) owns back whenever there is no live page to ask.
         backCallback = object : OnBackPressedCallback(false) {
@@ -173,6 +216,41 @@ class MainActivity : ComponentActivity() {
                 // Payload "<url>\t<desktop:0|1>" from Rust's preview sheet;
                 // the loopback validation itself lives in Rust.
                 "open_preview" -> runOnUiThread { openPreview(payload) }
+                // The assistant overlays are driven by MesaService, not here:
+                // they must keep working when no Activity is attached, and
+                // applying them twice would duplicate every draw line.
+                // MediaProjection needs a fresh consent Intent per session, and
+                // only an Activity can show it.
+                "assistant_capture_start" -> runOnUiThread {
+                    val intent = ScreenCaptureShim.requestIntent(this)
+                    if (intent == null) {
+                        MesaNative.nativeReportHostNotice(
+                            "assistant",
+                            false,
+                            "Screen capture is unavailable on this device",
+                        )
+                    } else {
+                        captureConsent.launch(intent)
+                    }
+                }
+                "assistant_audio_prepare" -> runOnUiThread {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        MesaNative.nativeAssistantAudioState(0L, 0L, "prepared", "")
+                    } else {
+                        assistantAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+                "assistant_capture_denied" -> runOnUiThread {
+                    MesaNative.nativeReportHostNotice(
+                        "assistant",
+                        false,
+                        "Screen share permission was declined",
+                    )
+                }
                 // Full Device Self-Test frame pacing: reset/snapshot the
                 // Choreographer counters on the UI thread (they are
                 // main-thread confined); counts relay to Rust as strings.
@@ -339,6 +417,8 @@ class MainActivity : ComponentActivity() {
         val parts = payload.split("\t")
         val url = parts.firstOrNull().orEmpty()
         val desktop = parts.getOrNull(1) == "1"
+        // Optional third field: the single Dioxus live-reload port.
+        val livePort = parts.getOrNull(2)?.toIntOrNull() ?: -1
         val uri = try {
             Uri.parse(url)
         } catch (err: Exception) {
@@ -346,7 +426,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         val host = uri.host ?: ""
-        if (uri.scheme != "http" || (host != "localhost" && host != "127.0.0.1") || uri.port == -1) {
+        if (uri.scheme != "http" || (host != "localhost" && host != "127.0.0.1") ||
+            uri.port !in 1..65535
+        ) {
             Log.w(TAG, "open_preview blocked: $host")
             return
         }
@@ -354,7 +436,10 @@ class MainActivity : ComponentActivity() {
             startActivity(
                 Intent(this, PreviewActivity::class.java)
                     .putExtra(PreviewActivity.EXTRA_URL, url)
-                    .putExtra(PreviewActivity.EXTRA_DESKTOP, desktop),
+                    .putExtra(PreviewActivity.EXTRA_DESKTOP, desktop)
+                    .apply {
+                        if (livePort in 1..65535) putExtra(PreviewActivity.EXTRA_LIVE_PORT, livePort)
+                    },
             )
         } catch (err: Exception) {
             Log.w(TAG, "open_preview could not start: ${err.javaClass.simpleName}")
@@ -697,6 +782,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun ensureDaemonAndBridge() {
         val view = webView
+        mesaService = MesaService.instance
         if (!MesaService.running) {
             MesaService.sink = portBridge
             ContextCompat.startForegroundService(this, Intent(this, MesaService::class.java))
@@ -821,6 +907,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         SpeechShim.destroy()
+        mesaService = null
         MesaService.onKeysLoadedListener = null
         MesaService.sink = null
         portBridge.quit()
@@ -847,6 +934,8 @@ class MainActivity : ComponentActivity() {
         private const val BACK_WATCHDOG_MS = 400L
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
+        /** Launched from the Quick Settings tile: open straight into the assistant. */
+        const val EXTRA_OPEN_ASSISTANT = "mesa.openAssistant"
         private const val THEME_DARK = "dark"
         private const val THEME_LIGHT = "light"
         private const val THEME_SYSTEM = "system"

@@ -23,7 +23,7 @@ use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::kit::NoticeToast;
 use crate::ui::menu::diagnostics::DiagnosticsSheet;
 use crate::ui::menu::menu_home::MenuTab;
-use crate::ui::sheets::add_to_chat::AddToChatSheet;
+use crate::ui::sheets::assistant_sheet::AssistantSheet;
 use crate::ui::sheets::backup_sheet::BackupSheet;
 use crate::ui::sheets::ci_sheet::CiSheet;
 use crate::ui::sheets::devtools_sheet::DevToolsSheet;
@@ -45,8 +45,8 @@ use crate::ui::shell::tab_bar::TabBar;
 use crate::ui::terminal::keybar::KeyBar;
 use crate::ui::terminal::terminal_view::TerminalView;
 
-/// How long the tab just left stays on screen (a little past the 500 ms slide).
-const LEAVE_MS: u32 = 520;
+/// Keep the outgoing tab until its 350 ms slide has settled.
+const LEAVE_MS: u32 = 380;
 
 /// Signal bundle carried through the coalescing loop into `apply_frame`.
 #[derive(Clone, Copy)]
@@ -208,7 +208,6 @@ fn sheet_for(
         Overlay::Diagnostics => rsx! {
             DiagnosticsSheet { overlay, view, chat, stats, health, app }
         },
-        Overlay::AddToChat => rsx! { AddToChatSheet { overlay } },
         Overlay::Git => rsx! { GitSheet { app, overlay } },
         Overlay::Commit => rsx! { CommitSheet { app, overlay } },
         Overlay::Release => rsx! { ReleaseSheet { app, overlay } },
@@ -223,6 +222,7 @@ fn sheet_for(
         Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
         Overlay::UiDraft => rsx! { UiDraftSheet { app, overlay } },
         Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },
+        Overlay::Assistant => rsx! { AssistantSheet { app, overlay } },
         Overlay::None => rsx! {},
     }
 }
@@ -297,11 +297,11 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
 /// `-1` the one to the left; at either end nothing happens.
 fn install_swipe_handler(app: Signal<AppModel>, nav: Nav) {
     use_hook(move || {
-        let callback = Closure::wrap(Box::new(move |step: i32| {
+        let callback = Closure::wrap(Box::new(move |step: i32| -> bool {
             let order = [View::Chat, View::Files, View::Terminal, View::Menu];
             let current = *nav.view.peek();
             let Some(index) = order.iter().position(|view| *view == current) else {
-                return;
+                return false;
             };
             let next = if step > 0 {
                 order.get(index + 1)
@@ -310,8 +310,11 @@ fn install_swipe_handler(app: Signal<AppModel>, nav: Nav) {
             };
             if let Some(view) = next {
                 nav.select(app, *view);
+                true
+            } else {
+                false
             }
-        }) as Box<dyn FnMut(i32)>);
+        }) as Box<dyn FnMut(i32) -> bool>);
         let _ = Reflect::set(
             &js_sys::global(),
             &JsValue::from_str("onMesaSwipe"),
@@ -527,6 +530,51 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::TableSeatDelta(delta) => stores.stream.write().apply_table_delta(&delta),
         DaemonBody::TableSynthesis(synthesis) => {
             stores.app.write().apply_table_synthesis(synthesis);
+        }
+        // Assistant frames update the sheet and dock state; without these arms
+        // a failed Start would never reach the error banner.
+        DaemonBody::AssistantStatus(status) => stores.app.write().assistant.apply_status(status),
+        DaemonBody::AssistantControls {
+            voice_on,
+            input_enabled,
+            confirm_id,
+        } => stores.app.write().assistant.apply_controls(
+            voice_on,
+            input_enabled,
+            confirm_id.as_deref(),
+        ),
+        DaemonBody::AssistantSpeech {
+            installed,
+            accelerated,
+            busy,
+            note,
+        } => {
+            let mut app = stores.app.write();
+            app.assistant.speech_installed = installed;
+            app.assistant.speech_npu = accelerated;
+            app.assistant.speech_busy = busy;
+            app.assistant.speech_note = note;
+        }
+        DaemonBody::AssistantTranscript {
+            role,
+            text,
+            final_turn,
+        } => stores
+            .app
+            .write()
+            .assistant
+            .apply_transcript(role, text, final_turn),
+        DaemonBody::AssistantConfirmRequest(prompt) => {
+            stores.app.write().assistant.apply_confirm(Some(prompt));
+        }
+        DaemonBody::AssistantDraw(items) => {
+            stores.app.write().assistant.apply_draw(items);
+        }
+        DaemonBody::AssistantWorkflows(workflows) => {
+            stores.app.write().assistant.workflows = workflows;
+        }
+        DaemonBody::AssistantWorkflowSaveable(saveable) => {
+            stores.app.write().assistant.workflow_saveable = saveable;
         }
         other => apply_phase4_frame(other, stores),
     }

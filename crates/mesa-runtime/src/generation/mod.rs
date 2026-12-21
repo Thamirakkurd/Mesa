@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
-use crate::local_llm::LocalLlmEnsure;
+use crate::local_llm::{LocalLlmEnsure, ProviderStream};
 use crate::pilot::{PilotOwner, PilotService};
 use crate::provider::tool_loop::{
     append_tool_turns, classify_http_400, execute_tool_calls, loop_verdict, separator_for,
@@ -188,12 +188,14 @@ pub async fn run_generation(job: GenerationJob) {
         message_id: &message_id,
         generation_id,
         tx: &events,
+        local: local_llm.as_ref(),
     };
-    // Local GGUF turns auto-start the managed `llama-server` first; a
-    // startup failure finishes the turn with a readable error instead of a
-    // bare connection-refused from the first provider request.
+    // The worker lease is rechecked for each turn in a tool loop.
     let local_ready = match &local_llm {
-        Some(ensure) => ensure.ensure().await,
+        Some(ensure) => tokio::select! {
+            _ = token.cancelled() => Err("Loading cancelled".to_owned()),
+            result = ensure.ensure() => result,
+        },
         None => Ok(()),
     };
     let result = match local_ready {
@@ -211,6 +213,7 @@ pub async fn run_generation(job: GenerationJob) {
             )
             .await
         }
+        Err(_) if token.is_cancelled() => Err(Failure::Cancelled),
         Err(err) => Err(Failure::Error(format!(
             "Local model failed to start: {err}"
         ))),
@@ -228,6 +231,7 @@ pub async fn run_generation(job: GenerationJob) {
 /// Event sender bound to one immutable `(message_id, generation_id)` pair.
 #[derive(Clone, Copy)]
 struct EventSink<'a> {
+    local: Option<&'a LocalLlmEnsure>,
     message_id: &'a str,
     generation_id: u64,
     tx: &'a mpsc::UnboundedSender<GenEvent>,
@@ -524,6 +528,26 @@ async fn recover_mid_stream_drop(
     }
 }
 
+/// Self-correction nudge appended to the last failing result: once the same
+/// call has failed identically twice, tell the model so on its next turn
+/// instead of silently repeating until the guard trips.
+fn nudge_repeated_failure(
+    guard: &crate::provider::tool_loop::RunawayGuard,
+    results: &mut [crate::provider::ToolResultData],
+) {
+    if guard.tripped() || guard.streak() < 2 {
+        return;
+    }
+    if let Some(result) = results.iter_mut().rev().find(|result| result.is_error) {
+        result.content.push_str(REPEATED_FAILURE_NUDGE);
+    }
+}
+
+/// Text appended to a repeated identical failure.
+const REPEATED_FAILURE_NUDGE: &str =
+    "\n\n[Mesa: this exact call failed identically multiple times. \
+     Do not repeat the same arguments\u{2014}read the error above and change your approach.]";
+
 /// Execute one iteration's tool calls, update history/guard, and pause or cancel if needed.
 #[allow(clippy::too_many_arguments)]
 async fn run_tool_step(
@@ -551,8 +575,10 @@ async fn run_tool_step(
     // Group boundary for the persisted trace: this iteration's text
     // precedes its tool-call deltas (see `GenEventKind::IterationText`).
     sink.send(GenEventKind::IterationText(collected.text.clone()));
-    let results = execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
+    let mut results =
+        execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
     guard.record(calls, &results);
+    nudge_repeated_failure(guard, &mut results);
     append_tool_turns(
         turns,
         &collected.text,
@@ -695,14 +721,24 @@ async fn stream_turn(
         let adapter = adapter.as_ref();
         let spec = &spec;
         async move {
-            let response = tokio::select! {
-                biased;
-                _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
-                result = http::send(&active_client, spec) => result,
-            };
-            let response = match response {
-                Ok(response) => response,
-                Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
+            let response = if crate::provider::is_local_provider(&request.provider_id) {
+                let engine = sink.local.ok_or_else(|| {
+                    RetryOutcome::Fatal(Failure::Error("Select a local GGUF model.".to_owned()))
+                })?;
+                let stream = tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
+                    result = engine.stream(&spec.body) => result,
+                };
+                ProviderStream::Local(stream.map_err(|e| RetryOutcome::Fatal(Failure::Error(e)))?)
+            } else {
+                let response = tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
+                    result = http::send(&active_client, spec) => result,
+                };
+                let response = response.map_err(|err| RetryOutcome::from(Failure::Http(err)))?;
+                ProviderStream::Remote(http::ResponseSource(response))
             };
             pump_turn(sink, adapter, response, token, text_prefix, thinking_prefix)
                 .await
@@ -793,12 +829,11 @@ enum PumpTurnError {
 async fn pump_turn(
     sink: &EventSink<'_>,
     adapter: &dyn crate::provider::ProviderAdapter,
-    response: reqwest::Response,
+    mut source: impl crate::provider::ChunkSource + Send,
     token: &CancellationToken,
     text_prefix: &'static str,
     thinking_prefix: &'static str,
 ) -> Result<CollectedTurn, PumpTurnError> {
-    let mut source = http::ResponseSource(response);
     let mut parser = adapter.parser();
     let mut collected = CollectedTurn {
         text: String::new(),
@@ -928,12 +963,14 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        append_mid_stream_recovery_turns, classify_pump_outcome, retry_turn, tool_loop_ceiling,
-        CollectedTurn, CollectedUsage, Failure, PumpTurnError, RetryOutcome,
-        UNATTENDED_AUTO_CONTINUES,
+        append_mid_stream_recovery_turns, classify_pump_outcome, nudge_repeated_failure,
+        retry_turn, tool_loop_ceiling, CollectedTurn, CollectedUsage, Failure, PumpTurnError,
+        RetryOutcome, REPEATED_FAILURE_NUDGE, UNATTENDED_AUTO_CONTINUES,
     };
+    use crate::provider::tool_loop::{RunawayGuard, RUNAWAY_FAILURE_THRESHOLD};
     use crate::provider::{
-        pump_sse, ChunkSource, PumpOutcome, SseEvent, StreamEvent, StreamParser,
+        pump_sse, ChunkSource, ParsedToolCall, PumpOutcome, SseEvent, StreamEvent, StreamParser,
+        ToolResultData,
     };
 
     type FnSource = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String> + Send>;
@@ -1110,5 +1147,50 @@ mod tests {
         assert_eq!(tool_loop_ceiling(1), 1_000);
         let chat_continues = crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT;
         assert!(UNATTENDED_AUTO_CONTINUES > chat_continues);
+    }
+
+    #[test]
+    fn repeated_failure_nudge_starts_at_streak_two_and_never_trips_before_six() {
+        let call = ParsedToolCall {
+            id: "c1".to_owned(),
+            name: "run_command".to_owned(),
+            arguments: serde_json::json!({ "command": "cargo test" }),
+            thought_signature: None,
+        };
+        let failing = || ToolResultData {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: "error: cannot find crate".to_owned(),
+            is_error: true,
+            images: Vec::new(),
+        };
+        let mut guard = RunawayGuard::default();
+        // First identical failure: no nudge yet.
+        guard.record(std::slice::from_ref(&call), &[failing()]);
+        let mut results = [failing()];
+        nudge_repeated_failure(&guard, &mut results);
+        assert_eq!(results[0].content, "error: cannot find crate");
+        // Second identical failure: nudge, guard still open.
+        guard.record(std::slice::from_ref(&call), &[failing()]);
+        assert_eq!(guard.streak(), 2);
+        assert!(!guard.tripped());
+        let mut results = [failing()];
+        nudge_repeated_failure(&guard, &mut results);
+        assert!(results[0].content.ends_with(REPEATED_FAILURE_NUDGE));
+        // Nudges keep coming, and the guard only trips on the sixth.
+        for streak in 3..RUNAWAY_FAILURE_THRESHOLD {
+            guard.record(std::slice::from_ref(&call), &[failing()]);
+            assert_eq!(guard.streak(), streak);
+            assert!(!guard.tripped(), "streak {streak} must not trip");
+            let mut results = [failing()];
+            nudge_repeated_failure(&guard, &mut results);
+            assert!(results[0].content.ends_with(REPEATED_FAILURE_NUDGE));
+        }
+        guard.record(std::slice::from_ref(&call), &[failing()]);
+        assert!(guard.tripped());
+        // Once tripped the turn pauses, so no nudge is appended.
+        let mut results = [failing()];
+        nudge_repeated_failure(&guard, &mut results);
+        assert_eq!(results[0].content, "error: cannot find crate");
     }
 }

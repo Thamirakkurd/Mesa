@@ -672,24 +672,8 @@ fn AttachmentMenu(
                         bridge::send_body(ClientBody::CaptureScreenAttachment);
                     },
                 }
-                PopGap {}
-                ActionRow {
-                    label: "Skills".to_owned(),
-                    danger: false,
-                    on_tap: move |_| {
-                        open.set(false);
-                        overlay.set(Overlay::Skills);
-                    },
-                }
-                ActionRow {
-                    label: "MCP servers".to_owned(),
-                    danger: false,
-                    on_tap: move |_| {
-                        open.set(false);
-                        overlay.set(Overlay::McpServers);
-                    },
-                }
                 if let Some(pid) = app.read().active_project_id.clone() {
+                    PopGap {}
                     ActionRow {
                         label: "Draft UI".to_owned(),
                         danger: false,
@@ -701,15 +685,6 @@ fn AttachmentMenu(
                             overlay.set(Overlay::UiDraft);
                         },
                     }
-                }
-                PopGap {}
-                ActionRow {
-                    label: "More".to_owned(),
-                    danger: false,
-                    on_tap: move |_| {
-                        open.set(false);
-                        overlay.set(Overlay::AddToChat);
-                    },
                 }
             }
         }

@@ -9,7 +9,7 @@
 
 use std::panic::AssertUnwindSafe;
 
-use jni::objects::{JClass, JString};
+use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -305,6 +305,201 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePilotAction(
         Ok(Ok(())) => {}
         Ok(Err(err)) => log::error!("nativePilotAction failed: {err}"),
         Err(_) => log::error!("nativePilotAction panicked"),
+    }
+}
+
+/// Upper bound on one microphone chunk from the audio shim.
+const MAX_AUDIO_CHUNK_BYTES: i32 = 64 * 1024;
+/// Upper bound on one MediaProjection frame.
+const MAX_ASSISTANT_FRAME_BYTES: i32 = 4 * 1024 * 1024;
+
+/// Copy a bounded Java byte array; `None` when empty or over the cap.
+fn bounded_bytes(
+    env: &mut JNIEnv<'_>,
+    array: &JByteArray<'_>,
+    cap: i32,
+    what: &str,
+) -> Result<Option<Vec<u8>>, jni::errors::Error> {
+    let len = env.get_array_length(array)?;
+    if len <= 0 || len > cap {
+        log::error!("{what} rejected {len} bytes");
+        return Ok(None);
+    }
+    Ok(Some(env.convert_byte_array(array)?))
+}
+
+/// Microphone audio from `AssistantAudioShim`, 16 kHz PCM16.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantAudioIn(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    pcm: JByteArray<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(bytes) = bounded_bytes(&mut env, &pcm, MAX_AUDIO_CHUNK_BYTES, "assistant audio")?
+        else {
+            return Ok::<bool, jni::errors::Error>(false);
+        };
+        Ok(global::current().is_some_and(|daemon| daemon.assistant_audio_in(bytes)))
+    }));
+    match result {
+        Ok(Ok(true)) => JNI_TRUE,
+        Ok(Ok(false)) => JNI_FALSE,
+        Ok(Err(err)) => {
+            clear_exc(&mut env);
+            log::error!("nativeAssistantAudioIn failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeAssistantAudioIn panicked");
+            JNI_FALSE
+        }
+    }
+}
+
+/// One screen frame from MediaProjection (JPEG).
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantFrame(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    jpeg: JByteArray<'_>,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(bytes) = bounded_bytes(
+            &mut env,
+            &jpeg,
+            MAX_ASSISTANT_FRAME_BYTES,
+            "assistant frame",
+        )?
+        else {
+            return Ok::<bool, jni::errors::Error>(false);
+        };
+        let (width, height) = (width.max(0) as u32, height.max(0) as u32);
+        Ok(global::current().is_some_and(|daemon| daemon.assistant_frame(bytes, width, height)))
+    }));
+    match result {
+        Ok(Ok(true)) => JNI_TRUE,
+        Ok(Ok(false)) => JNI_FALSE,
+        Ok(Err(err)) => {
+            clear_exc(&mut env);
+            log::error!("nativeAssistantFrame failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeAssistantFrame panicked");
+            JNI_FALSE
+        }
+    }
+}
+
+/// The user's answer to a risky-action confirmation.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantConfirm(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    confirm_id: JString<'_>,
+    approved: jboolean,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let confirm_id = match text(&mut env, &confirm_id) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        if let Some(daemon) = global::current() {
+            daemon.assistant_confirm_reply(confirm_id, approved != JNI_FALSE);
+        }
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativeAssistantConfirm failed: {err}"),
+        Err(_) => log::error!("nativeAssistantConfirm panicked"),
+    }
+}
+
+/// Report real Android microphone / AudioRecord state directly to the session actor.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantAudioState(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    run_id: jlong,
+    request_id: jlong,
+    state: JString<'_>,
+    message: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let state = match text(&mut env, &state) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        let message = match text(&mut env, &message) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        if let Some(daemon) = global::current() {
+            daemon.assistant_audio_state(
+                run_id.max(0) as u64,
+                request_id.max(0) as u64,
+                state,
+                message,
+            );
+        }
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativeAssistantAudioState failed: {err}"),
+        Err(_) => log::error!("nativeAssistantAudioState panicked"),
+    }
+}
+
+/// Text typed or dictated in the floating dock; forwarded to the assistant.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantText(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    text_in: JString<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let text_in = match text(&mut env, &text_in) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        match global::current() {
+            Some(daemon) if daemon.assistant_text(text_in) => Ok(true),
+            _ => Ok(false),
+        }
+    }));
+    match result {
+        Ok(Ok(sent)) => {
+            if sent {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }
+        Ok(Err(err)) => {
+            log::error!("nativeAssistantText failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeAssistantText panicked");
+            JNI_FALSE
+        }
     }
 }
 

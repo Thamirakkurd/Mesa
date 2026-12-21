@@ -82,6 +82,8 @@ impl Session {
             local_llm,
             voice_whisper_available: self.voice.whisper_available,
             ui_drafts: self.ui_draft.snapshot_list(),
+            assistant: self.assistant.status.clone(),
+            assistant_settings: self.assistant.settings.clone(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -90,6 +92,36 @@ impl Session {
             self.emit_queue(session_id).await;
         }
         self.emit_attachments().await;
+        if self.voice.whisper_installing {
+            self.emit_setting_patch("voice_whisper_installing", "true".to_owned())
+                .await;
+        }
+        let model_json = serde_json::to_string(&self.voice.whisper_model).unwrap_or_default();
+        self.emit_setting_patch("voice_whisper_model", model_json)
+            .await;
+        let installed_json =
+            serde_json::to_string(&self.voice.whisper_installed_models).unwrap_or_default();
+        self.emit_setting_patch("voice_whisper_installed_models", installed_json)
+            .await;
+        let tts_engine_json = serde_json::to_string(&self.voice.tts_engine).unwrap_or_default();
+        self.emit_setting_patch("tts_engine", tts_engine_json).await;
+        let tts_voice_json = serde_json::to_string(&self.voice.tts_voice).unwrap_or_default();
+        self.emit_setting_patch("tts_voice", tts_voice_json).await;
+        self.emit_setting_patch(
+            "tts_neural_available",
+            self.voice.tts_neural_available.to_string(),
+        )
+        .await;
+        self.emit_setting_patch(
+            "tts_neural_installing",
+            self.voice.tts_neural_installing.to_string(),
+        )
+        .await;
+        self.emit_tts_download().await;
+        let tts_list_json =
+            serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
+        self.emit_setting_patch("tts_installed_voices", tts_list_json)
+            .await;
     }
 
     /// Emit one targeted `AppPatch` instead of a full snapshot replay.
@@ -227,7 +259,7 @@ impl Session {
     }
 
     /// One provider config read off the writer thread.
-    async fn load_provider_config(&self, provider_id: &str) -> Option<ProviderConfig> {
+    pub(super) async fn load_provider_config(&self, provider_id: &str) -> Option<ProviderConfig> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetProviderConfig {
             id: provider_id.to_owned(),
@@ -336,6 +368,20 @@ impl Session {
             ClientBody::AutoInstallShizuku => {
                 let _ = self.shared.transport.host_request("install_shizuku", "");
             }
+            command @ (ClientBody::StartAssistant { .. }
+            | ClientBody::StopAssistant
+            | ClientBody::AssistantSendText { .. }
+            | ClientBody::AssistantToggleMic
+            | ClientBody::AssistantSpeechPack { .. }
+            | ClientBody::AssistantConfirmReply { .. }
+            | ClientBody::SetAssistantSettings(_)
+            | ClientBody::AcceptAssistantDisclosure { .. }
+            | ClientBody::ListAssistantWorkflows
+            | ClientBody::SaveLastAssistantWorkflow { .. }
+            | ClientBody::RenameAssistantWorkflow { .. }
+            | ClientBody::DeleteAssistantWorkflow { .. }) => {
+                self.on_assistant_command(command).await;
+            }
             command @ (ClientBody::ProvisionShizuku | ClientBody::ImportShizukuDex) => {
                 self.on_pilot_command(command).await;
                 self.send_app_snapshot().await;
@@ -414,7 +460,18 @@ impl Session {
             }
             command @ (ClientBody::StartVoice { .. }
             | ClientBody::StopVoice
-            | ClientBody::SetVoiceEngine { .. }) => {
+            | ClientBody::SetVoiceEngine { .. }
+            | ClientBody::InstallWhisper
+            | ClientBody::SetWhisperModel { .. }
+            | ClientBody::InstallWhisperModel { .. }
+            | ClientBody::InstallWhisperCustomUrl { .. }
+            | ClientBody::DeleteWhisperModel { .. }
+            | ClientBody::SetTtsEngine { .. }
+            | ClientBody::SetTtsVoice { .. }
+            | ClientBody::InstallTtsVoice { .. }
+            | ClientBody::InstallTtsCustomUrl { .. }
+            | ClientBody::DeleteTtsVoice { .. }
+            | ClientBody::PreviewTtsVoice { .. }) => {
                 self.on_voice_command(command).await;
                 Ok(())
             }
@@ -424,7 +481,9 @@ impl Session {
             | ClientBody::LocalLlmImport
             | ClientBody::LocalLlmDownload { .. }
             | ClientBody::LocalLlmDelete { .. }
-            | ClientBody::LocalLlmRefresh) => {
+            | ClientBody::LocalLlmRefresh
+            | ClientBody::SetLocalCpuOnly { .. }
+            | ClientBody::SetLocalLlmSettings { .. }) => {
                 self.on_local_llm_command(command).await;
                 Ok(())
             }

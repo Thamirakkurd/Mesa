@@ -44,6 +44,11 @@ pub struct Shared {
     pilot_port: AtomicU16,
     /// Managed local `llama-server` child (guest PRoot, loopback only).
     local_llm: Arc<crate::local_llm::LocalLlmService>,
+    /// Managed local `whisper-server` child (guest PRoot, loopback only).
+    whisper_server: Arc<crate::voice_server::WhisperServerService>,
+    /// Active Assistant run id (0 when idle). Lets JNI media callbacks reject
+    /// stale PCM/frames immediately without queuing onto the control channel.
+    assistant_run_id: AtomicU64,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
@@ -87,9 +92,21 @@ impl Shared {
             pilot,
             pilot_port: AtomicU16::new(0),
             local_llm: Arc::new(crate::local_llm::LocalLlmService::new()),
+            whisper_server: Arc::new(crate::voice_server::WhisperServerService::new()),
+            assistant_run_id: AtomicU64::new(0),
             stats: Stats::default(),
             transport,
         }
+    }
+
+    /// Record the active Assistant run id (0 when no run is active).
+    pub fn set_assistant_run_id(&self, run_id: u64) {
+        self.assistant_run_id.store(run_id, Ordering::SeqCst);
+    }
+
+    /// The active Assistant run id, or 0 when idle.
+    pub fn active_assistant_run_id(&self) -> u64 {
+        self.assistant_run_id.load(Ordering::SeqCst)
     }
 
     /// App-private root that holds the SQLite file, workspace and rootfs.
@@ -110,6 +127,11 @@ impl Shared {
     /// Shared handle to the managed local `llama-server` service.
     pub fn local_llm(&self) -> Arc<crate::local_llm::LocalLlmService> {
         Arc::clone(&self.local_llm)
+    }
+
+    /// Shared handle to the managed persistent `whisper-server` service.
+    pub fn whisper_server(&self) -> Arc<crate::voice_server::WhisperServerService> {
+        Arc::clone(&self.whisper_server)
     }
 
     /// Epoch stamped onto frames produced right now.

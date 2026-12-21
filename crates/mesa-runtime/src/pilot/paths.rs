@@ -52,13 +52,81 @@ pub fn guest_to_host(data_dir: &Path, guest: &str) -> Result<PathBuf, String> {
     if let Some(rest) = strip_prefix(guest, TMP_PREFIX) {
         return join_checked(ubuntu.join("tmp"), rest, guest);
     }
-    if path.is_absolute() && path.starts_with(data_dir) {
-        return Ok(path.to_path_buf());
+    Err(format!(
+        "unsupported path {guest}: use /workspace/..., /root/..., /tmp/..."
+    ))
+}
+
+/// Reject a translated path that escapes its allowed roots, e.g. through a
+/// symlink an agent planted in `/workspace` or the Ubuntu rootfs.
+///
+/// Checked, in order:
+/// - no symlink at the leaf, or at any existing intermediate component;
+/// - when the leaf exists, its canonical path stays inside `workspace/` or
+///   `ubuntu/{root,tmp}`;
+/// - otherwise the canonical parent plus the leaf name stays inside them.
+pub fn verify_confined(data_dir: &Path, host: &Path) -> Result<(), String> {
+    if !host.is_absolute() {
+        return Err(format!("path must be absolute: {}", host.display()));
+    }
+    let bases = [
+        data_dir.join("workspace"),
+        crate::ubuntu::ubuntu_rootfs_dir(data_dir).join("root"),
+        crate::ubuntu::ubuntu_rootfs_dir(data_dir).join("tmp"),
+    ];
+    let base = bases
+        .iter()
+        .find(|base| host.starts_with(base))
+        .ok_or_else(|| format!("path outside allowed roots: {}", host.display()))?;
+    reject_symlinks(host, base)?;
+    let resolved = match host.canonicalize() {
+        Ok(path) => path,
+        Err(_) => {
+            let parent = host
+                .parent()
+                .ok_or_else(|| "path has no parent".to_owned())?;
+            let name = host
+                .file_name()
+                .ok_or_else(|| "path has no file name".to_owned())?;
+            match parent.canonicalize() {
+                Ok(dir) => dir.join(name),
+                Err(_) => return Ok(()),
+            }
+        }
+    };
+    let canonical_bases = bases.iter().filter_map(|base| base.canonicalize().ok());
+    for base in canonical_bases {
+        if resolved.starts_with(&base) {
+            return Ok(());
+        }
     }
     Err(format!(
-        "unsupported path {guest}: use /workspace/..., /root/..., /tmp/... \
-         or a host path under the Mesa data directory"
+        "path escapes allowed roots: {} -> {}",
+        host.display(),
+        resolved.display()
     ))
+}
+
+/// Walk `host` from `base` down and reject a symlink at any existing level.
+fn reject_symlinks(host: &Path, base: &Path) -> Result<(), String> {
+    let relative = host.strip_prefix(base).unwrap_or(host);
+    let mut current = base.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!("symlink not allowed: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(base) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("symlink not allowed: {}", base.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Remainder after `prefix` when `guest` is exactly `prefix` or `prefix/...`.
@@ -91,9 +159,9 @@ fn join_checked(base: PathBuf, rest: &str, original: &str) -> Result<PathBuf, St
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::guest_to_host;
+    use super::{guest_to_host, verify_confined};
 
     #[test]
     fn guest_prefixes_map_onto_host_roots() {
@@ -123,18 +191,64 @@ mod tests {
     }
 
     #[test]
-    fn host_paths_under_data_dir_pass_through() {
+    fn host_paths_under_data_dir_do_not_pass_through() {
         let data = PathBuf::from("/data/data/com.thamir.mesa/files");
-        let host = data.join("workspace/demo/app.apk");
-        assert_eq!(
-            guest_to_host(&data, &host.display().to_string()).expect("host path"),
-            host
-        );
-        let staged = data.join("ubuntu/tmp/mesa_burst.mp4");
-        assert_eq!(
-            guest_to_host(&data, &staged.display().to_string()).expect("host tmp"),
-            staged
-        );
+        // App-private databases and the provider vault must stay unreachable.
+        for host in [
+            data.join("mesa.db"),
+            data.join("provider_keys.enc"),
+            data.join("workspace/demo/app.apk"),
+        ] {
+            assert!(
+                guest_to_host(&data, &host.display().to_string()).is_err(),
+                "{} must be rejected",
+                host.display()
+            );
+        }
+    }
+
+    #[test]
+    fn verify_confined_accepts_paths_inside_workspace_and_ubuntu() {
+        let tmp = std::env::temp_dir().join(format!("mesa-confine-ok-{}", std::process::id()));
+        let data = tmp.join("files");
+        std::fs::create_dir_all(data.join("workspace/demo")).expect("workspace");
+        std::fs::create_dir_all(crate::ubuntu::ubuntu_rootfs_dir(&data).join("tmp")).expect("tmp");
+        assert!(verify_confined(&data, &data.join("workspace/demo/app.apk")).is_ok());
+        assert!(verify_confined(
+            &data,
+            &crate::ubuntu::ubuntu_rootfs_dir(&data).join("tmp/x.png")
+        )
+        .is_ok());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn verify_confined_rejects_paths_outside_roots() {
+        let data = PathBuf::from("/data/data/com.thamir.mesa/files");
+        assert!(verify_confined(&data, &data.join("mesa.db")).is_err());
+        assert!(verify_confined(&data, Path::new("/etc/passwd")).is_err());
+        assert!(verify_confined(&data, Path::new("workspace/relative")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_confined_rejects_symlink_escape() {
+        let tmp = std::env::temp_dir().join(format!("mesa-confine-link-{}", std::process::id()));
+        let data = tmp.join("files");
+        let outside = tmp.join("outside");
+        std::fs::create_dir_all(data.join("workspace/demo")).expect("workspace");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::fs::write(outside.join("secret.enc"), b"secret").expect("secret");
+        // Leaf symlink: /workspace/demo/evil -> outside/secret.enc
+        std::os::unix::fs::symlink(outside.join("secret.enc"), data.join("workspace/demo/evil"))
+            .expect("leaf link");
+        assert!(verify_confined(&data, &data.join("workspace/demo/evil")).is_err());
+        // Intermediate symlink: /workspace/demo/dir -> outside
+        std::os::unix::fs::symlink(&outside, data.join("workspace/demo/dir")).expect("dir link");
+        assert!(verify_confined(&data, &data.join("workspace/demo/dir/secret.enc")).is_err());
+        // A plain file inside the workspace is still fine.
+        assert!(verify_confined(&data, &data.join("workspace/demo/plain.apk")).is_ok());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

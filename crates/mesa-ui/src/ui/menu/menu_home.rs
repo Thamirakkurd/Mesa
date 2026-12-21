@@ -1,8 +1,7 @@
 //! Menu tab: the one home for chats, projects, tools and settings.
 //!
-//! A small page stack ([`MenuRoute`]) lives in [`Nav`]: Home → Settings →
-//! one Settings page. The header's back arrow, the Menu tab icon and
-//! Android Back all pop it.
+//! Each page in the MenuRoute stack owns its scroll position. Header and
+//! Android Back pop a single page. Tapping the selected Menu tab goes home.
 
 use dioxus::prelude::*;
 use js_sys::Date;
@@ -13,8 +12,10 @@ use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{Group, Row, RowEnd, SwitchRow};
 use crate::ui::kit::pattern::Pattern;
+use crate::ui::kit::stack::use_page_stack;
 use crate::ui::kit::{ListRow, Press};
-use crate::ui::menu::settings::SettingsPageBody;
+use crate::ui::menu::harness::HarnessCard;
+use crate::ui::menu::settings::{ProviderEditor, SettingsPageBody};
 use crate::ui::shell::nav::{ActionTarget, MenuRoute, Nav, SettingsPage, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -27,36 +28,37 @@ const DAY_MS: u64 = 86_400_000;
 #[component]
 pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
-    let top = nav.route.read().last().copied().unwrap_or(MenuRoute::Home);
-    // The scroller is the shell's `.menu-pane`, which outlives the keyed page
-    // below: reset it whenever the route stack changes so a sub-page's scroll
-    // offset never bleeds into the Settings home on Back.
-    let route = nav.route;
-    use_effect(move || {
-        let _depth = route.read().len();
-        reset_menu_scroll();
-    });
-    let key = match top {
-        MenuRoute::Home => "home",
-        MenuRoute::Settings => "settings",
-        MenuRoute::Page(page) => page.title(),
-    };
+    let layers = use_page_stack((nav.route)());
     rsx! {
-        div { key: "{key}", class: "menu-page",
-            match top {
-                MenuRoute::Home => rsx! { MenuHome { app, overlay } },
-                MenuRoute::Settings => rsx! { SettingsList { overlay } },
-                MenuRoute::Page(page) => rsx! { SettingsPageBody { app, overlay, page } },
+        for layer in layers {
+            div {
+                key: "{layer.page:?}",
+                class: "menu-page stack-page {layer.class}",
+                "data-destination": layer.page.destination(),
+                aria_hidden: (!layer.active).to_string(),
+                "inert": if !layer.active { "" },
+                {match layer.page.clone() {
+                    MenuRoute::Home => rsx! { MenuHome { app, overlay } },
+                    MenuRoute::Projects => rsx! { ProjectList { app, overlay } },
+                    MenuRoute::Tools => rsx! { ToolsGroup { app, overlay } },
+                    MenuRoute::Settings => rsx! { SettingsList { overlay } },
+                    MenuRoute::Page(page) => rsx! { SettingsPageBody { app, page } },
+                    MenuRoute::Provider(id) => rsx! {
+                        div { class: "page settings-sheet",
+                            if let Some(info) = app.read().providers.iter().find(|p| p.config.provider_id == id) {
+                                ProviderEditor { info: info.clone() }
+                            } else {
+                                p { class: "empty-note", "This provider is no longer available." }
+                            }
+                        }
+                    },
+                    MenuRoute::Harness(id) => rsx! {
+                        div { class: "page settings-sheet", HarnessCard { app, id } }
+                    },
+                }}
             }
         }
     }
-}
-
-/// Scroll the Menu pane back to the top.
-fn reset_menu_scroll() {
-    let _ = js_sys::eval(
-        "(function(){var e=document.querySelector('.menu-pane');if(e){e.scrollTop=0;}})()",
-    );
 }
 
 /// Date group a chat falls under in Recents.
@@ -156,12 +158,137 @@ fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let version = version.split('-').next().unwrap_or("").to_owned();
     rsx! {
         div { class: "page", style: "padding: 0;",
+            AssistantShortcut { app, overlay }
             MenuSearch { app }
             ProjectsGroup { app, overlay }
             RecentsGroup { app }
-            div { class: "section-label", "Tools" }
-            ToolsGroup { overlay }
             div { class: "menu-version", "Mesa {version}" }
+        }
+    }
+}
+
+#[component]
+fn AssistantShortcut(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let model = app.read();
+    let assistant = &model.assistant;
+    let summary = assistant.menu_summary();
+    let state = if assistant.confirm.is_some() {
+        "Review needed"
+    } else if assistant.status.running {
+        "In session"
+    } else {
+        ""
+    };
+    let tone = if assistant.confirm.is_some() {
+        "tone-butter"
+    } else {
+        "tone-sage"
+    };
+    rsx! {
+        button {
+            class: "assistant-shortcut {tone} paper-press",
+            r#type: "button",
+            onclick: move |_| overlay.set(Overlay::Assistant),
+            span { class: "assistant-shortcut-copy",
+                if !state.is_empty() {
+                    span { class: "assistant-state",
+                        span { class: "assistant-live-dot" }
+                        "{state}"
+                    }
+                }
+                strong { "Mesa Assistant" }
+                span { class: "shortcut-caption", "{summary}" }
+            }
+            span { class: "shortcut-art", aria_hidden: "true",
+                span { class: "shortcut-sun" }
+                span { class: "shortcut-ridge distant" }
+                span { class: "shortcut-ridge near" }
+            }
+            Icon { name: IconName::ChevronRight, size: 18 }
+        }
+    }
+}
+
+/// Tap targets for actions that also have a long-press shortcut on Home.
+#[component]
+fn MoreActions(target: ActionTarget, label: String) -> Element {
+    let nav = use_context::<Nav>();
+    let mut action = nav.action;
+    rsx! {
+        button {
+            class: "icon-btn menu-more",
+            aria_label: "Actions for {label}",
+            r#type: "button",
+            onclick: move |_| action.set(Some(target.clone())),
+            Icon { name: IconName::More, size: 21 }
+        }
+    }
+}
+
+#[component]
+fn ProjectList(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let nav = use_context::<Nav>();
+    let mut query = use_signal(String::new);
+    let model = app.read();
+    let needle = query.read().trim().to_lowercase();
+    let projects: Vec<_> = model
+        .projects
+        .iter()
+        .filter(|p| {
+            p.name.to_lowercase().contains(&needle)
+                || p.default_branch.to_lowercase().contains(&needle)
+        })
+        .collect();
+    rsx! {
+        div { class: "page menu-index",
+            button {
+                class: "btn primary",
+                r#type: "button",
+                onclick: move |_| overlay.set(Overlay::NewProject),
+                "New project"
+            }
+            input {
+                class: "menu-filter",
+                r#type: "search",
+                aria_label: "Filter projects by name or branch",
+                placeholder: "Find a project or branch",
+                value: "{query}",
+                oninput: move |event| query.set(event.value()),
+            }
+            if projects.is_empty() && !"general".contains(&needle) {
+                p { class: "empty-note", role: "status", "No matching projects." }
+            }
+            Group {
+                if "general".contains(&needle) {
+                    Row {
+                        label: "General".to_owned(),
+                        sub: "Start a chat without a project".to_owned(),
+                        end: if model.active_project_id.is_none() { RowEnd::Check } else { RowEnd::None },
+                        on_tap: move |_| open_project(app, nav, ""),
+                    }
+                }
+                for project in projects {
+                    div { key: "{project.id}", class: "menu-action-row",
+                        Row {
+                            label: project.name.clone(),
+                            sub: project.default_branch.clone(),
+                            end: if model.active_project_id.as_ref() == Some(&project.id) {
+                                RowEnd::Check
+                            } else {
+                                RowEnd::None
+                            },
+                            on_tap: {
+                                let id = project.id.clone();
+                                move |_| open_project(app, nav, &id)
+                            },
+                        }
+                        MoreActions {
+                            target: ActionTarget::Project { id: project.id.clone(), name: project.name.clone() },
+                            label: project.name.clone(),
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -184,7 +311,15 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
     let active_project = app.read().active_project_id.clone();
     let general_active = active_project.is_none();
     rsx! {
-        div { class: "section-label", "Projects" }
+        div { class: "projects-heading",
+            span { "Projects" }
+            button {
+                r#type: "button",
+                onclick: move |_| nav.push(MenuRoute::Projects),
+                "View all"
+                Icon { name: IconName::ChevronRight, size: 14 }
+            }
+        }
         div { class: "projects-row",
         ProjectCard {
             name: "General".to_owned(),
@@ -300,7 +435,12 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
     let (now, offset) = clock();
     let items = recent_items(&sessions, now, offset, limit);
     rsx! {
-        div { class: "section-label", "Recents" }
+        div { class: "recents-heading",
+            span { "Recents" }
+            if total > 0 {
+                span { class: "recents-count", "{total}" }
+            }
+        }
         if items.is_empty() {
             p { class: "empty-note", "No chats yet." }
         }
@@ -316,60 +456,100 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
                         if let Some(header) = item.header {
                             div { class: "date-label", "{header}" }
                         }
-                        ListRow {
-                            title: session.title.clone(),
-                            sub: item.when.clone(),
-                            trailing: String::new(),
-                            busy: generating && is_active,
-                            active: is_active,
-                            on_tap: move |_| {
-                                bridge::send_body(ClientBody::SelectSession {
-                                    session_id: tap_id.clone(),
-                                });
-                                nav.select(app, View::Chat);
-                            },
-                            on_long: move |_| {
-                                let mut action = nav.action;
-                                action.set(Some(ActionTarget::Session {
-                                    id: long.0.clone(),
-                                    title: long.1.clone(),
-                                }));
-                            },
+                        div { class: "menu-action-row",
+                            ListRow {
+                                title: session.title.clone(),
+                                sub: item.when.clone(),
+                                trailing: String::new(),
+                                busy: generating && is_active,
+                                active: is_active,
+                                on_tap: move |_| {
+                                    bridge::send_body(ClientBody::SelectSession {
+                                        session_id: tap_id.clone(),
+                                    });
+                                    nav.select(app, View::Chat);
+                                },
+                                on_long: move |_| {
+                                    let mut action = nav.action;
+                                    action.set(Some(ActionTarget::Session {
+                                        id: long.0.clone(),
+                                        title: long.1.clone(),
+                                    }));
+                                },
+                            }
+                            MoreActions {
+                                target: ActionTarget::Session {
+                                    id: session.id.clone(),
+                                    title: session.title.clone(),
+                                },
+                                label: session.title.clone(),
+                            }
                         }
                     }
                 }
             }
         }
         }
-        if !show_all() && total > RECENT_LIMIT {
+        if total > RECENT_LIMIT {
             button {
                 class: "more-link",
                 r#type: "button",
-                onclick: move |_| show_all.set(true),
-                "Show more"
+                aria_expanded: show_all().to_string(),
+                onclick: move |_| show_all.set(!show_all()),
+                if show_all() { "Show less" } else { "Show all {total} chats" }
             }
         }
     }
 }
 
 #[component]
-fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
+fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let model = app.read();
+    let watching = model.ci.watching;
+    let mcp = model.enabled_mcp_count();
+    let skills = model.skills.iter().filter(|row| row.enabled).count();
+    let installed = model.dev_tools.iter().filter(|row| row.installed).count();
+    let total = model.dev_tools.len();
     rsx! {
-        Group {
-            Row {
-                label: "Skills".to_owned(),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::Skills),
+        div { class: "page menu-index",
+            div { class: "section-label", "Extend Mesa" }
+            Group {
+                Row {
+                    label: "Skills Hub".to_owned(),
+                    value: format!("{skills} active"),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::Skills),
+                }
+                Row {
+                    label: "MCP servers".to_owned(),
+                    value: format!("{mcp} active"),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::McpServers),
+                }
             }
-            Row {
-                label: "MCP servers".to_owned(),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::McpServers),
+            div { class: "section-label", "Development" }
+            Group {
+                Row {
+                    label: "Developer tools".to_owned(),
+                    value: format!("{installed} / {total} installed"),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::DevTools),
+                }
+                Row {
+                    label: "CI Watcher".to_owned(),
+                    sub: if watching { "Watching GitHub Actions".to_owned() } else { "Track a repository’s builds".to_owned() },
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::Ci),
+                }
             }
-            Row {
-                label: "CI Watcher".to_owned(),
-                end: RowEnd::Chevron,
-                on_tap: move |_| overlay.set(Overlay::Ci),
+            div { class: "section-label", "Data" }
+            Group {
+                Row {
+                    label: "Backup & Restore".to_owned(),
+                    sub: "Export or restore a local archive".to_owned(),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| overlay.set(Overlay::Backup),
+                }
             }
         }
     }
@@ -378,7 +558,7 @@ fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
 /// localStorage key for the developer switch at the end of Settings.
 const DEV_PREF: &str = "mesa.developer";
 
-/// Paper colours the Settings cards cycle through.
+/// A small strip of colour distinguishes the Settings categories.
 const SETTINGS_TONES: [&str; 5] = [
     "tone-sage",
     "tone-butter",
@@ -392,44 +572,64 @@ const SETTINGS_TONES: [&str; 5] = [
 #[component]
 fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
+    let mut query = use_signal(String::new);
+    let needle = query.read().trim().to_lowercase();
+    let pages: Vec<_> = SettingsPage::ALL
+        .into_iter()
+        .chain(
+            SettingsPage::DETAILS
+                .into_iter()
+                .filter(|_| !needle.is_empty()),
+        )
+        .enumerate()
+        .filter(|(_, page)| page.matches(&needle))
+        .collect();
+    let show_dev = "developer diagnostics device tests".contains(&needle);
     let mut developer = use_signal(|| bridge::pref(DEV_PREF).as_deref() == Some("1"));
     rsx! {
-        div { class: "page", style: "padding: 0;",
-            for (index, page) in SettingsPage::ALL.into_iter().enumerate() {
-                div {
-                    key: "{page.title()}",
-                    class: "settings-card {SETTINGS_TONES[index % SETTINGS_TONES.len()]}",
-                    ListRow {
-                        title: page.title().to_owned(),
-                        sub: page.hint().to_owned(),
-                        trailing: String::new(),
-                        busy: false,
-                        active: false,
-                        on_tap: move |_| {
-                            let mut route = nav.route;
-                            route.write().push(MenuRoute::Page(page));
-                        },
-                        on_long: move |_| {},
+        div { class: "page menu-index",
+            input {
+                class: "menu-filter",
+                r#type: "search",
+                aria_label: "Search settings",
+                placeholder: "Find a setting",
+                value: "{query}",
+                oninput: move |event| query.set(event.value()),
+            }
+            if pages.is_empty() && !show_dev {
+                p { class: "empty-note", role: "status", "No matching settings." }
+            }
+            Group { class: "settings-index".to_owned(),
+                for (index, page) in pages {
+                    div { key: "{page.title()}", class: "setting-entry {SETTINGS_TONES[index % SETTINGS_TONES.len()]}",
+                        Row {
+                            label: page.title().to_owned(),
+                            sub: page.hint().to_owned(),
+                            end: RowEnd::Chevron,
+                            on_tap: move |_| nav.push(MenuRoute::Page(page)),
+                        }
                     }
                 }
             }
-            div { class: "section-label", "Developer" }
-            Group {
-                SwitchRow {
-                    label: "Developer tools".to_owned(),
-                    sub: "Diagnostics and device tests".to_owned(),
-                    on: developer(),
-                    on_toggle: move |_| {
-                        let value = !developer();
-                        developer.set(value);
-                        bridge::set_pref(DEV_PREF, if value { "1" } else { "0" });
-                    },
-                }
-                if developer() {
-                    Row {
-                        label: "Diagnostics".to_owned(),
-                        end: RowEnd::Chevron,
-                        on_tap: move |_| overlay.set(Overlay::Diagnostics),
+            if show_dev {
+                div { class: "section-label", "Developer" }
+                Group {
+                    SwitchRow {
+                        label: "Show diagnostics".to_owned(),
+                        sub: "Device tests and performance".to_owned(),
+                        on: developer(),
+                        on_toggle: move |_| {
+                            let value = !developer();
+                            developer.set(value);
+                            bridge::set_pref(DEV_PREF, if value { "1" } else { "0" });
+                        },
+                    }
+                    if developer() {
+                        Row {
+                            label: "Diagnostics".to_owned(),
+                            end: RowEnd::Chevron,
+                            on_tap: move |_| overlay.set(Overlay::Diagnostics),
+                        }
                     }
                 }
             }
@@ -442,6 +642,15 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
 fn MenuSearch(mut app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
     let mut query = use_signal(String::new);
+    let search = use_callback(move |()| {
+        let q = query().trim().to_owned();
+        if !q.is_empty() {
+            bridge::send_body(ClientBody::SearchSessions { q });
+        }
+    });
+    // Results can arrive after an edit or a clear. Only display current hits.
+    let searched =
+        !query.read().trim().is_empty() && app.read().search_query == query.read().trim();
     let hits: Vec<(String, String, String, String)> = app
         .read()
         .search_hits
@@ -455,12 +664,19 @@ fn MenuSearch(mut app: Signal<AppModel>) -> Element {
             )
         })
         .collect();
-    let searched = !app.read().search_query.is_empty();
     rsx! {
-        div { class: "search-field",
-            Icon { name: IconName::Search, size: 18 }
+        div { class: "search-field chat-search",
+            button {
+                class: "icon-btn",
+                r#type: "button",
+                aria_label: "Search chats",
+                disabled: query.read().trim().is_empty(),
+                onclick: move |_| search.call(()),
+                Icon { name: IconName::Search, size: 18 }
+            }
             input {
                 class: "search-input",
+                aria_label: "Search chat messages",
                 // `search`, not `text`: `.page input[type="text"]` would paint a
                 // second (beige) fill inside the pill.
                 r#type: "search",
@@ -475,12 +691,21 @@ fn MenuSearch(mut app: Signal<AppModel>) -> Element {
                 },
                 onkeydown: move |event| {
                     if event.key() == Key::Enter {
-                        let q = query().trim().to_owned();
-                        if !q.is_empty() {
-                            bridge::send_body(ClientBody::SearchSessions { q });
-                        }
+                        search.call(());
                     }
                 },
+            }
+            if !query.read().is_empty() {
+                button {
+                    class: "icon-btn",
+                    r#type: "button",
+                    aria_label: "Clear chat search",
+                    onclick: move |_| {
+                        query.set(String::new());
+                        app.write().search_query.clear();
+                    },
+                    Icon { name: IconName::Close, size: 18 }
+                }
             }
         }
         if searched {

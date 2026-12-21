@@ -16,6 +16,26 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Check previous local engine smoke tests
+      uses: actions/cache@v4
+      id: checked
+      with:
+        path: .engine-checks
+        key: engine-test-${{ hashFiles('scripts/check-engines.sh', 'scripts/check-worker.py', 'native/compute/**', 'scripts/build-compute.sh', 'crates/mesa-runtime/src/tts/mod.rs', 'crates/mesa-runtime/src/local_llm/native.rs') }}
+
+    - name: Check speech synthesis, CPU inference and warm reuse
+      if: steps.checked.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        bash scripts/check-engines.sh speech &
+        speech=$!
+        status=0
+        bash scripts/check-engines.sh model || status=1
+        wait "$speech" || status=1
+        if (( status )); then exit 1; fi
+        mkdir -p .engine-checks
+        touch .engine-checks/verified
+
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@master
       with:
@@ -34,6 +54,30 @@ runs:
         ndk-version: ${{ inputs.ndk-version }}
         need-platform: "false"
         need-build-tools: "false"
+
+    - name: Cache tested Android English recognizer
+      id: speech-cache
+      uses: actions/cache@v4
+      with:
+        path: .speech-cache
+        key: speech-${{ hashFiles('scripts/build-speech.sh', 'scripts/check-speech.py', 'native/speech/**') }}-ndk-${{ inputs.ndk-version }}
+
+    - name: Build sherpa-onnx and verify Nemotron streaming
+      if: steps.speech-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-speech.sh .speech-cache
+
+    - name: Cache Android inference worker
+      id: compute-cache
+      uses: actions/cache@v4
+      with:
+        path: .compute-cache
+        key: compute-${{ hashFiles('scripts/build-compute.sh', 'native/compute/**') }}-ndk-${{ inputs.ndk-version }}
+
+    - name: Build Android inference worker
+      if: steps.compute-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-compute.sh .compute-cache
 
     - name: Cache PRoot build
       id: proot-cache
@@ -72,9 +116,10 @@ runs:
     - name: Stage PRoot binaries and gate the native payload
       shell: bash
       run: |
-        cp .proot-cache/libproot.so .proot-cache/libproot_loader.so \
+        cp .speech-cache/*.so .compute-cache/libmesa_compute.so .proot-cache/libproot.so .proot-cache/libproot_loader.so \
           android/app/src/main/jniLibs/arm64-v8a/
         bash scripts/check-elf-align.sh \
+          android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \
           android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so
@@ -82,7 +127,8 @@ runs:
           android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so
         rm -rf payload/native
         mkdir -p payload/native/arm64-v8a
-        cp android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
+        cp .speech-cache/*.so android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \
+          android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so \
           payload/native/arm64-v8a/

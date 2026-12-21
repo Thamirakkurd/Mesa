@@ -24,7 +24,17 @@ pub fn SingleBody(
     rsx! {
         div { class: "kit-page",
             if groups.is_empty() {
-                p { class: "kit-note", "No provider or CLI is connected yet. Add a key or install a CLI below." }
+                Group {
+                    Row {
+                        label: "Connect a provider".to_owned(),
+                        sub: "Add an API key, a local model or a CLI to get started.".to_owned(),
+                        end: RowEnd::Chevron,
+                        on_tap: move |_| {
+                            overlay.set(Overlay::None);
+                            nav.open_settings(app, SettingsPage::Providers);
+                        },
+                    }
+                }
             } else {
                 FieldLabel { text: "Connected".to_owned() }
                 Group {
@@ -55,9 +65,9 @@ pub fn SingleBody(
                     }
                 }
             }
-            div { class: "kit-spacer" }
-            Group { class: "pick-extra".to_owned(),
-                if let Some(level) = effort {
+            if let Some(level) = effort.filter(|_| !active_provider.is_empty()) {
+                div { class: "kit-spacer" }
+                Group { class: "pick-extra".to_owned(),
                     Row {
                         label: "Effort".to_owned(),
                         sub: active_label,
@@ -65,15 +75,6 @@ pub fn SingleBody(
                         end: RowEnd::Chevron,
                         on_tap: move |_| page.set(Page::Effort),
                     }
-                }
-                Row {
-                    label: "Manage providers".to_owned(),
-                    sub: "Add API keys or install CLIs".to_owned(),
-                    end: RowEnd::Chevron,
-                    on_tap: move |_| {
-                        overlay.set(Overlay::None);
-                        nav.open_settings(app, SettingsPage::Providers);
-                    },
                 }
             }
         }

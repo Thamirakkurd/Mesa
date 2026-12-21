@@ -88,12 +88,13 @@ pub fn ChatPane(
     let keyed = state.providers.iter().any(|provider| provider.has_api_key)
         || state.harnesses.values().any(|info| info.accepts_turns());
     let session_id = state.active_session_id.clone().unwrap_or_default();
+    let depth = usize::from(!session_id.is_empty());
     let first_id = state.messages.first().map(|view| view.msg.id.clone());
     let rows = chat_items(&state);
     drop(state);
 
     rsx! {
-        div { id: "{SCROLLER_ID}", class: "chat-scroller",
+        div { id: "{SCROLLER_ID}", class: "chat-scroller", "data-nav-depth": "{depth}",
             div { class: "chat-column",
                 if has_more {
                     button {

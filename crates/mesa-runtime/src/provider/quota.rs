@@ -327,7 +327,13 @@ fn is_digest_line(content: &str, name: &str) -> bool {
 /// Replace tool results older than the last `keep` tool turns with their
 /// one-line [`digest`], clearing any inline images with them. Recent tool
 /// turns keep their full (already capped) output verbatim.
+///
+/// The newest tool turn is never digested: `keep == 0` is treated as `1`, so a
+/// tool result that just executed is always delivered verbatim to the model on
+/// the next iteration (`0` therefore means "digest everything but the newest",
+/// matching [`QuotaSettings::normalized`], which documents the same rule).
 pub fn apply_tool_digest(turns: &mut [ChatTurn], keep: usize) {
+    let keep = keep.max(1);
     let tool_turns: Vec<usize> = turns
         .iter()
         .enumerate()
@@ -724,6 +730,42 @@ mod tests {
         apply_tool_digest(&mut turns, 6);
         let first = &turns[2].tool_results[0];
         assert_eq!(first.content, "[read_file f0.txt -> 2 lines]");
+    }
+
+    #[test]
+    fn zero_keep_never_digests_the_newest_tool_turn() {
+        let mut turns = vec![ChatTurn::new(MessageRole::User, "go")];
+        for index in 0..3 {
+            let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
+            assistant.tool_calls = vec![ParsedToolCall {
+                id: format!("c{index}"),
+                name: "read_file".to_owned(),
+                arguments: json!({ "path": format!("f{index}.txt") }),
+                thought_signature: None,
+            }];
+            turns.push(assistant);
+            let mut tool_turn = ChatTurn::new(MessageRole::User, "");
+            tool_turn.tool_results = vec![ToolResultData {
+                id: format!("c{index}"),
+                name: "read_file".to_owned(),
+                content: format!("body {index}\nsecond line"),
+                is_error: false,
+                images: Vec::new(),
+            }];
+            turns.push(tool_turn);
+        }
+        apply_tool_digest(&mut turns, 0);
+        let results: Vec<&ToolResultData> = turns
+            .iter()
+            .flat_map(|turn| turn.tool_results.iter())
+            .collect();
+        assert_eq!(results.len(), 3);
+        // The newest tool result (just executed) is always delivered verbatim.
+        assert_eq!(results[2].content, "body 2\nsecond line");
+        assert!(!results[2].content.starts_with("[tool ->"));
+        // Older ones are still digested.
+        assert_eq!(results[0].content, "[read_file f0.txt -> 2 lines]");
+        assert_eq!(results[1].content, "[read_file f1.txt -> 2 lines]");
     }
 
     #[test]

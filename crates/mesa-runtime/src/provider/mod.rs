@@ -19,8 +19,9 @@ mod video_tool;
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
 pub use catalog::{catalog_models, OPENCODE_ANTHROPIC_MODELS, OPENCODE_OPENAI_MODELS};
 pub use gateway::{
-    apply_gateway_headers, dialect_for, is_opencode_host, opencode_base, opencode_route,
-    opencode_session_uuid, resolve_adapter, Route,
+    apply_gateway_headers, canonical_provider_id, dialect_for, is_local_provider, is_opencode_host,
+    local_provider_config, opencode_base, opencode_route, opencode_session_uuid, resolve_adapter,
+    Route,
 };
 pub use gemini::{GeminiAdapter, GeminiParser};
 pub use openai::{OpenAiCompatibleAdapter, OpenAiParser};

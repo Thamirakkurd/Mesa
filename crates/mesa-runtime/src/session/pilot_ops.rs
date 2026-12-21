@@ -6,13 +6,16 @@
 
 use mesa_core::new_id;
 use mesa_proto::{
-    ClientBody, DaemonBody, PilotSelfTestReport, PilotSelfTestStep, PilotStatus, ShizukuStatus,
+    AssistantBackendKind, ClientBody, DaemonBody, PilotSelfTestReport, PilotSelfTestStep,
+    PilotStatus, ShizukuStatus,
 };
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
+use crate::assistant::AssistantWorkerEvent;
 use crate::config::HOST_EVENT_PILOT_ACTIVE;
 use crate::conv_writer::ConvCmd;
+use crate::session::voice_ops::transcribe_recording;
 
 impl Session {
     /// Dispatch the two pilot control bodies; other commands are ignored.
@@ -49,8 +52,266 @@ impl Session {
                     }
                 });
             }
+            "assistant_stop" => {
+                // Stop ONLY the Assistant without cancelling active chat/pilot runs.
+                self.stop_assistant().await;
+            }
+            // The dock/tile asks for the assistant: start it in the saved mode,
+            // or stop it when it is already running (a toggle).
+            "assistant_toggle" => {
+                if self.assistant.is_running() {
+                    self.stop_assistant().await;
+                } else {
+                    let mode = self.assistant.settings.mode;
+                    let backend = self.assistant.settings.backend;
+                    self.start_assistant(mode, backend, String::new()).await;
+                }
+            }
+            "assistant_toggle_mic" => {
+                self.toggle_assistant_mic().await;
+            }
+            // MediaProjection started or stopped on the host side.
+            "assistant_capture_start" => {
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("assistant_capture_start", "");
+            }
+            "assistant_capture_stopped" => {
+                log::info!("screen capture stopped; Shizuku capture resumes");
+            }
+            // The host resolved a spoken app name against its real launcher
+            // labels (`resolve_app`): hand the package to the waiting lookup.
+            action if action.starts_with("resolve_app_reply\t") => {
+                let mut fields = action.splitn(3, '\t').skip(1);
+                let name = fields.next().unwrap_or_default();
+                let package = fields.next().unwrap_or_default();
+                if !crate::pilot::apps::complete_label_lookup(name, package) {
+                    log::debug!("app label lookup for {name:?} was no longer waiting");
+                }
+            }
             _ => log::debug!("ignoring unknown pilot action from the host"),
         }
+    }
+
+    /// The dock/sheet mic button: push-to-talk for the Planner backend.
+    ///
+    /// Toggle Assistant microphone.
+    ///
+    /// In Planner mode this is a continuous hands-free voice switch (like
+    /// Gemini Live / Skydive): tapping Mic once keeps `AudioRecord` warm inside
+    /// `MesaService` across turns and automatically resumes `Listening` after
+    /// every task and spoken reply. Tapping Mic again mutes and stops capture.
+    pub(super) async fn toggle_assistant_mic(&mut self) {
+        if self.assistant.pending_confirm.is_some() || self.assistant.denial_latch {
+            return;
+        }
+        let planner = self.assistant.settings.backend == AssistantBackendKind::Planner;
+        if !planner {
+            self.assistant.mic = !self.assistant.mic;
+            let state = if self.assistant.mic { "start" } else { "stop" };
+            let _ = self.shared.transport.host_request("assistant_audio", state);
+            return;
+        }
+        if self.assistant.voice_continuous || self.assistant.is_recording() {
+            self.stop_planner_voice().await;
+        } else {
+            self.start_planner_voice().await;
+        }
+    }
+
+    /// Open the microphone and start collecting PCM16 frames in continuous mode.
+    ///
+    /// Nothing is claimed before the host confirms it can record: a missing
+    /// `RECORD_AUDIO` permission surfaces as a notice plus `Mic permission
+    /// needed` on the dock, never as a false `Listening`.
+    async fn start_planner_voice(&mut self) {
+        if self.assistant.speech_busy {
+            self.report_voice_error("English speech is installing. Retry when ready.")
+                .await;
+            return;
+        }
+        if !self.assistant.is_running() {
+            let mode = self.assistant.settings.mode;
+            let backend = self.assistant.settings.backend;
+            self.start_assistant(mode, backend, String::new()).await;
+            if !self.assistant.is_running() {
+                return;
+            }
+        }
+        // Interrupt any active TTS reply before re-opening the microphone.
+        self.assistant.tts_speaking = false;
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        // Do NOT claim `Listening` yet: wait for Android to confirm actual
+        // recording started through `nativeAssistantAudioState("started")`.
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_audio", "start");
+    }
+
+    /// Mute continuous voice listening and close the microphone.
+    pub(super) async fn stop_planner_voice(&mut self) {
+        self.assistant.speech = None;
+        self.assistant.voice_continuous = false;
+        self.assistant.tts_speaking = false;
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_audio", "stop");
+        let _ = self
+            .shared
+            .transport
+            .host_request("assistant_dock_mic_state", "0");
+        let _ = self.assistant.finish_recording();
+        if matches!(
+            self.assistant.state,
+            crate::session::assistant_ops::AssistantLifecycleState::Listening
+                | crate::session::assistant_ops::AssistantLifecycleState::Speaking
+        ) {
+            self.post_assistant_status("Ready", "").await;
+        } else {
+            self.emit_assistant_status().await;
+        }
+    }
+
+    /// Shared completion path for automatic silence endpointing.
+    ///
+    /// Runs Whisper transcription off the Session actor loop so dock taps,
+    /// Stop and UI frames stay instantaneous, and keeps `AudioRecord` open
+    /// while continuous voice mode is active so background apps never lose mic
+    /// foreground-service eligibility.
+    pub(super) async fn finish_planner_voice_capture(
+        &mut self,
+        capture: crate::assistant::voice::VoiceCapture,
+    ) {
+        if !capture.is_usable() {
+            if self.assistant.voice_continuous {
+                self.resume_continuous_voice_listening().await;
+            } else {
+                self.report_voice_error(
+                    "No usable speech detected. Try speaking closer to the mic.",
+                )
+                .await;
+            }
+            return;
+        }
+        let path = self.dock_wav_path();
+        if let Some(parent) = path.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                self.disable_continuous_voice_on_error(&format!(
+                    "Could not store the recording: {err}"
+                ))
+                .await;
+                return;
+            }
+        }
+        if let Err(err) = std::fs::write(&path, capture.to_wav()) {
+            self.disable_continuous_voice_on_error(&format!(
+                "Could not store the recording: {err}"
+            ))
+            .await;
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            let _ = std::fs::remove_file(&path);
+            self.disable_continuous_voice_on_error(
+                "Whisper needs the Ubuntu guest. Install it, or use a realtime voice backend.",
+            )
+            .await;
+            return;
+        };
+        let run_id = self.assistant.active_run_id();
+        let cancel = self
+            .assistant
+            .active_run
+            .as_ref()
+            .map(|r| r.cancel.clone())
+            .unwrap_or_default();
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let model_path = crate::devtools::whisper_model_guest_path(&self.voice.whisper_model);
+        let whisper_srv = self.shared.whisper_server();
+        let worker_tx = self.assistant_worker_tx.clone();
+        self.post_assistant_status("Transcribing", "").await;
+        tokio::spawn(async move {
+            let work = async {
+                if let Ok(bytes) = tokio::fs::read(&path).await {
+                    if let Ok(text) = whisper_srv
+                        .transcribe_wav(&launcher, &model_path, bytes)
+                        .await
+                    {
+                        return Ok(text);
+                    }
+                }
+                transcribe_recording(&launcher, &data_dir, &path, &model_path).await
+            };
+            let event = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                res = work => {
+                    Some(match res {
+                        Ok(text) if !text.trim().is_empty() => {
+                            AssistantWorkerEvent::VoiceTranscribed {
+                                run_id,
+                                text: text.trim().to_owned(),
+                            }
+                        }
+                        Ok(_) => AssistantWorkerEvent::VoiceFailed {
+                            run_id,
+                            reason: "No speech recognized".to_owned(),
+                        },
+                        Err(reason) => AssistantWorkerEvent::VoiceFailed { run_id, reason },
+                    })
+                }
+            };
+            let _ = std::fs::remove_file(&path);
+            if let Some(ev) = event {
+                let _ = worker_tx.send(ev).await;
+            }
+        });
+    }
+
+    /// Turn off continuous voice after a hard setup error and surface it.
+    async fn disable_continuous_voice_on_error(&mut self, reason: &str) {
+        if self.assistant.voice_continuous {
+            self.assistant.voice_continuous = false;
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_audio", "stop");
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_dock_mic_state", "0");
+        }
+        self.report_voice_error(reason).await;
+    }
+
+    /// Update the sheet and dock status in one go (mic states, `Ready`, ...).
+    async fn post_assistant_status(&mut self, label: &str, text: &str) {
+        self.post_assistant_task_status(label, text).await;
+    }
+
+    /// Unique per-recording WAV path so dock voice captures never collide with
+    /// ordinary chat voice recordings or concurrent transcriptions.
+    fn dock_wav_path(&self) -> std::path::PathBuf {
+        let base = self.shared.data_dir().join("assistant-voice");
+        base.join(format!("{}.wav", new_id("dock-voice")))
+    }
+
+    /// Surface a voice failure in the sheet, Recent and dock without erasing it.
+    pub(super) async fn report_voice_error(&mut self, reason: &str) {
+        let text = format!("Voice error: {reason}");
+        self.emit_assistant_transcript("assistant", text.clone(), true)
+            .await;
+        self.assistant.transition(
+            crate::session::assistant_ops::AssistantLifecycleState::Ready,
+            Some(text),
+            None,
+        );
+        self.emit_assistant_status().await;
+        log::warn!("voice: {reason}");
     }
 
     /// Persist and publish the overlay-pill toggle. The host shim owns the
@@ -277,12 +538,18 @@ impl Session {
     /// and clears the live notification / pill. Safe to repeat; it never
     /// depends on a call being in flight. The separate Android stop-all-sessions
     /// action (`SessionCmd::StopSessions`) is intentionally not this.
-    async fn apply_user_stop(&mut self) -> bool {
+    pub(super) async fn apply_user_stop(&mut self) -> bool {
         let pilot = self.shared.pilot();
         let stopped = pilot.user_stop();
         pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
         self.emit_pilot_status().await;
-        stopped
+        // The assistant shares this Stop button: cancel the run, fail-close
+        // any pending confirmation and clear the annotations.
+        let assistant_was_running = self.assistant.is_running();
+        if assistant_was_running || self.assistant.pending_confirm.is_some() {
+            self.stop_assistant().await;
+        }
+        stopped || assistant_was_running
     }
 
     /// Foreground Stop: stop the automation and tell the user what happened.
@@ -452,6 +719,7 @@ mod tests {
     use crate::pilot::{CallScope, PilotOwner};
     use crate::session::Session;
     use crate::shared::Shared;
+    use crate::shell::ShellLauncher;
     use crate::transport::RecordingTransport;
 
     #[test]
@@ -1050,7 +1318,6 @@ mod tests {
         use crate::pilot::rish::DEFAULT_APP_ID;
         use crate::pilot::stop::BRIDGE_BLOCKED;
         use crate::pilot::PilotService;
-        use crate::shell::ShellLauncher;
         use crate::writer::{spawn_writer, WriterCmd};
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1400,7 +1667,6 @@ mod tests {
             use crate::pilot::bridge::start_pilot_bridge;
             use crate::pilot::rish::DEFAULT_APP_ID;
             use crate::pilot::PilotService;
-            use crate::shell::ShellLauncher;
             use crate::writer::{spawn_writer, WriterCmd};
 
             let dir = tempfile::tempdir().expect("tempdir");
@@ -1529,7 +1795,6 @@ mod tests {
     async fn cli_that_fails_to_spawn_keeps_the_bridge_blocked_through_pause_and_cleanup() {
         use crate::harness::spawn_gate::SpawnGate;
         use crate::pilot::input::press_key_repeat_command;
-        use crate::shell::ShellLauncher;
 
         let mut rig = CliRig::new().await;
         let mut client_a = rig.stop_and_retire_cli_a().await;

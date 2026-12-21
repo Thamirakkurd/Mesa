@@ -355,7 +355,9 @@ jobs:
       release_tag: ${{ steps.version.outputs.tag }}
     env:
       HAS_KEYSTORE: ${{ secrets.MESA_KEYSTORE_B64 != '' }}
-      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+      # Authorized only on the release merge into main, after all six gates.
+      ASSISTANT_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Mesa v5.2.93 (#2)') }}
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Mesa v5.2.93 (#2)')) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -370,7 +372,14 @@ jobs:
         run: |
           # Monotonic across runs: the run number only ever grows.
           CODE=$((1000 + GITHUB_RUN_NUMBER))
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$ASSISTANT_RELEASE" == true ]]; then
+            NAME=5.2.93
+            TAG="v$NAME"
+            # Never replace assets of an unrelated existing tag.
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              test "$(git rev-list -1 "$TAG")" = "$GITHUB_SHA" || exit 1
+            fi
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             NAME="${GITHUB_REF#refs/tags/v}"
             TAG="$GITHUB_REF_NAME"
           else
@@ -587,9 +596,20 @@ jobs:
             echo "mesa-version-name: $MESA_VERSION_NAME"
             echo "commit: $GITHUB_SHA"
             echo
+            if [[ "$ASSISTANT_RELEASE" == true ]]; then
+              echo "### Mesa Assistant"
+              echo
+              echo "- For live English dictation, choose Planner and open Voice & safety → Download English. Qualcomm acceleration is optional and falls back to CPU."
+              echo "- Say “wait”, “continue”, “faster” or “actually…” to steer a task. Say “stop” to end the run."
+              echo "- Use a downloaded GGUF for local planning. Other supported providers request reduced reasoning when available. Normal chats keep their settings."
+              echo "- Updated menu transitions, clearer text and voice download controls."
+              echo
+              echo "This build was checked in CI. Phone-specific GPU and NPU speed still needs device testing."
+              echo
+            fi
             PREV="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)"
             if [[ -n "$PREV" ]]; then
-              git log --oneline "$PREV..$GITHUB_SHA" | head -n 30
+              git log --oneline -n 30 "$PREV..$GITHUB_SHA"
             else
               git log --oneline -n 30 "$GITHUB_SHA"
             fi
