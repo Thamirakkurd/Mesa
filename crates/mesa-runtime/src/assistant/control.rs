@@ -15,6 +15,26 @@ pub enum Control {
     Correct,
 }
 
+pub fn correction(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let lower = text.to_ascii_lowercase();
+    for prefix in [
+        "no, actually, ",
+        "no, actually ",
+        "no actually, ",
+        "no actually ",
+        "actually, ",
+        "actually ",
+        "instead, ",
+        "no, ",
+    ] {
+        if lower.starts_with(prefix) {
+            return Some(text[prefix.len()..].trim());
+        }
+    }
+    None
+}
+
 pub fn parse(text: &str) -> Option<Control> {
     if super::voice::is_spoken_stop(text) {
         return Some(Control::Stop);
@@ -24,19 +44,7 @@ pub fn parse(text: &str) -> Option<Control> {
         "wait" | "hold on" | "pause" | "pause task" => Some(Control::Pause),
         "resume" | "continue" | "carry on" => Some(Control::Resume),
         "faster" | "go faster" | "speed up" => Some(Control::Faster),
-        _ if [
-            "actually ",
-            "actually, ",
-            "no, ",
-            "no actually ",
-            "no actually, ",
-            "instead, ",
-        ]
-        .iter()
-        .any(|prefix| text.starts_with(*prefix)) =>
-        {
-            Some(Control::Correct)
-        }
+        _ if correction(&text).is_some() => Some(Control::Correct),
         _ => None,
     }
 }
@@ -114,6 +122,7 @@ mod tests {
         assert_eq!(parse("Go faster!"), Some(Control::Faster));
         assert_eq!(parse("Actually, select the second"), Some(Control::Correct));
         assert_eq!(parse("No actually, go home."), Some(Control::Correct));
+        assert_eq!(correction("No, actually, open Maps."), Some("open Maps."));
         assert_eq!(parse("type stop"), None);
         assert_eq!(parse("continue reading this"), None);
         assert_eq!(parse("wait for a bus"), None);

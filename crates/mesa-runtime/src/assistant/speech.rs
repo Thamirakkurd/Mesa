@@ -165,7 +165,10 @@ async fn session(
         let result = read(&mut reader);
         tokio::pin!(result);
         let (kind, text) = loop {
-            let deadline = deadlines.front().map(|d| d.0).unwrap_or_else(tokio::time::Instant::now);
+            let deadline = deadlines
+                .front()
+                .map(|d| d.0)
+                .unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
                 biased;
                 () = tokio::time::sleep_until(deadline), if !deadlines.is_empty() => {
@@ -187,7 +190,9 @@ async fn session(
         if kind == b'F' {
             // Check capture time too. Playback may have ended by the time
             // the engine finalizes an echo or a confirmation dialog closes.
-            let (_, protected) = deadlines.pop_front().ok_or("Unexpected final speech result")?;
+            let (_, protected) = deadlines
+                .pop_front()
+                .ok_or("Unexpected final speech result")?;
             let text = if protected && !voice::is_spoken_stop(&text) {
                 String::new()
             } else {

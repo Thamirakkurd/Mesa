@@ -279,6 +279,7 @@ impl super::Session {
                 if let Some(run) = self.assistant.active_run.as_mut() {
                     run.task_id = task_id;
                     if *run.playback.paused.borrow() {
+                        run.resume_thinking = true;
                         return;
                     }
                 }
@@ -353,13 +354,11 @@ impl super::Session {
                 keeps_ready,
                 ..
             } => {
-                if self
-                    .assistant
-                    .active_run
-                    .as_ref()
-                    .is_some_and(|r| *r.playback.paused.borrow())
-                {
-                    return;
+                if let Some(run) = self.assistant.active_run.as_mut() {
+                    if *run.playback.paused.borrow() {
+                        run.resume_thinking = false;
+                        return;
+                    }
                 }
                 let err_opt = (!error.trim().is_empty()).then_some(error);
                 if keeps_ready && !self.assistant.denial_latch {
@@ -686,7 +685,10 @@ impl super::Session {
         }
         self.assistant.last_task.clone_from(&prompt);
         let initial_task = (!prompt.is_empty()).then_some(prompt);
-        match self.planner_model(cancel.clone(), initial_task.is_none()).await {
+        match self
+            .planner_model(cancel.clone(), initial_task.is_none())
+            .await
+        {
             Ok((model, width, height)) => {
                 let Some(ring) = self.assistant.active_ring() else {
                     self.refuse_assistant_start(
@@ -1317,7 +1319,10 @@ impl super::Session {
             && !self.assistant.tts_speaking
         {
             self.assistant.start_recording();
-            let _ = self.shared.transport.host_request("assistant_dock_mic_state", "1");
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_dock_mic_state", "1");
         }
     }
 
@@ -1339,7 +1344,9 @@ impl super::Session {
         };
         let (state, notice) = match command {
             Control::Pause => {
-                run.playback.paused.send_replace(true);
+                if !run.playback.paused.send_replace(true) {
+                    run.resume_thinking = self.assistant.state == AssistantLifecycleState::Thinking;
+                }
                 (
                     AssistantLifecycleState::Paused,
                     "Paused. Say “continue” to resume.",
@@ -1347,7 +1354,14 @@ impl super::Session {
             }
             Control::Resume if *run.playback.paused.borrow() => {
                 run.playback.paused.send_replace(false);
-                (AssistantLifecycleState::Ready, "Resumed")
+                let next = if run.resume_thinking {
+                    AssistantLifecycleState::Thinking
+                } else if self.assistant.voice_continuous {
+                    AssistantLifecycleState::Listening
+                } else {
+                    AssistantLifecycleState::Ready
+                };
+                (next, "Resumed")
             }
             Control::Faster => {
                 run.playback.accelerate();
@@ -1371,6 +1385,8 @@ impl super::Session {
     }
 
     pub(super) async fn send_assistant_text(&mut self, text: String) {
+        use mesa_core::assistant::match_instant;
+
         let text = text.trim().to_owned();
         if text.is_empty() {
             return;
@@ -1425,10 +1441,11 @@ impl super::Session {
         }
         // Track the user request so an explicit later "remember this workflow"
         // captures a clean semantic step trace (never auto-saved).
-        let correction = planner
-            && crate::assistant::control::parse(&text)
-                == Some(crate::assistant::control::Control::Correct);
-        let task = if correction && !self.assistant.last_task.is_empty() {
+        let replacement = crate::assistant::control::correction(&text).filter(|_| planner);
+        let instant = replacement.filter(|s| match_instant(s, false).is_some());
+        let task = if let Some(command) = instant {
+            command.to_owned()
+        } else if replacement.is_some() && !self.assistant.last_task.is_empty() {
             let earlier: String = self.assistant.last_task.chars().take(400).collect();
             format!(
                 "Previous request (context only): {earlier}\nReplacement: {text}\nUse the current screen. Do not repeat completed actions."
@@ -1438,7 +1455,7 @@ impl super::Session {
         };
         self.assistant.last_task = text.clone();
         self.assistant.last_trace.clear();
-        if let Some(instant) = mesa_core::assistant::match_instant(&text, false) {
+        if let Some(instant) = match_instant(instant.unwrap_or(&text), false) {
             match instant {
                 mesa_core::assistant::InstantMatch::Open(target) => {
                     self.assistant
@@ -2370,20 +2387,38 @@ mod tests {
             text: text.into(),
             done,
         };
-        session.on_assistant_worker_event(heard("Open", false)).await;
+        session
+            .on_assistant_worker_event(heard("Open", false))
+            .await;
         assert!(tasks.try_recv().is_err());
-        session.on_assistant_worker_event(heard("Open Maps.", true)).await;
+        session
+            .on_assistant_worker_event(heard("Open Maps.", true))
+            .await;
         let first = tasks.try_recv().unwrap();
-        session.on_assistant_worker_event(heard("Wait.", true)).await;
+        session
+            .on_assistant_worker_event(heard("Wait.", true))
+            .await;
         assert!(session.assistant.is_recording());
-        assert!(*session.assistant.active_run.as_ref().unwrap().playback.paused.borrow());
-        session.on_assistant_worker_event(heard("Continue.", true)).await;
+        assert!(*session
+            .assistant
+            .active_run
+            .as_ref()
+            .unwrap()
+            .playback
+            .paused
+            .borrow());
+        session
+            .on_assistant_worker_event(heard("Continue.", true))
+            .await;
         assert!(!first.1.is_cancelled());
+        assert_eq!(session.assistant.status.label, "Thinking");
         assert!(tasks.try_recv().is_err());
-        session.on_assistant_worker_event(heard("No, open Music.", true)).await;
+        session
+            .on_assistant_worker_event(heard("No, open Music.", true))
+            .await;
         assert!(first.1.is_cancelled());
         let replacement = tasks.try_recv().unwrap();
-        assert!(replacement.contains("No, open Music."));
+        assert_eq!(replacement.0, "open Music.");
         assert!(!replacement.1.is_cancelled());
         assert!(tasks.try_recv().is_err());
     }

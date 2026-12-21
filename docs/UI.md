@@ -96,6 +96,24 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
    select the neural engine. The first voice requires about 29 MB extra for
    the engine. Voice input has a separate setting for local Whisper.
 
+### Live English in Planner
+
+1. In **Mesa Assistant**, choose **Planner**. Open **Voice & safety** and
+   select **Download English** (464 MB). After installation, the optional
+   **Download NPU pack** (473 MB) enables Qualcomm acceleration on supported
+   phones. Keep the English pack installed for CPU fallback.
+2. Start a session and turn on the microphone. Look for **English · CPU**
+   or **English · NPU**. Words appear as you speak. Only the finished
+   sentence goes to Planner. Speech recognition stays on the phone.
+   Choose a local GGUF to keep planning on the phone too.
+3. Say **wait** to pause, **continue** to resume or **faster** to reduce
+   the delay between actions. Begin a correction with **actually** to
+   replace the pending instructions. **Stop** ends the entire run.
+   Completed actions stay in effect. Confirmations require a tap.
+4. For a fully local test, download the files first and enable airplane
+   mode. A cloud model still needs a connection. The chat composer keeps
+   its own voice input setting.
+
 ### Phone verification
 
 1. Try both entry points in Paper and Ink. Open Planner model, choose a
@@ -130,6 +148,15 @@ running. **Stop** ends it. Android Back leaves a picker before closing the sheet
 11. Interrupt a voice download and retry. Preview Kareem and an English
     voice with the network disabled. Check permission and storage failures
     leave a readable message and an available retry.
+12. Interrupt and resume the English download. With local Planner selected,
+    check that the preview changes as you speak and each final sentence
+    appears once. Pause and resume an action, then interrupt a new task
+    with “Actually, go home”. Verify the old task cannot act again.
+13. Compare the CPU and optional NPU packs with the same recording. Record
+    the time from voice onset to first visible text, from the end of speech
+    to final text, and from final text to the first verified action. Check
+    first use and warm runs separately. Verify a failed NPU start offers
+    CPU recognition and a request to repeat.
 
 ## Model picker and runs
 

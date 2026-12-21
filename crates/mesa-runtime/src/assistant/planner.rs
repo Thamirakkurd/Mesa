@@ -1,8 +1,8 @@
 //! Streaming Skydive planner.
 //!
-//! One turn = look at the screen, stream a model reply, dispatch every command
-//! line the instant its newline arrives. No PRoot, no shell: the model talks to
-//! Mesa's own HTTP provider adapters and to the [`PilotService`].
+//! Each turn reads the screen and streams a reply from the selected planner.
+//! A complete first navigation command can overlap the rest of the stream.
+//! Device actions always use the normal safety and confirmation path.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -806,40 +806,41 @@ pub async fn run_planner(
         );
         feedback.clear();
         let seq_before = ctx.device.frame_seq();
-        let turn_reply = match stream_turn(&ctx, state, turn, prompt, attached_frame, on_event).await {
-            Ok(reply) => reply,
-            // Only retry as text-only when an image was actually attached and
-            // the provider credibly rejected the image (never on 401/403/429/5xx).
-            Err(err)
-                if had_frame && state.supports_vision() && looks_like_image_rejection(&err) =>
-            {
-                state.disable_vision();
-                on_event(PlannerEvent::Notice(
-                    "This model cannot see images; switching to the UI tree.".to_owned(),
-                ));
-                let text_screen = describe_screen(&state.grounder, &activity, None);
-                let retry = build_structured_prompt(
-                    &ctx,
-                    turn,
-                    &text_screen,
-                    false,
-                    &feedback,
-                    std::slice::from_ref(&task),
-                    history,
-                );
-                match stream_turn(&ctx, state, turn, retry, None, on_event).await {
-                    Ok(reply) => reply,
-                    Err(err) => {
-                        on_event(PlannerEvent::Finished(format!("model error: {err}")));
-                        return RunOutcome::Finished(finish(status, "Error"));
+        let turn_reply =
+            match stream_turn(&ctx, state, turn, prompt, attached_frame, on_event).await {
+                Ok(reply) => reply,
+                // Only retry as text-only when an image was actually attached and
+                // the provider credibly rejected the image (never on 401/403/429/5xx).
+                Err(err)
+                    if had_frame && state.supports_vision() && looks_like_image_rejection(&err) =>
+                {
+                    state.disable_vision();
+                    on_event(PlannerEvent::Notice(
+                        "This model cannot see images; switching to the UI tree.".to_owned(),
+                    ));
+                    let text_screen = describe_screen(&state.grounder, &activity, None);
+                    let retry = build_structured_prompt(
+                        &ctx,
+                        turn,
+                        &text_screen,
+                        false,
+                        &feedback,
+                        std::slice::from_ref(&task),
+                        history,
+                    );
+                    match stream_turn(&ctx, state, turn, retry, None, on_event).await {
+                        Ok(reply) => reply,
+                        Err(err) => {
+                            on_event(PlannerEvent::Finished(format!("model error: {err}")));
+                            return RunOutcome::Finished(finish(status, "Error"));
+                        }
                     }
                 }
-            }
-            Err(err) => {
-                on_event(PlannerEvent::Finished(format!("model error: {err}")));
-                return RunOutcome::Finished(finish(status, "Error"));
-            }
-        };
+                Err(err) => {
+                    on_event(PlannerEvent::Finished(format!("model error: {err}")));
+                    return RunOutcome::Finished(finish(status, "Error"));
+                }
+            };
         let TurnReply {
             lines,
             reply_len,
@@ -997,7 +998,9 @@ fn early_navigation(ctx: &PlannerContext<'_>, line: &str) -> bool {
         Ok(Some(AssistantCmd::Open { target })) => {
             !target.is_empty()
                 && target.len() <= 48
-                && target.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ')
+                && target
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == ' ')
         }
         _ => false,
     }
@@ -1052,7 +1055,7 @@ async fn stream_turn(
                 if early_navigation(ctx, &line) {
                     let seq = ctx.device.frame_seq();
                     let navigate = dispatch_lines(ctx, state, vec![line], seq, on_event);
-                    let (result, outcome) = tokio::join!(stream, navigate);
+                    let (outcome, result) = tokio::join!(biased; navigate, stream);
                     early = Some(outcome);
                     result
                 } else {

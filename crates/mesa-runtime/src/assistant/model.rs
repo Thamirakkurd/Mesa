@@ -124,7 +124,8 @@ impl ProviderPlannerModel {
                     }
                     let bytes = response.bytes().await.unwrap_or_default();
                     let raw = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
-                    if tuned && super::speed::remove_rejected(&mut spec.body, status.as_u16(), &raw) {
+                    if tuned && super::speed::remove_rejected(&mut spec.body, status.as_u16(), &raw)
+                    {
                         tuned = false;
                         continue;
                     }

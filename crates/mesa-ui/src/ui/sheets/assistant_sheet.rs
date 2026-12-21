@@ -368,7 +368,7 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                         }
                     }
                 }
-                if state.status.mode == AssistantMode::Act && state.status.backend == AssistantBackendKind::Planner {
+                if state.status.mode == AssistantMode::Act && state.status.backend == AssistantBackendKind::Planner && state.status.label != "Paused" {
                     div { class: "assistant-quick", role: "group", aria_label: "Quick actions",
                         for (label, icon) in [
                             ("Back", IconName::Back),
@@ -582,7 +582,11 @@ fn Disclosure(mut app: Signal<AppModel>) -> Element {
                 }
             }
             if !names.is_empty() {
-                p { "Your selection shares screen content, tasks and voice input with {names}." }
+                if state.settings.backend == AssistantBackendKind::Planner {
+                    p { "Planner transcribes your voice on this phone. Your chosen provider can receive task text and screen context." }
+                } else {
+                    p { "Your selection shares screen content, tasks and voice input with {names}." }
+                }
             }
             strong { "Avoid passwords, payment screens and other secrets." }
             button {
