@@ -156,6 +156,10 @@ impl DriverClient {
         if self.is_connected() {
             return Ok(());
         }
+        // It may have been stopped while this start was waiting for its turn.
+        if !self.wanted.load(Ordering::Acquire) {
+            return Err("no longer needed".to_owned());
+        }
         if lock(&self.failed_at).is_some_and(|at| at.elapsed() < START_BACKOFF) {
             return Err("a start failed a moment ago".to_owned());
         }
