@@ -256,7 +256,10 @@ fn missing_git_repo(result: Option<&GitResult>) -> bool {
     result.is_some_and(|result| {
         result.op == "pull"
             && !result.ok
-            && result.output.to_lowercase().contains("not a git repository")
+            && result
+                .output
+                .to_lowercase()
+                .contains("not a git repository")
     })
 }
 
