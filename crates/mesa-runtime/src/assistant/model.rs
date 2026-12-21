@@ -942,10 +942,16 @@ mod tests {
     #[test]
     fn claude_assistant_args_never_enables_plan_mode_and_disables_cli_tools() {
         let args = claude_assistant_args("claude-sonnet-4-6");
-        assert!(args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
-        assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--input-format", "stream-json"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--output-format", "stream-json"]));
         assert!(args.windows(2).any(|w| w == ["--tools", ""]));
-        assert!(args.windows(2).any(|w| w == ["--model", "claude-sonnet-4-6"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--model", "claude-sonnet-4-6"]));
         assert!(
             !args.iter().any(|a| a == "--permission-mode" || a == "plan"),
             "Assistant Act mode must never pass --permission-mode plan: {args:?}"
@@ -1044,8 +1050,14 @@ mod tests {
             .find(|s| s.starts_with("pid="))
             .expect("pid2");
         assert_eq!(pid1, pid2, "second turn must reuse the exact warm process");
-        assert!(out1.contains("sys=yes"), "turn 1 sends system prompt: {out1}");
-        assert!(out2.contains("sys=no"), "warm turn 2 sends only the compact delta: {out2}");
+        assert!(
+            out1.contains("sys=yes"),
+            "turn 1 sends system prompt: {out1}"
+        );
+        assert!(
+            out2.contains("sys=no"),
+            "warm turn 2 sends only the compact delta: {out2}"
+        );
     }
 
     #[test]

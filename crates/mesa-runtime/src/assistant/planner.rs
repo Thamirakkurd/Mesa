@@ -1928,7 +1928,7 @@ mod tests {
     async fn all_utterances_route_to_model_without_instant_bypass() {
         let device = MockDevice::new(vec![node(1, "Button", "Home")]);
         device.with_screen([true]);
-        let model = MockModel::new(["scroll down\ndone \"Scrolled down\"\n"]);
+        let model = MockModel::new(["scroll 540 1200 0 600\ndone \"Scrolled down\"\n"]);
         let ctx = PlannerContext {
             mode: AssistantMode::Act,
             device: &device,
