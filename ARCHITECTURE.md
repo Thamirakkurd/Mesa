@@ -885,16 +885,33 @@ text is historical.
   check a pinned SHA-256 digest. Imports and custom URLs check the GGUF
   signature and minimum header length before replacing an existing file.
 - **Lifecycle.** Each turn holds an exclusive worker lease. A completed
-  turn can reuse the warm model. Cancellation or a broken stream discards
-  the worker to prevent cross-chat data leakage. Auto attempts OpenCL when
+  turn can reuse the warm model. A submitted request can be interrupted.
+  The lease stays locked until the worker acknowledges the frame boundary.
+  Partial writes, broken streams and a two-second drain timeout discard the
+  worker to prevent stale output entering another chat. Auto attempts OpenCL when
   available, then retries startup on the CPU with accelerated attention
   disabled. CPU only skips the driver. Both paths warm the model. A crash
   in native code terminates the worker independently of the UI. The local
   planner uses text, with no image projector. Direct commands can run
   before model initialization and use the existing action permissions.
+- **Planner voice.** An optional English Nemotron transducer streams PCM
+  through a separate native sherpa-onnx worker. Install the CPU pack first.
+  The optional Qualcomm pack starts with QNN and falls back to CPU if the
+  driver fails. Discard the split utterance when switching engines. Downloads
+  use pinned SHA-256 digests and private storage. Partial text is a preview.
+  Only final text can enter the task queue. A selected cloud planner still
+  receives task text and may receive screen context after disclosure.
+- **Interruptions.** Wait and continue suspend and resume the same Planner
+  future. Corrections cancel that task and invalidate its queued work and
+  events. Direct commands and a complete initial navigation line in Act
+  pass through the same safety checks. After early navigation the planner
+  observes a fresh screen before acting again. Faster settles sooner and
+  retains confirmations. Planner inference requests use model-specific
+  low or disabled reasoning where supported. Other chats keep their settings.
 - **Build gates.** The native lane checks speech synthesis with the ARM64
-  vendor CLI under emulation and two consecutive requests on a host CPU
-  build of the chat worker. The Android worker has its own 16 KB alignment
+  vendor CLI under emulation, streaming recognition of a real English
+  recording twice and two complete chats separated by a cancelled request
+  on a host CPU build of the chat worker. The Android worker has its own 16 KB alignment
   and APK presence checks. Device driver and thermal testing remain separate.
 
 ### Session search, forking, export & USD telemetry (Schema V16/V17)

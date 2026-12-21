@@ -806,7 +806,7 @@ pub async fn run_planner(
         );
         feedback.clear();
         let seq_before = ctx.device.frame_seq();
-        let turn_reply = match stream_turn(&ctx, prompt, attached_frame, on_event).await {
+        let turn_reply = match stream_turn(&ctx, state, turn, prompt, attached_frame, on_event).await {
             Ok(reply) => reply,
             // Only retry as text-only when an image was actually attached and
             // the provider credibly rejected the image (never on 401/403/429/5xx).
@@ -827,7 +827,7 @@ pub async fn run_planner(
                     std::slice::from_ref(&task),
                     history,
                 );
-                match stream_turn(&ctx, retry, None, on_event).await {
+                match stream_turn(&ctx, state, turn, retry, None, on_event).await {
                     Ok(reply) => reply,
                     Err(err) => {
                         on_event(PlannerEvent::Finished(format!("model error: {err}")));
@@ -844,6 +844,7 @@ pub async fn run_planner(
             lines,
             reply_len,
             prose,
+            early,
         } = turn_reply;
         if ctx.cancel.is_cancelled() {
             return RunOutcome::Finished(finish(status, "Paused"));
@@ -883,7 +884,28 @@ pub async fn run_planner(
         if !state.last_turn.is_empty() && identical >= STREAK_WARN {
             feedback.push_str("You repeated the same action; try a different approach.\n");
         }
-        match dispatch_lines(&ctx, state, lines, seq_before, on_event).await {
+        // Never replay a streamed command or tap coordinates from before navigation.
+        // Only a spoken summary may follow it without another observation.
+        let outcome = match early {
+            None => dispatch_lines(&ctx, state, lines, seq_before, on_event).await,
+            Some(TurnResult::Continue { completed, issues })
+                if issues.is_empty()
+                    && !completed.is_empty()
+                    && lines.len() > 1
+                    && lines.iter().skip(1).all(|line| {
+                        matches!(
+                            parse_command_line(line, ctx.width, ctx.height, CoordSpace::Pixels),
+                            Ok(Some(AssistantCmd::Done { .. } | AssistantCmd::Say { .. }))
+                        )
+                    }) =>
+            {
+                task_actions.extend(completed);
+                let tail = lines.into_iter().skip(1).collect();
+                dispatch_lines(&ctx, state, tail, seq_before, on_event).await
+            }
+            Some(result) => result,
+        };
+        match outcome {
             TurnResult::Done(summary) => {
                 let recorded = if task_actions.is_empty() {
                     summary
@@ -963,11 +985,29 @@ struct TurnReply {
     lines: Vec<String>,
     reply_len: usize,
     prose: String,
+    early: Option<TurnResult>,
+}
+
+fn early_navigation(ctx: &PlannerContext<'_>, line: &str) -> bool {
+    if ctx.mode != AssistantMode::Act || ctx.cancel.is_cancelled() {
+        return false;
+    }
+    match parse_command_line(line, ctx.width, ctx.height, CoordSpace::Pixels) {
+        Ok(Some(AssistantCmd::Scroll { .. })) => true,
+        Ok(Some(AssistantCmd::Open { target })) => {
+            !target.is_empty()
+                && target.len() <= 48
+                && target.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ')
+        }
+        _ => false,
+    }
 }
 
 /// Stream one model reply, accumulating lines safely with explicit bounds.
 async fn stream_turn(
     ctx: &PlannerContext<'_>,
+    state: &mut PlannerState,
+    turn: u32,
     prompt: PlannerPrompt,
     frame: Option<ScreenFrame>,
     on_event: &mut (dyn FnMut(PlannerEvent) + Send),
@@ -977,7 +1017,10 @@ async fn stream_turn(
     let mut spoken = String::new();
     let mut collected: Vec<String> = Vec::new();
     let mut overflowed = false;
+    let mut early = None;
     let stream_result = {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut first = Some(tx);
         let mut on_delta = |chunk: &str| {
             if overflowed {
                 return;
@@ -993,13 +1036,35 @@ async fn stream_turn(
                     overflowed = true;
                     break;
                 }
+                if let Some(tx) = first.take() {
+                    let _ = tx.send(line.clone());
+                }
                 collected.push(line);
             }
         };
-        ctx.model
-            .stream_structured(prompt, frame, &mut on_delta)
-            .await
+        let stream = ctx.model.stream_structured(prompt, frame, &mut on_delta);
+        tokio::pin!(stream);
+        tokio::select! {
+            biased;
+            // Buffered or already failed responses follow the original whole-turn path.
+            result = &mut stream => result,
+            Ok(line) = rx, if turn == 1 => {
+                if early_navigation(ctx, &line) {
+                    let seq = ctx.device.frame_seq();
+                    let navigate = dispatch_lines(ctx, state, vec![line], seq, on_event);
+                    let (result, outcome) = tokio::join!(stream, navigate);
+                    early = Some(outcome);
+                    result
+                } else {
+                    stream.await
+                }
+            }
+        }
     };
+    if early.is_some() && stream_result.is_err() {
+        // Do not retry an image request after it already led to an action.
+        return Err("Reply interrupted after navigation. Check the screen before retrying.".into());
+    }
     if overflowed {
         return Err(format!(
             "Model reply exceeded safety limit ({MAX_REPLY_LINES} lines / {MAX_REPLY_CHARS} bytes)"
@@ -1027,6 +1092,7 @@ async fn stream_turn(
         lines: collected,
         reply_len,
         prose: reply,
+        early,
     })
 }
 
@@ -1540,7 +1606,7 @@ mod tests {
     async fn run(
         mode: AssistantMode,
         device: &MockDevice,
-        model: &MockModel,
+        model: &dyn PlannerModel,
     ) -> (Vec<PlannerEvent>, AssistantStatus) {
         let cancel = CancellationToken::new();
         let ctx = PlannerContext {
@@ -1569,6 +1635,41 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    struct StreamingNavigation<'a>(&'a MockDevice, &'static str);
+
+    impl PlannerModel for StreamingNavigation<'_> {
+        fn stream<'a>(
+            &'a self,
+            _: String,
+            on_delta: &'a mut (dyn FnMut(&str) + Send),
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                on_delta("open You");
+                tokio::task::yield_now().await;
+                assert!(self.0.executed().is_empty());
+                on_delta("Tube\n");
+                tokio::task::yield_now().await;
+                assert_eq!(self.0.executed(), ["open YouTube"]);
+                if self.1.is_empty() {
+                    return Err("400 Bad Request: image input is not supported".into());
+                }
+                on_delta(self.1);
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_navigation_overlaps_generation_and_never_replays() {
+        for (tail, expected) in [("done \"Opened\"\n", "Done"), ("", "Error")] {
+            let device = MockDevice::new(Vec::new());
+            let model = StreamingNavigation(&device, tail);
+            let (_, status) = run(AssistantMode::Act, &device, &model).await;
+            assert_eq!(status.label, expected);
+            assert_eq!(device.executed(), ["open YouTube"]);
+        }
     }
 
     #[tokio::test]

@@ -60,15 +60,33 @@ pub enum AssistantWorkerEvent {
         epoch: tokio_util::sync::CancellationToken,
         event: Box<AssistantWorkerEvent>,
     },
-    Pack { busy: bool, note: String },
-    SpeechText { run_id: u64, text: String, done: bool },
-    SpeechStatus { run_id: u64, text: String },
+    Pack {
+        busy: bool,
+        note: String,
+    },
+    SpeechText {
+        run_id: u64,
+        text: String,
+        done: bool,
+    },
+    SpeechStatus {
+        run_id: u64,
+        text: String,
+    },
     /// Background initialization finished and the backend is ready.
-    Initialized { run_id: u64 },
+    Initialized {
+        run_id: u64,
+    },
     /// Background initialization failed before the run could accept tasks.
-    InitFailed { run_id: u64, error: String },
+    InitFailed {
+        run_id: u64,
+        error: String,
+    },
     /// A queued task started executing.
-    TaskStarted { run_id: u64, task_id: u64 },
+    TaskStarted {
+        run_id: u64,
+        task_id: u64,
+    },
     /// One user-visible reply line from the assistant or system.
     Reply {
         run_id: u64,
@@ -89,7 +107,10 @@ pub enum AssistantWorkerEvent {
         error: String,
     },
     /// An unrecoverable session error that ends the run.
-    FatalError { run_id: u64, error: String },
+    FatalError {
+        run_id: u64,
+        error: String,
+    },
     /// A task finished; `keeps_ready` distinguishes staying alive from stopping.
     TaskCompleted {
         run_id: u64,
@@ -114,13 +135,23 @@ pub enum AssistantWorkerEvent {
         items: Vec<mesa_proto::AssistantDrawItem>,
     },
     /// Planner push-to-talk transcription completed.
-    VoiceTranscribed { run_id: u64, text: String },
+    VoiceTranscribed {
+        run_id: u64,
+        text: String,
+    },
     /// Planner push-to-talk transcription failed or produced no usable speech.
-    VoiceFailed { run_id: u64, reason: String },
+    VoiceFailed {
+        run_id: u64,
+        reason: String,
+    },
     /// Safety timeout when Android TTS did not emit `tts_done` in time.
-    TtsTimeout { run_id: u64 },
+    TtsTimeout {
+        run_id: u64,
+    },
     /// The worker task exited (never overwrites an already published result).
-    WorkerExited { run_id: u64 },
+    WorkerExited {
+        run_id: u64,
+    },
 }
 
 impl AssistantWorkerEvent {

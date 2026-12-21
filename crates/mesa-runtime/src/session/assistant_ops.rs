@@ -322,11 +322,13 @@ impl AssistantActor {
         };
         tx.try_send(run.playback.queued(trimmed.to_owned()))
             .map_err(|err| match err {
-            mpsc::error::TrySendError::Full(_) => {
-                "Task queue is full; wait for the current task to finish"
-            }
-            mpsc::error::TrySendError::Closed(_) => "Assistant worker is no longer accepting tasks",
-        })
+                mpsc::error::TrySendError::Full(_) => {
+                    "Task queue is full; wait for the current task to finish"
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    "Assistant worker is no longer accepting tasks"
+                }
+            })
     }
 
     /// Authoritative state transition updating both lifecycle enum and wire status.
@@ -557,7 +559,7 @@ impl AssistantActor {
         if !approved {
             self.denial_latch = true;
             self.speech = None;
-        self.voice_continuous = false;
+            self.voice_continuous = false;
             self.tts_speaking = false;
             self.mic = false;
             self.capture = None;

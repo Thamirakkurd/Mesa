@@ -596,9 +596,20 @@ jobs:
             echo "mesa-version-name: $MESA_VERSION_NAME"
             echo "commit: $GITHUB_SHA"
             echo
+            if [[ "$ASSISTANT_RELEASE" == true ]]; then
+              echo "### Mesa Assistant"
+              echo
+              echo "- For live English dictation, choose Planner and open Voice & safety → Download English. Qualcomm acceleration is optional and falls back to CPU."
+              echo "- Say “wait”, “continue”, “faster” or “actually…” to steer a task. Say “stop” to end the run."
+              echo "- Use a downloaded GGUF for local planning. Other supported providers request reduced reasoning when available. Normal chats keep their settings."
+              echo "- Updated menu transitions, clearer text and voice download controls."
+              echo
+              echo "This build was checked in CI. Phone-specific GPU and NPU speed still needs device testing."
+              echo
+            fi
             PREV="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)"
             if [[ -n "$PREV" ]]; then
-              git log --oneline "$PREV..$GITHUB_SHA" | head -n 30
+              git log --oneline -n 30 "$PREV..$GITHUB_SHA"
             else
               git log --oneline -n 30 "$GITHUB_SHA"
             fi

@@ -12,8 +12,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::{packs, voice, AssistantWorkerEvent as Event};
 
+struct Frame {
+    pcm: Vec<u8>,
+    protected: bool,
+}
+
 pub struct Microphone {
-    input: mpsc::Sender<Vec<u8>>,
+    input: mpsc::Sender<Frame>,
     stop: CancellationToken,
 }
 
@@ -24,8 +29,8 @@ impl Drop for Microphone {
 }
 
 impl Microphone {
-    pub fn feed(&self, audio: Vec<u8>) -> bool {
-        self.input.try_send(audio).is_ok()
+    pub fn feed(&self, pcm: Vec<u8>, protected: bool) -> bool {
+        self.input.try_send(Frame { pcm, protected }).is_ok()
     }
 
     pub fn open(
@@ -34,7 +39,8 @@ impl Microphone {
         output: mpsc::Sender<Event>,
         run: &CancellationToken,
     ) -> Self {
-        let (input, mut frames) = mpsc::channel(400);
+        // Bound startup audio and avoid an overflow while a slow DSP initializes.
+        let (input, mut frames) = mpsc::channel(800);
         let stop = run.child_token();
         let cancel = stop.clone();
         tokio::spawn(async move {
@@ -51,7 +57,8 @@ impl Microphone {
                     }
                     // Never execute an utterance split across two engines.
                     while frames.try_recv().is_ok() {}
-                    tx.status("NPU unavailable. Switching to CPU. Please repeat.").await;
+                    tx.status("NPU unavailable. Switching to CPU. Please repeat.")
+                        .await;
                 }
                 if let Err(reason) = session(&data, false, &mut frames, &tx).await {
                     tx.send(Event::VoiceFailed { run_id, reason }).await;
@@ -105,7 +112,7 @@ async fn read(reader: &mut ChildStdout) -> Result<(u8, String), String> {
 async fn session(
     data: &Path,
     npu: bool,
-    frames: &mut mpsc::Receiver<Vec<u8>>,
+    frames: &mut mpsc::Receiver<Frame>,
     tx: &Reporter,
 ) -> Result<(), String> {
     let worker = crate::local_llm::speech_binary().ok_or("Missing speech engine")?;
@@ -115,8 +122,17 @@ async fn session(
     command.env_clear().env("LD_LIBRARY_PATH", lib);
     if npu {
         command
-            .env("LD_LIBRARY_PATH", format!("{}:{}", lib.display(), dir.display()))
-            .env("ADSP_LIBRARY_PATH", format!("{};/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp", dir.display()));
+            .env(
+                "LD_LIBRARY_PATH",
+                format!("{}:{}", lib.display(), dir.display()),
+            )
+            .env(
+                "ADSP_LIBRARY_PATH",
+                format!(
+                    "{};/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp",
+                    dir.display()
+                ),
+            );
     }
     let mut child = command
         .arg(&dir)
@@ -135,37 +151,63 @@ async fn session(
     if kind != b'R' {
         return Err("English recognizer failed to start".into());
     }
-    tx.status(if npu { "English · NPU" } else { "English · CPU" }).await;
+    tx.status(if npu {
+        "English · NPU"
+    } else {
+        "English · CPU"
+    })
+    .await;
     let mut voice = Endpoint::default();
-    let mut outstanding = 0u32;
+    let mut deadlines: VecDeque<(tokio::time::Instant, bool)> = VecDeque::new();
     let mut partial = String::new();
     loop {
         // Preserve the partially-read frame when another audio chunk arrives.
         let result = read(&mut reader);
         tokio::pin!(result);
         let (kind, text) = loop {
+            let deadline = deadlines.front().map(|d| d.0).unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
                 biased;
+                () = tokio::time::sleep_until(deadline), if !deadlines.is_empty() => {
+                    return Err("Speech engine timed out".into());
+                }
                 message = &mut result => break message?,
                 pcm = frames.recv() => {
-                    let Some(pcm) = pcm else { return Ok(()) };
-                    if voice.push(&mut writer, pcm, &partial).await? {
-                        outstanding += 1;
+                    let Some(frame) = pcm else { return Ok(()) };
+                    let limit = Duration::from_secs(4);
+                    let push = voice.push(&mut writer, frame, &partial);
+                    if tokio::time::timeout(limit, push).await.map_err(|_| "Speech input stalled")?? {
+                        let protected = std::mem::take(&mut voice.protected);
+                        deadlines.push_back((tokio::time::Instant::now() + limit, protected));
                         partial.clear();
                     }
-                }
-                () = tokio::time::sleep(Duration::from_secs(4)), if outstanding > 0 => {
-                    return Err("Speech engine timed out".into());
                 }
             }
         };
         if kind == b'F' {
-            outstanding = outstanding.saturating_sub(1);
+            // Check capture time too. Playback may have ended by the time
+            // the engine finalizes an echo or a confirmation dialog closes.
+            let (_, protected) = deadlines.pop_front().ok_or("Unexpected final speech result")?;
+            let text = if protected && !voice::is_spoken_stop(&text) {
+                String::new()
+            } else {
+                text
+            };
             partial.clear();
-            tx.send(Event::SpeechText { run_id: tx.run_id, text, done: true }).await;
-        } else if kind == b'P' && outstanding == 0 {
+            tx.send(Event::SpeechText {
+                run_id: tx.run_id,
+                text,
+                done: true,
+            })
+            .await;
+        } else if kind == b'P' && deadlines.is_empty() && !voice.protected {
             partial.clone_from(&text);
-            tx.send(Event::SpeechText { run_id: tx.run_id, text, done: false }).await;
+            tx.send(Event::SpeechText {
+                run_id: tx.run_id,
+                text,
+                done: false,
+            })
+            .await;
         }
     }
 }
@@ -175,13 +217,22 @@ struct Endpoint {
     lead: VecDeque<Vec<u8>>,
     active: usize,
     silence: usize,
+    protected: bool,
 }
 
 fn trailing_ms(partial: &str) -> usize {
-    let trimmed = partial.trim_end_matches(['.', '!', '?', ',']).to_ascii_lowercase();
-    if matches!(trimmed.as_str(), "stop" | "pause" | "wait" | "go back" | "scroll down" | "scroll up" | "faster" | "continue") {
+    let trimmed = partial
+        .trim_end_matches(['.', '!', '?', ','])
+        .to_ascii_lowercase();
+    if matches!(
+        trimmed.as_str(),
+        "stop" | "pause" | "wait" | "go back" | "scroll down" | "scroll up" | "faster" | "continue"
+    ) {
         220
-    } else if matches!(trimmed.split_whitespace().next_back(), Some("and" | "for" | "to" | "the" | "actually" | "open" | "search")) {
+    } else if matches!(
+        trimmed.split_whitespace().next_back(),
+        Some("and" | "for" | "to" | "the" | "actually" | "open" | "search")
+    ) {
         780
     } else {
         380
@@ -189,13 +240,22 @@ fn trailing_ms(partial: &str) -> usize {
 }
 
 async fn write_pcm(writer: &mut ChildStdin, pcm: &[u8]) -> Result<(), String> {
-    writer.write_u32_le((pcm.len() / 2) as u32).await.map_err(failure)?;
+    writer
+        .write_u32_le((pcm.len() / 2) as u32)
+        .await
+        .map_err(failure)?;
     writer.write_all(pcm).await.map_err(failure)
 }
 
 impl Endpoint {
-    async fn push(&mut self, writer: &mut ChildStdin, pcm: Vec<u8>, partial: &str) -> Result<bool, String> {
-        if pcm.is_empty() || pcm.len() > 32000 || pcm.len() % 2 != 0 {
+    async fn push(
+        &mut self,
+        writer: &mut ChildStdin,
+        frame: Frame,
+        partial: &str,
+    ) -> Result<bool, String> {
+        let Frame { pcm, protected } = frame;
+        if pcm.is_empty() || pcm.len() > 32000 || !pcm.len().is_multiple_of(2) {
             return Err("Invalid microphone frame".into());
         }
         let voiced = voice::is_voiced_pcm16(&pcm);
@@ -207,6 +267,7 @@ impl Endpoint {
             }
             return Ok(false);
         }
+        self.protected |= protected && voiced;
         while let Some(lead) = self.lead.pop_front() {
             write_pcm(writer, &lead).await?;
         }

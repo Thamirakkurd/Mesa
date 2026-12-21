@@ -56,8 +56,7 @@ impl ProviderPlannerModel {
         self
     }
 
-    /// Attach the local GGUF worker so every turn verifies
-    /// `llama-server` health and transparently restarts it if Android killed it.
+    /// Acquire the native GGUF worker for each turn, restarting it if Android killed it.
     pub fn with_local_llm(mut self, ensure: Option<crate::local_llm::LocalLlmEnsure>) -> Self {
         self.local_llm = ensure;
         self
@@ -96,7 +95,7 @@ impl ProviderPlannerModel {
             apply_gateway_headers(&mut spec, &request);
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
-            super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
+            let mut tuned = super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
             let mut source = if local {
                 let engine = self
                     .local_llm
@@ -109,21 +108,28 @@ impl ProviderPlannerModel {
                 };
                 ProviderStream::Local(stream)
             } else {
-                let mut builder = self.client.post(&spec.url).json(&spec.body);
-                for (name, value) in &spec.headers {
-                    builder = builder.header(name, value);
-                }
-                let response = tokio::select! {
-                    biased;
-                    _ = self.cancel.cancelled() => return Err("Planner stopped".to_owned()),
-                    res = builder.send() => res.map_err(|err| format!("planner request failed: {err}"))?,
-                };
-                if !response.status().is_success() {
+                let response = loop {
+                    let mut builder = self.client.post(&spec.url).json(&spec.body);
+                    for (name, value) in &spec.headers {
+                        builder = builder.header(name, value);
+                    }
+                    let response = tokio::select! {
+                        biased;
+                        _ = self.cancel.cancelled() => return Err("Planner stopped".to_owned()),
+                        res = builder.send() => res.map_err(|err| format!("planner request failed: {err}"))?,
+                    };
                     let status = response.status();
+                    if status.is_success() {
+                        break response;
+                    }
                     let bytes = response.bytes().await.unwrap_or_default();
                     let raw = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+                    if tuned && super::speed::remove_rejected(&mut spec.body, status.as_u16(), &raw) {
+                        tuned = false;
+                        continue;
+                    }
                     return Err(classify_http_error(status, &raw, &self.request.api_key));
-                }
+                };
                 ProviderStream::Remote(ReqwestByteStream::new(response))
             };
             let mut parser = self.adapter.parser();

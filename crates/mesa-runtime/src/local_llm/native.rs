@@ -231,7 +231,14 @@ async fn start(config: &EnsureRequest, safe: bool) -> Result<(Worker, String), S
 
 impl LocalLlmEnsure {
     async fn acquire(&self) -> Result<Lease<Option<Worker>>, String> {
-        let mut guard = self.service.worker.clone().lock_owned().await;
+        let guard = self.service.worker.clone().lock_owned().await;
+        self.load(guard).await
+    }
+
+    async fn load(
+        &self,
+        mut guard: Lease<Option<Worker>>,
+    ) -> Result<Lease<Option<Worker>>, String> {
         if let Some(worker) = guard.as_mut() {
             if worker.config == self.request && matches!(worker.process.try_wait(), Ok(None)) {
                 self.service.touch();
@@ -275,6 +282,27 @@ impl LocalLlmEnsure {
                 Err(err)
             }
         }
+    }
+
+    pub fn prewarm(&self, cancel: CancellationToken) {
+        let engine = Self {
+            service: self.service.clone(),
+            request: self.request.clone(),
+        };
+        tokio::spawn(async move {
+            // Do not evict another chat's warm model or queue behind a busy turn.
+            let Ok(guard) = engine.service.worker.clone().try_lock_owned() else {
+                return;
+            };
+            if guard.is_some() {
+                return;
+            }
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {}
+                _ = engine.load(guard) => {}
+            }
+        });
     }
 
     pub async fn ensure(&self) -> Result<(), String> {
@@ -394,7 +422,12 @@ impl<S: ChunkSource + Send> ChunkSource for ProviderStream<'_, S> {
             );
         }
         if frame.as_slice() == b"data: [DONE]\n\n" {
-            if !reader.recv().await.ok_or("Missing local stream terminator")?.is_empty() {
+            if !reader
+                .recv()
+                .await
+                .ok_or("Missing local stream terminator")?
+                .is_empty()
+            {
                 return Err("Invalid local stream terminator".to_owned());
             }
             stream.completed = true;

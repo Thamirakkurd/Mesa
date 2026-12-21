@@ -10,7 +10,8 @@ use tokio::sync::mpsc::Sender;
 use super::AssistantWorkerEvent;
 
 const ROOT: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
-const CPU: &str = "asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2";
+const CPU: &str =
+    "asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2";
 const QNN: &str = "asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-160s-android-aarch64.tar.bz2";
 const LIBS: &str = "asr-models-qnn/qnn-libs-2.40.0.251030.tar.bz2";
 const CPU_HASH: &str = "0ae73a41cd51599dc7cac9ac083d9d35de53d762ca45923505fde47a3751814b";
@@ -164,9 +165,15 @@ pub async fn change(
             return Err("Remove the NPU pack before the CPU fallback.".into());
         }
         if final_dir.exists() {
-            tokio::fs::remove_dir_all(&final_dir).await.map_err(io_error)?;
+            tokio::fs::remove_dir_all(&final_dir)
+                .await
+                .map_err(io_error)?;
         }
-        for hash in if npu { &[QNN_HASH, LIBS_HASH][..] } else { &[CPU_HASH][..] } {
+        for hash in if npu {
+            &[QNN_HASH, LIBS_HASH][..]
+        } else {
+            &[CPU_HASH][..]
+        } {
             let path = stage.with_file_name(format!("{hash}.part"));
             let _ = tokio::fs::remove_file(path).await;
         }
@@ -186,14 +193,23 @@ pub async fn change(
         download(&stage, CPU, CPU_HASH, "English speech", &tx).await?;
     }
     let files: &[&str] = if npu {
-        &["libencoder.so", "libdecoder.so", "libjoiner.so", "libQnnHtp.so"]
+        &[
+            "libencoder.so",
+            "libdecoder.so",
+            "libjoiner.so",
+            "libQnnHtp.so",
+        ]
     } else {
         &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx"]
     };
     if !stage.join("tokens.txt").is_file() || files.iter().any(|f| !stage.join(f).is_file()) {
         return Err("Incomplete speech download. Please retry.".into());
     }
-    tokio::fs::write(stage.join("ready"), b"160ms").await.map_err(io_error)?;
-    tokio::fs::rename(stage, final_dir).await.map_err(io_error)?;
+    tokio::fs::write(stage.join("ready"), b"160ms")
+        .await
+        .map_err(io_error)?;
+    tokio::fs::rename(stage, final_dir)
+        .await
+        .map_err(io_error)?;
     Ok("English speech ready. Turn on the Assistant microphone.".into())
 }

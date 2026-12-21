@@ -24,9 +24,16 @@ pub fn parse(text: &str) -> Option<Control> {
         "wait" | "hold on" | "pause" | "pause task" => Some(Control::Pause),
         "resume" | "continue" | "carry on" => Some(Control::Resume),
         "faster" | "go faster" | "speed up" => Some(Control::Faster),
-        _ if ["actually ", "actually, ", "no, ", "no actually ", "instead, "]
-            .iter()
-            .any(|prefix| text.starts_with(*prefix)) =>
+        _ if [
+            "actually ",
+            "actually, ",
+            "no, ",
+            "no actually ",
+            "no actually, ",
+            "instead, ",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(*prefix)) =>
         {
             Some(Control::Correct)
         }
@@ -106,6 +113,7 @@ mod tests {
         assert_eq!(parse("Wait."), Some(Control::Pause));
         assert_eq!(parse("Go faster!"), Some(Control::Faster));
         assert_eq!(parse("Actually, select the second"), Some(Control::Correct));
+        assert_eq!(parse("No actually, go home."), Some(Control::Correct));
         assert_eq!(parse("type stop"), None);
         assert_eq!(parse("continue reading this"), None);
         assert_eq!(parse("wait for a bus"), None);

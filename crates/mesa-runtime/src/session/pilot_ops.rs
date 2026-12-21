@@ -127,7 +127,8 @@ impl Session {
     /// needed` on the dock, never as a false `Listening`.
     async fn start_planner_voice(&mut self) {
         if self.assistant.speech_busy {
-            self.report_voice_error("English speech is installing. Retry when ready.").await;
+            self.report_voice_error("English speech is installing. Retry when ready.")
+                .await;
             return;
         }
         if !self.assistant.is_running() {

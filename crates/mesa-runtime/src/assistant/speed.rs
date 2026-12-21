@@ -3,22 +3,22 @@ use serde_json::{json, Value};
 
 /// Do not send guessed vendor fields to a compatible endpoint. In particular,
 /// omitting reasoning_effort is not the same as asking for no reasoning.
-pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) {
+pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) -> bool {
     let name = name.trim_start_matches("models/").to_ascii_lowercase();
     if local {
         body["max_tokens"] = json!(160);
         // llama.cpp passes this to the GGUF's embedded Jinja template.
         body["chat_template_kwargs"] = json!({"enable_thinking": false});
-        return;
+        return true;
     }
     let Ok(endpoint) = reqwest::Url::parse(url) else {
-        return;
+        return false;
     };
     let host = endpoint.host_str().unwrap_or_default();
     match host {
         "api.openai.com" => {
             let effort = if name.contains("pro") || name.contains("chat") {
-                return;
+                return false;
             } else if name.starts_with("gpt-6")
                 || name.contains("codex")
                 || name.starts_with("o3")
@@ -30,7 +30,7 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) {
             } else if name.starts_with("gpt-5") {
                 "minimal"
             } else {
-                return;
+                return false;
             };
             body["reasoning_effort"] = json!(effort);
         }
@@ -49,7 +49,7 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) {
             } else if name.starts_with("gemini-3") || name.starts_with("gemini-4") {
                 json!({"thinkingLevel": "low"})
             } else {
-                return;
+                return false;
             };
             body["generationConfig"]["thinkingConfig"] = config;
         }
@@ -65,6 +65,8 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) {
                 || name.starts_with("claude-3-7")
             {
                 body["thinking"] = json!({"type":"disabled"});
+            } else {
+                return false;
             }
         }
         "api.deepseek.com" if name.starts_with("deepseek-v4") => {
@@ -73,8 +75,37 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) {
         "openrouter.ai" if name.starts_with("openai/gpt-5.") && !name.contains("pro") => {
             body["reasoning"] = json!({"effort":"none"});
         }
-        _ => {}
+        _ => return false,
     }
+    true
+}
+
+/// Only retry a rejected optional parameter, before a stream has started.
+/// No retries for authentication, rate limits, network loss or model actions.
+pub(super) fn remove_rejected(body: &mut Value, status: u16, message: &str) -> bool {
+    if !matches!(status, 400 | 422) {
+        return false;
+    }
+    let message = message.to_ascii_lowercase();
+    if !["reasoning", "thinking", "effort", "output_config"]
+        .iter()
+        .any(|name| message.contains(name))
+    {
+        return false;
+    }
+    let Some(fields) = body.as_object_mut() else {
+        return false;
+    };
+    for key in ["thinking", "reasoning", "reasoning_effort", "output_config"] {
+        if fields.remove(key).is_some() {
+            return true;
+        }
+    }
+    fields
+        .get_mut("generationConfig")
+        .and_then(Value::as_object_mut)
+        .and_then(|config| config.remove("thinkingConfig"))
+        .is_some()
 }
 
 #[cfg(test)]
@@ -100,14 +131,30 @@ mod tests {
     }
 
     #[test]
+    fn rejected_effort_falls_back_once_and_preserves_the_request() {
+        let mut body = json!({"messages":[],"stream":true});
+        assert!(tune(&mut body, "https://api.openai.com", "gpt-5.4", false));
+        let err = "Unsupported reasoning_effort";
+        assert!(!remove_rejected(&mut body, 429, err));
+        assert!(!remove_rejected(&mut body, 400, "Invalid image"));
+        assert!(remove_rejected(&mut body, 400, err));
+        assert!(!remove_rejected(&mut body, 400, err));
+        assert_eq!(body, json!({"messages":[],"stream":true}));
+    }
+
+    #[test]
     fn gemini_minimum_preserves_other_generation_options() {
-        let mut body = json!({"generationConfig":{"temperature":0,"thinkingConfig":{"includeThoughts":true}}});
+        let mut body =
+            json!({"generationConfig":{"temperature":0,"thinkingConfig":{"includeThoughts":true}}});
         let url = "https://generativelanguage.googleapis.com";
         tune(&mut body, url, "gemini-3-flash-preview", false);
         let config = &body["generationConfig"];
         assert_eq!(config["temperature"], 0);
         assert_eq!(config["thinkingConfig"], json!({"thinkingLevel":"minimal"}));
         tune(&mut body, url, "gemini-2.5-flash", false);
-        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0);
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            0
+        );
     }
 }
