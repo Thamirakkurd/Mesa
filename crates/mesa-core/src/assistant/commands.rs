@@ -461,7 +461,10 @@ mod tests {
 
     #[test]
     fn bare_numbers_name_elements_but_quoted_text_never_does() {
-        assert_eq!(parse("tap 12"), Some(AssistantCmd::TapElement { index: 12 }));
+        assert_eq!(
+            parse("tap 12"),
+            Some(AssistantCmd::TapElement { index: 12 })
+        );
         for line in ["type 7 \"hi you\"", "type #7 \"hi you\""] {
             assert_eq!(
                 parse(line),

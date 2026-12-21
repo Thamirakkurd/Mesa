@@ -319,9 +319,7 @@ impl Grounder {
         self.elements
             .iter()
             .filter(|el| el.clickable || el.password || !el.labels().is_empty())
-            .filter(|el| {
-                (el.cx - x).abs() * 2 <= el.width && (el.cy - y).abs() * 2 <= el.height
-            })
+            .filter(|el| (el.cx - x).abs() * 2 <= el.width && (el.cy - y).abs() * 2 <= el.height)
             .min_by_key(|el| i64::from(el.width) * i64::from(el.height))
     }
 
