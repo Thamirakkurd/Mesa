@@ -42,6 +42,8 @@
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/preview_network_security"
         android:theme="@style/Theme.Mesa">
+        <!-- Optional Qualcomm FastRPC bridge for the English speech worker. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <activity
             android:name=".MainActivity"
