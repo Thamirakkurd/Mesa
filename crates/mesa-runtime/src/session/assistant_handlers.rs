@@ -52,6 +52,11 @@ impl From<AgentAction> for LiveAction {
     }
 }
 
+/// Longest a start waits to learn the size of the screen.
+const SCREEN_SIZE_WAIT: std::time::Duration = std::time::Duration::from_millis(700);
+/// Taken when the size is not known in time.
+const USUAL_SCREEN: (i32, i32) = (1080, 2400);
+
 struct PreparedPlanner {
     model: Box<dyn crate::assistant::planner::PlannerModel>,
     width: i32,

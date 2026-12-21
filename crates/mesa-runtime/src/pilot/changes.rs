@@ -75,8 +75,8 @@ impl ScreenChanges {
     pub async fn settle(&self, mark: u64, wait: Settle) -> bool {
         let started = Instant::now();
         let mut latest = self.latest.subscribe();
-        let first = timeout(wait.first, latest.wait_for(|now| now.count > mark)).await;
-        if !matches!(first, Ok(Ok(_))) {
+        let first = latest.wait_for(|now| now.count > mark);
+        if !matches!(timeout(wait.first, first).await, Ok(Ok(_))) {
             return false;
         }
         loop {

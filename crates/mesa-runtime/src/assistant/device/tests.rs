@@ -305,3 +305,11 @@ async fn open_shortcut_and_explicit_intent_run_am_start() {
         "{calls:?}"
     );
 }
+
+#[test]
+fn the_screen_is_as_big_as_what_is_on_it() {
+    let mut button = element("android.widget.Button", "Send");
+    button.bounds = (900, 2100, 1080, 2400);
+    assert_eq!(size_of(&nodes(&[button])), (1080, 2400));
+    assert_eq!(size_of(&[]), (0, 0));
+}
