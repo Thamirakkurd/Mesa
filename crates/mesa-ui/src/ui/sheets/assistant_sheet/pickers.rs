@@ -43,7 +43,9 @@ pub(super) fn capture_label(source: AssistantCaptureSource) -> &'static str {
 fn capture_hint(source: AssistantCaptureSource) -> &'static str {
     match source {
         AssistantCaptureSource::Shizuku => "Keep a live view while Assistant runs with Shizuku.",
-        AssistantCaptureSource::MediaProjection => "Share live frames with Android permission. Stopping sharing ends the session.",
+        AssistantCaptureSource::MediaProjection => {
+            "Share live frames with Android permission. Stopping sharing ends the session."
+        }
     }
 }
 
@@ -106,6 +108,11 @@ fn VisionSettings(app: Signal<AppModel>) -> Element {
     let valid = chosen != lens
         && files.iter().any(|entry| entry.name == chosen)
         && files.iter().any(|entry| entry.name == lens);
+    let has_model = files.iter().any(|f| f.name == mesa_proto::READER_MODEL);
+    let has_projector = files.iter().any(|f| f.name == mesa_proto::READER_PROJECTOR);
+    let installed = has_model && has_projector;
+    let default_pair = settings.screen_model == mesa_proto::READER_MODEL
+        && settings.screen_projector == mesa_proto::READER_PROJECTOR;
     let paired = !settings.screen_model.is_empty();
     let saved = chosen == settings.screen_model && lens == settings.screen_projector;
     use_effect(move || bridge::send_body(ClientBody::LocalLlmRefresh));
@@ -126,7 +133,38 @@ fn VisionSettings(app: Signal<AppModel>) -> Element {
                 }
             }
             strong { "On-device vision" }
-            p { "Import a vision GGUF and its matching mmproj file. Select the same vision model in Planner for direct image input. Other text models use it as a local reader." }
+            p { "Use SmolVLM to describe images for text models, or import a vision GGUF and its matching projector. Select the paired vision model as Planner to see images directly." }
+            if model.local_llm.downloading {
+                p { role: "status", "Downloading · {model.local_llm.progress}%" }
+            } else if !installed {
+                button {
+                    class: "btn primary",
+                    disabled: locked,
+                    onclick: move |_| bridge::send_body(ClientBody::LocalLlmDownload {
+                        url: mesa_proto::reader_url(has_model),
+                    }),
+                    if !has_model { "Download SmolVLM · 437 MB" }
+                    else { "Download projector · 109 MB" }
+                }
+                p { class: "assistant-caption", "Two files from Hugging Face, 546 MB in total. Downloads can resume." }
+            } else if !default_pair {
+                button {
+                    class: "btn primary",
+                    disabled: locked,
+                    onclick: move |_| {
+                        reader.set(mesa_proto::READER_MODEL.to_owned());
+                        projector.set(mesa_proto::READER_PROJECTOR.to_owned());
+                        update_settings(app, |s| {
+                            s.screen_model = mesa_proto::READER_MODEL.to_owned();
+                            s.screen_projector = mesa_proto::READER_PROJECTOR.to_owned();
+                        });
+                    },
+                    "Use SmolVLM"
+                }
+            }
+            if !model.local_llm.downloading && !model.local_llm.message.is_empty() {
+                p { role: "status", "{model.local_llm.message}" }
+            }
             button {
                 class: "btn ghost",
                 disabled: locked,
@@ -143,7 +181,7 @@ fn VisionSettings(app: Signal<AppModel>) -> Element {
                     value: "{chosen}",
                     onchange: move |event| reader.set(event.value()),
                     option { value: "", "Choose a model" }
-                    for file in files.iter() {
+                    for file in files.iter().filter(|f| !mesa_proto::is_vision_projector(&f.name)) {
                         option { key: "v-{file.name}", value: "{file.name}", "{file.name}" }
                     }
                 }

@@ -224,13 +224,16 @@ pub fn build_status(
 ) -> LocalLlmStatus {
     let models = models::scan_models(&host_models_dir(launcher, data_dir));
     let running_model = service.running_model();
+    let mut selectable = models
+        .iter()
+        .filter(|entry| !mesa_proto::is_vision_projector(&entry.name));
     let model = if !running_model.is_empty() {
         running_model
-    } else if models.iter().any(|entry| entry.name == settings.model) {
+    } else if selectable.clone().any(|entry| entry.name == settings.model) {
         settings.model.clone()
     } else {
-        models
-            .first()
+        selectable
+            .next()
             .map(|entry| entry.name.clone())
             .unwrap_or_default()
     };

@@ -99,13 +99,15 @@ impl Session {
     /// Synthesized provider entry: enabled (and keyed-ready) only while at
     /// least one model is installed; the catalog is the installed files.
     pub(super) fn local_provider_info(&self, status: &LocalLlmStatus) -> ProviderInfo {
-        let ready = !status.models.is_empty();
+        let catalog_models: Vec<_> = status
+            .models
+            .iter()
+            .filter(|model| !mesa_proto::is_vision_projector(&model.name))
+            .map(|model| model.name.clone())
+            .collect();
+        let ready = !catalog_models.is_empty();
         ProviderInfo {
-            catalog_models: status
-                .models
-                .iter()
-                .map(|model| model.name.clone())
-                .collect(),
+            catalog_models,
             // Readiness flag only: the local runtime has no API key at all.
             has_api_key: ready,
             config: ProviderConfig {
@@ -148,7 +150,10 @@ impl Session {
     /// Resolve the model file a local turn should load: the requested file
     /// when installed, else the persisted selection, else the first model.
     pub(super) fn resolve_local_model(&self, model_id: &str) -> Option<String> {
-        let status = self.local_llm_status(100, "");
+        let mut status = self.local_llm_status(100, "");
+        status
+            .models
+            .retain(|model| !mesa_proto::is_vision_projector(&model.name));
         let installed = |name: &str| status.models.iter().any(|model| model.name == name);
         if let Some(name) = llm_models::sanitize_model_name(model_id) {
             if installed(&name) {

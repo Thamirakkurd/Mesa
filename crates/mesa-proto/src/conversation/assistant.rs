@@ -5,6 +5,25 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Optional small on-device reader, installed through the ordinary GGUF downloader.
+pub const READER_MODEL: &str = "SmolVLM-500M-Instruct-Q8_0.gguf";
+pub const READER_PROJECTOR: &str = "mmproj-SmolVLM-500M-Instruct-Q8_0.gguf";
+
+pub fn reader_url(projector: bool) -> String {
+    let file = if projector {
+        READER_PROJECTOR
+    } else {
+        READER_MODEL
+    };
+    format!("https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/{file}")
+}
+
+/// A projector belongs in the file manager, never in the chat model list.
+pub fn is_vision_projector(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("mmproj") || lower.ends_with(".mmproj.gguf")
+}
+
 /// How much the assistant is allowed to do with the device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AssistantMode {
@@ -333,6 +352,9 @@ mod tests {
         let json = r#"{"mode":"Act","backend":"Planner","live_model":"","capture_source":"Shizuku",
             "spoken_replies":false,"disclosure_accepted":true,"disclosed_providers":["google"]}"#;
         let settings: AssistantSettings = serde_json::from_str(json).expect("legacy json");
+        assert!(settings.screen_model.is_empty());
+        assert!(settings.screen_projector.is_empty());
+        assert!(!settings.describe_only);
         assert!(settings.confirmations, "missing field must default to true");
         assert_eq!(settings.mode, AssistantMode::Act);
     }

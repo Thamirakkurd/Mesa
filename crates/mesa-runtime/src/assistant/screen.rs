@@ -157,7 +157,7 @@ fn color_map(image: DynamicImage) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::assistant::planner::BoxFuture;
     use image::{Rgb, RgbImage};
@@ -186,7 +186,7 @@ mod tests {
         }
     }
 
-    fn sample() -> ScreenFrame {
+    pub(crate) fn sample() -> ScreenFrame {
         let img = RgbImage::from_pixel(400, 800, Rgb([255, 0, 0]));
         let mut jpeg = Vec::new();
         JpegEncoder::new_with_quality(&mut jpeg, 90)
