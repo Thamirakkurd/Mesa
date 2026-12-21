@@ -148,7 +148,9 @@ async fn command(
             command.env("MESA_NPU", "1").env("MESA_CPU_ONLY", "1");
             // The NPU loads its own program from the app's library folder.
             if let Some(dir) = binary.parent() {
-                command.env("ADSP_LIBRARY_PATH", dir);
+                command
+                    .env("GGML_HEXAGON_LIBHTP_DIR", dir)
+                    .env("ADSP_LIBRARY_PATH", dir);
             }
         }
         LocalProcessor::Auto | LocalProcessor::Gpu => {}

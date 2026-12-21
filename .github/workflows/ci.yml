@@ -405,7 +405,6 @@ jobs:
           hash: ${{ hashFiles('scripts/build-compute.sh', 'scripts/patch-engine.sh', 'native/compute/**') }}
           path: .compute-cache
           build: bash scripts/build-compute.sh .compute-cache
-          ndk-version: ${{ env.NDK_VERSION }}
 
       - name: Gate the AI engine
         run: |
@@ -589,12 +588,11 @@ jobs:
           hash: ${{ hashFiles('scripts/build-compute.sh', 'scripts/patch-engine.sh', 'native/compute/**') }}
           path: .compute-cache
           build: bash scripts/build-compute.sh .compute-cache
-          ndk-version: ${{ env.NDK_VERSION }}
 
       - name: Place engines
         run: |
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          cp .speech-cache/*.so .compute-cache/libmesa_compute.so \
+          cp .speech-cache/*.so .compute-cache/*.so \
             android/app/src/main/jniLibs/arm64-v8a/
 
       - name: Record payload sources
