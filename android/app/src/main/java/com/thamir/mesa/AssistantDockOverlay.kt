@@ -98,9 +98,9 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
                 PixelFormat.TRANSLUCENT,
             )
             layout.gravity = Gravity.TOP or Gravity.LEFT
-            // Dock neatly at the top-right edge so it never covers headers.
+            // Dock below the sheet header so it never covers the top-right close button.
             layout.x = (dm.widthPixels - dockWidthPx() - dp(8f)).coerceAtLeast(0)
-            layout.y = dp(96f)
+            layout.y = dp(164f)
             clampToScreen(layout)
             try {
                 wm.addView(orb, layout)

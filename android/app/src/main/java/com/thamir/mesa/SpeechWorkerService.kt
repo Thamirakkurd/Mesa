@@ -35,8 +35,19 @@ class SpeechWorkerService : Service() {
                 },
                 "mesa-speech-worker",
             ).start()
+        } else if (intent != null) {
+            // A fresh bind landed on a dying worker instance: terminate now so
+            // BIND_AUTO_CREATE spawns a clean :speech process immediately.
+            stopSelf()
+            Process.killProcess(Process.myPid())
         }
         return Binder()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        stopSelf()
+        Process.killProcess(Process.myPid())
+        return false
     }
 
     companion object {

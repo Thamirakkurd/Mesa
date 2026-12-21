@@ -32,6 +32,7 @@ object AssistantAudioShim {
 
     private val capturing = AtomicBoolean(false)
     private val playing = AtomicBoolean(false)
+    private val recordLock = Any()
     @Volatile private var appCtx: Context? = null
     @Volatile private var captureThread: Thread? = null
     @Volatile private var playbackThread: Thread? = null
@@ -43,13 +44,70 @@ object AssistantAudioShim {
     /** True while the microphone is open. */
     fun isCapturing(): Boolean = capturing.get()
 
+    private fun openRecorder(duplex: Boolean, bufferBytes: Int): AudioRecord? {
+        // Planner speech recognition needs full-gain VOICE_RECOGNITION audio
+        // without VoIP handset attenuation. Live duplex keeps VOICE_COMMUNICATION
+        // for hardware echo cancellation during simultaneous playback.
+        val sources = if (duplex) {
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+            )
+        } else {
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+            )
+        }
+        for (source in sources) {
+            val candidate = try {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes,
+                )
+            } catch (err: Exception) {
+                Log.w(TAG, "AudioRecord source=$source unavailable: ${err.javaClass.simpleName}")
+                null
+            }
+            if (candidate != null) {
+                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    return candidate
+                }
+                candidate.release()
+            }
+        }
+        return null
+    }
+
+    private fun releaseRecorder() {
+        synchronized(recordLock) {
+            record?.let { recorder ->
+                try {
+                    recorder.stop()
+                } catch (_: IllegalStateException) {
+                }
+                recorder.release()
+            }
+            record = null
+            echoCanceler?.release()
+            echoCanceler = null
+        }
+        appCtx?.let { safeCtx ->
+            AssistantDockOverlay.get(safeCtx).setAudioLevel(0f)
+        }
+    }
+
     /**
      * Open the microphone and stream 20 ms chunks to Rust.
      *
      * Returns false when RECORD_AUDIO is missing or the device refuses the
      * record; the caller then leaves the assistant in text-only mode.
      */
-    fun startCapture(ctx: Context): Boolean {
+    fun startCapture(ctx: Context, duplex: Boolean = false): Boolean {
         if (capturing.getAndSet(true)) return true
         appCtx = ctx.applicationContext
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) !=
@@ -69,44 +127,33 @@ object AssistantAudioShim {
             return false
         }
         val chunkBytes = SAMPLE_RATE * 2 * CHUNK_MS / 1000
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, chunkBytes * 4),
-            )
-        } catch (err: Exception) {
-            Log.w(TAG, "AudioRecord unavailable: ${err.javaClass.simpleName}")
+        releaseRecorder()
+        val recorder = openRecorder(duplex, maxOf(minBuf, chunkBytes * 4))
+        if (recorder == null) {
             capturing.set(false)
             return false
         }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            capturing.set(false)
-            return false
-        }
-        record = recorder
-        // Echo cancellation keeps the model from hearing itself.
-        if (AcousticEchoCanceler.isAvailable()) {
-            echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
-                enabled = true
+        synchronized(recordLock) {
+            record = recorder
+            // Echo cancellation only for full-duplex live sessions; enabling AEC
+            // on non-duplex ASR attenuates normal room speech on several OEMs.
+            if (duplex && AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                    enabled = true
+                }
             }
         }
         try {
             recorder.startRecording()
         } catch (err: Exception) {
             Log.w(TAG, "startRecording failed: ${err.javaClass.simpleName}")
-            recorder.release()
-            record = null
+            releaseRecorder()
             capturing.set(false)
             return false
         }
         if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             Log.w(TAG, "AudioRecord did not enter RECORDSTATE_RECORDING")
-            recorder.release()
-            record = null
+            releaseRecorder()
             capturing.set(false)
             return false
         }
@@ -126,7 +173,7 @@ object AssistantAudioShim {
                                 AssistantDockOverlay.get(safeCtx)
                                     .setAudioLevel(computeRmsLevel(buffer, read))
                             }
-                            // Rust returns false once the assistant stopped or rejected audio.
+                            // Rust returns false once the assistant stopped or closed.
                             if (!MesaNative.nativeAssistantAudioIn(buffer.copyOf(read))) {
                                 capturing.set(false)
                             }
@@ -160,6 +207,7 @@ object AssistantAudioShim {
                 Log.w(TAG, "capture stopped: ${err.javaClass.simpleName}")
             } finally {
                 capturing.set(false)
+                releaseRecorder()
             }
         }
         thread.name = "mesa-assistant-mic"
@@ -251,19 +299,7 @@ object AssistantAudioShim {
             }
         }
         captureThread = null
-        record?.let { recorder ->
-            try {
-                recorder.stop()
-            } catch (_: IllegalStateException) {
-            }
-            recorder.release()
-        }
-        record = null
-        echoCanceler?.release()
-        echoCanceler = null
-        appCtx?.let { safeCtx ->
-            AssistantDockOverlay.get(safeCtx).setAudioLevel(0f)
-        }
+        releaseRecorder()
         playing.set(false)
         playbackQueue?.clear()
         playbackThread?.interrupt()
@@ -295,7 +331,7 @@ object AssistantAudioShim {
             i += 2
         }
         val rms = kotlin.math.sqrt(sumSq / sampleCount) / 32768.0
-        // Boost normal speech loudness into a responsive visual range.
-        return ((rms - 0.01) / 0.14).toFloat().coerceIn(0f, 1f)
+        // Boost normal speech loudness into a responsive visual range aligned with Rust VAD.
+        return ((rms - 0.006) / 0.10).toFloat().coerceIn(0f, 1f)
     }
 }

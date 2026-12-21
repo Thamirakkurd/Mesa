@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -24,10 +24,110 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub const QNN_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(4);
+const QUEUE_CAPACITY: usize = 1600;
+const MIN_ONSET_RMS: f32 = 0.007;
+const MIN_HOLD_RMS: f32 = 0.0045;
+const MAX_NOISE_FLOOR: f32 = 0.020;
+const INITIAL_NOISE_FLOOR: f32 = 0.0025;
+const PRE_ROLL_FRAMES: usize = 15;
 
 struct Frame {
     pcm: Vec<u8>,
     protected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedOutcome {
+    Sent,
+    Full,
+    Closed,
+}
+
+struct QueueState {
+    frames: VecDeque<Frame>,
+    ready: bool,
+    closed: bool,
+}
+
+struct FrameQueue {
+    state: Mutex<QueueState>,
+    notify: Notify,
+}
+
+impl FrameQueue {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(QueueState {
+                frames: VecDeque::new(),
+                ready: false,
+                closed: false,
+            }),
+            notify: Notify::new(),
+        })
+    }
+
+    fn push(&self, frame: Frame) -> FeedOutcome {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return FeedOutcome::Closed;
+        }
+        if state.frames.len() >= QUEUE_CAPACITY {
+            if state.ready {
+                return FeedOutcome::Full;
+            }
+            // While starting up, keep the newest audio window so cold QNN/CPU
+            // startup never trips a false "could not keep up" error.
+            state.frames.pop_front();
+        }
+        state.frames.push_back(frame);
+        drop(state);
+        self.notify.notify_one();
+        FeedOutcome::Sent
+    }
+
+    fn mark_ready(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.ready = true;
+    }
+
+    fn clear_queued(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.frames.clear();
+        state.ready = false;
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        drop(state);
+        self.notify.notify_waiters();
+    }
+
+    async fn recv(&self) -> Option<Frame> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(frame) = state.frames.pop_front() {
+                    return Some(frame);
+                }
+                if state.closed {
+                    return None;
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
+struct CloseOnDrop(Arc<FrameQueue>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 struct AbortOnDrop(tokio::task::AbortHandle);
@@ -305,7 +405,7 @@ impl SpeechPool {
 }
 
 pub struct Microphone {
-    input: mpsc::Sender<Frame>,
+    queue: Arc<FrameQueue>,
     stop: CancellationToken,
 }
 
@@ -321,8 +421,8 @@ struct FlushState {
 }
 
 impl Microphone {
-    pub fn feed(&self, pcm: Vec<u8>, protected: bool) -> bool {
-        self.input.try_send(Frame { pcm, protected }).is_ok()
+    pub fn feed(&self, pcm: Vec<u8>, protected: bool) -> FeedOutcome {
+        self.queue.push(Frame { pcm, protected })
     }
 
     pub fn open(
@@ -334,12 +434,13 @@ impl Microphone {
         run: &CancellationToken,
         try_npu: bool,
     ) -> Self {
-        // Bounded 20 ms frames cover both startup deadlines plus handoff.
-        let (input, mut frames) = mpsc::channel(1600);
+        let queue = FrameQueue::new();
+        let frames = Arc::clone(&queue);
         let stop = run.child_token();
         let cancel = stop.clone();
         let run_cancel = run.clone();
         tokio::spawn(async move {
+            let _close_guard = CloseOnDrop(Arc::clone(&frames));
             let tx = Reporter {
                 run_id,
                 output,
@@ -353,8 +454,9 @@ impl Microphone {
                         mut engine,
                         generation,
                     } => {
+                        frames.mark_ready();
                         tx.status("English · NPU").await;
-                        match live(&mut engine, &mut frames, &tx, &cancel).await {
+                        match live(&mut engine, &frames, &tx, &cancel).await {
                             Ok(flush) => {
                                 finish_clean(engine, "qnn", flush, &pool, generation, &run_cancel)
                                     .await;
@@ -368,7 +470,7 @@ impl Microphone {
                 // Before ready, the engine has consumed no frames. Keep the
                 // complete first command. Never replay a split utterance.
                 if started {
-                    while frames.try_recv().is_ok() {}
+                    frames.clear_queued();
                 }
                 tx.send(Event::NpuFailed {
                     run_id,
@@ -384,8 +486,9 @@ impl Microphone {
                     mut engine,
                     generation,
                 } => {
+                    frames.mark_ready();
                     tx.status("English · CPU").await;
-                    match live(&mut engine, &mut frames, &tx, &cancel).await {
+                    match live(&mut engine, &frames, &tx, &cancel).await {
                         Ok(flush) => {
                             finish_clean(engine, "cpu", flush, &pool, generation, &run_cancel)
                                 .await;
@@ -401,7 +504,7 @@ impl Microphone {
                 }
             }
         });
-        Self { input, stop }
+        Self { queue, stop }
     }
 }
 
@@ -637,7 +740,7 @@ pub(super) async fn read(
 
 async fn live(
     engine: &mut Engine,
-    frames: &mut mpsc::Receiver<Frame>,
+    frames: &FrameQueue,
     tx: &Reporter,
     cancel: &CancellationToken,
 ) -> Result<FlushState, String> {
@@ -670,7 +773,7 @@ async fn live(
                             pending_finals: deadlines.len(),
                         });
                     };
-                    let limit = Duration::from_secs(4);
+                    let limit = Duration::from_secs(6);
                     let push = voice.push(&mut engine.input, frame, &partial);
                     if timeout(limit, push).await.map_err(|_| "Speech input stalled")?? {
                         utterance_open = false;
@@ -713,12 +816,24 @@ async fn live(
     }
 }
 
-#[derive(Default)]
 struct Endpoint {
     lead: VecDeque<Vec<u8>>,
     active: usize,
     silence: usize,
     protected: bool,
+    noise_floor: f32,
+}
+
+impl Default for Endpoint {
+    fn default() -> Self {
+        Self {
+            lead: VecDeque::new(),
+            active: 0,
+            silence: 0,
+            protected: false,
+            noise_floor: INITIAL_NOISE_FLOOR,
+        }
+    }
 }
 
 fn trailing_ms(partial: &str) -> usize {
@@ -734,9 +849,9 @@ fn trailing_ms(partial: &str) -> usize {
         trimmed.split_whitespace().next_back(),
         Some("and" | "for" | "to" | "the" | "actually" | "open" | "search")
     ) {
-        780
+        820
     } else {
-        380
+        520
     }
 }
 
@@ -759,11 +874,23 @@ impl Endpoint {
         if pcm.is_empty() || pcm.len() > 32000 || !pcm.len().is_multiple_of(2) {
             return Err("Invalid microphone frame".into());
         }
-        let voiced = voice::is_voiced_pcm16(&pcm);
+        let rms = voice::pcm16_rms(&pcm);
+        let onset = (self.noise_floor * 2.4).clamp(MIN_ONSET_RMS, 0.045);
+        let hold = (self.noise_floor * 1.6).clamp(MIN_HOLD_RMS, 0.030);
+        let threshold = if self.active == 0 { onset } else { hold };
+        let voiced = rms >= threshold;
+        if rms < self.noise_floor {
+            self.noise_floor = self.noise_floor * 0.90 + rms * 0.10;
+        } else if !voiced {
+            self.noise_floor = (self.noise_floor * 0.97 + rms * 0.03).min(MAX_NOISE_FLOOR);
+        } else if rms < hold * 1.5 {
+            // Very slow drift so steady fan/AC noise cannot hold an utterance open forever.
+            self.noise_floor = (self.noise_floor * 0.995 + rms * 0.005).min(MAX_NOISE_FLOOR);
+        }
         if !voiced && self.active == 0 {
-            // Pre-roll keeps an initial quiet consonant without burning battery on idle audio.
+            // Pre-roll keeps initial quiet consonants without waking the recognizer on idle audio.
             self.lead.push_back(pcm);
-            if self.lead.len() > 10 {
+            if self.lead.len() > PRE_ROLL_FRAMES {
                 self.lead.pop_front();
             }
             return Ok(false);
@@ -923,5 +1050,92 @@ mod tests {
         drop(peer);
         assert!(!flush_and_return(engine, "qnn", true, 0, &pool, generation).await);
         assert!(!pool.is_warm());
+    }
+
+    #[test]
+    fn frame_queue_drops_oldest_before_ready_and_reports_full_after_ready() {
+        let queue = FrameQueue::new();
+        for i in 0..(QUEUE_CAPACITY + 5) {
+            let outcome = queue.push(Frame {
+                pcm: vec![i as u8; 2],
+                protected: false,
+            });
+            assert_eq!(outcome, FeedOutcome::Sent);
+        }
+        queue.mark_ready();
+        assert_eq!(
+            queue.push(Frame {
+                pcm: vec![0, 0],
+                protected: false,
+            }),
+            FeedOutcome::Full
+        );
+        queue.close();
+        assert_eq!(
+            queue.push(Frame {
+                pcm: vec![0, 0],
+                protected: false,
+            }),
+            FeedOutcome::Closed
+        );
+    }
+
+    #[tokio::test]
+    async fn endpoint_captures_quiet_speech_and_endpoints_cleanly() {
+        let mut endpoint = Endpoint::default();
+        let mut sink = Vec::new();
+        let quiet_speech: Vec<u8> = (0..320)
+            .flat_map(|i| {
+                let phase = (i as f32) * std::f32::consts::TAU / 32.0;
+                ((phase.sin() * 450.0) as i16).to_le_bytes()
+            })
+            .collect();
+        let silence = vec![0u8; 640];
+        // A few silent frames stay buffered in pre-roll without writing.
+        for _ in 0..3 {
+            let ended = endpoint
+                .push(
+                    &mut sink,
+                    Frame {
+                        pcm: silence.clone(),
+                        protected: false,
+                    },
+                    "",
+                )
+                .await
+                .unwrap();
+            assert!(!ended);
+        }
+        assert!(sink.is_empty());
+        // Quiet conversational speech wakes the endpoint immediately.
+        let ended = endpoint
+            .push(
+                &mut sink,
+                Frame {
+                    pcm: quiet_speech,
+                    protected: false,
+                },
+                "",
+            )
+            .await
+            .unwrap();
+        assert!(!ended);
+        assert!(!sink.is_empty());
+        // 520 ms (26 frames of 20 ms) of silence finishes the utterance.
+        let mut ended = false;
+        for _ in 0..26 {
+            ended = endpoint
+                .push(
+                    &mut sink,
+                    Frame {
+                        pcm: silence.clone(),
+                        protected: false,
+                    },
+                    "",
+                )
+                .await
+                .unwrap();
+        }
+        assert!(ended);
     }
 }

@@ -23,7 +23,7 @@ use crate::transport::Transport;
 use crate::writer::{spawn_writer, WriterCmd};
 
 /// Bounded PCM chunk buffer: high-rate mic audio never starves control commands.
-const ASSISTANT_AUDIO_CAPACITY: usize = 32;
+const ASSISTANT_AUDIO_CAPACITY: usize = 128;
 
 /// One unconsumed MediaProjection frame awaiting delivery to `Session`.
 pub struct PendingMediaFrame {
@@ -266,14 +266,18 @@ impl MesaDaemon {
         });
     }
 
-    /// Microphone audio from the host audio shim. Returns false when no run
-    /// is active or the bounded media queue is full (the shim stops/logs).
+    /// Microphone audio from the host audio shim. Returns false only when no
+    /// run is active or the session channel is closed; a momentary full queue
+    /// drops the single 20 ms chunk instead of killing the microphone thread.
     pub fn assistant_audio_in(&self, pcm: Vec<u8>) -> bool {
         let run_id = self.shared.active_assistant_run_id();
         if run_id == 0 {
             return false;
         }
-        self.assistant_audio_tx.try_send((run_id, pcm)).is_ok()
+        match self.assistant_audio_tx.try_send((run_id, pcm)) {
+            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
     }
 
     /// One MediaProjection frame. Latest frame replaces any unconsumed frame so

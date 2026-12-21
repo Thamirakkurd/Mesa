@@ -77,11 +77,9 @@ static bool publish(FILE *out, char kind, const std::string &text) {
            fwrite(text.data(), 1, text.size(), out) == text.size() && fflush(out) == 0;
 }
 
-static void remove_if_empty(const std::string &path) {
+static bool file_non_empty(const std::string &path) {
     struct stat st{};
-    if (stat(path.c_str(), &st) == 0 && st.st_size == 0) {
-        unlink(path.c_str());
-    }
+    return stat(path.c_str(), &st) == 0 && st.st_size > 0;
 }
 
 static void configure_qnn_env(const std::string &dir) {
@@ -92,9 +90,14 @@ static void configure_qnn_env(const std::string &dir) {
         const std::string enc = cache_dir + "/encoder.bin";
         const std::string dec = cache_dir + "/decoder.bin";
         const std::string joi = cache_dir + "/joiner.bin";
-        remove_if_empty(enc);
-        remove_if_empty(dec);
-        remove_if_empty(joi);
+        const std::string ready = cache_dir + "/.ready";
+        if (access(ready.c_str(), R_OK) != 0 || !file_non_empty(enc) ||
+            !file_non_empty(dec) || !file_non_empty(joi)) {
+            unlink(ready.c_str());
+            unlink(enc.c_str());
+            unlink(dec.c_str());
+            unlink(joi.c_str());
+        }
         const std::string bins = enc + "," + dec + "," + joi;
         setenv("MESA_QNN_SYSTEM_LIB", sys_lib.c_str(), 1);
         setenv("MESA_QNN_CONTEXT_BINARY", bins.c_str(), 1);
@@ -105,6 +108,20 @@ static void configure_qnn_env(const std::string &dir) {
     }
     // Pin HTP clocks via DCVS v3 + RPC polling to remove per-step wake-up overhead.
     setenv("MESA_QNN_HTP_PERF", "1", 1);
+}
+
+static void mark_qnn_cache_ready(const std::string &dir) {
+    const std::string cache_dir = dir + "cache";
+    const std::string ready = cache_dir + "/.ready";
+    if (access(ready.c_str(), R_OK) == 0) return;
+    if (file_non_empty(cache_dir + "/encoder.bin") &&
+        file_non_empty(cache_dir + "/decoder.bin") &&
+        file_non_empty(cache_dir + "/joiner.bin")) {
+        if (FILE *f = fopen(ready.c_str(), "wb")) {
+            fputs("1\n", f);
+            fclose(f);
+        }
+    }
 }
 
 static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend, bool probe) {
@@ -138,6 +155,7 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
     cfg.enable_endpoint = 0; // Mesa adapts the pause threshold to the utterance.
     auto *engine = SherpaOnnxCreateOnlineRecognizer(&cfg);
     if (!engine) return 3;
+    if (qnn) mark_qnn_cache_ready(dir);
     auto *stream = SherpaOnnxCreateOnlineStream(engine);
     if (!stream || !publish(out, 'R', backend)) return 4;
     std::string last;
@@ -156,7 +174,9 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
             break;
         }
         if (count > 16000) return 5;
-        std::vector<float> samples(count ? count : 6400, 0.f);
+        // Nemotron 1120 ms uses window_size = 121 frames (1210 ms). Pad 1.4 s
+        // on end-of-utterance so short commands and trailing words always flush.
+        std::vector<float> samples(count ? count : 22400, 0.f);
         if (probe) {
             for (uint32_t i = 0; i < count; ++i) samples[i] = kProbe[offset++] / 32768.f;
         } else if (count) {
