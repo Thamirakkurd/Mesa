@@ -176,6 +176,9 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
         // `llama-server` and legacy non-reasoning models have no reasoning-effort
         // knob; never send one there.
         let local = req.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID;
+        if local && req.thinking == ThinkingLevel::Off {
+            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        }
         if !local
             && req.thinking != ThinkingLevel::Off
             && !openai_model_known_non_reasoning(&req.model)
@@ -493,6 +496,31 @@ mod tests {
         assert_eq!(spec.headers.len(), 1);
         assert!(spec.body.get("reasoning_effort").is_none());
         assert_eq!(spec.body.to_string().matches("cache_control").count(), 0);
+    }
+
+    #[test]
+    fn local_gguf_disables_thinking_in_chat_template_when_thinking_is_off() {
+        let mut off_req = request(ThinkingLevel::Off);
+        off_req.provider_id = "local-gguf".to_owned();
+        off_req.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
+        off_req.api_key.clear();
+        off_req.model = "qwen3.gguf".to_owned();
+        off_req.turns = vec![ChatTurn::new(MessageRole::User, "hi")];
+        let off_spec = OpenAiCompatibleAdapter
+            .build_request(&off_req)
+            .expect("local off request builds");
+        assert_eq!(off_spec.body["chat_template_kwargs"]["enable_thinking"], false);
+
+        let mut on_req = request(ThinkingLevel::High);
+        on_req.provider_id = "local-gguf".to_owned();
+        on_req.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
+        on_req.api_key.clear();
+        on_req.model = "qwen3.gguf".to_owned();
+        on_req.turns = vec![ChatTurn::new(MessageRole::User, "hi")];
+        let on_spec = OpenAiCompatibleAdapter
+            .build_request(&on_req)
+            .expect("local high request builds");
+        assert!(on_spec.body.get("chat_template_kwargs").is_none());
     }
 
     #[test]

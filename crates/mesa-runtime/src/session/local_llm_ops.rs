@@ -57,6 +57,7 @@ impl Session {
                 cache_reuse,
                 idle_minutes,
                 tool_calling,
+                draft_model,
             } => {
                 self.local_llm_settings.ctx = ctx;
                 self.local_llm_settings.threads = threads;
@@ -65,6 +66,7 @@ impl Session {
                 self.local_llm_settings.cache_reuse = cache_reuse;
                 self.local_llm_settings.idle_minutes = idle_minutes;
                 self.local_llm_settings.tool_calling = tool_calling;
+                self.local_llm_settings.draft_model = draft_model;
                 self.persist_local_llm_settings();
                 self.emit_local_llm_status(100, "").await;
             }
@@ -173,11 +175,22 @@ impl Session {
         }
         let launcher = self.shared.launcher();
         let folder = local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir());
+        let draft_path = llm_models::sanitize_model_name(&self.local_llm_settings.draft_model)
+            .filter(|draft| {
+                !draft.is_empty()
+                    && !mesa_proto::is_vision_projector(draft)
+                    && *draft != model_file
+            })
+            .map(|draft| folder.join(draft))
+            .filter(|path| path.is_file());
         Some(LocalLlmEnsure {
             service: self.shared.local_llm(),
+            preempt: false,
             request: EnsureRequest {
                 path: folder.join(&model_file),
                 projector: None,
+                draft_path,
+                cache_dir: Some(self.shared.data_dir().join("cache").join("opencl-v1")),
                 cpu_only: self.local_llm_settings.cpu_only,
                 model_file,
                 ctx: self.local_llm_settings.ctx,
@@ -292,7 +305,7 @@ impl Session {
             ..self.local_llm_settings.clone()
         };
         self.persist_local_llm_settings();
-        let Some(ensure) = self.local_llm_ensure(model_file) else {
+        let Some(mut ensure) = self.local_llm_ensure(model_file) else {
             self.emit_local_llm_status(0, "Select a valid GGUF file")
                 .await;
             return;
@@ -308,6 +321,14 @@ impl Session {
             .await;
             return;
         }
+        for gen in self
+            .gens
+            .values()
+            .filter(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID)
+        {
+            gen.token.cancel();
+        }
+        ensure.preempt = true;
         self.emit_local_llm_status(0, "Starting local model…").await;
         let tx = self.aux_tx.clone();
         let launcher = self.shared.launcher();
@@ -447,8 +468,16 @@ impl Session {
                 .await;
             return;
         };
+        let mut settings_changed = false;
         if self.local_llm_settings.model == file_name {
             self.local_llm_settings.model.clear();
+            settings_changed = true;
+        }
+        if self.local_llm_settings.draft_model == file_name {
+            self.local_llm_settings.draft_model.clear();
+            settings_changed = true;
+        }
+        if settings_changed {
             self.persist_local_llm_settings();
         }
         let launcher = self.shared.launcher();

@@ -518,7 +518,19 @@ impl Session {
         mut request: GenerationRequest,
         tool_workspace: Option<ToolWorkspace>,
     ) {
-        let local_llm = self.prepare_local_llm(&mut request);
+        let mut local_llm = self.prepare_local_llm(&mut request);
+        if request.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+            for gen in self
+                .gens
+                .values()
+                .filter(|gen| gen.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID)
+            {
+                gen.token.cancel();
+            }
+            if let Some(ensure) = local_llm.as_mut() {
+                ensure.preempt = true;
+            }
+        }
         let hint = request
             .turns
             .iter()

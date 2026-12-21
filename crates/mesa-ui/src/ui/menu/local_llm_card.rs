@@ -141,6 +141,7 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
                                         s.cache_reuse,
                                         s.idle_minutes,
                                         s.tool_calling.clone(),
+                                        s.draft_model.clone(),
                                     );
                                 }
                             },
@@ -303,6 +304,15 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
     } else {
         status.tool_calling.clone()
     };
+    let draft_model = status.draft_model.clone();
+    let draft_choices: Vec<String> = status
+        .models
+        .iter()
+        .filter(|entry| {
+            !mesa_proto::is_vision_projector(&entry.name) && entry.name != status.model
+        })
+        .map(|entry| entry.name.clone())
+        .collect();
     let tool_choices: [(&str, &str); 3] = [("auto", "Auto (≥8K)"), ("on", "On"), ("off", "Off")];
     let idle_choices: [(u32, &str); 4] = [(5, "5m"), (10, "10m"), (30, "30m"), (0, "Always")];
     let reuse_choices: [(u32, &str); 4] = [(0, "Off"), (128, "128"), (256, "256"), (512, "512")];
@@ -325,6 +335,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                     r#type: "button",
                     onclick: {
                         let tc = tool_calling.clone();
+                        let dm = draft_model.clone();
                         move |_| send_local_settings(
                             cur_ctx,
                             choice,
@@ -333,6 +344,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                             cache_reuse,
                             idle_minutes,
                             tc.clone(),
+                            dm.clone(),
                         )
                     },
                     "{choice}"
@@ -348,6 +360,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                     r#type: "button",
                     onclick: {
                         let tc = tool_calling.clone();
+                        let dm = draft_model.clone();
                         move |_| send_local_settings(
                             cur_ctx,
                             threads,
@@ -356,6 +369,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                             cache_reuse,
                             idle_minutes,
                             tc.clone(),
+                            dm.clone(),
                         )
                     },
                     "{choice}"
@@ -370,6 +384,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                 r#type: "button",
                 onclick: {
                     let tc = tool_calling.clone();
+                    let dm = draft_model.clone();
                     move |_| send_local_settings(
                         cur_ctx,
                         threads,
@@ -378,6 +393,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                         cache_reuse,
                         idle_minutes,
                         tc.clone(),
+                        dm.clone(),
                     )
                 },
                 if flash_attn && !status.cpu_only { "On" } else { "Off" }
@@ -392,6 +408,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                     r#type: "button",
                     onclick: {
                         let tc = tool_calling.clone();
+                        let dm = draft_model.clone();
                         move |_| send_local_settings(
                             cur_ctx,
                             threads,
@@ -400,6 +417,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                             val,
                             idle_minutes,
                             tc.clone(),
+                            dm.clone(),
                         )
                     },
                     "{label}"
@@ -415,6 +433,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                     r#type: "button",
                     onclick: {
                         let tc = tool_calling.clone();
+                        let dm = draft_model.clone();
                         move |_| send_local_settings(
                             cur_ctx,
                             threads,
@@ -423,6 +442,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                             cache_reuse,
                             val,
                             tc.clone(),
+                            dm.clone(),
                         )
                     },
                     "{label}"
@@ -436,22 +456,76 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
                     key: "tools-{val}",
                     class: if tool_calling == val { "level-pill on" } else { "level-pill" },
                     r#type: "button",
-                    onclick: move |_| send_local_settings(
-                        cur_ctx,
-                        threads,
-                        threads_batch,
-                        flash_attn,
-                        cache_reuse,
-                        idle_minutes,
-                        val.to_owned(),
-                    ),
+                    onclick: {
+                        let dm = draft_model.clone();
+                        move |_| send_local_settings(
+                            cur_ctx,
+                            threads,
+                            threads_batch,
+                            flash_attn,
+                            cache_reuse,
+                            idle_minutes,
+                            val.to_owned(),
+                            dm.clone(),
+                        )
+                    },
                     "{label}"
                 }
+            }
+        }
+        if !draft_choices.is_empty() {
+            div { class: "row",
+                span { class: "menu-note", "Draft model (speculative)" }
+                button {
+                    key: "draft-off",
+                    class: if draft_model.is_empty() { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: {
+                        let tc = tool_calling.clone();
+                        move |_| send_local_settings(
+                            cur_ctx,
+                            threads,
+                            threads_batch,
+                            flash_attn,
+                            cache_reuse,
+                            idle_minutes,
+                            tc.clone(),
+                            String::new(),
+                        )
+                    },
+                    "Off"
+                }
+                for choice in draft_choices.iter() {
+                    button {
+                        key: "draft-{choice}",
+                        class: if draft_model == *choice { "level-pill on" } else { "level-pill" },
+                        r#type: "button",
+                        onclick: {
+                            let tc = tool_calling.clone();
+                            let dm = choice.clone();
+                            move |_| send_local_settings(
+                                cur_ctx,
+                                threads,
+                                threads_batch,
+                                flash_attn,
+                                cache_reuse,
+                                idle_minutes,
+                                tc.clone(),
+                                dm.clone(),
+                            )
+                        },
+                        "{choice}"
+                    }
+                }
+            }
+            p { class: "menu-note",
+                "Optional tiny model from the same family (e.g. 0.5B for 3B–4B) for faster decode."
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn send_local_settings(
     ctx: u32,
     threads: u32,
@@ -460,6 +534,7 @@ fn send_local_settings(
     cache_reuse: u32,
     idle_minutes: u32,
     tool_calling: String,
+    draft_model: String,
 ) {
     bridge::send_body(ClientBody::SetLocalLlmSettings {
         ctx,
@@ -469,5 +544,6 @@ fn send_local_settings(
         cache_reuse,
         idle_minutes,
         tool_calling,
+        draft_model,
     });
 }

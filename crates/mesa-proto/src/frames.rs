@@ -679,6 +679,8 @@ pub enum ClientBody {
         cache_reuse: u32,
         idle_minutes: u32,
         tool_calling: String,
+        #[serde(default)]
+        draft_model: String,
     },
     /// Download a custom GGML Whisper model from an HTTPS URL (e.g. Hugging Face).
     InstallWhisperCustomUrl {

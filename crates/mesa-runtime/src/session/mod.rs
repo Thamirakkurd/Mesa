@@ -944,7 +944,10 @@ impl Session {
                         self.emit_health().await;
                     }
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
-                    Some(SessionCmd::PublishApp) => self.send_app_snapshot().await,
+                    Some(SessionCmd::PublishApp) => {
+                        self.shared.local_llm().advise_resident();
+                        self.send_app_snapshot().await;
+                    }
                     Some(SessionCmd::SyncMcp) => self.sync_mcp_configs().await,
                     Some(SessionCmd::EnsureUbuntu { force }) => self.ensure_ubuntu(force),
                     Some(SessionCmd::HostNotice { scope, ok, text }) => {

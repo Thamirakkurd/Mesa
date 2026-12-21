@@ -23,6 +23,10 @@ pub struct EnsureRequest {
     pub path: PathBuf,
     /// Only set by Assistant. Part of the worker cache key.
     pub projector: Option<PathBuf>,
+    /// Optional speculative decoding draft GGUF.
+    pub draft_path: Option<PathBuf>,
+    /// App-private cache directory for OpenCL compiled kernels and driver temp files.
+    pub cache_dir: Option<PathBuf>,
     pub model_file: String,
     pub ctx: u32,
     pub threads: u32,
@@ -35,6 +39,8 @@ pub struct EnsureRequest {
 pub struct LocalLlmEnsure {
     pub service: Arc<LocalLlmService>,
     pub request: EnsureRequest,
+    /// Cancel any active local turn immediately before waiting on the worker lease.
+    pub preempt: bool,
 }
 
 struct Worker {
@@ -52,6 +58,10 @@ struct Status {
     last_use: u64,
     error: String,
     stop: CancellationToken,
+    model_path: Option<PathBuf>,
+    draft_path: Option<PathBuf>,
+    turn_cancel: CancellationToken,
+    preempt_kill: bool,
 }
 
 #[derive(Default)]
@@ -114,6 +124,37 @@ impl LocalLlmService {
         self.status().last_use
     }
 
+    /// Interrupt the currently streaming local turn, optionally killing the worker on drop.
+    pub fn preempt_active_turn(&self, kill_worker: bool) {
+        let mut status = self.status();
+        status.preempt_kill |= kill_worker;
+        status.turn_cancel.cancel();
+    }
+
+    fn take_preempt_kill(&self) -> bool {
+        std::mem::take(&mut self.status().preempt_kill)
+    }
+
+    /// Hint the kernel to re-populate mmap'd model pages after returning to the foreground.
+    pub fn advise_resident(&self) {
+        let paths: Vec<PathBuf> = {
+            let status = self.status();
+            if status.pid == 0 {
+                return;
+            }
+            status
+                .model_path
+                .iter()
+                .chain(status.draft_path.iter())
+                .cloned()
+                .collect()
+        };
+        if paths.is_empty() {
+            return;
+        }
+        tokio::task::spawn_blocking(move || advise_files_willneed(&paths));
+    }
+
     pub async fn stop(&self) {
         self.status().stop.cancel();
         let mut guard = self.worker.lock().await;
@@ -121,6 +162,25 @@ impl LocalLlmService {
             let _ = worker.process.kill().await;
         }
         self.offline("");
+    }
+}
+
+fn advise_files_willneed(paths: &[PathBuf]) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        for path in paths {
+            if let Ok(file) = std::fs::File::open(path) {
+                // Best-effort hint so Android re-populates evicted model pages early.
+                unsafe {
+                    libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_WILLNEED);
+                }
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = paths;
     }
 }
 
@@ -134,12 +194,17 @@ fn worker_args(config: &EnsureRequest, safe: bool) -> Vec<String> {
         normalize_threads_batch(config.threads_batch).to_string(),
         "-np".to_owned(),
         "1".to_owned(),
+        "-cram".to_owned(),
+        "512".to_owned(),
         "--jinja".to_owned(),
         "--fit".to_owned(),
         "off".to_owned(),
         "-ngl".to_owned(),
         if safe { "0" } else { "99" }.to_owned(),
     ];
+    if safe {
+        args.push("--no-warmup".to_owned());
+    }
     if let Some(file) = &config.projector {
         args.push("--mmproj".to_owned());
         args.push(file.to_string_lossy().into_owned());
@@ -148,6 +213,12 @@ fn worker_args(config: &EnsureRequest, safe: bool) -> Vec<String> {
         }
     } else {
         args.push("--no-mmproj".to_owned());
+    }
+    if let Some(draft) = &config.draft_path {
+        args.push("--model-draft".to_owned());
+        args.push(draft.to_string_lossy().into_owned());
+        args.push("-ngld".to_owned());
+        args.push(if safe { "0" } else { "99" }.to_owned());
     }
     if !safe && config.flash_attn {
         args.extend(["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"].map(String::from));
@@ -186,6 +257,16 @@ async fn start(config: &EnsureRequest, safe: bool) -> Result<(Worker, String), S
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(dir) = &config.cache_dir {
+        let tmp = dir.join("tmp");
+        let _ = tokio::fs::create_dir_all(dir).await;
+        let _ = tokio::fs::create_dir_all(&tmp).await;
+        command
+            .env("MESA_CL_CACHE_DIR", dir)
+            .env("TMPDIR", &tmp)
+            .env("HOME", dir)
+            .env("XDG_CACHE_HOME", dir);
+    }
     if safe {
         command.env("MESA_CPU_ONLY", "1");
     }
@@ -241,6 +322,10 @@ async fn start(config: &EnsureRequest, safe: bool) -> Result<(Worker, String), S
 
 impl LocalLlmEnsure {
     async fn acquire(&self) -> Result<Lease<Option<Worker>>, String> {
+        if self.preempt && self.service.worker.try_lock().is_err() {
+            let different_model = self.service.running_model() != self.request.model_file;
+            self.service.preempt_active_turn(different_model);
+        }
         let guard = self.service.worker.clone().lock_owned().await;
         self.load(guard).await
     }
@@ -274,24 +359,55 @@ impl LocalLlmEnsure {
                     return Err("Invalid vision projector. Choose the matching GGUF.".into());
                 }
             }
-            match start(&self.request, self.request.cpu_only).await {
-                Err(first) if !self.request.cpu_only => start(&self.request, true)
-                    .await
-                    .map_err(|last| format!("{first}\nCPU retry: {last}")),
-                result => result,
+            let mut effective = self.request.clone();
+            if let Some(draft) = &effective.draft_path {
+                let valid = match tokio::fs::symlink_metadata(draft).await {
+                    Ok(meta) => meta.is_file() && meta.len() >= 32 && draft != &effective.path,
+                    Err(_) => false,
+                };
+                if !valid {
+                    effective.draft_path = None;
+                }
             }
+            let (worker, backend) = match start(&effective, effective.cpu_only).await {
+                Err(first) if effective.draft_path.is_some() => {
+                    effective.draft_path = None;
+                    match start(&effective, effective.cpu_only).await {
+                        Ok(ok) => ok,
+                        Err(no_draft) if !effective.cpu_only => {
+                            start(&effective, true).await.map_err(|last| {
+                                format!("{first}\nNo-draft retry: {no_draft}\nCPU retry: {last}")
+                            })?
+                        }
+                        Err(no_draft) => {
+                            return Err(format!("{first}\nNo-draft retry: {no_draft}"));
+                        }
+                    }
+                }
+                Err(first) if !effective.cpu_only => start(&effective, true)
+                    .await
+                    .map_err(|last| format!("{first}\nCPU retry: {last}"))?,
+                result => result?,
+            };
+            Ok((worker, backend, effective.draft_path))
         };
         let result = tokio::select! {
             _ = stop.cancelled() => return Err("Local model load stopped".to_owned()),
             result = load => result,
         };
         match result {
-            Ok((worker, backend)) => {
+            Ok((mut worker, backend, active_draft)) => {
+                // Keep the requested config as the cache key so a degraded draft
+                // fallback is not retried on every subsequent turn.
+                worker.config = self.request.clone();
                 let mut status = self.service.status();
                 status.pid = worker.process.id().unwrap_or_default() as i32;
                 status.model.clone_from(&self.request.model_file);
                 status.backend = backend;
                 status.last_use = now_ms();
+                status.model_path = Some(self.request.path.clone());
+                status.draft_path = active_draft;
+                status.preempt_kill = false;
                 *guard = Some(worker);
                 Ok(guard)
             }
@@ -306,6 +422,7 @@ impl LocalLlmEnsure {
         let engine = Self {
             service: self.service.clone(),
             request: self.request.clone(),
+            preempt: false,
         };
         tokio::spawn(async move {
             // Do not evict another chat's warm model or queue behind a busy turn.
@@ -334,11 +451,19 @@ impl LocalLlmEnsure {
             return Err("Local prompt too large. Try a shorter chat.".to_owned());
         }
         let guard = self.acquire().await?;
+        let turn_cancel = CancellationToken::new();
+        let stop = {
+            let mut status = self.service.status();
+            status.preempt_kill = false;
+            status.turn_cancel = turn_cancel.clone();
+            status.stop.clone()
+        };
         let mut stream = NativeStream {
             guard: Some(guard),
             submitted: false,
             service: &self.service,
-            stop: self.service.status().stop.clone(),
+            stop,
+            turn_cancel,
             completed: false,
         };
         let input = &mut stream.worker()?.input;
@@ -361,6 +486,7 @@ pub struct NativeStream<'a> {
     submitted: bool,
     service: &'a Arc<LocalLlmService>,
     stop: CancellationToken,
+    turn_cancel: CancellationToken,
     completed: bool,
 }
 
@@ -381,7 +507,10 @@ impl Drop for NativeStream<'_> {
         let Some(mut lease) = self.guard.take() else {
             return;
         };
-        if !self.submitted || self.stop.is_cancelled() {
+        let kill = !self.submitted
+            || self.stop.is_cancelled()
+            || (self.turn_cancel.is_cancelled() && self.service.take_preempt_kill());
+        if kill {
             lease.take();
             self.service.offline("");
             return;
@@ -399,7 +528,7 @@ impl Drop for NativeStream<'_> {
                 None
             };
             if !matches!(
-                tokio::time::timeout(Duration::from_secs(2), drain).await,
+                tokio::time::timeout(Duration::from_secs(1), drain).await,
                 Ok(Some(()))
             ) {
                 lease.take();
@@ -424,9 +553,11 @@ impl<S: ChunkSource + Send> ChunkSource for ProviderStream<'_, S> {
             return Ok(None);
         }
         let stop = stream.stop.clone();
+        let turn_cancel = stream.turn_cancel.clone();
         let reader = &mut stream.worker()?.output;
         let frame = tokio::select! {
             _ = stop.cancelled() => return Err("Local model stopped".to_owned()),
+            _ = turn_cancel.cancelled() => return Err("Local model interrupted".to_owned()),
             frame = reader.recv() => frame.ok_or("Local engine stopped")?,
         };
         if frame.is_empty() {
@@ -468,9 +599,11 @@ mod tests {
     }
 
     #[test]
-    fn cpu_fallback_disables_accelerated_kernels_without_disabling_warmup() {
+    fn worker_args_configure_warmup_cache_ram_and_draft_model() {
         let mut request = EnsureRequest {
             projector: None,
+            draft_path: None,
+            cache_dir: None,
             path: PathBuf::from("/data/model.gguf"),
             model_file: "model.gguf".to_owned(),
             cpu_only: false,
@@ -480,12 +613,29 @@ mod tests {
             flash_attn: true,
             cache_reuse: 128,
         };
-        let args = worker_args(&request, true);
-        assert!(args.iter().any(|arg| arg == "--no-mmproj"));
-        assert!(args.windows(2).any(|pair| pair == ["-ngl", "0"]));
-        assert!(args.windows(2).any(|pair| pair == ["-fa", "off"]));
-        assert!(!args.iter().any(|arg| arg == "q8_0" || arg == "--no-warmup"));
-        assert!(worker_args(&request, false).iter().any(|arg| arg == "q8_0"));
+        let cpu_args = worker_args(&request, true);
+        assert!(cpu_args.iter().any(|arg| arg == "--no-mmproj"));
+        assert!(cpu_args.windows(2).any(|pair| pair == ["-ngl", "0"]));
+        assert!(cpu_args.windows(2).any(|pair| pair == ["-fa", "off"]));
+        assert!(cpu_args.windows(2).any(|pair| pair == ["-cram", "512"]));
+        assert!(cpu_args.iter().any(|arg| arg == "--no-warmup"));
+        assert!(!cpu_args.iter().any(|arg| arg == "q8_0"));
+
+        let gpu_args = worker_args(&request, false);
+        assert!(gpu_args.iter().any(|arg| arg == "q8_0"));
+        assert!(gpu_args.windows(2).any(|pair| pair == ["-cram", "512"]));
+        assert!(!gpu_args.iter().any(|arg| arg == "--no-warmup"));
+
+        request.draft_path = Some("/data/draft.gguf".into());
+        let draft_gpu = worker_args(&request, false);
+        assert!(draft_gpu
+            .windows(2)
+            .any(|pair| pair == ["--model-draft", "/data/draft.gguf"]));
+        assert!(draft_gpu.windows(2).any(|pair| pair == ["-ngld", "99"]));
+        assert!(worker_args(&request, true)
+            .windows(2)
+            .any(|pair| pair == ["-ngld", "0"]));
+
         request.projector = Some("/data/mmproj.gguf".into());
         let paired = worker_args(&request, true);
         assert!(paired
@@ -496,5 +646,23 @@ mod tests {
         assert!(!worker_args(&request, false)
             .iter()
             .any(|arg| arg == "--no-mmproj-offload"));
+    }
+
+    #[test]
+    fn preempt_active_turn_cancels_token_and_tracks_kill_flag() {
+        let service = LocalLlmService::new();
+        let token = CancellationToken::new();
+        service.status().turn_cancel = token.clone();
+        assert!(!token.is_cancelled());
+        service.preempt_active_turn(false);
+        assert!(token.is_cancelled());
+        assert!(!service.take_preempt_kill());
+
+        let token2 = CancellationToken::new();
+        service.status().turn_cancel = token2.clone();
+        service.preempt_active_turn(true);
+        assert!(token2.is_cancelled());
+        assert!(service.take_preempt_kill());
+        assert!(!service.take_preempt_kill());
     }
 }

@@ -50,6 +50,8 @@ pub struct LocalLlmSettings {
     pub idle_minutes: u32,
     /// Local Chat tool-calling policy: `"auto"` (>=8K ctx), `"on"`, `"off"`.
     pub tool_calling: String,
+    /// Optional speculative decoding draft `.gguf` file name (empty = off).
+    pub draft_model: String,
 }
 
 impl Default for LocalLlmSettings {
@@ -59,11 +61,12 @@ impl Default for LocalLlmSettings {
             ctx: 4096,
             threads: 0,
             threads_batch: 0,
-            flash_attn: false,
+            flash_attn: true,
             cpu_only: false,
             cache_reuse: DEFAULT_CACHE_REUSE,
             idle_minutes: DEFAULT_IDLE_MINUTES as u32,
             tool_calling: "auto".to_owned(),
+            draft_model: String::new(),
         }
     }
 }
@@ -99,6 +102,9 @@ impl LocalLlmSettings {
         self.idle_minutes = normalize_idle_minutes(self.idle_minutes);
         self.tool_calling = normalize_tool_calling(&self.tool_calling);
         self.model = models::sanitize_model_name(&self.model).unwrap_or_default();
+        self.draft_model = models::sanitize_model_name(&self.draft_model)
+            .filter(|name| !mesa_proto::is_vision_projector(name) && *name != self.model)
+            .unwrap_or_default();
         self
     }
 
@@ -127,6 +133,7 @@ pub fn encode_settings(settings: &LocalLlmSettings) -> String {
         "cache_reuse": settings.cache_reuse,
         "idle_minutes": settings.idle_minutes,
         "tool_calling": settings.tool_calling,
+        "draft_model": settings.draft_model,
     })
     .to_string()
 }
@@ -155,7 +162,10 @@ pub fn decode_settings(raw: &str) -> LocalLlmSettings {
             .get("threads_batch")
             .and_then(|entry| entry.as_u64())
             .unwrap_or(0) as u32,
-        flash_attn: value["flash_attn"].as_bool().unwrap_or(false),
+        flash_attn: value
+            .get("flash_attn")
+            .and_then(|entry| entry.as_bool())
+            .unwrap_or(true),
         cpu_only: value["cpu_only"].as_bool().unwrap_or(false),
         cache_reuse: value
             .get("cache_reuse")
@@ -169,6 +179,11 @@ pub fn decode_settings(raw: &str) -> LocalLlmSettings {
             .get("tool_calling")
             .and_then(|entry| entry.as_str())
             .unwrap_or("auto")
+            .to_owned(),
+        draft_model: value
+            .get("draft_model")
+            .and_then(|entry| entry.as_str())
+            .unwrap_or_default()
             .to_owned(),
     }
     .normalized()
@@ -246,6 +261,7 @@ pub fn build_status(
         tool_calling: normalize_tool_calling(&settings.tool_calling),
         cpu_only: settings.cpu_only,
         backend: service.backend(),
+        draft_model: settings.draft_model.clone(),
         rss_mb: service.rss_mb(),
         models,
         downloading: service.download.try_lock().is_err(),
@@ -263,6 +279,7 @@ mod tests {
     fn settings_round_trip_through_json() {
         let settings = LocalLlmSettings {
             model: "m.gguf".to_owned(),
+            draft_model: "draft.gguf".to_owned(),
             cpu_only: true,
             ctx: 8192,
             threads: 4,
@@ -276,9 +293,12 @@ mod tests {
     fn settings_decode_falls_back_to_defaults() {
         let decoded = decode_settings("not json");
         assert_eq!(decoded.model, "");
+        assert_eq!(decoded.draft_model, "");
         assert_eq!(decoded.ctx, 4096);
+        assert!(decoded.flash_attn);
         assert!(decoded.threads >= 1 && decoded.threads <= 4);
         assert_eq!(decode_settings("{}").ctx, 4096);
+        assert!(decode_settings("{}").flash_attn);
         assert_eq!(decode_settings("{\"ctx\":\"x\"}").ctx, 4096);
     }
 
@@ -286,13 +306,23 @@ mod tests {
     fn settings_normalize_sanitizes_the_model_name() {
         let settings = LocalLlmSettings {
             model: "../evil.bin".to_owned(),
+            draft_model: "mmproj-SmolVLM-500M-Q8_0.gguf".to_owned(),
             ctx: 1000,
             threads: 0,
             ..LocalLlmSettings::default()
         }
         .normalized();
         assert_eq!(settings.model, "");
+        assert_eq!(settings.draft_model, "");
         assert_eq!(settings.ctx, 4096);
         assert!((1..=4).contains(&settings.threads));
+
+        let same = LocalLlmSettings {
+            model: "qwen.gguf".to_owned(),
+            draft_model: "qwen.gguf".to_owned(),
+            ..LocalLlmSettings::default()
+        }
+        .normalized();
+        assert_eq!(same.draft_model, "");
     }
 }

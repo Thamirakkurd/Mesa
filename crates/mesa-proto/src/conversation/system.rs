@@ -502,6 +502,9 @@ pub struct LocalLlmStatus {
     pub cpu_only: bool,
     #[serde(default)]
     pub backend: String,
+    /// Optional speculative decoding draft `.gguf` file name (empty = off).
+    #[serde(default)]
+    pub draft_model: String,
 }
 
 fn default_cache_reuse() -> u32 {

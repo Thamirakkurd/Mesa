@@ -390,6 +390,23 @@ User-authorized maintenance pass (no new product scope; Draft Apply untouched):
    tests and the JS clipboard tests now run in CI. Local builds remain
    forbidden; timings are recorded in each job summary.
 
+### Skydive & Local Engine Overhaul (Milestones 1–6)
+
+User-authorized roadmap tracked in [`docs/SKYDIVE_PLAN.md`](docs/SKYDIVE_PLAN.md)
+covering all 12 agreed speed and Assistant upgrades across six independent,
+CI-shippable milestones: KleidiAI + OpenCL `.clbin` binary cache + worker
+preemption + bounded prompt KV cache (`-cram 512`) + `posix_fadvise` +
+optional speculative draft model (M1); removing `instant.rs` + pre-warmed CPU
+Nemotron + early-start while speaking + live barge-in + Claude Act-mode fix &
+warm `stream-json` session (M2); persistent Shizuku `app_process` driver
+(`mesa-driver`) for ~13 ms UI trees, `<5 ms` input, Unicode text, live
+change-gated frames, zero fixed sleeps and Intents/Shortcuts/`AppFunctions`
+(M3); removing the cold SmolVLM sidecar + ~512px Set-of-Mark + zoom crop +
+Show Numbers overlay + pipelined multi-actions + 13 ms UI-diff done check (M4);
+invisible background `VirtualDisplay` mode (M5); and Schema V22 `DeltaReplay`
+learned action memory (M6). All crate-purity, phone-first CI, secret-handling,
+and `pilot_safety` invariants remain unchanged.
+
 ### Still excluded
 
 - Skills Hub (Phase 4 item 8 above) is a permanent first-class feature with
