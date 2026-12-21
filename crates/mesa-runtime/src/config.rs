@@ -55,6 +55,9 @@ pub const HOST_EVENT_REQUEST_BATTERY_EXEMPTION: u32 = 2;
 /// holds the partial WakeLock and foreground notification on it exactly like
 /// the PTY session count; see `HOST_EVENT_PILOT_ACTIVE` in `MesaService.kt`.
 pub const HOST_EVENT_PILOT_ACTIVE: u32 = 5;
+/// Host event asking Kotlin to bind (`1`) or unbind (`0`) the isolated
+/// `:speech` worker service using `<filesDir>/speech/request`.
+pub const HOST_EVENT_SPEECH_WORKER: u32 = 6;
 
 /// Newest messages replayed into a freshly attached renderer.
 pub const APP_MESSAGE_LIMIT: usize = 200;

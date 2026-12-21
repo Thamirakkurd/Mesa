@@ -65,9 +65,11 @@ grep -q 'qnn_config.backend_lib = "libQnnHtp.so"' source/sherpa-onnx/c-api/c-api
 lib=source/build-android-arm64-v8a/install/lib
 cp "$lib/libonnxruntime.so" "$lib/libsherpa-onnx-c-api.so" "$out"
 ndk="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-"$ndk/aarch64-linux-android29-clang++" -std=c++17 -O3 -fPIE -pie -static-libstdc++ -I. -Isource \
+"$ndk/aarch64-linux-android29-clang++" -std=c++17 -O3 -shared -fPIC -DMESA_SPEECH_JNI \
+    -static-libstdc++ -I. -Isource \
     "$root/native/speech/main.cpp" -L"$out" -lsherpa-onnx-c-api -lonnxruntime -ldl \
-    -Wl,-z,max-page-size=16384 -Wl,-rpath,'$ORIGIN' -o "$out/libmesa_speech.so"
+    -Wl,-soname,libmesa_speech.so -Wl,-z,max-page-size=16384 -Wl,-rpath,'$ORIGIN' \
+    -o "$out/libmesa_speech.so"
 "$ndk/llvm-strip" "$out/libmesa_speech.so"
 bash "$root/scripts/check-elf-align.sh" "$out"/*.so
 # Feed two real utterances through the identical pipe protocol on the Actions CPU.

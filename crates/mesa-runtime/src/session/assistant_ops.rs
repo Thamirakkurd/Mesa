@@ -224,6 +224,7 @@ pub struct AssistantActor {
     /// after each task / TTS reply until muted or stopped.
     pub voice_continuous: bool,
     pub speech: Option<crate::assistant::speech::Microphone>,
+    pub speech_pool: crate::assistant::speech::SpeechPool,
     pub speech_test: Option<crate::assistant::speech::SpeechTest>,
     pub speech_report: String,
     pub npu_paused: bool,
@@ -417,6 +418,7 @@ impl AssistantActor {
         self.denial_latch = false;
         self.mic = false;
         self.speech = None;
+        self.speech_pool.clear();
         self.voice_continuous = false;
         self.tts_speaking = false;
         self.capture = None;
@@ -485,6 +487,7 @@ impl AssistantActor {
         }
         self.mic = false;
         self.speech = None;
+        self.speech_pool.clear();
         self.voice_continuous = false;
         self.tts_speaking = false;
         self.capture = None;
@@ -564,6 +567,7 @@ impl AssistantActor {
         if !approved {
             self.denial_latch = true;
             self.speech = None;
+            self.speech_pool.clear();
             self.voice_continuous = false;
             self.tts_speaking = false;
             self.mic = false;

@@ -119,12 +119,16 @@ runs:
         cp .speech-cache/*.so .compute-cache/libmesa_compute.so .proot-cache/libproot.so .proot-cache/libproot_loader.so \
           android/app/src/main/jniLibs/arm64-v8a/
         bash scripts/check-elf-align.sh \
+          android/app/src/main/jniLibs/arm64-v8a/libmesa_speech.so \
           android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \
           android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot.so \
           android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so
         bash scripts/check-jni-symbols.sh \
           android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so
+        bash scripts/check-jni-symbols.sh \
+          android/app/src/main/jniLibs/arm64-v8a/libmesa_speech.so \
+          android/app/src/main/java/com/thamir/mesa/SpeechNative.kt
         rm -rf payload/native
         mkdir -p payload/native/arm64-v8a
         cp .speech-cache/*.so android/app/src/main/jniLibs/arm64-v8a/libmesa_compute.so \

@@ -404,6 +404,9 @@ User-authorized maintenance pass (no new product scope; Draft Apply untouched):
   Phase 4 loopback-only exception (`localhost` / `127.0.0.1` domains in
   `preview_network_security.xml`, used only by `PreviewActivity`). Keep the
   `Transport` trait abstract enough that a fallback could plug in later, but
-  `WebMessagePort` still ships first and alone.
+  `WebMessagePort` still ships first and alone. (User-authorized maintenance:
+  `SpeechWorkerService` in `:speech` + `SpeechNative.nativeServe` in
+  `libmesa_speech.so` use a private, UID-checked Unix socket solely for worker
+  IPC, like the pilot staging socket — not an app transport.)
 - Google sign-in for Gemini stays removed: Gemini is an AndroidKeyStore
   API-key provider only.

@@ -911,7 +911,18 @@ text is historical.
   of Android controls and sampled colors when available. See the
   [setup and device checks](docs/assistant-screen.md).
 - **Planner voice.** An optional English Nemotron transducer streams PCM
-  through a separate native sherpa-onnx worker. Install the CPU pack first.
+  to an isolated bound Android service (`SpeechWorkerService`,
+  `android:process=":speech"`) loading the sherpa-onnx JNI library
+  (`libmesa_speech.so` via `SpeechNative.nativeServe`) over a private,
+  mode-0700, peer-UID-checked Unix socket (`O` data + `E` diagnostics,
+  hello `'H'` PID frame for deterministic `SIGKILL` on hang). Running
+  inside an app class-loader namespace lets `<uses-native-library
+  android:name="libcdsprpc.so">` resolve vendor FastRPC while keeping
+  driver crashes out of Mesa's main process. One engine stays warm in
+  `SpeechPool` across mic sessions (flushing and discarding any
+  in-progress utterance on clean close) and shuts down after 120 s idle,
+  on Assistant stop, on denial, on pack change/remove, or before **Test
+  NPU**; errored engines are never reused. Install the CPU pack first.
   The optional Qualcomm pack starts with QNN and falls back to CPU if the
   driver fails. A startup failure preserves queued audio. A mid-stream
   failure discards the split utterance. After failure the session skips QNN
@@ -919,14 +930,16 @@ text is historical.
   SHA-256 digests and private storage. Partial text is a preview.
   Only final text can enter the task queue. A selected cloud planner still
   receives task text and may receive screen context after disclosure.
-- **Test NPU.** With the Assistant stopped, run the isolated English speech
-  worker on Qualcomm HTP and CPU in sequence. The APK declares optional
-  FastRPC access. The worker loads the phone's bridge before starting QNN.
-  A built-in synthetic utterance exercises the same streaming recognizer
-  twice per engine. Only timing frames leave test mode. The session reports
-  allowlisted diagnostic stages and numeric return codes, discarding raw
-  stderr. Testing requires no live microphone, network, Shizuku or model
-  provider. Cancellation drops the worker and preserves the previous result.
+- **Test NPU.** With the Assistant stopped, clear any warm engine and run
+  the isolated `:speech` service on Qualcomm HTP and CPU in sequence so
+  benchmarks always measure a cold start. The APK declares optional
+  FastRPC access. The JNI library loads the phone's bridge before starting
+  QNN. A built-in synthetic utterance exercises the same streaming
+  recognizer twice per engine. Only timing frames leave test mode. The
+  session reports allowlisted diagnostic stages and numeric return codes,
+  discarding raw stderr. Testing requires no live microphone, network,
+  Shizuku or model provider. Cancellation drops the worker and preserves
+  the previous result.
 - **Interruptions.** Wait and continue suspend and resume the same Planner
   future. Corrections cancel that task and invalidate its queued work and
   events. Direct commands and a complete initial navigation line in Act
@@ -975,14 +988,17 @@ product surface; the Phase 3B exclusion in §5 no longer applies.
 ### New Kotlin shims (complete Phase 4 Android delta)
 
 `PilotProgressNotifier.kt` (Live Update notification), `PilotOverlay.kt`
-(floating status pill), `SpeechShim.kt` (speech-recognition bridge) and
-`PreviewActivity.kt` (loopback preview WebView). Each only renders state
+(floating status pill), `SpeechShim.kt` (speech-recognition bridge),
+`PreviewActivity.kt` (loopback preview WebView), `SpeechWorkerService.kt`
+(isolated `:speech` bound service) and `SpeechNative.kt` (JNI loader for
+`libmesa_speech.so`, single `nativeServe` export). Each only renders state
 strings / forwards OS callbacks supplied by Rust over the existing JNI
 surface (`nativePilotAction`, `nativePreviewConsole`, `nativeSpeechEvent`,
-`nativeOnFilePicked`); none performs HTTP, parsing of model/tool output, or
-business logic. Manifest additions are the matching permissions
-(`POST_PROMOTED_NOTIFICATIONS`, `SYSTEM_ALERT_WINDOW`, `RECORD_AUDIO`), the
-non-exported `PreviewActivity`, and the loopback-only
+`nativeOnFilePicked`, `SpeechNative.nativeServe`); none performs HTTP,
+parsing of model/tool output, or business logic. Manifest additions are
+the matching permissions (`POST_PROMOTED_NOTIFICATIONS`,
+`SYSTEM_ALERT_WINDOW`, `RECORD_AUDIO`), the non-exported `PreviewActivity`,
+the non-exported `:speech` `SpeechWorkerService`, and the loopback-only
 `networkSecurityConfig` above. Google sign-in for Gemini stays removed
 (API-key provider only); Skills Hub (above) is a permanent first-class
 feature.

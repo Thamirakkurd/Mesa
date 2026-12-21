@@ -1,23 +1,296 @@
-//! Continuous local EN transcription for the Planner. One process per mic
-//! session with fresh transducer state at each utterance boundary.
+//! Continuous local EN transcription for the Planner. One isolated `:speech`
+//! worker stays warm across mic sessions with fresh transducer state at each
+//! utterance boundary, and shuts down when idle, stopped or changing packs.
 use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 mod diagnostics;
 mod engine;
 
 use super::{packs, voice, AssistantWorkerEvent as Event};
+use crate::transport::Transport;
 use engine::Engine;
+
+/// Keep an idle warm speech engine alive for this long between mic sessions.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(4);
 
 struct Frame {
     pcm: Vec<u8>,
     protected: bool,
+}
+
+struct WarmEntry {
+    id: u64,
+    backend: &'static str,
+    engine: Engine,
+    returned_at: Instant,
+    timer: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for WarmEntry {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+        }
+    }
+}
+
+struct PoolState {
+    generation: u64,
+    next_id: u64,
+    warm: Option<WarmEntry>,
+    warm_cancel: Option<(u64, CancellationToken)>,
+}
+
+/// Holds at most one warm speech [`Engine`], tagged by backend (`qnn`/`cpu`).
+///
+/// The pool is owned by `AssistantActor` and cloned into mic / prewarm tasks.
+/// Calling [`SpeechPool::clear`] bumps the generation so an in-flight session
+/// or prewarm can never return a stale engine after stop, pack change or test.
+#[derive(Clone)]
+pub struct SpeechPool {
+    state: Arc<Mutex<PoolState>>,
+    open_lock: Arc<tokio::sync::Mutex<()>>,
+    idle_timeout: Duration,
+}
+
+impl Default for SpeechPool {
+    fn default() -> Self {
+        Self::with_idle_timeout(IDLE_TIMEOUT)
+    }
+}
+
+struct WarmCancelGuard {
+    pool: SpeechPool,
+    id: u64,
+}
+
+impl Drop for WarmCancelGuard {
+    fn drop(&mut self) {
+        let mut state = self.pool.lock();
+        if state
+            .warm_cancel
+            .as_ref()
+            .is_some_and(|(id, _)| *id == self.id)
+        {
+            state.warm_cancel = None;
+        }
+    }
+}
+
+impl SpeechPool {
+    pub fn with_idle_timeout(idle_timeout: Duration) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(PoolState {
+                generation: 0,
+                next_id: 1,
+                warm: None,
+                warm_cancel: None,
+            })),
+            open_lock: Arc::new(tokio::sync::Mutex::new(())),
+            idle_timeout,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.lock().generation == generation
+    }
+
+    pub fn is_warm(&self) -> bool {
+        self.lock().warm.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_for_test(&self, backend: &'static str) {
+        let (eng_data, _peer_data) = tokio::net::UnixStream::pair().expect("data pair");
+        let (eng_err, _peer_err) = tokio::net::UnixStream::pair().expect("err pair");
+        let transport = Arc::new(crate::transport::RecordingTransport::new());
+        let engine = Engine::from_pair(eng_data, eng_err, transport);
+        let generation = self.lock().generation;
+        assert!(self.put(backend, engine, generation));
+    }
+
+    /// Synchronously invalidate and drop any warm engine or in-flight prewarm.
+    pub fn clear(&self) {
+        let (entry, cancel) = {
+            let mut state = self.lock();
+            state.generation = state.generation.wrapping_add(1);
+            (state.warm.take(), state.warm_cancel.take())
+        };
+        if let Some((_, token)) = cancel {
+            token.cancel();
+        }
+        drop(entry);
+    }
+
+    /// Invalidate and wait for any warm engine and cancelled prewarm to exit.
+    ///
+    /// Used before **Test NPU** and pack changes so benchmarks always measure
+    /// a cold start and never race an exiting `:speech` process.
+    pub async fn clear_and_wait(&self) {
+        let (entry, cancel) = {
+            let mut state = self.lock();
+            state.generation = state.generation.wrapping_add(1);
+            (state.warm.take(), state.warm_cancel.take())
+        };
+        if let Some((_, token)) = cancel {
+            token.cancel();
+        }
+        if let Some(entry) = entry {
+            entry.engine.shutdown_quiet().await;
+        }
+        let _ = self.open_lock.lock().await;
+    }
+
+    fn take(&self, backend: &'static str) -> (Option<Engine>, u64) {
+        let (entry, generation) = {
+            let mut state = self.lock();
+            (state.warm.take(), state.generation)
+        };
+        let Some(entry) = entry else {
+            return (None, generation);
+        };
+        if entry.backend == backend && entry.returned_at.elapsed() < self.idle_timeout {
+            (Some(entry.engine), generation)
+        } else {
+            drop(entry);
+            (None, generation)
+        }
+    }
+
+    fn put(&self, backend: &'static str, engine: Engine, generation: u64) -> bool {
+        let (accepted, stale) = {
+            let mut state = self.lock();
+            if state.generation != generation || state.warm.is_some() {
+                (false, Some(engine))
+            } else {
+                let id = state.next_id;
+                state.next_id = state.next_id.wrapping_add(1).max(1);
+                let timer = if tokio::runtime::Handle::try_current().is_ok() {
+                    let pool = self.clone();
+                    let wait = self.idle_timeout;
+                    Some(
+                        tokio::spawn(async move {
+                            tokio::time::sleep(wait).await;
+                            pool.evict(id).await;
+                        })
+                        .abort_handle(),
+                    )
+                } else {
+                    None
+                };
+                state.warm = Some(WarmEntry {
+                    id,
+                    backend,
+                    engine,
+                    returned_at: Instant::now(),
+                    timer,
+                });
+                (true, None)
+            }
+        };
+        drop(stale);
+        accepted
+    }
+
+    async fn evict(&self, id: u64) {
+        let entry = {
+            let mut state = self.lock();
+            if state.warm.as_ref().is_some_and(|w| w.id == id) {
+                state.warm.take()
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = entry {
+            entry.engine.shutdown_quiet().await;
+        }
+    }
+
+    /// Best-effort background warmup when the Assistant starts in Planner mode.
+    pub fn prewarm(
+        &self,
+        data: PathBuf,
+        transport: Arc<dyn Transport>,
+        run_id: u64,
+        output: mpsc::Sender<Event>,
+        run: &CancellationToken,
+        try_npu: bool,
+    ) {
+        if self.is_warm() || !packs::installed(&data, false) {
+            return;
+        }
+        let pool = self.clone();
+        let run = run.clone();
+        tokio::spawn(async move {
+            let Ok(_open_guard) = pool.open_lock.clone().try_lock_owned() else {
+                return;
+            };
+            let cancel = run.child_token();
+            let (generation, cancel_id) = {
+                let mut state = pool.lock();
+                if state.warm.is_some() || run.is_cancelled() {
+                    return;
+                }
+                let cancel_id = state.next_id;
+                state.next_id = state.next_id.wrapping_add(1).max(1);
+                if let Some((_, prev)) = state.warm_cancel.replace((cancel_id, cancel.clone())) {
+                    prev.cancel();
+                }
+                (state.generation, cancel_id)
+            };
+            let _cancel_guard = WarmCancelGuard {
+                pool: pool.clone(),
+                id: cancel_id,
+            };
+            if try_npu && packs::installed(&data, true) {
+                let opened = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    res = Engine::open(&data, true, false, transport.clone()) => res,
+                };
+                match opened {
+                    Ok(engine) => {
+                        pool.put("qnn", engine, generation);
+                        return;
+                    }
+                    Err(reason) => {
+                        let _ = output
+                            .send(
+                                Event::NpuFailed {
+                                    run_id,
+                                    reason,
+                                    started: false,
+                                }
+                                .scoped(&run),
+                            )
+                            .await;
+                    }
+                }
+            }
+            let opened = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                res = Engine::open(&data, false, false, transport) => res,
+            };
+            if let Ok(engine) = opened {
+                pool.put("cpu", engine, generation);
+            }
+        });
+    }
 }
 
 pub struct Microphone {
@@ -31,6 +304,11 @@ impl Drop for Microphone {
     }
 }
 
+struct FlushState {
+    utterance_open: bool,
+    pending_finals: usize,
+}
+
 impl Microphone {
     pub fn feed(&self, pcm: Vec<u8>, protected: bool) -> bool {
         self.input.try_send(Frame { pcm, protected }).is_ok()
@@ -38,6 +316,8 @@ impl Microphone {
 
     pub fn open(
         data: PathBuf,
+        transport: Arc<dyn Transport>,
+        pool: SpeechPool,
         run_id: u64,
         output: mpsc::Sender<Event>,
         run: &CancellationToken,
@@ -47,56 +327,177 @@ impl Microphone {
         let (input, mut frames) = mpsc::channel(1600);
         let stop = run.child_token();
         let cancel = stop.clone();
+        let run_cancel = run.clone();
         tokio::spawn(async move {
             let tx = Reporter {
                 run_id,
                 output,
                 cancel: cancel.clone(),
             };
-            let task = async {
-                if try_npu && packs::installed(&data, true) {
-                    let (reason, started) = match Engine::open(&data, true, false).await {
-                        Ok(mut engine) => {
-                            tx.status("English · NPU").await;
-                            let Err(reason) = live(&mut engine, &mut frames, &tx).await else {
+            if try_npu && packs::installed(&data, true) {
+                let acquired = acquire_engine(&data, true, &transport, &pool, &cancel).await;
+                let (reason, started) = match acquired {
+                    Acquire::Cancelled => return,
+                    Acquire::Ready {
+                        mut engine,
+                        generation,
+                    } => {
+                        tx.status("English · NPU").await;
+                        match live(&mut engine, &mut frames, &tx, &cancel).await {
+                            Ok(flush) => {
+                                finish_clean(
+                                    engine,
+                                    "qnn",
+                                    flush,
+                                    &pool,
+                                    generation,
+                                    &run_cancel,
+                                )
+                                .await;
                                 return;
-                            };
-                            (engine.failure(reason).await, true)
+                            }
+                            Err(reason) => (engine.failure(reason).await, true),
                         }
-                        Err(reason) => (reason, false),
-                    };
-                    // Before ready, the engine has consumed no frames. Keep the
-                    // complete first command. Never replay a split utterance.
-                    if started {
-                        while frames.try_recv().is_ok() {}
                     }
-                    tx.send(Event::NpuFailed {
-                        run_id,
-                        reason,
-                        started,
-                    })
-                    .await;
-                }
-                let cpu = async {
-                    let mut engine = Engine::open(&data, false, false).await?;
-                    tx.status("English · CPU").await;
-                    match live(&mut engine, &mut frames, &tx).await {
-                        Ok(()) => Ok(()),
-                        Err(reason) => Err(engine.failure(reason).await),
-                    }
+                    Acquire::Failed(reason) => (reason, false),
                 };
-                if let Err(reason) = cpu.await {
+                // Before ready, the engine has consumed no frames. Keep the
+                // complete first command. Never replay a split utterance.
+                if started {
+                    while frames.try_recv().is_ok() {}
+                }
+                tx.send(Event::NpuFailed {
+                    run_id,
+                    reason,
+                    started,
+                })
+                .await;
+            }
+            let acquired = acquire_engine(&data, false, &transport, &pool, &cancel).await;
+            match acquired {
+                Acquire::Cancelled => {}
+                Acquire::Ready {
+                    mut engine,
+                    generation,
+                } => {
+                    tx.status("English · CPU").await;
+                    match live(&mut engine, &mut frames, &tx, &cancel).await {
+                        Ok(flush) => {
+                            finish_clean(
+                                engine,
+                                "cpu",
+                                flush,
+                                &pool,
+                                generation,
+                                &run_cancel,
+                            )
+                            .await;
+                        }
+                        Err(reason) => {
+                            let reason = engine.failure(reason).await;
+                            tx.send(Event::VoiceFailed { run_id, reason }).await;
+                        }
+                    }
+                }
+                Acquire::Failed(reason) => {
                     tx.send(Event::VoiceFailed { run_id, reason }).await;
                 }
-            };
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => {}
-                () = task => {}
             }
         });
         Self { input, stop }
     }
+}
+
+enum Acquire {
+    Cancelled,
+    Ready { engine: Engine, generation: u64 },
+    Failed(String),
+}
+
+async fn acquire_engine(
+    data: &Path,
+    npu: bool,
+    transport: &Arc<dyn Transport>,
+    pool: &SpeechPool,
+    cancel: &CancellationToken,
+) -> Acquire {
+    let backend = if npu { "qnn" } else { "cpu" };
+    let _open_guard = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Acquire::Cancelled,
+        guard = pool.open_lock.lock() => guard,
+    };
+    let (warm, generation) = pool.take(backend);
+    if let Some(engine) = warm {
+        return Acquire::Ready { engine, generation };
+    }
+    let opened = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Acquire::Cancelled,
+        res = Engine::open(data, npu, false, transport.clone()) => res,
+    };
+    match opened {
+        Ok(engine) => Acquire::Ready { engine, generation },
+        Err(reason) => Acquire::Failed(reason),
+    }
+}
+
+async fn finish_clean(
+    engine: Engine,
+    backend: &'static str,
+    flush: FlushState,
+    pool: &SpeechPool,
+    generation: u64,
+    run_cancel: &CancellationToken,
+) {
+    if run_cancel.is_cancelled() || !pool.is_current(generation) {
+        engine.shutdown_quiet().await;
+        return;
+    }
+    let _ = flush_and_return(
+        engine,
+        backend,
+        flush.utterance_open,
+        flush.pending_finals,
+        pool,
+        generation,
+    )
+    .await;
+}
+
+async fn flush_and_return(
+    mut engine: Engine,
+    backend: &'static str,
+    utterance_open: bool,
+    mut pending_finals: usize,
+    pool: &SpeechPool,
+    generation: u64,
+) -> bool {
+    if !pool.is_current(generation) {
+        engine.shutdown_quiet().await;
+        return false;
+    }
+    if utterance_open {
+        match timeout(FLUSH_TIMEOUT, write_pcm(&mut engine.input, &[])).await {
+            Ok(Ok(())) => pending_finals += 1,
+            _ => {
+                engine.shutdown_quiet().await;
+                return false;
+            }
+        }
+    }
+    while pending_finals > 0 {
+        let next = timeout(FLUSH_TIMEOUT, read(&mut engine.output, &mut engine.reader)).await;
+        match next {
+            Ok(Ok((b'F', _))) => pending_finals -= 1,
+            Ok(Ok((b'P', _))) => {}
+            _ => {
+                engine.shutdown_quiet().await;
+                return false;
+            }
+        }
+    }
+    pool.put(backend, engine, generation)
 }
 
 /// A diagnostic has no microphone, planner or command sender. The actor
@@ -118,13 +519,17 @@ impl SpeechTest {
         self.0.is_cancelled()
     }
 
-    pub fn start(data: PathBuf, output: mpsc::Sender<Event>) -> Self {
+    pub fn start(
+        data: PathBuf,
+        transport: Arc<dyn Transport>,
+        output: mpsc::Sender<Event>,
+    ) -> Self {
         let cancel = CancellationToken::new();
         let signal = cancel.clone();
         tokio::spawn(async move {
             let work = async {
-                let npu = engine::benchmark(&data, true).await;
-                let cpu = engine::benchmark(&data, false).await;
+                let npu = engine::benchmark(&data, true, transport.clone()).await;
+                let cpu = engine::benchmark(&data, false, transport).await;
                 (npu, cpu)
             };
             let results = tokio::select! {
@@ -174,29 +579,76 @@ fn failure(_: std::io::Error) -> String {
     "The English recognizer stopped. Retry or reinstall it in Voice & safety.".into()
 }
 
-async fn read(reader: &mut ChildStdout) -> Result<(u8, String), String> {
-    let size = reader.read_u32_le().await.map_err(failure)?;
-    if !(1..=32769).contains(&size) {
-        return Err("Invalid speech result".into());
+/// Cancel-safe frame reader preserving partial header/body bytes across
+/// `tokio::select!` wakeups so warm engines never lose stream alignment.
+#[derive(Default)]
+pub(super) struct FrameBuf {
+    header: [u8; 4],
+    header_len: usize,
+    body: Vec<u8>,
+    body_len: usize,
+    body_target: usize,
+}
+
+pub(super) async fn read(
+    reader: &mut (impl AsyncRead + Unpin),
+    buf: &mut FrameBuf,
+) -> Result<(u8, String), String> {
+    while buf.header_len < 4 {
+        let n = reader
+            .read(&mut buf.header[buf.header_len..])
+            .await
+            .map_err(failure)?;
+        if n == 0 {
+            return Err(failure(std::io::Error::from(
+                std::io::ErrorKind::UnexpectedEof,
+            )));
+        }
+        buf.header_len += n;
     }
-    let kind = reader.read_u8().await.map_err(failure)?;
-    let mut data = vec![0; size as usize - 1];
-    reader.read_exact(&mut data).await.map_err(failure)?;
-    Ok((kind, String::from_utf8_lossy(&data).trim().to_owned()))
+    if buf.body_target == 0 {
+        let size = u32::from_le_bytes(buf.header);
+        if !(1..=32769).contains(&size) {
+            buf.header_len = 0;
+            return Err("Invalid speech result".into());
+        }
+        buf.body_target = size as usize;
+        buf.body.resize(buf.body_target, 0);
+        buf.body_len = 0;
+    }
+    while buf.body_len < buf.body_target {
+        let n = reader
+            .read(&mut buf.body[buf.body_len..buf.body_target])
+            .await
+            .map_err(failure)?;
+        if n == 0 {
+            return Err(failure(std::io::Error::from(
+                std::io::ErrorKind::UnexpectedEof,
+            )));
+        }
+        buf.body_len += n;
+    }
+    let kind = buf.body[0];
+    let text = String::from_utf8_lossy(&buf.body[1..buf.body_target])
+        .trim()
+        .to_owned();
+    buf.header_len = 0;
+    buf.body_len = 0;
+    buf.body_target = 0;
+    Ok((kind, text))
 }
 
 async fn live(
     engine: &mut Engine,
     frames: &mut mpsc::Receiver<Frame>,
     tx: &Reporter,
-) -> Result<(), String> {
+    cancel: &CancellationToken,
+) -> Result<FlushState, String> {
     let mut voice = Endpoint::default();
     let mut deadlines: VecDeque<(tokio::time::Instant, bool)> = VecDeque::new();
     let mut partial = String::new();
+    let mut utterance_open = false;
     loop {
-        // Preserve the partially-read frame when another audio chunk arrives.
-        let result = read(&mut engine.output);
-        tokio::pin!(result);
         let (kind, text) = loop {
             let deadline = deadlines
                 .front()
@@ -204,18 +656,32 @@ async fn live(
                 .unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
                 biased;
+                () = cancel.cancelled() => {
+                    return Ok(FlushState {
+                        utterance_open,
+                        pending_finals: deadlines.len(),
+                    });
+                }
                 () = tokio::time::sleep_until(deadline), if !deadlines.is_empty() => {
                     return Err("Speech engine timed out".into());
                 }
-                message = &mut result => break message?,
+                message = read(&mut engine.output, &mut engine.reader) => break message?,
                 pcm = frames.recv() => {
-                    let Some(frame) = pcm else { return Ok(()) };
+                    let Some(frame) = pcm else {
+                        return Ok(FlushState {
+                            utterance_open,
+                            pending_finals: deadlines.len(),
+                        });
+                    };
                     let limit = Duration::from_secs(4);
                     let push = voice.push(&mut engine.input, frame, &partial);
-                    if tokio::time::timeout(limit, push).await.map_err(|_| "Speech input stalled")?? {
+                    if timeout(limit, push).await.map_err(|_| "Speech input stalled")?? {
+                        utterance_open = false;
                         let protected = std::mem::take(&mut voice.protected);
                         deadlines.push_back((tokio::time::Instant::now() + limit, protected));
                         partial.clear();
+                    } else if voice.active > 0 {
+                        utterance_open = true;
                     }
                 }
             }
@@ -277,7 +743,7 @@ fn trailing_ms(partial: &str) -> usize {
     }
 }
 
-async fn write_pcm(writer: &mut ChildStdin, pcm: &[u8]) -> Result<(), String> {
+async fn write_pcm(writer: &mut (impl AsyncWrite + Unpin), pcm: &[u8]) -> Result<(), String> {
     writer
         .write_u32_le((pcm.len() / 2) as u32)
         .await
@@ -288,7 +754,7 @@ async fn write_pcm(writer: &mut ChildStdin, pcm: &[u8]) -> Result<(), String> {
 impl Endpoint {
     async fn push(
         &mut self,
-        writer: &mut ChildStdin,
+        writer: &mut (impl AsyncWrite + Unpin),
         frame: Frame,
         partial: &str,
     ) -> Result<bool, String> {
@@ -329,6 +795,23 @@ impl Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::RecordingTransport;
+    use tokio::net::UnixStream;
+
+    async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), kind: u8, payload: &str) {
+        let size = (1 + payload.len()) as u32;
+        writer.write_u32_le(size).await.expect("size");
+        writer.write_u8(kind).await.expect("kind");
+        writer.write_all(payload.as_bytes()).await.expect("payload");
+    }
+
+    fn pair_engine() -> (Engine, UnixStream, UnixStream) {
+        let (eng_data, peer_data) = UnixStream::pair().expect("data pair");
+        let (eng_err, peer_err) = UnixStream::pair().expect("err pair");
+        let transport = Arc::new(RecordingTransport::new());
+        let engine = Engine::from_pair(eng_data, eng_err, transport);
+        (engine, peer_data, peer_err)
+    }
 
     #[test]
     fn cpu_success_does_not_mask_npu_failure() {
@@ -346,5 +829,102 @@ mod tests {
         assert!(trailing_ms("Go back.") < trailing_ms("Go back to"));
         assert!(trailing_ms("Search for") > trailing_ms("Search for cats"));
         assert_eq!(trailing_ms("Stop!"), 220);
+    }
+
+    #[tokio::test]
+    async fn frames_round_trip_for_all_protocol_kinds_over_unix_stream() {
+        let (mut server, mut client) = UnixStream::pair().expect("pair");
+        let mut buf = FrameBuf::default();
+        let cases = [
+            (b'H', "12345"),
+            (b'R', "qnn"),
+            (b'P', "open you"),
+            (b'F', "open youtube"),
+            (b'B', "3650 142"),
+        ];
+        for (kind, payload) in cases {
+            write_frame(&mut client, kind, payload).await;
+            let got = read(&mut server, &mut buf).await.expect("read frame");
+            assert_eq!(got, (kind, payload.into()));
+        }
+    }
+
+    #[tokio::test]
+    async fn frame_reader_preserves_partial_header_and_body_bytes() {
+        let (mut server, mut client) = UnixStream::pair().expect("pair");
+        let mut buf = FrameBuf::default();
+        let full = {
+            let mut out = Vec::new();
+            out.extend_from_slice(&4u32.to_le_bytes());
+            out.extend_from_slice(b"Rqnn");
+            out
+        };
+        // Feed 2 header bytes, cancel a read, then feed remaining bytes.
+        client.write_all(&full[..2]).await.expect("partial header");
+        let paused = timeout(Duration::from_millis(20), read(&mut server, &mut buf)).await;
+        assert!(paused.is_err());
+        client.write_all(&full[2..6]).await.expect("partial body");
+        let paused = timeout(Duration::from_millis(20), read(&mut server, &mut buf)).await;
+        assert!(paused.is_err());
+        client.write_all(&full[6..]).await.expect("tail");
+        assert_eq!(
+            read(&mut server, &mut buf).await.expect("complete frame"),
+            (b'R', "qnn".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn pool_drops_engine_on_idle_expiry_and_clear() {
+        let pool = SpeechPool::with_idle_timeout(Duration::from_millis(40));
+        let (engine, _peer, _err) = pair_engine();
+        let generation = pool.take("qnn").1;
+        assert!(pool.put("qnn", engine, generation));
+        assert!(pool.is_warm());
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        assert!(!pool.is_warm());
+
+        let (engine, _peer, _err) = pair_engine();
+        let generation = pool.take("cpu").1;
+        assert!(pool.put("cpu", engine, generation));
+        pool.clear();
+        assert!(!pool.is_warm());
+        // Returning an engine with a stale generation is rejected.
+        let (stale, _peer, _err) = pair_engine();
+        assert!(!pool.put("cpu", stale, generation));
+        assert!(!pool.is_warm());
+    }
+
+    #[tokio::test]
+    async fn in_progress_utterance_is_flushed_and_discarded_before_reuse() {
+        let pool = SpeechPool::with_idle_timeout(Duration::from_secs(60));
+        let (engine, mut peer, _err) = pair_engine();
+        let generation = pool.take("qnn").1;
+        let server = tokio::spawn(async move {
+            // Expect end marker (count = 0), then emit a partial and final.
+            let count = peer.read_u32_le().await.expect("end marker");
+            assert_eq!(count, 0);
+            write_frame(&mut peer, b'P', "partial").await;
+            write_frame(&mut peer, b'F', "discard me").await;
+            peer
+        });
+        assert!(flush_and_return(engine, "qnn", true, 0, &pool, generation).await);
+        let _peer = server.await.expect("peer task");
+        assert!(pool.is_warm());
+        let (reused, _) = pool.take("qnn");
+        assert!(reused.is_some());
+        if let Some(engine) = reused {
+            engine.shutdown_quiet().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_flush_never_returns_engine_to_pool() {
+        let pool = SpeechPool::with_idle_timeout(Duration::from_secs(60));
+        let (engine, peer, _err) = pair_engine();
+        let generation = pool.take("qnn").1;
+        // Close peer immediately so reading the final frame hits EOF.
+        drop(peer);
+        assert!(!flush_and_return(engine, "qnn", true, 0, &pool, generation).await);
+        assert!(!pool.is_warm());
     }
 }

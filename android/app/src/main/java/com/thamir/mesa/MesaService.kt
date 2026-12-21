@@ -3,7 +3,10 @@ package com.thamir.mesa
 import android.Manifest
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -29,6 +32,8 @@ interface FrameSink {
 class MesaService : Service() {
     private lateinit var keeper: SessionKeeper
     private lateinit var pilotNotifier: PilotProgressNotifier
+    private val speechLock = Any()
+    private var speechConn: ServiceConnection? = null
 
     /**
      * Set when the task was removed while a run was live: the service
@@ -184,6 +189,7 @@ class MesaService : Service() {
         AssistantDrawOverlay.get(this).hide()
         AssistantDockOverlay.get(this).hide()
         PilotOverlay.hide(this)
+        stopSpeechWorker()
         if (::pilotNotifier.isInitialized) pilotNotifier.clear()
         keeper.release()
         liveRunActive = false
@@ -360,7 +366,65 @@ class MesaService : Service() {
             HOST_EVENT_SESSIONS -> onSessions(value)
             HOST_EVENT_REQUEST_BATTERY_EXEMPTION -> sink?.onHostEvent(kind, value)
             HOST_EVENT_PILOT_ACTIVE -> onPilotActive(value)
+            HOST_EVENT_SPEECH_WORKER -> onSpeechWorker(value)
             else -> Log.i(TAG, "unhandled host event $kind=$value")
+        }
+    }
+
+    private fun onSpeechWorker(value: Int) {
+        if (value == 1) startSpeechWorker() else stopSpeechWorker()
+    }
+
+    private fun startSpeechWorker() {
+        synchronized(speechLock) {
+            unbindSpeechWorkerLocked()
+            val lines = try {
+                File(filesDir, "speech/request").readLines()
+            } catch (err: Exception) {
+                Log.w(TAG, "cannot read speech request: ${err.javaClass.simpleName}")
+                return
+            }
+            if (lines.size < 4) {
+                Log.w(TAG, "incomplete speech request")
+                return
+            }
+            val intent = Intent(this, SpeechWorkerService::class.java).apply {
+                putExtra(SpeechWorkerService.EXTRA_SOCKET, lines[0])
+                putExtra(SpeechWorkerService.EXTRA_DIR, lines[1])
+                putExtra(SpeechWorkerService.EXTRA_BACKEND, lines[2])
+                putExtra(SpeechWorkerService.EXTRA_TEST, lines[3] == "1")
+            }
+            val conn = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {}
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    synchronized(speechLock) {
+                        if (speechConn === this) speechConn = null
+                    }
+                }
+            }
+            val bound = try {
+                bindService(intent, conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+            } catch (err: Exception) {
+                Log.w(TAG, "cannot bind speech worker: ${err.javaClass.simpleName}")
+                false
+            }
+            if (bound) speechConn = conn
+        }
+    }
+
+    private fun stopSpeechWorker() {
+        synchronized(speechLock) {
+            unbindSpeechWorkerLocked()
+        }
+    }
+
+    private fun unbindSpeechWorkerLocked() {
+        val conn = speechConn ?: return
+        speechConn = null
+        try {
+            unbindService(conn)
+        } catch (_: IllegalArgumentException) {
+            // Already unbound or process died.
         }
     }
 
@@ -671,6 +735,7 @@ class MesaService : Service() {
         const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2
         // 3 reserved (removed Google OAuth); 4 reserved (unused).
         const val HOST_EVENT_PILOT_ACTIVE = 5
+        const val HOST_EVENT_SPEECH_WORKER = 6
 
         private const val TAG = "MesaSpike"
         private const val CHANNEL_ID = "mesa-runtime"

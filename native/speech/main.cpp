@@ -1,23 +1,31 @@
-// A private, length-framed microphone pipe. Driver failures cannot crash Mesa.
+// A private, length-framed microphone channel. Driver failures stay in :speech.
 #include "sherpa-onnx/c-api/c-api.h"
 #include "probe.h"
 #include <algorithm>
-#include <chrono>
 #include <cctype>
-#include <cstdio>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <errno.h>
 #include <string>
-#include <vector>
 #include <unistd.h>
+#include <vector>
+
+#ifdef MESA_SPEECH_JNI
+#include <csignal>
+#include <jni.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
 
 #ifdef __ANDROID__
 #include <dlfcn.h>
 #include <sys/system_properties.h>
 
-// exec() does not inherit the app class loader's loaded libraries. Resolve
-// the phone's own FastRPC bridge in this process before HTP loads its stub.
-// Keep these handles for the lifetime of this single-purpose process.
+// Resolve the phone's FastRPC bridge through the app class-loader namespace
+// before HTP loads its stub. Keep these handles for the worker's lifetime.
 static bool load_htp(const std::string &dir) {
     if (!dlopen("libcdsprpc.so", RTLD_NOW | RTLD_LOCAL) &&
         !dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW | RTLD_LOCAL)) {
@@ -46,6 +54,21 @@ static bool load_htp(const std::string &dir) {
 }
 #endif
 
+static bool read_exact(int fd, void *buf, size_t n) {
+    auto *p = static_cast<uint8_t *>(buf);
+    while (n > 0) {
+        ssize_t got = read(fd, p, n);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (got == 0) return false;
+        p += got;
+        n -= static_cast<size_t>(got);
+    }
+    return true;
+}
+
 static bool publish(FILE *out, char kind, const std::string &text) {
     if (text.size() > 32768) return false;
     const uint32_t size = 1 + text.size();
@@ -53,13 +76,9 @@ static bool publish(FILE *out, char kind, const std::string &text) {
            fwrite(text.data(), 1, text.size(), out) == text.size() && fflush(out) == 0;
 }
 
-int main(int argc, char **argv) {
-    const bool probe = argc == 4 && strcmp(argv[3], "test") == 0;
-    if (argc != 3 && !probe) return 1;
-    FILE *out = fdopen(dup(STDOUT_FILENO), "wb");
-    if (!out || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return 2;
-    const bool qnn = strcmp(argv[2], "qnn") == 0;
-    const std::string dir = std::string(argv[1]) + "/";
+static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend, bool probe) {
+    const bool qnn = strcmp(backend, "qnn") == 0;
+    const std::string dir = std::string(dir_arg) + "/";
 #ifdef __ANDROID__
     if (qnn && !load_htp(dir)) return 11;
 #endif
@@ -82,10 +101,10 @@ int main(int argc, char **argv) {
     auto *engine = SherpaOnnxCreateOnlineRecognizer(&cfg);
     if (!engine) return 3;
     auto *stream = SherpaOnnxCreateOnlineStream(engine);
-    if (!stream || !publish(out, 'R', argv[2])) return 4;
+    if (!stream || !publish(out, 'R', backend)) return 4;
     std::string last;
     // The test feeds the same 20 ms blocks and end marker as the live pipe.
-    // It reads no stdin and never emits a partial or final user command.
+    // It reads no input and never emits a partial or final user command.
     using Clock = std::chrono::steady_clock;
     auto start = Clock::now();
     size_t offset = 0;
@@ -95,7 +114,7 @@ int main(int argc, char **argv) {
         uint32_t count;
         if (probe) {
             count = std::min<size_t>(320, length - offset);
-        } else if (fread(&count, 4, 1, stdin) != 1) {
+        } else if (!read_exact(in_fd, &count, 4)) {
             break;
         }
         if (count > 16000) return 5;
@@ -104,7 +123,7 @@ int main(int argc, char **argv) {
             for (uint32_t i = 0; i < count; ++i) samples[i] = kProbe[offset++] / 32768.f;
         } else if (count) {
             std::vector<int16_t> pcm(count);
-            if (fread(pcm.data(), 2, count, stdin) != count) return 6;
+            if (!read_exact(in_fd, pcm.data(), static_cast<size_t>(count) * 2)) return 6;
             for (uint32_t i = 0; i < count; ++i) samples[i] = pcm[i] / 32768.f;
         }
         SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, samples.data(), samples.size());
@@ -149,3 +168,107 @@ int main(int argc, char **argv) {
     SherpaOnnxDestroyOnlineRecognizer(engine);
     return 0;
 }
+
+#ifdef MESA_SPEECH_JNI
+static int connect_tagged(const char *socket_path, char tag) {
+    if (!socket_path) return -1;
+    struct sockaddr_un addr{};
+    const size_t len = strlen(socket_path);
+    if (len == 0 || len >= sizeof(addr.sun_path)) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, socket_path, len);
+    if (connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    ssize_t sent;
+    do {
+        sent = write(fd, &tag, 1);
+    } while (sent < 0 && errno == EINTR);
+    if (sent != 1) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static bool copy_jstring(JNIEnv *env, jstring value, std::string &out) {
+    if (!value) return false;
+    const char *chars = env->GetStringUTFChars(value, nullptr);
+    if (!chars) return false;
+    out.assign(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return true;
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_com_thamir_mesa_SpeechNative_nativeServe(
+    JNIEnv *env,
+    jclass,
+    jstring j_socket_path,
+    jstring j_dir,
+    jstring j_backend,
+    jboolean j_test) {
+    std::string socket_path;
+    std::string dir;
+    std::string backend;
+    if (!copy_jstring(env, j_socket_path, socket_path) ||
+        !copy_jstring(env, j_dir, dir) ||
+        !copy_jstring(env, j_backend, backend)) {
+        return 1;
+    }
+    signal(SIGPIPE, SIG_IGN);
+    const int data_fd = connect_tagged(socket_path.c_str(), 'O');
+    if (data_fd < 0) return 2;
+    const int err_fd = connect_tagged(socket_path.c_str(), 'E');
+    if (err_fd < 0) {
+        close(data_fd);
+        return 2;
+    }
+    FILE *out = fdopen(dup(data_fd), "wb");
+    if (!out || dup2(err_fd, STDERR_FILENO) < 0 || dup2(err_fd, STDOUT_FILENO) < 0) {
+        if (out) fclose(out);
+        close(err_fd);
+        close(data_fd);
+        return 2;
+    }
+    close(err_fd);
+    if (backend == "qnn") {
+        // Different FastRPC builds read either name. The verified pack must
+        // precede any vendor copies of the DSP skeleton.
+        const std::string dsp =
+            dir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp";
+        setenv("ADSP_LIBRARY_PATH", dsp.c_str(), 1);
+        setenv("DSP_LIBRARY_PATH", dsp.c_str(), 1);
+    }
+    // Report the worker PID before load_htp so Rust can SIGKILL a hung driver.
+    if (!publish(out, 'H', std::to_string(getpid()))) {
+        fclose(out);
+        close(data_fd);
+        fflush(stdout);
+        fflush(stderr);
+        shutdown(STDERR_FILENO, SHUT_WR);
+        return 2;
+    }
+    const int rc = serve(data_fd, out, dir.c_str(), backend.c_str(), j_test == JNI_TRUE);
+    fflush(out);
+    fclose(out);
+    close(data_fd);
+    fflush(stdout);
+    fflush(stderr);
+    shutdown(STDERR_FILENO, SHUT_WR);
+    return static_cast<jint>(rc);
+}
+#else
+int main(int argc, char **argv) {
+    const bool probe = argc == 4 && strcmp(argv[3], "test") == 0;
+    if (argc != 3 && !probe) return 1;
+    FILE *out = fdopen(dup(STDOUT_FILENO), "wb");
+    if (!out || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return 2;
+    const int rc = serve(STDIN_FILENO, out, argv[1], argv[2], probe);
+    fflush(out);
+    fclose(out);
+    return rc;
+}
+#endif

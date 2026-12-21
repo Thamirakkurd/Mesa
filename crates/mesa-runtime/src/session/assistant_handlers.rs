@@ -148,8 +148,14 @@ impl super::Session {
         {
             return;
         }
+        if self.assistant.speech.is_some() {
+            self.assistant.speech_pool.clear();
+        } else {
+            self.assistant.speech_pool.clear_and_wait().await;
+        }
         self.assistant.speech_test = Some(crate::assistant::speech::SpeechTest::start(
             data,
+            self.shared.transport.clone(),
             self.assistant_worker_tx.clone(),
         ));
         self.assistant.speech_note = "Testing NPU and CPU with the same English sample…".into();
@@ -162,6 +168,11 @@ impl super::Session {
             || self.assistant.speech_test.is_some()
         {
             return;
+        }
+        if self.assistant.speech.is_some() {
+            self.assistant.speech_pool.clear();
+        } else {
+            self.assistant.speech_pool.clear_and_wait().await;
         }
         let data = self.shared.data_dir().to_path_buf();
         self.assistant.speech_busy = true;
@@ -831,6 +842,21 @@ impl super::Session {
                 };
                 self.assistant.transition(next, None, None);
                 self.emit_assistant_status().await;
+                if !self.assistant.speech_busy
+                    && self.assistant.speech.is_none()
+                    && crate::assistant::packs::installed(self.shared.data_dir(), false)
+                {
+                    if let Some(run) = self.assistant.active_run.as_ref() {
+                        self.assistant.speech_pool.prewarm(
+                            self.shared.data_dir().to_path_buf(),
+                            self.shared.transport.clone(),
+                            run.run_id,
+                            self.assistant_worker_tx.clone(),
+                            &run.cancel,
+                            !self.assistant.npu_paused,
+                        );
+                    }
+                }
             }
             Err(err) => self.refuse_assistant_start(backend, err).await,
         }
@@ -1905,6 +1931,8 @@ impl super::Session {
                         if let Some(run) = self.assistant.active_run.as_ref() {
                             let mic = crate::assistant::speech::Microphone::open(
                                 data,
+                                self.shared.transport.clone(),
+                                self.assistant.speech_pool.clone(),
                                 run.run_id,
                                 self.assistant_worker_tx.clone(),
                                 &run.cancel,
@@ -2579,7 +2607,10 @@ mod tests {
             std::fs::write(dir.join("ready"), b"160ms").unwrap();
         }
         session.assistant.npu_paused = true;
+        session.assistant.speech_pool.seed_for_test("qnn");
+        assert!(session.assistant.speech_pool.is_warm());
         session.test_assistant_npu(false).await;
+        assert!(!session.assistant.speech_pool.is_warm());
         assert!(session.assistant.speech_test.is_some());
         session.change_speech_pack(true, true).await;
         assert!(!session.assistant.speech_busy);

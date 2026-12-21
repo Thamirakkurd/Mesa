@@ -77,6 +77,10 @@
                 android:value="Local coding agent runtime and terminal session" />
         </service>
         <service
+            android:name=".SpeechWorkerService"
+            android:process=":speech"
+            android:exported="false" />
+        <service
             android:name=".AssistantTileService"
             android:exported="true"
             android:icon="@drawable/ic_launcher_fg"
