@@ -194,8 +194,8 @@ pub fn view_url_command(url: &str) -> Result<String, String> {
 /// `mesa_core::assistant::intents`.
 pub fn intent_command(action: &str, data: Option<&str>) -> String {
     match data.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(uri) => format!("am start -a {} -d {}", shell_quote(action), shell_quote(uri)),
-        None => format!("am start -a {}", shell_quote(action)),
+        Some(uri) => format!("am start -a {action} -d {}", shell_quote(uri)),
+        None => format!("am start -a {action}"),
     }
 }
 

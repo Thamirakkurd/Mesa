@@ -1055,12 +1055,12 @@ mod tests {
         assert!(
             calls
                 .iter()
-                .any(|c| c.contains("am start -a 'android.settings.WIFI_SETTINGS'")),
+                .any(|c| c.contains("am start -a android.settings.WIFI_SETTINGS")),
             "{calls:?}"
         );
         assert!(
             calls.iter().any(|c| {
-                c.contains("am start -a 'android.intent.action.VIEW' -d 'https://mesa.app'")
+                c.contains("am start -a android.intent.action.VIEW -d 'https://mesa.app'")
             }),
             "{calls:?}"
         );

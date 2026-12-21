@@ -312,10 +312,17 @@ impl PilotService {
         Arc::clone(&self.driver)
     }
 
-    /// Whether the persistent driver is already connected or Shizuku is live
-    /// so it can be started on demand.
+    /// Whether the persistent driver is currently connected and warm.
     pub fn driver_available(&self) -> bool {
-        self.driver.is_connected() || self.status().state == ShizukuState::Connected
+        self.driver.is_connected()
+    }
+
+    /// Start warming the persistent `mesa-driver` helper in the background when
+    /// Shizuku is connected, without blocking the caller.
+    pub fn warm_driver(&self) {
+        if self.status().state == ShizukuState::Connected {
+            self.driver.prewarm();
+        }
     }
 
     /// Tear down the persistent `mesa-driver` helper cleanly if running.

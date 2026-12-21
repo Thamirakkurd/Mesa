@@ -720,6 +720,7 @@ impl super::Session {
         if !captures_shizuku || self.shared.pilot().status().state != ShizukuState::Connected {
             return;
         }
+        self.shared.pilot().warm_driver();
         let Some(ring) = self.assistant.active_ring() else {
             return;
         };

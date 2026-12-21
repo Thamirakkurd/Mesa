@@ -196,6 +196,23 @@ impl DriverClient {
             .unwrap_or_else(|poison| poison.into_inner()) = None;
     }
 
+    /// Best-effort non-blocking background warmup so Assistant/Pilot actions
+    /// never block on a cold `app_process` handshake.
+    pub fn prewarm(self: &Arc<Self>) {
+        if self.is_connected() {
+            return;
+        }
+        let drv = Arc::clone(self);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let mut guard = drv.conn.lock().await;
+                if let Err(err) = drv.ensure_connected(&mut guard).await {
+                    log::debug!("mesa-driver background warm-up skipped: {err}");
+                }
+            });
+        }
+    }
+
     /// Build the Shizuku shell command launching `com.thamir.mesa.driver.Main`.
     ///
     /// Uses Mesa's own installed `base.apk` (`pm path <app_id>`) so Android 14+
@@ -670,14 +687,22 @@ mod tests {
     async fn accept_driver_rejects_wrong_token_and_accepts_exact_token() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(accept_driver(listener, "good-token", Duration::from_secs(2)));
+        let server = tokio::spawn(accept_driver(
+            listener,
+            "good-token",
+            Duration::from_secs(2),
+        ));
         let mut client = TcpStream::connect(addr).await.expect("connect");
         client.write_all(b"wrong-token\n").await.expect("write");
         assert!(server.await.expect("join").is_err());
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(accept_driver(listener, "good-token", Duration::from_secs(2)));
+        let server = tokio::spawn(accept_driver(
+            listener,
+            "good-token",
+            Duration::from_secs(2),
+        ));
         let mut client = TcpStream::connect(addr).await.expect("connect");
         client.write_all(b"good-token\n").await.expect("write");
         assert!(server.await.expect("join").is_ok());
@@ -728,7 +753,10 @@ mod tests {
         assert_eq!(tree.elements.len(), 1);
         assert_eq!(tree.elements[0].text, "OK");
 
-        let v = client.set_text("سڵاو جیهان 🚀", None).await.expect("set_text");
+        let v = client
+            .set_text("سڵاو جیهان 🚀", None)
+            .await
+            .expect("set_text");
         assert_eq!(v, 8);
 
         let changed = client.wait_change(8, 200).await.expect("wait");

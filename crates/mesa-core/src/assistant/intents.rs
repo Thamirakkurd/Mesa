@@ -23,9 +23,15 @@ const SETTINGS_SHORTCUTS: &[(&str, &str)] = &[
     ("settings:bluetooth", "android.settings.BLUETOOTH_SETTINGS"),
     ("settings:display", "android.settings.DISPLAY_SETTINGS"),
     ("settings:sound", "android.settings.SOUND_SETTINGS"),
-    ("settings:battery", "android.settings.BATTERY_SAVER_SETTINGS"),
+    (
+        "settings:battery",
+        "android.settings.BATTERY_SAVER_SETTINGS",
+    ),
     ("settings:apps", "android.settings.APPLICATION_SETTINGS"),
-    ("settings:location", "android.settings.LOCATION_SOURCE_SETTINGS"),
+    (
+        "settings:location",
+        "android.settings.LOCATION_SOURCE_SETTINGS",
+    ),
     (
         "settings:notifications",
         "android.settings.ALL_APPS_NOTIFICATION_SETTINGS",
@@ -34,7 +40,10 @@ const SETTINGS_SHORTCUTS: &[(&str, &str)] = &[
         "settings:developer",
         "android.settings.APPLICATION_DEVELOPMENT_SETTINGS",
     ),
-    ("settings:storage", "android.settings.INTERNAL_STORAGE_SETTINGS"),
+    (
+        "settings:storage",
+        "android.settings.INTERNAL_STORAGE_SETTINGS",
+    ),
     (
         "settings:accessibility",
         "android.settings.ACCESSIBILITY_SETTINGS",
