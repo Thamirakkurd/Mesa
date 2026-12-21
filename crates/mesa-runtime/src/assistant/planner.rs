@@ -327,6 +327,9 @@ pub struct PlannerState {
     current_goal: (String, Vec<String>),
     /// Current `(package, screen_sig)` for recording verified steps.
     current_screen: (String, String),
+    /// Edge id recorded during the latest dispatch so the same task never
+    /// immediately replays an edge it just learned on a static screen.
+    last_recorded_edge: Option<String>,
     /// Rolling session memory (user requests and assistant replies/actions)
     /// preserved across tasks so follow-up commands keep context.
     history: VecDeque<PlannerHistoryTurn>,
@@ -361,6 +364,7 @@ impl PlannerState {
         self.pending_zoom = None;
         self.current_goal = (String::new(), Vec::new());
         self.current_screen = (String::new(), String::new());
+        self.last_recorded_edge = None;
         self.budget.new_turn();
     }
 
@@ -1044,6 +1048,9 @@ pub async fn run_planner(
             }
             Some(result) => result,
         };
+        if let Some(edge_id) = state.last_recorded_edge.take() {
+            replayed_edges.insert(edge_id);
+        }
         match outcome {
             TurnResult::Done(summary) => {
                 let recorded = if task_actions.is_empty() {
@@ -1607,6 +1614,7 @@ async fn dispatch_lines(
                                     success_count: 1,
                                     last_used_ms: mesa_core::now_ms() as i64,
                                 };
+                                state.last_recorded_edge = Some(edge.id.clone());
                                 mem.record_edge(edge).await;
                             }
                         }
