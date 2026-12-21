@@ -12,9 +12,11 @@ pub mod a11y;
 pub mod apps;
 pub mod bridge;
 pub mod burst;
+pub mod changes;
 pub mod ci_tools;
 pub mod driver;
 pub mod framing;
+pub mod hands;
 pub mod input;
 pub mod mcp;
 pub mod paths;
@@ -313,11 +315,6 @@ impl PilotService {
         Arc::clone(&self.driver)
     }
 
-    /// Whether the persistent driver is currently connected and warm.
-    pub fn driver_available(&self) -> bool {
-        self.driver.is_connected()
-    }
-
     /// Start warming the persistent `mesa-driver` helper in the background when
     /// Shizuku is connected, without blocking the caller.
     pub fn warm_driver(&self) {
@@ -328,9 +325,6 @@ impl PilotService {
 
     /// Tear down the persistent `mesa-driver` helper cleanly if running.
     pub fn stop_driver(&self) {
-        if !self.driver.is_connected() {
-            return;
-        }
         let drv = Arc::clone(&self.driver);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {

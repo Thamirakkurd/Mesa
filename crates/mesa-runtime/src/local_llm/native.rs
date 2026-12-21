@@ -459,6 +459,48 @@ impl LocalLlmEnsure {
             return Err("Local prompt too large. Try a shorter chat.".to_owned());
         }
         let guard = self.acquire().await?;
+        self.submit(guard, &payload).await
+    }
+
+    /// Read a prompt into the engine's memory without writing an answer.
+    ///
+    /// Gives way to everyone: it never waits behind or interrupts another turn,
+    /// and any real turn interrupts it. What was read so far stays usable.
+    pub async fn read_ahead(
+        &self,
+        body: &serde_json::Value,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+        let Ok(guard) = self.service.worker.clone().try_lock_owned() else {
+            return Err("engine busy".to_owned());
+        };
+        // Swapping models here would throw away a chat's warm engine.
+        if guard
+            .as_ref()
+            .is_some_and(|worker| worker.config != self.request)
+        {
+            return Err("another model is loaded".to_owned());
+        }
+        let guard = self.load(guard).await?;
+        let mut stream = self.submit(guard, &payload).await?;
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err("stopped".to_owned()),
+                chunk = stream.next_chunk() => chunk?,
+            };
+            if chunk.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn submit(
+        &self,
+        guard: Lease<Option<Worker>>,
+        payload: &[u8],
+    ) -> Result<NativeStream<'_>, String> {
         let turn_cancel = CancellationToken::new();
         let stop = {
             let mut status = self.service.status();
@@ -479,7 +521,7 @@ impl LocalLlmEnsure {
             .write_u32_le(payload.len() as u32)
             .await
             .map_err(io_error)?;
-        input.write_all(&payload).await.map_err(io_error)?;
+        input.write_all(payload).await.map_err(io_error)?;
         stream.submitted = true;
         Ok(stream)
     }
@@ -551,25 +593,21 @@ pub enum ProviderStream<'a, S> {
     Remote(S),
 }
 
-impl<S: ChunkSource + Send> ChunkSource for ProviderStream<'_, S> {
+impl ChunkSource for NativeStream<'_> {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
-        let stream = match self {
-            Self::Remote(remote) => return remote.next_chunk().await,
-            Self::Local(stream) => stream,
-        };
-        if stream.completed {
+        if self.completed {
             return Ok(None);
         }
-        let stop = stream.stop.clone();
-        let turn_cancel = stream.turn_cancel.clone();
-        let reader = &mut stream.worker()?.output;
+        let stop = self.stop.clone();
+        let turn_cancel = self.turn_cancel.clone();
+        let reader = &mut self.worker()?.output;
         let frame = tokio::select! {
             _ = stop.cancelled() => return Err("Local model stopped".to_owned()),
             _ = turn_cancel.cancelled() => return Err("Local model interrupted".to_owned()),
             frame = reader.recv() => frame.ok_or("Local engine stopped")?,
         };
         if frame.is_empty() {
-            stream.completed = true;
+            self.completed = true;
             return Ok(None);
         }
         if let Some(detail) = frame.strip_prefix(b"error ") {
@@ -587,9 +625,18 @@ impl<S: ChunkSource + Send> ChunkSource for ProviderStream<'_, S> {
             {
                 return Err("Invalid local stream terminator".to_owned());
             }
-            stream.completed = true;
+            self.completed = true;
         }
         Ok(Some(frame))
+    }
+}
+
+impl<S: ChunkSource + Send> ChunkSource for ProviderStream<'_, S> {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
+        match self {
+            Self::Remote(remote) => remote.next_chunk().await,
+            Self::Local(stream) => stream.next_chunk().await,
+        }
     }
 }
 

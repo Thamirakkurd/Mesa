@@ -42,6 +42,8 @@ pub struct ProviderPlannerModel {
     client: reqwest::Client,
     cancel: CancellationToken,
     local_llm: Option<crate::local_llm::LocalLlmEnsure>,
+    /// This model's chat template cannot be combined with a grammar.
+    no_grammar: AtomicBool,
 }
 
 impl ProviderPlannerModel {
@@ -53,6 +55,7 @@ impl ProviderPlannerModel {
             client: crate::generation::build_client(),
             cancel: CancellationToken::new(),
             local_llm: None,
+            no_grammar: AtomicBool::new(false),
         }
     }
 
@@ -69,10 +72,53 @@ impl ProviderPlannerModel {
     }
 
     /// Stream one request built from `turns` and an optional screenshot frame.
+    ///
+    /// An on-phone reply must follow `grammar`. A few chat templates refuse a
+    /// grammar, so that one failure is retried without it.
     fn stream_turns<'a>(
         &'a self,
         turns: Vec<ChatTurn>,
         frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        grammar: Option<String>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let grammar = grammar.filter(|_| {
+                crate::provider::is_local_provider(&self.request.provider_id)
+                    && !self.no_grammar.load(Ordering::Acquire)
+            });
+            if grammar.is_none() {
+                return self.stream_once(turns, frame, None, on_delta).await;
+            }
+            let mut wrote = false;
+            let result = {
+                let mut watch = |chunk: &str| {
+                    wrote |= !chunk.trim().is_empty();
+                    on_delta(chunk);
+                };
+                self.stream_once(turns.clone(), frame.clone(), grammar, &mut watch)
+                    .await
+            };
+            match result {
+                Err(err) if super::speed::is_format_error(&err) => {
+                    self.no_grammar.store(true, Ordering::Release);
+                    if wrote {
+                        // The words arrived. Only the final format check failed.
+                        return Ok(());
+                    }
+                    log::info!("assistant: this model's template refuses a grammar");
+                    self.stream_once(turns, frame, None, on_delta).await
+                }
+                result => result,
+            }
+        })
+    }
+
+    fn stream_once<'a>(
+        &'a self,
+        turns: Vec<ChatTurn>,
+        frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        grammar: Option<String>,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
@@ -98,6 +144,9 @@ impl ProviderPlannerModel {
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
             let mut tuned = super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
+            if let Some(grammar) = grammar {
+                spec.body["grammar"] = serde_json::Value::String(grammar);
+            }
             let mut source = if local {
                 let engine = self
                     .local_llm
@@ -224,6 +273,7 @@ impl PlannerModel for ProviderPlannerModel {
         self.stream_turns(
             vec![ChatTurn::new(mesa_core::MessageRole::User, prompt)],
             frame,
+            None,
             on_delta,
         )
     }
@@ -234,21 +284,48 @@ impl PlannerModel for ProviderPlannerModel {
         frame: Option<crate::assistant::frame_ring::ScreenFrame>,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
-        let mut turns = Vec::with_capacity(prompt.history.len() + 2);
-        if !prompt.system.trim().is_empty() {
-            turns.push(ChatTurn::new(mesa_core::MessageRole::System, prompt.system));
-        }
-        for item in prompt.history {
-            let role = if item.is_user {
-                mesa_core::MessageRole::User
-            } else {
-                mesa_core::MessageRole::Assistant
-            };
-            turns.push(ChatTurn::new(role, item.text));
-        }
-        turns.push(ChatTurn::new(mesa_core::MessageRole::User, prompt.user));
-        self.stream_turns(turns, frame, on_delta)
+        let grammar = prompt.grammar.clone();
+        self.stream_turns(chat_turns(prompt), frame, grammar, on_delta)
     }
+
+    fn read_ahead(&self, prompt: PlannerPrompt) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let Some(engine) = self.local_llm.as_ref() else {
+                return;
+            };
+            let mut request = self.request.clone();
+            request.turns.extend(chat_turns(prompt));
+            let Ok(mut spec) = self.adapter.build_request(&request) else {
+                return;
+            };
+            super::speed::tune(&mut spec.body, &spec.url, &request.model, true);
+            // The prompt goes on later, so leave out the "now answer" marker.
+            spec.body["max_tokens"] = serde_json::json!(0);
+            spec.body["add_generation_prompt"] = serde_json::json!(false);
+            if let Err(err) = engine.read_ahead(&spec.body, &self.cancel).await {
+                log::debug!("assistant: read-ahead skipped: {err}");
+            }
+        })
+    }
+}
+
+/// One prompt as chat turns. Reading ahead and asking must build these the same
+/// way, or the engine cannot reuse what it read.
+fn chat_turns(prompt: PlannerPrompt) -> Vec<ChatTurn> {
+    let mut turns = Vec::with_capacity(prompt.history.len() + 2);
+    if !prompt.system.trim().is_empty() {
+        turns.push(ChatTurn::new(mesa_core::MessageRole::System, prompt.system));
+    }
+    for item in prompt.history {
+        let role = if item.is_user {
+            mesa_core::MessageRole::User
+        } else {
+            mesa_core::MessageRole::Assistant
+        };
+        turns.push(ChatTurn::new(role, item.text));
+    }
+    turns.push(ChatTurn::new(mesa_core::MessageRole::User, prompt.user));
+    turns
 }
 
 /// The CLI harness backing a provider id, if any.
@@ -1020,13 +1097,13 @@ mod tests {
         );
         let prompt1 = PlannerPrompt {
             system: "SYS_PREFIX".into(),
-            history: Vec::new(),
             user: "turn-1".into(),
+            ..PlannerPrompt::default()
         };
         let prompt2 = PlannerPrompt {
             system: "SYS_PREFIX".into(),
-            history: Vec::new(),
             user: "turn-2".into(),
+            ..PlannerPrompt::default()
         };
         let mut out1 = String::new();
         let mut sink1 = |d: &str| out1.push_str(d);

@@ -332,7 +332,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         );
         device.fast = playback.fast.clone();
         let mut active_vd: u32 = 0;
-        if background_display && pilot_for_vd.driver_available() {
+        if background_display && pilot_for_vd.driver().is_connected() {
             let vd_w = width.clamp(480, 1080) as u32;
             let vd_h = height.clamp(800, 2400) as u32;
             match pilot_for_vd
@@ -342,7 +342,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             {
                 Ok(id) => {
                     active_vd = id;
-                    device.set_display_id(id);
+                    device.set_display(id);
                     let _ = worker_tx.try_send(AssistantWorkerEvent::Notice {
                         run_id,
                         task_id: 0,
@@ -395,8 +395,21 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             (!trimmed.is_empty()).then(|| playback.queued(trimmed))
         });
         let mut next_task_id: u64 = 1;
+        let mut read = String::new();
         loop {
-            let next = wait_for_task(&cancel, &mut task_rx, pending_initial.take()).await;
+            let next = tokio::select! {
+                biased;
+                next = wait_for_task(&cancel, &mut task_rx, pending_initial.take()) => next,
+                () = keep_screen_read(
+                    mode,
+                    &device,
+                    &model,
+                    (width, height),
+                    &state,
+                    &playback.heard,
+                    &mut read,
+                ) => continue,
+            };
             let Some(control::Task(text, epoch)) = next else {
                 break;
             };
@@ -542,7 +555,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             }
         }
         if active_vd > 0 {
-            let _ = pilot_for_vd
+            pilot_for_vd
                 .driver()
                 .destroy_virtual_display(active_vd)
                 .await;
@@ -551,6 +564,42 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         // Notify the session without overwriting the published result label.
         let _ = worker_tx.try_send(AssistantWorkerEvent::WorkerExited { run_id });
     })
+}
+
+/// How often an idle assistant looks for a new screen to read ahead.
+const READ_AHEAD_EVERY: std::time::Duration = std::time::Duration::from_millis(1200);
+/// Longest time between two looks at a screen that reports no change.
+const READ_AHEAD_STILL: std::time::Duration = std::time::Duration::from_secs(20);
+/// Looks without a word from the user before it only waits to be spoken to.
+const READ_AHEAD_LOOKS: u32 = 75;
+
+/// While nothing is asked, keep the current screen read into an on-phone model.
+/// The next task then only costs its own few words. Dropping this future stops
+/// the engine at once, and it keeps whatever it already read.
+async fn keep_screen_read(
+    mode: mesa_proto::AssistantMode,
+    device: &PilotPlannerDevice,
+    model: &dyn planner::PlannerModel,
+    size: (i32, i32),
+    state: &PlannerState,
+    heard: &tokio::sync::Notify,
+    last: &mut String,
+) {
+    let mut looks = 0;
+    loop {
+        planner::read_ahead(mode, device, model, size, state, last).await;
+        // Without a fast reader, looking around costs seconds of shell work.
+        let idle = looks >= READ_AHEAD_LOOKS || !device.reads_quickly();
+        let next_look = async {
+            tokio::time::sleep(READ_AHEAD_EVERY).await;
+            // A screen that stays the same does not have to be read again.
+            device.next_change(READ_AHEAD_STILL).await;
+        };
+        tokio::select! {
+            () = heard.notified() => looks = 0,
+            () = next_look, if !idle => looks += 1,
+        }
+    }
 }
 
 /// Wait until a task exists: the initial prompt, or the next task on `task_rx`.

@@ -709,7 +709,12 @@ impl super::Session {
     ///
     /// Any previous loop is cancelled first, so a restart can never leave two
     /// loops behind. The handle is stored on the active run for cleanup.
-    pub(super) fn start_capture_loop(&mut self) {
+    ///
+    /// `continuous` is for models that watch the screen. An on-phone model works from
+    /// the list of controls and takes a picture only when it needs one, so for it a
+    /// loop would only cost battery and speed.
+    pub(super) fn start_capture_loop(&mut self, continuous: bool) {
+        self.shared.pilot().warm_driver();
         if let Some(previous) = self.assistant.capture_cancel.take() {
             previous.cancel();
         }
@@ -726,10 +731,12 @@ impl super::Session {
         }
         // Keep one source warm per run. Local sampling does not trigger inference.
         let captures_shizuku = self.assistant.settings.capture_source.captures_shizuku();
-        if !captures_shizuku || self.shared.pilot().status().state != ShizukuState::Connected {
+        let pilot = self.shared.pilot();
+        let possible =
+            pilot.status().state == ShizukuState::Connected || crate::pilot::a11y::is_enabled();
+        if !continuous || !captures_shizuku || !possible {
             return;
         }
-        self.shared.pilot().warm_driver();
         let Some(ring) = self.assistant.active_ring() else {
             return;
         };
@@ -785,6 +792,7 @@ impl super::Session {
         }
         let (run_id, cancel) = self.assistant.begin_run(mode, backend);
         self.shared.set_assistant_run_id(run_id);
+        self.shared.pilot().warm_driver();
         self.emit_assistant_status().await;
         if !prompt.is_empty() {
             self.emit_assistant_transcript("user", prompt.clone(), true)
@@ -849,7 +857,7 @@ impl super::Session {
                     return;
                 };
                 let playback = run.playback.clone();
-                self.start_capture_loop();
+                self.start_capture_loop(!screen.local);
                 self.show_assistant_dock().await;
                 let has_initial = initial_task.is_some();
                 let handle = crate::assistant::spawn_planner_task(PlannerSpawnArgs {
@@ -981,7 +989,7 @@ impl super::Session {
             .shared
             .transport
             .host_request("assistant_audio_start", "");
-        self.start_capture_loop();
+        self.start_capture_loop(true);
         let pilot = self.shared.pilot();
         // The live tool surface parses commands on the real pixel grid.
         let ring = self.assistant.active_ring().unwrap_or_default();
@@ -1424,9 +1432,12 @@ impl super::Session {
     ) -> Result<PreparedPlanner, String> {
         let (provider_id, model_id) = self.resolve_assistant_model().await?;
         let device = PilotPlannerDevice::new(self.shared.pilot());
-        // Fast `wm size` lookup (~20 ms) instead of blocking Start on a full
-        // `uiautomator dump`.
-        let (width, height) = device.read_screen_size().await;
+        // Only a first guess: every reading of the screen brings its real size.
+        let (width, height) = tokio::time::timeout(SCREEN_SIZE_WAIT, device.read_screen_size())
+            .await
+            .ok()
+            .filter(|(width, height)| *width > 0 && *height > 0)
+            .unwrap_or(USUAL_SCREEN);
         // Remembered for the start diagnostic (`assistant: started ...`).
         self.assistant_backend_label = "planner".to_owned();
         self.assistant_provider_label = provider_id.clone();
@@ -1455,7 +1466,7 @@ impl super::Session {
 
         // Local commands (Back, scroll, open app) must not wait for weights
         // to load. Only turns that actually need inference acquire the worker.
-        let local_ensure = if screen.local && screen.direct {
+        let mut local_ensure = if screen.local && screen.direct {
             self.vision_engine()?
         } else if screen.local {
             self.resolve_local_model(&model_id)
@@ -1463,6 +1474,10 @@ impl super::Session {
         } else {
             None
         };
+        if let Some(engine) = local_ensure.as_mut() {
+            // Someone is waiting with the phone in their hand. A chat reply can wait.
+            engine.preempt = true;
+        }
 
         let (adapter, routed) = self.routed_chat_request().await?;
         // An empty Start can load weights while the user is speaking. A
@@ -1629,9 +1644,8 @@ impl super::Session {
         true
     }
 
-    /// Early-start while speaking (#1): on the first live partial word of an
-    /// utterance, pre-warm local model memory and refresh the screen frame in
-    /// the background so turn 1 has a hot frame the moment the user stops talking.
+    /// The user has started to speak: get the model and the screen ready, so that only
+    /// the task itself is left to read when they stop.
     fn precapture_for_partial_speech(&mut self) {
         let Some(run) = self.assistant.active_run.as_mut() else {
             return;
@@ -1641,31 +1655,31 @@ impl super::Session {
         }
         run.speech_precapture_done = true;
         self.shared.local_llm().advise_resident();
-        if !self.assistant.settings.capture_source.captures_shizuku()
-            || self.shared.pilot().status().state != ShizukuState::Connected
+        // An idle on-phone run reads the screen into its model right away.
+        run.playback.heard.notify_one();
+        if run.capture_cancel.is_none() || run.ring.is_held().is_some() {
+            return;
+        }
+        let recent = std::time::Duration::from_millis(700);
+        if run
+            .ring
+            .newest()
+            .is_some_and(|frame| frame.captured_at.elapsed() < recent)
         {
             return;
         }
-        let ring = run.ring.clone();
-        if ring.is_held().is_some()
-            || ring
-                .newest()
-                .is_some_and(|f| f.captured_at.elapsed() < std::time::Duration::from_millis(700))
-        {
-            return;
-        }
-        let pilot = self.shared.pilot();
-        let cancel = run.cancel.clone();
+        let (worker_tx, cancel) = (self.assistant_worker_tx.clone(), run.cancel.clone());
+        let device = PilotPlannerDevice::new(self.shared.pilot()).with_run(
+            run.run_id,
+            run.ring.clone(),
+            worker_tx,
+            cancel.clone(),
+        );
         tokio::spawn(async move {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {}
-                res = crate::assistant::capture::capture_frame_fast(&pilot) => {
-                    if let Ok((jpeg, w, h, thumb)) = res {
-                        let activity = ring.newest().map(|f| f.activity).unwrap_or_default();
-                        ring.push_with_thumb(jpeg, w, h, thumb, activity);
-                    }
-                }
+                _ = device.photograph() => {}
             }
         });
     }

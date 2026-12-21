@@ -30,6 +30,8 @@ const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_POLL: Duration = Duration::from_secs(1);
 /// Faster poll right after an action.
 const BURST_POLL: Duration = Duration::from_millis(500);
+/// How often to look at a screen that reports no change.
+const UNREPORTED_CHANGE_LOOK: Duration = Duration::from_millis(1_900);
 const BURST_WINDOW: Duration = Duration::from_secs(2);
 /// Do not poll Shizuku while MediaProjection is delivering frames.
 const EXTERNAL_FRESH: Duration = Duration::from_secs(3);
@@ -238,7 +240,7 @@ async fn capture_frame_with_thumb(
         .map_err(|err| format!("capture task failed: {err}"))?
 }
 
-/// Push a frame from an external source (MediaProjection).
+/// Push a frame that arrived as a JPEG, unless it looks like the last one.
 pub async fn push_external_frame(
     ring: &FrameRing,
     jpeg: Vec<u8>,
@@ -246,14 +248,29 @@ pub async fn push_external_frame(
     height: u32,
     activity: String,
 ) -> Option<super::frame_ring::ScreenFrame> {
-    let thumb = tokio::task::spawn_blocking({
-        let jpeg = jpeg.clone();
-        move || FrameRing::compute_thumb_96x60(&jpeg)
+    let (jpeg, thumb) = with_thumb(jpeg).await?;
+    ring.push_with_thumb(jpeg, width, height, thumb, activity)
+}
+
+/// Push a JPEG that was asked for, also when it looks like the last one.
+pub async fn push_current_frame(
+    ring: &FrameRing,
+    jpeg: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Option<super::frame_ring::ScreenFrame> {
+    let (jpeg, thumb) = with_thumb(jpeg).await?;
+    ring.push_current(jpeg, width, height, thumb, String::new())
+}
+
+/// Make the small picture used to compare frames, off the async threads.
+async fn with_thumb(jpeg: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> {
+    tokio::task::spawn_blocking(move || {
+        let thumb = FrameRing::compute_thumb_96x60(&jpeg).ok()?;
+        Some((jpeg, thumb))
     })
     .await
     .ok()?
-    .ok()?;
-    ring.push_with_thumb(jpeg, width, height, thumb, activity)
 }
 
 /// Epoch-millisecond stamp of the last acting command (drives the burst poll).
@@ -295,7 +312,8 @@ pub fn spawn_shizuku_capture_loop(
     // when the assistant token is not the one being cancelled.
     let stop_epoch = pilot.stop_epoch();
     tokio::spawn(async move {
-        let mut last_driver_version: u64 = 0;
+        let mut last_mark = None;
+        let mut last_look = std::time::Instant::now();
         while !cancel.is_cancelled() && pilot.stop_epoch() == stop_epoch {
             if FrameRing::is_held(&ring).is_some() {
                 if !sleep_unless_cancelled(IDLE_POLL, &cancel).await {
@@ -318,42 +336,45 @@ pub fn spawn_shizuku_capture_loop(
                 }
                 continue;
             }
-            // Fast path (#4): change-gated persistent driver frame. When nothing
-            // on screen changed, the driver replies UNCHANGED in <1 ms with zero
-            // screenshot capture or JPEG encoding.
-            let mut handled_by_driver = false;
-            if pilot.driver_available() {
-                let drv = pilot.driver();
-                let res = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return,
-                    res = drv.frame(last_driver_version, MAX_EDGE, JPEG_QUALITY, None) => res,
-                };
-                match res {
-                    Ok(crate::pilot::driver::DriverFrame::Unchanged { ui_version }) => {
-                        last_driver_version = ui_version;
-                        handled_by_driver = true;
-                    }
-                    Ok(crate::pilot::driver::DriverFrame::Changed {
-                        ui_version,
-                        width,
-                        height,
-                        jpeg,
-                    }) => {
-                        last_driver_version = ui_version;
-                        handled_by_driver = true;
-                        let current = activity
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
-                            .clone();
-                        let _ = push_external_frame(&ring, jpeg, width, height, current).await;
-                    }
-                    Err(err) => {
-                        log::debug!("assistant driver frame unavailable ({err}), using screencap");
+            // A direct screenshot, and only when something moved. Videos and games change
+            // without telling anyone, so there is also one every now and then.
+            let mut handled = false;
+            if let Some(hands) = pilot.hands() {
+                let mark = hands.changes().mark();
+                if last_mark == Some(mark) && last_look.elapsed() < UNREPORTED_CHANGE_LOOK {
+                    handled = true;
+                } else {
+                    let taken = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return,
+                        taken = hands.frame(MAX_EDGE, JPEG_QUALITY, None) => taken,
+                    };
+                    match taken {
+                        Ok(frame) => {
+                            handled = true;
+                            last_mark = Some(mark);
+                            last_look = std::time::Instant::now();
+                            let current = activity
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .clone();
+                            let _ = push_external_frame(
+                                &ring,
+                                frame.jpeg,
+                                frame.width,
+                                frame.height,
+                                current,
+                            )
+                            .await;
+                        }
+                        Err(err) => log::debug!("assistant: no direct screenshot: {err}"),
                     }
                 }
             }
-            if !handled_by_driver {
+            // Without Shizuku there is no shell to take one instead.
+            handled |= pilot.status().state != mesa_proto::ShizukuState::Connected
+                && pilot.hands().is_some();
+            if !handled {
                 let result = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return,

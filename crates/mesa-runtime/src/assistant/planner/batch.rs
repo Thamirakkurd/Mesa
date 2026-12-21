@@ -1,0 +1,543 @@
+//! Runs the steps of one reply, in order, while the model is still writing.
+//!
+//! The model only saw the screen that existed when it was asked. Once a step
+//! changes that screen, item numbers may mean something else, so every later
+//! step is matched against a fresh reading first. When a match is not certain
+//! the rest of the reply is dropped and the model is asked again.
+
+use std::time::{Duration, Instant};
+
+use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
+use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
+use mesa_core::assistant::safety::{assess_command, SafetyAction};
+use mesa_core::assistant::{memory, som, ActionEdge, ElementNode};
+use mesa_proto::AssistantMode;
+use tokio::sync::mpsc;
+
+use super::annotate::draw_cmd_to_item;
+use super::{
+    ExecOutcome, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL, STREAK_WARN,
+};
+use crate::assistant::grounder::match_confident;
+
+/// How long a planned label may take to appear on the next screen.
+const FIND_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Pause between readings while waiting for it.
+const FIND_PAUSE: Duration = Duration::from_millis(40);
+/// An `open` target longer than this is a sentence, not an app name.
+const MAX_OPEN_WORDS: usize = 6;
+
+/// What one reply's steps produced.
+pub(super) enum TurnResult {
+    Done(String),
+    Continue {
+        completed: Vec<String>,
+        issues: String,
+    },
+    Denied,
+}
+
+/// Where planner events go.
+pub(super) type Sink<'a> = &'a mut (dyn FnMut(PlannerEvent) + Send);
+
+/// Progress through one reply.
+#[derive(Default)]
+pub(super) struct Batch {
+    /// Valid commands seen so far. Zero means the reply is plain prose.
+    pub commands: usize,
+    /// Those commands, for the repeated-reply guard.
+    pub lines: Vec<String>,
+    /// Lines that did not parse, held back until the reply proves not to be prose.
+    rejected: Vec<(String, String)>,
+    note: String,
+    done: Vec<String>,
+    failures: Vec<String>,
+    last_say: String,
+    acted: bool,
+    no_change: bool,
+    /// The screen may differ from the one the model saw.
+    moved: bool,
+    /// The items the model saw. Its numbers only ever refer to these.
+    seen: Vec<ElementNode>,
+}
+
+/// Steps whose effect never shows in the control list.
+fn is_silent(cmd: &AssistantCmd) -> bool {
+    matches!(cmd, AssistantCmd::PressKey { key }
+        if key.starts_with("VOLUME_") || key == "MEDIA_PLAY_PAUSE")
+}
+
+/// A sentence that merely begins with the word "open".
+fn is_sentence(cmd: &AssistantCmd) -> bool {
+    matches!(cmd, AssistantCmd::Open { target }
+        if target.split_whitespace().count() > MAX_OPEN_WORDS)
+}
+
+fn same_item(fresh: &ElementNode, planned: &ElementNode) -> bool {
+    fresh.role == planned.role
+        && fresh.text == planned.text
+        && fresh.content_desc == planned.content_desc
+        && fresh.resource_id == planned.resource_id
+}
+
+impl Batch {
+    /// Run every line until the reply ends or a step calls for a new plan.
+    pub async fn run(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        lines: &mut mpsc::UnboundedReceiver<String>,
+        on_event: Sink<'_>,
+    ) -> TurnResult {
+        self.seen = state.grounder.elements().to_vec();
+        while let Some(line) = lines.recv().await {
+            if ctx.cancel.is_cancelled() {
+                break;
+            }
+            if let Some(result) = self.line(ctx, state, &line, on_event).await {
+                return result;
+            }
+        }
+        self.finish()
+    }
+
+    /// Run one ready-made command, such as a learned step.
+    pub async fn single(
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        line: &str,
+        on_event: Sink<'_>,
+    ) -> TurnResult {
+        let mut batch = Self {
+            seen: state.grounder.elements().to_vec(),
+            ..Self::default()
+        };
+        match batch.line(ctx, state, line, on_event).await {
+            Some(result) => result,
+            None => batch.finish(),
+        }
+    }
+
+    fn finish(&mut self) -> TurnResult {
+        if !self.failures.is_empty() {
+            self.note.push_str(&format!(
+                "Some actions failed: {}\n",
+                self.failures.join("; ")
+            ));
+        }
+        TurnResult::Continue {
+            completed: std::mem::take(&mut self.done),
+            issues: std::mem::take(&mut self.note),
+        }
+    }
+
+    /// Stop here and let the model plan again from the current screen.
+    fn replan(&mut self, reason: String, on_event: Sink<'_>) -> TurnResult {
+        self.note.push_str(&reason);
+        self.note.push('\n');
+        on_event(PlannerEvent::Notice(reason));
+        self.finish()
+    }
+
+    /// Run one line. `Some` ends the reply early.
+    async fn line(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        line: &str,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        let (width, height) = ctx.size();
+        let parsed = parse_command_line(line, width, height, CoordSpace::Pixels);
+        let cmd = match parsed {
+            Ok(Some(cmd)) if !is_sentence(&cmd) => cmd,
+            Ok(None) => return None,
+            Ok(Some(_)) => {
+                self.reject(line, "not a command".to_owned(), on_event);
+                return None;
+            }
+            Err(err) => {
+                self.reject(line, err, on_event);
+                return None;
+            }
+        };
+        self.commands += 1;
+        for (line, err) in std::mem::take(&mut self.rejected) {
+            self.reject(&line, err, on_event);
+        }
+        let canonical = cmd.to_canonical();
+        if !matches!(cmd, AssistantCmd::Done { .. }) {
+            self.lines.push(canonical.clone());
+            on_event(PlannerEvent::Command(canonical));
+        }
+        match cmd {
+            _ if ctx.mode == AssistantMode::Guide && cmd.is_acting() => {
+                self.note
+                    .push_str(&format!("Guide mode cannot run {line:?}.\n"));
+                on_event(PlannerEvent::Notice(GUIDE_MODE_REFUSAL.to_owned()));
+                None
+            }
+            AssistantCmd::Say { text } => {
+                self.last_say.clone_from(&text);
+                on_event(PlannerEvent::Say(text));
+                None
+            }
+            AssistantCmd::Done { summary } => self.done(summary, on_event),
+            AssistantCmd::Inspect { x, y, w, h } => {
+                state.pending_zoom = Some((x, y, w, h));
+                self.done
+                    .push(format!("Zoomed region ({x}, {y}, {w}x{h})."));
+                None
+            }
+            AssistantCmd::Draw(draw) => {
+                annotate(state, &draw, on_event);
+                None
+            }
+            cmd => self.act(ctx, state, cmd, on_event).await,
+        }
+    }
+
+    fn reject(&mut self, line: &str, err: String, on_event: Sink<'_>) {
+        if self.commands == 0 {
+            self.rejected.push((line.to_owned(), err));
+            return;
+        }
+        self.note
+            .push_str(&format!("Rejected line {line:?}: {err}\n"));
+        on_event(PlannerEvent::Notice(format!("{line:?}: {err}")));
+    }
+
+    fn done(&mut self, summary: String, on_event: Sink<'_>) -> Option<TurnResult> {
+        if self.acted && self.no_change {
+            // A `done` right after an action that changed nothing is a lie.
+            return Some(self.replan("done rejected: no visible change".to_owned(), on_event));
+        }
+        on_event(PlannerEvent::Done(summary.clone()));
+        let remembered = if !self.last_say.is_empty() {
+            std::mem::take(&mut self.last_say)
+        } else if !summary.trim().is_empty() {
+            summary
+        } else {
+            self.done.join(" ")
+        };
+        Some(TurnResult::Done(remembered))
+    }
+
+    /// Match, check, confirm and run one step on the phone.
+    async fn act(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: AssistantCmd,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        // Never carry out the same reply a third time.
+        if state.streak + 1 >= STREAK_WARN && self.lines.join("\n") == state.last_turn {
+            return Some(self.finish());
+        }
+        let mut target = match self.target(ctx, state, &cmd).await {
+            Ok(target) => target,
+            Err(reason) => return Some(self.replan(reason, on_event)),
+        };
+        if ctx.cancel.is_cancelled() {
+            return Some(self.finish());
+        }
+        let focused = state.grounder.focused().cloned();
+        let verdict = assess_command(
+            &cmd,
+            target.as_ref(),
+            focused.as_ref(),
+            state.confirmations_enabled,
+        );
+        match verdict.action {
+            SafetyAction::Allow => {}
+            SafetyAction::Deny => {
+                on_event(PlannerEvent::Notice(format!("denied: {}", verdict.reason)));
+                state.safety.record_denial();
+                return None;
+            }
+            SafetyAction::Confirm => {
+                state.confirm_count += 1;
+                let confirm_id = format!("c-{}-{}", state.confirm_count, state.safety.denials);
+                let summary = describe(&cmd, target.as_ref());
+                on_event(PlannerEvent::Confirm {
+                    confirm_id: confirm_id.clone(),
+                    summary: summary.clone(),
+                    reason: verdict.reason.clone(),
+                });
+                if !ctx
+                    .device
+                    .confirm(confirm_id, summary, verdict.reason)
+                    .await
+                {
+                    return Some(TurnResult::Denied);
+                }
+                if let Some(planned) = target.take() {
+                    // The user may take a while. Never press what replaced it.
+                    self.refresh(ctx, state).await;
+                    let elements = state.grounder.elements();
+                    target = elements.iter().find(|el| same_item(el, &planned)).cloned();
+                    if target.is_none() {
+                        let reason = "The screen changed while waiting for approval".to_owned();
+                        return Some(self.replan(reason, on_event));
+                    }
+                }
+            }
+        }
+        if ctx.mode == AssistantMode::DryRun {
+            return None;
+        }
+        let canonical = cmd.to_canonical();
+        let steps = concrete(&cmd, target.as_ref());
+        self.acted = true;
+        let before = state.grounder.elements().to_vec();
+        // Taken before the step, so a very fast reaction still counts.
+        let seq = ctx.device.frame_seq();
+        let mut outcome = ExecOutcome::Executed;
+        for step in steps {
+            outcome = ctx.device.execute(step).await;
+            if !matches!(outcome, ExecOutcome::Executed) {
+                break;
+            }
+        }
+        match outcome {
+            ExecOutcome::Executed => {
+                state.last_action_seq = seq;
+                self.moved = true;
+                self.settle(ctx, state, &cmd, target.as_ref(), &before, seq)
+                    .await;
+                // Name what really happened, so a summary is never a bare "Done".
+                self.done.push(format!("Ran {canonical}."));
+                None
+            }
+            ExecOutcome::Planned => None,
+            ExecOutcome::Denied => Some(TurnResult::Denied),
+            ExecOutcome::Failed(err) => {
+                self.failures.push(format!("{canonical}: {err}"));
+                Some(self.replan(format!("Action failed: {err}"), on_event))
+            }
+        }
+    }
+
+    /// The control a step is about, checked against the screen as it is now.
+    async fn target(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: &AssistantCmd,
+    ) -> Result<Option<ElementNode>, String> {
+        match cmd {
+            AssistantCmd::TapTarget { target } => self.find(ctx, state, target).await.map(Some),
+            AssistantCmd::TapElement { index }
+            | AssistantCmd::LongPressElement { index, .. }
+            | AssistantCmd::TypeElement { index, .. } => {
+                let planned = self
+                    .seen
+                    .iter()
+                    .find(|el| el.index == *index)
+                    .cloned()
+                    .ok_or_else(|| format!("Element #{index} is not on screen"))?;
+                if !self.moved {
+                    return Ok(Some(planned));
+                }
+                self.refresh(ctx, state).await;
+                let elements = state.grounder.elements();
+                let mut same = elements.iter().filter(|el| same_item(el, &planned));
+                let found = same.next().cloned();
+                // Two identical rows cannot be told apart after a change.
+                match (found, same.next()) {
+                    (Some(found), None) => Ok(Some(found)),
+                    _ => Err(format!(
+                        "The screen changed, so #{index} must be chosen again"
+                    )),
+                }
+            }
+            // Raw coordinates get the same checks as the control under them.
+            AssistantCmd::Tap { x, y }
+            | AssistantCmd::DoubleTap { x, y }
+            | AssistantCmd::LongPress { x, y, .. } => {
+                if self.moved {
+                    self.refresh(ctx, state).await;
+                }
+                Ok(state.grounder.at_point(*x, *y).cloned())
+            }
+            AssistantCmd::TypeText { .. } | AssistantCmd::PressKey { .. } if self.moved => {
+                self.refresh(ctx, state).await;
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Find a label. Right after a step, give the next screen time to appear.
+    async fn find(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        label: &str,
+    ) -> Result<ElementNode, String> {
+        let deadline = Instant::now() + FIND_TIMEOUT;
+        loop {
+            if self.moved {
+                self.refresh(ctx, state).await;
+            }
+            if let Some(found) = match_confident(label, state.grounder.elements()) {
+                return Ok(found);
+            }
+            if !self.moved || Instant::now() >= deadline || ctx.cancel.is_cancelled() {
+                break;
+            }
+            tokio::time::sleep(FIND_PAUSE).await;
+        }
+        state
+            .grounder
+            .by_target(label)
+            .ok_or_else(|| format!("Could not find {label:?} on screen"))
+    }
+
+    async fn refresh(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {
+        let (activity, elements) = ctx.device.read_activity_and_elements().await;
+        // An empty reading means a screen in transition, not an empty screen.
+        if !elements.is_empty() {
+            state.see(&activity, elements);
+        }
+    }
+
+    /// Wait for the step to show, and remember it if it did.
+    async fn settle(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: &AssistantCmd,
+        target: Option<&ElementNode>,
+        before: &[ElementNode],
+        seq: u64,
+    ) {
+        crate::assistant::capture::note_assistant_action();
+        if is_silent(cmd) {
+            self.no_change = false;
+            return;
+        }
+        let mut changed = ctx.device.wait_screen_change(seq).await;
+        if !changed {
+            // Focus, switches and dialogs can change while the pixels look still.
+            let after = ctx.device.elements().await;
+            let diff = som::ui_tree_diff_summary(before, &after);
+            if diff.changed {
+                changed = true;
+                let summary = diff.summary_line();
+                if !summary.is_empty() {
+                    self.note.push_str(&summary);
+                    self.note.push('\n');
+                }
+            }
+        }
+        self.no_change = !changed;
+        if changed {
+            learn(state, cmd, target);
+        } else {
+            self.note
+                .push_str("The screen did not change after the last action.\n");
+        }
+    }
+}
+
+/// Turn item references into coordinates that were just checked.
+fn concrete(cmd: &AssistantCmd, target: Option<&ElementNode>) -> Vec<AssistantCmd> {
+    match (cmd, target) {
+        (AssistantCmd::TapElement { .. } | AssistantCmd::TapTarget { .. }, Some(el)) => {
+            vec![AssistantCmd::Tap { x: el.cx, y: el.cy }]
+        }
+        (AssistantCmd::LongPressElement { duration_ms, .. }, Some(el)) => {
+            vec![AssistantCmd::LongPress {
+                x: el.cx,
+                y: el.cy,
+                duration_ms: *duration_ms,
+            }]
+        }
+        (AssistantCmd::TypeElement { text, .. }, Some(el)) => {
+            let typed = AssistantCmd::TypeText { text: text.clone() };
+            if el.focused {
+                return vec![typed];
+            }
+            vec![AssistantCmd::Tap { x: el.cx, y: el.cy }, typed]
+        }
+        (other, _) => vec![other.clone()],
+    }
+}
+
+/// What the user is asked to approve: the label, not an internal number.
+fn describe(cmd: &AssistantCmd, target: Option<&ElementNode>) -> String {
+    let label = target
+        .filter(|el| !el.password)
+        .and_then(|el| {
+            [&el.text, &el.content_desc, &el.hint]
+                .into_iter()
+                .find(|label| !label.trim().is_empty())
+        })
+        .map(|label| label.trim().chars().take(80).collect::<String>());
+    match (cmd, label) {
+        (AssistantCmd::TapElement { .. } | AssistantCmd::Tap { .. }, Some(label)) => {
+            format!("tap \"{label}\"")
+        }
+        (AssistantCmd::TypeElement { text, .. }, Some(label)) => {
+            format!("type \"{text}\" into \"{label}\"")
+        }
+        _ => cmd.to_canonical(),
+    }
+}
+
+fn annotate(state: &mut PlannerState, draw: &DrawCmd, on_event: Sink<'_>) {
+    if draw.has_user_text() && asks_for_secret(&draw.text) {
+        on_event(PlannerEvent::Notice(
+            "I won't show that: it looks like a credential".to_owned(),
+        ));
+        return;
+    }
+    if let Err(err) = state.budget.check(draw, mesa_core::now_ms()) {
+        on_event(PlannerEvent::Notice(err));
+        return;
+    }
+    let anchor = match draw.anchor {
+        Some(DrawAnchor::Element { index }) => match state.grounder.by_index(index) {
+            Some(el) => (el.cx, el.cy),
+            None => {
+                on_event(PlannerEvent::Notice(format!(
+                    "draw skipped: element #{index} is not on screen"
+                )));
+                return;
+            }
+        },
+        _ => (0, 0),
+    };
+    on_event(PlannerEvent::Draw(vec![draw_cmd_to_item(draw, anchor)]));
+}
+
+/// Note a step that changed the screen. It is only stored once the whole task
+/// is done, so a wrong tap is never replayed.
+fn learn(state: &mut PlannerState, cmd: &AssistantCmd, target: Option<&ElementNode>) {
+    if !state.action_memory_enabled || state.memory.is_none() {
+        return;
+    }
+    let (goal, params) = &state.current_goal;
+    let (package, screen_sig) = &state.current_screen;
+    if goal.is_empty() || package.is_empty() {
+        return;
+    }
+    let Some((action_template, target_sig)) = memory::templatize_action(cmd, target, params) else {
+        return;
+    };
+    let slots: Vec<String> = (0..params.len()).map(|i| format!("arg{i}")).collect();
+    let edge = ActionEdge {
+        id: memory::action_edge_id(package, screen_sig, goal, &action_template, &target_sig),
+        package: package.clone(),
+        screen_sig: screen_sig.clone(),
+        goal_template: goal.clone(),
+        action_template,
+        target_sig,
+        param_slots_json: serde_json::to_string(&slots).unwrap_or_else(|_| "[]".to_owned()),
+        success_count: 1,
+        last_used_ms: mesa_core::now_ms() as i64,
+    };
+    state.learned.push(edge);
+}

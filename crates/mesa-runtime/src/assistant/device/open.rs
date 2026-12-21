@@ -1,0 +1,176 @@
+//! Starting apps, links and settings pages.
+
+use std::time::Duration;
+
+use mesa_core::assistant::intents;
+use tokio::time::Instant;
+
+use super::PilotPlannerDevice;
+use crate::assistant::planner::ExecOutcome;
+use crate::pilot::apps;
+
+/// How long the list of installed apps stays good.
+const PACKAGES_FRESH: Duration = Duration::from_secs(60);
+/// Longest wait for an app to come to the front. A cold start can take seconds.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
+
+impl PilotPlannerDevice {
+    pub(super) async fn open(&self, target: &str) -> ExecOutcome {
+        match self.try_open(target.trim()).await {
+            Ok(()) => ExecOutcome::Executed,
+            Err(err) => ExecOutcome::Failed(err),
+        }
+    }
+
+    async fn try_open(&self, target: &str) -> Result<(), String> {
+        if target.is_empty() {
+            return Err("open: empty target".to_owned());
+        }
+        if let Some(intent) = intents::resolve_open_intent(target) {
+            let intent = intent?;
+            return self.start(&intent.action, intent.data.as_deref()).await;
+        }
+        if apps::looks_like_url(target) {
+            return self.start("android.intent.action.VIEW", Some(target)).await;
+        }
+        // Android knows the names under the icons, so its answer comes first.
+        let named = self.resolve_app_on_host(target).await;
+        let direct = self
+            .pilot
+            .hands_on(self.display)
+            .filter(|hands| !hands.has_shizuku());
+        let package = match named {
+            Some(package) => package,
+            None if direct.is_some() => apps::known_app_package(target)
+                .or_else(|| apps::looks_like_package(target).then_some(target))
+                .ok_or_else(|| format!("App '{target}' is not installed."))?
+                .to_owned(),
+            None => apps::resolve_open_target(target, &self.installed_packages().await)?,
+        };
+        if self.display.is_none() && self.is_in_front(&package).await {
+            return Ok(());
+        }
+        let opened = match &direct {
+            Some(hands) => hands.open_app(&package).await,
+            None => None,
+        };
+        match (opened, self.display) {
+            (Some(opened), _) => opened.map_err(|err| err.to_string())?,
+            (None, Some(display)) => {
+                let command = apps::launch_app_on_display_command(&package, display)?;
+                return self.run_checked(&command).await;
+            }
+            (None, None) => {
+                let mut command = apps::launch_app_command(&package, None, None)?;
+                if self.reads_quickly() {
+                    // `-W` holds the shell until the app has drawn. Watching is faster.
+                    command = command.replace("am start -W", "am start");
+                }
+                self.run_checked(&command).await?;
+            }
+        }
+        self.wait_for_app(&package).await
+    }
+
+    pub(super) async fn intent(&self, action: &str, data: Option<&str>) -> ExecOutcome {
+        let started = match intents::validate_intent(action, data) {
+            Ok(intent) => self.start(&intent.action, intent.data.as_deref()).await,
+            Err(err) => Err(err),
+        };
+        match started {
+            Ok(()) => ExecOutcome::Executed,
+            Err(err) => ExecOutcome::Failed(err),
+        }
+    }
+
+    /// Start an intent that has already been checked.
+    async fn start(&self, action: &str, data: Option<&str>) -> Result<(), String> {
+        if let Some(hands) = self.pilot.hands_on(self.display) {
+            if let Some(started) = hands.start(action, data).await {
+                return started.map_err(|err| err.to_string());
+            }
+        }
+        self.run_checked(&apps::intent_command_on_display(action, data, self.display))
+            .await
+    }
+
+    async fn is_in_front(&self, package: &str) -> bool {
+        let activity = self.read_activity().await;
+        activity.split('/').next() == Some(package)
+    }
+
+    async fn wait_for_app(&self, package: &str) -> Result<(), String> {
+        let deadline = Instant::now() + OPEN_TIMEOUT;
+        // Reading through the shell is slow, and must not slow the start down.
+        let gap = if self.reads_quickly() { 60 } else { 250 };
+        loop {
+            if self.is_in_front(package).await {
+                return Ok(());
+            }
+            if Instant::now() >= deadline || !self.pause(Duration::from_millis(gap)).await {
+                return Err(format!(
+                    "launched {package}, but it did not come to the foreground"
+                ));
+            }
+        }
+    }
+
+    /// Every installed package, remembered for a minute.
+    async fn installed_packages(&self) -> Vec<String> {
+        let mut known = self.packages.lock().await;
+        if let Some((at, packages)) = known.as_ref() {
+            if at.elapsed() < PACKAGES_FRESH {
+                return packages.clone();
+            }
+        }
+        let listing = self
+            .shell(apps::LIST_PACKAGES_COMMAND)
+            .await
+            .unwrap_or_default();
+        let packages = apps::parse_packages(&listing, None);
+        if !packages.is_empty() {
+            *known = Some((Instant::now(), packages.clone()));
+        }
+        packages
+    }
+
+    /// Ask Android which app carries this name. The name is never put into a shell
+    /// command.
+    async fn resolve_app_on_host(&self, target: &str) -> Option<String> {
+        let (id, answer) = apps::register_label_lookup_correlated();
+        self.pilot
+            .emit_host_request(apps::RESOLVE_APP_HOST_REQUEST, &format!("{id}\t{target}"));
+        let package = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => None,
+            answer = tokio::time::timeout(apps::LABEL_LOOKUP_TIMEOUT, answer) => {
+                answer.ok().and_then(Result::ok)
+            }
+        };
+        apps::forget_label_lookup(&id);
+        package.filter(|package| apps::looks_like_package(package))
+    }
+}
+
+/// Whether a launcher command failed. `am start` and `monkey` print their errors and
+/// still exit with success, so the words decide.
+///
+/// Bringing a running app to the front also prints "Activity not started". That is a
+/// success.
+pub(super) fn launch_output_failed(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    let failed = [
+        "error:",
+        "error type",
+        "no activities found",
+        "exception",
+        "unable to resolve intent",
+        "does not exist",
+    ];
+    if failed.iter().any(|marker| lower.contains(marker)) {
+        return true;
+    }
+    let already_running = lower.contains("current task has been brought to the front")
+        || lower.contains("intent has been delivered to currently running top-most instance");
+    lower.contains("activity not started") && !already_running
+}

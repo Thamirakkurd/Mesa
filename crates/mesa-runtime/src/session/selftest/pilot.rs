@@ -161,6 +161,11 @@ pub(super) async fn pilot_ui_snapshot(
     service: &PilotService,
     call: &crate::pilot::PilotCall,
 ) -> StepOutcome {
+    if let Some(screen) = service.read_screen().await {
+        let count = screen.elements.len();
+        service.cache_snapshot(screen.elements);
+        return StepOutcome::Pass(format!("{count} elements"));
+    }
     match service
         .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, Duration::from_secs(10))
         .await

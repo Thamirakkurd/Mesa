@@ -83,6 +83,7 @@ class MesaService : Service() {
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
         running = true
+        MesaAccessibilityService.reportState()
         // Keys are decrypted by AndroidKeyStore on the host and loaded into the
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.
         // Decryption can block for hundreds of ms (secure-element round-trip),
@@ -256,24 +257,8 @@ class MesaService : Service() {
                 val packageName = HostStatusProbe.resolveLauncherPackage(this, label)
                 MesaNative.nativePilotAction("resolve_app_reply\t$key\t$packageName")
             }
-            // Instant UI hierarchy snapshot via MesaAccessibilityService (when
-            // enabled by the user). Avoids `uiautomator dump` stalls on YouTube.
-            "a11y_snapshot" -> run {
-                val reqId = payload
-                Thread({
-                    val service = MesaAccessibilityService.instance
-                    val snap = try {
-                        service?.dumpSnapshot()
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    if (snap != null) {
-                        MesaNative.nativePilotAction("a11y_reply\t$reqId\t1\t${snap.first}\n${snap.second}")
-                    } else {
-                        MesaNative.nativePilotAction("a11y_reply\t$reqId\t0\t")
-                    }
-                }, "mesa-a11y-dump").apply { isDaemon = true }.start()
-            }
+            // One command for the accessibility service, which stands in for Shizuku.
+            "a11y" -> MesaAccessibilityService.submit(payload)
             "open_a11y_settings" -> run {
                 val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

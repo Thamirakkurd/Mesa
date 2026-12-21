@@ -114,6 +114,31 @@ impl FrameRing {
         thumb: Vec<u8>,
         activity: String,
     ) -> Option<ScreenFrame> {
+        self.push(jpeg, width, height, thumb, activity, false)
+    }
+
+    /// Push a frame that was asked for. It is kept even when it looks like the last
+    /// one: that the screen still looks the same is exactly what was asked.
+    pub fn push_current(
+        &self,
+        jpeg: Vec<u8>,
+        width: u32,
+        height: u32,
+        thumb: Vec<u8>,
+        activity: String,
+    ) -> Option<ScreenFrame> {
+        self.push(jpeg, width, height, thumb, activity, true)
+    }
+
+    fn push(
+        &self,
+        jpeg: Vec<u8>,
+        width: u32,
+        height: u32,
+        thumb: Vec<u8>,
+        activity: String,
+        always: bool,
+    ) -> Option<ScreenFrame> {
         let now = Instant::now();
         let mut state = self
             .state
@@ -137,7 +162,7 @@ impl FrameRing {
             .as_ref()
             .map(|prev| now.duration_since(prev.captured_at) >= HEARTBEAT)
             .unwrap_or(true);
-        let keep = previous.is_none() || changed || heartbeat;
+        let keep = always || previous.is_none() || changed || heartbeat;
         if !keep {
             return None;
         }

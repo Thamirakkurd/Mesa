@@ -1,130 +1,354 @@
 package com.thamir.mesa
 
 import android.accessibilityservice.AccessibilityService
-import android.graphics.Rect
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Base64
+import android.view.Display
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import androidx.annotation.RequiresApi
+import com.thamir.mesa.driver.ScreenState
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Thin OS shim exposing the active window's accessibility hierarchy to Rust
- * on demand so Assistant does not stall on `uiautomator dump` in video or
- * animated apps (e.g. YouTube). Contains no parser or business logic.
+ * Mesa's hands on phones where Shizuku is not running.
+ *
+ * It answers the same one-line commands as the Shizuku driver (see
+ * `driver/Main.java`): reading the screen, tapping, typing, keys, opening apps
+ * and screenshots. Rust decides what to do; nothing here does.
+ *
+ * It only listens to every screen change while Mesa is using it. Otherwise it
+ * would cost battery all day.
  */
 class MesaAccessibilityService : AccessibilityService() {
+
+    private val screen = ScreenState(object : ScreenState.Source {
+        override fun windows(displayId: Int): List<AccessibilityWindowInfo> = windows
+        override fun activeRoot(): AccessibilityNodeInfo? = rootInActiveWindow
+    })
+    private val thread = HandlerThread("mesa-a11y").apply { start() }
+    private val handler = Handler(thread.looper)
+
+    /** Screenshots are slow, so they never stand in the way of a tap. */
+    private val cameraThread = HandlerThread("mesa-a11y-frames").apply { start() }
+    private val camera = Handler(cameraThread.looper)
+
+    @Volatile
+    private var listening = false
+    private val goIdle = Runnable { listen(false) }
+
+    @Volatile
+    private var noticePending = false
+    private val sendNotice = Runnable {
+        noticePending = false
+        MesaNative.nativePilotAction("a11y_changed\t${screen.version()}")
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        reportState()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName?.toString()?.trim().orEmpty()
-        val cls = event.className?.toString()?.trim().orEmpty()
-        if (pkg.isNotEmpty() && cls.isNotEmpty() && !cls.startsWith("android.widget.")) {
-            lastActivity = "$pkg/$cls"
-        } else if (pkg.isNotEmpty() && lastActivity.isEmpty()) {
-            lastActivity = pkg
+        screen.onEvent(event)
+        if (listening && !noticePending) {
+            noticePending = true
+            handler.postDelayed(sendNotice, NOTICE_GAP_MS)
         }
     }
 
     override fun onInterrupt() {
-        // No continuous feedback.
+        // Nothing is spoken or vibrated, so there is nothing to interrupt.
     }
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
-        if (instance === this) instance = null
+    override fun onUnbind(intent: Intent?): Boolean {
+        disconnected()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        if (instance === this) instance = null
+        disconnected()
+        thread.quitSafely()
+        cameraThread.quitSafely()
         super.onDestroy()
     }
 
-    /** Serialize `rootInActiveWindow` as bounded XML matching `ui_tree::parse_ui_xml`. */
-    fun dumpSnapshot(): Pair<String, String>? {
-        val root = rootInActiveWindow ?: return null
-        val pkg = root.packageName?.toString()?.trim().orEmpty()
-        val activity = when {
-            pkg.isNotEmpty() && lastActivity.startsWith("$pkg/") -> lastActivity
-            pkg.isNotEmpty() -> pkg
-            else -> lastActivity
+    private fun disconnected() {
+        if (instance === this) {
+            instance = null
+            reportState()
         }
-        val sb = StringBuilder(16_384)
-        val rect = Rect()
-        val counter = IntArray(1)
-        sb.append("<hierarchy>")
-        appendNode(root, sb, rect, counter, 0)
-        sb.append("</hierarchy>")
-        return activity to sb.toString()
+    }
+
+    /** Run one command from Rust and send its answer back under the same id. */
+    fun submit(id: String, command: String) {
+        val worker = if (command.startsWith("FRAME ")) camera else handler
+        worker.post {
+            if (worker === handler) wake()
+            val answer = try {
+                run(command.split(' '))
+            } catch (err: Exception) {
+                "ERR ${err.message ?: err.javaClass.simpleName}".replace('\n', ' ')
+            }
+            reply(id, answer)
+        }
+    }
+
+    /** Listen to screen changes from now until Mesa has been quiet for a while. */
+    private fun wake() {
+        if (!listening) {
+            listen(true)
+            // The starting point for the changes that follow.
+            sendNotice.run()
+        }
+        handler.removeCallbacks(goIdle)
+        handler.postDelayed(goIdle, IDLE_AFTER_MS)
+    }
+
+    private fun listen(on: Boolean) {
+        listening = on
+        val info = serviceInfo ?: return
+        info.eventTypes =
+            if (on) ScreenState.CHANGE_EVENTS else AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        info.notificationTimeout = if (on) 0 else IDLE_EVENT_GAP_MS
+        serviceInfo = info
+    }
+
+    private fun run(parts: List<String>): String = when (parts[0]) {
+        "TREE" -> "TREE " + screen.dump(0)
+        "TAP" -> touch(point(parts, 1), TAP_MS)
+        "DOUBLE_TAP" -> {
+            val spot = Path().apply { moveTo(parts[1].toFloat(), parts[2].toFloat()) }
+            gesture(
+                GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(spot, 0, TAP_MS))
+                    .addStroke(GestureDescription.StrokeDescription(spot, DOUBLE_TAP_GAP_MS, TAP_MS))
+                    .build(),
+                DOUBLE_TAP_GAP_MS + TAP_MS,
+            )
+        }
+        "SWIPE" -> {
+            val path = point(parts, 1)
+            if (parts[1] != parts[3] || parts[2] != parts[4]) {
+                path.lineTo(parts[3].toFloat(), parts[4].toFloat())
+            }
+            touch(path, parts[5].toLong().coerceIn(20, 10_000))
+        }
+        "KEY" -> key(parts[1].toInt())
+        "SET_TEXT" -> {
+            val text = String(Base64.decode(parts[1], Base64.DEFAULT), Charsets.UTF_8)
+            done(screen.setText(text, 0, FOCUS_TIMEOUT_MS), "no text box has the cursor")
+        }
+        "OPEN" -> {
+            val intent = packageManager.getLaunchIntentForPackage(parts[1])
+            if (intent == null) "ERR ${parts[1]} cannot be opened" else open(intent)
+        }
+        "INTENT" -> {
+            val data = String(Base64.decode(parts.getOrElse(2) { "" }, Base64.DEFAULT), Charsets.UTF_8)
+            open(Intent(parts[1]).apply { if (data.isNotEmpty()) this.data = Uri.parse(data) })
+        }
+        "FRAME" -> frame(parts[1].toInt(), parts[2].toInt())
+        else -> "ERR ${parts[0]} needs Shizuku"
+    }
+
+    private fun done(ok: Boolean, reason: String) = if (ok) "OK" else "ERR $reason"
+
+    private fun point(parts: List<String>, at: Int) =
+        Path().apply { moveTo(parts[at].toFloat(), parts[at + 1].toFloat()) }
+
+    private fun touch(path: Path, durationMs: Long): String = gesture(
+        GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+            .build(),
+        durationMs,
+    )
+
+    /** Play a gesture and wait until it is over. */
+    private fun gesture(gesture: GestureDescription, durationMs: Long): String {
+        val finished = CountDownLatch(1)
+        val outcome = AtomicReference("ERR the touch did not finish")
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(description: GestureDescription?) {
+                outcome.set("OK")
+                finished.countDown()
+            }
+
+            override fun onCancelled(description: GestureDescription?) {
+                outcome.set("ERR the touch was interrupted")
+                finished.countDown()
+            }
+        }
+        // The camera thread is used for the callback, since this one is waiting.
+        if (!dispatchGesture(gesture, callback, camera)) return "ERR Android refused the touch"
+        finished.await(durationMs + GESTURE_GRACE_MS, TimeUnit.MILLISECONDS)
+        return outcome.get()
+    }
+
+    private fun key(code: Int): String {
+        val action = when (code) {
+            KeyEvent.KEYCODE_BACK -> GLOBAL_ACTION_BACK
+            KeyEvent.KEYCODE_HOME -> GLOBAL_ACTION_HOME
+            KeyEvent.KEYCODE_APP_SWITCH -> GLOBAL_ACTION_RECENTS
+            KeyEvent.KEYCODE_NOTIFICATION -> GLOBAL_ACTION_NOTIFICATIONS
+            KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_SLEEP -> GLOBAL_ACTION_LOCK_SCREEN
+            KeyEvent.KEYCODE_SYSRQ -> GLOBAL_ACTION_TAKE_SCREENSHOT
+            else -> null
+        }
+        if (action != null) return done(performGlobalAction(action), "Android refused the key")
+        val audio = getSystemService(AudioManager::class.java)
+        val volume = when (code) {
+            KeyEvent.KEYCODE_VOLUME_UP -> AudioManager.ADJUST_RAISE
+            KeyEvent.KEYCODE_VOLUME_DOWN -> AudioManager.ADJUST_LOWER
+            KeyEvent.KEYCODE_VOLUME_MUTE -> AudioManager.ADJUST_TOGGLE_MUTE
+            else -> null
+        }
+        return when {
+            volume != null -> {
+                audio.adjustSuggestedStreamVolume(
+                    volume,
+                    AudioManager.USE_DEFAULT_STREAM_TYPE,
+                    AudioManager.FLAG_SHOW_UI,
+                )
+                "OK"
+            }
+            KeyEvent.isMediaSessionKey(code) -> {
+                audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                "OK"
+            }
+            code == KeyEvent.KEYCODE_ENTER -> done(pressEnter(), "no text box has the cursor")
+            code == KeyEvent.KEYCODE_DEL -> done(deleteLast(), "no text box has the cursor")
+            else -> "ERR this key needs Shizuku"
+        }
+    }
+
+    private fun pressEnter(): Boolean {
+        val box = screen.focusedBox(0) ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            box.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        ) {
+            return true
+        }
+        return box.isMultiLine && screen.setText("${typed(box)}\n", 0, 0)
+    }
+
+    private fun deleteLast(): Boolean {
+        val box = screen.focusedBox(0) ?: return false
+        val text = typed(box)
+        if (text.isEmpty()) return true
+        // Remove one visible character, also when it is an emoji of several parts.
+        val edges = java.text.BreakIterator.getCharacterInstance()
+        edges.setText(text)
+        edges.last()
+        return screen.setText(text.substring(0, edges.previous().coerceAtLeast(0)), 0, 0)
+    }
+
+    /** What the user typed. An empty box shows its hint as if it were text. */
+    private fun typed(box: AccessibilityNodeInfo): String =
+        if (box.isShowingHintText) "" else box.text?.toString().orEmpty()
+
+    private fun open(intent: Intent): String {
+        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "OK"
+    }
+
+    private fun frame(maxEdge: Int, quality: Int): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return "ERR screenshots need Android 11"
+        var shot = takeShot()
+        if (shot.second == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+            // Android allows about three screenshots a second.
+            SystemClock.sleep(SHOT_GAP_MS)
+            shot = takeShot()
+        }
+        val full = shot.first ?: return "ERR Android refused the screenshot (${shot.second})"
+        val scale = minOf(1f, maxEdge.toFloat() / maxOf(full.width, full.height))
+        val width = maxOf(1, Math.round(full.width * scale))
+        val height = maxOf(1, Math.round(full.height * scale))
+        val small = Bitmap.createScaledBitmap(full, width, height, true)
+        val jpeg = ByteArrayOutputStream(64 * 1024)
+        small.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), jpeg)
+        if (small !== full) small.recycle()
+        full.recycle()
+        return "FRAME $width $height " + Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP)
+    }
+
+    /** One screenshot, or the error code Android gave. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun takeShot(): Pair<Bitmap?, Int> {
+        val finished = CountDownLatch(1)
+        val result = AtomicReference<Pair<Bitmap?, Int>>(null to 0)
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            { it.run() },
+            object : TakeScreenshotCallback {
+                override fun onSuccess(shot: ScreenshotResult) {
+                    val bitmap = shot.hardwareBuffer.use { buffer ->
+                        Bitmap.wrapHardwareBuffer(buffer, shot.colorSpace)
+                            ?.copy(Bitmap.Config.ARGB_8888, false)
+                    }
+                    result.set(bitmap to 0)
+                    finished.countDown()
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    result.set(null to errorCode)
+                    finished.countDown()
+                }
+            },
+        )
+        finished.await(SHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        return result.get()
     }
 
     companion object {
-        private const val MAX_NODES = 600
-        private const val MAX_DEPTH = 40
-        private const val MAX_ATTR_CHARS = 240
+        private const val TAP_MS = 40L
+        private const val DOUBLE_TAP_GAP_MS = 120L
+        private const val GESTURE_GRACE_MS = 1_500L
+        private const val FOCUS_TIMEOUT_MS = 700L
+        private const val NOTICE_GAP_MS = 12L
+        private const val IDLE_AFTER_MS = 30_000L
+        private const val IDLE_EVENT_GAP_MS = 100L
+        private const val SHOT_GAP_MS = 350L
+        private const val SHOT_TIMEOUT_MS = 2_000L
 
         @Volatile
-        var instance: MesaAccessibilityService? = null
-            private set
+        private var instance: MesaAccessibilityService? = null
 
-        @Volatile
-        var lastActivity: String = ""
-            private set
-
-        private fun appendNode(
-            node: AccessibilityNodeInfo?,
-            sb: StringBuilder,
-            rect: Rect,
-            counter: IntArray,
-            depth: Int,
-        ) {
-            if (node == null || depth > MAX_DEPTH || counter[0] >= MAX_NODES) return
-            if (!node.isVisibleToUser) return
-            counter[0] += 1
-            node.getBoundsInScreen(rect)
-            sb.append("<node text=\"")
-            appendEscaped(sb, node.text)
-            sb.append("\" resource-id=\"")
-            appendEscaped(sb, node.viewIdResourceName)
-            sb.append("\" class=\"")
-            appendEscaped(sb, node.className)
-            sb.append("\" content-desc=\"")
-            appendEscaped(sb, node.contentDescription)
-            sb.append("\" clickable=\"").append(node.isClickable)
-            sb.append("\" long-clickable=\"").append(node.isLongClickable)
-            sb.append("\" scrollable=\"").append(node.isScrollable)
-            sb.append("\" focusable=\"").append(node.isFocusable)
-            sb.append("\" enabled=\"").append(node.isEnabled)
-            sb.append("\" checked=\"").append(node.isChecked)
-            sb.append("\" focused=\"").append(node.isFocused)
-            sb.append("\" password=\"").append(node.isPassword)
-            sb.append("\" bounds=\"[").append(rect.left).append(',').append(rect.top)
-                .append("][").append(rect.right).append(',').append(rect.bottom)
-                .append("]\"/>")
-            val count = node.childCount
-            for (i in 0 until count) {
-                if (counter[0] >= MAX_NODES) break
-                appendNode(node.getChild(i), sb, rect, counter, depth + 1)
+        /** Tell Rust whether the user has this service turned on. */
+        fun reportState() {
+            // The service can run while Mesa is closed. Mesa asks again when it starts.
+            if (MesaService.running) {
+                MesaNative.nativePilotAction("a11y_state\t${if (instance != null) 1 else 0}")
             }
         }
 
-        private fun appendEscaped(sb: StringBuilder, raw: CharSequence?) {
-            if (raw.isNullOrEmpty()) return
-            val len = minOf(raw.length, MAX_ATTR_CHARS)
-            for (i in 0 until len) {
-                when (val c = raw[i]) {
-                    '&' -> sb.append("&amp;")
-                    '<' -> sb.append("&lt;")
-                    '>' -> sb.append("&gt;")
-                    '"' -> sb.append("&quot;")
-                    '\n' -> sb.append("&#10;")
-                    '\r' -> sb.append("&#13;")
-                    '\t' -> sb.append("&#9;")
-                    else -> if (c >= ' ') sb.append(c)
-                }
+        /** Handle the host request `a11y` with the payload `<id>\t<command>`. */
+        fun submit(payload: String) {
+            val id = payload.substringBefore('\t')
+            val service = instance
+            if (service == null) {
+                reply(id, "ERR the accessibility service is off")
+            } else {
+                service.submit(id, payload.substringAfter('\t'))
             }
         }
+
+        private fun reply(id: String, answer: String) =
+            MesaNative.nativePilotAction("a11y_reply\t$id\t$answer")
     }
 }

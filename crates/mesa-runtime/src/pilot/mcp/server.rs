@@ -552,22 +552,28 @@ impl PilotServer {
                     // counts as "not yet visible" and polling continues
                     // until the deadline instead of erroring early.
                     let remaining = deadline.saturating_duration_since(Instant::now());
-                    let elements = match self
-                        .service
-                        .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, remaining)
-                        .await
-                    {
-                        Ok(output) => {
-                            let xml = output.stdout_text();
-                            if ui_dump_unavailable(output.code, &xml) {
-                                Vec::new()
-                            } else {
-                                ui_tree::parse_ui_xml(&xml)
-                            }
+                    let dump = async {
+                        if let Some(screen) = self.service.read_screen().await {
+                            return Ok(screen.elements);
                         }
-                        Err(err) if is_pilot_command_timeout(&err) => Vec::new(),
-                        Err(err) => return Err(err),
+                        match self
+                            .service
+                            .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, remaining)
+                            .await
+                        {
+                            Ok(output) => {
+                                let xml = output.stdout_text();
+                                Ok(if ui_dump_unavailable(output.code, &xml) {
+                                    Vec::new()
+                                } else {
+                                    ui_tree::parse_ui_xml(&xml)
+                                })
+                            }
+                            Err(err) if is_pilot_command_timeout(&err) => Ok(Vec::new()),
+                            Err(err) => Err(err),
+                        }
                     };
+                    let elements = dump.await?;
                     if let Some(element) = ui_tree::find_element(&elements, &needle) {
                         let line = ui_tree::render_element(element);
                         self.service.cache_snapshot(elements);
@@ -741,6 +747,10 @@ impl PilotServer {
         // exit 124 (or a command-timeout error), which is a non-fatal notice —
         // the cached snapshot is kept and inspection continues via
         // screenshot/capture_burst.
+        if let Some(screen) = self.service.read_screen().await {
+            let size = Some((screen.width, screen.height));
+            return Ok(self.keep_snapshot(screen.elements, size));
+        }
         let started = Instant::now();
         let output = match self
             .service
@@ -790,9 +800,14 @@ impl PilotServer {
             let detail = apps::bounded_log(output.combined().trim(), 4000);
             return Ok(format!("no elements (exit {})\n{detail}", output.code));
         }
+        Ok(self.keep_snapshot(elements, ui_tree::screen_size(&xml)))
+    }
+
+    /// Remember a snapshot, so that its refs can be used, and describe it.
+    fn keep_snapshot(&self, elements: Vec<ui_tree::UiElement>, size: Option<(i32, i32)>) -> String {
         let rendered = ui_tree::render_snapshot(&elements);
         let interactive = elements.iter().filter(|el| el.is_interactive()).count();
-        let screen = match ui_tree::screen_size(&xml) {
+        let screen = match size {
             Some((width, height)) => format!("; screen {width}x{height} device px"),
             None => String::new(),
         };
@@ -802,7 +817,7 @@ impl PilotServer {
             apps::bounded_log(&rendered, MAX_SNAPSHOT_BYTES)
         );
         self.service.cache_snapshot(elements);
-        Ok(text)
+        text
     }
 
     /// Input tools, with optional act+verify `screenshot_after` /
@@ -906,19 +921,25 @@ impl PilotServer {
         let Some(needle) = optional_str(args, "text") else {
             return Ok(args.clone());
         };
-        let started = Instant::now();
-        let output = self
-            .service
-            .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, UI_SNAPSHOT_TIMEOUT)
-            .await?;
-        let xml = output.stdout_text();
-        if ui_dump_unavailable(output.code, &xml) {
-            let notice = ui_dump_notice(output.code, elapsed_ms(started), &output.combined());
-            return Err(format!(
-                "{name} text='{needle}' could not read the UI: {notice}"
-            ));
-        }
-        let elements = ui_tree::parse_ui_xml(&xml);
+        let elements = match self.service.read_screen().await {
+            Some(screen) => screen.elements,
+            None => {
+                let started = Instant::now();
+                let output = self
+                    .service
+                    .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, UI_SNAPSHOT_TIMEOUT)
+                    .await?;
+                let xml = output.stdout_text();
+                if ui_dump_unavailable(output.code, &xml) {
+                    let notice =
+                        ui_dump_notice(output.code, elapsed_ms(started), &output.combined());
+                    return Err(format!(
+                        "{name} text='{needle}' could not read the UI: {notice}"
+                    ));
+                }
+                ui_tree::parse_ui_xml(&xml)
+            }
+        };
         let Some(element) = ui_tree::find_element(&elements, &needle) else {
             return Err(format!(
                 "{name}: no on-screen element matches text '{needle}'; \

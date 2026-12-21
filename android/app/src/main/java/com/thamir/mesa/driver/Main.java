@@ -5,12 +5,10 @@ import android.app.UiAutomation;
 import android.content.ClipData;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
@@ -21,12 +19,8 @@ import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
-import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -35,6 +29,7 @@ import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.Socket;
@@ -45,19 +40,28 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Persistent Shizuku {@code app_process} helper providing thin Android OS primitives
- * to Mesa's Rust runtime over an authenticated loopback socket.
+ * to Mesa's Rust runtime over authenticated loopback sockets.
  *
  * <p>No HTTP client, no AI logic, no state persistence: only UiAutomation tree reads,
  * AccessibilityEvent change notifications, direct InputEvent injection, Unicode
  * {@code ACTION_SET_TEXT} / clipboard paste, off-screen VirtualDisplay management,
- * and change-gated screenshots.
+ * and screenshots.
+ *
+ * <p>Three connections, so that a slow job never delays a tap:
+ * {@code cmd} answers one line per command, {@code frames} answers screenshot commands,
+ * and {@code events} is written to whenever the screen changes. Each starts with the
+ * line {@code <token> <role>}. Losing the {@code cmd} connection ends the process.
  */
 public final class Main {
-    private static final int MAX_NODES = 400;
+    /** Longest wait for another screen reader to finish. */
+    private static final long CONNECT_TIMEOUT_MS = 5_000;
+    /** Longest wait for a text box to take focus after a tap. */
+    private static final long FOCUS_TIMEOUT_MS = 700;
+    /** Least time between two change notices. */
+    private static final long NOTICE_GAP_MS = 12;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
     private static final int VD_FLAGS = 1 | 8 | 64 | 1024; // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | TRUSTED
 
@@ -90,15 +94,27 @@ public final class Main {
 
     private final UiAutomation ui;
     private final HandlerThread thread;
-    private final AtomicLong uiVersion = new AtomicLong(1L);
-    private final Object changeLock = new Object();
+    private final ScreenState screen;
+    private final Method injectQuickly = findQuickInject();
     private final Map<Integer, VirtualDisplaySlot> virtualDisplays = new HashMap<>();
-    private volatile String lastPackage = "";
-    private volatile String lastClass = "";
 
     private Main(UiAutomation ui, HandlerThread thread) {
         this.ui = ui;
         this.thread = thread;
+        this.screen = new ScreenState(new ScreenState.Source() {
+            @Override
+            public List<AccessibilityWindowInfo> windows(int displayId) {
+                if (displayId == 0 || Build.VERSION.SDK_INT < 30) {
+                    return ui.getWindows();
+                }
+                return ui.getWindowsOnAllDisplays().get(displayId);
+            }
+
+            @Override
+            public AccessibilityNodeInfo activeRoot() {
+                return ui.getRootInActiveWindow();
+            }
+        });
     }
 
     public static void main(String[] args) {
@@ -135,6 +151,34 @@ public final class Main {
         }
     }
 
+    /**
+     * Android allows one UiAutomation at a time. A {@code uiautomator dump} that is just
+     * finishing blocks this one for a moment, so try again for a few seconds.
+     */
+    private static void connect(UiAutomation ui) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + CONNECT_TIMEOUT_MS;
+        while (true) {
+            try {
+                try {
+                    Method withFlags = UiAutomation.class.getDeclaredMethod("connect", int.class);
+                    withFlags.setAccessible(true);
+                    // Without this flag Android turns off TalkBack and Mesa's own service.
+                    withFlags.invoke(ui, FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+                } catch (NoSuchMethodException e) {
+                    Method plain = UiAutomation.class.getDeclaredMethod("connect");
+                    plain.setAccessible(true);
+                    plain.invoke(ui);
+                }
+                return;
+            } catch (InvocationTargetException e) {
+                if (SystemClock.uptimeMillis() >= deadline) {
+                    throw e;
+                }
+                SystemClock.sleep(300);
+            }
+        }
+    }
+
     private static Main connectUiAutomation() throws Exception {
         HandlerThread ht = new HandlerThread("mesa-driver-ui");
         ht.start();
@@ -145,15 +189,7 @@ public final class Main {
         Constructor<UiAutomation> ctor = UiAutomation.class.getDeclaredConstructor(Looper.class, iConn);
         ctor.setAccessible(true);
         UiAutomation ui = ctor.newInstance(looper, conn);
-        try {
-            Method connectFlags = UiAutomation.class.getDeclaredMethod("connect", int.class);
-            connectFlags.setAccessible(true);
-            connectFlags.invoke(ui, FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        } catch (Throwable ignored) {
-            Method connect = UiAutomation.class.getDeclaredMethod("connect");
-            connect.setAccessible(true);
-            connect.invoke(ui);
-        }
+        connect(ui);
         try {
             AccessibilityServiceInfo info = ui.getServiceInfo();
             if (info != null) {
@@ -166,86 +202,92 @@ public final class Main {
             // Continue with default service flags if OEM restricts updates.
         }
         Main driver = new Main(ui, ht);
-        ui.setOnAccessibilityEventListener(driver::onAccessibilityEvent);
+        ui.setOnAccessibilityEventListener(driver.screen::onEvent);
         return driver;
     }
 
-    private void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null) {
-            return;
+    private static Socket open(int port, String token, String role) throws Exception {
+        Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), port);
+        socket.setTcpNoDelay(true);
+        socket.getOutputStream().write((token + " " + role + "\n").getBytes(StandardCharsets.UTF_8));
+        socket.getOutputStream().flush();
+        return socket;
+    }
+
+    private void serve(int port, String token) throws Exception {
+        try (Socket cmd = open(port, token, "cmd");
+                Socket frames = open(port, token, "frames");
+                Socket events = open(port, token, "events")) {
+            background("mesa-driver-frames", () -> answer(frames));
+            background("mesa-driver-events", () -> announce(events));
+            answer(cmd);
         }
-        int type = event.getEventType();
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-                || type == AccessibilityEvent.TYPE_VIEW_SCROLLED
-                || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                CharSequence pkg = event.getPackageName();
-                CharSequence cls = event.getClassName();
-                if (pkg != null && pkg.length() > 0) {
-                    lastPackage = pkg.toString();
-                }
-                if (cls != null && cls.length() > 0) {
-                    lastClass = cls.toString();
-                }
+    }
+
+    private interface Job {
+        void run() throws Exception;
+    }
+
+    private static void background(String name, Job job) {
+        Thread worker = new Thread(() -> {
+            try {
+                job.run();
+            } catch (Throwable ignored) {
+                // The connection closed. The cmd connection decides when to exit.
             }
-            uiVersion.incrementAndGet();
-            synchronized (changeLock) {
-                changeLock.notifyAll();
+        }, name);
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** Answer commands on one connection until it closes. */
+    private void answer(Socket socket) throws Exception {
+        BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+        while (true) {
+            String line = readLine(in);
+            if (line == null) {
+                return;
+            }
+            line = line.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            String[] parts = line.split(" ");
+            if ("QUIT".equals(parts[0])) {
+                writeLine(out, "OK");
+                return;
+            }
+            try {
+                handleCommand(parts[0], parts, out);
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                writeLine(out, "ERR " + msg.replace('\n', ' ').replace('\r', ' '));
             }
         }
     }
 
-    private void serve(int port, String token) throws Exception {
-        try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), port)) {
-            socket.setTcpNoDelay(true);
-            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
-            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
-            writeLine(out, token);
-            while (true) {
-                String line = readLine(in);
-                if (line == null) {
-                    break;
-                }
-                line = line.trim();
-                if (line.isEmpty()) {
-                    continue;
-                }
-                String[] parts = line.split(" ");
-                String cmd = parts[0];
-                if ("QUIT".equals(cmd)) {
-                    writeLine(out, "OK");
-                    break;
-                }
-                try {
-                    handleCommand(cmd, parts, out);
-                } catch (Throwable t) {
-                    String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
-                    writeLine(out, "ERR " + msg.replace('\n', ' ').replace('\r', ' '));
-                }
-            }
+    /** Write the newest change number each time the screen changes. */
+    private void announce(Socket socket) throws Exception {
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+        long sent = 0;
+        while (true) {
+            long current = screen.waitForChange(sent, 10_000);
+            // Also written on a timeout, so a dead connection is noticed.
+            writeLine(out, "V " + current);
+            sent = current;
+            SystemClock.sleep(NOTICE_GAP_MS);
         }
     }
 
     private void handleCommand(String cmd, String[] parts, DataOutputStream out) throws Exception {
         switch (cmd) {
             case "PING":
-                writeLine(out, "PONG " + uiVersion.get());
+                writeLine(out, "PONG");
                 break;
             case "TREE": {
                 int displayId = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
-                writeLine(out, "TREE " + dumpTreeJson(displayId));
-                break;
-            }
-            case "WAIT_CHANGE": {
-                long after = parts.length >= 2 ? Long.parseLong(parts[1]) : 0L;
-                long timeoutMs = parts.length >= 3 ? Long.parseLong(parts[2]) : 500L;
-                long current = waitForChange(after, Math.max(10L, Math.min(timeoutMs, 10_000L)));
-                if (current > after) {
-                    writeLine(out, "CHANGED " + current);
-                } else {
-                    writeLine(out, "TIMEOUT " + current);
-                }
+                writeLine(out, "TREE " + screen.dump(displayId));
                 break;
             }
             case "TAP": {
@@ -253,7 +295,7 @@ public final class Main {
                 float y = Float.parseFloat(parts[2]);
                 int displayId = parts.length >= 4 ? Integer.parseInt(parts[3]) : 0;
                 injectTap(x, y, displayId);
-                writeLine(out, "OK " + uiVersion.get());
+                writeLine(out, "OK");
                 break;
             }
             case "DOUBLE_TAP": {
@@ -263,7 +305,7 @@ public final class Main {
                 injectTap(x, y, displayId);
                 SystemClock.sleep(55);
                 injectTap(x, y, displayId);
-                writeLine(out, "OK " + uiVersion.get());
+                writeLine(out, "OK");
                 break;
             }
             case "SWIPE": {
@@ -274,14 +316,14 @@ public final class Main {
                 int durationMs = parts.length >= 6 ? Integer.parseInt(parts[5]) : 280;
                 int displayId = parts.length >= 7 ? Integer.parseInt(parts[6]) : 0;
                 injectSwipe(x1, y1, x2, y2, Math.max(20, Math.min(durationMs, 10_000)), displayId);
-                writeLine(out, "OK " + uiVersion.get());
+                writeLine(out, "OK");
                 break;
             }
             case "KEY": {
                 int keyCode = Integer.parseInt(parts[1]);
                 int displayId = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
                 injectKey(keyCode, displayId);
-                writeLine(out, "OK " + uiVersion.get());
+                writeLine(out, "OK");
                 break;
             }
             case "SET_TEXT": {
@@ -291,23 +333,19 @@ public final class Main {
                 String text = new String(raw, StandardCharsets.UTF_8);
                 boolean ok = injectUnicodeText(text, displayId);
                 if (ok) {
-                    writeLine(out, "OK " + uiVersion.get());
+                    writeLine(out, "OK");
                 } else {
                     writeLine(out, "ERR no focused text input accepted text");
                 }
                 break;
             }
             case "FRAME": {
-                long after = parts.length >= 2 ? Long.parseLong(parts[1]) : 0L;
-                int maxEdge = parts.length >= 3 ? Integer.parseInt(parts[2]) : 1280;
-                int quality = parts.length >= 4 ? Integer.parseInt(parts[3]) : 75;
-                int displayId = parts.length >= 5 ? Integer.parseInt(parts[4]) : 0;
-                sendFrame(after, maxEdge, quality, displayId, out);
+                int maxEdge = parts.length >= 2 ? Integer.parseInt(parts[1]) : 1280;
+                int quality = parts.length >= 3 ? Integer.parseInt(parts[2]) : 75;
+                int displayId = parts.length >= 4 ? Integer.parseInt(parts[3]) : 0;
+                sendFrame(maxEdge, quality, displayId, out);
                 break;
             }
-            case "APP_FUNCTIONS":
-                writeLine(out, "APP_FUNCTIONS " + queryAppFunctionsJson());
-                break;
             case "VD_CREATE": {
                 int w = parts.length >= 2 ? Integer.parseInt(parts[1]) : 720;
                 int h = parts.length >= 3 ? Integer.parseInt(parts[2]) : 1280;
@@ -319,178 +357,12 @@ public final class Main {
             case "VD_DESTROY": {
                 int displayId = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
                 destroyVirtualDisplay(displayId);
-                writeLine(out, "OK " + uiVersion.get());
+                writeLine(out, "OK");
                 break;
             }
             default:
                 writeLine(out, "ERR unknown command " + cmd);
                 break;
-        }
-    }
-
-    private long waitForChange(long afterVersion, long timeoutMs) {
-        long current = uiVersion.get();
-        if (current > afterVersion) {
-            return current;
-        }
-        long deadline = SystemClock.uptimeMillis() + timeoutMs;
-        synchronized (changeLock) {
-            while ((current = uiVersion.get()) <= afterVersion) {
-                long remaining = deadline - SystemClock.uptimeMillis();
-                if (remaining <= 0) {
-                    break;
-                }
-                try {
-                    changeLock.wait(remaining);
-                } catch (InterruptedException ignored) {
-                    break;
-                }
-            }
-        }
-        return uiVersion.get();
-    }
-
-    private String dumpTreeJson(int displayId) throws Exception {
-        List<AccessibilityNodeInfo> roots = new ArrayList<>();
-        String pkg = "";
-        int maxW = 0;
-        int maxH = 0;
-        try {
-            List<AccessibilityWindowInfo> windows = ui.getWindows();
-            if (windows != null && !windows.isEmpty()) {
-                for (AccessibilityWindowInfo win : windows) {
-                    if (win == null) {
-                        continue;
-                    }
-                    if (Build.VERSION.SDK_INT >= 30 && win.getDisplayId() != displayId) {
-                        continue;
-                    }
-                    AccessibilityNodeInfo root = win.getRoot();
-                    if (root != null) {
-                        if (pkg.isEmpty() && win.isActive() && root.getPackageName() != null) {
-                            pkg = root.getPackageName().toString();
-                        }
-                        Rect wb = new Rect();
-                        win.getBoundsInScreen(wb);
-                        if (wb.right > maxW) {
-                            maxW = wb.right;
-                        }
-                        if (wb.bottom > maxH) {
-                            maxH = wb.bottom;
-                        }
-                        roots.add(root);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-            // Fall through to getRootInActiveWindow.
-        }
-        if (roots.isEmpty()) {
-            AccessibilityNodeInfo active = ui.getRootInActiveWindow();
-            if (active != null) {
-                if (active.getPackageName() != null) {
-                    pkg = active.getPackageName().toString();
-                }
-                Rect rb = new Rect();
-                active.getBoundsInScreen(rb);
-                maxW = Math.max(maxW, rb.right);
-                maxH = Math.max(maxH, rb.bottom);
-                roots.add(active);
-            }
-        }
-        if (pkg.isEmpty()) {
-            pkg = lastPackage;
-        }
-        String activity = pkg;
-        if (!pkg.isEmpty() && !lastClass.isEmpty() && pkg.equals(lastPackage)) {
-            activity = pkg + "/" + lastClass;
-        }
-        JSONArray nodes = new JSONArray();
-        Rect bounds = new Rect();
-        for (AccessibilityNodeInfo root : roots) {
-            collectNodes(root, bounds, nodes);
-        }
-        JSONObject payload = new JSONObject();
-        payload.put("v", uiVersion.get());
-        payload.put("pkg", pkg);
-        payload.put("act", activity);
-        payload.put("w", maxW);
-        payload.put("h", maxH);
-        payload.put("nodes", nodes);
-        return payload.toString();
-    }
-
-    private void collectNodes(AccessibilityNodeInfo node, Rect bounds, JSONArray out) throws Exception {
-        if (node == null || out.length() >= MAX_NODES) {
-            return;
-        }
-        if (!node.isVisibleToUser()) {
-            return;
-        }
-        node.getBoundsInScreen(bounds);
-        boolean validBounds = bounds.right > bounds.left && bounds.bottom > bounds.top;
-        String text = seqToString(node.getText());
-        String desc = seqToString(node.getContentDescription());
-        String resId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
-        String cls = seqToString(node.getClassName());
-        boolean clickable = node.isClickable();
-        boolean longClickable = node.isLongClickable();
-        boolean scrollable = node.isScrollable();
-        boolean focusable = node.isFocusable();
-        boolean focused = node.isFocused();
-        boolean editable = node.isEditable();
-        boolean interesting = clickable || longClickable || scrollable || editable || focused
-                || !text.isEmpty() || !desc.isEmpty();
-        if (validBounds && interesting) {
-            JSONObject obj = new JSONObject();
-            if (!text.isEmpty()) {
-                obj.put("t", text);
-            }
-            if (!desc.isEmpty()) {
-                obj.put("d", desc);
-            }
-            if (!resId.isEmpty()) {
-                obj.put("r", resId);
-            }
-            if (!cls.isEmpty()) {
-                obj.put("c", cls);
-            }
-            JSONArray rect = new JSONArray();
-            rect.put(bounds.left);
-            rect.put(bounds.top);
-            rect.put(bounds.right);
-            rect.put(bounds.bottom);
-            obj.put("b", rect);
-            if (clickable) {
-                obj.put("cl", true);
-            }
-            if (longClickable) {
-                obj.put("lc", true);
-            }
-            if (scrollable) {
-                obj.put("sc", true);
-            }
-            if (focusable || editable) {
-                obj.put("fo", true);
-            }
-            obj.put("en", node.isEnabled());
-            if (node.isChecked()) {
-                obj.put("ch", true);
-            }
-            if (focused) {
-                obj.put("fc", true);
-            }
-            if (node.isPassword()) {
-                obj.put("pw", true);
-            }
-            out.put(obj);
-        }
-        int childCount = node.getChildCount();
-        for (int i = 0; i < childCount && out.length() < MAX_NODES; i++) {
-            AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null) {
-                collectNodes(child, bounds, out);
-            }
         }
     }
 
@@ -538,10 +410,8 @@ public final class Main {
 
     private void injectKey(int keyCode, int displayId) {
         long now = SystemClock.uptimeMillis();
-        KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0);
-        KeyEvent up = new KeyEvent(now, now + 10, KeyEvent.ACTION_UP, keyCode, 0);
-        injectEvent(down, displayId);
-        injectEvent(up, displayId);
+        injectEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0), displayId);
+        injectEvent(new KeyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, keyCode, 0), displayId);
     }
 
     private void injectEvent(InputEvent event, int displayId) {
@@ -556,7 +426,39 @@ public final class Main {
                 return;
             }
         }
-        ui.injectInputEvent(event, false);
+        if (!inject(event)) {
+            throw new IllegalStateException("Android refused the input");
+        }
+    }
+
+    /**
+     * The public call waits until every window animation has finished, which holds each
+     * tap back by up to several hundred milliseconds. Rust already waits for the screen
+     * to settle, so the hidden variant without that wait is used where it exists.
+     */
+    private boolean inject(InputEvent event) {
+        Method quick = injectQuickly;
+        if (quick != null) {
+            try {
+                return (Boolean) quick.invoke(ui, event, false, false);
+            } catch (IllegalAccessException | ClassCastException ignored) {
+                // Use the public call instead.
+            } catch (InvocationTargetException e) {
+                throw new IllegalStateException(String.valueOf(e.getCause()));
+            }
+        }
+        return ui.injectInputEvent(event, false);
+    }
+
+    private static Method findQuickInject() {
+        try {
+            Method method = UiAutomation.class.getDeclaredMethod(
+                    "injectInputEvent", InputEvent.class, boolean.class, boolean.class);
+            method.setAccessible(true);
+            return method;
+        } catch (NoSuchMethodException | SecurityException ignored) {
+            return null;
+        }
     }
 
     private static boolean injectViaInputManager(InputEvent event) {
@@ -582,125 +484,83 @@ public final class Main {
     }
 
     private boolean injectUnicodeText(String text, int displayId) {
-        // 1. Fast path: direct ACTION_SET_TEXT on focused editable node (~5 ms,
-        // full Unicode Kurdish/Arabic/emoji, zero clipboard churn).
-        AccessibilityNodeInfo target = findFocusedEditable(displayId);
-        if (target != null) {
-            Bundle args = new Bundle();
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-            if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                return true;
-            }
-        }
-        // 2. Fallback: silent IClipboard set + KEYCODE_PASTE (279).
-        if (setPrimaryClip(text)) {
-            SystemClock.sleep(15);
-            injectKey(KeyEvent.KEYCODE_PASTE, displayId);
+        // 1. Set the text directly (~5 ms, any language).
+        if (screen.setText(text, displayId, FOCUS_TIMEOUT_MS)) {
             return true;
         }
-        return false;
+        // 2. Some web pages and games show no text box. Paste, then give the user their
+        // own clipboard back.
+        Object clipboard = clipboardService();
+        if (clipboard == null) {
+            return false;
+        }
+        Object previous = callClipboard(clipboard, "getPrimaryClip", null);
+        if (callClipboard(clipboard, "setPrimaryClip", ClipData.newPlainText("mesa", text)) == null) {
+            return false;
+        }
+        SystemClock.sleep(15);
+        injectKey(KeyEvent.KEYCODE_PASTE, displayId);
+        SystemClock.sleep(120);
+        ClipData restored = previous instanceof ClipData
+                ? (ClipData) previous
+                : ClipData.newPlainText("", "");
+        callClipboard(clipboard, "setPrimaryClip", restored);
+        return true;
     }
 
-    private AccessibilityNodeInfo findFocusedEditable(int displayId) {
-        try {
-            AccessibilityNodeInfo root = null;
-            if (displayId != 0 && Build.VERSION.SDK_INT >= 30) {
-                List<AccessibilityWindowInfo> windows = ui.getWindows();
-                if (windows != null) {
-                    for (AccessibilityWindowInfo win : windows) {
-                        if (win != null && win.getDisplayId() == displayId && win.getRoot() != null) {
-                            AccessibilityNodeInfo focused = win.getRoot().findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                            if (focused != null && focused.isEditable()) {
-                                return focused;
-                            }
-                            root = win.getRoot();
-                        }
-                    }
-                }
-            } else {
-                root = ui.getRootInActiveWindow();
-                if (root != null) {
-                    AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                    if (focused != null && focused.isEditable()) {
-                        return focused;
-                    }
-                }
-            }
-            if (root != null) {
-                return searchEditable(root);
-            }
-        } catch (Throwable ignored) {
-            // Fall through to clipboard fallback.
-        }
-        return null;
-    }
-
-    private AccessibilityNodeInfo searchEditable(AccessibilityNodeInfo node) {
-        if (node == null || !node.isVisibleToUser()) {
-            return null;
-        }
-        if (node.isEditable() && node.isFocused()) {
-            return node;
-        }
-        int count = node.getChildCount();
-        for (int i = 0; i < count; i++) {
-            AccessibilityNodeInfo found = searchEditable(node.getChild(i));
-            if (found != null) {
-                return found;
-            }
-        }
-        return null;
-    }
-
-    private static boolean setPrimaryClip(String text) {
+    private static Object clipboardService() {
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
             IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "clipboard");
             if (binder == null) {
-                return false;
+                return null;
             }
             Class<?> stub = Class.forName("android.content.IClipboard$Stub");
-            Object clipboard = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
-            if (clipboard == null) {
-                return false;
-            }
-            ClipData clip = ClipData.newPlainText("mesa", text);
-            for (Method m : clipboard.getClass().getMethods()) {
-                if (!"setPrimaryClip".equals(m.getName())) {
-                    continue;
-                }
-                Class<?>[] params = m.getParameterTypes();
-                try {
-                    if (params.length == 2) {
-                        m.invoke(clipboard, clip, "com.android.shell");
-                        return true;
-                    } else if (params.length == 3 && params[2] == int.class) {
-                        m.invoke(clipboard, clip, "com.android.shell", 0);
-                        return true;
-                    } else if (params.length == 4) {
-                        m.invoke(clipboard, clip, "com.android.shell", null, 0);
-                        return true;
-                    } else if (params.length == 5) {
-                        m.invoke(clipboard, clip, "com.android.shell", null, 0, 0);
-                        return true;
-                    }
-                } catch (Throwable ignored) {
-                    // Try next overload.
-                }
-            }
+            return stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
         } catch (Throwable ignored) {
-            return false;
+            return null;
         }
-        return false;
     }
 
-    private void sendFrame(long afterVersion, int maxEdge, int quality, int displayId, DataOutputStream out)
-            throws Exception {
-        long v = uiVersion.get();
-        if (afterVersion > 0 && v == afterVersion) {
-            writeLine(out, "UNCHANGED " + v);
-            return;
+    /**
+     * Call a hidden clipboard method. Its extra arguments differ between Android
+     * versions, so they are filled in by type: the caller's package first, then
+     * nothing, user 0 and the default device.
+     *
+     * @return the result, {@code true} for a method without one, or null on failure
+     */
+    private static Object callClipboard(Object clipboard, String name, ClipData clip) {
+        for (Method method : clipboard.getClass().getMethods()) {
+            if (!name.equals(method.getName())) {
+                continue;
+            }
+            Class<?>[] types = method.getParameterTypes();
+            Object[] args = new Object[types.length];
+            boolean named = false;
+            for (int i = 0; i < types.length; i++) {
+                if (types[i] == ClipData.class) {
+                    args[i] = clip;
+                } else if (types[i] == String.class && !named) {
+                    args[i] = "com.android.shell";
+                    named = true;
+                } else if (types[i] == int.class) {
+                    args[i] = 0;
+                } else if (types[i] == boolean.class) {
+                    args[i] = false;
+                }
+            }
+            try {
+                Object result = method.invoke(clipboard, args);
+                return method.getReturnType() == void.class ? Boolean.TRUE : result;
+            } catch (Throwable ignored) {
+                // Try the next overload.
+            }
         }
+        return null;
+    }
+
+    private void sendFrame(int maxEdge, int quality, int displayId, DataOutputStream out)
+            throws Exception {
         Bitmap bmp = displayId == 0 ? ui.takeScreenshot() : captureVirtualDisplayBitmap(displayId);
         if (bmp == null) {
             writeLine(out, "ERR screenshot unavailable");
@@ -721,7 +581,7 @@ public final class Main {
             int q = Math.max(30, Math.min(95, quality));
             scaled.compress(Bitmap.CompressFormat.JPEG, q, jpeg);
             byte[] bytes = jpeg.toByteArray();
-            String header = "FRAME " + v + " " + scaled.getWidth() + " " + scaled.getHeight() + " " + bytes.length + "\n";
+            String header = "FRAME " + scaled.getWidth() + " " + scaled.getHeight() + " " + bytes.length + "\n";
             out.write(header.getBytes(StandardCharsets.UTF_8));
             out.write(bytes);
             out.flush();
@@ -900,25 +760,6 @@ public final class Main {
         }
     }
 
-    private static String queryAppFunctionsJson() {
-        // Android 16+ AppFunctionManager discovery hook (graceful empty array on API < 36).
-        if (Build.VERSION.SDK_INT < 36) {
-            return "[]";
-        }
-        try {
-            Class<?> sm = Class.forName("android.os.ServiceManager");
-            Object svc = sm.getMethod("getService", String.class).invoke(null, "app_function");
-            if (svc == null) {
-                return "[]";
-            }
-            JSONArray arr = new JSONArray();
-            arr.put("app_function_service_available");
-            return arr.toString();
-        } catch (Throwable ignored) {
-            return "[]";
-        }
-    }
-
     private void shutdown() {
         destroyAllVirtualDisplays();
         try {
@@ -929,10 +770,6 @@ public final class Main {
             // Best-effort disconnect on teardown.
         }
         thread.quitSafely();
-    }
-
-    private static String seqToString(CharSequence cs) {
-        return cs == null ? "" : cs.toString().trim();
     }
 
     private static void writeLine(DataOutputStream out, String line) throws Exception {
