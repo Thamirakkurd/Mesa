@@ -308,9 +308,7 @@ fn LocalLlmTuning(status: LocalLlmStatus, ctx: Signal<u32>) -> Element {
     let draft_choices: Vec<String> = status
         .models
         .iter()
-        .filter(|entry| {
-            !mesa_proto::is_vision_projector(&entry.name) && entry.name != status.model
-        })
+        .filter(|entry| !mesa_proto::is_vision_projector(&entry.name) && entry.name != status.model)
         .map(|entry| entry.name.clone())
         .collect();
     let tool_choices: [(&str, &str); 3] = [("auto", "Auto (≥8K)"), ("on", "On"), ("off", "Off")];

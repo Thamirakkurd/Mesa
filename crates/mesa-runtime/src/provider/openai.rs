@@ -509,7 +509,10 @@ mod tests {
         let off_spec = OpenAiCompatibleAdapter
             .build_request(&off_req)
             .expect("local off request builds");
-        assert_eq!(off_spec.body["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(
+            off_spec.body["chat_template_kwargs"]["enable_thinking"],
+            false
+        );
 
         let mut on_req = request(ThinkingLevel::High);
         on_req.provider_id = "local-gguf".to_owned();

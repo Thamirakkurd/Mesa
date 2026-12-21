@@ -177,9 +177,7 @@ impl Session {
         let folder = local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir());
         let draft_path = llm_models::sanitize_model_name(&self.local_llm_settings.draft_model)
             .filter(|draft| {
-                !draft.is_empty()
-                    && !mesa_proto::is_vision_projector(draft)
-                    && *draft != model_file
+                !draft.is_empty() && !mesa_proto::is_vision_projector(draft) && *draft != model_file
             })
             .map(|draft| folder.join(draft))
             .filter(|path| path.is_file());
