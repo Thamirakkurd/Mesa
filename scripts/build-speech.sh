@@ -54,10 +54,42 @@ export ANDROID_NDK="${ANDROID_NDK_HOME:?}" QNN_SDK_ROOT="$work/sdk"
 export SHERPA_ONNX_ENABLE_TTS=OFF SHERPA_ONNX_ENABLE_BINARY=OFF SHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF
 export SHERPA_ONNX_ENABLE_JNI=OFF SHERPA_ONNX_ENABLE_C_API=ON SHERPA_ONNX_ENABLE_QNN=ON
 export SHERPA_ONNX_ANDROID_PLATFORM=android-29
-# v2.0.4 exposes QNN backend_lib only in the C++ API. Pass it through
-# for the streaming transducer. CPU recognizers never load the vendor DSP.
-sed -i '/^  recognizer_config.model_config.provider_config.provider =$/i\  if (config->model_config.provider \&\& std::string(config->model_config.provider) == "qnn") recognizer_config.model_config.transducer.qnn_config.backend_lib = "libQnnHtp.so";' source/sherpa-onnx/c-api/c-api.cc
-grep -q 'qnn_config.backend_lib = "libQnnHtp.so"' source/sherpa-onnx/c-api/c-api.cc
+# v2.0.4 exposes QNN backend_lib / system_lib / context_binary / htp_perf_mode
+# only in the C++ API. Wire them via env vars for the streaming transducer.
+# CPU recognizers never load the vendor DSP.
+python3 - <<'PYTHON'
+from pathlib import Path
+
+path = Path("source/sherpa-onnx/c-api/c-api.cc")
+text = path.read_text()
+
+inc_old = "#include <cstring>\n"
+inc_new = "#include <cstdlib>\n#include <cstring>\n"
+assert text.count(inc_old) == 1, "expected #include <cstring> once"
+text = text.replace(inc_old, inc_new, 1)
+
+anchor = "  recognizer_config.model_config.provider_config.provider =\n"
+patch = """  if (config->model_config.provider &&
+      std::string(config->model_config.provider) == "qnn") {
+    auto &qnn_cfg = recognizer_config.model_config.transducer.qnn_config;
+    qnn_cfg.backend_lib = "libQnnHtp.so";
+    if (const char *sys_lib = std::getenv("MESA_QNN_SYSTEM_LIB"); sys_lib && *sys_lib) {
+      qnn_cfg.system_lib = sys_lib;
+    }
+    if (const char *ctx_bin = std::getenv("MESA_QNN_CONTEXT_BINARY"); ctx_bin && *ctx_bin) {
+      qnn_cfg.context_binary = ctx_bin;
+    }
+    if (const char *perf = std::getenv("MESA_QNN_HTP_PERF"); perf && std::string(perf) == "1") {
+      qnn_cfg.htp_perf_mode = true;
+    }
+  }
+"""
+assert text.count(anchor) == 1, "expected online recognizer provider anchor once"
+text = text.replace(anchor, patch + anchor, 1)
+path.write_text(text)
+PYTHON
+grep -q 'qnn_cfg.backend_lib = "libQnnHtp.so"' source/sherpa-onnx/c-api/c-api.cc
+grep -q 'qnn_cfg.htp_perf_mode = true' source/sherpa-onnx/c-api/c-api.cc
 (
     cd source
     bash build-android-arm64-v8a.sh
@@ -76,12 +108,12 @@ bash "$root/scripts/check-elf-align.sh" "$out"/*.so
 fetch v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared.tar.bz2 941e4d2617bd6cc7a57c0b5db13d1066cecaf1972c500e885bbfd754d441f4d0 host
 g++ -O2 -std=c++17 -I. -Isource "$root/native/speech/main.cpp" -Lhost/lib -lsherpa-onnx-c-api \
     -Wl,-rpath,"$work/host/lib" -o transcribe
-fetch asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2 0ae73a41cd51599dc7cac9ac083d9d35de53d762ca45923505fde47a3751814b speech
+fetch asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25.tar.bz2 840c48deed02d4a5975716e7b12dc0a8b1ba620776c6366f7e5677d8907edd73 speech
 ls -lh speech
 timeout 120 python3 "$root/scripts/check-speech.py"
-fetch asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-160s-android-aarch64.tar.bz2 9171ad1d2c5dc9a8b06b3ecae8c68484b74e4c73e8646f4c94f189ae4b61a4ae qnn
+fetch asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-1120s-android-aarch64.tar.bz2 2f8c9cd051a97547b17f9b151d1e986365b60a31f8ca62ad40e2c5d579f2ab3a qnn
 fetch asr-models-qnn/qnn-libs-2.40.0.251030.tar.bz2 1078c0833b1e948518ff433e081eda511475c7fd9a82c7798a862f59b95a7ce5 drivers
 ls -lh qnn drivers
-for file in qnn/lib{encoder,decoder,joiner}.so qnn/tokens.txt drivers/libQnnHtp{,V79Stub,V79Skel}.so; do
+for file in qnn/lib{encoder,decoder,joiner}.so qnn/tokens.txt drivers/libQnnHtp{,V79Stub,V79Skel}.so drivers/libQnnSystem.so; do
     test -s "$file"
 done

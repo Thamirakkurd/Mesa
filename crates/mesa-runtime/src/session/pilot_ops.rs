@@ -85,6 +85,11 @@ impl Session {
                     }
                 }
             }
+            action if action.starts_with(crate::pilot::a11y::A11Y_REPLY_PREFIX) => {
+                if !crate::pilot::a11y::complete_reply(action) {
+                    log::debug!("a11y snapshot reply was no longer waiting");
+                }
+            }
             // The host resolved a spoken app name against its real launcher
             // labels (`resolve_app`): hand the package to the waiting lookup.
             action if action.starts_with("resolve_app_reply\t") => {
@@ -152,10 +157,12 @@ impl Session {
         let _ = self.shared.transport.host_request("assistant_tts_stop", "");
         // Do NOT claim `Listening` yet: wait for Android to confirm actual
         // recording started through `nativeAssistantAudioState("started")`.
+        // Use `start_asr` so Planner captures full-gain VOICE_RECOGNITION audio
+        // instead of VoIP-attenuated VOICE_COMMUNICATION.
         let _ = self
             .shared
             .transport
-            .host_request("assistant_audio", "start");
+            .host_request("assistant_audio", "start_asr");
     }
 
     /// Mute continuous voice listening and close the microphone.
@@ -269,7 +276,19 @@ impl Session {
                             run_id,
                             reason: "No speech recognized".to_owned(),
                         },
-                        Err(reason) => AssistantWorkerEvent::VoiceFailed { run_id, reason },
+                        Err(reason) => {
+                            let lower = reason.to_ascii_lowercase();
+                            let reason = if lower.contains("model file not found")
+                                || lower.contains("no such file")
+                            {
+                                "No speech model installed. Download English speech in \
+                                 Voice & safety, or install Whisper in Settings."
+                                    .to_owned()
+                            } else {
+                                reason
+                            };
+                            AssistantWorkerEvent::VoiceFailed { run_id, reason }
+                        }
                     })
                 }
             };

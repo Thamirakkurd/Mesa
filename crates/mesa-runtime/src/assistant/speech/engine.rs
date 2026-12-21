@@ -20,6 +20,8 @@ use crate::transport::Transport;
 const SUN_PATH_LIMIT: usize = 108;
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+/// First-time QNN startup compiles graphs and writes context binaries (~14 s on SM8750).
+const COLD_QNN_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const EXIT_WAIT: Duration = Duration::from_millis(80);
 const REAP_WAIT: Duration = Duration::from_millis(70);
 
@@ -265,7 +267,17 @@ impl Engine {
             host_active: true,
         };
         guard.host_active = false;
-        let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
+        let startup_timeout = if npu && !dir.join("cache").join(".ready").is_file() {
+            COLD_QNN_STARTUP_TIMEOUT
+        } else {
+            STARTUP_TIMEOUT
+        };
+        let timeout_msg = if startup_timeout == COLD_QNN_STARTUP_TIMEOUT {
+            "English recognizer startup timed out (30 s)"
+        } else {
+            "English recognizer startup timed out (15 s)"
+        };
+        let deadline = tokio::time::Instant::now() + startup_timeout;
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         let first = timeout(left, read(&mut engine.output, &mut engine.reader)).await;
         let reason = match first {
@@ -276,12 +288,12 @@ impl Engine {
                     Ok(Ok((b'R', name))) if name == backend => return Ok(engine),
                     Ok(Ok(_)) => "Unexpected speech backend",
                     Ok(Err(_)) => "Worker stopped during startup",
-                    Err(_) => "English recognizer startup timed out (15 s)",
+                    Err(_) => timeout_msg,
                 }
             }
             Ok(Ok(_)) => "Unexpected speech backend",
             Ok(Err(_)) => "Worker stopped during startup",
-            Err(_) => "English recognizer startup timed out (15 s)",
+            Err(_) => timeout_msg,
         };
         Err(engine.failure(reason.into()).await)
     }

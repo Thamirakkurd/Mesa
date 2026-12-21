@@ -2085,10 +2085,14 @@ impl super::Session {
         }
         if let Some(mic) = self.assistant.speech.as_ref() {
             let protected = self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking;
-            if !mic.feed(pcm, protected) {
-                self.stop_planner_voice().await;
-                self.report_voice_error("Speech could not keep up. Please restart the mic.")
-                    .await;
+            match mic.feed(pcm, protected) {
+                crate::assistant::speech::FeedOutcome::Sent
+                | crate::assistant::speech::FeedOutcome::Closed => {}
+                crate::assistant::speech::FeedOutcome::Full => {
+                    self.stop_planner_voice().await;
+                    self.report_voice_error("Speech could not keep up. Please restart the mic.")
+                        .await;
+                }
             }
             return;
         }

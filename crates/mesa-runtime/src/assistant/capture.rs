@@ -4,7 +4,7 @@
 //! loopback port. Fallback: the existing Shizuku screenshot path. External
 //! MediaProjection frames can also be pushed in directly.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,6 +38,29 @@ const EXTERNAL_FRESH: Duration = Duration::from_secs(3);
 /// The Shizuku loop reads it to stand down while MediaProjection is flowing;
 /// `0` means "nothing has ever arrived".
 static LAST_EXTERNAL_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Active planner turn count: pauses background capture polling so it never
+/// fights `PilotService::rish_lock` during a live observe/act turn.
+static ACTIVE_TURNS: AtomicUsize = AtomicUsize::new(0);
+
+/// RAII guard that pauses `spawn_shizuku_capture_loop` while held.
+pub struct TurnCaptureGuard;
+
+impl Drop for TurnCaptureGuard {
+    fn drop(&mut self) {
+        ACTIVE_TURNS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Pause background Shizuku capture polling until the returned guard drops.
+pub fn pause_background_capture() -> TurnCaptureGuard {
+    ACTIVE_TURNS.fetch_add(1, Ordering::AcqRel);
+    TurnCaptureGuard
+}
+
+fn capture_paused() -> bool {
+    ACTIVE_TURNS.load(Ordering::Acquire) > 0
+}
 
 /// Record that an external (MediaProjection) frame just arrived.
 pub fn note_external_frame() {
@@ -276,6 +299,12 @@ pub fn spawn_shizuku_capture_loop(
         while !cancel.is_cancelled() && pilot.stop_epoch() == stop_epoch {
             if FrameRing::is_held(&ring).is_some() {
                 if !sleep_unless_cancelled(IDLE_POLL, &cancel).await {
+                    break;
+                }
+                continue;
+            }
+            if capture_paused() {
+                if !sleep_unless_cancelled(Duration::from_millis(120), &cancel).await {
                     break;
                 }
                 continue;

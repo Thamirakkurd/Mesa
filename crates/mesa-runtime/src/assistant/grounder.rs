@@ -117,6 +117,69 @@ fn score(target_tokens: &[String], role_hint: Option<&str>, element: &ElementNod
 
 /// Best fuzzy match for `target`, or `None` below the threshold.
 pub fn match_fuzzy(target: &str, elements: &[ElementNode]) -> Option<ElementNode> {
+    best_fuzzy(target, elements, FUZZY_THRESHOLD).map(|(el, _, _)| el)
+}
+
+/// High-confidence fuzzy match suitable for zero-LLM local tapping.
+///
+/// Requires every target token to match (`score >= 0.99` after base ratio)
+/// and refuses ambiguous ties so we never blindly tap the wrong control.
+pub fn match_confident(target: &str, elements: &[ElementNode]) -> Option<ElementNode> {
+    let target_tokens = tokens(target);
+    if target_tokens.is_empty() {
+        return None;
+    }
+    let lower = target.to_lowercase();
+    // Ordinals ("second button", "last") belong to the model when ambiguous.
+    if ORDINALS.iter().any(|word| lower.contains(word)) || lower.contains("last") {
+        return None;
+    }
+    let role_hint = ROLE_HINTS
+        .iter()
+        .find(|(word, _)| lower.contains(word))
+        .map(|(_, role)| *role);
+    let mut ranked: Vec<(f32, bool, &ElementNode)> = elements
+        .iter()
+        .filter_map(|el| {
+            let labels = el.labels();
+            let el_tokens: Vec<String> = labels.iter().flat_map(|label| tokens(label)).collect();
+            let all_hit = target_tokens.iter().all(|tok| {
+                el_tokens
+                    .iter()
+                    .any(|other| other == tok || other.contains(tok.as_str()))
+            });
+            if !all_hit {
+                return None;
+            }
+            let s = score(&target_tokens, role_hint, el);
+            let exact = labels.iter().any(|label| tokens(label) == target_tokens);
+            Some((s, exact, el))
+        })
+        .collect();
+    if ranked.is_empty() {
+        return None;
+    }
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.clickable.cmp(&a.2.clickable))
+            .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    // Ambiguous when two different clickable/exact matches exist at the top.
+    if ranked.len() > 1 {
+        let top = ranked[0];
+        let next = ranked[1];
+        if top.1 == next.1 && top.2.clickable == next.2.clickable && (top.0 - next.0).abs() < 0.05 {
+            return None;
+        }
+    }
+    Some(ranked[0].2.clone())
+}
+
+fn best_fuzzy(
+    target: &str,
+    elements: &[ElementNode],
+    threshold: f32,
+) -> Option<(ElementNode, f32, Option<f32>)> {
     let lower = target.to_lowercase();
     let target_tokens = tokens(target);
     let role_hint = ROLE_HINTS
@@ -139,17 +202,23 @@ pub fn match_fuzzy(target: &str, elements: &[ElementNode]) -> Option<ElementNode
         }
         ordered.sort_by_key(|el| (el.cy / 8, el.cx));
         if let Some(chosen) = ordered.get(position.min(ordered.len().saturating_sub(1))) {
-            return Some((*chosen).clone());
+            return Some(((*chosen).clone(), 1.0, None));
         }
     }
     let mut best: Option<(f32, &ElementNode)> = None;
+    let mut second: Option<f32> = None;
     for element in elements {
         let value = score(&target_tokens, role_hint, element);
-        if value >= FUZZY_THRESHOLD && best.map(|(top, _)| value > top).unwrap_or(true) {
-            best = Some((value, element));
+        if value >= threshold {
+            if best.map(|(top, _)| value > top).unwrap_or(true) {
+                second = best.map(|(top, _)| top);
+                best = Some((value, element));
+            } else if second.map(|s| value > s).unwrap_or(true) {
+                second = Some(value);
+            }
         }
     }
-    best.map(|(_, element)| element.clone())
+    best.map(|(s, element)| (element.clone(), s, second))
 }
 
 /// Cached view of one UI tree, keyed by activity.
@@ -439,6 +508,23 @@ mod tests {
         let search = match_fuzzy("search field", &elements).expect("search field");
         assert_eq!(search.index, 3, "role hint breaks the tie");
         assert!(match_fuzzy("subscribe to newsletter", &elements).is_none());
+    }
+
+    #[test]
+    fn confident_match_requires_all_tokens_and_rejects_ties() {
+        let elements = vec![
+            node(1, "Button", "Create", 100, 100),
+            node(2, "Button", "Search", 200, 100),
+            node(3, "Button", "Download Video", 300, 100),
+            node(4, "Button", "Share Video", 400, 100),
+        ];
+        assert_eq!(
+            match_confident("create button", &elements).map(|e| e.index),
+            Some(1)
+        );
+        assert!(match_confident("create video", &elements).is_none());
+        assert!(match_confident("video", &elements).is_none());
+        assert!(match_confident("second button", &elements).is_none());
     }
 
     #[test]

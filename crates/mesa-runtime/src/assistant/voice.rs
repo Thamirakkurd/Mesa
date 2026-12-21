@@ -25,28 +25,27 @@ pub const MIN_RECORDING: Duration = Duration::from_millis(300);
 /// A 20 ms frame of 16 kHz mono PCM16 is 320 samples (640 bytes).
 pub const FRAME_BYTES: usize = 640;
 
-/// Mean absolute amplitude (of 32768) above which a frame counts as speech.
-const VOICED_LEVEL: f32 = 0.02;
+/// Normalized RMS amplitude (of 32768) above which a frame counts as speech.
+const VOICED_RMS: f32 = 0.007;
 
-/// One PCM16 frame carries speech: loud enough, and not a dead line.
-pub fn is_voiced_pcm16(pcm: &[u8]) -> bool {
-    if pcm.len() < 2 {
-        return false;
-    }
-    let samples = pcm.chunks_exact(2).map(|pair| {
-        let sample = i16::from_le_bytes([pair[0], pair[1]]) as f32;
-        sample.abs()
-    });
+/// Normalized RMS amplitude (`0.0..=1.0`) of little-endian 16-bit PCM.
+pub fn pcm16_rms(pcm: &[u8]) -> f32 {
     let mut count = 0u32;
-    let mut total = 0f32;
-    for amplitude in samples {
-        total += amplitude;
+    let mut sum_sq = 0.0f64;
+    for pair in pcm.chunks_exact(2) {
+        let sample = f64::from(i16::from_le_bytes([pair[0], pair[1]]));
+        sum_sq += sample * sample;
         count += 1;
     }
     if count == 0 {
-        return false;
+        return 0.0;
     }
-    (total / count as f32) / 32768.0 >= VOICED_LEVEL
+    ((sum_sq / f64::from(count)).sqrt() / 32768.0) as f32
+}
+
+/// One PCM16 frame carries speech: loud enough, and not a dead line.
+pub fn is_voiced_pcm16(pcm: &[u8]) -> bool {
+    pcm16_rms(pcm) >= VOICED_RMS
 }
 
 /// Delegate to the single authoritative multilingual exact-utterance detector.
@@ -170,6 +169,19 @@ mod tests {
     fn speech_level_is_voiced() {
         assert!(is_voiced_pcm16(&pcm(320, 4000)));
         assert!(is_voiced_pcm16(&pcm(320, 20000)));
+    }
+
+    #[test]
+    fn quiet_conversational_speech_is_voiced() {
+        // Real hand-held speech often lands around RMS 0.01..0.02 (amplitude ~450).
+        let sine: Vec<u8> = (0..320)
+            .flat_map(|i| {
+                let phase = (i as f32) * std::f32::consts::TAU / 32.0;
+                let sample = (phase.sin() * 450.0) as i16;
+                sample.to_le_bytes()
+            })
+            .collect();
+        assert!(is_voiced_pcm16(&sine));
     }
 
     #[test]

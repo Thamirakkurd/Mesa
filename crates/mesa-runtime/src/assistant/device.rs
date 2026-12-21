@@ -229,7 +229,8 @@ impl PilotPlannerDevice {
     }
 
     /// Read foreground activity and UI elements, preferring the ~13 ms
-    /// persistent `mesa-driver` and falling back to one `rish` round-trip.
+    /// persistent `mesa-driver`, then `MesaAccessibilityService` (~10–30 ms, no
+    /// Shizuku needed), and falling back to one `rish` round-trip.
     async fn read_activity_and_elements_combined(&self) -> (String, Vec<UiElement>) {
         if self.pilot.driver_available() {
             let display = self.active_display();
@@ -244,6 +245,14 @@ impl PilotPlannerDevice {
                     return (activity, tree.elements);
                 }
             }
+        }
+        if let Some((activity, elements)) = crate::pilot::a11y::try_snapshot(&self.pilot).await {
+            let activity = if activity.is_empty() {
+                self.read_activity().await
+            } else {
+                activity
+            };
+            return (activity, elements);
         }
         let combined = format!(
             "({}); echo {ACTIVITY_UI_SPLIT}; ({})",
@@ -278,7 +287,8 @@ impl PilotPlannerDevice {
         }
     }
 
-    /// Current elements, preferring `mesa-driver` and falling back to `rish`.
+    /// Current elements, preferring `mesa-driver`, then the accessibility
+    /// service, and falling back to `rish`.
     async fn read_elements(&self) -> Vec<UiElement> {
         if self.pilot.driver_available() {
             let display = self.active_display();
@@ -288,6 +298,9 @@ impl PilotPlannerDevice {
                     return tree.elements;
                 }
             }
+        }
+        if let Some((_, elements)) = crate::pilot::a11y::try_snapshot(&self.pilot).await {
+            return elements;
         }
         let call = self.pilot.begin_call();
         match self

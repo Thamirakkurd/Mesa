@@ -256,6 +256,32 @@ class MesaService : Service() {
                 val packageName = HostStatusProbe.resolveLauncherPackage(this, label)
                 MesaNative.nativePilotAction("resolve_app_reply\t$key\t$packageName")
             }
+            // Instant UI hierarchy snapshot via MesaAccessibilityService (when
+            // enabled by the user). Avoids `uiautomator dump` stalls on YouTube.
+            "a11y_snapshot" -> run {
+                val reqId = payload
+                Thread({
+                    val service = MesaAccessibilityService.instance
+                    val snap = try {
+                        service?.dumpSnapshot()
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (snap != null) {
+                        MesaNative.nativePilotAction("a11y_reply\t$reqId\t1\t${snap.first}\n${snap.second}")
+                    } else {
+                        MesaNative.nativePilotAction("a11y_reply\t$reqId\t0\t")
+                    }
+                }, "mesa-a11y-dump").apply { isDaemon = true }.start()
+            }
+            "open_a11y_settings" -> run {
+                val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    startActivity(intent)
+                } catch (_: Throwable) {
+                }
+            }
             "assistant_audio_stop" -> {
                 AssistantAudioShim.stopAll()
                 AssistantTtsShim.stop()
@@ -469,7 +495,7 @@ class MesaService : Service() {
             MesaNative.nativeAssistantAudioState(0L, 0L, "promotion_failed", "Foreground microphone promotion rejected by Android")
             return
         }
-        if (!AssistantAudioShim.startCapture(this)) {
+        if (!AssistantAudioShim.startCapture(this, duplex = true)) {
             microphoneActive = false
             promoteForeground(activeSessions)
             MesaNative.nativeAssistantAudioState(0L, 0L, "init_failed", "AudioRecord failed to initialize")
@@ -486,7 +512,8 @@ class MesaService : Service() {
      */
     private fun onAssistantAudioRequest(payload: String) {
         when (payload.trim()) {
-            "start" -> {
+            "start", "start_asr" -> {
+                val duplex = payload.trim() == "start"
                 val granted =
                     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED
@@ -501,7 +528,7 @@ class MesaService : Service() {
                     MesaNative.nativeAssistantAudioState(0L, 0L, "promotion_failed", "Foreground microphone promotion rejected by Android")
                     return
                 }
-                if (!AssistantAudioShim.startCapture(this)) {
+                if (!AssistantAudioShim.startCapture(this, duplex = duplex)) {
                     microphoneActive = false
                     promoteForeground(activeSessions)
                     MesaNative.nativeAssistantAudioState(0L, 0L, "init_failed", "AudioRecord failed to initialize")

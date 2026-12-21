@@ -11,18 +11,18 @@ use super::AssistantWorkerEvent;
 
 const ROOT: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 const CPU: &str =
-    "asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2";
-const QNN: &str = "asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-160s-android-aarch64.tar.bz2";
+    "asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25.tar.bz2";
+const QNN: &str = "asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-1120s-android-aarch64.tar.bz2";
 const LIBS: &str = "asr-models-qnn/qnn-libs-2.40.0.251030.tar.bz2";
-const CPU_HASH: &str = "0ae73a41cd51599dc7cac9ac083d9d35de53d762ca45923505fde47a3751814b";
-const QNN_HASH: &str = "9171ad1d2c5dc9a8b06b3ecae8c68484b74e4c73e8646f4c94f189ae4b61a4ae";
+const CPU_HASH: &str = "840c48deed02d4a5975716e7b12dc0a8b1ba620776c6366f7e5677d8907edd73";
+const QNN_HASH: &str = "2f8c9cd051a97547b17f9b151d1e986365b60a31f8ca62ad40e2c5d579f2ab3a";
 const LIBS_HASH: &str = "1078c0833b1e948518ff433e081eda511475c7fd9a82c7798a862f59b95a7ce5";
 
 pub fn directory(data: &Path, npu: bool) -> PathBuf {
     data.join("assistant-speech").join(if npu {
-        "nemotron-160-htp-v1"
+        "nemotron-1120-htp-v2"
     } else {
-        "nemotron-160-cpu-v1"
+        "nemotron-1120-cpu-v2"
     })
 }
 
@@ -198,6 +198,7 @@ pub async fn change(
             "libdecoder.so",
             "libjoiner.so",
             "libQnnHtp.so",
+            "libQnnSystem.so",
         ]
     } else {
         &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx"]
@@ -205,7 +206,7 @@ pub async fn change(
     if !stage.join("tokens.txt").is_file() || files.iter().any(|f| !stage.join(f).is_file()) {
         return Err("Incomplete speech download. Please retry.".into());
     }
-    tokio::fs::write(stage.join("ready"), b"160ms")
+    tokio::fs::write(stage.join("ready"), b"1120ms")
         .await
         .map_err(io_error)?;
     tokio::fs::rename(stage, final_dir)
