@@ -50,8 +50,9 @@ pub struct SessionLiveTools {
     pub draw_sink: mpsc::Sender<mesa_proto::AssistantDrawItem>,
     /// Per-run drawing budget, shared by every draw call in the run.
     pub draw_budget: Arc<tokio::sync::Mutex<DrawBudget>>,
-    /// The planner model delegated tasks run on, when one is configured.
+    /// Screen input for delegated planner tasks.
     pub screen: crate::assistant::screen::ScreenInput,
+    /// The planner model delegated tasks run on, when one is configured.
     pub model: Option<Arc<dyn PlannerModel>>,
     /// Cancelled when the session stops.
     pub cancel: CancellationToken,
@@ -96,8 +97,7 @@ impl SessionLiveTools {
                     | AssistantCmd::TypeElement { .. }
             )
         {
-            let elements = self.device.elements().await;
-            let activity = self.device.activity().await;
+            let (activity, elements) = self.device.read_activity_and_elements().await;
             let mut grounder = self.grounder.write().await;
             grounder.update(&activity, elements);
             target = match &cmd {
@@ -311,6 +311,12 @@ impl SessionLiveTools {
 impl LiveTools for SessionLiveTools {
     fn run(&self, name: String, args: String) -> BoxFuture<'_, String> {
         Box::pin(async move {
+            if self.cancel.is_cancelled() {
+                return "stopped".to_owned();
+            }
+            if name != "say" && self.ring.projection_only() && self.ring.newest_seq() == 0 {
+                return "Wait for the user to start Android screen sharing.".to_owned();
+            }
             match name.as_str() {
                 "act" => {
                     let command = extract_json_str(&args, &["command", "cmd"])

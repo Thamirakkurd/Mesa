@@ -836,7 +836,13 @@ impl super::Session {
         self.start_capture_loop();
         let pilot = self.shared.pilot();
         // The live tool surface parses commands on the real pixel grid.
-        let device = crate::assistant::device::PilotPlannerDevice::new(pilot.clone());
+        let ring = self.assistant.active_ring().unwrap_or_default();
+        let device = PilotPlannerDevice::new(pilot.clone()).with_run(
+            self.assistant.active_run_id(),
+            ring.clone(),
+            self.assistant_worker_tx.clone(),
+            cancel.clone(),
+        );
         let (width, height) = device.read_screen_size().await;
         // Give the live grounder the same tier 2/3 fallback the planner has:
         // a spoken "tap the blue one" needs it exactly like a typed one.
@@ -868,7 +874,6 @@ impl super::Session {
         shared_grounder.get_mut().set_grounding(grounding);
         // The overlay channel: the agent draws, the session paints and drains.
         let (draw_sink, draw_rx) = tokio::sync::mpsc::channel(16);
-        let ring = self.assistant.active_ring().unwrap_or_default();
         let tools = std::sync::Arc::new(crate::assistant::live::runner::SessionLiveTools {
             mode: self.assistant.settings.mode,
             confirmations_enabled: self.assistant.settings.confirmations,
@@ -1480,6 +1485,10 @@ impl super::Session {
                 (self.assistant.state, "Faster actions for this session")
             }
             Control::Correct => {
+                // A correction also resumes a paused run with a new task.
+                if *run.playback.paused.borrow() {
+                    run.ring.set_privacy_hold(None);
+                }
                 run.playback.replace(&run.cancel);
                 self.assistant.tts_speaking = false;
                 let _ = self.shared.transport.host_request("assistant_tts_stop", "");
@@ -2520,16 +2529,24 @@ mod tests {
             .playback
             .paused
             .borrow());
+        let ring = session.assistant.active_ring().unwrap();
+        assert!(ring.is_held().is_some());
         session
             .on_assistant_worker_event(heard("Continue.", true))
             .await;
         assert!(!first.1.is_cancelled());
         assert_eq!(session.assistant.status.label, "Thinking");
         assert!(tasks.try_recv().is_err());
+        assert!(ring.is_held().is_none());
+        session
+            .on_assistant_worker_event(heard("Wait.", true))
+            .await;
+        assert!(ring.is_held().is_some());
         session
             .on_assistant_worker_event(heard("No, open Music.", true))
             .await;
         assert!(first.1.is_cancelled());
+        assert!(ring.is_held().is_none());
         let replacement = tasks.try_recv().unwrap();
         assert_eq!(replacement.0, "open Music.");
         assert!(!replacement.1.is_cancelled());
