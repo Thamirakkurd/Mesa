@@ -197,7 +197,9 @@ fn youtube(text: &str) -> Option<InstantMatch> {
         .map(|rest| rest.strip_prefix("my ").unwrap_or(rest));
     if let Some(page) = target {
         match page {
-            "youtube history" | "youtube watch history" | "history on youtube"
+            "youtube history"
+            | "youtube watch history"
+            | "history on youtube"
             | "watch history on youtube" => return Some(InstantMatch::Open(HISTORY.into())),
             "youtube subscriptions" | "subscriptions on youtube" => {
                 return Some(InstantMatch::Open(SUBSCRIPTIONS.into()));
@@ -214,13 +216,18 @@ fn youtube(text: &str) -> Option<InstantMatch> {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
             {
-                return Some(InstantMatch::Open(format!("https://www.youtube.com/@{name}")));
+                return Some(InstantMatch::Open(format!(
+                    "https://www.youtube.com/@{name}"
+                )));
             }
         }
     }
     let query = text
         .strip_prefix("search youtube for ")
-        .or_else(|| text.strip_prefix("search for ")?.strip_suffix(" on youtube"))
+        .or_else(|| {
+            text.strip_prefix("search for ")?
+                .strip_suffix(" on youtube")
+        })
         .or_else(|| text.strip_prefix("search ")?.strip_suffix(" on youtube"))?;
     youtube_search(query)
 }
@@ -232,8 +239,13 @@ pub fn youtube_follow_up(raw: &str) -> Option<InstantMatch> {
         return None;
     }
     match text.as_str() {
-        "history" | "go to history" | "go to the history" | "open history" | "watch history"
-        | "open watch history" | "go to watch history" => youtube("open youtube history"),
+        "history"
+        | "go to history"
+        | "go to the history"
+        | "open history"
+        | "watch history"
+        | "open watch history"
+        | "go to watch history" => youtube("open youtube history"),
         "go to subscriptions" | "open subscriptions" => youtube("open youtube subscriptions"),
         _ => {
             let query = text.strip_prefix("search for ")?;

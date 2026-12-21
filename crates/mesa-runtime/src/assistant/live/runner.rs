@@ -277,14 +277,19 @@ impl SessionLiveTools {
         if target.is_empty() {
             return "find needs a target".to_owned();
         }
-        let elements = self.device.elements().await;
-        let activity = self.device.activity().await;
+        let (activity, elements) = self.device.read_activity_and_elements().await;
         let mut grounder = self.grounder.write().await;
         grounder.update(&activity, elements);
         // Tier 3 needs the newest frame; without one only tiers 1 and 2 run.
-        let frame = self.ring.newest_if_fresh();
+        let frame = if self.screen.direct {
+            self.ring.newest_if_fresh()
+        } else {
+            None
+        };
+        let display =
+            (self.width > 0 && self.height > 0).then_some((self.width as u32, self.height as u32));
         let found = grounder
-            .resolve_target(target, frame.as_ref(), &self.cancel)
+            .resolve_on_display(target, frame.as_ref(), display, &self.cancel)
             .await;
         match found {
             Some(element) => describe(&element),
@@ -294,8 +299,7 @@ impl SessionLiveTools {
 
     /// Tell the model what is on screen.
     async fn check(&self) -> String {
-        let elements = self.device.elements().await;
-        let activity = self.device.activity().await;
+        let (activity, elements) = self.device.read_activity_and_elements().await;
         let mut lines = vec![format!("activity: {activity}")];
         for element in elements.iter().take(40) {
             lines.push(describe(element));
@@ -412,6 +416,9 @@ fn format_draw_json(raw: &str) -> Option<String> {
 
 /// Human-readable one-liner for an element.
 fn describe(element: &mesa_core::assistant::ElementNode) -> String {
+    if element.password {
+        return format!("#{} [password]", element.index);
+    }
     let label = element.labels().join(" / ");
     format!(
         "#{} {} [{}] at ({}, {})",

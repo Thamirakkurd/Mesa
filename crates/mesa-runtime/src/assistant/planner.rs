@@ -471,11 +471,14 @@ fn describe_screen(
     out
 }
 
-/// Whether a provider error is an image rejection, which a text-only model
-/// answers with a 400 rather than a specific reason.
+/// Only retry bad input and unsupported media errors from image requests.
 pub fn looks_like_image_rejection(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
-    lower.contains("400")
+    let status = lower.split_once(':').map_or(lower.as_str(), |(s, _)| s);
+    if status.contains("415") {
+        return true;
+    }
+    (status.contains("400") || status.contains("422"))
         && (lower.contains("image")
             || lower.contains("vision")
             || lower.contains("multimodal")
@@ -1027,8 +1030,8 @@ async fn instant_command(ctx: &PlannerContext<'_>, state: &mut PlannerState) -> 
     let utterance = ctx.utterance?;
     let recent_scroll = state.last_scroll_dy().is_some();
     use mesa_core::assistant::instant::{match_instant, youtube_follow_up};
-    let matched = if let Some(link) = youtube_follow_up(utterance)
-        .filter(|_| !utterance.to_ascii_lowercase().contains("youtube"))
+    let matched = if let Some(link) =
+        youtube_follow_up(utterance).filter(|_| !utterance.to_ascii_lowercase().contains("youtube"))
     {
         let activity = ctx.device.activity().await;
         let package = activity.split_once('/').map(|(id, _)| id).unwrap_or("");
@@ -1811,6 +1814,11 @@ mod tests {
         assert!(looks_like_image_rejection(
             "HTTP 400 invalid content type image/jpeg"
         ));
+        assert!(looks_like_image_rejection(
+            "Unsupported media type (HTTP 415)"
+        ));
+        assert!(looks_like_image_rejection("HTTP 422: image unsupported"));
+        assert!(!looks_like_image_rejection("HTTP 429: 400 image requests"));
         assert!(!looks_like_image_rejection("401 Unauthorized"));
         assert!(!looks_like_image_rejection(
             "400 Bad Request: unknown model"

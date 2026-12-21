@@ -262,6 +262,27 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         log::info!(
             "assistant: started run={run_id} mode={mode_label} backend={backend} provider={provider} model={model_id}"
         );
+        // Never plan from the Android consent dialog. Stop and denial cancel
+        // this wait, including when a task was supplied together with Start.
+        if ring.projection_only() {
+            let first = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                frame = ring.wait_first(std::time::Duration::from_secs(90)) => frame,
+            };
+            if first.is_none() {
+                let _ = send_worker_event(
+                    &worker_tx,
+                    &cancel,
+                    AssistantWorkerEvent::FatalError {
+                        run_id,
+                        error: "Screen sharing did not start. Start again to retry.".into(),
+                    },
+                )
+                .await;
+                return;
+            }
+        }
         // Empty Start has no initial task: wait until a task arrives with zero
         // LLM generation calls.
         let mut pending_initial = initial_task.and_then(|raw| {

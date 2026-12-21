@@ -591,16 +591,16 @@ impl PlannerDevice for PilotPlannerDevice {
             } else {
                 ON_DEMAND_SETTLE_DELAY
             };
-            // On-demand Shizuku mode: wait briefly for UI transition, then
-            // take one fresh frame so settle detection never races a slow poll
-            // and the next turn immediately reuses the captured frame.
-            let cancelled = tokio::select! {
+            // Reuse a change already captured by the live loop. Only pay for
+            // another Shizuku round trip if the loop did not see a change.
+            tokio::select! {
                 biased;
-                () = self.cancel.cancelled() => true,
-                () = tokio::time::sleep(delay) => false,
-            };
-            if cancelled {
-                return false;
+                () = self.cancel.cancelled() => return false,
+                res = ring.wait_after(after_seq, true, delay) => {
+                    if res.is_some() {
+                        return true;
+                    }
+                }
             }
             if let Some(frame) = self.capture_on_demand_frame().await {
                 if frame.seq > after_seq && frame.changed {

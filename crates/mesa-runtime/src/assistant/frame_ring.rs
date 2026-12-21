@@ -175,7 +175,7 @@ impl FrameRing {
         if reason.is_some() && state.hold.is_none() {
             state.hold_generation += 1;
         }
-        if state.hold.is_some() && reason.is_none() {
+        if state.hold.is_some() || reason.is_some() {
             state.frames.clear();
             state.thumb = None;
         }
@@ -191,7 +191,7 @@ impl FrameRing {
             .clone()
     }
 
-    /// Most recent frame, held or not.
+    /// Most recent frame. Entering a privacy hold also purges the raw history.
     pub fn newest(&self) -> Option<ScreenFrame> {
         self.state
             .lock()
@@ -229,10 +229,10 @@ impl FrameRing {
 
     /// Wait until the first frame arrives.
     pub async fn wait_first(&self, timeout: Duration) -> Option<ScreenFrame> {
+        let notified = self.notify.notified();
         if let Some(frame) = self.newest_if_fresh() {
             return Some(frame);
         }
-        let notified = self.notify.notified();
         tokio::time::timeout(timeout, notified).await.ok()?;
         self.newest_if_fresh()
     }
@@ -353,7 +353,7 @@ mod tests {
         ring.set_privacy_hold(Some("confirming".to_owned()));
         assert_eq!(ring.is_held().as_deref(), Some("confirming"));
         assert!(ring.newest_if_fresh().is_none());
-        assert!(ring.newest().is_some(), "raw newest still available");
+        assert!(ring.newest().is_none(), "raw frames must be purged");
         // Re-entering does not bump twice; leaving and re-entering does.
         ring.set_privacy_hold(Some("confirming".to_owned()));
         let generation = ring.state.lock().unwrap().hold_generation;

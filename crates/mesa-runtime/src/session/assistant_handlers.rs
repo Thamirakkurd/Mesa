@@ -842,18 +842,33 @@ impl super::Session {
         // a spoken "tap the blue one" needs it exactly like a typed one.
         let mut shared_grounder =
             tokio::sync::RwLock::new(std::mem::take(&mut self.assistant.grounder));
-        // Best effort: a live run works without a chat provider; it just
-        // loses the model fallback.
-        let grounding = self
-            .routed_chat_request()
+        // Accepting a Live vendor does not authorize a second provider to
+        // receive the user's screen or delegated tasks.
+        let allowed = self
+            .resolve_assistant_model()
             .await
-            .ok()
-            .and_then(|(_, routed)| Self::grounding_client(&routed));
+            .is_ok_and(|(provider, _)| {
+                self.assistant
+                    .check_disclosure(AssistantBackendKind::Planner, &provider)
+                    .is_ok()
+            });
+        let delegate = if allowed {
+            self.planner_model(cancel.clone(), false).await.ok()
+        } else {
+            None
+        };
+        let grounding = if delegate.is_some() {
+            self.routed_chat_request()
+                .await
+                .ok()
+                .and_then(|(_, routed)| Self::grounding_client(&routed))
+        } else {
+            None
+        };
         shared_grounder.get_mut().set_grounding(grounding);
         // The overlay channel: the agent draws, the session paints and drains.
         let (draw_sink, draw_rx) = tokio::sync::mpsc::channel(16);
         let ring = self.assistant.active_ring().unwrap_or_default();
-        let delegate = self.planner_model(cancel.clone(), false).await.ok();
         let tools = std::sync::Arc::new(crate::assistant::live::runner::SessionLiveTools {
             mode: self.assistant.settings.mode,
             confirmations_enabled: self.assistant.settings.confirmations,
@@ -1224,6 +1239,7 @@ impl super::Session {
         provider: &str,
         model: &str,
         cancel: CancellationToken,
+        warm: bool,
     ) -> Result<ScreenInput, String> {
         let local = crate::provider::is_local_provider(provider);
         let cli = crate::assistant::model::harness_for_provider(provider).is_some();
@@ -1258,6 +1274,9 @@ impl super::Session {
         };
         let (adapter, routed) =
             crate::provider::resolve_adapter(&request).ok_or("Local vision unavailable")?;
+        if warm && !screen.direct {
+            engine.prewarm(cancel.clone());
+        }
         screen.reader = Some(std::sync::Arc::new(
             ProviderPlannerModel::new(adapter, routed)
                 .with_cancel(cancel)
@@ -1285,7 +1304,7 @@ impl super::Session {
         self.assistant_provider_label = provider_id.clone();
         self.assistant_model_label = model_id.clone();
 
-        let screen = self.screen_input(&provider_id, &model_id, cancel.clone())?;
+        let screen = self.screen_input(&provider_id, &model_id, cancel.clone(), warm)?;
         // CLI harnesses authenticate inside the signed-in PRoot CLI, so they
         // are planned by the harness launcher and never need an HTTP key.
         if let Some(harness) = crate::assistant::model::harness_for_provider(&provider_id) {
@@ -1435,6 +1454,7 @@ impl super::Session {
         };
         let (state, notice) = match command {
             Control::Pause => {
+                run.ring.set_privacy_hold(Some("Paused".to_owned()));
                 if !run.playback.paused.send_replace(true) {
                     run.resume_thinking = self.assistant.state == AssistantLifecycleState::Thinking;
                 }
@@ -1444,6 +1464,7 @@ impl super::Session {
                 )
             }
             Control::Resume if *run.playback.paused.borrow() => {
+                run.ring.set_privacy_hold(None);
                 run.playback.paused.send_replace(false);
                 let next = if run.resume_thinking {
                     AssistantLifecycleState::Thinking
@@ -2764,6 +2785,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vision_routes_are_explicit_and_keep_text_models_image_free() {
+        let mut rig = AssistantRig::new();
+        let session = &mut rig.session;
+        let cancel = CancellationToken::new();
+        let text = session
+            .screen_input("local-gguf", "text.gguf", cancel.clone(), false)
+            .unwrap();
+        assert!(!text.direct && text.reader.is_none());
+
+        for name in ["reader.gguf", "mmproj.gguf"] {
+            let file = session.local_llm_ensure(name.into()).unwrap().request.path;
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"GGUF").unwrap();
+        }
+        session.assistant.settings.screen_model = "reader.gguf".into();
+        session.assistant.settings.screen_projector = "mmproj.gguf".into();
+        let vision = session
+            .screen_input("local-gguf", "reader.gguf", cancel.clone(), false)
+            .unwrap();
+        assert!(vision.direct && vision.local && vision.reader.is_none());
+        for provider in ["local-llm", "cli-claude", "cli-agy", "cli-deepseek"] {
+            let route = session
+                .screen_input(provider, "text.gguf", cancel.clone(), false)
+                .unwrap();
+            assert!(!route.direct && route.reader.is_some(), "{provider}");
+        }
+        for describe_only in [true, false] {
+            session.assistant.settings.describe_only = describe_only;
+            let route = session
+                .screen_input("openai", "model", cancel.clone(), false)
+                .unwrap();
+            assert_eq!(route.direct, !describe_only);
+            assert!(route.reader.is_some());
+        }
+        session.assistant.settings.screen_projector = "missing.gguf".into();
+        assert!(session.vision_engine().is_err());
+        rig.shutdown();
+    }
+
+    #[tokio::test]
     async fn local_planner_never_uses_http_screen_grounding() {
         let mut rig = AssistantRig::new();
         for provider in ["local-gguf", "local-llm"] {
@@ -2829,7 +2890,13 @@ mod tests {
                 .any(|(kind, _)| kind == "assistant_capture_start"),
             "Screen Share capture must ask the host: {requests:?}"
         );
-        session.stop_assistant().await;
+        let ring = session.assistant.active_ring().unwrap();
+        assert!(ring.projection_only());
+        session
+            .on_pilot_action("assistant_capture_stopped".into())
+            .await;
+        assert!(!session.assistant.is_running());
+        assert!(ring.is_held().is_some());
     }
 
     #[tokio::test]

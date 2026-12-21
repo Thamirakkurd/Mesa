@@ -9,7 +9,7 @@ struct ScriptBackend {
     events: VecDeque<LiveEvent>,
     tool_results: Vec<(String, String)>,
     audio_sent: usize,
-    frames_sent: usize,
+    frames_sent: Vec<Vec<u8>>,
 }
 
 impl ScriptBackend {
@@ -46,11 +46,11 @@ impl LiveBackend for ScriptBackend {
     }
     fn send_frame(
         &mut self,
-        _jpeg: Vec<u8>,
+        jpeg: Vec<u8>,
         _width: u32,
         _height: u32,
     ) -> crate::assistant::planner::BoxFuture<'_, Result<(), String>> {
-        self.frames_sent += 1;
+        self.frames_sent.push(jpeg);
         Box::pin(async { Ok(()) })
     }
     fn send_text(
@@ -105,6 +105,18 @@ fn agent(
         cancel.clone(),
     );
     (agent, rx, cancel)
+}
+
+#[tokio::test]
+async fn a_busy_live_backend_only_gets_the_latest_screen() {
+    let (agent, _actions, _) = agent(Vec::new());
+    let (tx, rx) = watch::channel((Vec::new(), 0, 0));
+    for id in 1..=5 {
+        tx.send((vec![id], 100, 200)).unwrap();
+    }
+    drop(tx);
+    agent.frame_pump(rx).await;
+    assert_eq!(agent.backend.lock().await.frames_sent, vec![vec![5]]);
 }
 
 /// Drive the event pump once over the scripted events.

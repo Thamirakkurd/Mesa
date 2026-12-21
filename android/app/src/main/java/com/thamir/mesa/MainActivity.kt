@@ -128,27 +128,7 @@ class MainActivity : ComponentActivity() {
         }
         captureConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             result ->
-            val data = result.data
-            val service = mesaService
-            if (result.resultCode == RESULT_OK && data != null && service != null) {
-                // Promote the service FIRST and verify success before calling
-                // getMediaProjection (Android 14+ throws otherwise).
-                if (!service.setProjectionActive(true)) {
-                    MesaNative.nativeReportHostNotice(
-                        "assistant",
-                        false,
-                        "Screen share could not start: foreground media projection promotion failed",
-                    )
-                } else {
-                    ScreenCaptureShim.start(this, result.resultCode, data, service)
-                }
-            } else {
-                MesaNative.nativeReportHostNotice(
-                    "assistant",
-                    false,
-                    "Screen share permission was declined",
-                )
-            }
+            ScreenCaptureShim.finishConsent(this, result.resultCode, result.data, mesaService)
         }
         // Disabled until the web UI is attached, so the system (Android 16
         // predictive back) owns back whenever there is no live page to ask.
@@ -222,15 +202,15 @@ class MainActivity : ComponentActivity() {
                 // MediaProjection needs a fresh consent Intent per session, and
                 // only an Activity can show it.
                 "assistant_capture_start" -> runOnUiThread {
-                    val intent = ScreenCaptureShim.requestIntent(this)
-                    if (intent == null) {
-                        MesaNative.nativeReportHostNotice(
-                            "assistant",
-                            false,
-                            "Screen capture is unavailable on this device",
-                        )
-                    } else {
-                        captureConsent.launch(intent)
+                    try {
+                        val intent = ScreenCaptureShim.requestIntent(this)
+                        if (intent == null) {
+                            ScreenCaptureShim.reject("Screen capture is unavailable")
+                        } else {
+                            captureConsent.launch(intent)
+                        }
+                    } catch (_: Exception) {
+                        ScreenCaptureShim.launchFailed()
                     }
                 }
                 "assistant_audio_prepare" -> runOnUiThread {

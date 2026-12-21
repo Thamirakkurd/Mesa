@@ -34,6 +34,9 @@ object ScreenCaptureShim {
     private const val MIN_FRAME_MS = 500L // <= 2 FPS
     private const val THREAD_NAME = "mesa-proj"
 
+    // A result can outlive the Assistant run that launched the dialog.
+    private var awaitingConsent = false
+    private var cancelledConsent = false
     private val running = AtomicBoolean(false)
     @Volatile private var projection: MediaProjection? = null
     @Volatile private var display: VirtualDisplay? = null
@@ -45,30 +48,55 @@ object ScreenCaptureShim {
     fun isRunning(): Boolean = running.get()
 
     /** The consent Intent to launch (always a fresh one). */
+    @Synchronized
     fun requestIntent(ctx: Context): Intent? {
+        if (awaitingConsent || running.get()) return null
         val manager = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-        return manager?.createScreenCaptureIntent()
+        val intent = manager?.createScreenCaptureIntent() ?: return null
+        awaitingConsent = true
+        cancelledConsent = false
+        return intent
     }
 
-    /**
-     * Start capturing with the result of the consent dialog.
-     *
-     * The caller has already promoted the service with the MEDIA_PROJECTION
-     * foreground type (step 2), which Android requires before this call.
-     */
-    fun start(ctx: Context, resultCode: Int, data: Intent, service: MesaService) {
-        if (running.getAndSet(true)) {
-            // Second consent while capturing: the first session keeps the mic.
+    fun reject(message: String) {
+        MesaNative.nativeReportHostNotice("assistant", false, message)
+        MesaNative.nativePilotAction("assistant_capture_stopped")
+    }
+
+    @Synchronized
+    fun launchFailed() {
+        awaitingConsent = false
+        reject("Could not request screen sharing")
+    }
+
+    @Synchronized
+    fun finishConsent(ctx: Context, code: Int, data: Intent?, service: MesaService?) {
+        if (!awaitingConsent) return
+        awaitingConsent = false
+        if (cancelledConsent) return
+        if (code != Activity.RESULT_OK || data == null || service == null) {
+            reject("Screen share permission was declined")
             return
         }
-        if (resultCode != Activity.RESULT_OK) {
-            running.set(false)
-            onDeclined(service)
+        if (!service.setProjectionActive(true)) {
+            reject("Screen sharing could not start the foreground service")
             return
         }
+        running.set(true)
+        lastFrameAt = 0L
+        try {
+            start(ctx, code, data, service)
+        } catch (err: Exception) {
+            Log.w(TAG, "projection failed: " + err.javaClass.simpleName)
+            stop(service)
+        }
+    }
+
+    /** The service has already promoted itself with the projection type. */
+    private fun start(ctx: Context, resultCode: Int, data: Intent, service: MesaService) {
         val manager = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
         if (manager == null) {
-            running.set(false)
+            stop(service)
             return
         }
         val metrics = ctx.resources.displayMetrics
@@ -98,22 +126,25 @@ object ScreenCaptureShim {
         proj.registerCallback(
             object : MediaProjection.Callback() {
                 override fun onStop() {
-                    if (projection !== proj) return
-                    Log.i(TAG, "projection stopped by the system or the user")
-                    stop(service)
+                    synchronized(ScreenCaptureShim) {
+                        if (projection !== proj) return
+                        Log.i(TAG, "projection stopped by the system or the user")
+                        stop(service)
+                    }
                 }
             },
             bg,
         )
 
         imageReader.setOnImageAvailableListener({ source ->
-            val now = System.currentTimeMillis()
-            if (now - lastFrameAt < MIN_FRAME_MS) {
-                source.acquireLatestImage()?.close()
-                return@setOnImageAvailableListener
-            }
-            lastFrameAt = now
             try {
+                if (source !== reader || !running.get()) return@setOnImageAvailableListener
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastFrameAt < MIN_FRAME_MS) {
+                    source.acquireLatestImage()?.close()
+                    return@setOnImageAvailableListener
+                }
+                lastFrameAt = now
                 forward(source)
             } catch (err: Exception) {
                 Log.w(TAG, "frame failed: ${err.javaClass.simpleName}")
@@ -131,6 +162,7 @@ object ScreenCaptureShim {
             null,
             bg,
         )
+        if (display == null) stop(service)
     }
 
     /** Copy the newest image into a JPEG and hand it to Rust. */
@@ -152,27 +184,21 @@ object ScreenCaptureShim {
             val cropped = android.graphics.Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
             val out = ByteArrayOutputStream()
             cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-            MesaNative.nativeAssistantFrame(out.toByteArray(), image.width, image.height)
+            if (running.get() && source === reader) {
+                MesaNative.nativeAssistantFrame(out.toByteArray(), image.width, image.height)
+            }
+            if (cropped !== bitmap) cropped.recycle()
             bitmap.recycle()
-            cropped.recycle()
         } finally {
             // Always release, on every path.
             image.close()
         }
     }
 
-    /** The user declined the consent dialog: tell Rust and fall back. */
-    private fun onDeclined(service: MesaService) {
-        MesaNative.nativeReportHostNotice(
-            "assistant",
-            false,
-            "Screen sharing declined",
-        )
-        service.setProjectionActive(false)
-    }
-
     /** Tear everything down in reverse order. */
+    @Synchronized
     fun stop(service: MesaService?, notify: Boolean = true) {
+        if (awaitingConsent) cancelledConsent = true
         if (!running.getAndSet(false)) return
         try {
             display?.release()
