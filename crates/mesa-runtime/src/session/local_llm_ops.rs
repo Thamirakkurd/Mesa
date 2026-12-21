@@ -366,7 +366,9 @@ impl Session {
                 .await;
         match result {
             Ok(Ok(imported)) => {
-                if self.local_llm_settings.model.is_empty() {
+                if self.local_llm_settings.model.is_empty()
+                    && !mesa_proto::is_vision_projector(&imported)
+                {
                     self.local_llm_settings.model = imported.clone();
                     self.persist_local_llm_settings();
                 }

@@ -183,7 +183,7 @@ pub async fn capture_screenshot_opts(
 }
 
 /// Raw PNG bytes of one `screencap`, framed back as base64.
-async fn capture_png(
+pub(crate) async fn capture_png(
     service: &PilotService,
     call: &PilotCall,
     display_id: Option<u32>,

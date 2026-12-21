@@ -194,7 +194,8 @@ fn youtube(text: &str) -> Option<InstantMatch> {
         .strip_prefix("open ")
         .or_else(|| text.strip_prefix("go to "))
         .or_else(|| text.strip_prefix("show "))
-        .map(|rest| rest.strip_prefix("my ").unwrap_or(rest));
+        .map(|rest| rest.strip_prefix("my ").unwrap_or(rest))
+        .map(|rest| rest.strip_prefix("the ").unwrap_or(rest));
     if let Some(page) = target {
         match page {
             "youtube history"
@@ -224,6 +225,7 @@ fn youtube(text: &str) -> Option<InstantMatch> {
     }
     let query = text
         .strip_prefix("search youtube for ")
+        .or_else(|| text.strip_prefix("search on youtube for "))
         .or_else(|| {
             text.strip_prefix("search for ")?
                 .strip_suffix(" on youtube")

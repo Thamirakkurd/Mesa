@@ -483,7 +483,8 @@ pub fn looks_like_image_rejection(err: &str) -> bool {
             || lower.contains("vision")
             || lower.contains("multimodal")
             || lower.contains("jpeg")
-            || lower.contains("content type"))
+            || lower.contains("content type")
+            || (lower.contains("content") && lower.contains("must be a string")))
 }
 
 /// Text backends can work from controls alone if no visual observation is ready.
@@ -1817,6 +1818,9 @@ mod tests {
         assert!(looks_like_image_rejection(
             "Unsupported media type (HTTP 415)"
         ));
+        assert!(looks_like_image_rejection(
+            "HTTP 400: user message content must be a string"
+        ));
         assert!(looks_like_image_rejection("HTTP 422: image unsupported"));
         assert!(!looks_like_image_rejection("HTTP 429: 400 image requests"));
         assert!(!looks_like_image_rejection("401 Unauthorized"));
@@ -2006,6 +2010,37 @@ mod tests {
         let mut buffer = LineBuffer::default();
         buffer.push("done \"tail\"");
         assert_eq!(buffer.finish(), Some("done \"tail\"".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn contextual_history_only_skips_inference_in_youtube() {
+        for (package, youtube) in [("com.google.android.youtube", true), ("com.example", false)] {
+            let mut device = MockDevice::new(Vec::new());
+            device.activity = format!("{package}/.Main");
+            device.with_screen([true]);
+            let model = MockModel::new(["done \"answered\"\n"]);
+            let ctx = PlannerContext {
+                mode: AssistantMode::Act,
+                device: &device,
+                model: &model,
+                ring: None,
+                cancel: CancellationToken::new(),
+                width: 1080,
+                height: 2400,
+                utterance: Some("go to the history"),
+                task: Some("go to the history"),
+            };
+            let _ = run_planner(ctx, &mut PlannerState::new(), &mut |_| {}).await;
+            assert_eq!(model.prompts.lock().unwrap().is_empty(), youtube);
+            if youtube {
+                assert_eq!(
+                    device.executed(),
+                    ["open https://www.youtube.com/feed/history"]
+                );
+            } else {
+                assert!(device.executed().is_empty());
+            }
+        }
     }
 
     /// The instant path must never call the model.
