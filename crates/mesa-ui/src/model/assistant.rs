@@ -21,6 +21,11 @@ pub struct AssistantUiState {
     pub status: AssistantStatus,
     pub settings: AssistantSettings,
     pub transcript: Vec<TranscriptEntry>,
+    pub draft_speech: String,
+    pub speech_installed: bool,
+    pub speech_npu: bool,
+    pub speech_busy: bool,
+    pub speech_note: String,
     pub confirm: Option<AssistantConfirmPrompt>,
     /// Active overlay annotations synced from the daemon.
     pub draws: Vec<AssistantDrawItem>,
@@ -54,6 +59,7 @@ impl AssistantUiState {
             // A stopped run leaves no card behind.
             self.confirm = None;
             self.voice_on = false;
+            self.draft_speech.clear();
             self.input_enabled = false;
         }
         self.status = status;
@@ -67,10 +73,16 @@ impl AssistantUiState {
 
     /// Apply one transcript entry, collapsing adjacent duplicate replays.
     pub fn apply_transcript(&mut self, role: String, text: String, final_turn: bool) {
+        if role == "user" && self.status.backend == AssistantBackendKind::Planner {
+            if !final_turn {
+                self.draft_speech = text;
+                return;
+            }
+            self.draft_speech.clear();
+        }
         if text.is_empty() {
             return;
         }
-        let _ = final_turn;
         if self
             .transcript
             .last()
@@ -115,6 +127,9 @@ impl AssistantUiState {
         confirm_id: Option<&str>,
     ) {
         self.voice_on = self.status.running && voice_on;
+        if !self.voice_on {
+            self.draft_speech.clear();
+        }
         self.input_enabled = self.status.running && input_enabled && confirm_id.is_none();
         if self.confirm.as_ref().map(|c| c.confirm_id.as_str()) != confirm_id {
             self.confirm = None;
@@ -268,6 +283,18 @@ mod tests {
             reason: "risky action (send)".to_owned(),
             countdown_s: 60,
         }
+    }
+
+    #[test]
+    fn dictation_partials_are_replaced_and_not_retained() {
+        let mut state = AssistantUiState::default();
+        state.apply_transcript("user".into(), "Open".into(), false);
+        state.apply_transcript("user".into(), "Open Maps".into(), false);
+        assert_eq!(state.draft_speech, "Open Maps");
+        assert!(state.transcript.is_empty());
+        state.apply_transcript("user".into(), "Open Maps.".into(), true);
+        assert!(state.draft_speech.is_empty());
+        assert_eq!(state.transcript.len(), 1);
     }
 
     #[test]

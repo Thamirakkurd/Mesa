@@ -6,13 +6,17 @@
 //! Android host requests.
 
 pub mod capture;
+pub mod control;
 pub mod device;
 pub mod frame_ring;
 pub mod grounder;
 pub mod grounding;
 pub mod live;
 pub mod model;
+pub mod packs;
 pub mod planner;
+pub mod speech;
+mod speed;
 pub mod voice;
 
 use std::sync::Arc;
@@ -51,6 +55,14 @@ pub struct RunLabels {
 /// by a stopped or replaced run without letting them mutate the current run.
 #[derive(Debug)]
 pub enum AssistantWorkerEvent {
+    /// A queued message can outlive the instruction that produced it.
+    Scoped {
+        epoch: tokio_util::sync::CancellationToken,
+        event: Box<AssistantWorkerEvent>,
+    },
+    Pack { busy: bool, note: String },
+    SpeechText { run_id: u64, text: String, done: bool },
+    SpeechStatus { run_id: u64, text: String },
     /// Background initialization finished and the backend is ready.
     Initialized { run_id: u64 },
     /// Background initialization failed before the run could accept tasks.
@@ -112,10 +124,21 @@ pub enum AssistantWorkerEvent {
 }
 
 impl AssistantWorkerEvent {
+    pub fn scoped(self, epoch: &tokio_util::sync::CancellationToken) -> Self {
+        Self::Scoped {
+            epoch: epoch.clone(),
+            event: Box::new(self),
+        }
+    }
+
     /// The run identity carried by this event.
     pub fn run_id(&self) -> u64 {
         match self {
-            Self::Initialized { run_id }
+            Self::Scoped { event, .. } => event.run_id(),
+            Self::Pack { .. } => 0,
+            Self::SpeechText { run_id, .. }
+            | Self::SpeechStatus { run_id, .. }
+            | Self::Initialized { run_id }
             | Self::InitFailed { run_id, .. }
             | Self::TaskStarted { run_id, .. }
             | Self::Reply { run_id, .. }
@@ -145,7 +168,8 @@ pub struct PlannerSpawnArgs {
     pub height: i32,
     pub labels: RunLabels,
     pub ring: FrameRing,
-    pub task_rx: tokio::sync::mpsc::Receiver<String>,
+    pub task_rx: tokio::sync::mpsc::Receiver<control::Task>,
+    pub playback: control::Playback,
     pub worker_tx: tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
     pub confirmations: bool,
     pub supports_vision: bool,
@@ -182,6 +206,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         labels,
         ring,
         mut task_rx,
+        playback,
         worker_tx,
         confirmations,
         supports_vision,
@@ -192,12 +217,13 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         model: model_id,
     } = labels;
     tokio::spawn(async move {
-        let device = PilotPlannerDevice::new(pilot).with_run(
+        let mut device = PilotPlannerDevice::new(pilot).with_run(
             run_id,
             ring.clone(),
             worker_tx.clone(),
             cancel.clone(),
         );
+        device.fast = playback.fast.clone();
         let mut state = PlannerState::with_vision(supports_vision);
         state.confirmations_enabled = confirmations;
         let mode_label = mode.label();
@@ -208,14 +234,18 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         // LLM generation calls.
         let mut pending_initial = initial_task.and_then(|raw| {
             let trimmed = raw.trim().to_owned();
-            (!trimmed.is_empty()).then_some(trimmed)
+            (!trimmed.is_empty()).then(|| playback.queued(trimmed))
         });
         let mut next_task_id: u64 = 1;
         loop {
-            let Some(text) = wait_for_task(&cancel, &mut task_rx, pending_initial.take()).await
-            else {
+            let next = wait_for_task(&cancel, &mut task_rx, pending_initial.take()).await;
+            let Some(control::Task(text, epoch)) = next else {
                 break;
             };
+            if epoch.is_cancelled() {
+                continue;
+            }
+            device.bind_task(&epoch);
             let task_id = next_task_id;
             next_task_id = next_task_id.saturating_add(1);
             // Fresh per-task turn/repeat/drawing budget state; session-wide
@@ -224,7 +254,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             let _ = send_worker_event(
                 &worker_tx,
                 &cancel,
-                AssistantWorkerEvent::TaskStarted { run_id, task_id },
+                AssistantWorkerEvent::TaskStarted { run_id, task_id }.scoped(&epoch),
             )
             .await;
             let ctx = PlannerContext {
@@ -232,7 +262,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 device: &device,
                 model: &model,
                 ring: Some(&ring),
-                cancel: cancel.clone(),
+                cancel: epoch.clone(),
                 width,
                 height,
                 utterance: Some(text.as_str()),
@@ -242,6 +272,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             let mut said_reply = false;
             let mut overflow: Vec<AssistantWorkerEvent> = Vec::new();
             let mut emit_now = |ev: AssistantWorkerEvent| {
+                let ev = ev.scoped(&epoch);
                 if !overflow.is_empty() {
                     overflow.push(ev);
                     return;
@@ -314,7 +345,13 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                     _ => {}
                 }
             };
-            let outcome = run_planner(ctx, &mut state, &mut sink).await;
+            let work = run_planner(ctx, &mut state, &mut sink);
+            let Some(outcome) = control::drive(work, &epoch, &playback.paused).await else {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                continue;
+            };
             // Flush any events that overflowed try_send before TaskCompleted.
             for ev in overflow {
                 let _ = send_worker_event(&worker_tx, &cancel, ev).await;
@@ -339,7 +376,8 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                     label: status.label,
                     error: status.error,
                     keeps_ready,
-                },
+                }
+                .scoped(&epoch),
             )
             .await;
             if !keeps_ready {
@@ -357,13 +395,13 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
 /// Returns `None` when the run is cancelled or the task sender closes.
 pub async fn wait_for_task(
     cancel: &tokio_util::sync::CancellationToken,
-    task_rx: &mut tokio::sync::mpsc::Receiver<String>,
-    initial: Option<String>,
-) -> Option<String> {
+    task_rx: &mut tokio::sync::mpsc::Receiver<control::Task>,
+    initial: Option<control::Task>,
+) -> Option<control::Task> {
     if let Some(task) = initial {
         let trimmed = task.trim().to_owned();
         if !trimmed.is_empty() {
-            return Some(trimmed);
+            return Some(control::Task(trimmed, task.1));
         }
     }
     loop {
@@ -374,7 +412,7 @@ pub async fn wait_for_task(
                 Some(text) => {
                     let trimmed = text.trim().to_owned();
                     if !trimmed.is_empty() {
-                        return Some(trimmed);
+                        return Some(control::Task(trimmed, text.1));
                     }
                 }
                 None => return None,

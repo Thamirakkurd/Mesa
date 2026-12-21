@@ -70,6 +70,7 @@ pub struct PilotPlannerDevice {
     ring: Option<FrameRing>,
     worker_tx: Option<mpsc::Sender<AssistantWorkerEvent>>,
     cancel: CancellationToken,
+    pub(super) fast: Arc<std::sync::atomic::AtomicBool>,
     packages_cache: Mutex<Option<(Instant, Vec<String>)>>,
     last_activity: Mutex<Option<(Instant, String)>>,
 }
@@ -82,9 +83,14 @@ impl PilotPlannerDevice {
             ring: None,
             worker_tx: None,
             cancel: CancellationToken::new(),
+            fast: Arc::default(),
             packages_cache: Mutex::new(None),
             last_activity: Mutex::new(None),
         }
+    }
+
+    pub(super) fn bind_task(&mut self, epoch: &CancellationToken) {
+        self.cancel = epoch.clone();
     }
 
     /// Bind this device adapter to one active Assistant run.
@@ -531,7 +537,7 @@ impl PlannerDevice for PilotPlannerDevice {
             let sent = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => false,
-                res = worker_tx.send(event) => res.is_ok(),
+                res = worker_tx.send(event.scoped(&self.cancel)) => res.is_ok(),
             };
             if !sent {
                 return false;
@@ -582,13 +588,18 @@ impl PlannerDevice for PilotPlannerDevice {
                     res = ring.wait_after(after_seq, true, timeout) => res.is_some(),
                 };
             }
+            let delay = if self.fast.load(std::sync::atomic::Ordering::Acquire) {
+                Duration::from_millis(65)
+            } else {
+                ON_DEMAND_SETTLE_DELAY
+            };
             // On-demand Shizuku mode: wait briefly for UI transition, then
             // take one fresh frame so settle detection never races a slow poll
             // and the next turn immediately reuses the captured frame.
             let cancelled = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => true,
-                () = tokio::time::sleep(ON_DEMAND_SETTLE_DELAY) => false,
+                () = tokio::time::sleep(delay) => false,
             };
             if cancelled {
                 return false;

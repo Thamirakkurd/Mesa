@@ -372,6 +372,7 @@ impl Session {
             | ClientBody::StopAssistant
             | ClientBody::AssistantSendText { .. }
             | ClientBody::AssistantToggleMic
+            | ClientBody::AssistantSpeechPack { .. }
             | ClientBody::AssistantConfirmReply { .. }
             | ClientBody::SetAssistantSettings(_)
             | ClientBody::AcceptAssistantDisclosure { .. }

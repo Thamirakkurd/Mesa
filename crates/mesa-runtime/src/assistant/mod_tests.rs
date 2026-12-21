@@ -1,15 +1,19 @@
 //! Tests for the assistant module's per-run task and worker event contracts.
 
-use super::{wait_for_task, AssistantWorkerEvent, ASSISTANT_TASK_CAPACITY};
+use super::{control::Task, wait_for_task, AssistantWorkerEvent, ASSISTANT_TASK_CAPACITY};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+fn queued(text: &str) -> Task {
+    Task(text.to_owned(), CancellationToken::new())
+}
 
 /// An empty start has no task: the loop waits instead of running a turn.
 #[tokio::test]
 async fn an_empty_start_waits_for_the_first_task() {
     let cancel = CancellationToken::new();
     let (tx, mut rx) = mpsc::channel(ASSISTANT_TASK_CAPACITY);
-    tx.send("Describe what is on the screen right now.".to_owned())
+    tx.send(queued("Describe what is on the screen right now."))
         .await
         .expect("send task");
     let task = wait_for_task(&cancel, &mut rx, None).await;
@@ -23,8 +27,8 @@ async fn an_empty_start_waits_for_the_first_task() {
 #[tokio::test]
 async fn the_next_task_is_taken_after_the_first() {
     let (tx, mut rx) = mpsc::channel(ASSISTANT_TASK_CAPACITY);
-    tx.send("open Settings".to_owned()).await.expect("first");
-    tx.send("now go back".to_owned()).await.expect("second");
+    tx.send(queued("open Settings")).await.expect("first");
+    tx.send(queued("now go back")).await.expect("second");
     let cancel = CancellationToken::new();
     assert_eq!(
         wait_for_task(&cancel, &mut rx, None).await.as_deref(),
@@ -60,7 +64,7 @@ async fn a_start_prompt_runs_immediately() {
     let (_tx, mut rx) = mpsc::channel(ASSISTANT_TASK_CAPACITY);
     let cancel = CancellationToken::new();
     assert_eq!(
-        wait_for_task(&cancel, &mut rx, Some("open Settings".to_owned()))
+        wait_for_task(&cancel, &mut rx, Some(queued("open Settings")))
             .await
             .as_deref(),
         Some("open Settings")
@@ -71,10 +75,10 @@ async fn a_start_prompt_runs_immediately() {
 #[tokio::test]
 async fn a_whitespace_initial_prompt_waits_for_real_input() {
     let (tx, mut rx) = mpsc::channel(ASSISTANT_TASK_CAPACITY);
-    tx.send("hello".to_owned()).await.expect("send");
+    tx.send(queued("hello")).await.expect("send");
     let cancel = CancellationToken::new();
     assert_eq!(
-        wait_for_task(&cancel, &mut rx, Some("   \n\t ".to_owned()))
+        wait_for_task(&cancel, &mut rx, Some(queued("   \n\t ")))
             .await
             .as_deref(),
         Some("hello")

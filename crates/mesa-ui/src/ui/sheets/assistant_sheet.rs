@@ -340,7 +340,34 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
         }
         if running {
             if state.input_enabled {
+                if state.voice_on && state.speech_installed && settings.backend == AssistantBackendKind::Planner {
+                    div { class: "assistant-hearing", role: "status",
+                        strong { "{state.speech_note}" }
+                        if !state.draft_speech.is_empty() {
+                            p { "{state.draft_speech}" }
+                        }
+                    }
+                }
                 TaskInput { app }
+                if settings.backend == AssistantBackendKind::Planner {
+                    if state.status.label == "Paused" {
+                        button {
+                            class: "btn primary",
+                            onclick: move |_| bridge::send_body(ClientBody::AssistantSendText { text: "Continue".into() }),
+                            "Continue task"
+                        }
+                    } else if state.status.label == "Thinking" {
+                        div { class: "assistant-quick",
+                            for label in ["Pause", "Faster"] {
+                                button {
+                                    key: "{label}",
+                                    onclick: move |_| bridge::send_body(ClientBody::AssistantSendText { text: label.into() }),
+                                    "{label}"
+                                }
+                            }
+                        }
+                    }
+                }
                 if state.status.mode == AssistantMode::Act && state.status.backend == AssistantBackendKind::Planner {
                     div { class: "assistant-quick", role: "group", aria_label: "Quick actions",
                         for (label, icon) in [
@@ -454,12 +481,57 @@ fn VoiceSwitch(app: Signal<AppModel>) -> Element {
 }
 
 #[component]
+fn EnglishSpeech(app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let state = &model.assistant;
+    let cpu = state.speech_installed;
+    let npu = state.speech_npu;
+    let locked = state.voice_on || state.speech_busy;
+    rsx! {
+        section { class: "assistant-hearing",
+            strong { "Live English transcription" }
+            if cpu {
+                p { "Speak naturally. Say “wait”, “continue”, “faster” or “stop”. Begin a correction with “actually”." }
+            } else {
+                p { "Nemotron English runs on your phone. See words while you speak and interrupt tasks by voice. Without it, Planner uses Whisper." }
+            }
+            if !state.speech_note.is_empty() {
+                span { role: "status", "{state.speech_note}" }
+            }
+            if state.voice_on {
+                p { "Mute the microphone to manage downloads." }
+            }
+            if !npu {
+                button {
+                    class: "btn",
+                    disabled: locked,
+                    onclick: move |_| bridge::send_body(ClientBody::AssistantSpeechPack { npu: false, remove: cpu }),
+                    if cpu { "Remove English speech" } else { "Download English · 464 MB" }
+                }
+            }
+            if cpu {
+                p { "Optional Qualcomm acceleration. Mesa uses the CPU if the NPU cannot start." }
+                button {
+                    class: "btn",
+                    disabled: locked,
+                    onclick: move |_| bridge::send_body(ClientBody::AssistantSpeechPack { npu: true, remove: npu }),
+                    if npu { "Remove NPU acceleration" } else { "Download NPU pack · 473 MB" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn Preferences(app: Signal<AppModel>) -> Element {
     let model = app.read();
     let state = &model.assistant;
     let settings = &state.settings;
     let providers = settings.disclosed_providers.join(", ");
     rsx! {
+        if settings.backend == AssistantBackendKind::Planner {
+            EnglishSpeech { app }
+        }
         Group {
             VoiceSwitch { app }
             if !state.status.running {

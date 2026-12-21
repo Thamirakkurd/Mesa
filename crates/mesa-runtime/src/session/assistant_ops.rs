@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::assistant::control::{Playback, Task};
 use crate::assistant::frame_ring::FrameRing;
 use crate::assistant::voice::VoiceCapture;
 use crate::assistant::{ASSISTANT_TASK_CAPACITY, MAX_RECENT_TRANSCRIPT};
@@ -143,7 +144,8 @@ pub struct AssistantRun {
     pub capture_cancel: Option<CancellationToken>,
     pub capture_handle: Option<JoinHandle<()>>,
     pub planner_handle: Option<JoinHandle<()>>,
-    pub task_tx: Option<mpsc::Sender<String>>,
+    pub task_tx: Option<mpsc::Sender<Task>>,
+    pub playback: Playback,
     pub ring: FrameRing,
     pub live: Option<crate::assistant::live::session::LiveSession>,
     pub pending_confirm: Option<PendingConfirm>,
@@ -169,6 +171,7 @@ impl AssistantRun {
             backend,
             frozen_provider_id: String::new(),
             frozen_model_id: String::new(),
+            playback: Playback::new(&cancel),
             cancel,
             capture_cancel: None,
             capture_handle: None,
@@ -218,6 +221,9 @@ pub struct AssistantActor {
     /// AudioRecord stays warm across turns and resumes Listening automatically
     /// after each task / TTS reply until muted or stopped.
     pub voice_continuous: bool,
+    pub speech: Option<crate::assistant::speech::Microphone>,
+    pub speech_busy: bool,
+    pub speech_note: String,
     /// Android TTS is currently speaking a Planner reply; continuous listening
     /// waits for `tts_done` (or timeout) so the mic never hears itself.
     pub tts_speaking: bool,
@@ -286,16 +292,13 @@ impl AssistantActor {
             input_enabled: running
                 && !self.denial_latch
                 && self.pending_confirm.is_none()
-                && !matches!(
-                    self.state,
-                    AssistantLifecycleState::Starting | AssistantLifecycleState::Paused
-                ),
+                && self.state != AssistantLifecycleState::Starting,
             confirm_id: self.pending_confirm.as_ref().map(|p| p.confirm_id.clone()),
         }
     }
 
     /// Create a fresh task channel for the active run and return its receiver.
-    pub fn attach_task_channel(&mut self) -> Option<mpsc::Receiver<String>> {
+    pub fn attach_task_channel(&mut self) -> Option<mpsc::Receiver<Task>> {
         let run = self.active_run.as_mut()?;
         let (tx, rx) = mpsc::channel(ASSISTANT_TASK_CAPACITY);
         run.task_tx = Some(tx);
@@ -317,7 +320,8 @@ impl AssistantActor {
         let Some(tx) = run.task_tx.as_ref() else {
             return Err("Assistant task queue is unavailable");
         };
-        tx.try_send(trimmed.to_owned()).map_err(|err| match err {
+        tx.try_send(run.playback.queued(trimmed.to_owned()))
+            .map_err(|err| match err {
             mpsc::error::TrySendError::Full(_) => {
                 "Task queue is full; wait for the current task to finish"
             }
@@ -405,6 +409,7 @@ impl AssistantActor {
         self.active_cancel = Some(cancel.clone());
         self.denial_latch = false;
         self.mic = false;
+        self.speech = None;
         self.voice_continuous = false;
         self.tts_speaking = false;
         self.capture = None;
@@ -472,6 +477,7 @@ impl AssistantActor {
             let _ = pending.reply.send(false);
         }
         self.mic = false;
+        self.speech = None;
         self.voice_continuous = false;
         self.tts_speaking = false;
         self.capture = None;
@@ -550,7 +556,8 @@ impl AssistantActor {
         let approved = pending.reply.send(approved).is_ok() && approved;
         if !approved {
             self.denial_latch = true;
-            self.voice_continuous = false;
+            self.speech = None;
+        self.voice_continuous = false;
             self.tts_speaking = false;
             self.mic = false;
             self.capture = None;
@@ -575,7 +582,7 @@ impl AssistantActor {
 
     /// Whether the microphone is actually recording right now.
     pub fn is_recording(&self) -> bool {
-        self.mic && self.capture.is_some()
+        self.mic && (self.speech.is_some() || self.capture.is_some())
     }
 
     /// Start a push-to-talk recording. Returns the capture that is now open.
@@ -611,7 +618,9 @@ impl AssistantActor {
         {
             return false;
         }
-        self.capture = Some(VoiceCapture::default());
+        if self.speech.is_none() {
+            self.capture = Some(VoiceCapture::default());
+        }
         self.mic = true;
         self.transition(
             AssistantLifecycleState::Listening,

@@ -193,6 +193,10 @@ pub fn host_models_dir(launcher: Option<&ShellLauncher>, data_dir: &Path) -> Pat
 
 static WORKER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+pub(crate) fn speech_binary() -> Option<PathBuf> {
+    WORKER.get().map(|p| p.with_file_name("libmesa_speech.so"))
+}
+
 pub fn set_native_dir(path: &Path) {
     let _ = WORKER.set(path.join("libmesa_compute.so"));
 }

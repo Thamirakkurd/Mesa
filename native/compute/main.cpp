@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <poll.h>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
@@ -26,14 +27,19 @@ static void write_frame(FILE * out, const std::string & text) {
 }
 
 static void chat(server_routes & routes, std::string body, FILE * out) {
-    const std::function<bool()> stopped = [] { return false; };
+    // One outstanding request per pipe. The only allowed early input is
+    // the cancellation marker, consumed by the outer framing loop.
+    const std::function<bool()> stopped = [] {
+        pollfd wake{STDIN_FILENO, POLLIN, 0};
+        return poll(&wake, 1, 0) > 0;
+    };
     server_http_req request{{}, {}, "/v1/chat/completions", "", std::move(body), {}, stopped};
     auto response = routes.post_chat_completions(request);
     if (!response->is_stream() || response->status != 200) {
         write_frame(out, "error " + response->data);
     } else {
         bool more = true;
-        while (more) {
+        while (more && !stopped()) {
             std::string chunk;
             more = response->next(chunk);
             if (!chunk.empty()) write_frame(out, chunk);
@@ -59,7 +65,10 @@ int main(int argc, char ** argv) {
     write_frame(out, gpu ? "GPU + CPU" : "CPU");
     std::thread inference([&context] { context.start_loop(); });
     uint32_t size;
-    while (fread(&size, sizeof(size), 1, stdin) == 1 && size && size <= max_frame) {
+    setvbuf(stdin, nullptr, _IONBF, 0);
+    while (fread(&size, sizeof(size), 1, stdin) == 1 && size) {
+        if (size == UINT32_MAX) continue;
+        if (size > max_frame) break;
         std::string body(size, '\0');
         if (fread(body.data(), 1, size, stdin) != size) break;
         try {

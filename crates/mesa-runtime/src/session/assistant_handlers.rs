@@ -68,6 +68,9 @@ impl super::Session {
             ClientBody::AssistantSendText { text } => {
                 self.send_assistant_text(text).await;
             }
+            ClientBody::AssistantSpeechPack { npu, remove } => {
+                self.change_speech_pack(npu, remove).await;
+            }
             ClientBody::AssistantToggleMic => {
                 self.toggle_assistant_mic().await;
             }
@@ -97,6 +100,33 @@ impl super::Session {
             }
             _ => log::warn!("assistant handler received a non-assistant command"),
         }
+    }
+
+    async fn emit_speech_pack(&self) {
+        let data = self.shared.data_dir();
+        self.emit(DaemonBody::AssistantSpeech {
+            installed: crate::assistant::packs::installed(data, false),
+            accelerated: crate::assistant::packs::installed(data, true),
+            busy: self.assistant.speech_busy,
+            note: self.assistant.speech_note.clone(),
+        })
+        .await;
+    }
+
+    async fn change_speech_pack(&mut self, npu: bool, remove: bool) {
+        if self.assistant.speech_busy || self.assistant.voice_continuous {
+            return;
+        }
+        let data = self.shared.data_dir().to_path_buf();
+        self.assistant.speech_busy = true;
+        self.assistant.speech_note = if remove { "Removing…" } else { "Connecting…" }.into();
+        self.emit_speech_pack().await;
+        let tx = self.assistant_worker_tx.clone();
+        tokio::spawn(async move {
+            let result = crate::assistant::packs::change(data, npu, remove, tx.clone()).await;
+            let note = result.unwrap_or_else(|e| e);
+            let _ = tx.send(AssistantWorkerEvent::Pack { busy: false, note }).await;
+        });
     }
 
     /// Load persisted settings once on cold start.
@@ -158,6 +188,7 @@ impl super::Session {
     /// Replay active status, retained Recent entries and any pending confirm card
     /// after a renderer reattach.
     pub(super) async fn replay_assistant_state(&self) {
+        self.emit_speech_pack().await;
         for entry in self.assistant.recent_entries() {
             self.emit(DaemonBody::AssistantTranscript {
                 role: entry.role,
@@ -179,12 +210,50 @@ impl super::Session {
     /// Events belonging to a stopped or replaced run are discarded immediately.
     pub(super) async fn on_assistant_worker_event(&mut self, event: AssistantWorkerEvent) {
         let active_id = self.assistant.active_run_id();
+        if let AssistantWorkerEvent::Pack { busy, note } = event {
+            self.assistant.speech_busy = busy;
+            self.assistant.speech_note = note;
+            self.emit_speech_pack().await;
+            return;
+        }
+        let event = match event {
+            AssistantWorkerEvent::Scoped { epoch, event } if !epoch.is_cancelled() => *event,
+            AssistantWorkerEvent::Scoped { .. } => return,
+            other => other,
+        };
         let ev_run = event.run_id();
         if ev_run != active_id || active_id == 0 {
             log::debug!("ignoring stale assistant worker event run={ev_run} active={active_id}");
             return;
         }
         match event {
+            AssistantWorkerEvent::Scoped { .. } | AssistantWorkerEvent::Pack { .. } => {}
+            AssistantWorkerEvent::SpeechStatus { text, .. } => {
+                self.assistant.speech_note = text;
+                self.emit_speech_pack().await;
+            }
+            AssistantWorkerEvent::SpeechText { text, done, .. } => {
+                if !self.assistant.voice_continuous || self.assistant.denial_latch {
+                    return;
+                }
+                // A partial can only update the preview. It cannot authorize a tap.
+                self.emit(DaemonBody::AssistantTranscript {
+                    role: "user".into(),
+                    text: if done { String::new() } else { text.clone() },
+                    final_turn: false,
+                })
+                .await;
+                if done && !text.is_empty() {
+                    let steering = crate::assistant::control::parse(&text);
+                    if self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking {
+                        // No voice approvals and no commands from our own speaker.
+                        if steering != Some(crate::assistant::control::Control::Stop) {
+                            return;
+                        }
+                    }
+                    self.send_assistant_text(text).await;
+                }
+            }
             AssistantWorkerEvent::Initialized { .. } => {
                 if self.assistant.is_running() {
                     let target = if self.assistant.is_recording() {
@@ -202,6 +271,9 @@ impl super::Session {
             AssistantWorkerEvent::TaskStarted { task_id, .. } => {
                 if let Some(run) = self.assistant.active_run.as_mut() {
                     run.task_id = task_id;
+                    if *run.playback.paused.borrow() {
+                        return;
+                    }
                 }
                 self.assistant.transition(
                     AssistantLifecycleState::Thinking,
@@ -274,6 +346,9 @@ impl super::Session {
                 keeps_ready,
                 ..
             } => {
+                if self.assistant.active_run.as_ref().is_some_and(|r| *r.playback.paused.borrow()) {
+                    return;
+                }
                 let err_opt = (!error.trim().is_empty()).then_some(error);
                 if keeps_ready && !self.assistant.denial_latch {
                     if self.assistant.voice_continuous {
@@ -305,7 +380,8 @@ impl super::Session {
                         self.emit_assistant_status().await;
                     }
                 } else if label == "Paused" || self.assistant.denial_latch {
-                    self.assistant.voice_continuous = false;
+                    self.assistant.speech = None;
+                self.assistant.voice_continuous = false;
                     self.assistant.tts_speaking = false;
                     let _ = self
                         .shared
@@ -383,7 +459,8 @@ impl super::Session {
                     self.resume_continuous_voice_listening().await;
                 } else {
                     if self.assistant.voice_continuous {
-                        self.assistant.voice_continuous = false;
+                        self.assistant.speech = None;
+                self.assistant.voice_continuous = false;
                         let _ = self
                             .shared
                             .transport
@@ -419,6 +496,9 @@ impl super::Session {
     /// Re-open utterance capture and set dock/sheet status to `Listening` when
     /// continuous Skydive voice mode is active.
     pub(super) async fn resume_continuous_voice_listening(&mut self) {
+        if self.assistant.active_run.as_ref().is_some_and(|r| *r.playback.paused.borrow()) {
+            return;
+        }
         if self.assistant.resume_continuous_listening() {
             let _ = self
                 .shared
@@ -587,6 +667,7 @@ impl super::Session {
             run.frozen_provider_id = provider_id;
             run.frozen_model_id = model_id;
         }
+        self.assistant.last_task.clone_from(&prompt);
         let initial_task = (!prompt.is_empty()).then_some(prompt);
         match self.planner_model(cancel.clone()).await {
             Ok((model, width, height)) => {
@@ -606,6 +687,10 @@ impl super::Session {
                     .await;
                     return;
                 };
+                let Some(run) = self.assistant.active_run.as_ref() else {
+                    return;
+                };
+                let playback = run.playback.clone();
                 self.start_capture_loop();
                 self.show_assistant_dock().await;
                 let has_initial = initial_task.is_some();
@@ -631,6 +716,7 @@ impl super::Session {
                     },
                     ring,
                     task_rx,
+                    playback,
                     worker_tx: self.assistant_worker_tx.clone(),
                     confirmations: self.assistant.settings.confirmations,
                     supports_vision,
@@ -1195,9 +1281,70 @@ impl super::Session {
     }
 
     /// Feed typed text to the running assistant (Planner queue or Live session).
+    /// Handle controls before any provider, saved workflow or pending task.
+    async fn steer_planner(&mut self, text: &str) -> bool {
+        use crate::assistant::control::{parse, Control};
+        let Some(command) = parse(text) else {
+            return false;
+        };
+        if command == Control::Stop {
+            self.apply_user_stop().await;
+            return true;
+        }
+        if self.assistant.pending_confirm.is_some() || self.assistant.denial_latch {
+            return true;
+        }
+        let Some(run) = self.assistant.active_run.as_mut() else {
+            return false;
+        };
+        let (state, notice) = match command {
+            Control::Pause => {
+                run.playback.paused.send_replace(true);
+                (AssistantLifecycleState::Paused, "Paused. Say “continue” to resume.")
+            }
+            Control::Resume if *run.playback.paused.borrow() => {
+                run.playback.paused.send_replace(false);
+                (AssistantLifecycleState::Ready, "Resumed")
+            }
+            Control::Faster => {
+                run.playback.accelerate();
+                (self.assistant.state, "Faster actions for this session")
+            }
+            Control::Correct => {
+                run.playback.replace(&run.cancel);
+                self.assistant.tts_speaking = false;
+                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+                return false;
+            }
+            _ => return false,
+        };
+        self.assistant.tts_speaking = false;
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.assistant.transition(state, Some(String::new()), None);
+        self.emit_assistant_transcript("system", notice.to_owned(), true).await;
+        self.emit_assistant_status().await;
+        true
+    }
+
     pub(super) async fn send_assistant_text(&mut self, text: String) {
         let text = text.trim().to_owned();
         if text.is_empty() {
+            return;
+        }
+        let planner = self.assistant.is_running()
+            && self.assistant.settings.backend == AssistantBackendKind::Planner;
+        if planner && self.steer_planner(&text).await {
+            return;
+        }
+        if planner
+            && self.assistant.active_run.as_ref().is_some_and(|r| *r.playback.paused.borrow())
+        {
+            self.emit_assistant_transcript(
+                "system",
+                "Say “continue” or begin a correction with “actually”.".to_owned(),
+                true,
+            )
+            .await;
             return;
         }
         // 1. Explicit "remember this workflow [as <name>]" — strictly opt-in!
@@ -1228,6 +1375,17 @@ impl super::Session {
         }
         // Track the user request so an explicit later "remember this workflow"
         // captures a clean semantic step trace (never auto-saved).
+        let correction = planner
+            && crate::assistant::control::parse(&text)
+                == Some(crate::assistant::control::Control::Correct);
+        let task = if correction && !self.assistant.last_task.is_empty() {
+            let earlier: String = self.assistant.last_task.chars().take(400).collect();
+            format!(
+                "Previous request (context only): {earlier}\nReplacement: {text}\nUse the current screen. Do not repeat completed actions."
+            )
+        } else {
+            text.clone()
+        };
         self.assistant.last_task = text.clone();
         self.assistant.last_trace.clear();
         if let Some(instant) = mesa_core::assistant::match_instant(&text, false) {
@@ -1263,7 +1421,7 @@ impl super::Session {
             self.emit_assistant_transcript("user", text, true).await;
             return;
         }
-        if let Err(err) = self.assistant.enqueue_task(text.clone()) {
+        if let Err(err) = self.assistant.enqueue_task(task) {
             self.assistant.status.error = err.to_owned();
             self.emit_assistant_status().await;
             self.emit(DaemonBody::Notice(Notice {
@@ -1479,7 +1637,23 @@ impl super::Session {
             "started" => {
                 if self.assistant.settings.backend == AssistantBackendKind::Planner {
                     self.assistant.voice_continuous = true;
-                    self.assistant.start_recording();
+                    let data = self.shared.data_dir().to_path_buf();
+                    if crate::assistant::packs::installed(&data, false) {
+                        if let Some(run) = self.assistant.active_run.as_ref() {
+                            let mic = crate::assistant::speech::Microphone::open(
+                                data,
+                                run.run_id,
+                                self.assistant_worker_tx.clone(),
+                                &run.cancel,
+                            );
+                            self.assistant.mic = true;
+                            self.assistant.speech = Some(mic);
+                            self.assistant.speech_note = "Loading English speech…".into();
+                            self.emit_speech_pack().await;
+                        }
+                    } else {
+                        self.assistant.start_recording();
+                    }
                 } else {
                     self.assistant.mic = true;
                 }
@@ -1511,6 +1685,7 @@ impl super::Session {
             }
             "stopped" => {
                 self.assistant.mic = false;
+                self.assistant.speech = None;
                 self.assistant.voice_continuous = false;
                 let _ = self
                     .shared
@@ -1523,6 +1698,7 @@ impl super::Session {
                 self.emit_assistant_status().await;
             }
             "permission_denied" | "promotion_failed" | "init_failed" | "read_failed" => {
+                self.assistant.speech = None;
                 self.assistant.voice_continuous = false;
                 self.assistant.tts_speaking = false;
                 self.assistant.finish_recording();
@@ -1554,6 +1730,13 @@ impl super::Session {
     /// Microphone audio from the host shim.
     pub(super) async fn on_assistant_audio(&mut self, pcm: Vec<u8>) {
         if !self.assistant.is_running() {
+            return;
+        }
+        if let Some(mic) = self.assistant.speech.as_ref() {
+            if !mic.feed(pcm) {
+                self.stop_planner_voice().await;
+                self.report_voice_error("Speech could not keep up. Please restart the mic.").await;
+            }
             return;
         }
         if self.assistant.is_recording() {

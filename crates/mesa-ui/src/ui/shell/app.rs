@@ -543,6 +543,18 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             input_enabled,
             confirm_id.as_deref(),
         ),
+        DaemonBody::AssistantSpeech {
+            installed,
+            accelerated,
+            busy,
+            note,
+        } => {
+            let mut app = stores.app.write();
+            app.assistant.speech_installed = installed;
+            app.assistant.speech_npu = accelerated;
+            app.assistant.speech_busy = busy;
+            app.assistant.speech_note = note;
+        }
         DaemonBody::AssistantTranscript {
             role,
             text,

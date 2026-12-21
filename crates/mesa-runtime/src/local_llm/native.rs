@@ -1,6 +1,6 @@
 //! Android-native inference. One model is kept warm. Each turn owns the pipe
-//! until its end marker. Cancelling a partially read turn retires the worker,
-//! so its unconsumed bytes can never become another conversation's reply.
+//! through its end marker. On interruption a separate task drains to that
+//! boundary under the same exclusive lease, or retires the worker on failure.
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use mesa_core::now_ms;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard as Lease};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, OwnedMutexGuard as Lease};
 use tokio_util::sync::CancellationToken;
 
 use super::server::{rss_mb_for_pid, take_utf8_text, trim_tail};
@@ -39,7 +39,7 @@ struct Worker {
     config: EnsureRequest,
     process: Child,
     input: ChildStdin,
-    output: ChildStdout,
+    output: mpsc::Receiver<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -54,7 +54,7 @@ struct Status {
 
 #[derive(Default)]
 pub struct LocalLlmService {
-    worker: AsyncMutex<Option<Worker>>,
+    worker: Arc<AsyncMutex<Option<Worker>>>,
     pub(crate) download: Arc<AsyncMutex<()>>,
     status: Mutex<Status>,
 }
@@ -210,18 +210,28 @@ async fn start(config: &EnsureRequest, safe: bool) -> Result<(Worker, String), S
             return Err(format!("Native engine exited ({status})\n{}", tail.trim()));
         }
     };
+    // recv() is cancel safe. Keep the frame header and body together even
+    // if an interrupt lands halfway through read_exact.
+    let (tx, frames) = mpsc::channel(4);
+    tokio::spawn(async move {
+        while let Ok(frame) = read_frame(&mut output).await {
+            if tx.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
     let worker = Worker {
         config: config.clone(),
         process,
         input,
-        output,
+        output: frames,
     };
     Ok((worker, backend))
 }
 
 impl LocalLlmEnsure {
-    async fn acquire(&self) -> Result<Lease<'_, Option<Worker>>, String> {
-        let mut guard = self.service.worker.lock().await;
+    async fn acquire(&self) -> Result<Lease<Option<Worker>>, String> {
+        let mut guard = self.service.worker.clone().lock_owned().await;
         if let Some(worker) = guard.as_mut() {
             if worker.config == self.request && matches!(worker.process.try_wait(), Ok(None)) {
                 self.service.touch();
@@ -279,7 +289,8 @@ impl LocalLlmEnsure {
         }
         let guard = self.acquire().await?;
         let mut stream = NativeStream {
-            guard,
+            guard: Some(guard),
+            submitted: false,
             service: &self.service,
             stop: self.service.status().stop.clone(),
             completed: false,
@@ -290,6 +301,7 @@ impl LocalLlmEnsure {
             .await
             .map_err(io_error)?;
         input.write_all(&payload).await.map_err(io_error)?;
+        stream.submitted = true;
         Ok(stream)
     }
 }
@@ -299,8 +311,9 @@ fn io_error(error: std::io::Error) -> String {
 }
 
 pub struct NativeStream<'a> {
-    guard: Lease<'a, Option<Worker>>,
-    service: &'a LocalLlmService,
+    guard: Option<Lease<Option<Worker>>>,
+    submitted: bool,
+    service: &'a Arc<LocalLlmService>,
     stop: CancellationToken,
     completed: bool,
 }
@@ -308,18 +321,45 @@ pub struct NativeStream<'a> {
 impl NativeStream<'_> {
     fn worker(&mut self) -> Result<&mut Worker, String> {
         self.guard
-            .as_mut()
+            .as_deref_mut()
+            .and_then(Option::as_mut)
             .ok_or_else(|| "Engine stopped".to_owned())
     }
 }
 
 impl Drop for NativeStream<'_> {
     fn drop(&mut self) {
-        if !self.completed {
-            // A partially written request or unread response invalidates the pipe.
-            self.guard.take();
-            self.service.offline("");
+        if self.completed {
+            return;
         }
+        let Some(mut lease) = self.guard.take() else {
+            return;
+        };
+        if !self.submitted || self.stop.is_cancelled() {
+            lease.take();
+            self.service.offline("");
+            return;
+        }
+        let service = self.service.clone();
+        tokio::spawn(async move {
+            let drain = async {
+                let worker = lease.as_mut()?;
+                worker.input.write_u32_le(u32::MAX).await.ok()?;
+                while let Some(frame) = worker.output.recv().await {
+                    if frame.is_empty() {
+                        return Some(());
+                    }
+                }
+                None
+            };
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(2), drain).await,
+                Ok(Some(()))
+            ) {
+                lease.take();
+                service.offline("");
+            }
+        });
     }
 }
 
@@ -341,7 +381,7 @@ impl<S: ChunkSource + Send> ChunkSource for ProviderStream<'_, S> {
         let reader = &mut stream.worker()?.output;
         let frame = tokio::select! {
             _ = stop.cancelled() => return Err("Local model stopped".to_owned()),
-            frame = read_frame(reader) => frame.map_err(|e| format!("Local engine stopped: {e}"))?,
+            frame = reader.recv() => frame.ok_or("Local engine stopped")?,
         };
         if frame.is_empty() {
             stream.completed = true;
@@ -354,7 +394,7 @@ impl<S: ChunkSource + Send> ChunkSource for ProviderStream<'_, S> {
             );
         }
         if frame.as_slice() == b"data: [DONE]\n\n" {
-            if !read_frame(reader).await?.is_empty() {
+            if !reader.recv().await.ok_or("Missing local stream terminator")?.is_empty() {
                 return Err("Invalid local stream terminator".to_owned());
             }
             stream.completed = true;

@@ -731,6 +731,11 @@ pub enum ClientBody {
     SetLocalCpuOnly {
         enabled: bool,
     },
+    /// Manage the built-in, pinned local English recognizer.
+    AssistantSpeechPack {
+        npu: bool,
+        remove: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -936,6 +941,12 @@ pub enum DaemonBody {
         voice_on: bool,
         input_enabled: bool,
         confirm_id: Option<String>,
+    },
+    AssistantSpeech {
+        installed: bool,
+        accelerated: bool,
+        busy: bool,
+        note: String,
     },
 }
 

@@ -13,13 +13,19 @@ def frame(pipe):
     return data
 
 
-def chat(worker, prompt):
+def chat(worker, prompt, interrupt=False):
     body = json.dumps({
         "model": "fixture.gguf", "stream": True, "max_tokens": 8,
         "messages": [{"role": "user", "content": prompt}],
     }).encode()
     worker.stdin.write(struct.pack("<I", len(body)) + body)
     worker.stdin.flush()
+    if interrupt:
+        worker.stdin.write(struct.pack("<I", 0xffffffff))
+        worker.stdin.flush()
+        while frame(worker.stdout):
+            pass
+        return
     chunks = []
     while data := frame(worker.stdout):
         assert not data.startswith(b"error "), data[:300]
@@ -36,6 +42,7 @@ with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     try:
         assert frame(process.stdout) == b"CPU"
         chat(process, "A little bird")
+        chat(process, "Interrupt me", interrupt=True)
         chat(process, "A day at the beach")
         process.stdin.close()
         assert process.wait(timeout=10) == 0

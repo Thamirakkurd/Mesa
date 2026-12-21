@@ -96,9 +96,7 @@ impl ProviderPlannerModel {
             apply_gateway_headers(&mut spec, &request);
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
-            if local {
-                spec.body["max_tokens"] = serde_json::json!(160);
-            }
+            super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
             let mut source = if local {
                 let engine = self
                     .local_llm
@@ -436,6 +434,9 @@ impl PlannerModel for CliPlannerModel {
             self.check_available().await?;
             let (tx, mut rx) = unbounded_channel();
             let token = self.cancel.child_token();
+            // A correction drops this future while the CLI may still be running.
+            // Propagate that drop to its process group, not just the stream reader.
+            let _guard = token.clone().drop_guard();
             let resume = self.current_resume_id();
             let run = HarnessRun {
                 id: self.id,
@@ -458,10 +459,11 @@ impl PlannerModel for CliPlannerModel {
                 chat_session_id: "assistant".to_owned(),
                 source_label: format!("Assistant · {}", self.label()),
                 plan_mode: true,
-                effort: None,
+                effort: (self.id == HarnessId::Claude).then(|| "low".to_owned()),
                 pilot: self.pilot.clone(),
             };
             let handle = tokio::spawn(harness::run(run));
+            let mut next_session = None;
             let mut answer = String::new();
             let mut failure: Option<String> = None;
             loop {
@@ -469,7 +471,7 @@ impl PlannerModel for CliPlannerModel {
                 match next {
                     Ok(Some(event)) => match event.kind {
                         GenEventKind::CliSession(id) => {
-                            self.remember_session_id(id);
+                            next_session = Some(id);
                         }
                         GenEventKind::Delta { text, .. } => {
                             answer.push_str(&text);
@@ -499,6 +501,9 @@ impl PlannerModel for CliPlannerModel {
             }
             if answer.trim().is_empty() {
                 return Err(format!("{} returned no answer.", self.label()));
+            }
+            if let Some(id) = next_session {
+                self.remember_session_id(id);
             }
             Ok(())
         })

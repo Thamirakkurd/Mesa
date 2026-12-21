@@ -126,6 +126,10 @@ impl Session {
     /// `RECORD_AUDIO` permission surfaces as a notice plus `Mic permission
     /// needed` on the dock, never as a false `Listening`.
     async fn start_planner_voice(&mut self) {
+        if self.assistant.speech_busy {
+            self.report_voice_error("English speech is installing. Retry when ready.").await;
+            return;
+        }
         if !self.assistant.is_running() {
             let mode = self.assistant.settings.mode;
             let backend = self.assistant.settings.backend;
@@ -147,6 +151,7 @@ impl Session {
 
     /// Mute continuous voice listening and close the microphone.
     pub(super) async fn stop_planner_voice(&mut self) {
+        self.assistant.speech = None;
         self.assistant.voice_continuous = false;
         self.assistant.tts_speaking = false;
         let _ = self.shared.transport.host_request("assistant_tts_stop", "");

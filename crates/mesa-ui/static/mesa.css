@@ -7458,6 +7458,26 @@ button:not(.kit-row):not(.tab):active {
   border-inline-start: 3px solid var(--danger);
 }
 
+.assistant-hearing {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--sage-soft);
+  border-inline-start: 3px solid var(--sage-deep);
+  font: var(--t-sub);
+  overflow-wrap: anywhere;
+}
+
+.assistant-hearing strong {
+  font: 700 15px/1.3 var(--font-sans);
+  color: var(--emphasis);
+}
+
+.assistant-hearing .btn {
+  min-height: 48px;
+  white-space: normal;
+}
+
 .assistant-disclosure,
 .assistant-review {
   display: grid;
