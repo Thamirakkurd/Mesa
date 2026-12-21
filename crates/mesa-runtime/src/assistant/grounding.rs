@@ -12,7 +12,6 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
@@ -20,7 +19,6 @@ use mesa_core::MessageRole;
 use tokio_util::sync::CancellationToken;
 
 use crate::assistant::frame_ring::ScreenFrame;
-use crate::attachments::{AttachmentKind, StagedAttachment};
 use crate::provider::{apply_gateway_headers, ChatTurn, GenerationRequest, ProviderAdapter};
 
 /// How long a single grounding call may take before it is abandoned.
@@ -83,9 +81,7 @@ impl ProviderGroundingClient {
     /// The adapters take no per-request token budget, so the answer stays tiny
     /// by construction: the prompt asks for one number or one point, the
     /// parsers accept only the first such token, and [`GROUNDING_TIMEOUT`]
-    /// bounds a chatty model. A frame is written to a scratch file because
-    /// attachments carry a `local_path`; the adapter inlines the bytes while
-    /// building the request, so the file is removed again immediately after.
+    /// bounds a chatty model. Screenshots are encoded in memory.
     async fn complete(
         &self,
         prompt: String,
@@ -98,15 +94,10 @@ impl ProviderGroundingClient {
         request.attachments = Vec::new();
         // No tools: the answer is one number or one point.
         request.tool_set = None;
-        let scratch = match frame_jpeg {
-            Some(bytes) => Some(stage_frame(bytes, &mut request)?),
-            None => None,
-        };
-        let built = self.adapter.build_request(&request);
-        if let Some(path) = scratch {
-            let _ = std::fs::remove_file(path);
-        }
-        let mut spec = built.map_err(|err| format!("grounding request rejected: {err}"))?;
+        let mut spec = self
+            .adapter
+            .build_request_with_screen(&request, frame_jpeg.as_deref())
+            .map_err(|err| format!("grounding request rejected: {err}"))?;
         apply_gateway_headers(&mut spec, &request);
         let work = collect_answer(&self.client, spec, self.adapter.parser(), cancel.clone());
         tokio::select! {
@@ -118,34 +109,6 @@ impl ProviderGroundingClient {
             },
         }
     }
-}
-
-/// Counter keeping scratch frame names unique within the process.
-static FRAME_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Write the frame to a scratch file and attach it; returns that path.
-pub(crate) fn stage_frame(
-    jpeg: Vec<u8>,
-    request: &mut GenerationRequest,
-) -> Result<std::path::PathBuf, String> {
-    let name = format!(
-        "mesa-grounding-{}-{}.jpg",
-        std::process::id(),
-        FRAME_SEQ.fetch_add(1, Ordering::Relaxed)
-    );
-    let path = std::env::temp_dir().join(name);
-    std::fs::write(&path, &jpeg).map_err(|err| format!("cannot stage frame: {err}"))?;
-    request.attachments.push(StagedAttachment {
-        id: "grounding-frame".to_owned(),
-        name: "frame.jpg".to_owned(),
-        mime: "image/jpeg".to_owned(),
-        size_bytes: u64::try_from(jpeg.len()).unwrap_or(u64::MAX),
-        guest_path: String::new(),
-        local_path: path.to_string_lossy().into_owned(),
-        thumbnail: String::new(),
-        kind: AttachmentKind::Screenshot,
-    });
-    Ok(path)
 }
 
 /// Execute one grounding request and concatenate its text deltas.

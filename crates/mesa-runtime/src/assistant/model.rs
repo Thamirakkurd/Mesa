@@ -72,40 +72,26 @@ impl ProviderPlannerModel {
         Box::pin(async move {
             let mut request = self.request.clone();
             let local = crate::provider::is_local_provider(&request.provider_id);
-            // Local pixels never touch a staging file, provider key or HTTP client.
-            let (native_frame, remote_frame) = if local { (frame, None) } else { (None, frame) };
-            let staged_path = match remote_frame {
-                Some(f) => Some(crate::assistant::grounding::stage_frame(
-                    f.jpeg,
-                    &mut request,
-                )?),
-                None => None,
-            };
-            request.turns.extend(turns);
-            let spec_result = self
-                .adapter
-                .build_request(&request)
-                .map_err(|err| format!("planner request rejected: {err}"));
-            // Remove the staged screenshot immediately after encoding the body,
-            // whether building succeeded or failed.
-            if let Some(path) = staged_path {
-                let _ = std::fs::remove_file(path);
+            if local
+                && frame.is_some()
+                && self
+                    .local_llm
+                    .as_ref()
+                    .is_none_or(|engine| engine.request.projector.is_none())
+            {
+                return Err("Local image input requires a vision projector".into());
             }
-            let mut spec = spec_result?;
+            request.turns.extend(turns);
+            let jpeg = frame.as_ref().map(|f| f.jpeg.as_slice());
+            let mut spec = self
+                .adapter
+                .build_request_with_screen(&request, jpeg)
+                .map_err(|err| format!("planner request rejected: {err}"))?;
+            drop(frame);
             apply_gateway_headers(&mut spec, &request);
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
             let mut tuned = super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
-            if let Some(frame) = native_frame {
-                if self
-                    .local_llm
-                    .as_ref()
-                    .is_none_or(|engine| engine.request.projector.is_none())
-                {
-                    return Err("Local image input requires a vision projector".into());
-                }
-                attach_local_image(&mut spec.body, &frame.jpeg)?;
-            }
             let mut source = if local {
                 let engine = self
                     .local_llm
@@ -170,24 +156,6 @@ impl ProviderPlannerModel {
             }
         })
     }
-}
-
-/// Keep the image on the final user turn of the private llama.cpp request.
-fn attach_local_image(body: &mut serde_json::Value, jpeg: &[u8]) -> Result<(), String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let last = body["messages"]
-        .as_array_mut()
-        .and_then(|messages| messages.last_mut())
-        .filter(|message| message["role"] == "user")
-        .ok_or("Missing local screen prompt")?;
-    let text = last["content"].as_str().ok_or("Invalid screen prompt")?;
-    let url = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
-    let content = serde_json::json!([
-        {"type": "text", "text": text},
-        {"type": "image_url", "image_url": {"url": url}}
-    ]);
-    last["content"] = content;
-    Ok(())
 }
 
 /// Extract a bounded, secret-redacted diagnostic message from a non-2xx body.
@@ -598,20 +566,6 @@ mod tests {
     use crate::provider::is_local_provider;
     use crate::shell::ShellLauncher;
     use mesa_proto::HarnessId;
-
-    #[test]
-    fn local_screen_is_attached_only_to_the_current_question() {
-        let mut body = serde_json::json!({"messages": [
-            {"role":"system", "content":"rules"},
-            {"role":"user", "content":"current"}
-        ]});
-        super::attach_local_image(&mut body, b"ABC").unwrap();
-        assert_eq!(body["messages"][0]["content"], "rules");
-        let parts = &body["messages"][1]["content"];
-        assert_eq!(parts[0]["text"], "current");
-        assert_eq!(parts[1]["image_url"]["url"], "data:image/jpeg;base64,QUJD");
-        assert!(super::attach_local_image(&mut body, b"ABC").is_err());
-    }
 
     #[test]
     fn cli_harness_providers_route_to_their_harness() {

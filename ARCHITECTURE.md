@@ -874,7 +874,7 @@ text is historical.
   the pinned ARM64 engine and each curated Piper or Kokoro archive before
   extraction. Version 1.12.23 includes the Piper phonemizer. A replacement
   must synthesize speech with the bundled voice data before upgrading.
-- **Local GGUF.** Rust supervises one Android-native ARM64 worker, compiled
+- **Local GGUF.** Rust supervises an Android-native ARM64 worker, compiled
   from a pinned llama.cpp core and shipped as a stripped PIE in the signed
   APK. The provider adapter builds the chat body. Rust sends it over private
   length-prefixed pipes and feeds streamed events to the normal parser. The
@@ -891,9 +891,25 @@ text is historical.
   worker to prevent stale output entering another chat. Auto attempts OpenCL when
   available, then retries startup on the CPU with accelerated attention
   disabled. CPU only skips the driver. Both paths warm the model. A crash
-  in native code terminates the worker independently of the UI. The local
-  planner uses text, with no image projector. Direct commands can run
-  before model initialization and use the existing action permissions.
+  in native code terminates the worker independently of the UI. Direct
+  commands can run before model initialization and use the existing action
+  permissions.
+- **Assistant screen input.** A run owns its frame buffer. Shizuku polls
+  roughly once a second, with a shorter delay after actions. Android Screen
+  share needs fresh consent and forwards at most two JPEGs per second.
+  Ending the projection stops its run. Planner takes the latest usable
+  frame on a task or step, in parallel with Android control discovery.
+  Pre-action pixels are excluded after a command. Live transports coalesce
+  unsent images during backend throttling. Idle Planner capture never
+  generates a model turn.
+- **Vision routing.** A paired local vision model receives inline JPEGs over
+  the native pipe with its explicit mmproj path in the worker cache key.
+  Other local models and CLI harnesses get text. An optional second worker
+  describes the image locally and has no action tools. Remote planners can
+  receive images directly, use descriptions only, or switch to text for
+  the run after a rejected image. Without a reader, text input consists
+  of Android controls and sampled colors when available. See the
+  [setup and device checks](docs/assistant-screen.md).
 - **Planner voice.** An optional English Nemotron transducer streams PCM
   through a separate native sherpa-onnx worker. Install the CPU pack first.
   The optional Qualcomm pack starts with QNN and falls back to CPU if the

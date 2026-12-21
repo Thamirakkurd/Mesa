@@ -132,6 +132,16 @@ pub(crate) struct MultimodalParts {
 }
 
 impl MultimodalParts {
+    /// Captures are already bounded in memory. Reuse the adapter's image
+    /// encoding without a filesystem round trip or a persistent attachment.
+    fn with_screen(mut self, jpeg: Option<&[u8]>) -> Self {
+        if let Some(bytes) = jpeg {
+            self.images
+                .push(("image/jpeg".to_owned(), STANDARD.encode(bytes)));
+        }
+        self
+    }
+
     pub(crate) fn has_binary(&self) -> bool {
         !self.images.is_empty() || !self.videos.is_empty()
     }
@@ -319,7 +329,14 @@ pub enum ProviderError {
 
 /// Builds requests and the matching SSE parser for one provider API.
 pub trait ProviderAdapter: Send + Sync {
-    fn build_request(&self, req: &GenerationRequest) -> Result<HttpRequestSpec, ProviderError>;
+    fn build_request(&self, req: &GenerationRequest) -> Result<HttpRequestSpec, ProviderError> {
+        self.build_request_with_screen(req, None)
+    }
+    fn build_request_with_screen(
+        &self,
+        req: &GenerationRequest,
+        screen: Option<&[u8]>,
+    ) -> Result<HttpRequestSpec, ProviderError>;
     fn parser(&self) -> Box<dyn StreamParser>;
 }
 
@@ -492,6 +509,44 @@ mod tests {
             tool_set: None,
             auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: mesa_proto::QuotaSettings::default(),
+        }
+    }
+
+    #[test]
+    fn assistant_jpeg_is_inline_on_only_the_last_question_in_every_dialect() {
+        let mut req = request();
+        req.turns = vec![
+            turn(MessageRole::User, "old"),
+            turn(MessageRole::Assistant, "answer"),
+            turn(MessageRole::User, "current"),
+        ];
+        for id in ["local-gguf", "openai", "custom", "anthropic", "gemini"] {
+            req.provider_id = id.into();
+            let adapter = adapter_for(id).unwrap();
+            let spec = adapter
+                .build_request_with_screen(&req, Some(b"ABC"))
+                .unwrap();
+            let body = &spec.body;
+            match id {
+                "anthropic" => {
+                    let parts = &body["messages"][2]["content"];
+                    assert_eq!(parts[1]["source"]["data"], "QUJD");
+                    assert_eq!(parts[1]["source"]["media_type"], "image/jpeg");
+                }
+                "gemini" => {
+                    let parts = &body["contents"][2]["parts"];
+                    assert_eq!(parts[1]["inline_data"]["data"], "QUJD");
+                    assert_eq!(parts[1]["inline_data"]["mime_type"], "image/jpeg");
+                }
+                _ => {
+                    let parts = &body["messages"][2]["content"];
+                    assert_eq!(parts[0]["text"], "current");
+                    assert_eq!(parts[1]["image_url"]["url"], "data:image/jpeg;base64,QUJD");
+                }
+            }
+            assert_eq!(body.to_string().matches("QUJD").count(), 1);
+            let text = adapter.build_request(&req).unwrap();
+            assert!(!text.body.to_string().contains("QUJD"));
         }
     }
 
