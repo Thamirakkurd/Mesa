@@ -267,6 +267,10 @@ pub struct Session {
     /// Guards overlapping idle-stop tasks for the local server.
     local_llm_stopping: bool,
     local_download_progress: u8,
+    /// Stops the running speed test, if there is one.
+    local_speed_test: Option<CancellationToken>,
+    /// What the speed test is doing right now.
+    local_speed_note: String,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -610,9 +614,13 @@ pub(crate) enum AuxEvent {
     },
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
-    /// A background local-LLM task finished; carries the fresh status to
-    /// republish (frame + snapshot so picker gating stays current).
-    LocalLlmUpdated(mesa_proto::LocalLlmStatus),
+    /// A background local-LLM task finished: republish the status (frame +
+    /// snapshot so picker gating stays current), with this message if any.
+    LocalLlmUpdated {
+        progress: u8,
+        message: String,
+    },
+    LocalSpeedTest(local_llm_ops::SpeedTestEvent),
     /// Download progress from the resumable GGUF downloader.
     LocalLlmProgress {
         done: u64,
@@ -854,6 +862,8 @@ impl Session {
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
             local_download_progress: 0,
+            local_speed_test: None,
+            local_speed_note: String::new(),
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),

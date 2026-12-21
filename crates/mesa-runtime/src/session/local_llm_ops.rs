@@ -5,19 +5,29 @@ use std::path::PathBuf;
 
 use mesa_core::{new_id, now_ms, ProviderConfig};
 use mesa_proto::{
-    ClientBody, DaemonBody, LocalLlmStatus, ProviderInfo, LOCAL_GGUF_PROVIDER_ID,
-    LOCAL_LLM_BASE_URL,
+    fastest, ClientBody, DaemonBody, LocalLlmStatus, LocalSpeed, LocalTuning, ProviderInfo,
+    LOCAL_GGUF_PROVIDER_ID, LOCAL_LLM_BASE_URL,
 };
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::local_llm::{
-    self, models as llm_models, server as llm_server, EnsureRequest, LocalLlmEnsure,
-    LocalLlmService, LocalLlmSettings,
+    self, models as llm_models, Draft, EnsureRequest, LocalLlmEnsure, LocalLlmSettings,
 };
 
 const DISPLAY_NAME: &str = "Local GGUF (llama.cpp)";
+
+/// News from a running speed test.
+pub(super) enum SpeedTestEvent {
+    /// What is being measured now.
+    Next(String),
+    Measured(LocalSpeed),
+    Finished {
+        model: String,
+    },
+}
 
 fn download_label(progress: u8) -> String {
     match progress {
@@ -27,14 +37,17 @@ fn download_label(progress: u8) -> String {
     }
 }
 
+/// "NPU with booster", as shown to the user.
+fn way_label(speed: &LocalSpeed) -> String {
+    let booster = if speed.boosted { " with booster" } else { "" };
+    format!("{}{booster}", speed.processor.label())
+}
+
 impl Session {
     /// Dispatch local-LLM control bodies; other commands are ignored.
     pub(super) async fn on_local_llm_command(&mut self, body: ClientBody) {
         match body {
-            ClientBody::LocalLlmInstall => self.emit_local_llm_status(100, "").await,
-            ClientBody::SetLocalCpuOnly { enabled } => {
-                self.local_llm_settings.cpu_only = enabled;
-                self.persist_local_llm_settings();
+            ClientBody::LocalLlmInstall | ClientBody::LocalLlmRefresh => {
                 self.emit_local_llm_status(100, "").await;
             }
             ClientBody::LocalLlmStart {
@@ -42,36 +55,20 @@ impl Session {
                 ctx,
                 threads,
             } => self.start_local_llm(model, ctx, threads).await,
-            ClientBody::LocalLlmStop => self.stop_local_llm().await,
+            ClientBody::LocalLlmStop => self.stop_local_llm(),
             ClientBody::LocalLlmImport => self.request_gguf_import().await,
             ClientBody::LocalLlmDownload { url } => self.download_local_model(&url).await,
             ClientBody::LocalLlmDelete { name } => self.delete_local_model(&name).await,
-            ClientBody::LocalLlmRefresh => {
-                self.emit_local_llm_status(100, "").await;
-            }
-            ClientBody::SetLocalLlmSettings {
-                ctx,
-                threads,
-                threads_batch,
-                flash_attn,
-                cache_reuse,
-                idle_minutes,
-                tool_calling,
-                draft_model,
-            } => {
-                self.local_llm_settings.ctx = ctx;
-                self.local_llm_settings.threads = threads;
-                self.local_llm_settings.threads_batch = threads_batch;
-                self.local_llm_settings.flash_attn = flash_attn;
-                self.local_llm_settings.cache_reuse = cache_reuse;
-                self.local_llm_settings.idle_minutes = idle_minutes;
-                self.local_llm_settings.tool_calling = tool_calling;
-                self.local_llm_settings.draft_model = draft_model;
-                self.persist_local_llm_settings();
-                self.emit_local_llm_status(100, "").await;
-            }
+            ClientBody::SetLocalTuning(tuning) => self.set_local_tuning(tuning).await,
+            ClientBody::TestLocalSpeed { cancel } => self.test_local_speed(cancel).await,
             _ => {}
         }
+    }
+
+    async fn set_local_tuning(&mut self, tuning: LocalTuning) {
+        self.local_llm_settings.tuning = tuning;
+        self.persist_local_llm_settings();
+        self.emit_local_llm_status(100, "").await;
     }
 
     /// Fresh status built from the guest scan + live service state.
@@ -89,6 +86,10 @@ impl Session {
             status.progress = self.local_download_progress;
             status.message = download_label(status.progress);
         }
+        status.testing = self.local_speed_test.is_some();
+        if status.testing && status.message.is_empty() {
+            status.message.clone_from(&self.local_speed_note);
+        }
         status
     }
 
@@ -104,7 +105,7 @@ impl Session {
         let catalog_models: Vec<_> = status
             .models
             .iter()
-            .filter(|model| !mesa_proto::is_vision_projector(&model.name))
+            .filter(|model| mesa_proto::is_chat_model(&model.name))
             .map(|model| model.name.clone())
             .collect();
         let ready = !catalog_models.is_empty();
@@ -125,10 +126,10 @@ impl Session {
 
     /// Persist the non-secret selections under the meta key.
     pub(super) fn persist_local_llm_settings(&mut self) {
-        self.local_llm_settings = self.local_llm_settings.clone().normalized();
+        self.local_llm_settings = std::mem::take(&mut self.local_llm_settings).normalized();
         self.conv(ConvCmd::SetMeta {
             key: local_llm::SETTINGS_META_KEY.to_owned(),
-            value: Some(local_llm::encode_settings(&self.local_llm_settings)),
+            value: Some(self.local_llm_settings.encode()),
         });
     }
 
@@ -140,9 +141,7 @@ impl Session {
             reply,
         });
         match receiver.await {
-            Ok(Ok(Some(value))) => {
-                self.local_llm_settings = local_llm::decode_settings(&value);
-            }
+            Ok(Ok(Some(value))) => self.local_llm_settings = LocalLlmSettings::decode(&value),
             Ok(Ok(None)) => {}
             Ok(Err(err)) => log::error!("local LLM settings load failed: {err}"),
             Err(_) => log::error!("local LLM settings receiver was dropped"),
@@ -152,20 +151,23 @@ impl Session {
     /// Resolve the model file a local turn should load: the requested file
     /// when installed, else the persisted selection, else the first model.
     pub(super) fn resolve_local_model(&self, model_id: &str) -> Option<String> {
-        let mut status = self.local_llm_status(100, "");
-        status
+        let names: Vec<String> = self
+            .local_llm_status(100, "")
             .models
-            .retain(|model| !mesa_proto::is_vision_projector(&model.name));
-        let installed = |name: &str| status.models.iter().any(|model| model.name == name);
-        if let Some(name) = llm_models::sanitize_model_name(model_id) {
-            if installed(&name) {
-                return Some(name);
-            }
-        }
-        if !self.local_llm_settings.model.is_empty() && installed(&self.local_llm_settings.model) {
-            return Some(self.local_llm_settings.model.clone());
-        }
-        status.models.first().map(|model| model.name.clone())
+            .into_iter()
+            .map(|model| model.name)
+            .filter(|name| mesa_proto::is_chat_model(name))
+            .collect();
+        let selected = &self.local_llm_settings.model;
+        llm_models::sanitize_model_name(model_id)
+            .filter(|name| names.contains(name))
+            .or_else(|| names.contains(selected).then(|| selected.clone()))
+            .or_else(|| names.first().cloned())
+    }
+
+    fn models_folder(&self) -> PathBuf {
+        let launcher = self.shared.launcher();
+        local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir())
     }
 
     /// Resolve the host file directly. No shell or Ubuntu process is required.
@@ -173,29 +175,36 @@ impl Session {
         if llm_models::sanitize_model_name(&model_file).as_deref() != Some(model_file.as_str()) {
             return None;
         }
-        let launcher = self.shared.launcher();
-        let folder = local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir());
-        let draft_path = llm_models::sanitize_model_name(&self.local_llm_settings.draft_model)
-            .filter(|draft| {
-                !draft.is_empty() && !mesa_proto::is_vision_projector(draft) && *draft != model_file
-            })
-            .map(|draft| folder.join(draft))
-            .filter(|path| path.is_file());
+        // Someone needs a model now. The speed test can be repeated later.
+        if let Some(test) = &self.local_speed_test {
+            test.cancel();
+        }
+        let folder = self.models_folder();
+        let installed: Vec<String> = llm_models::scan_models(&folder)
+            .into_iter()
+            .map(|model| model.name)
+            .collect();
+        let settings = self.local_llm_settings.clone().normalized();
+        let plan = settings.plan(&model_file, &installed);
+        let tuning = settings.tuning;
         Some(LocalLlmEnsure {
             service: self.shared.local_llm(),
             preempt: false,
             request: EnsureRequest {
                 path: folder.join(&model_file),
                 projector: None,
-                draft_path,
-                cache_dir: Some(self.shared.data_dir().join("cache").join("opencl-v1")),
-                cpu_only: self.local_llm_settings.cpu_only,
+                draft: plan.draft.map(|file| Draft {
+                    booster: !mesa_proto::is_chat_model(&file),
+                    path: folder.join(file),
+                }),
+                cache_dir: Some(self.shared.data_dir().join("cache").join("engine-v2")),
                 model_file,
-                ctx: self.local_llm_settings.ctx,
-                threads: self.local_llm_settings.threads,
-                threads_batch: self.local_llm_settings.threads_batch,
-                flash_attn: self.local_llm_settings.flash_attn,
-                cache_reuse: self.local_llm_settings.cache_reuse,
+                ctx: tuning.ctx,
+                threads: tuning.threads,
+                threads_batch: tuning.threads_batch,
+                flash_attn: tuning.flash_attn,
+                cache_reuse: tuning.cache_reuse,
+                processors: plan.processors,
             },
         })
     }
@@ -205,23 +214,21 @@ impl Session {
         self.shared.local_llm().touch();
     }
 
-    /// Session-tick idle shutdown: stop an unused server (never while a
+    /// Session-tick idle shutdown: stop an unused engine (never while a
     /// local generation is live) after the configured idle window.
     pub(super) async fn on_local_llm_tick(&mut self) {
         // Also idle-stop persistent `whisper-server` when voice is quiet.
-        let whisper_srv = self.shared.whisper_server();
-        if whisper_srv.is_running()
+        let whisper = self.shared.whisper_server();
+        if whisper.is_running()
             && !self.assistant.is_running()
             && !self.voice.listening
-            && llm_server::should_idle_stop(
-                whisper_srv.last_used_ms(),
+            && local_llm::should_idle_stop(
+                whisper.last_used_ms(),
                 now_ms(),
                 crate::voice_server::WHISPER_IDLE_MINUTES,
             )
         {
-            tokio::spawn(async move {
-                whisper_srv.stop().await;
-            });
+            tokio::spawn(async move { whisper.stop().await });
         }
         if self.local_llm_stopping {
             return;
@@ -230,52 +237,41 @@ impl Session {
         if !service.is_running() {
             return;
         }
-        let busy = self
-            .gens
-            .values()
-            .any(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID)
-            || self.assistant.is_running();
-        if busy {
+        if self.is_local_llm_busy() {
             service.touch();
             return;
         }
-        if !llm_server::should_idle_stop(
-            service.last_used_ms(),
-            now_ms(),
-            u64::from(self.local_llm_settings.idle_minutes),
-        ) {
+        let idle_minutes = u64::from(self.local_llm_settings.tuning.idle_minutes);
+        if !local_llm::should_idle_stop(service.last_used_ms(), now_ms(), idle_minutes) {
             return;
         }
         self.local_llm_stopping = true;
         let tx = self.aux_tx.clone();
-        let launcher = self.shared.launcher();
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let settings = self.local_llm_settings.clone();
         tokio::spawn(async move {
             service.stop().await;
-            let status = local_llm::build_status(
-                launcher.as_ref(),
-                &data_dir,
-                &service,
-                &settings,
-                100,
-                "Stopped after idle timeout",
-            );
-            let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
+            let _ = tx.send(AuxEvent::LocalLlmUpdated {
+                progress: 100,
+                message: "Stopped after idle timeout".to_owned(),
+            });
         });
+    }
+
+    fn is_local_llm_busy(&self) -> bool {
+        self.assistant.is_running()
+            || self
+                .gens
+                .values()
+                .any(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID)
     }
 
     /// Apply a finished background local-LLM task: frame + snapshot so the
     /// picker gating (enabled only with models) is always current.
-    pub(super) async fn on_local_llm_updated(&mut self, status: LocalLlmStatus) {
+    pub(super) async fn on_local_llm_updated(&mut self, progress: u8, message: String) {
         self.local_llm_stopping = false;
-        // Publish the completion message last. A blank snapshot used to
-        // immediately erase download failures and stale settings from a
-        // background task could undo a user's more recent tuning changes.
         self.send_app_snapshot().await;
-        if !status.message.is_empty() {
-            self.emit_local_llm_status(status.progress, &status.message)
-                .await;
+        // Publish the message last: the snapshot carries none and would erase it.
+        if !message.is_empty() {
+            self.emit_local_llm_status(progress, &message).await;
         }
     }
 
@@ -296,73 +292,159 @@ impl Session {
                 .await;
             return;
         };
-        self.local_llm_settings = LocalLlmSettings {
-            model: model_file.clone(),
-            ctx: local_llm::normalize_ctx(ctx),
-            threads: local_llm::normalize_threads(threads),
-            ..self.local_llm_settings.clone()
-        };
+        self.local_llm_settings.model.clone_from(&model_file);
+        self.local_llm_settings.tuning.ctx = ctx;
+        self.local_llm_settings.tuning.threads = threads;
         self.persist_local_llm_settings();
         let Some(mut ensure) = self.local_llm_ensure(model_file) else {
             self.emit_local_llm_status(0, "Select a valid GGUF file")
                 .await;
             return;
         };
-        if !self.local_llm_status(100, "").installed {
-            self.emit_local_llm_status(0, "The native engine is missing from this build")
-                .await;
-            self.emit_notice(
-                "local_llm",
-                false,
-                "The native engine is missing from this build",
-            )
-            .await;
+        if !self.engine_is_installed().await {
             return;
         }
-        for gen in self
-            .gens
-            .values()
-            .filter(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID)
-        {
-            gen.token.cancel();
-        }
+        self.cancel_local_turns();
         ensure.preempt = true;
         self.emit_local_llm_status(0, "Starting local model…").await;
         let tx = self.aux_tx.clone();
-        let launcher = self.shared.launcher();
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let settings = self.local_llm_settings.clone();
-        let service = self.shared.local_llm();
         tokio::spawn(async move {
             let message = match ensure.ensure().await {
                 Ok(()) => String::new(),
                 Err(err) => format!("Local model failed to start: {err}"),
             };
-            let status = local_llm::build_status(
-                launcher.as_ref(),
-                &data_dir,
-                &service,
-                &settings,
-                100,
-                &message,
-            );
-            let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
+            let _ = tx.send(AuxEvent::LocalLlmUpdated {
+                progress: 100,
+                message,
+            });
         });
     }
 
+    async fn engine_is_installed(&self) -> bool {
+        let installed = self.local_llm_status(100, "").installed;
+        if !installed {
+            let problem = "The native engine is missing from this build";
+            self.emit_local_llm_status(0, problem).await;
+            self.emit_notice("local_llm", false, problem).await;
+        }
+        installed
+    }
+
+    fn cancel_local_turns(&self) {
+        for gen in self.gens.values() {
+            if gen.provider_id == LOCAL_GGUF_PROVIDER_ID {
+                gen.token.cancel();
+            }
+        }
+    }
+
     /// Stop the worker in the background and republish the status.
-    async fn stop_local_llm(&mut self) {
+    fn stop_local_llm(&mut self) {
+        if let Some(test) = &self.local_speed_test {
+            test.cancel();
+        }
         let service = self.shared.local_llm();
         let tx = self.aux_tx.clone();
-        let launcher = self.shared.launcher();
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let settings = self.local_llm_settings.clone();
         tokio::spawn(async move {
             service.stop().await;
-            let status =
-                local_llm::build_status(launcher.as_ref(), &data_dir, &service, &settings, 100, "");
-            let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
+            let _ = tx.send(AuxEvent::LocalLlmUpdated {
+                progress: 100,
+                message: String::new(),
+            });
         });
+    }
+
+    /// Measure the selected model on every processor, and use the fastest from then on.
+    async fn test_local_speed(&mut self, cancel: bool) {
+        if let Some(test) = &self.local_speed_test {
+            if cancel {
+                test.cancel();
+            }
+            return;
+        }
+        if cancel {
+            return;
+        }
+        if self.is_local_llm_busy() {
+            let problem = "Stop the assistant and local chats first";
+            self.emit_notice("local_llm", false, problem).await;
+            return;
+        }
+        let Some(model) = self.resolve_local_model(&self.local_llm_status(100, "").model) else {
+            self.emit_notice("local_llm", false, "Import or download a .gguf model first")
+                .await;
+            return;
+        };
+        if !self.engine_is_installed().await {
+            return;
+        }
+        let Some(ensure) = self.local_llm_ensure(model.clone()) else {
+            return;
+        };
+        let mut request = ensure.request;
+        // Measure the booster even when it is switched off or lost an earlier test.
+        let folder = self.models_folder();
+        let installed: Vec<String> = llm_models::scan_models(&folder)
+            .into_iter()
+            .map(|model| model.name)
+            .collect();
+        if let Some(booster) = local_llm::booster_for(&model, &installed) {
+            request.draft = Some(Draft {
+                path: folder.join(booster),
+                booster: true,
+            });
+        }
+        let stop = CancellationToken::new();
+        self.local_speed_test = Some(stop.clone());
+        self.local_speed_note = "Preparing the speed test…".to_owned();
+        self.emit_local_llm_status(100, "").await;
+        let (service, tx) = (ensure.service, self.aux_tx.clone());
+        tokio::spawn(async move {
+            local_llm::measure(
+                &service,
+                &request,
+                &stop,
+                |step, steps, processor, boosted| {
+                    let booster = if boosted { " with booster" } else { "" };
+                    let _ = tx.send(AuxEvent::LocalSpeedTest(SpeedTestEvent::Next(format!(
+                        "Measuring {}{booster} ({step} of {steps})…",
+                        processor.label()
+                    ))));
+                },
+                |speed| {
+                    let _ = tx.send(AuxEvent::LocalSpeedTest(SpeedTestEvent::Measured(speed)));
+                },
+            )
+            .await;
+            let _ = tx.send(AuxEvent::LocalSpeedTest(SpeedTestEvent::Finished { model }));
+        });
+    }
+
+    pub(super) async fn on_local_speed_test(&mut self, event: SpeedTestEvent) {
+        match event {
+            SpeedTestEvent::Next(note) => {
+                self.local_speed_note = note;
+                self.emit_local_llm_status(100, "").await;
+            }
+            SpeedTestEvent::Measured(speed) => {
+                self.local_llm_settings.remember(speed);
+                self.persist_local_llm_settings();
+                self.emit_local_llm_status(100, "").await;
+            }
+            SpeedTestEvent::Finished { model } => {
+                let stopped = self
+                    .local_speed_test
+                    .take()
+                    .is_some_and(|test| test.is_cancelled());
+                self.local_speed_note.clear();
+                let message = match fastest(&self.local_llm_settings.speeds, &model) {
+                    _ if stopped => "Speed test stopped".to_owned(),
+                    Some(best) => format!("Fastest on this phone: {}", way_label(best)),
+                    None => "This model did not run correctly in any way".to_owned(),
+                };
+                self.emit_local_llm_status(100, &message).await;
+            }
+        }
     }
 
     /// Ask the host SAF for a `.gguf` through the existing `pick_file` flow.
@@ -385,8 +467,7 @@ impl Session {
                 .await;
         match result {
             Ok(Ok(imported)) => {
-                if self.local_llm_settings.model.is_empty()
-                    && !mesa_proto::is_vision_projector(&imported)
+                if self.local_llm_settings.model.is_empty() && mesa_proto::is_chat_model(&imported)
                 {
                     self.local_llm_settings.model = imported.clone();
                     self.persist_local_llm_settings();
@@ -416,13 +497,10 @@ impl Session {
             self.emit_notice("local_llm", false, message).await;
             return;
         }
-        let launcher = self.shared.launcher();
-        let dir = local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir());
-        let url_owned = url.trim().to_owned();
+        let dir = self.models_folder();
+        let url = url.trim().to_owned();
         let tx = self.aux_tx.clone();
-        let service: std::sync::Arc<LocalLlmService> = self.shared.local_llm();
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let settings = self.local_llm_settings.clone();
+        let service = self.shared.local_llm();
         let Ok(download) = service.download.clone().try_lock_owned() else {
             self.emit_notice("local_llm", false, "A model is already downloading")
                 .await;
@@ -434,7 +512,7 @@ impl Session {
             let client = crate::generation::build_client();
             let progress_tx = tx.clone();
             let mut last_percent = 0_u8;
-            let result = llm_models::download_model(&client, &url_owned, &dir, |done, total| {
+            let result = llm_models::download_model(&client, &url, &dir, |done, total| {
                 let percent = crate::ubuntu::percent(done, total);
                 if percent != last_percent {
                     last_percent = percent;
@@ -447,15 +525,7 @@ impl Session {
                 Ok(name) => (100, format!("Downloaded {name}")),
                 Err(err) => (0, format!("Model download failed: {err}")),
             };
-            let status = local_llm::build_status(
-                launcher.as_ref(),
-                &data_dir,
-                &service,
-                &settings,
-                progress,
-                &message,
-            );
-            let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
+            let _ = tx.send(AuxEvent::LocalLlmUpdated { progress, message });
         });
     }
 
@@ -466,45 +536,35 @@ impl Session {
                 .await;
             return;
         };
-        let mut settings_changed = false;
-        if self.local_llm_settings.model == file_name {
-            self.local_llm_settings.model.clear();
-            settings_changed = true;
+        let settings = &mut self.local_llm_settings;
+        if settings.model == file_name {
+            settings.model.clear();
         }
-        if self.local_llm_settings.draft_model == file_name {
-            self.local_llm_settings.draft_model.clear();
-            settings_changed = true;
+        if settings.tuning.draft_model == file_name {
+            settings.tuning.draft_model.clear();
         }
-        if settings_changed {
-            self.persist_local_llm_settings();
-        }
-        let launcher = self.shared.launcher();
-        let dir = local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir());
+        settings.speeds.retain(|speed| speed.model != file_name);
+        self.persist_local_llm_settings();
+        let path = self.models_folder().join(&file_name);
         let service = self.shared.local_llm();
         let tx = self.aux_tx.clone();
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let settings = self.local_llm_settings.clone();
         tokio::spawn(async move {
-            if service.running_model() == file_name {
+            // A booster is in use as long as its model is.
+            let in_use = service.running_model();
+            if in_use == file_name || mesa_proto::boosts(&file_name, &in_use) {
                 service.stop().await;
             }
-            let path = dir.join(&file_name);
-            let message = match std::fs::remove_file(&path) {
+            let message = match tokio::fs::remove_file(&path).await {
                 Ok(()) => format!("Deleted {file_name}"),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     format!("{file_name} was already gone")
                 }
                 Err(err) => format!("Delete failed: {err}"),
             };
-            let status = local_llm::build_status(
-                launcher.as_ref(),
-                &data_dir,
-                &service,
-                &settings,
-                100,
-                &message,
-            );
-            let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
+            let _ = tx.send(AuxEvent::LocalLlmUpdated {
+                progress: 100,
+                message,
+            });
         });
     }
 }

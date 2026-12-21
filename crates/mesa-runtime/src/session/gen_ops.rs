@@ -123,7 +123,7 @@ impl Session {
             // at >=8K ctx so 4K models never overflow `n_ctx`).
             if launcher.is_some()
                 && (provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID
-                    || crate::local_llm::local_tools_enabled(&self.local_llm_settings))
+                    || self.local_llm_settings.tools_enabled())
             {
                 tool_set = Some(self.api_tool_set(turn_context.pilot_enabled, &assistant_id));
             }

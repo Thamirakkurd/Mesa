@@ -5,25 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Optional small on-device reader, installed through the ordinary GGUF downloader.
-pub const READER_MODEL: &str = "SmolVLM-500M-Instruct-Q8_0.gguf";
-pub const READER_PROJECTOR: &str = "mmproj-SmolVLM-500M-Instruct-Q8_0.gguf";
-
-pub fn reader_url(projector: bool) -> String {
-    let file = if projector {
-        READER_PROJECTOR
-    } else {
-        READER_MODEL
-    };
-    format!("https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/{file}")
-}
-
-/// A projector belongs in the file manager, never in the chat model list.
-pub fn is_vision_projector(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("mmproj") || lower.ends_with(".mmproj.gguf")
-}
-
 /// How much the assistant is allowed to do with the device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AssistantMode {

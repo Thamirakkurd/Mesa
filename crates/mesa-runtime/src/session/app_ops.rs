@@ -484,8 +484,8 @@ impl Session {
             | ClientBody::LocalLlmDownload { .. }
             | ClientBody::LocalLlmDelete { .. }
             | ClientBody::LocalLlmRefresh
-            | ClientBody::SetLocalCpuOnly { .. }
-            | ClientBody::SetLocalLlmSettings { .. }) => {
+            | ClientBody::TestLocalSpeed { .. }
+            | ClientBody::SetLocalTuning(_)) => {
                 self.on_local_llm_command(command).await;
                 Ok(())
             }

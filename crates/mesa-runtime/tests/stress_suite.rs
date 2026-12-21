@@ -29,7 +29,7 @@ use mesa_core::{
 use mesa_daemon::files::{read_file as tree_read_file, safe_join, write_file as tree_write_file};
 use mesa_daemon::git::checkpoint::GitContext;
 use mesa_daemon::local_llm::models::{hf_model_file, range_header, resume_offset};
-use mesa_daemon::local_llm::{encode_settings, LocalLlmSettings};
+use mesa_daemon::local_llm::LocalLlmSettings;
 use mesa_daemon::pilot::apps;
 use mesa_daemon::pilot::burst::fallback_trigger_index;
 use mesa_daemon::pilot::ci_tools::{pick_artifact_id, pick_asset, rank_artifact_ids};
@@ -682,15 +682,16 @@ fn seed_backup_db(db_path: &Path) {
     store
         .set_meta("pricing_overrides", Some(pricing))
         .expect("pricing");
-    let settings = LocalLlmSettings {
+    let mut settings = LocalLlmSettings {
         model: "tiny.gguf".to_owned(),
-        ctx: 8192,
-        threads: 4,
-        ..LocalLlmSettings::default().normalized()
+        ..LocalLlmSettings::default()
     };
+    settings.tuning.ctx = 8192;
+    settings.tuning.threads = 4;
+    let settings = settings.normalized();
     let llm_key = mesa_daemon::local_llm::SETTINGS_META_KEY;
     store
-        .set_meta(llm_key, Some(&encode_settings(&settings)))
+        .set_meta(llm_key, Some(&settings.encode()))
         .expect("local llm");
     store
         .upsert_table_run(&seeded_table_run(), 42)
@@ -711,7 +712,7 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
         .table_runs
         .iter()
         .any(|r| r.id == "tbl-seed" && r.status == TableRunStatus::Completed));
-    assert_eq!(seeded.local_llm.ctx, 8192);
+    assert_eq!(seeded.local_llm.tuning.ctx, 8192);
 
     harness.send(ClientBody::ExportBackup);
     assert!(
@@ -770,7 +771,7 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
         .wait_snapshot_where(|s| s.pilot_overlay && !s.usage_footer && s.voice_engine == "whisper")
         .expect("all settings survive restore");
     assert!(restored.table_runs.iter().any(|r| r.id == "tbl-seed"));
-    assert_eq!(restored.local_llm.ctx, 8192);
+    assert_eq!(restored.local_llm.tuning.ctx, 8192);
 
     // Corrupt archive: rejected, no BackupRestored, live DB untouched.
     let backups_dir = harness.data_dir().join("backups");

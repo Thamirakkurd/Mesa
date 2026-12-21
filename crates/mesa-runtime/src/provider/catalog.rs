@@ -39,6 +39,7 @@ pub fn catalog_models(provider_id: &str) -> Vec<String> {
         // replaces this catalog with the installed model file names.
         "local-gguf" => mesa_proto::LOCAL_MODEL_PRESETS
             .iter()
+            .filter(|preset| preset.extra_for.is_empty())
             .map(|preset| preset.file)
             .collect(),
         _ => vec![],
@@ -93,8 +94,9 @@ mod tests {
     #[test]
     fn local_gguf_catalog_lists_preset_model_files() {
         let models = catalog_models("local-gguf");
-        assert_eq!(models.len(), mesa_proto::LOCAL_MODEL_PRESETS.len());
+        assert!(models.len() > 3);
         for model in &models {
+            assert!(mesa_proto::is_chat_model(model), "{model}");
             assert!(model.ends_with(".gguf"), "{model}");
         }
     }

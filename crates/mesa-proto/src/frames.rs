@@ -10,7 +10,7 @@ use crate::conversation::{
     AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
     AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
     BackupFile, ChatMessage, CiStatus, DevToolInfo, FileContent, FilesListing, GitHubDeviceFlow,
-    GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus,
+    GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus, LocalTuning,
     McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, PermissionDecision,
     PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
     RecentMediaItem, RestoreReport, RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary,
@@ -670,18 +670,8 @@ pub enum ClientBody {
     InstallWhisperModel {
         model: String,
     },
-    /// Persist local GGUF runtime tuning knobs without requiring a restart.
-    SetLocalLlmSettings {
-        ctx: u32,
-        threads: u32,
-        threads_batch: u32,
-        flash_attn: bool,
-        cache_reuse: u32,
-        idle_minutes: u32,
-        tool_calling: String,
-        #[serde(default)]
-        draft_model: String,
-    },
+    /// Persist how on-phone models run. Applies from the next load.
+    SetLocalTuning(LocalTuning),
     /// Download a custom GGML Whisper model from an HTTPS URL (e.g. Hugging Face).
     InstallWhisperCustomUrl {
         url: String,
@@ -731,9 +721,9 @@ pub enum ClientBody {
     },
     /// Clear all self-learned Assistant action memory edges.
     ClearAssistantActionMemory,
-    /// Restrict the next native GGUF load to baseline ARM64 kernels.
-    SetLocalCpuOnly {
-        enabled: bool,
+    /// Measure the selected on-phone model on every processor, or stop doing so.
+    TestLocalSpeed {
+        cancel: bool,
     },
     /// Manage the built-in, pinned local English recognizer.
     AssistantSpeechPack {

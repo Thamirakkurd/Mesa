@@ -7,14 +7,11 @@
 use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use mesa_proto::{LocalModelInfo, LocalModelPreset, LOCAL_MODEL_PRESETS};
+use mesa_proto::{LocalModelInfo, LOCAL_MODEL_PRESETS};
 use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
 
 use super::MODELS_GUEST_DIR;
-
-/// Curated download presets, re-exported under the module-local name.
-pub const PRESETS: [LocalModelPreset; 5] = LOCAL_MODEL_PRESETS;
 
 /// SHA-256 of the two ggml-org/SmolVLM-500M-Instruct-GGUF Q8_0 files.
 fn model_digest(url: &str) -> Option<&'static str> {
@@ -24,7 +21,7 @@ fn model_digest(url: &str) -> Option<&'static str> {
     if url == mesa_proto::reader_url(true) {
         return Some("d1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150");
     }
-    PRESETS
+    LOCAL_MODEL_PRESETS
         .iter()
         .find(|preset| preset.url() == url)
         .map(|preset| preset.sha256)

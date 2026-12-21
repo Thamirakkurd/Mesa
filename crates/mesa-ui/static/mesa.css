@@ -8081,6 +8081,50 @@ button:not(.kit-row):not(.tab):active {
   font-weight: 600;
 }
 
+/* Optional extras sit under the model they belong to. */
+.local-models .model-extra {
+  margin-inline-start: 14px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--line);
+}
+
+.model-file .model-note {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.speed-table {
+  display: grid;
+  gap: 2px;
+  margin-block: 6px;
+}
+
+.speed-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) 1fr 1fr;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-row.best {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.speed-head {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.speed-problem {
+  grid-column: span 2;
+  color: var(--muted);
+}
+
 .local-tuning .row {
   margin-block: 16px;
   gap: 4px;
