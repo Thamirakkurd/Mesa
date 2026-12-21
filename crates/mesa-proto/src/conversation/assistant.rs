@@ -137,6 +137,15 @@ pub struct AssistantSettings {
     /// Send only screen descriptions and controls to the selected API model.
     #[serde(default)]
     pub describe_only: bool,
+    /// Show numbered Set-of-Mark badges on screen so the user can say "tap 7".
+    #[serde(default)]
+    pub show_numbers: bool,
+    /// Run Assistant/Pilot automation on an off-screen VirtualDisplay (M5).
+    #[serde(default)]
+    pub background_display: bool,
+    /// Learn and replay verified multi-step navigation edges locally (M6).
+    #[serde(default = "default_true")]
+    pub action_memory_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -159,6 +168,9 @@ impl Default for AssistantSettings {
             screen_model: String::new(),
             screen_projector: String::new(),
             describe_only: false,
+            show_numbers: false,
+            background_display: false,
+            action_memory_enabled: true,
         }
     }
 }

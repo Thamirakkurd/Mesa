@@ -16,6 +16,7 @@ pub mod model;
 pub mod packs;
 pub mod planner;
 pub mod screen;
+pub mod som_render;
 pub mod speech;
 mod speed;
 pub mod voice;
@@ -213,6 +214,7 @@ pub struct PlannerSpawnArgs {
     pub playback: control::Playback,
     pub worker_tx: tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
     pub confirmations: bool,
+    pub show_numbers: bool,
     pub screen: screen::ScreenInput,
 }
 
@@ -250,6 +252,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         playback,
         worker_tx,
         confirmations,
+        show_numbers,
         screen,
     } = args;
     let RunLabels {
@@ -267,6 +270,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         device.fast = playback.fast.clone();
         let mut state = PlannerState::with_screen(screen);
         state.confirmations_enabled = confirmations;
+        state.show_numbers = show_numbers;
         let mode_label = mode.label();
         log::info!(
             "assistant: started run={run_id} mode={mode_label} backend={backend} provider={provider} model={model_id}"

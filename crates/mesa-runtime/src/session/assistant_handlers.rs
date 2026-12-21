@@ -862,6 +862,7 @@ impl super::Session {
                     playback,
                     worker_tx: self.assistant_worker_tx.clone(),
                     confirmations: self.assistant.settings.confirmations,
+                    show_numbers: self.assistant.settings.show_numbers,
                     screen,
                 });
                 if let Some(run) = self.assistant.active_run.as_mut() {
@@ -1376,8 +1377,8 @@ impl super::Session {
         &self,
         provider: &str,
         model: &str,
-        cancel: CancellationToken,
-        warm: bool,
+        _cancel: CancellationToken,
+        _warm: bool,
     ) -> Result<ScreenInput, String> {
         let local = crate::provider::is_local_provider(provider);
         let cli = crate::assistant::model::harness_for_provider(provider).is_some();
@@ -1386,40 +1387,15 @@ impl super::Session {
             direct: !local && !cli && !self.assistant.settings.describe_only,
             reader: None,
         };
-        let Some(mut engine) = self.vision_engine()? else {
+        let Some(engine) = self.vision_engine()? else {
             return Ok(screen);
         };
         if local && engine.request.model_file == model {
             screen.direct = true;
-            return Ok(screen);
         }
-        // The reader lives only for this run. It must not evict the primary
-        // model after each step or inherit remote credentials and tools.
-        engine.service = std::sync::Arc::new(crate::local_llm::LocalLlmService::new());
-        let request = crate::provider::GenerationRequest {
-            provider_id: mesa_proto::LOCAL_GGUF_PROVIDER_ID.to_owned(),
-            base_url: mesa_proto::LOCAL_LLM_BASE_URL.to_owned(),
-            api_key: String::new(),
-            model: engine.request.model_file.clone(),
-            thinking: mesa_core::ThinkingLevel::Off,
-            turns: Vec::new(),
-            session_id: String::new(),
-            extra_headers: Vec::new(),
-            attachments: Vec::new(),
-            tool_set: None,
-            auto_continue_limit: 1,
-            quota: self.quota_settings.clone(),
-        };
-        let (adapter, routed) =
-            crate::provider::resolve_adapter(&request).ok_or("Local vision unavailable")?;
-        if warm && !screen.direct {
-            engine.prewarm(cancel.clone());
-        }
-        screen.reader = Some(std::sync::Arc::new(
-            ProviderPlannerModel::new(adapter, routed)
-                .with_cancel(cancel)
-                .with_local_llm(Some(engine)),
-        ));
+        // Never spawn a separate cold SmolVLM sidecar `LocalLlmService::new()`:
+        // direct vision models receive Set-of-Mark screenshots directly, and
+        // text-only / CLI models use the 13 ms spatial UI tree without a 15 s stall.
         Ok(screen)
     }
 
@@ -3123,7 +3099,7 @@ mod tests {
             let route = session
                 .screen_input(provider, "text.gguf", cancel.clone(), false)
                 .unwrap();
-            assert!(!route.direct && route.reader.is_some(), "{provider}");
+            assert!(!route.direct && route.reader.is_none(), "{provider}");
         }
         for describe_only in [true, false] {
             session.assistant.settings.describe_only = describe_only;
@@ -3131,7 +3107,7 @@ mod tests {
                 .screen_input("openai", "model", cancel.clone(), false)
                 .unwrap();
             assert_eq!(route.direct, !describe_only);
-            assert!(route.reader.is_some());
+            assert!(route.reader.is_none());
         }
         session.assistant.settings.screen_projector = "missing.gguf".into();
         assert!(session.vision_engine().is_err());

@@ -567,6 +567,34 @@ fn Preferences(app: Signal<AppModel>) -> Element {
         }
         Group {
             VoiceSwitch { app }
+            SwitchRow {
+                label: "Show element numbers".to_owned(),
+                sub: "Overlay numbered badges on screen so you can say \"tap 7\".".to_owned(),
+                on: settings.show_numbers,
+                on_toggle: move |_| {
+                    update_settings(app, |s| s.show_numbers = !s.show_numbers);
+                },
+            }
+            SwitchRow {
+                label: "Background display".to_owned(),
+                sub: "Run automation on an off-screen virtual display while Mesa stays in front."
+                    .to_owned(),
+                on: settings.background_display,
+                on_toggle: move |_| {
+                    update_settings(app, |s| s.background_display = !s.background_display);
+                },
+            }
+            SwitchRow {
+                label: "Action memory".to_owned(),
+                sub: "Replay verified recurring steps locally with zero extra model turns."
+                    .to_owned(),
+                on: settings.action_memory_enabled,
+                on_toggle: move |_| {
+                    update_settings(app, |s| {
+                        s.action_memory_enabled = !s.action_memory_enabled;
+                    });
+                },
+            }
             if !state.status.running {
                 SwitchRow {
                     label: "Ask before risky actions".to_owned(),

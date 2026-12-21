@@ -303,6 +303,10 @@ pub struct PlannerState {
     last_action_seq: u64,
     /// Whether ordinary confirmation prompts are enabled for this run.
     pub confirmations_enabled: bool,
+    /// Optional visible Set-of-Mark `#N` overlay badges on the phone screen.
+    pub show_numbers: bool,
+    /// Pending high-res zoom crop `(x, y, w, h)` requested via `inspect`.
+    pending_zoom: Option<(i32, i32, i32, i32)>,
     /// Rolling session memory (user requests and assistant replies/actions)
     /// preserved across tasks so follow-up commands keep context.
     history: VecDeque<PlannerHistoryTurn>,
@@ -333,6 +337,7 @@ impl PlannerState {
     pub fn reset_for_task(&mut self) {
         self.last_turn.clear();
         self.streak = 0;
+        self.pending_zoom = None;
         self.budget.new_turn();
     }
 
@@ -525,7 +530,8 @@ pub fn build_system_prompt(
              Output plain command lines only (no markdown fences):\n\
              tap #N | long_press #N | type #N \"text\" | type \"text\" | \
              swipe X1 Y1 X2 Y2 | scroll X Y DX DY | key BACK|HOME|RECENTS|ENTER|DEL | \
-             open <app or url> | wait MS | done \"short reply\"\n\
+             open <app, settings:wifi, or url> | intent <action> [uri] | wait MS | \
+             done \"short reply\"\n\
              Rules:\n\
              1. Prefer #N elements from the UI list over coordinates.\n\
              2. Single-step task: emit the command and done \"...\" together.\n\
@@ -542,6 +548,7 @@ pub fn build_system_prompt(
          \"go back\", \"open comments\") work naturally.\n\
          {rules}\n\
          {screen_geom}\n\
+         Screenshots carry numbered Set-of-Mark boxes matching #N in the live UI list.\n\
          Commands (one per line, plain text, no markdown fences):\n\
          - tap #N | tap @\"target\" | tap X Y | double_tap X Y | long_press #N [MS] | \
            long_press X Y [MS]\n\
@@ -549,12 +556,13 @@ pub fn build_system_prompt(
            (positive DY scrolls down, negative scrolls up)\n\
          - type #N \"text\" | type \"text\"\n\
          - key BACK | HOME | RECENTS | ENTER | DEL | VOLUME_UP | VOLUME_DOWN | MEDIA_PLAY_PAUSE\n\
-         - open <app name or https://url> (e.g. open TikTok, open X, open Settings)\n\
+         - open <app, settings:wifi, or https://url> | intent <action> [uri]\n\
+         - inspect X Y W H (zoom into a small region at high resolution on the next turn)\n\
          - wait MS | say \"...\" | done \"...\"\n\
          - draw box X Y W H [\"label\"] | draw circle #N [\"label\"] | draw arrow X1 Y1 X2 Y2 | \
            draw label #N \"text\" | draw card \"text\" | draw clear\n\
          Execution rules:\n\
-         1. Prefer #N elements from the live UI tree over raw X Y coordinates whenever listed.\n\
+         1. Prefer #N elements from the live UI tree (and numbered boxes) over raw X Y.\n\
          2. Single-step requests (e.g. open an app, go home, scroll once, press a key): emit the \
             command AND done \"brief confirmation\" in the SAME turn so you do not waste a turn.\n\
          3. Multi-step requests (e.g. open an app, then search or tap inside it): emit ONE acting \
@@ -737,7 +745,10 @@ pub async fn run_planner(
         let pixels = ctx.screen_frame().filter(|f| {
             f.seq > state.last_action_seq && f.captured_at.elapsed() <= FAST_FRAME_FRESH
         });
-        let image_only = route.direct && ctx.mode == AssistantMode::Guide && pixels.is_some();
+        let image_only = route.direct
+            && ctx.mode == AssistantMode::Guide
+            && !state.show_numbers
+            && pixels.is_some();
         let controls = async {
             if image_only {
                 (String::new(), Vec::new())
@@ -745,18 +756,38 @@ pub async fn run_planner(
                 ctx.device.read_activity_and_elements().await
             }
         };
-        let visual = async {
-            let frame = match pixels {
+        let frame_fut = async {
+            match pixels {
                 Some(f) => Some(f),
                 None => ctx.fresh_screen_frame(state.last_action_seq).await,
-            };
-            route.observe(frame, &task, &ctx.cancel).await
+            }
         };
-        let ((activity, elements), observation) = tokio::join!(controls, visual);
+        let ((activity, elements), raw_frame) = tokio::join!(controls, frame_fut);
         if ctx.cancel.is_cancelled() {
             return RunOutcome::Finished(finish(status, "Paused"));
         }
         state.grounder.update(&activity, elements);
+        if state.show_numbers && !state.grounder.elements().is_empty() {
+            let badges = som_overlay_items(state.grounder.elements(), ctx.width, ctx.height);
+            if !badges.is_empty() {
+                on_event(PlannerEvent::Draw(badges));
+            }
+        }
+        let zoom_crop = state.pending_zoom.take();
+        let observation = route
+            .observe_som(
+                raw_frame,
+                state.grounder.elements(),
+                ctx.width,
+                ctx.height,
+                zoom_crop,
+                &task,
+                &ctx.cancel,
+            )
+            .await;
+        if ctx.cancel.is_cancelled() {
+            return RunOutcome::Finished(finish(status, "Paused"));
+        }
         if observation.reader_failed {
             state.screen.reader = None;
             on_event(PlannerEvent::Notice(
@@ -1000,6 +1031,37 @@ struct TurnReply {
     early: Option<TurnResult>,
 }
 
+/// Build visible numbered `#N` overlay badges matching Set-of-Mark boxes.
+fn som_overlay_items(elements: &[ElementNode], width: i32, height: i32) -> Vec<AssistantDrawItem> {
+    let boxes = mesa_core::assistant::som::build_som_boxes(
+        elements,
+        width,
+        height,
+        mesa_core::assistant::som::DEFAULT_MAX_SOM_BOXES,
+    );
+    if boxes.is_empty() {
+        return Vec::new();
+    }
+    let mut items = Vec::with_capacity(boxes.len() + 1);
+    items.push(AssistantDrawItem {
+        kind: "clear".to_owned(),
+        ..AssistantDrawItem::default()
+    });
+    for b in boxes {
+        items.push(AssistantDrawItem {
+            id: format!("som-{}", b.index),
+            kind: "step".to_owned(),
+            x: b.cx,
+            y: b.cy,
+            step: b.index,
+            color: "#00bcd4".to_owned(),
+            keep: true,
+            ..AssistantDrawItem::default()
+        });
+    }
+    items
+}
+
 fn early_navigation(ctx: &PlannerContext<'_>, line: &str) -> bool {
     if ctx.mode != AssistantMode::Act || ctx.cancel.is_cancelled() {
         return false;
@@ -1007,11 +1069,19 @@ fn early_navigation(ctx: &PlannerContext<'_>, line: &str) -> bool {
     match parse_command_line(line, ctx.width, ctx.height, CoordSpace::Pixels) {
         Ok(Some(AssistantCmd::Scroll { .. })) => true,
         Ok(Some(AssistantCmd::Open { target })) => {
-            !target.is_empty()
-                && target.len() <= 48
-                && target
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == ' ')
+            mesa_core::assistant::intents::resolve_shortcut(&target).is_some()
+                || (!target.is_empty()
+                    && target.len() <= 48
+                    && target
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == ' '))
+        }
+        Ok(Some(AssistantCmd::PressKey { key })) => matches!(
+            key.to_ascii_uppercase().as_str(),
+            "BACK" | "HOME" | "RECENTS"
+        ),
+        Ok(Some(AssistantCmd::Intent { action, data: None })) => {
+            action.starts_with("android.settings.")
         }
         _ => false,
     }
@@ -1021,7 +1091,7 @@ fn early_navigation(ctx: &PlannerContext<'_>, line: &str) -> bool {
 async fn stream_turn(
     ctx: &PlannerContext<'_>,
     state: &mut PlannerState,
-    turn: u32,
+    _turn: u32,
     prompt: PlannerPrompt,
     frame: Option<ScreenFrame>,
     on_event: &mut (dyn FnMut(PlannerEvent) + Send),
@@ -1062,7 +1132,7 @@ async fn stream_turn(
             biased;
             // Buffered or already failed responses follow the original whole-turn path.
             result = &mut stream => result,
-            Ok(line) = rx, if turn == 1 => {
+            Ok(line) = rx => {
                 if early_navigation(ctx, &line) {
                     let seq = ctx.device.frame_seq();
                     let navigate = dispatch_lines(ctx, state, vec![line], seq, on_event);
@@ -1259,6 +1329,11 @@ async fn dispatch_lines(
             };
             return TurnResult::Done(remembered);
         }
+        if let AssistantCmd::Inspect { x, y, w, h } = &cmd {
+            state.pending_zoom = Some((*x, *y, *w, *h));
+            done.push(format!("Zoomed region ({x}, {y}, {w}x{h})."));
+            continue;
+        }
         if let AssistantCmd::Draw(draw) = &cmd {
             if draw.has_user_text() && asks_for_secret(&draw.text) {
                 on_event(PlannerEvent::Notice(
@@ -1369,6 +1444,7 @@ async fn dispatch_lines(
         };
         acted = true;
         let canonical = cmd.to_canonical();
+        let before_elements = state.grounder.elements().to_vec();
         // Record the pre-action frame sequence BEFORE executing so a fast
         // screen change during execution is still detected by settle polling.
         let seq_before_action = ctx.device.frame_seq();
@@ -1384,9 +1460,26 @@ async fn dispatch_lines(
                 state.last_action_seq = seq_before_action;
                 crate::assistant::capture::note_assistant_action();
                 // Settle: wait for the screen to react relative to pre-action seq.
-                let changed = ctx.device.wait_screen_change(seq_before_action).await;
-                no_change = !changed;
-                if !changed {
+                let mut verified_change = ctx.device.wait_screen_change(seq_before_action).await;
+                if !verified_change {
+                    // 13 ms UI-tree diff Done check: catches focus/toggle/dialog
+                    // updates even when pixel frames stay static.
+                    let after_elements = ctx.device.elements().await;
+                    let diff = mesa_core::assistant::som::ui_tree_diff_summary(
+                        &before_elements,
+                        &after_elements,
+                    );
+                    if diff.changed {
+                        verified_change = true;
+                        let summary = diff.summary_line();
+                        if !summary.is_empty() {
+                            note.push_str(&summary);
+                            note.push('\n');
+                        }
+                    }
+                }
+                no_change = !verified_change;
+                if !verified_change {
                     note.push_str("The screen did not change after the last action.\n");
                 }
                 // Record what really happened, so the run's summary names the
@@ -2214,5 +2307,163 @@ mod tests {
             "turn 2 must see turn 1 completed actions: {}",
             prompts[1]
         );
+    }
+
+    #[tokio::test]
+    async fn inspect_command_attaches_zoom_crop_on_next_turn() {
+        let device = MockDevice::new(vec![node(1, "Button", "Tiny")]);
+        let ring = FrameRing::default();
+        let frame = crate::assistant::screen::tests::sample();
+        ring.push_with_thumb(
+            frame.jpeg,
+            frame.width,
+            frame.height,
+            vec![
+                1;
+                (crate::assistant::frame_ring::THUMB_WIDTH
+                    * crate::assistant::frame_ring::THUMB_HEIGHT) as usize
+            ],
+            "com.example/.Main".to_owned(),
+        );
+        let model = MockModel::new(["inspect 100 200 300 400\n", "done \"Read tiny label\"\n"]);
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: Some(&ring),
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            task: Some("Read the small label"),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(outcome.status().label, "Done");
+        let prompts = model.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(
+            prompts[1].contains("High-resolution zoom crop"),
+            "turn 2 must include the zoom crop description: {}",
+            prompts[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn show_numbers_emits_som_step_badges() {
+        let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+        let model = MockModel::new(["done \"Shown\"\n"]);
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            task: Some("show numbers"),
+        };
+        let mut state = PlannerState::new();
+        state.show_numbers = true;
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(outcome.status().label, "Done");
+        let draws: Vec<&AssistantDrawItem> = events
+            .iter()
+            .filter_map(|event| match event {
+                PlannerEvent::Draw(items) => Some(items.iter()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(draws.iter().any(|item| item.kind == "clear"));
+        assert!(draws.iter().any(|item| item.kind == "step" && item.step == 1));
+    }
+
+    struct ChangingElementsDevice {
+        snapshots: StdMutex<VecDeque<Vec<ElementNode>>>,
+    }
+
+    impl PlannerDevice for ChangingElementsDevice {
+        fn activity(&self) -> BoxFuture<'_, String> {
+            Box::pin(async { "com.example/.Main".to_owned() })
+        }
+
+        fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+            let next = self
+                .snapshots
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default();
+            Box::pin(async move { next })
+        }
+
+        fn execute(&self, _cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+            Box::pin(async { ExecOutcome::Executed })
+        }
+
+        fn confirm(&self, _id: String, _summary: String, _reason: String) -> BoxFuture<'_, bool> {
+            Box::pin(async { true })
+        }
+
+        fn frame_seq(&self) -> u64 {
+            1
+        }
+
+        fn wait_screen_change(&self, _after_seq: u64) -> BoxFuture<'_, bool> {
+            Box::pin(async { false })
+        }
+    }
+
+    #[tokio::test]
+    async fn ui_tree_diff_verifies_done_when_pixels_are_unchanged() {
+        let device = ChangingElementsDevice {
+            snapshots: StdMutex::new(VecDeque::from([
+                vec![node(1, "Switch", "Wi-Fi Off")],
+                vec![node(1, "Switch", "Wi-Fi On")],
+            ])),
+        };
+        let model = MockModel::new(["tap #1\ndone \"Turned Wi-Fi on\"\n"]);
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            task: Some("turn on wifi"),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(outcome.status().label, "Done", "{events:?}");
+        assert_eq!(model.prompts.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn early_navigation_allows_safe_keys_and_settings_intents() {
+        let device = MockDevice::new(Vec::new());
+        let model = MockModel::new([]);
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            task: Some("nav"),
+        };
+        assert!(early_navigation(&ctx, "key BACK"));
+        assert!(early_navigation(&ctx, "key home"));
+        assert!(early_navigation(&ctx, "open settings:wifi"));
+        assert!(early_navigation(&ctx, "intent android.settings.BLUETOOTH_SETTINGS"));
+        assert!(!early_navigation(&ctx, "tap #1"));
+        assert!(!early_navigation(&ctx, "intent android.intent.action.DIAL tel:123"));
     }
 }
