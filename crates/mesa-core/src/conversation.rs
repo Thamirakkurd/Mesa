@@ -502,4 +502,36 @@ pub trait ConversationStore {
     fn delete_assistant_workflow(&self, _id: &str) -> Result<bool, StoreError> {
         Ok(false)
     }
+
+    /// Insert or reinforce one learned DeltaReplay action edge (Schema V22).
+    fn upsert_action_edge(
+        &self,
+        _edge: &crate::assistant::memory::ActionEdge,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Look up candidate learned action edges for `(package, screen_sig)`.
+    fn find_action_edges(
+        &self,
+        _package: &str,
+        _screen_sig: &str,
+    ) -> Result<Vec<crate::assistant::memory::ActionEdge>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Reinforce a learned action edge after a verified local replay.
+    fn bump_action_edge(&self, _id: &str, _now_ms: i64) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Delete one stale learned action edge by id.
+    fn delete_action_edge(&self, _id: &str) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
+    /// Clear all learned action edges.
+    fn clear_action_edges(&self) -> Result<usize, StoreError> {
+        Ok(0)
+    }
 }

@@ -319,6 +319,20 @@ pub enum ConvCmd {
     DeleteAssistantWorkflow {
         id: String,
     },
+    UpsertActionEdge(mesa_core::assistant::ActionEdge),
+    FindActionEdges {
+        package: String,
+        screen_sig: String,
+        reply: oneshot::Sender<Result<Vec<mesa_core::assistant::ActionEdge>, StoreError>>,
+    },
+    BumpActionEdge {
+        id: String,
+        now_ms: i64,
+    },
+    DeleteActionEdge {
+        id: String,
+    },
+    ClearActionEdges,
 }
 
 /// Apply one conversation command. Errors are logged without message content.
@@ -755,6 +769,29 @@ fn handle_conv_ui_draft<S: ConversationStore>(store: &S, cmd: ConvCmd) {
                 "delete assistant workflow",
                 store.delete_assistant_workflow(&id),
             );
+        }
+        ConvCmd::UpsertActionEdge(edge) => {
+            log_err("upsert action edge", store.upsert_action_edge(&edge));
+        }
+        ConvCmd::FindActionEdges {
+            package,
+            screen_sig,
+            reply,
+        } => {
+            reply_with(
+                "action edges lookup",
+                store.find_action_edges(&package, &screen_sig),
+                reply,
+            );
+        }
+        ConvCmd::BumpActionEdge { id, now_ms } => {
+            log_err("bump action edge", store.bump_action_edge(&id, now_ms));
+        }
+        ConvCmd::DeleteActionEdge { id } => {
+            log_err("delete action edge", store.delete_action_edge(&id));
+        }
+        ConvCmd::ClearActionEdges => {
+            log_err("clear action edges", store.clear_action_edges());
         }
         _ => log::warn!("read handler received a mutating conversation command"),
     }

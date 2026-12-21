@@ -291,6 +291,18 @@ impl PlannerContext<'_> {
     }
 }
 
+/// Persistent store interface for learned DeltaReplay action edges.
+pub trait ActionMemoryStore: Send + Sync {
+    fn find_edges(
+        &self,
+        package: String,
+        screen_sig: String,
+    ) -> BoxFuture<'_, Vec<mesa_core::assistant::ActionEdge>>;
+    fn record_edge(&self, edge: mesa_core::assistant::ActionEdge) -> BoxFuture<'_, ()>;
+    fn bump_edge(&self, id: String, now_ms: i64) -> BoxFuture<'_, ()>;
+    fn delete_edge(&self, id: String) -> BoxFuture<'_, ()>;
+}
+
 /// Mutable planner state across turns.
 #[derive(Default)]
 pub struct PlannerState {
@@ -305,8 +317,16 @@ pub struct PlannerState {
     pub confirmations_enabled: bool,
     /// Optional visible Set-of-Mark `#N` overlay badges on the phone screen.
     pub show_numbers: bool,
+    /// Whether learned DeltaReplay action memory is active for this run.
+    pub action_memory_enabled: bool,
+    /// Optional persistence handle for DeltaReplay action edges.
+    pub memory: Option<std::sync::Arc<dyn ActionMemoryStore>>,
     /// Pending high-res zoom crop `(x, y, w, h)` requested via `inspect`.
     pending_zoom: Option<(i32, i32, i32, i32)>,
+    /// Current normalized `(goal_template, params)` for recording verified steps.
+    current_goal: (String, Vec<String>),
+    /// Current `(package, screen_sig)` for recording verified steps.
+    current_screen: (String, String),
     /// Rolling session memory (user requests and assistant replies/actions)
     /// preserved across tasks so follow-up commands keep context.
     history: VecDeque<PlannerHistoryTurn>,
@@ -328,6 +348,7 @@ impl PlannerState {
         Self {
             screen,
             confirmations_enabled: true,
+            action_memory_enabled: true,
             ..Self::default()
         }
     }
@@ -338,6 +359,8 @@ impl PlannerState {
         self.last_turn.clear();
         self.streak = 0;
         self.pending_zoom = None;
+        self.current_goal = (String::new(), Vec::new());
+        self.current_screen = (String::new(), String::new());
         self.budget.new_turn();
     }
 
@@ -727,6 +750,9 @@ pub async fn run_planner(
         }
     };
     let mut task_actions: Vec<String> = Vec::new();
+    let (goal_template, goal_params) = mesa_core::assistant::memory::normalize_goal_template(&task);
+    state.current_goal = (goal_template.clone(), goal_params.clone());
+    let mut replayed_edges: std::collections::HashSet<String> = std::collections::HashSet::new();
     for turn in 1..=max_turns(ctx.mode) {
         if ctx.cancel.is_cancelled() {
             return RunOutcome::Finished(finish(status, "Paused"));
@@ -767,6 +793,72 @@ pub async fn run_planner(
             return RunOutcome::Finished(finish(status, "Paused"));
         }
         state.grounder.update(&activity, elements);
+        let screen_pkg = mesa_core::assistant::memory::extract_package(&activity);
+        let screen_sig =
+            mesa_core::assistant::memory::screen_signature(&screen_pkg, state.grounder.elements());
+        state.current_screen = (screen_pkg.clone(), screen_sig.clone());
+        // DeltaReplay: before spending an LLM turn, replay a verified learned
+        // step if the exact live target control is present on screen.
+        if ctx.mode == AssistantMode::Act
+            && state.action_memory_enabled
+            && !goal_template.is_empty()
+            && !screen_pkg.is_empty()
+        {
+            if let Some(mem) = state.memory.clone() {
+                let candidates: Vec<mesa_core::assistant::ActionEdge> = mem
+                    .find_edges(screen_pkg, screen_sig)
+                    .await
+                    .into_iter()
+                    .filter(|edge| !replayed_edges.contains(&edge.id))
+                    .collect();
+                if let Some((edge, cmd)) = mesa_core::assistant::memory::match_action_edge(
+                    &candidates,
+                    &goal_template,
+                    state.grounder.elements(),
+                    &goal_params,
+                    ctx.width,
+                    ctx.height,
+                ) {
+                    let edge_id = edge.id.clone();
+                    replayed_edges.insert(edge_id.clone());
+                    let seq = ctx.device.frame_seq();
+                    let saved_mem = state.memory.take();
+                    let replay =
+                        dispatch_lines(&ctx, state, vec![cmd.to_canonical()], seq, on_event).await;
+                    state.memory = saved_mem;
+                    match replay {
+                        TurnResult::Denied => {
+                            let count = state.safety.record_denial();
+                            on_event(PlannerEvent::Notice(format!(
+                                "action denied (denial {count})"
+                            )));
+                            return RunOutcome::Finished(finish(status, "Paused"));
+                        }
+                        TurnResult::Continue { completed, issues }
+                            if !completed.is_empty() && issues.is_empty() =>
+                        {
+                            mem.bump_edge(edge_id, mesa_core::now_ms()).await;
+                            feedback.push_str(&format!(
+                                "Replayed learned step: {}\n",
+                                completed.join(" ")
+                            ));
+                            task_actions.extend(completed);
+                            continue;
+                        }
+                        TurnResult::Done(summary) => {
+                            mem.bump_edge(edge_id, mesa_core::now_ms()).await;
+                            state.record_exchange(&task, &summary);
+                            return RunOutcome::Listening(finish(status, "Done"));
+                        }
+                        TurnResult::Continue { .. } => {
+                            // Stale edge caused no verified change: prune it and
+                            // fall through immediately to the LLM on this turn.
+                            mem.delete_edge(edge_id).await;
+                        }
+                    }
+                }
+            }
+        }
         if state.show_numbers && !state.grounder.elements().is_empty() {
             let badges = som_overlay_items(state.grounder.elements(), ctx.width, ctx.height);
             if !badges.is_empty() {
@@ -1481,6 +1573,43 @@ async fn dispatch_lines(
                 no_change = !verified_change;
                 if !verified_change {
                     note.push_str("The screen did not change after the last action.\n");
+                } else if state.action_memory_enabled {
+                    if let Some(mem) = state.memory.clone() {
+                        let (goal_tmpl, goal_params) = &state.current_goal;
+                        let (pkg, sig) = &state.current_screen;
+                        if !goal_tmpl.is_empty() && !pkg.is_empty() {
+                            if let Some((action_template, target_sig)) =
+                                mesa_core::assistant::memory::templatize_action(
+                                    &cmd,
+                                    target.as_ref(),
+                                    goal_params,
+                                )
+                            {
+                                let slots: Vec<String> = (0..goal_params.len())
+                                    .map(|i| format!("arg{i}"))
+                                    .collect();
+                                let edge = mesa_core::assistant::ActionEdge {
+                                    id: mesa_core::assistant::memory::action_edge_id(
+                                        pkg,
+                                        sig,
+                                        goal_tmpl,
+                                        &action_template,
+                                        &target_sig,
+                                    ),
+                                    package: pkg.clone(),
+                                    screen_sig: sig.clone(),
+                                    goal_template: goal_tmpl.clone(),
+                                    action_template,
+                                    target_sig,
+                                    param_slots_json: serde_json::to_string(&slots)
+                                        .unwrap_or_else(|_| "[]".to_owned()),
+                                    success_count: 1,
+                                    last_used_ms: mesa_core::now_ms(),
+                                };
+                                mem.record_edge(edge).await;
+                            }
+                        }
+                    }
                 }
                 // Record what really happened, so the run's summary names the
                 // action instead of a bare "Done".
@@ -2465,5 +2594,152 @@ mod tests {
         assert!(early_navigation(&ctx, "intent android.settings.BLUETOOTH_SETTINGS"));
         assert!(!early_navigation(&ctx, "tap #1"));
         assert!(!early_navigation(&ctx, "intent android.intent.action.DIAL tel:123"));
+    }
+
+    #[derive(Default)]
+    struct InMemoryActionStore {
+        edges: StdMutex<Vec<mesa_core::assistant::ActionEdge>>,
+    }
+
+    impl ActionMemoryStore for InMemoryActionStore {
+        fn find_edges(
+            &self,
+            package: String,
+            screen_sig: String,
+        ) -> BoxFuture<'_, Vec<mesa_core::assistant::ActionEdge>> {
+            let found = self
+                .edges
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.package == package && e.screen_sig == screen_sig)
+                .cloned()
+                .collect();
+            Box::pin(async move { found })
+        }
+
+        fn record_edge(&self, edge: mesa_core::assistant::ActionEdge) -> BoxFuture<'_, ()> {
+            let mut list = self.edges.lock().unwrap();
+            if let Some(existing) = list.iter_mut().find(|e| e.id == edge.id) {
+                existing.success_count += 1;
+                existing.last_used_ms = edge.last_used_ms;
+            } else {
+                list.push(edge);
+            }
+            Box::pin(async {})
+        }
+
+        fn bump_edge(&self, id: String, now_ms: i64) -> BoxFuture<'_, ()> {
+            if let Some(edge) = self.edges.lock().unwrap().iter_mut().find(|e| e.id == id) {
+                edge.success_count += 1;
+                edge.last_used_ms = now_ms;
+            }
+            Box::pin(async {})
+        }
+
+        fn delete_edge(&self, id: String) -> BoxFuture<'_, ()> {
+            self.edges.lock().unwrap().retain(|e| e.id != id);
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn action_memory_learns_step_and_replays_second_run_without_llm_call() {
+        let mem = std::sync::Arc::new(InMemoryActionStore::default());
+        // Run 1: LLM performs `tap #1` then finishes on turn 2; edge is learned.
+        let device1 = MockDevice::new(vec![node(1, "Button", "Search")]);
+        device1.with_screen([true, true]);
+        let model1 = MockModel::new(["tap #1\n", "done \"Opened search\"\n"]);
+        let mut state1 = PlannerState::new();
+        state1.memory = Some(mem.clone());
+        let ctx1 = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device1,
+            model: &model1,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            task: Some("Open search"),
+        };
+        let mut events1 = Vec::new();
+        let mut sink1 = |event: PlannerEvent| events1.push(event);
+        let out1 = run_planner(ctx1, &mut state1, &mut sink1).await;
+        assert_eq!(out1.status().label, "Done");
+        assert_eq!(model1.prompts.lock().unwrap().len(), 2);
+        assert_eq!(mem.edges.lock().unwrap().len(), 1);
+
+        // Run 2: Turn 1 replays `tap #1` directly from ActionMemory with ZERO LLM call;
+        // the LLM is only called once (on turn 2) to finish.
+        let device2 = MockDevice::new(vec![node(1, "Button", "Search")]);
+        device2.with_screen([true]);
+        let model2 = MockModel::new(["done \"Opened search\"\n"]);
+        let mut state2 = PlannerState::new();
+        state2.memory = Some(mem.clone());
+        let ctx2 = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device2,
+            model: &model2,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            task: Some("Open search"),
+        };
+        let mut events2 = Vec::new();
+        let mut sink2 = |event: PlannerEvent| events2.push(event);
+        let out2 = run_planner(ctx2, &mut state2, &mut sink2).await;
+        assert_eq!(out2.status().label, "Done");
+        assert_eq!(device2.executed(), vec!["tap 100 100".to_owned()]);
+        assert_eq!(
+            model2.prompts.lock().unwrap().len(),
+            1,
+            "learned step must skip turn-1 LLM call"
+        );
+        assert_eq!(mem.edges.lock().unwrap()[0].success_count, 2);
+    }
+
+    #[tokio::test]
+    async fn action_memory_prunes_stale_edge_and_falls_back_to_llm() {
+        let mem = std::sync::Arc::new(InMemoryActionStore::default());
+        let elements = vec![node(1, "Button", "Search")];
+        let pkg = mesa_core::assistant::memory::extract_package("com.example/.Main");
+        let sig = mesa_core::assistant::memory::screen_signature(&pkg, &elements);
+        mem.edges.lock().unwrap().push(mesa_core::assistant::ActionEdge {
+            id: "stale-edge".to_owned(),
+            package: pkg,
+            screen_sig: sig,
+            goal_template: "open search".to_owned(),
+            action_template: "tap_target".to_owned(),
+            target_sig: "button|search".to_owned(),
+            param_slots_json: "[]".to_owned(),
+            success_count: 1,
+            last_used_ms: 10,
+        });
+
+        let device = MockDevice::new(elements);
+        // First tap (the stale replayed edge) produces no change; fallback succeeds.
+        device.with_screen([false, true]);
+        let model = MockModel::new(["tap 200 300\ndone \"Recovered\"\n"]);
+        let mut state = PlannerState::new();
+        state.memory = Some(mem.clone());
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            task: Some("Open search"),
+        };
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let out = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(out.status().label, "Done");
+        assert!(
+            !mem.edges.lock().unwrap().iter().any(|e| e.id == "stale-edge"),
+            "stale edge must be pruned after failing to change the screen"
+        );
     }
 }

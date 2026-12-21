@@ -6,6 +6,7 @@ mod harness_models;
 mod harness_prefs;
 mod harness_sessions;
 mod mcp_servers;
+mod memory;
 mod messages;
 mod migrate;
 mod proc_events;
@@ -684,5 +685,32 @@ impl ConversationStore for SqliteStore {
 
     fn delete_assistant_workflow(&self, id: &str) -> Result<bool, StoreError> {
         SqliteStore::delete_assistant_workflow(self, id)
+    }
+
+    fn upsert_action_edge(
+        &self,
+        edge: &crate::assistant::memory::ActionEdge,
+    ) -> Result<(), StoreError> {
+        SqliteStore::upsert_action_edge(self, edge)
+    }
+
+    fn find_action_edges(
+        &self,
+        package: &str,
+        screen_sig: &str,
+    ) -> Result<Vec<crate::assistant::memory::ActionEdge>, StoreError> {
+        SqliteStore::find_action_edges(self, package, screen_sig)
+    }
+
+    fn bump_action_edge(&self, id: &str, now_ms: i64) -> Result<(), StoreError> {
+        SqliteStore::bump_action_edge(self, id, now_ms)
+    }
+
+    fn delete_action_edge(&self, id: &str) -> Result<bool, StoreError> {
+        SqliteStore::delete_action_edge(self, id)
+    }
+
+    fn clear_action_edges(&self) -> Result<usize, StoreError> {
+        SqliteStore::clear_action_edges(self)
     }
 }

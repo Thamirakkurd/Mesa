@@ -595,6 +595,24 @@ fn Preferences(app: Signal<AppModel>) -> Element {
                     });
                 },
             }
+            if settings.action_memory_enabled {
+                div { class: "assistant-row",
+                    div { class: "assistant-row-text",
+                        span { class: "assistant-row-label", "Learned actions" }
+                        span { class: "assistant-row-sub",
+                            "Forget all locally learned screen shortcuts."
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "assistant-btn assistant-btn-ghost",
+                        onclick: move |_| {
+                            bridge::send_body(ClientBody::ClearAssistantActionMemory);
+                        },
+                        "Clear"
+                    }
+                }
+            }
             if !state.status.running {
                 SwitchRow {
                     label: "Ask before risky actions".to_owned(),

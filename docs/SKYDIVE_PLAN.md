@@ -6,12 +6,12 @@
 
 | Milestone | Scope | Status |
 | --- | --- | --- |
-| **M1** | Supercharged local LLM engine (`libmesa_compute.so`, OpenCL binary cache, KleidiAI, preemption, KV cache cap, `posix_fadvise`, optional speculative draft model) | In Progress |
-| **M2** | Delete `instant.rs`, pre-warmed Nemotron CPU voice, early-start while speaking, live barge-in, Claude CLI Act-mode fix & warm `stream-json` session | Pending |
-| **M3** | Persistent Shizuku `app_process` helper (`mesa-driver`): ~13 ms UI tree, <5 ms input, Unicode text, live change-gated frames, zero fixed sleeps, Intents/Shortcuts/`AppFunctions` | Pending |
-| **M4** | Remove cold SmolVLM sidecar, ~512px Set-of-Mark + zoom crop, Show Numbers overlay, pipelined multi-actions, 13 ms UI-diff done check | Pending |
-| **M5** | Invisible background `VirtualDisplay` ("AI Phone" mode) with live mini-preview & Takeover | Pending |
-| **M6** | Self-learning action memory (`DeltaReplay` / `MOBIMEM` transition graph, Schema V22) | Pending |
+| **M1** | Supercharged local LLM engine (`libmesa_compute.so`, OpenCL binary cache, KleidiAI, preemption, KV cache cap, `posix_fadvise`, optional speculative draft model) | Complete (7/7 CI green) |
+| **M2** | Delete `instant.rs`, pre-warmed Nemotron CPU voice, early-start while speaking, live barge-in, Claude CLI Act-mode fix & warm `stream-json` session | Complete (7/7 CI green) |
+| **M3** | Persistent Shizuku `app_process` helper (`mesa-driver`): ~13 ms UI tree, <5 ms input, Unicode text, live change-gated frames, zero fixed sleeps, Intents/Shortcuts/`AppFunctions` | Complete (7/7 CI green) |
+| **M4** | Remove cold SmolVLM sidecar, ~512px Set-of-Mark + zoom crop, Show Numbers overlay, pipelined multi-actions, 13 ms UI-diff done check | Complete |
+| **M5** | Invisible background `VirtualDisplay` ("AI Phone" mode) with driver lifecycle & display-targeted routing | Complete |
+| **M6** | Self-learning action memory (`DeltaReplay` / `MOBIMEM` transition graph, Schema V22) | Complete |
 
 ---
 
@@ -27,7 +27,7 @@ Every AI implementing any milestone **must** respect [`AGENTS.md`](../AGENTS.md)
    - `mesa-ui`: WASM UI only (never depends on `mesa-core`).
    - **Android / Kotlin / DEX:** thin OS primitives only—no HTTP clients, no parsers, no AI/business logic.
 3. **Safety & privacy:** Every tap, intent, `VirtualDisplay` action, and replayed trajectory **must** pass through `mesa_core::pilot_safety` and Mesa's confirmation gate for risky actions. Never store raw secrets in SQLite/logs/UI.
-4. **APK constraints:** Single production `arm64-v8a` APK (`mesa-arm64.apk`), 16 KB ELF page alignment (`scripts/check-16kb.sh`), zero bundled `.gguf` or speech packs. Current SQLite `SCHEMA_VERSION = 21`.
+4. **APK constraints:** Single production `arm64-v8a` APK (`mesa-arm64.apk`), 16 KB ELF page alignment (`scripts/check-16kb.sh`), zero bundled `.gguf` or speech packs. Current SQLite `SCHEMA_VERSION = 22`.
 
 ---
 

@@ -729,6 +729,8 @@ pub enum ClientBody {
     DeleteAssistantWorkflow {
         id: String,
     },
+    /// Clear all self-learned Assistant action memory edges.
+    ClearAssistantActionMemory,
     /// Restrict the next native GGUF load to baseline ARM64 kernels.
     SetLocalCpuOnly {
         enabled: bool,

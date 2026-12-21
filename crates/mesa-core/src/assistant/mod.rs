@@ -7,6 +7,7 @@
 pub mod commands;
 pub mod draw;
 pub mod intents;
+pub mod memory;
 pub mod safety;
 pub mod som;
 pub mod stream_guard;
@@ -15,6 +16,10 @@ pub mod workflow;
 pub use commands::{parse_command_line, AssistantCmd, CoordSpace};
 pub use draw::{DrawAnchor, DrawBudget, DrawCmd, DrawKind};
 pub use intents::{resolve_open_intent, validate_intent, ResolvedIntent};
+pub use memory::{
+    action_edge_id, extract_package, match_action_edge, normalize_goal_template,
+    resolve_edge_command, screen_signature, target_signature, templatize_action, ActionEdge,
+};
 pub use safety::{assess_command, assess_pilot_tool, SafetyAction, SafetyState, SafetyVerdict};
 pub use som::{build_som_boxes, compute_zoom_crop, ui_tree_diff_summary, SomBox, UiTreeDiff};
 pub use stream_guard::{DeltaChunk, StreamGuard};

@@ -380,7 +380,8 @@ impl Session {
             | ClientBody::ListAssistantWorkflows
             | ClientBody::SaveLastAssistantWorkflow { .. }
             | ClientBody::RenameAssistantWorkflow { .. }
-            | ClientBody::DeleteAssistantWorkflow { .. }) => {
+            | ClientBody::DeleteAssistantWorkflow { .. }
+            | ClientBody::ClearAssistantActionMemory) => {
                 self.on_assistant_command(command).await;
             }
             command @ (ClientBody::ProvisionShizuku | ClientBody::ImportShizukuDex) => {

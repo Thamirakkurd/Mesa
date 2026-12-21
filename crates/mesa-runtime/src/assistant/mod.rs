@@ -198,6 +198,62 @@ impl AssistantWorkerEvent {
     }
 }
 
+/// SQLite-backed [`planner::ActionMemoryStore`] routed through the daemon's
+/// non-blocking conversation writer thread.
+pub struct ConvActionMemory {
+    writer_tx: std::sync::Mutex<std::sync::mpsc::Sender<crate::writer::WriterCmd>>,
+}
+
+impl ConvActionMemory {
+    pub fn new(writer_tx: std::sync::mpsc::Sender<crate::writer::WriterCmd>) -> Self {
+        Self {
+            writer_tx: std::sync::Mutex::new(writer_tx),
+        }
+    }
+
+    fn send(&self, cmd: crate::conv_writer::ConvCmd) {
+        if let Ok(tx) = self.writer_tx.lock() {
+            let _ = tx.send(crate::writer::WriterCmd::Conv(Box::new(cmd)));
+        }
+    }
+}
+
+impl planner::ActionMemoryStore for ConvActionMemory {
+    fn find_edges(
+        &self,
+        package: String,
+        screen_sig: String,
+    ) -> planner::BoxFuture<'_, Vec<mesa_core::assistant::ActionEdge>> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.send(crate::conv_writer::ConvCmd::FindActionEdges {
+            package,
+            screen_sig,
+            reply: reply_tx,
+        });
+        Box::pin(async move {
+            match tokio::time::timeout(std::time::Duration::from_millis(200), reply_rx).await {
+                Ok(Ok(Ok(edges))) => edges,
+                _ => Vec::new(),
+            }
+        })
+    }
+
+    fn record_edge(&self, edge: mesa_core::assistant::ActionEdge) -> planner::BoxFuture<'_, ()> {
+        self.send(crate::conv_writer::ConvCmd::UpsertActionEdge(edge));
+        Box::pin(async {})
+    }
+
+    fn bump_edge(&self, id: String, now_ms: i64) -> planner::BoxFuture<'_, ()> {
+        self.send(crate::conv_writer::ConvCmd::BumpActionEdge { id, now_ms });
+        Box::pin(async {})
+    }
+
+    fn delete_edge(&self, id: String) -> planner::BoxFuture<'_, ()> {
+        self.send(crate::conv_writer::ConvCmd::DeleteActionEdge { id });
+        Box::pin(async {})
+    }
+}
+
 /// Parameters for spawning one per-run planner worker.
 pub struct PlannerSpawnArgs {
     pub run_id: u64,
@@ -216,6 +272,8 @@ pub struct PlannerSpawnArgs {
     pub confirmations: bool,
     pub show_numbers: bool,
     pub background_display: bool,
+    pub action_memory_enabled: bool,
+    pub memory: Option<Arc<dyn planner::ActionMemoryStore>>,
     pub screen: screen::ScreenInput,
 }
 
@@ -255,6 +313,8 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         confirmations,
         show_numbers,
         background_display,
+        action_memory_enabled,
+        memory,
         screen,
     } = args;
     let RunLabels {
@@ -301,6 +361,8 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         let mut state = PlannerState::with_screen(screen);
         state.confirmations_enabled = confirmations;
         state.show_numbers = show_numbers;
+        state.action_memory_enabled = action_memory_enabled;
+        state.memory = memory;
         let mode_label = mode.label();
         log::info!(
             "assistant: started run={run_id} mode={mode_label} backend={backend} provider={provider} model={model_id}"

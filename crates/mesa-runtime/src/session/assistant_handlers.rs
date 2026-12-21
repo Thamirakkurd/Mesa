@@ -109,6 +109,15 @@ impl super::Session {
             ClientBody::DeleteAssistantWorkflow { id } => {
                 self.delete_assistant_workflow(id).await;
             }
+            ClientBody::ClearAssistantActionMemory => {
+                self.conv(ConvCmd::ClearActionEdges);
+                self.emit_assistant_transcript(
+                    "notice",
+                    "Cleared learned action memory.".to_owned(),
+                    true,
+                )
+                .await;
+            }
             _ => log::warn!("assistant handler received a non-assistant command"),
         }
     }
@@ -864,6 +873,10 @@ impl super::Session {
                     confirmations: self.assistant.settings.confirmations,
                     show_numbers: self.assistant.settings.show_numbers,
                     background_display: self.assistant.settings.background_display,
+                    action_memory_enabled: self.assistant.settings.action_memory_enabled,
+                    memory: Some(Arc::new(crate::assistant::ConvActionMemory::new(
+                        self.writer_tx.clone(),
+                    ))),
                     screen,
                 });
                 if let Some(run) = self.assistant.active_run.as_mut() {
