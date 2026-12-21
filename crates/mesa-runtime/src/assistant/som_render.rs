@@ -75,7 +75,7 @@ fn draw_number_badge(img: &mut RgbImage, x0: i32, y0: i32, index: u32, bg: Rgb<u
     let text = index.to_string();
     let digits: Vec<usize> = text
         .bytes()
-        .filter_map(|b| (b'0'..=b'9').contains(&b).then_some((b - b'0') as usize))
+        .filter_map(|b| b.is_ascii_digit().then_some((b - b'0') as usize))
         .collect();
     if digits.is_empty() {
         return;

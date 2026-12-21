@@ -1138,17 +1138,19 @@ mod tests {
 
     #[test]
     fn display_targeted_launch_and_intent_commands_include_display_flag() {
-        let launch = launch_app_on_display_command("com.android.settings", 7).expect("launch");
+        let launch =
+            super::launch_app_on_display_command("com.android.settings", 7).expect("launch");
         assert!(launch.contains("am start --display 7"));
         assert!(launch.contains("-p com.android.settings"));
 
-        let intent = intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(7));
+        let intent =
+            super::intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(7));
         assert_eq!(
             intent,
             "am start --display 7 -a android.settings.WIFI_SETTINGS"
         );
         assert_eq!(
-            intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(0)),
+            super::intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(0)),
             "am start -a android.settings.WIFI_SETTINGS"
         );
     }
