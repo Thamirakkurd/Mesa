@@ -20,7 +20,7 @@ use crate::local_llm::{
 const DISPLAY_NAME: &str = "Local GGUF (llama.cpp)";
 
 /// News from a running speed test.
-pub(super) enum SpeedTestEvent {
+pub(crate) enum SpeedTestEvent {
     /// What is being measured now.
     Next(String),
     Measured(LocalSpeed),
