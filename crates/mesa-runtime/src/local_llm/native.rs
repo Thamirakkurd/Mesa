@@ -21,6 +21,8 @@ const MAX_FRAME: usize = 16 * 1024 * 1024;
 #[derive(Clone, PartialEq, Eq)]
 pub struct EnsureRequest {
     pub path: PathBuf,
+    /// Only set by Assistant. Part of the worker cache key.
+    pub projector: Option<PathBuf>,
     pub model_file: String,
     pub ctx: u32,
     pub threads: u32,
@@ -133,12 +135,20 @@ fn worker_args(config: &EnsureRequest, safe: bool) -> Vec<String> {
         "-np".to_owned(),
         "1".to_owned(),
         "--jinja".to_owned(),
-        "--no-mmproj".to_owned(),
         "--fit".to_owned(),
         "off".to_owned(),
         "-ngl".to_owned(),
         if safe { "0" } else { "99" }.to_owned(),
     ];
+    if let Some(file) = &config.projector {
+        args.push("--mmproj".to_owned());
+        args.push(file.to_string_lossy().into_owned());
+        if safe {
+            args.push("--no-mmproj-offload".to_owned());
+        }
+    } else {
+        args.push("--no-mmproj".to_owned());
+    }
     if !safe && config.flash_attn {
         args.extend(["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"].map(String::from));
     } else {
@@ -255,6 +265,14 @@ impl LocalLlmEnsure {
                 .map_err(|_| "Model file missing. Import it again.")?;
             if !meta.is_file() || meta.len() < 32 {
                 return Err("Invalid model file. Import a complete GGUF file.".to_owned());
+            }
+            if let Some(projector) = &self.request.projector {
+                let meta = tokio::fs::symlink_metadata(projector)
+                    .await
+                    .map_err(|_| "Missing vision projector. Check Assistant screen capture.")?;
+                if !meta.is_file() || meta.len() < 32 || projector == &self.request.path {
+                    return Err("Invalid vision projector. Choose the matching GGUF.".into());
+                }
             }
             match start(&self.request, self.request.cpu_only).await {
                 Err(first) if !self.request.cpu_only => start(&self.request, true)
@@ -451,7 +469,8 @@ mod tests {
 
     #[test]
     fn cpu_fallback_disables_accelerated_kernels_without_disabling_warmup() {
-        let request = EnsureRequest {
+        let mut request = EnsureRequest {
+            projector: None,
             path: PathBuf::from("/data/model.gguf"),
             model_file: "model.gguf".to_owned(),
             cpu_only: false,
@@ -462,9 +481,20 @@ mod tests {
             cache_reuse: 128,
         };
         let args = worker_args(&request, true);
+        assert!(args.iter().any(|arg| arg == "--no-mmproj"));
         assert!(args.windows(2).any(|pair| pair == ["-ngl", "0"]));
         assert!(args.windows(2).any(|pair| pair == ["-fa", "off"]));
         assert!(!args.iter().any(|arg| arg == "q8_0" || arg == "--no-warmup"));
         assert!(worker_args(&request, false).iter().any(|arg| arg == "q8_0"));
+        request.projector = Some("/data/mmproj.gguf".into());
+        let paired = worker_args(&request, true);
+        assert!(paired
+            .windows(2)
+            .any(|pair| pair == ["--mmproj", "/data/mmproj.gguf"]));
+        assert!(paired.iter().any(|arg| arg == "--no-mmproj-offload"));
+        assert!(!paired.iter().any(|arg| arg == "--no-mmproj"));
+        assert!(!worker_args(&request, false)
+            .iter()
+            .any(|arg| arg == "--no-mmproj-offload"));
     }
 }

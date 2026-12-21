@@ -110,6 +110,14 @@ pub struct AssistantSettings {
     /// default, or the active session's model). A GGUF filename for local.
     #[serde(default)]
     pub model_id: String,
+    /// Optional on-device vision pair. These are private model-library basenames.
+    #[serde(default)]
+    pub screen_model: String,
+    #[serde(default)]
+    pub screen_projector: String,
+    /// Send only screen descriptions and controls to the selected API model.
+    #[serde(default)]
+    pub describe_only: bool,
 }
 
 fn default_true() -> bool {
@@ -129,6 +137,9 @@ impl Default for AssistantSettings {
             disclosed_providers: Vec::new(),
             provider_id: String::new(),
             model_id: String::new(),
+            screen_model: String::new(),
+            screen_projector: String::new(),
+            describe_only: false,
         }
     }
 }

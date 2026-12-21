@@ -172,6 +172,7 @@ impl Session {
             service: self.shared.local_llm(),
             request: EnsureRequest {
                 path: folder.join(&model_file),
+                projector: None,
                 cpu_only: self.local_llm_settings.cpu_only,
                 model_file,
                 ctx: self.local_llm_settings.ctx,

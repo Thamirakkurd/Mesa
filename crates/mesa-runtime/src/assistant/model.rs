@@ -71,10 +71,14 @@ impl ProviderPlannerModel {
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let mut request = self.request.clone();
-            // The bundled text engine has no image projector. Its planner
-            // works from screen text and must never receive an image URL.
             let local = crate::provider::is_local_provider(&request.provider_id);
-            let staged_path = match frame.filter(|_| !local) {
+            // Local pixels never touch a staging file, provider key or HTTP client.
+            let (native_frame, remote_frame) = if local {
+                (frame, None)
+            } else {
+                (None, frame)
+            };
+            let staged_path = match remote_frame {
                 Some(f) => Some(crate::assistant::grounding::stage_frame(
                     f.jpeg,
                     &mut request,
@@ -96,6 +100,16 @@ impl ProviderPlannerModel {
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
             let mut tuned = super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
+            if let Some(frame) = native_frame {
+                if !self
+                    .local_llm
+                    .as_ref()
+                    .is_some_and(|engine| engine.request.projector.is_some())
+                {
+                    return Err("Local image input requires a vision projector".into());
+                }
+                attach_local_image(&mut spec.body, &frame.jpeg)?;
+            }
             let mut source = if local {
                 let engine = self
                     .local_llm
@@ -160,6 +174,24 @@ impl ProviderPlannerModel {
             }
         })
     }
+}
+
+/// Keep the image on the final user turn of the private llama.cpp request.
+fn attach_local_image(body: &mut serde_json::Value, jpeg: &[u8]) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let last = body["messages"]
+        .as_array_mut()
+        .and_then(|messages| messages.last_mut())
+        .filter(|message| message["role"] == "user")
+        .ok_or("Missing local screen prompt")?;
+    let text = last["content"].as_str().ok_or("Invalid screen prompt")?;
+    let url = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
+    let content = serde_json::json!([
+        {"type": "text", "text": text},
+        {"type": "image_url", "image_url": {"url": url}}
+    ]);
+    last["content"] = content;
+    Ok(())
 }
 
 /// Extract a bounded, secret-redacted diagnostic message from a non-2xx body.
@@ -570,6 +602,20 @@ mod tests {
     use crate::provider::is_local_provider;
     use crate::shell::ShellLauncher;
     use mesa_proto::HarnessId;
+
+    #[test]
+    fn local_screen_is_attached_only_to_the_current_question() {
+        let mut body = serde_json::json!({"messages": [
+            {"role":"system", "content":"rules"},
+            {"role":"user", "content":"current"}
+        ]});
+        super::attach_local_image(&mut body, b"ABC").unwrap();
+        assert_eq!(body["messages"][0]["content"], "rules");
+        let parts = &body["messages"][1]["content"];
+        assert_eq!(parts[0]["text"], "current");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/jpeg;base64,QUJD");
+        assert!(super::attach_local_image(&mut body, b"ABC").is_err());
+    }
 
     #[test]
     fn cli_harness_providers_route_to_their_harness() {
