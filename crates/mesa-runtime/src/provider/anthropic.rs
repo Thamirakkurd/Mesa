@@ -232,8 +232,10 @@ fn collect_turns(
     request: &GenerationRequest,
     last_user: Option<usize>,
     flatten_unsigned_history: bool,
+    screen: Option<&[u8]>,
 ) -> (String, Vec<Value>) {
-    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
+    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments)
+        .with_screen(screen);
     let mut system = String::new();
     let mut messages = Vec::new();
     let mut flatten_next_tool_results = false;
@@ -321,7 +323,11 @@ fn collect_turns(
 }
 
 impl ProviderAdapter for AnthropicAdapter {
-    fn build_request(&self, req: &GenerationRequest) -> Result<HttpRequestSpec, ProviderError> {
+    fn build_request_with_screen(
+        &self,
+        req: &GenerationRequest,
+        screen: Option<&[u8]>,
+    ) -> Result<HttpRequestSpec, ProviderError> {
         validate_request(req)?;
         let base = req.base_url.trim_end_matches('/');
         let url = if base.ends_with("/v1") {
@@ -344,8 +350,13 @@ impl ProviderAdapter for AnthropicAdapter {
         let budget = budget.map(|value| clamp_budget(value, max_output));
         let flatten_unsigned_history = budget.is_some() && !unsigned_live;
         let sent_budget = budget.filter(|_| !unsigned_live);
-        let (system, messages) =
-            collect_turns(&req.turns, req, last_real_user, flatten_unsigned_history);
+        let (system, messages) = collect_turns(
+            &req.turns,
+            req,
+            last_real_user,
+            flatten_unsigned_history,
+            screen,
+        );
         let mut body = json!({
             "model": req.model,
             "max_tokens": max_tokens(sent_budget, max_output),

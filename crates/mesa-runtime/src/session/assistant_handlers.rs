@@ -7,6 +7,7 @@
 use crate::assistant::device::PilotPlannerDevice;
 use crate::assistant::live::agent::AgentAction;
 use crate::assistant::model::{CliPlannerModel, ProviderPlannerModel};
+use crate::assistant::screen::ScreenInput;
 use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels};
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, AssistantLifecycleState, SETTINGS_KEY};
@@ -51,6 +52,13 @@ impl From<AgentAction> for LiveAction {
     }
 }
 
+struct PreparedPlanner {
+    model: Box<dyn crate::assistant::planner::PlannerModel>,
+    width: i32,
+    height: i32,
+    screen: ScreenInput,
+}
+
 impl super::Session {
     /// Route every assistant command.
     pub(super) async fn on_assistant_command(&mut self, command: ClientBody) {
@@ -67,6 +75,9 @@ impl super::Session {
             }
             ClientBody::AssistantSendText { text } => {
                 self.send_assistant_text(text).await;
+            }
+            ClientBody::TestAssistantNpu { cancel } => {
+                self.test_assistant_npu(cancel).await;
             }
             ClientBody::AssistantSpeechPack { npu, remove } => {
                 self.change_speech_pack(npu, remove).await;
@@ -111,10 +122,45 @@ impl super::Session {
             note: self.assistant.speech_note.clone(),
         })
         .await;
+        self.emit(DaemonBody::AssistantSpeechTest {
+            testing: self.assistant.speech_test.is_some(),
+            paused: self.assistant.npu_paused,
+            report: self.assistant.speech_report.clone(),
+        })
+        .await;
+    }
+
+    async fn test_assistant_npu(&mut self, cancel: bool) {
+        if cancel {
+            if let Some(test) = &self.assistant.speech_test {
+                test.cancel();
+            }
+            return;
+        }
+        let data = self.shared.data_dir().to_path_buf();
+        if self.assistant.speech_test.is_some()
+            || self.assistant.speech_busy
+            || self.assistant.is_running()
+            || self.assistant.voice_continuous
+            || self.assistant.speech.is_some()
+            || !crate::assistant::packs::installed(&data, false)
+            || !crate::assistant::packs::installed(&data, true)
+        {
+            return;
+        }
+        self.assistant.speech_test = Some(crate::assistant::speech::SpeechTest::start(
+            data,
+            self.assistant_worker_tx.clone(),
+        ));
+        self.assistant.speech_note = "Testing NPU and CPU with the same English sample…".into();
+        self.emit_speech_pack().await;
     }
 
     async fn change_speech_pack(&mut self, npu: bool, remove: bool) {
-        if self.assistant.speech_busy || self.assistant.voice_continuous {
+        if self.assistant.speech_busy
+            || self.assistant.voice_continuous
+            || self.assistant.speech_test.is_some()
+        {
             return;
         }
         let data = self.shared.data_dir().to_path_buf();
@@ -217,7 +263,26 @@ impl super::Session {
     /// Events belonging to a stopped or replaced run are discarded immediately.
     pub(super) async fn on_assistant_worker_event(&mut self, event: AssistantWorkerEvent) {
         let active_id = self.assistant.active_run_id();
+        if let AssistantWorkerEvent::SpeechTest { results } = event {
+            let Some(test) = self.assistant.speech_test.take() else {
+                return;
+            };
+            if let Some(results) = results.filter(|_| !test.cancelled()) {
+                let (passed, report) = crate::assistant::speech::test_report(results);
+                self.assistant.npu_paused = !passed;
+                self.assistant.speech_report = report;
+                self.assistant.speech_note = "Speech test complete".into();
+            } else {
+                self.assistant.speech_note = "Speech test cancelled".into();
+            }
+            self.emit_speech_pack().await;
+            return;
+        }
         if let AssistantWorkerEvent::Pack { busy, note } = event {
+            if !busy && !crate::assistant::packs::installed(self.shared.data_dir(), true) {
+                self.assistant.npu_paused = false;
+                self.assistant.speech_report.clear();
+            }
             self.assistant.speech_busy = busy;
             self.assistant.speech_note = note;
             self.emit_speech_pack().await;
@@ -234,7 +299,22 @@ impl super::Session {
             return;
         }
         match event {
-            AssistantWorkerEvent::Scoped { .. } | AssistantWorkerEvent::Pack { .. } => {}
+            AssistantWorkerEvent::Scoped { .. }
+            | AssistantWorkerEvent::SpeechTest { .. }
+            | AssistantWorkerEvent::Pack { .. } => {}
+            AssistantWorkerEvent::NpuFailed {
+                reason, started, ..
+            } => {
+                self.assistant.npu_paused = true;
+                self.assistant.speech_report = format!("NPU failed · {reason}");
+                self.assistant.speech_note = if started {
+                    "Switching to CPU. Please repeat."
+                } else {
+                    "Starting CPU…"
+                }
+                .into();
+                self.emit_speech_pack().await;
+            }
             AssistantWorkerEvent::SpeechStatus { text, .. } => {
                 self.assistant.speech_note = text;
                 self.emit_speech_pack().await;
@@ -585,16 +665,15 @@ impl super::Session {
         if self.assistant.settings.capture_source
             == mesa_proto::AssistantCaptureSource::MediaProjection
         {
+            if let Some(ring) = self.assistant.active_ring() {
+                ring.use_projection();
+            }
             let _ = self
                 .shared
                 .transport
                 .host_request("assistant_capture_start", "");
         }
-        // Planner + Shizuku captures fresh frames on demand per vision turn
-        // instead of continuously polling `rish_lock` every second while idle.
-        if self.assistant.settings.backend == AssistantBackendKind::Planner {
-            return;
-        }
+        // Keep one source warm per run. Local sampling does not trigger inference.
         let captures_shizuku = self.assistant.settings.capture_source.captures_shizuku();
         if !captures_shizuku || self.shared.pilot().status().state != ShizukuState::Connected {
             return;
@@ -623,6 +702,9 @@ impl super::Session {
         backend: AssistantBackendKind,
         prompt: String,
     ) {
+        if self.assistant.speech_test.is_some() {
+            return;
+        }
         let prompt = prompt.trim().to_owned();
         // Resolve the real provider/model BEFORE checking disclosure so
         // Follow Active Chat checks the actual session's vendor instead of "".
@@ -689,7 +771,12 @@ impl super::Session {
             .planner_model(cancel.clone(), initial_task.is_none())
             .await
         {
-            Ok((model, width, height)) => {
+            Ok(PreparedPlanner {
+                model,
+                width,
+                height,
+                screen,
+            }) => {
                 let Some(ring) = self.assistant.active_ring() else {
                     self.refuse_assistant_start(
                         backend,
@@ -713,12 +800,6 @@ impl super::Session {
                 self.start_capture_loop();
                 self.show_assistant_dock().await;
                 let has_initial = initial_task.is_some();
-                let supports_vision =
-                    !crate::provider::is_local_provider(&self.assistant_provider_label)
-                        && crate::assistant::model::harness_for_provider(
-                            &self.assistant_provider_label,
-                        )
-                        .is_none();
                 let handle = crate::assistant::spawn_planner_task(PlannerSpawnArgs {
                     run_id,
                     pilot: self.shared.pilot(),
@@ -738,7 +819,7 @@ impl super::Session {
                     playback,
                     worker_tx: self.assistant_worker_tx.clone(),
                     confirmations: self.assistant.settings.confirmations,
-                    supports_vision,
+                    screen,
                 });
                 if let Some(run) = self.assistant.active_run.as_mut() {
                     run.planner_handle = Some(handle);
@@ -830,23 +911,44 @@ impl super::Session {
         self.start_capture_loop();
         let pilot = self.shared.pilot();
         // The live tool surface parses commands on the real pixel grid.
-        let device = crate::assistant::device::PilotPlannerDevice::new(pilot.clone());
+        let ring = self.assistant.active_ring().unwrap_or_default();
+        let device = PilotPlannerDevice::new(pilot.clone()).with_run(
+            self.assistant.active_run_id(),
+            ring.clone(),
+            self.assistant_worker_tx.clone(),
+            cancel.clone(),
+        );
         let (width, height) = device.read_screen_size().await;
         // Give the live grounder the same tier 2/3 fallback the planner has:
         // a spoken "tap the blue one" needs it exactly like a typed one.
         let mut shared_grounder =
             tokio::sync::RwLock::new(std::mem::take(&mut self.assistant.grounder));
-        // Best effort: a live run works without a chat provider; it just
-        // loses the model fallback.
-        let grounding = self
-            .routed_chat_request()
+        // Accepting a Live vendor does not authorize a second provider to
+        // receive the user's screen or delegated tasks.
+        let allowed = self
+            .resolve_assistant_model()
             .await
-            .ok()
-            .and_then(|(_, routed)| Self::grounding_client(&routed));
+            .is_ok_and(|(provider, _)| {
+                self.assistant
+                    .check_disclosure(AssistantBackendKind::Planner, &provider)
+                    .is_ok()
+            });
+        let delegate = if allowed {
+            self.planner_model(cancel.clone(), false).await.ok()
+        } else {
+            None
+        };
+        let grounding = if delegate.is_some() {
+            self.routed_chat_request()
+                .await
+                .ok()
+                .and_then(|(_, routed)| Self::grounding_client(&routed))
+        } else {
+            None
+        };
         shared_grounder.get_mut().set_grounding(grounding);
         // The overlay channel: the agent draws, the session paints and drains.
         let (draw_sink, draw_rx) = tokio::sync::mpsc::channel(16);
-        let ring = self.assistant.active_ring().unwrap_or_default();
         let tools = std::sync::Arc::new(crate::assistant::live::runner::SessionLiveTools {
             mode: self.assistant.settings.mode,
             confirmations_enabled: self.assistant.settings.confirmations,
@@ -861,11 +963,11 @@ impl super::Session {
                 mesa_core::assistant::DrawBudget::new(),
             )),
             // Delegated tasks reuse the planner model when one is available.
-            model: self
-                .planner_model(cancel.clone(), false)
-                .await
-                .ok()
-                .map(|(model, _, _)| std::sync::Arc::from(model)),
+            screen: delegate
+                .as_ref()
+                .map(|plan| plan.screen.clone())
+                .unwrap_or_default(),
+            model: delegate.map(|plan| std::sync::Arc::from(plan.model)),
             cancel: cancel.clone(),
         });
         self.live_draw_rx = Some(draw_rx);
@@ -902,7 +1004,11 @@ impl super::Session {
         // anything below needs `&mut self` (transcripts, stop).
         let mut actions = Vec::new();
         let mut closed = false;
+        let ring = self.assistant.active_ring();
         if let Some(live) = self.assistant.live.as_mut() {
+            if let Some(ring) = ring {
+                live.publish_latest(&ring);
+            }
             while let Some(action) = live.try_next_action() {
                 actions.push(action);
             }
@@ -1175,13 +1281,88 @@ impl super::Session {
         request: &crate::provider::GenerationRequest,
     ) -> Option<std::sync::Arc<dyn crate::assistant::grounding::GroundingClient>> {
         // The fallback client posts screenshots over HTTP. Local turns use
-        // the on-device element tree and the native text worker exclusively.
+        // the on-device element tree and native inference exclusively.
         if crate::provider::is_local_provider(&request.provider_id) {
             return None;
         }
         let client =
             crate::assistant::grounding::ProviderGroundingClient::from_request(request.clone())?;
         Some(std::sync::Arc::new(client))
+    }
+
+    /// Pair two explicitly chosen, installed GGUF files. Never fall back to a
+    /// different model for a projector, even if a saved selection was removed.
+    fn vision_engine(&self) -> Result<Option<crate::local_llm::LocalLlmEnsure>, String> {
+        let settings = &self.assistant.settings;
+        let model = &settings.screen_model;
+        let projector = &settings.screen_projector;
+        if model.is_empty() && projector.is_empty() {
+            return Ok(None);
+        }
+        let installed = self.local_llm_status(100, "").models;
+        let exists = |name: &str| installed.iter().any(|entry| entry.name == name);
+        if model == projector || !exists(model) || !exists(projector) {
+            return Err("Choose both GGUF files or clear the pair in Screen capture.".into());
+        }
+        let mut engine = self
+            .local_llm_ensure(model.clone())
+            .ok_or("Invalid vision model")?;
+        let file = self
+            .local_llm_ensure(projector.clone())
+            .ok_or("Invalid projector")?;
+        engine.request.projector = Some(file.request.path);
+        Ok(Some(engine))
+    }
+
+    fn screen_input(
+        &self,
+        provider: &str,
+        model: &str,
+        cancel: CancellationToken,
+        warm: bool,
+    ) -> Result<ScreenInput, String> {
+        let local = crate::provider::is_local_provider(provider);
+        let cli = crate::assistant::model::harness_for_provider(provider).is_some();
+        let mut screen = ScreenInput {
+            local,
+            direct: !local && !cli && !self.assistant.settings.describe_only,
+            reader: None,
+        };
+        let Some(mut engine) = self.vision_engine()? else {
+            return Ok(screen);
+        };
+        if local && engine.request.model_file == model {
+            screen.direct = true;
+            return Ok(screen);
+        }
+        // The reader lives only for this run. It must not evict the primary
+        // model after each step or inherit remote credentials and tools.
+        engine.service = std::sync::Arc::new(crate::local_llm::LocalLlmService::new());
+        let request = crate::provider::GenerationRequest {
+            provider_id: mesa_proto::LOCAL_GGUF_PROVIDER_ID.to_owned(),
+            base_url: mesa_proto::LOCAL_LLM_BASE_URL.to_owned(),
+            api_key: String::new(),
+            model: engine.request.model_file.clone(),
+            thinking: mesa_core::ThinkingLevel::Off,
+            turns: Vec::new(),
+            session_id: String::new(),
+            extra_headers: Vec::new(),
+            attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: 1,
+            quota: self.quota_settings.clone(),
+        };
+        let (adapter, routed) =
+            crate::provider::resolve_adapter(&request).ok_or("Local vision unavailable")?;
+        if warm && !screen.direct {
+            engine.prewarm(cancel.clone());
+        }
+        screen.reader = Some(std::sync::Arc::new(
+            ProviderPlannerModel::new(adapter, routed)
+                .with_cancel(cancel)
+                .with_local_llm(Some(engine)),
+        ));
+        Ok(screen)
     }
 
     /// Build the planner model from the active chat provider.
@@ -1192,7 +1373,7 @@ impl super::Session {
         &mut self,
         cancel: CancellationToken,
         warm: bool,
-    ) -> Result<(Box<dyn crate::assistant::planner::PlannerModel>, i32, i32), String> {
+    ) -> Result<PreparedPlanner, String> {
         let (provider_id, model_id) = self.resolve_assistant_model().await?;
         let device = PilotPlannerDevice::new(self.shared.pilot());
         // Fast `wm size` lookup (~20 ms) instead of blocking Start on a full
@@ -1203,6 +1384,7 @@ impl super::Session {
         self.assistant_provider_label = provider_id.clone();
         self.assistant_model_label = model_id.clone();
 
+        let screen = self.screen_input(&provider_id, &model_id, cancel.clone(), warm)?;
         // CLI harnesses authenticate inside the signed-in PRoot CLI, so they
         // are planned by the harness launcher and never need an HTTP key.
         if let Some(harness) = crate::assistant::model::harness_for_provider(&provider_id) {
@@ -1215,12 +1397,19 @@ impl super::Session {
             let model = CliPlannerModel::new(harness, launcher, None, model_id)
                 .with_workspace(None, None)
                 .with_cancel(cancel);
-            return Ok((Box::new(model), width, height));
+            return Ok(PreparedPlanner {
+                model: Box::new(model),
+                width,
+                height,
+                screen,
+            });
         }
 
         // Local commands (Back, scroll, open app) must not wait for weights
         // to load. Only turns that actually need inference acquire the worker.
-        let local_ensure = if crate::provider::is_local_provider(&provider_id) {
+        let local_ensure = if screen.local && screen.direct {
+            self.vision_engine()?
+        } else if screen.local {
             self.resolve_local_model(&model_id)
                 .and_then(|name| self.local_llm_ensure(name))
         } else {
@@ -1239,15 +1428,16 @@ impl super::Session {
         self.assistant
             .grounder
             .set_grounding(Self::grounding_client(&routed));
-        Ok((
-            Box::new(
+        Ok(PreparedPlanner {
+            model: Box::new(
                 ProviderPlannerModel::new(adapter, routed)
                     .with_cancel(cancel)
                     .with_local_llm(local_ensure),
             ),
             width,
             height,
-        ))
+            screen,
+        })
     }
 
     /// Stop the run idempotently, releasing every Assistant-owned resource.
@@ -1344,6 +1534,7 @@ impl super::Session {
         };
         let (state, notice) = match command {
             Control::Pause => {
+                run.ring.set_privacy_hold(Some("Paused".to_owned()));
                 if !run.playback.paused.send_replace(true) {
                     run.resume_thinking = self.assistant.state == AssistantLifecycleState::Thinking;
                 }
@@ -1353,6 +1544,7 @@ impl super::Session {
                 )
             }
             Control::Resume if *run.playback.paused.borrow() => {
+                run.ring.set_privacy_hold(None);
                 run.playback.paused.send_replace(false);
                 let next = if run.resume_thinking {
                     AssistantLifecycleState::Thinking
@@ -1368,6 +1560,10 @@ impl super::Session {
                 (self.assistant.state, "Faster actions for this session")
             }
             Control::Correct => {
+                // A correction also resumes a paused run with a new task.
+                if *run.playback.paused.borrow() {
+                    run.ring.set_privacy_hold(None);
+                }
                 run.playback.replace(&run.cancel);
                 self.assistant.tts_speaking = false;
                 let _ = self.shared.transport.host_request("assistant_tts_stop", "");
@@ -1712,6 +1908,7 @@ impl super::Session {
                                 run.run_id,
                                 self.assistant_worker_tx.clone(),
                                 &run.cancel,
+                                !self.assistant.npu_paused,
                             );
                             self.assistant.mic = true;
                             self.assistant.speech = Some(mic);
@@ -1839,11 +2036,12 @@ impl super::Session {
         if !self.assistant.is_running() {
             return;
         }
-        if let Some(live) = self.assistant.live.as_ref() {
-            live.feed_frame(jpeg.clone(), width, height);
-        }
         if let Some(ring) = self.assistant.active_ring() {
-            crate::assistant::push_projection_frame(&ring, jpeg, width, height, String::new());
+            if ring.projection_only() && ring.is_held().is_none() {
+                crate::assistant::capture::note_external_frame();
+                crate::assistant::push_external_frame(&ring, jpeg, width, height, String::new())
+                    .await;
+            }
         }
     }
 
@@ -2370,6 +2568,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn speech_test_is_exclusive_and_a_cancelled_result_cannot_enable_npu() {
+        use crate::assistant::{packs, AssistantWorkerEvent};
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        for npu in [false, true] {
+            let dir = packs::directory(session.shared.data_dir(), npu);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("ready"), b"160ms").unwrap();
+        }
+        session.assistant.npu_paused = true;
+        session.test_assistant_npu(false).await;
+        assert!(session.assistant.speech_test.is_some());
+        session.change_speech_pack(true, true).await;
+        assert!(!session.assistant.speech_busy);
+        session
+            .start_assistant(
+                AssistantMode::Act,
+                AssistantBackendKind::Planner,
+                String::new(),
+            )
+            .await;
+        assert!(!session.assistant.is_running());
+        session.test_assistant_npu(true).await;
+        let success = || AssistantWorkerEvent::SpeechTest {
+            results: Some((Ok("warm".into()), Ok("warm".into()))),
+        };
+        session.on_assistant_worker_event(success()).await;
+        assert!(session.assistant.speech_test.is_none());
+        assert!(session.assistant.npu_paused);
+        session.test_assistant_npu(false).await;
+        session.on_assistant_worker_event(success()).await;
+        assert!(!session.assistant.npu_paused);
+    }
+
+    #[tokio::test]
+    async fn npu_failure_survives_cpu_start_and_a_fresh_assistant_run() {
+        use crate::assistant::AssistantWorkerEvent;
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        session
+            .assistant
+            .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+        let run_id = session.assistant.active_run_id();
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::NpuFailed {
+                run_id,
+                reason: "QNN deviceCreate · code 14001".into(),
+                started: false,
+            })
+            .await;
+        session
+            .on_assistant_worker_event(AssistantWorkerEvent::SpeechStatus {
+                run_id,
+                text: "English · CPU".into(),
+            })
+            .await;
+        assert!(session.assistant.speech_report.contains("14001"));
+        assert_eq!(session.assistant.speech_note, "English · CPU");
+        session.stop_assistant().await;
+        session
+            .assistant
+            .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+        assert!(session.assistant.npu_paused);
+        session.test_assistant_npu(false).await;
+        assert!(session.assistant.speech_test.is_none());
+    }
+
+    #[tokio::test]
     async fn voice_controls_do_not_replay_or_submit_unfinished_speech() {
         use crate::assistant::AssistantWorkerEvent;
         use mesa_proto::{AssistantBackendKind, AssistantMode};
@@ -2407,16 +2675,24 @@ mod tests {
             .playback
             .paused
             .borrow());
+        let ring = session.assistant.active_ring().unwrap();
+        assert!(ring.is_held().is_some());
         session
             .on_assistant_worker_event(heard("Continue.", true))
             .await;
         assert!(!first.1.is_cancelled());
         assert_eq!(session.assistant.status.label, "Thinking");
         assert!(tasks.try_recv().is_err());
+        assert!(ring.is_held().is_none());
+        session
+            .on_assistant_worker_event(heard("Wait.", true))
+            .await;
+        assert!(ring.is_held().is_some());
         session
             .on_assistant_worker_event(heard("No, open Music.", true))
             .await;
         assert!(first.1.is_cancelled());
+        assert!(ring.is_held().is_none());
         let replacement = tasks.try_recv().unwrap();
         assert_eq!(replacement.0, "open Music.");
         assert!(!replacement.1.is_cancelled());
@@ -2672,6 +2948,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vision_routes_are_explicit_and_keep_text_models_image_free() {
+        let mut rig = AssistantRig::new();
+        let session = &mut rig.session;
+        let cancel = CancellationToken::new();
+        let text = session
+            .screen_input("local-gguf", "text.gguf", cancel.clone(), false)
+            .unwrap();
+        assert!(!text.direct && text.reader.is_none());
+
+        for name in ["reader.gguf", "mmproj.gguf"] {
+            let file = session.local_llm_ensure(name.into()).unwrap().request.path;
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"GGUF").unwrap();
+        }
+        session.assistant.settings.screen_model = "reader.gguf".into();
+        session.assistant.settings.screen_projector = "mmproj.gguf".into();
+        let vision = session
+            .screen_input("local-gguf", "reader.gguf", cancel.clone(), false)
+            .unwrap();
+        assert!(vision.direct && vision.local && vision.reader.is_none());
+        for provider in ["local-llm", "cli-claude", "cli-agy", "cli-deepseek"] {
+            let route = session
+                .screen_input(provider, "text.gguf", cancel.clone(), false)
+                .unwrap();
+            assert!(!route.direct && route.reader.is_some(), "{provider}");
+        }
+        for describe_only in [true, false] {
+            session.assistant.settings.describe_only = describe_only;
+            let route = session
+                .screen_input("openai", "model", cancel.clone(), false)
+                .unwrap();
+            assert_eq!(route.direct, !describe_only);
+            assert!(route.reader.is_some());
+        }
+        session.assistant.settings.screen_projector = "missing.gguf".into();
+        assert!(session.vision_engine().is_err());
+        rig.shutdown();
+    }
+
+    #[tokio::test]
     async fn local_planner_never_uses_http_screen_grounding() {
         let mut rig = AssistantRig::new();
         for provider in ["local-gguf", "local-llm"] {
@@ -2737,7 +3053,13 @@ mod tests {
                 .any(|(kind, _)| kind == "assistant_capture_start"),
             "Screen Share capture must ask the host: {requests:?}"
         );
-        session.stop_assistant().await;
+        let ring = session.assistant.active_ring().unwrap();
+        assert!(ring.projection_only());
+        session
+            .on_pilot_action("assistant_capture_stopped".into())
+            .await;
+        assert!(!session.assistant.is_running());
+        assert!(ring.is_held().is_some());
     }
 
     #[tokio::test]

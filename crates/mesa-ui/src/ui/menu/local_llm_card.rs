@@ -173,7 +173,9 @@ fn LocalLlmModels(
             div { class: "row model-file", key: "{model.name}",
                 span { class: "mcp-settings-label", "{model.name}" }
                 span { class: "status-badge", "{format_size(model.size_bytes)}" }
-                if running && status.model == model.name {
+                if mesa_proto::is_vision_projector(&model.name) {
+                    span { class: "status-badge", "vision projector" }
+                } else if running && status.model == model.name {
                     span { class: "status-badge ok", "loaded" }
                 } else {
                     button {

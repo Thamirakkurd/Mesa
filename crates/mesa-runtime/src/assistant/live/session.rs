@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::assistant::live::agent::{
@@ -24,8 +24,6 @@ use crate::assistant::live::traits::LiveBackend;
 
 /// Depth of the microphone queue; older audio is dropped rather than delayed.
 const AUDIO_QUEUE: usize = 8;
-/// Depth of the frame queue.
-const FRAME_QUEUE: usize = 2;
 /// Depth of the typed text queue.
 const TEXT_QUEUE: usize = 16;
 /// Depth of the action queue (audio out, transcripts, tool results).
@@ -36,7 +34,8 @@ pub struct LiveSession {
     /// Microphone audio for the backend.
     audio_tx: mpsc::Sender<Vec<u8>>,
     /// Screen frames for the backend.
-    frames_tx: mpsc::Sender<(Vec<u8>, u32, u32)>,
+    frames_tx: watch::Sender<(Vec<u8>, u32, u32)>,
+    last_frame: u64,
     /// Typed text tasks for the backend.
     text_tx: mpsc::Sender<String>,
     /// What the agent reports back.
@@ -70,7 +69,7 @@ impl LiveSession {
         T: LiveTools + 'static,
     {
         let (audio_tx, audio_rx) = mpsc::channel(AUDIO_QUEUE);
-        let (frames_tx, frames_rx) = mpsc::channel(FRAME_QUEUE);
+        let (frames_tx, frames_rx) = watch::channel((Vec::new(), 0, 0));
         let (text_tx, text_rx) = mpsc::channel(TEXT_QUEUE);
         let (actions_tx, actions_rx) = action_channel(ACTION_QUEUE);
         let agent = LiveAgent::new(backend, tools, actions_tx, cancel.clone());
@@ -78,6 +77,7 @@ impl LiveSession {
         Self {
             audio_tx,
             frames_tx,
+            last_frame: 0,
             text_tx,
             actions_rx,
             cancel,
@@ -99,9 +99,21 @@ impl LiveSession {
         !self.cancel.is_cancelled() && self.audio_tx.try_send(pcm).is_ok()
     }
 
-    /// Queue a screen frame, skipping it when the backend is behind.
+    /// Both Shizuku and Android screen sharing publish through the same buffer.
+    pub fn publish_latest(&mut self, ring: &crate::assistant::FrameRing) {
+        if self.last_frame == ring.newest_seq() {
+            return;
+        }
+        if let Some(frame) = ring.newest_if_fresh() {
+            if self.feed_frame(frame.jpeg, frame.width, frame.height) {
+                self.last_frame = frame.seq;
+            }
+        }
+    }
+
+    /// Replace any unsent frame so a busy backend never accumulates stale views.
     pub fn feed_frame(&self, jpeg: Vec<u8>, width: u32, height: u32) -> bool {
-        !self.cancel.is_cancelled() && self.frames_tx.try_send((jpeg, width, height)).is_ok()
+        !self.cancel.is_cancelled() && self.frames_tx.send((jpeg, width, height)).is_ok()
     }
 
     /// Queue typed text for the live backend. Returns false when closed or full.

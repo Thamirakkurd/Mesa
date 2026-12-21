@@ -15,6 +15,7 @@ pub mod live;
 pub mod model;
 pub mod packs;
 pub mod planner;
+pub mod screen;
 pub mod speech;
 mod speed;
 pub mod voice;
@@ -63,6 +64,14 @@ pub enum AssistantWorkerEvent {
     Pack {
         busy: bool,
         note: String,
+    },
+    SpeechTest {
+        results: Option<speech::TestResults>,
+    },
+    NpuFailed {
+        run_id: u64,
+        reason: String,
+        started: bool,
     },
     SpeechText {
         run_id: u64,
@@ -166,8 +175,9 @@ impl AssistantWorkerEvent {
     pub fn run_id(&self) -> u64 {
         match self {
             Self::Scoped { event, .. } => event.run_id(),
-            Self::Pack { .. } => 0,
-            Self::SpeechText { run_id, .. }
+            Self::Pack { .. } | Self::SpeechTest { .. } => 0,
+            Self::NpuFailed { run_id, .. }
+            | Self::SpeechText { run_id, .. }
             | Self::SpeechStatus { run_id, .. }
             | Self::Initialized { run_id }
             | Self::InitFailed { run_id, .. }
@@ -203,7 +213,7 @@ pub struct PlannerSpawnArgs {
     pub playback: control::Playback,
     pub worker_tx: tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
     pub confirmations: bool,
-    pub supports_vision: bool,
+    pub screen: screen::ScreenInput,
 }
 
 /// Send one worker event unless the run has been cancelled or the receiver dropped.
@@ -240,7 +250,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         playback,
         worker_tx,
         confirmations,
-        supports_vision,
+        screen,
     } = args;
     let RunLabels {
         backend,
@@ -255,12 +265,33 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             cancel.clone(),
         );
         device.fast = playback.fast.clone();
-        let mut state = PlannerState::with_vision(supports_vision);
+        let mut state = PlannerState::with_screen(screen);
         state.confirmations_enabled = confirmations;
         let mode_label = mode.label();
         log::info!(
             "assistant: started run={run_id} mode={mode_label} backend={backend} provider={provider} model={model_id}"
         );
+        // Never plan from the Android consent dialog. Stop and denial cancel
+        // this wait, including when a task was supplied together with Start.
+        if ring.projection_only() {
+            let first = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                frame = ring.wait_first(std::time::Duration::from_secs(90)) => frame,
+            };
+            if first.is_none() {
+                let _ = send_worker_event(
+                    &worker_tx,
+                    &cancel,
+                    AssistantWorkerEvent::FatalError {
+                        run_id,
+                        error: "Screen sharing did not start. Start again to retry.".into(),
+                    },
+                )
+                .await;
+                return;
+            }
+        }
         // Empty Start has no initial task: wait until a task arrives with zero
         // LLM generation calls.
         let mut pending_initial = initial_task.and_then(|raw| {

@@ -259,6 +259,8 @@ fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let can_start = state.can_start(active);
     let status = if state.confirm.is_some() {
         "Review needed"
+    } else if state.speech_testing {
+        "Testing speech…"
     } else if state.saving && !running {
         "Saving…"
     } else if running {
@@ -296,7 +298,7 @@ fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             button {
                 class: if running { "btn danger" } else { "btn primary" },
                 r#type: "button",
-                disabled: !running && (state.saving || (!needs_model && !can_start)),
+                disabled: !running && (state.speech_testing || state.saving || (!needs_model && !can_start)),
                 onclick: move |_| {
                     if running {
                         bridge::send_body(ClientBody::StopAssistant);
@@ -343,6 +345,9 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 if state.voice_on && state.speech_installed && settings.backend == AssistantBackendKind::Planner {
                     div { class: "assistant-hearing", role: "status",
                         strong { "{state.speech_note}" }
+                        if state.npu_paused {
+                            p { "NPU paused. See Voice & safety for details." }
+                        }
                         if !state.draft_speech.is_empty() {
                             p { "{state.draft_speech}" }
                         }
@@ -486,7 +491,8 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
     let state = &model.assistant;
     let cpu = state.speech_installed;
     let npu = state.speech_npu;
-    let locked = state.voice_on || state.speech_busy;
+    let testing = state.speech_testing;
+    let locked = state.voice_on || state.speech_busy || testing;
     rsx! {
         section { class: "assistant-hearing",
             strong { "Live English transcription" }
@@ -497,6 +503,29 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
             }
             if !state.speech_note.is_empty() {
                 span { role: "status", "{state.speech_note}" }
+            }
+            if cpu && npu {
+                if !testing && !state.speech_report.is_empty() {
+                    div { role: "status",
+                        for line in state.speech_report.lines() {
+                            p { "{line}" }
+                        }
+                    }
+                }
+                if state.npu_paused && !testing {
+                    p { "NPU paused. Mesa will use CPU until a test passes, the pack changes or Mesa restarts." }
+                }
+                if state.status.running {
+                    p { "Stop the Assistant to test speech." }
+                } else {
+                    p { "Compare startup and recognition times offline. No microphone or commands. Lower times are faster." }
+                    button {
+                        class: "btn primary",
+                        disabled: state.voice_on || state.speech_busy,
+                        onclick: move |_| bridge::send_body(ClientBody::TestAssistantNpu { cancel: testing }),
+                        if testing { "Cancel test" } else { "Test NPU" }
+                    }
+                }
             }
             if state.voice_on {
                 p { "Mute the microphone to manage downloads." }

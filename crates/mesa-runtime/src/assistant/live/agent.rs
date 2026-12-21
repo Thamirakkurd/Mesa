@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mesa_core::assistant::safety::is_spoken_stop;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use super::traits::{LiveBackend, LiveEvent};
@@ -127,7 +127,7 @@ impl<B: LiveBackend + 'static, T: LiveTools + 'static> LiveAgent<B, T> {
     pub fn spawn(
         self,
         audio: mpsc::Receiver<Vec<u8>>,
-        frames: mpsc::Receiver<(Vec<u8>, u32, u32)>,
+        frames: watch::Receiver<(Vec<u8>, u32, u32)>,
         text: mpsc::Receiver<String>,
     ) -> AgentHandles {
         let cancel = self.cancel.clone();
@@ -201,19 +201,22 @@ impl<B: LiveBackend + 'static, T: LiveTools + 'static> LiveAgent<B, T> {
     }
 
     /// Feed screen frames, respecting the backend's FPS budget.
-    async fn frame_pump(&self, mut frames: mpsc::Receiver<(Vec<u8>, u32, u32)>) {
+    async fn frame_pump(&self, mut frames: watch::Receiver<(Vec<u8>, u32, u32)>) {
         let mut last = Instant::now() - Duration::from_secs(10);
-        while let Some((jpeg, width, height)) = frames.recv().await {
+        while frames.changed().await.is_ok() {
+            let fps = self.backend.lock().await.max_fps();
+            let min_gap = Duration::from_secs_f32(1.0 / fps.max(0.1));
+            if let Some(delay) = min_gap.checked_sub(last.elapsed()) {
+                tokio::time::sleep(delay).await;
+            }
+            let mut backend = self.backend.lock().await;
             if self.cancel.is_cancelled() {
                 return;
             }
-            let fps = self.backend.lock().await.max_fps();
-            let min_gap = Duration::from_secs_f32(1.0 / fps.max(0.1));
-            if last.elapsed() < min_gap {
-                continue;
-            }
+            // Sample after throttling and acquiring the socket. No queue of
+            // obsolete screens and no watch borrow across network I/O.
+            let (jpeg, width, height) = frames.borrow_and_update().clone();
             last = Instant::now();
-            let mut backend = self.backend.lock().await;
             if backend.send_frame(jpeg, width, height).await.is_err() {
                 return;
             }

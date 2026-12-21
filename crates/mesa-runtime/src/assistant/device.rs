@@ -30,8 +30,6 @@ const PACKAGE_CACHE_TTL: Duration = Duration::from_secs(60);
 const ON_DEMAND_SETTLE_DELAY: Duration = Duration::from_millis(220);
 /// Separator printed between the activity query and UI dump in a single `rish` call.
 const ACTIVITY_UI_SPLIT: &str = "__MESA_ACT_UI_SPLIT__";
-/// Max age for reusing a just-read activity in `capture_on_demand_frame`.
-const ACTIVITY_CACHE_TTL: Duration = Duration::from_secs(3);
 
 /// Whether a launcher command's output reports a failure despite exit code 0.
 ///
@@ -72,7 +70,6 @@ pub struct PilotPlannerDevice {
     cancel: CancellationToken,
     pub(super) fast: Arc<std::sync::atomic::AtomicBool>,
     packages_cache: Mutex<Option<(Instant, Vec<String>)>>,
-    last_activity: Mutex<Option<(Instant, String)>>,
 }
 
 impl PilotPlannerDevice {
@@ -85,7 +82,6 @@ impl PilotPlannerDevice {
             cancel: CancellationToken::new(),
             fast: Arc::default(),
             packages_cache: Mutex::new(None),
-            last_activity: Mutex::new(None),
         }
     }
 
@@ -163,7 +159,7 @@ impl PilotPlannerDevice {
     /// Shizuku is disconnected, a privacy hold is active, or capture failed.
     async fn capture_on_demand_frame(&self) -> Option<ScreenFrame> {
         let ring = self.ring.as_ref()?;
-        if ring.is_held().is_some() {
+        if ring.projection_only() || ring.is_held().is_some() {
             return None;
         }
         if self.pilot.status().state != ShizukuState::Connected {
@@ -177,30 +173,15 @@ impl PilotPlannerDevice {
                     return None;
                 }
             };
-        let cached = {
-            let guard = self.last_activity.lock().await;
-            guard
-                .as_ref()
-                .filter(|(at, act)| !act.is_empty() && at.elapsed() < ACTIVITY_CACHE_TTL)
-                .map(|(_, act)| act.clone())
-        };
-        let activity = match cached {
-            Some(act) => act,
-            None => self.read_activity().await,
-        };
-        ring.push_with_thumb(jpeg, width, height, thumb, activity)
+        // Android control discovery already reads the activity. Keep this
+        // source consistent with the live loop so only pixels signal changes.
+        ring.push_with_thumb(jpeg, width, height, thumb, String::new())
     }
 
     /// Foreground activity, or an empty string when it cannot be read.
     async fn read_activity(&self) -> String {
         match self.run(apps::CURRENT_ACTIVITY_COMMAND).await {
-            Ok(stdout) => {
-                let activity = apps::parse_resumed_activity(&stdout).unwrap_or_default();
-                if !activity.is_empty() {
-                    *self.last_activity.lock().await = Some((Instant::now(), activity.clone()));
-                }
-                activity
-            }
+            Ok(stdout) => apps::parse_resumed_activity(&stdout).unwrap_or_default(),
             Err(err) => {
                 log::debug!("assistant: cannot read activity: {err}");
                 String::new()
@@ -225,9 +206,6 @@ impl PilotPlannerDevice {
                 let text = output.stdout_text();
                 let (act_raw, xml_raw) = text.split_once(ACTIVITY_UI_SPLIT).unwrap_or((&text, ""));
                 let activity = apps::parse_resumed_activity(act_raw).unwrap_or_default();
-                if !activity.is_empty() {
-                    *self.last_activity.lock().await = Some((Instant::now(), activity.clone()));
-                }
                 let elements = ui_tree::parse_ui_xml(xml_raw);
                 let elements = if elements.is_empty() {
                     self.pilot.cached_snapshot().unwrap_or_default()
@@ -578,9 +556,7 @@ impl PlannerDevice for PilotPlannerDevice {
             let Some(ring) = self.ring.as_ref() else {
                 return false;
             };
-            let external_flowing = crate::assistant::capture::external_frame_age()
-                .is_some_and(|age| age < Duration::from_secs(3));
-            if external_flowing {
+            if ring.projection_only() {
                 let timeout = crate::assistant::planner::SETTLE_TIMEOUT;
                 return tokio::select! {
                     biased;
@@ -593,16 +569,16 @@ impl PlannerDevice for PilotPlannerDevice {
             } else {
                 ON_DEMAND_SETTLE_DELAY
             };
-            // On-demand Shizuku mode: wait briefly for UI transition, then
-            // take one fresh frame so settle detection never races a slow poll
-            // and the next turn immediately reuses the captured frame.
-            let cancelled = tokio::select! {
+            // Reuse a change already captured by the live loop. Only pay for
+            // another Shizuku round trip if the loop did not see a change.
+            tokio::select! {
                 biased;
-                () = self.cancel.cancelled() => true,
-                () = tokio::time::sleep(delay) => false,
-            };
-            if cancelled {
-                return false;
+                () = self.cancel.cancelled() => return false,
+                res = ring.wait_after(after_seq, true, delay) => {
+                    if res.is_some() {
+                        return true;
+                    }
+                }
             }
             if let Some(frame) = self.capture_on_demand_frame().await {
                 if frame.seq > after_seq && frame.changed {

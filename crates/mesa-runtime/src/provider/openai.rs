@@ -87,8 +87,13 @@ fn tool_result_messages(results: &[super::ToolResultData], out: &mut Vec<Value>)
     }
 }
 
-fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value> {
-    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
+fn message_values(
+    turns: &[ChatTurn],
+    request: &GenerationRequest,
+    screen: Option<&[u8]>,
+) -> Vec<Value> {
+    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments)
+        .with_screen(screen);
     // Attachments belong to the real prompt turn, never to a later
     // tool-result turn (also role User) appended by the tool loop.
     let last = turns
@@ -150,7 +155,11 @@ fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value>
 }
 
 impl ProviderAdapter for OpenAiCompatibleAdapter {
-    fn build_request(&self, req: &GenerationRequest) -> Result<HttpRequestSpec, ProviderError> {
+    fn build_request_with_screen(
+        &self,
+        req: &GenerationRequest,
+        screen: Option<&[u8]>,
+    ) -> Result<HttpRequestSpec, ProviderError> {
         validate_request(req)?;
         let url = join_url(req.base_url.trim_end_matches('/'), "chat/completions");
         let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
@@ -162,7 +171,7 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             "model": req.model,
             "stream": true,
             "stream_options": { "include_usage": true },
-            "messages": message_values(&req.turns, req),
+            "messages": message_values(&req.turns, req, screen),
         });
         // `llama-server` and legacy non-reasoning models have no reasoning-effort
         // knob; never send one there.

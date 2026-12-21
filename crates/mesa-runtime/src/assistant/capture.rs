@@ -123,18 +123,19 @@ pub async fn pull_raw_screencap(pilot: &std::sync::Arc<PilotService>) -> Result<
         .map_err(|err| format!("cannot bind capture socket: {err}"))?;
     let port = listener.local_addr().map_err(|err| err.to_string())?.port();
     let command = format!("(printf '%s\\n' '{token}'; screencap -p) | nc 127.0.0.1 {port}");
-    let handle = tokio::spawn({
-        let pilot = pilot.clone();
-        async move {
-            let call = pilot.begin_call();
-            pilot
-                .run_with_timeout(&call, &command, ACCEPT_TIMEOUT)
-                .await
+    // Fail fast if nc is missing. Do not leave a detached shell task on Stop.
+    let send = async {
+        let call = pilot.begin_call();
+        let output = pilot
+            .run_with_timeout(&call, &command, ACCEPT_TIMEOUT)
+            .await?;
+        if !output.ok() {
+            return Err("screen capture transport unavailable".to_owned());
         }
-    });
-    let result = accept_capture(listener, &token).await;
-    let _ = handle.await;
-    result
+        Ok(())
+    };
+    let ((), bytes) = tokio::try_join!(send, accept_capture(listener, &token))?;
+    Ok(bytes)
 }
 
 async fn accept_capture(listener: TcpListener, token: &str) -> Result<Vec<u8>, String> {
@@ -198,29 +199,20 @@ async fn capture_frame_with_thumb(
     } else {
         None
     };
-    match pull_raw_screencap(pilot).await {
-        Ok(raw) => tokio::task::spawn_blocking(move || png_to_jpeg_with_thumb(&raw))
-            .await
-            .map_err(|err| format!("capture task failed: {err}"))?,
+    let raw = match pull_raw_screencap(pilot).await {
+        Ok(raw) => raw,
         Err(raw_err) => {
-            log::debug!("fast capture failed ({raw_err}); using Shizuku screenshot");
-            let shot = crate::pilot::vision::capture_screenshot_opts(
-                pilot, &call, None, None, None, false,
-            )
-            .await
-            .map_err(|err| format!("{raw_err}; fallback failed: {err}"))?;
-            let jpeg = tokio::fs::read(&shot.staged_path)
+            log::debug!("fast capture failed ({raw_err}), using Shizuku screenshot");
+            crate::pilot::vision::capture_png(pilot, &call, None)
                 .await
-                .map_err(|err| format!("{raw_err}; cannot read staged screenshot: {err}"))?;
-            let thumb = tokio::task::spawn_blocking({
-                let jpeg = jpeg.clone();
-                move || FrameRing::compute_thumb_96x60(&jpeg)
-            })
-            .await
-            .map_err(|err| format!("thumb task failed: {err}"))??;
-            Ok((jpeg, shot.width, shot.height, thumb))
+                .map_err(|err| format!("{raw_err}, fallback failed: {err}"))?
         }
-    }
+    };
+    // Both transports share one decode, edge limit and thumbnail pass.
+    // The ordinary Pilot attachment stager is never used by the live loop.
+    tokio::task::spawn_blocking(move || png_to_jpeg_with_thumb(&raw))
+        .await
+        .map_err(|err| format!("capture task failed: {err}"))?
 }
 
 /// Push a frame from an external source (MediaProjection).
@@ -296,7 +288,12 @@ pub fn spawn_shizuku_capture_loop(
                 }
                 continue;
             }
-            match capture_frame_with_thumb(&pilot, true).await {
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                result = capture_frame_fast(&pilot) => result,
+            };
+            match result {
                 Ok((jpeg, width, height, thumb)) => {
                     let current = activity
                         .lock()
@@ -397,6 +394,7 @@ mod tests {
     struct LoopRunner {
         commands: Mutex<Vec<String>>,
         payload: Vec<u8>,
+        no_socket: std::sync::atomic::AtomicBool,
     }
 
     impl LoopRunner {
@@ -423,6 +421,17 @@ mod tests {
         ) -> crate::pilot::rish::RishFuture<'a> {
             self.commands.lock().expect("commands").push(cmd.to_owned());
             let payload = self.payload.clone();
+            if self.no_socket.load(Ordering::Relaxed) {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let failed = cmd.contains("nc 127.0.0.1");
+                return Box::pin(async move {
+                    Ok(crate::pilot::rish::RishOutput {
+                        code: if failed { 127 } else { 0 },
+                        stdout: STANDARD.encode(payload).into_bytes(),
+                        stderr: String::new(),
+                    })
+                });
+            }
             let target = capture_target(cmd);
             Box::pin(async move {
                 if let Some((token, port)) = target {
@@ -445,6 +454,7 @@ mod tests {
         let runner = Arc::new(LoopRunner {
             commands: Mutex::new(Vec::new()),
             payload: png(120, 80),
+            no_socket: std::sync::atomic::AtomicBool::new(false),
         });
         let pilot = Arc::new(PilotService::with_runner(
             dir.path(),
@@ -459,6 +469,22 @@ mod tests {
             dex_path: String::new(),
         });
         (dir, pilot, runner)
+    }
+
+    #[tokio::test]
+    async fn a_missing_socket_tool_falls_back_without_staging_a_jpeg() {
+        let (_dir, pilot, runner) = loop_rig();
+        runner.no_socket.store(true, Ordering::Relaxed);
+        let (_, w, h, thumb) =
+            tokio::time::timeout(Duration::from_secs(3), capture_frame_fast(&pilot))
+                .await
+                .expect("fallback must not wait for the socket timeout")
+                .unwrap();
+        assert_eq!((w, h, thumb.len()), (120, 80, 96 * 60));
+        assert_eq!(runner.commands().len(), 2);
+        if let Ok(mut files) = std::fs::read_dir(pilot.screenshot_dir()) {
+            assert!(files.next().is_none());
+        }
     }
 
     #[tokio::test]

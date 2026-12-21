@@ -264,7 +264,7 @@ class MesaService : Service() {
             "assistant_tts_play_wav" -> AssistantTtsShim.playWavFile(payload)
             "assistant_tts_stop" -> AssistantTtsShim.stop()
             "assistant_capture_stop" -> {
-                ScreenCaptureShim.stop(this)
+                ScreenCaptureShim.stop(this, notify = false)
                 setProjectionActive(false)
             }
             // Base64: the host channel is String-only, so raw bytes would be

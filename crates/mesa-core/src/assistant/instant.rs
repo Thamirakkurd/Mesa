@@ -169,6 +169,96 @@ fn match_scroll(text: &str, has_recent_scroll: bool) -> Option<InstantMatch> {
     None
 }
 
+/// Only derive links under YouTube's own origin, never from a supplied URL.
+fn youtube_search(query: &str) -> Option<InstantMatch> {
+    use std::fmt::Write;
+    let query = query.trim();
+    if query.is_empty() || query.len() > 480 || query.chars().any(char::is_control) {
+        return None;
+    }
+    let mut url = String::from("https://www.youtube.com/results?search_query=");
+    for byte in query.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            url.push(char::from(byte));
+        } else {
+            write!(url, "%{byte:02X}").ok()?;
+        }
+    }
+    Some(InstantMatch::Open(url))
+}
+
+fn youtube(text: &str) -> Option<InstantMatch> {
+    const HISTORY: &str = "https://www.youtube.com/feed/history";
+    const SUBSCRIPTIONS: &str = "https://www.youtube.com/feed/subscriptions";
+    let target = text
+        .strip_prefix("open ")
+        .or_else(|| text.strip_prefix("go to "))
+        .or_else(|| text.strip_prefix("show "))
+        .map(|rest| rest.strip_prefix("my ").unwrap_or(rest))
+        .map(|rest| rest.strip_prefix("the ").unwrap_or(rest));
+    if let Some(page) = target {
+        match page {
+            "youtube history"
+            | "youtube watch history"
+            | "history on youtube"
+            | "watch history on youtube" => return Some(InstantMatch::Open(HISTORY.into())),
+            "youtube subscriptions" | "subscriptions on youtube" => {
+                return Some(InstantMatch::Open(SUBSCRIPTIONS.into()));
+            }
+            _ => {}
+        }
+        let handle = page
+            .strip_prefix("youtube channel @")
+            .or_else(|| page.strip_prefix("youtube @"))
+            .or_else(|| page.strip_prefix('@')?.strip_suffix(" on youtube"));
+        if let Some(name) = handle {
+            if (1..=100).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Some(InstantMatch::Open(format!(
+                    "https://www.youtube.com/@{name}"
+                )));
+            }
+        }
+    }
+    let query = text
+        .strip_prefix("search youtube for ")
+        .or_else(|| text.strip_prefix("search on youtube for "))
+        .or_else(|| {
+            text.strip_prefix("search for ")?
+                .strip_suffix(" on youtube")
+        })
+        .or_else(|| text.strip_prefix("search ")?.strip_suffix(" on youtube"))?;
+    youtube_search(query)
+}
+
+/// Only take this shortcut after the runtime verifies the foreground package.
+pub fn youtube_follow_up(raw: &str) -> Option<InstantMatch> {
+    let text = normalize(raw);
+    if is_multi_clause(&text) {
+        return None;
+    }
+    match text.as_str() {
+        "history"
+        | "go to history"
+        | "go to the history"
+        | "open history"
+        | "watch history"
+        | "open watch history"
+        | "go to watch history" => youtube("open youtube history"),
+        "go to subscriptions" | "open subscriptions" => youtube("open youtube subscriptions"),
+        _ => {
+            let query = text.strip_prefix("search for ")?;
+            if query.contains(" on ") || query.contains(" in ") {
+                return None;
+            }
+            youtube_search(query)
+        }
+    }
+}
+
 fn match_open(text: &str) -> Option<InstantMatch> {
     let raw_rest = text.strip_prefix("open ")?.trim();
     let rest = if let Some(inner) = raw_rest.strip_prefix('"') {
@@ -179,6 +269,10 @@ fn match_open(text: &str) -> Option<InstantMatch> {
     } else {
         raw_rest
     };
+    // An unresolved destination inside an app is a planning request.
+    if rest.starts_with("youtube ") && rest != "youtube music" && rest != "youtube kids" {
+        return None;
+    }
     let words: Vec<&str> = rest.split_whitespace().collect();
     if words.is_empty() || words.len() > 4 {
         return None;
@@ -226,7 +320,7 @@ pub fn match_instant(text: &str, has_recent_scroll: bool) -> Option<InstantMatch
     if let Some(typed) = match_type(&text) {
         return Some(typed);
     }
-    match_open(&text)
+    youtube(&text).or_else(|| match_open(&text))
 }
 
 /// Turn an instant match into a ready-to-run command. `last_dy` is the dy of
@@ -291,6 +385,36 @@ pub fn plan_instant(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_shortcuts_preserve_scope_and_encode_queries() {
+        let history = InstantMatch::Open("https://www.youtube.com/feed/history".into());
+        assert_eq!(
+            match_instant("Open YouTube history", false),
+            Some(history.clone())
+        );
+        assert_eq!(youtube_follow_up("Go to the history"), Some(history));
+        assert_eq!(match_instant("go to history", false), None);
+        assert_eq!(youtube_follow_up("search for dogs on Google"), None);
+        assert_eq!(
+            match_instant("Search YouTube for C++ & Rust", false),
+            Some(InstantMatch::Open(
+                "https://www.youtube.com/results?search_query=c%2B%2B%20%26%20rust".into()
+            ))
+        );
+        assert_eq!(
+            match_instant("Open YouTube channel @test", false),
+            Some(InstantMatch::Open("https://www.youtube.com/@test".into()))
+        );
+        for prompt in [
+            "open youtube channel @bad/path",
+            "open youtube channel cats",
+            "search youtube for cats and play the first one",
+            "search youtube for",
+        ] {
+            assert_eq!(match_instant(prompt, false), None);
+        }
+    }
 
     #[test]
     fn keys_match_in_three_languages() {

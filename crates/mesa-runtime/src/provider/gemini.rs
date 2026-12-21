@@ -130,8 +130,13 @@ fn tool_result_parts(results: &[super::ToolResultData]) -> Vec<Value> {
     parts
 }
 
-fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, String) {
-    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
+fn contents(
+    turns: &[ChatTurn],
+    request: &GenerationRequest,
+    screen: Option<&[u8]>,
+) -> (Vec<Value>, String) {
+    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments)
+        .with_screen(screen);
     let mut contents = Vec::new();
     let mut system = String::new();
     // Attachments belong to the real prompt turn, never to a later
@@ -222,9 +227,13 @@ fn endpoint(base_url: &str, model: &str) -> String {
 }
 
 impl ProviderAdapter for GeminiAdapter {
-    fn build_request(&self, req: &GenerationRequest) -> Result<HttpRequestSpec, ProviderError> {
+    fn build_request_with_screen(
+        &self,
+        req: &GenerationRequest,
+        screen: Option<&[u8]>,
+    ) -> Result<HttpRequestSpec, ProviderError> {
         validate_request(req)?;
-        let (turns, system) = contents(&req.turns, req);
+        let (turns, system) = contents(&req.turns, req, screen);
         let mut body = json!({ "contents": turns });
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system }] });

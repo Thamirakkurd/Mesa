@@ -298,6 +298,17 @@ impl Grounder {
         frame: Option<&ScreenFrame>,
         cancel: &CancellationToken,
     ) -> Option<ElementNode> {
+        self.resolve_on_display(target, frame, None, cancel).await
+    }
+
+    /// Live captures are downscaled. Android nodes stay in device coordinates.
+    pub async fn resolve_on_display(
+        &self,
+        target: &str,
+        frame: Option<&ScreenFrame>,
+        display: Option<(u32, u32)>,
+        cancel: &CancellationToken,
+    ) -> Option<ElementNode> {
         if let Some(found) = self.by_target(target) {
             return Some(found);
         }
@@ -310,7 +321,11 @@ impl Grounder {
             .elements
             .iter()
             .map(|element| {
-                let labels = element.labels().join(" / ");
+                let labels = if element.password {
+                    "[password]".to_owned()
+                } else {
+                    element.labels().join(" / ")
+                };
                 format!(
                     "{} [{}] at ({}, {})",
                     element.role, labels, element.cx, element.cy
@@ -326,9 +341,9 @@ impl Grounder {
         let frame = frame?;
         match client.locate_in_frame(target, frame, cancel).await {
             Ok(Some((x, y))) => {
-                // Norm1000 -> pixels, clamped to the frame.
-                let px = denormalize(x, frame.width);
-                let py = denormalize(y, frame.height);
+                let (width, height) = display.unwrap_or((frame.width, frame.height));
+                let px = denormalize(x, width);
+                let py = denormalize(y, height);
                 self.nearest_element(px, py)
             }
             Ok(None) => None,
@@ -614,6 +629,25 @@ mod tests {
         assert_eq!(found.index, 2);
         assert_eq!(found.cx, 300);
         assert_eq!(client.calls(), vec!["choose(2)".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn downscaled_captures_resolve_on_the_device_grid() {
+        let client = Arc::new(MockGrounding {
+            point: Some((150, 200)),
+            ..MockGrounding::default()
+        });
+        let grounder = grounded(client);
+        let found = grounder
+            .resolve_on_display(
+                "weird glyph",
+                Some(&frame()),
+                Some((2000, 2000)),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(found.index, 2);
     }
 
     #[tokio::test]

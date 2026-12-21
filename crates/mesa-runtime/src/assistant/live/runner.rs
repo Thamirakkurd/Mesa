@@ -50,6 +50,8 @@ pub struct SessionLiveTools {
     pub draw_sink: mpsc::Sender<mesa_proto::AssistantDrawItem>,
     /// Per-run drawing budget, shared by every draw call in the run.
     pub draw_budget: Arc<tokio::sync::Mutex<DrawBudget>>,
+    /// Screen input for delegated planner tasks.
+    pub screen: crate::assistant::screen::ScreenInput,
     /// The planner model delegated tasks run on, when one is configured.
     pub model: Option<Arc<dyn PlannerModel>>,
     /// Cancelled when the session stops.
@@ -95,8 +97,7 @@ impl SessionLiveTools {
                     | AssistantCmd::TypeElement { .. }
             )
         {
-            let elements = self.device.elements().await;
-            let activity = self.device.activity().await;
+            let (activity, elements) = self.device.read_activity_and_elements().await;
             let mut grounder = self.grounder.write().await;
             grounder.update(&activity, elements);
             target = match &cmd {
@@ -257,7 +258,7 @@ impl SessionLiveTools {
             // A delegated task is the whole point of this run.
             task: Some(prompt.as_str()),
         };
-        let mut state = PlannerState::new();
+        let mut state = PlannerState::with_screen(self.screen.clone());
         state.confirmations_enabled = self.confirmations_enabled;
         let mut said: Vec<String> = Vec::new();
         let mut sink = |event: PlannerEvent| match event {
@@ -276,14 +277,19 @@ impl SessionLiveTools {
         if target.is_empty() {
             return "find needs a target".to_owned();
         }
-        let elements = self.device.elements().await;
-        let activity = self.device.activity().await;
+        let (activity, elements) = self.device.read_activity_and_elements().await;
         let mut grounder = self.grounder.write().await;
         grounder.update(&activity, elements);
         // Tier 3 needs the newest frame; without one only tiers 1 and 2 run.
-        let frame = self.ring.newest();
+        let frame = if self.screen.direct {
+            self.ring.newest_if_fresh()
+        } else {
+            None
+        };
+        let display =
+            (self.width > 0 && self.height > 0).then_some((self.width as u32, self.height as u32));
         let found = grounder
-            .resolve_target(target, frame.as_ref(), &self.cancel)
+            .resolve_on_display(target, frame.as_ref(), display, &self.cancel)
             .await;
         match found {
             Some(element) => describe(&element),
@@ -293,8 +299,7 @@ impl SessionLiveTools {
 
     /// Tell the model what is on screen.
     async fn check(&self) -> String {
-        let elements = self.device.elements().await;
-        let activity = self.device.activity().await;
+        let (activity, elements) = self.device.read_activity_and_elements().await;
         let mut lines = vec![format!("activity: {activity}")];
         for element in elements.iter().take(40) {
             lines.push(describe(element));
@@ -306,6 +311,12 @@ impl SessionLiveTools {
 impl LiveTools for SessionLiveTools {
     fn run(&self, name: String, args: String) -> BoxFuture<'_, String> {
         Box::pin(async move {
+            if self.cancel.is_cancelled() {
+                return "stopped".to_owned();
+            }
+            if name != "say" && self.ring.projection_only() && self.ring.newest_seq() == 0 {
+                return "Wait for the user to start Android screen sharing.".to_owned();
+            }
             match name.as_str() {
                 "act" => {
                     let command = extract_json_str(&args, &["command", "cmd"])
@@ -411,6 +422,9 @@ fn format_draw_json(raw: &str) -> Option<String> {
 
 /// Human-readable one-liner for an element.
 fn describe(element: &mesa_core::assistant::ElementNode) -> String {
+    if element.password {
+        return format!("#{} [password]", element.index);
+    }
     let label = element.labels().join(" / ");
     format!(
         "#{} {} [{}] at ({}, {})",

@@ -16,6 +16,20 @@ use super::MODELS_GUEST_DIR;
 /// Curated download presets, re-exported under the module-local name.
 pub const PRESETS: [LocalModelPreset; 5] = LOCAL_MODEL_PRESETS;
 
+/// SHA-256 of the two ggml-org/SmolVLM-500M-Instruct-GGUF Q8_0 files.
+fn model_digest(url: &str) -> Option<&'static str> {
+    if url == mesa_proto::reader_url(false) {
+        return Some("9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4");
+    }
+    if url == mesa_proto::reader_url(true) {
+        return Some("d1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150");
+    }
+    PRESETS
+        .iter()
+        .find(|preset| preset.url() == url)
+        .map(|preset| preset.sha256)
+}
+
 /// Guest directory holding every imported/downloaded `.gguf` file.
 pub fn guest_model_path(file_name: &str) -> String {
     format!("{MODELS_GUEST_DIR}/{file_name}")
@@ -282,10 +296,7 @@ where
     if total > 0 && done != total {
         return Err("Incomplete model. Retry to resume the download.".to_owned());
     }
-    let digest = PRESETS
-        .iter()
-        .find(|preset| preset.url() == url)
-        .map(|preset| preset.sha256);
+    let digest = model_digest(url);
     let path = part.clone();
     let verified = tokio::task::spawn_blocking(move || verify_file(&path, digest))
         .await
@@ -382,6 +393,18 @@ mod tests {
         assert_eq!(resume_offset(40, 0), 40);
         assert_eq!(range_header(0), None);
         assert_eq!(range_header(40).as_deref(), Some("bytes=40-"));
+    }
+
+    #[test]
+    fn both_vision_downloads_are_allowed_and_pinned() {
+        for projector in [true, false] {
+            let url = mesa_proto::reader_url(projector);
+            let file = hf_model_file(&url).unwrap();
+            assert_eq!(mesa_proto::is_vision_projector(&file), projector);
+            let hash = super::model_digest(&url).unwrap();
+            assert_eq!(hash.len(), 64);
+            assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
     }
 
     #[test]

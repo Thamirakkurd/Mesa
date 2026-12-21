@@ -71,27 +71,23 @@ impl ProviderPlannerModel {
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let mut request = self.request.clone();
-            // The bundled text engine has no image projector. Its planner
-            // works from screen text and must never receive an image URL.
             let local = crate::provider::is_local_provider(&request.provider_id);
-            let staged_path = match frame.filter(|_| !local) {
-                Some(f) => Some(crate::assistant::grounding::stage_frame(
-                    f.jpeg,
-                    &mut request,
-                )?),
-                None => None,
-            };
-            request.turns.extend(turns);
-            let spec_result = self
-                .adapter
-                .build_request(&request)
-                .map_err(|err| format!("planner request rejected: {err}"));
-            // Remove the staged screenshot immediately after encoding the body,
-            // whether building succeeded or failed.
-            if let Some(path) = staged_path {
-                let _ = std::fs::remove_file(path);
+            if local
+                && frame.is_some()
+                && self
+                    .local_llm
+                    .as_ref()
+                    .is_none_or(|engine| engine.request.projector.is_none())
+            {
+                return Err("Local image input requires a vision projector".into());
             }
-            let mut spec = spec_result?;
+            request.turns.extend(turns);
+            let jpeg = frame.as_ref().map(|f| f.jpeg.as_slice());
+            let mut spec = self
+                .adapter
+                .build_request_with_screen(&request, jpeg)
+                .map_err(|err| format!("planner request rejected: {err}"))?;
+            drop(frame);
             apply_gateway_headers(&mut spec, &request);
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
