@@ -69,6 +69,7 @@ pub struct PilotPlannerDevice {
     worker_tx: Option<mpsc::Sender<AssistantWorkerEvent>>,
     cancel: CancellationToken,
     pub(super) fast: Arc<std::sync::atomic::AtomicBool>,
+    display_id: Arc<std::sync::atomic::AtomicU32>,
     packages_cache: Mutex<Option<(Instant, Vec<String>)>>,
 }
 
@@ -81,8 +82,19 @@ impl PilotPlannerDevice {
             worker_tx: None,
             cancel: CancellationToken::new(),
             fast: Arc::default(),
+            display_id: Arc::default(),
             packages_cache: Mutex::new(None),
         }
+    }
+
+    pub(super) fn set_display_id(&self, id: u32) {
+        self.display_id
+            .store(id, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn active_display(&self) -> Option<u32> {
+        let id = self.display_id.load(std::sync::atomic::Ordering::Acquire);
+        (id > 0).then_some(id)
     }
 
     pub(super) fn bind_task(&mut self, epoch: &CancellationToken) {
@@ -167,6 +179,7 @@ impl PilotPlannerDevice {
         }
         if self.pilot.driver_available() {
             let drv = self.pilot.driver();
+            let display = self.active_display();
             if let Ok(crate::pilot::driver::DriverFrame::Changed {
                 width,
                 height,
@@ -177,7 +190,7 @@ impl PilotPlannerDevice {
                     0,
                     crate::assistant::capture::MAX_EDGE,
                     crate::assistant::capture::JPEG_QUALITY,
-                    None,
+                    display,
                 )
                 .await
             {
@@ -219,7 +232,8 @@ impl PilotPlannerDevice {
     /// persistent `mesa-driver` and falling back to one `rish` round-trip.
     async fn read_activity_and_elements_combined(&self) -> (String, Vec<UiElement>) {
         if self.pilot.driver_available() {
-            if let Ok(tree) = self.pilot.driver().ui_tree(None).await {
+            let display = self.active_display();
+            if let Ok(tree) = self.pilot.driver().ui_tree(display).await {
                 if !tree.elements.is_empty() {
                     self.pilot.cache_snapshot(tree.elements.clone());
                     let activity = if tree.activity.is_empty() {
@@ -267,7 +281,8 @@ impl PilotPlannerDevice {
     /// Current elements, preferring `mesa-driver` and falling back to `rish`.
     async fn read_elements(&self) -> Vec<UiElement> {
         if self.pilot.driver_available() {
-            if let Ok(tree) = self.pilot.driver().ui_tree(None).await {
+            let display = self.active_display();
+            if let Ok(tree) = self.pilot.driver().ui_tree(display).await {
                 if !tree.elements.is_empty() {
                     self.pilot.cache_snapshot(tree.elements.clone());
                     return tree.elements;
@@ -320,15 +335,28 @@ impl PilotPlannerDevice {
         if target.is_empty() {
             return Err("open: empty target".to_owned());
         }
+        let display = self.active_display();
         if let Some(resolved) = mesa_core::assistant::intents::resolve_open_intent(target) {
             let intent = resolved?;
             return Ok((
                 None,
-                vec![apps::intent_command(&intent.action, intent.data.as_deref())],
+                vec![apps::intent_command_on_display(
+                    &intent.action,
+                    intent.data.as_deref(),
+                    display,
+                )],
             ));
         }
         if apps::looks_like_url(target) {
-            let cmds = apps::view_url_command(target).map(|command| vec![command])?;
+            let cmds = if let Some(id) = display {
+                vec![apps::intent_command_on_display(
+                    "android.intent.action.VIEW",
+                    Some(target),
+                    Some(id),
+                )]
+            } else {
+                apps::view_url_command(target).map(|command| vec![command])?
+            };
             return Ok((None, cmds));
         }
         let packages = self.installed_packages().await;
@@ -337,7 +365,11 @@ impl PilotPlannerDevice {
             Some(package) if packages.iter().any(|installed| installed == &package) => package,
             _ => apps::resolve_open_target(target, &packages)?,
         };
-        let cmds = apps::launch_app_command(&package, None, None).map(|command| vec![command])?;
+        let cmds = if let Some(id) = display {
+            apps::launch_app_on_display_command(&package, id).map(|command| vec![command])?
+        } else {
+            apps::launch_app_command(&package, None, None).map(|command| vec![command])?
+        };
         Ok((Some(package), cmds))
     }
 
@@ -420,15 +452,16 @@ impl PlannerDevice for PilotPlannerDevice {
 
     fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
         Box::pin(async move {
+            let display = self.active_display();
             // Fast path: persistent Shizuku `mesa-driver` (<5 ms taps/keys,
             // ~5 ms full-Unicode ACTION_SET_TEXT) with automatic `rish` fallback.
             if self.pilot.driver_available() {
                 let drv = self.pilot.driver();
                 let fast_res: Option<Result<u64, String>> = match &cmd {
-                    AssistantCmd::Tap { x, y } => Some(drv.tap(*x, *y, None).await),
-                    AssistantCmd::DoubleTap { x, y } => Some(drv.double_tap(*x, *y, None).await),
+                    AssistantCmd::Tap { x, y } => Some(drv.tap(*x, *y, display).await),
+                    AssistantCmd::DoubleTap { x, y } => Some(drv.double_tap(*x, *y, display).await),
                     AssistantCmd::LongPress { x, y, duration_ms } => {
-                        Some(drv.swipe(*x, *y, *x, *y, *duration_ms, None).await)
+                        Some(drv.swipe(*x, *y, *x, *y, *duration_ms, display).await)
                     }
                     AssistantCmd::Swipe {
                         x1,
@@ -436,19 +469,19 @@ impl PlannerDevice for PilotPlannerDevice {
                         x2,
                         y2,
                         duration_ms,
-                    } => Some(drv.swipe(*x1, *y1, *x2, *y2, *duration_ms, None).await),
+                    } => Some(drv.swipe(*x1, *y1, *x2, *y2, *duration_ms, display).await),
                     AssistantCmd::Scroll { x, y, dx, dy } => {
-                        Some(drv.swipe(*x, *y, x - dx, y - dy, 280, None).await)
+                        Some(drv.swipe(*x, *y, x - dx, y - dy, 280, display).await)
                     }
                     AssistantCmd::TypeText { text } => {
                         if text.is_empty() {
                             return ExecOutcome::Executed;
                         }
-                        Some(drv.set_text(text, None).await)
+                        Some(drv.set_text(text, display).await)
                     }
                     AssistantCmd::PressKey { key } => {
                         if let Some(code) = input::key_code_for_name(key) {
-                            Some(drv.key(code, None).await)
+                            Some(drv.key(code, display).await)
                         } else {
                             None
                         }
@@ -465,10 +498,10 @@ impl PlannerDevice for PilotPlannerDevice {
                 }
             }
             let commands: Vec<String> = match &cmd {
-                AssistantCmd::Tap { x, y } => vec![input::tap_command(*x, *y, None)],
+                AssistantCmd::Tap { x, y } => vec![input::tap_command(*x, *y, display)],
                 AssistantCmd::DoubleTap { x, y } => vec![
-                    input::tap_command(*x, *y, None),
-                    input::tap_command(*x, *y, None),
+                    input::tap_command(*x, *y, display),
+                    input::tap_command(*x, *y, display),
                 ],
                 AssistantCmd::LongPress { x, y, duration_ms } => {
                     vec![input::swipe_command(
@@ -477,7 +510,7 @@ impl PlannerDevice for PilotPlannerDevice {
                         *x,
                         *y,
                         Some(*duration_ms),
-                        None,
+                        display,
                     )]
                 }
                 AssistantCmd::Swipe {
@@ -493,7 +526,7 @@ impl PlannerDevice for PilotPlannerDevice {
                         *x2,
                         *y2,
                         Some(*duration_ms),
-                        None,
+                        display,
                     )]
                 }
                 AssistantCmd::Scroll { x, y, dx, dy } => {
@@ -503,18 +536,18 @@ impl PlannerDevice for PilotPlannerDevice {
                         x - dx,
                         y - dy,
                         Some(300),
-                        None,
+                        display,
                     )]
                 }
                 AssistantCmd::TypeText { text } => {
-                    match input::type_text_commands(text, None, None, None, &[]) {
+                    match input::type_text_commands(text, None, None, display, &[]) {
                         Ok(cmds) if !cmds.is_empty() => cmds,
                         Ok(_) => return ExecOutcome::Executed,
                         Err(err) => return ExecOutcome::Failed(err),
                     }
                 }
                 AssistantCmd::PressKey { key } => {
-                    match input::press_key_repeat_command(key, 1, None) {
+                    match input::press_key_repeat_command(key, 1, display) {
                         Ok(c) => vec![c],
                         Err(err) => return ExecOutcome::Failed(err),
                     }
@@ -525,10 +558,12 @@ impl PlannerDevice for PilotPlannerDevice {
                             Ok(pair) => pair,
                             Err(err) => return ExecOutcome::Failed(err),
                         };
-                    if let Some(pkg) = expected_pkg.as_deref() {
-                        let before = self.read_activity().await;
-                        if before.contains(pkg) {
-                            return ExecOutcome::Executed;
+                    if display.is_none() {
+                        if let Some(pkg) = expected_pkg.as_deref() {
+                            let before = self.read_activity().await;
+                            if before.contains(pkg) {
+                                return ExecOutcome::Executed;
+                            }
                         }
                     }
                     for command in commands {
@@ -537,11 +572,13 @@ impl PlannerDevice for PilotPlannerDevice {
                             return outcome;
                         }
                     }
-                    if let Some(pkg) = expected_pkg.as_deref() {
-                        if !self.verify_foreground_package(pkg).await {
-                            return ExecOutcome::Failed(format!(
-                                "launched {pkg}, but it did not come to the foreground"
-                            ));
+                    if display.is_none() {
+                        if let Some(pkg) = expected_pkg.as_deref() {
+                            if !self.verify_foreground_package(pkg).await {
+                                return ExecOutcome::Failed(format!(
+                                    "launched {pkg}, but it did not come to the foreground"
+                                ));
+                            }
                         }
                     }
                     return ExecOutcome::Executed;
@@ -554,7 +591,11 @@ impl PlannerDevice for PilotPlannerDevice {
                         Ok(resolved) => resolved,
                         Err(err) => return ExecOutcome::Failed(err),
                     };
-                    let command = apps::intent_command(&resolved.action, resolved.data.as_deref());
+                    let command = apps::intent_command_on_display(
+                        &resolved.action,
+                        resolved.data.as_deref(),
+                        display,
+                    );
                     return self.run_action(command).await;
                 }
                 AssistantCmd::Wait { ms } => {

@@ -863,6 +863,7 @@ impl super::Session {
                     worker_tx: self.assistant_worker_tx.clone(),
                     confirmations: self.assistant.settings.confirmations,
                     show_numbers: self.assistant.settings.show_numbers,
+                    background_display: self.assistant.settings.background_display,
                     screen,
                 });
                 if let Some(run) = self.assistant.active_run.as_mut() {

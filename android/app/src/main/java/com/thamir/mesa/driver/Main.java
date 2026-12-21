@@ -4,7 +4,11 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.ClipData;
 import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.HandlerThread;
@@ -16,6 +20,7 @@ import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -33,9 +38,13 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -44,16 +53,46 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>No HTTP client, no AI logic, no state persistence: only UiAutomation tree reads,
  * AccessibilityEvent change notifications, direct InputEvent injection, Unicode
- * {@code ACTION_SET_TEXT} / clipboard paste, and change-gated screenshots.
+ * {@code ACTION_SET_TEXT} / clipboard paste, off-screen VirtualDisplay management,
+ * and change-gated screenshots.
  */
 public final class Main {
     private static final int MAX_NODES = 400;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
+    private static final int VD_FLAGS = 1 | 8 | 64 | 1024; // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | TRUSTED
+
+    private static final class VirtualDisplaySlot {
+        final VirtualDisplay display;
+        final ImageReader reader;
+        final int width;
+        final int height;
+
+        VirtualDisplaySlot(VirtualDisplay display, ImageReader reader, int width, int height) {
+            this.display = display;
+            this.reader = reader;
+            this.width = width;
+            this.height = height;
+        }
+
+        void release() {
+            try {
+                display.release();
+            } catch (Throwable ignored) {
+                // Best-effort VirtualDisplay cleanup.
+            }
+            try {
+                reader.close();
+            } catch (Throwable ignored) {
+                // Best-effort ImageReader cleanup.
+            }
+        }
+    }
 
     private final UiAutomation ui;
     private final HandlerThread thread;
     private final AtomicLong uiVersion = new AtomicLong(1L);
     private final Object changeLock = new Object();
+    private final Map<Integer, VirtualDisplaySlot> virtualDisplays = new HashMap<>();
     private volatile String lastPackage = "";
     private volatile String lastClass = "";
 
@@ -269,6 +308,20 @@ public final class Main {
             case "APP_FUNCTIONS":
                 writeLine(out, "APP_FUNCTIONS " + queryAppFunctionsJson());
                 break;
+            case "VD_CREATE": {
+                int w = parts.length >= 2 ? Integer.parseInt(parts[1]) : 720;
+                int h = parts.length >= 3 ? Integer.parseInt(parts[2]) : 1280;
+                int dpi = parts.length >= 4 ? Integer.parseInt(parts[3]) : 320;
+                int displayId = createVirtualDisplay(w, h, dpi);
+                writeLine(out, "VD " + displayId);
+                break;
+            }
+            case "VD_DESTROY": {
+                int displayId = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
+                destroyVirtualDisplay(displayId);
+                writeLine(out, "OK " + uiVersion.get());
+                break;
+            }
             default:
                 writeLine(out, "ERR unknown command " + cmd);
                 break;
@@ -648,7 +701,7 @@ public final class Main {
             writeLine(out, "UNCHANGED " + v);
             return;
         }
-        Bitmap bmp = displayId == 0 ? ui.takeScreenshot() : null;
+        Bitmap bmp = displayId == 0 ? ui.takeScreenshot() : captureVirtualDisplayBitmap(displayId);
         if (bmp == null) {
             writeLine(out, "ERR screenshot unavailable");
             return;
@@ -680,6 +733,173 @@ public final class Main {
         }
     }
 
+    private int createVirtualDisplay(int rawW, int rawH, int rawDpi) throws Exception {
+        int width = Math.max(360, Math.min(rawW, 1440));
+        int height = Math.max(640, Math.min(rawH, 2880));
+        int dpi = Math.max(160, Math.min(rawDpi, 640));
+        ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        VirtualDisplay vd = null;
+        try {
+            vd = createVirtualDisplayViaGlobal(width, height, dpi, reader.getSurface());
+            if (vd == null || vd.getDisplay() == null) {
+                throw new IllegalStateException("virtual display unavailable on this device");
+            }
+            int displayId = vd.getDisplay().getDisplayId();
+            if (displayId <= 0) {
+                vd.release();
+                throw new IllegalStateException("invalid virtual display id " + displayId);
+            }
+            synchronized (virtualDisplays) {
+                VirtualDisplaySlot prev = virtualDisplays.put(
+                        displayId, new VirtualDisplaySlot(vd, reader, width, height));
+                if (prev != null) {
+                    prev.release();
+                }
+            }
+            return displayId;
+        } catch (Throwable t) {
+            if (vd != null) {
+                try {
+                    vd.release();
+                } catch (Throwable ignored) {
+                    // Best-effort cleanup on failure.
+                }
+            }
+            reader.close();
+            if (t instanceof Exception) {
+                throw (Exception) t;
+            }
+            throw new IllegalStateException(t.getMessage(), t);
+        }
+    }
+
+    private static VirtualDisplay createVirtualDisplayViaGlobal(
+            int width, int height, int dpi, Surface surface) throws Exception {
+        Class<?> builderCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
+        Object builder = builderCls
+                .getConstructor(String.class, int.class, int.class, int.class)
+                .newInstance("mesa-bg", width, height, dpi);
+        builderCls.getMethod("setSurface", Surface.class).invoke(builder, surface);
+        builderCls.getMethod("setFlags", int.class).invoke(builder, VD_FLAGS);
+        Object config = builderCls.getMethod("build").invoke(builder);
+
+        Class<?> dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
+        Object dmg = dmgCls.getMethod("getInstance").invoke(null);
+        if (dmg == null) {
+            return null;
+        }
+        Object sysCtx = getSystemContext();
+        Executor directExec = Runnable::run;
+        for (Method m : dmgCls.getMethods()) {
+            if (!"createVirtualDisplay".equals(m.getName())) {
+                continue;
+            }
+            Class<?>[] params = m.getParameterTypes();
+            if (params.length == 5
+                    && params[2].isAssignableFrom(config.getClass())) {
+                try {
+                    Object res = m.invoke(dmg, sysCtx, null, config, null, directExec);
+                    if (res instanceof VirtualDisplay) {
+                        return (VirtualDisplay) res;
+                    }
+                } catch (Throwable ignored) {
+                    // Try next overload.
+                }
+            } else if (params.length == 6
+                    && params[2].isAssignableFrom(config.getClass())) {
+                try {
+                    Object res = m.invoke(dmg, sysCtx, null, config, null, directExec, sysCtx);
+                    if (res instanceof VirtualDisplay) {
+                        return (VirtualDisplay) res;
+                    }
+                } catch (Throwable ignored) {
+                    // Try next overload.
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Object getSystemContext() {
+        try {
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Object thread = atCls.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) {
+                if (Looper.getMainLooper() == null) {
+                    Looper.prepareMainLooper();
+                }
+                thread = atCls.getMethod("systemMain").invoke(null);
+            }
+            if (thread != null) {
+                return atCls.getMethod("getSystemContext").invoke(thread);
+            }
+        } catch (Throwable ignored) {
+            // Fall back to null context if ActivityThread is restricted.
+        }
+        return null;
+    }
+
+    private Bitmap captureVirtualDisplayBitmap(int displayId) {
+        VirtualDisplaySlot slot;
+        synchronized (virtualDisplays) {
+            slot = virtualDisplays.get(displayId);
+        }
+        if (slot == null) {
+            return null;
+        }
+        Image image = null;
+        try {
+            image = slot.reader.acquireLatestImage();
+            if (image == null) {
+                return null;
+            }
+            Image.Plane[] planes = image.getPlanes();
+            if (planes == null || planes.length == 0) {
+                return null;
+            }
+            ByteBuffer buffer = planes[0].getBuffer();
+            int pixelStride = planes[0].getPixelStride();
+            int rowStride = planes[0].getRowStride();
+            int rowPadding = rowStride - pixelStride * slot.width;
+            int paddedWidth = slot.width + (pixelStride > 0 ? rowPadding / pixelStride : 0);
+            Bitmap raw = Bitmap.createBitmap(paddedWidth, slot.height, Bitmap.Config.ARGB_8888);
+            raw.copyPixelsFromBuffer(buffer);
+            if (paddedWidth == slot.width) {
+                return raw;
+            }
+            Bitmap cropped = Bitmap.createBitmap(raw, 0, 0, slot.width, slot.height);
+            raw.recycle();
+            return cropped;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (image != null) {
+                image.close();
+            }
+        }
+    }
+
+    private void destroyVirtualDisplay(int displayId) {
+        VirtualDisplaySlot slot;
+        synchronized (virtualDisplays) {
+            slot = virtualDisplays.remove(displayId);
+        }
+        if (slot != null) {
+            slot.release();
+        }
+    }
+
+    private void destroyAllVirtualDisplays() {
+        List<VirtualDisplaySlot> slots;
+        synchronized (virtualDisplays) {
+            slots = new ArrayList<>(virtualDisplays.values());
+            virtualDisplays.clear();
+        }
+        for (VirtualDisplaySlot slot : slots) {
+            slot.release();
+        }
+    }
+
     private static String queryAppFunctionsJson() {
         // Android 16+ AppFunctionManager discovery hook (graceful empty array on API < 36).
         if (Build.VERSION.SDK_INT < 36) {
@@ -700,6 +920,7 @@ public final class Main {
     }
 
     private void shutdown() {
+        destroyAllVirtualDisplays();
         try {
             Method disconnect = UiAutomation.class.getDeclaredMethod("disconnect");
             disconnect.setAccessible(true);

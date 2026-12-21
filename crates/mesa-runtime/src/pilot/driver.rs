@@ -508,6 +508,54 @@ impl DriverClient {
         self.drop_dead(&mut guard);
         Err(format!("unexpected FRAME reply: {header}"))
     }
+
+    /// Create an off-screen Android VirtualDisplay for invisible background automation.
+    pub async fn create_virtual_display(
+        &self,
+        width: u32,
+        height: u32,
+        dpi: u32,
+    ) -> Result<u32, String> {
+        let mut guard = self.conn.lock().await;
+        let conn = self.ensure_connected(&mut guard).await?;
+        let line = format!("VD_CREATE {width} {height} {dpi}");
+        let reply = match conn.send_line(&line).await {
+            Ok(()) => conn.read_line(RPC_TIMEOUT).await,
+            Err(err) => Err(err),
+        };
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(err) => {
+                self.drop_dead(&mut guard);
+                return Err(err);
+            }
+        };
+        if let Some(rest) = reply.strip_prefix("VD ") {
+            let id = rest
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("invalid VD id: {rest}"))?;
+            if id == 0 {
+                return Err("driver returned display 0 for virtual display".to_owned());
+            }
+            return Ok(id);
+        }
+        if let Some(msg) = reply.strip_prefix("ERR ") {
+            return Err(msg.to_owned());
+        }
+        self.drop_dead(&mut guard);
+        Err(format!("unexpected VD_CREATE reply: {reply}"))
+    }
+
+    /// Release an off-screen VirtualDisplay created by [`Self::create_virtual_display`].
+    pub async fn destroy_virtual_display(&self, display_id: u32) -> Result<(), String> {
+        if display_id == 0 {
+            return Ok(());
+        }
+        self.simple_cmd(&format!("VD_DESTROY {display_id}"))
+            .await
+            .map(|_| ())
+    }
 }
 
 /// Accept one incoming loopback connection from `mesa-driver` and verify its
@@ -780,6 +828,58 @@ mod tests {
             other => panic!("expected Changed, got {other:?}"),
         }
 
+        client.stop().await;
+        mock_server.await.expect("server");
+    }
+
+    #[tokio::test]
+    async fn driver_client_creates_captures_and_destroys_virtual_display() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let mock_server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.expect("read") > 0 {
+                let cmd = line.trim().to_owned();
+                line.clear();
+                if cmd == "VD_CREATE 720 1280 320" {
+                    write_half.write_all(b"VD 42\n").await.expect("write");
+                } else if cmd == "FRAME 0 512 74 42" {
+                    let fake_jpeg = b"\xff\xd8\xff\xd9";
+                    let header = format!("FRAME 11 512 910 {}\n", fake_jpeg.len());
+                    write_half.write_all(header.as_bytes()).await.expect("hdr");
+                    write_half.write_all(fake_jpeg).await.expect("jpg");
+                } else if cmd == "VD_DESTROY 42" {
+                    write_half.write_all(b"OK 12\n").await.expect("write");
+                } else if cmd == "QUIT" {
+                    write_half.write_all(b"OK\n").await.expect("write");
+                    break;
+                }
+            }
+        });
+
+        let stream = TcpStream::connect(addr).await.expect("connect");
+        let client = DriverClient::from_connected_stream(Arc::new(NoopRunner), stream);
+
+        let vd = client
+            .create_virtual_display(720, 1280, 320)
+            .await
+            .expect("vd");
+        assert_eq!(vd, 42);
+
+        match client.frame(0, 512, 74, Some(vd)).await.expect("frame") {
+            DriverFrame::Changed {
+                ui_version,
+                width,
+                height,
+                ..
+            } => assert_eq!((ui_version, width, height), (11, 512, 910)),
+            other => panic!("expected Changed, got {other:?}"),
+        }
+
+        client.destroy_virtual_display(vd).await.expect("destroy");
         client.stop().await;
         mock_server.await.expect("server");
     }

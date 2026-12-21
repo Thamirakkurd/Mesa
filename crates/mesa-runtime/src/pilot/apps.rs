@@ -193,10 +193,35 @@ pub fn view_url_command(url: &str) -> Result<String, String> {
 /// `am start -a <action> [-d <data>]` for an intent already validated by
 /// `mesa_core::assistant::intents`.
 pub fn intent_command(action: &str, data: Option<&str>) -> String {
+    intent_command_on_display(action, data, None)
+}
+
+/// As [`intent_command`], optionally targeting an off-screen VirtualDisplay.
+pub fn intent_command_on_display(
+    action: &str,
+    data: Option<&str>,
+    display_id: Option<u32>,
+) -> String {
+    let display = display_id
+        .filter(|id| *id > 0)
+        .map(|id| format!(" --display {id}"))
+        .unwrap_or_default();
     match data.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(uri) => format!("am start -a {action} -d {}", shell_quote(uri)),
-        None => format!("am start -a {action}"),
+        Some(uri) => format!("am start{display} -a {action} -d {}", shell_quote(uri)),
+        None => format!("am start{display} -a {action}"),
     }
+}
+
+/// Launch a package's launcher activity on a specific VirtualDisplay (`--display <id>`).
+pub fn launch_app_on_display_command(package: &str, display_id: u32) -> Result<String, String> {
+    let pkg = require_package(package)?;
+    if display_id == 0 {
+        return launch_app_command(pkg, None, None);
+    }
+    Ok(format!(
+        "am start --display {display_id} -a android.intent.action.MAIN \
+         -c android.intent.category.LAUNCHER -p {pkg}"
+    ))
 }
 
 /// Trim and validate a package name.
@@ -1109,5 +1134,19 @@ mod tests {
             )
         );
         assert!(view_url_command("YouTube").is_err());
+    }
+
+    #[test]
+    fn display_targeted_launch_and_intent_commands_include_display_flag() {
+        let launch = launch_app_on_display_command("com.android.settings", 7).expect("launch");
+        assert!(launch.contains("am start --display 7"));
+        assert!(launch.contains("-p com.android.settings"));
+
+        let intent = intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(7));
+        assert_eq!(intent, "am start --display 7 -a android.settings.WIFI_SETTINGS");
+        assert_eq!(
+            intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(0)),
+            "am start -a android.settings.WIFI_SETTINGS"
+        );
     }
 }

@@ -215,6 +215,7 @@ pub struct PlannerSpawnArgs {
     pub worker_tx: tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
     pub confirmations: bool,
     pub show_numbers: bool,
+    pub background_display: bool,
     pub screen: screen::ScreenInput,
 }
 
@@ -253,6 +254,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         worker_tx,
         confirmations,
         show_numbers,
+        background_display,
         screen,
     } = args;
     let RunLabels {
@@ -261,6 +263,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         model: model_id,
     } = labels;
     tokio::spawn(async move {
+        let pilot_for_vd = Arc::clone(&pilot);
         let mut device = PilotPlannerDevice::new(pilot).with_run(
             run_id,
             ring.clone(),
@@ -268,6 +271,33 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             cancel.clone(),
         );
         device.fast = playback.fast.clone();
+        let mut active_vd: u32 = 0;
+        if background_display && pilot_for_vd.driver_available() {
+            let vd_w = width.clamp(480, 1080) as u32;
+            let vd_h = height.clamp(800, 2400) as u32;
+            match pilot_for_vd
+                .driver()
+                .create_virtual_display(vd_w, vd_h, 320)
+                .await
+            {
+                Ok(id) => {
+                    active_vd = id;
+                    device.set_display_id(id);
+                    let _ = worker_tx.try_send(AssistantWorkerEvent::Notice {
+                        run_id,
+                        task_id: 0,
+                        text: format!(
+                            "Background virtual display #{id} active; Mesa stays in front."
+                        ),
+                    });
+                }
+                Err(err) => {
+                    log::info!(
+                        "assistant: virtual display unavailable ({err}); using main display"
+                    );
+                }
+            }
+        }
         let mut state = PlannerState::with_screen(screen);
         state.confirmations_enabled = confirmations;
         state.show_numbers = show_numbers;
@@ -448,6 +478,9 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             if !keeps_ready {
                 break;
             }
+        }
+        if active_vd > 0 {
+            let _ = pilot_for_vd.driver().destroy_virtual_display(active_vd).await;
         }
         log::info!("assistant: worker exited run={run_id}");
         // Notify the session without overwriting the published result label.
