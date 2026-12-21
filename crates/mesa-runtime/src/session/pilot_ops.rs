@@ -78,7 +78,12 @@ impl Session {
                     .host_request("assistant_capture_start", "");
             }
             "assistant_capture_stopped" => {
-                log::info!("screen capture stopped; Shizuku capture resumes");
+                if let Some(ring) = self.assistant.active_ring() {
+                    if ring.projection_only() {
+                        ring.set_privacy_hold(Some("Screen sharing ended".into()));
+                        self.stop_assistant().await;
+                    }
+                }
             }
             // The host resolved a spoken app name against its real launcher
             // labels (`resolve_app`): hand the package to the waiting lookup.

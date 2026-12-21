@@ -73,11 +73,7 @@ impl ProviderPlannerModel {
             let mut request = self.request.clone();
             let local = crate::provider::is_local_provider(&request.provider_id);
             // Local pixels never touch a staging file, provider key or HTTP client.
-            let (native_frame, remote_frame) = if local {
-                (frame, None)
-            } else {
-                (None, frame)
-            };
+            let (native_frame, remote_frame) = if local { (frame, None) } else { (None, frame) };
             let staged_path = match remote_frame {
                 Some(f) => Some(crate::assistant::grounding::stage_frame(
                     f.jpeg,
@@ -101,10 +97,10 @@ impl ProviderPlannerModel {
             // after emitting their action lines instead of rambling.
             let mut tuned = super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
             if let Some(frame) = native_frame {
-                if !self
+                if self
                     .local_llm
                     .as_ref()
-                    .is_some_and(|engine| engine.request.projector.is_some())
+                    .is_none_or(|engine| engine.request.projector.is_none())
                 {
                     return Err("Local image input requires a vision projector".into());
                 }

@@ -281,7 +281,7 @@ impl SessionLiveTools {
         let mut grounder = self.grounder.write().await;
         grounder.update(&activity, elements);
         // Tier 3 needs the newest frame; without one only tiers 1 and 2 run.
-        let frame = self.ring.newest();
+        let frame = self.ring.newest_if_fresh();
         let found = grounder
             .resolve_target(target, frame.as_ref(), &self.cancel)
             .await;

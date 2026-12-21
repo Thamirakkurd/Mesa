@@ -98,6 +98,7 @@ object ScreenCaptureShim {
         proj.registerCallback(
             object : MediaProjection.Callback() {
                 override fun onStop() {
+                    if (projection !== proj) return
                     Log.i(TAG, "projection stopped by the system or the user")
                     stop(service)
                 }
@@ -165,14 +166,14 @@ object ScreenCaptureShim {
         MesaNative.nativeReportHostNotice(
             "assistant",
             false,
-            "Screen share declined - using Shizuku capture",
+            "Screen sharing declined",
         )
         service.setProjectionActive(false)
     }
 
     /** Tear everything down in reverse order. */
-    fun stop(service: MesaService?) {
-        running.set(false)
+    fun stop(service: MesaService?, notify: Boolean = true) {
+        if (!running.getAndSet(false)) return
         try {
             display?.release()
         } catch (_: Exception) {
@@ -192,7 +193,7 @@ object ScreenCaptureShim {
         thread = null
         handler = null
         service?.setProjectionActive(false)
-        MesaNative.nativePilotAction("assistant_capture_stopped")
+        if (notify) MesaNative.nativePilotAction("assistant_capture_stopped")
     }
 
     /** Android version this path needs. */

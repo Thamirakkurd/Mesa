@@ -203,17 +203,21 @@ impl<B: LiveBackend + 'static, T: LiveTools + 'static> LiveAgent<B, T> {
     /// Feed screen frames, respecting the backend's FPS budget.
     async fn frame_pump(&self, mut frames: mpsc::Receiver<(Vec<u8>, u32, u32)>) {
         let mut last = Instant::now() - Duration::from_secs(10);
-        while let Some((jpeg, width, height)) = frames.recv().await {
+        while let Some(mut frame) = frames.recv().await {
+            let fps = self.backend.lock().await.max_fps();
+            let min_gap = Duration::from_secs_f32(1.0 / fps.max(0.1));
+            if let Some(delay) = min_gap.checked_sub(last.elapsed()) {
+                tokio::time::sleep(delay).await;
+            }
+            let mut backend = self.backend.lock().await;
+            while let Ok(next) = frames.try_recv() {
+                frame = next;
+            }
             if self.cancel.is_cancelled() {
                 return;
             }
-            let fps = self.backend.lock().await.max_fps();
-            let min_gap = Duration::from_secs_f32(1.0 / fps.max(0.1));
-            if last.elapsed() < min_gap {
-                continue;
-            }
+            let (jpeg, width, height) = frame;
             last = Instant::now();
-            let mut backend = self.backend.lock().await;
             if backend.send_frame(jpeg, width, height).await.is_err() {
                 return;
             }

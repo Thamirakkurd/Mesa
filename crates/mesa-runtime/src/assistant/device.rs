@@ -163,7 +163,7 @@ impl PilotPlannerDevice {
     /// Shizuku is disconnected, a privacy hold is active, or capture failed.
     async fn capture_on_demand_frame(&self) -> Option<ScreenFrame> {
         let ring = self.ring.as_ref()?;
-        if ring.is_held().is_some() {
+        if ring.projection_only() || ring.is_held().is_some() {
             return None;
         }
         if self.pilot.status().state != ShizukuState::Connected {
@@ -578,9 +578,7 @@ impl PlannerDevice for PilotPlannerDevice {
             let Some(ring) = self.ring.as_ref() else {
                 return false;
             };
-            let external_flowing = crate::assistant::capture::external_frame_age()
-                .is_some_and(|age| age < Duration::from_secs(3));
-            if external_flowing {
+            if ring.projection_only() {
                 let timeout = crate::assistant::planner::SETTLE_TIMEOUT;
                 return tokio::select! {
                     biased;

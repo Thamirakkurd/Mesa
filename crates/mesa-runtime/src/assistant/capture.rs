@@ -296,7 +296,12 @@ pub fn spawn_shizuku_capture_loop(
                 }
                 continue;
             }
-            match capture_frame_with_thumb(&pilot, true).await {
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                result = capture_frame_fast(&pilot) => result,
+            };
+            match result {
                 Ok((jpeg, width, height, thumb)) => {
                     let current = activity
                         .lock()

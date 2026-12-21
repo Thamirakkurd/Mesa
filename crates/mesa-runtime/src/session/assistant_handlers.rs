@@ -585,16 +585,15 @@ impl super::Session {
         if self.assistant.settings.capture_source
             == mesa_proto::AssistantCaptureSource::MediaProjection
         {
+            if let Some(ring) = self.assistant.active_ring() {
+                ring.use_projection();
+            }
             let _ = self
                 .shared
                 .transport
                 .host_request("assistant_capture_start", "");
         }
-        // Planner + Shizuku captures fresh frames on demand per vision turn
-        // instead of continuously polling `rish_lock` every second while idle.
-        if self.assistant.settings.backend == AssistantBackendKind::Planner {
-            return;
-        }
+        // Keep one source warm per run. Local sampling does not trigger inference.
         let captures_shizuku = self.assistant.settings.capture_source.captures_shizuku();
         if !captures_shizuku || self.shared.pilot().status().state != ShizukuState::Connected {
             return;
@@ -902,7 +901,11 @@ impl super::Session {
         // anything below needs `&mut self` (transcripts, stop).
         let mut actions = Vec::new();
         let mut closed = false;
+        let ring = self.assistant.active_ring();
         if let Some(live) = self.assistant.live.as_mut() {
+            if let Some(ring) = ring {
+                live.publish_latest(&ring);
+            }
             while let Some(action) = live.try_next_action() {
                 actions.push(action);
             }
@@ -1839,11 +1842,12 @@ impl super::Session {
         if !self.assistant.is_running() {
             return;
         }
-        if let Some(live) = self.assistant.live.as_ref() {
-            live.feed_frame(jpeg.clone(), width, height);
-        }
         if let Some(ring) = self.assistant.active_ring() {
-            crate::assistant::push_projection_frame(&ring, jpeg, width, height, String::new());
+            if ring.projection_only() && ring.is_held().is_none() {
+                crate::assistant::capture::note_external_frame();
+                crate::assistant::push_external_frame(&ring, jpeg, width, height, String::new())
+                    .await;
+            }
         }
     }
 

@@ -25,7 +25,7 @@ use crate::assistant::live::traits::LiveBackend;
 /// Depth of the microphone queue; older audio is dropped rather than delayed.
 const AUDIO_QUEUE: usize = 8;
 /// Depth of the frame queue.
-const FRAME_QUEUE: usize = 2;
+const FRAME_QUEUE: usize = 1;
 /// Depth of the typed text queue.
 const TEXT_QUEUE: usize = 16;
 /// Depth of the action queue (audio out, transcripts, tool results).
@@ -37,6 +37,7 @@ pub struct LiveSession {
     audio_tx: mpsc::Sender<Vec<u8>>,
     /// Screen frames for the backend.
     frames_tx: mpsc::Sender<(Vec<u8>, u32, u32)>,
+    last_frame: u64,
     /// Typed text tasks for the backend.
     text_tx: mpsc::Sender<String>,
     /// What the agent reports back.
@@ -78,6 +79,7 @@ impl LiveSession {
         Self {
             audio_tx,
             frames_tx,
+            last_frame: 0,
             text_tx,
             actions_rx,
             cancel,
@@ -97,6 +99,18 @@ impl LiveSession {
     /// late audio is worse than missing audio.
     pub fn feed_audio(&self, pcm: Vec<u8>) -> bool {
         !self.cancel.is_cancelled() && self.audio_tx.try_send(pcm).is_ok()
+    }
+
+    /// Both Shizuku and Android screen sharing publish through the same buffer.
+    pub fn publish_latest(&mut self, ring: &crate::assistant::FrameRing) {
+        if self.last_frame == ring.newest_seq() {
+            return;
+        }
+        if let Some(frame) = ring.newest_if_fresh() {
+            if self.feed_frame(frame.jpeg, frame.width, frame.height) {
+                self.last_frame = frame.seq;
+            }
+        }
     }
 
     /// Queue a screen frame, skipping it when the backend is behind.

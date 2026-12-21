@@ -42,6 +42,7 @@ struct RingState {
     cap: usize,
     next_seq: u64,
     thumb: Option<Vec<u8>>,
+    projection: bool,
     hold: Option<String>,
     hold_generation: u64,
 }
@@ -67,11 +68,26 @@ impl FrameRing {
                 cap: cap.max(1),
                 next_seq: 1,
                 thumb: None,
+                projection: false,
                 hold: None,
                 hold_generation: 0,
             })),
             notify: std::sync::Arc::new(Notify::new()),
         }
+    }
+
+    pub(crate) fn use_projection(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .projection = true;
+    }
+
+    pub(crate) fn projection_only(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .projection
     }
 
     /// Decode a JPEG and return the 96x60 greyscale thumbnail used for diffs.
@@ -103,8 +119,11 @@ impl FrameRing {
             .state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let previous = state.frames.back().cloned();
-        let diff_score = match (&previous, &state.thumb) {
+        if state.hold.is_some() {
+            return None;
+        }
+        let previous = state.frames.back();
+        let diff_score = match (previous, &state.thumb) {
             (Some(_), Some(old)) => crate::pilot::burst::mean_abs_diff(old, &thumb),
             (Some(_), None) => CHANGE_THRESHOLD,
             (None, _) => 0.0,
@@ -155,6 +174,10 @@ impl FrameRing {
             .unwrap_or_else(|poison| poison.into_inner());
         if reason.is_some() && state.hold.is_none() {
             state.hold_generation += 1;
+        }
+        if state.hold.is_some() && reason.is_none() {
+            state.frames.clear();
+            state.thumb = None;
         }
         state.hold = reason;
     }
@@ -226,11 +249,11 @@ impl FrameRing {
     ) -> Option<ScreenFrame> {
         let deadline = Instant::now() + timeout;
         loop {
+            let notified = self.notify.notified();
             if let Some(frame) = self.matching(after_seq, require_changed) {
                 return Some(frame);
             }
             let remaining = deadline.checked_duration_since(Instant::now())?;
-            let notified = self.notify.notified();
             tokio::time::timeout(remaining, notified).await.ok()?;
         }
     }
@@ -335,7 +358,10 @@ mod tests {
         ring.set_privacy_hold(Some("confirming".to_owned()));
         let generation = ring.state.lock().unwrap().hold_generation;
         assert_eq!(generation, 1);
+        assert!(push(&ring, [100, 200, 40], "B").is_none());
         ring.set_privacy_hold(None);
+        assert!(ring.newest_if_fresh().is_none());
+        assert!(push(&ring, [10, 10, 10], "A").is_some());
         ring.set_privacy_hold(Some("second".to_owned()));
         assert_eq!(ring.state.lock().unwrap().hold_generation, 2);
         assert!(ring.newest_if_fresh().is_none());
