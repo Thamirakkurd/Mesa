@@ -28,20 +28,20 @@ struct Frame {
     protected: bool,
 }
 
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct WarmEntry {
     id: u64,
     backend: &'static str,
     engine: Engine,
     returned_at: Instant,
-    timer: Option<tokio::task::AbortHandle>,
-}
-
-impl Drop for WarmEntry {
-    fn drop(&mut self) {
-        if let Some(timer) = self.timer.take() {
-            timer.abort();
-        }
-    }
+    timer: Option<AbortOnDrop>,
 }
 
 struct PoolState {
@@ -150,6 +150,7 @@ impl SpeechPool {
             token.cancel();
         }
         if let Some(entry) = entry {
+            drop(entry.timer);
             entry.engine.shutdown_quiet().await;
         }
         let _ = self.open_lock.lock().await;
@@ -182,13 +183,12 @@ impl SpeechPool {
                 let timer = if tokio::runtime::Handle::try_current().is_ok() {
                     let pool = self.clone();
                     let wait = self.idle_timeout;
-                    Some(
-                        tokio::spawn(async move {
-                            tokio::time::sleep(wait).await;
-                            pool.evict(id).await;
-                        })
-                        .abort_handle(),
-                    )
+                    let handle = tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        pool.evict(id).await;
+                    })
+                    .abort_handle();
+                    Some(AbortOnDrop(handle))
                 } else {
                     None
                 };
@@ -216,6 +216,7 @@ impl SpeechPool {
             }
         };
         if let Some(entry) = entry {
+            drop(entry.timer);
             entry.engine.shutdown_quiet().await;
         }
     }
@@ -345,15 +346,8 @@ impl Microphone {
                         tx.status("English · NPU").await;
                         match live(&mut engine, &mut frames, &tx, &cancel).await {
                             Ok(flush) => {
-                                finish_clean(
-                                    engine,
-                                    "qnn",
-                                    flush,
-                                    &pool,
-                                    generation,
-                                    &run_cancel,
-                                )
-                                .await;
+                                finish_clean(engine, "qnn", flush, &pool, generation, &run_cancel)
+                                    .await;
                                 return;
                             }
                             Err(reason) => (engine.failure(reason).await, true),
@@ -383,15 +377,8 @@ impl Microphone {
                     tx.status("English · CPU").await;
                     match live(&mut engine, &mut frames, &tx, &cancel).await {
                         Ok(flush) => {
-                            finish_clean(
-                                engine,
-                                "cpu",
-                                flush,
-                                &pool,
-                                generation,
-                                &run_cancel,
-                            )
-                            .await;
+                            finish_clean(engine, "cpu", flush, &pool, generation, &run_cancel)
+                                .await;
                         }
                         Err(reason) => {
                             let reason = engine.failure(reason).await;

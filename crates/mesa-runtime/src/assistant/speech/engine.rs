@@ -445,9 +445,11 @@ mod tests {
         let (_dir, listener, path) = temp_listener();
         let p = path.clone();
         let client = tokio::spawn(async move { connect_tag(&p, b'X').await });
-        assert!(accept_pair(&listener, current_uid(), Duration::from_secs(1))
-            .await
-            .is_err());
+        assert!(
+            accept_pair(&listener, current_uid(), Duration::from_secs(1))
+                .await
+                .is_err()
+        );
         let _ = client.await;
 
         // Duplicate 'O' (missing 'E')
@@ -458,9 +460,11 @@ mod tests {
             let b = connect_tag(&p, b'O').await;
             (a, b)
         });
-        assert!(accept_pair(&listener, current_uid(), Duration::from_secs(1))
-            .await
-            .is_err());
+        assert!(
+            accept_pair(&listener, current_uid(), Duration::from_secs(1))
+                .await
+                .is_err()
+        );
         let _ = client.await;
 
         // Only 'O' arrives within timeout (missing 'E')
