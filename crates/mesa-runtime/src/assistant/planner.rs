@@ -1083,8 +1083,17 @@ pub async fn run_planner(
 fn asks_for_visual(task: &str) -> bool {
     let lower = task.to_ascii_lowercase();
     [
-        "describe", "color", "colour", "look", "see ", "what is on", "what's on", "picture",
-        "image", "photo", "icon",
+        "describe",
+        "color",
+        "colour",
+        "look",
+        "see ",
+        "what is on",
+        "what's on",
+        "picture",
+        "image",
+        "photo",
+        "icon",
     ]
     .iter()
     .any(|word| lower.contains(word))

@@ -303,7 +303,16 @@ fn match_type(text: &str) -> Option<InstantMatch> {
 
 /// Vague targets that must fall through to the model instead of local tapping.
 const TAP_STOPWORDS: [&str; 10] = [
-    "it", "this", "that", "there", "here", "something", "one", "first", "second", "last",
+    "it",
+    "this",
+    "that",
+    "there",
+    "here",
+    "something",
+    "one",
+    "first",
+    "second",
+    "last",
 ];
 
 /// Match a single-clause tap phrase (`"tap create button"`, `"click search"`,
