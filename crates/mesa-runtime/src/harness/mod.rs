@@ -29,6 +29,7 @@ pub use auth::{
     clear_dsh_credentials, clear_verified, credential_files, is_signed_in, mark_verified,
     parse_status, sign_out, status_script, verified_marker, write_dsh_credentials,
 };
+pub(crate) use control::{decision_frame, error_frame};
 pub use control::{parse_control_line, prompt_for, ControlLine, PendingTool};
 pub use guest_path::{ensure_cli_symlink, guest_is_file};
 pub use install::probe_auth_status;

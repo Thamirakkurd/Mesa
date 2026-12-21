@@ -155,6 +155,9 @@ pub struct AssistantRun {
     pub capture: Option<VoiceCapture>,
     pub last_result: String,
     pub audio_overflow_count: u64,
+    /// Whether an early-start screen pre-capture has already fired for the
+    /// currently spoken partial utterance.
+    pub speech_precapture_done: bool,
 }
 
 impl AssistantRun {
@@ -187,12 +190,12 @@ impl AssistantRun {
             capture: None,
             last_result: String::new(),
             audio_overflow_count: 0,
+            speech_precapture_done: false,
         }
     }
 }
 
 /// Session-side assistant state.
-#[derive(Default)]
 pub struct AssistantActor {
     pub settings: AssistantSettings,
     pub status: AssistantStatus,
@@ -227,6 +230,8 @@ pub struct AssistantActor {
     pub speech_pool: crate::assistant::speech::SpeechPool,
     pub speech_test: Option<crate::assistant::speech::SpeechTest>,
     pub speech_report: String,
+    /// Defaults to `true` (CPU Nemotron) so startup never stalls on QNN HTP;
+    /// cleared only when `Test NPU` proves NPU is faster than CPU.
     pub npu_paused: bool,
     pub speech_busy: bool,
     pub speech_note: String,
@@ -242,6 +247,40 @@ pub struct AssistantActor {
     pub last_task: String,
     /// Captured semantic steps from the most recent completed task.
     pub last_trace: Vec<mesa_core::assistant::RecordedStep>,
+}
+
+impl Default for AssistantActor {
+    fn default() -> Self {
+        Self {
+            settings: AssistantSettings::default(),
+            status: AssistantStatus::default(),
+            state: AssistantLifecycleState::default(),
+            grounder: crate::assistant::grounder::Grounder::default(),
+            next_run_id: 0,
+            active_run: None,
+            recent: VecDeque::new(),
+            last_result: String::new(),
+            active_cancel: None,
+            capture_cancel: None,
+            live: None,
+            pending_confirm: None,
+            denial_latch: false,
+            mic: false,
+            voice_continuous: false,
+            speech: None,
+            speech_pool: crate::assistant::speech::SpeechPool::default(),
+            speech_test: None,
+            speech_report: String::new(),
+            npu_paused: true,
+            speech_busy: false,
+            speech_note: String::new(),
+            tts_speaking: false,
+            capture: None,
+            workflows: Vec::new(),
+            last_task: String::new(),
+            last_trace: Vec::new(),
+        }
+    }
 }
 
 impl AssistantActor {

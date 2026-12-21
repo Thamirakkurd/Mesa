@@ -93,7 +93,9 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
     cfg.model_config.transducer.decoder = decoder.c_str();
     cfg.model_config.transducer.joiner = joiner.c_str();
     cfg.model_config.tokens = tokens.c_str();
-    cfg.model_config.num_threads = 3;
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    int cpu_threads = cpus > 0 ? std::clamp<int>(static_cast<int>(cpus / 2), 2, 4) : 4;
+    cfg.model_config.num_threads = qnn ? 2 : cpu_threads;
     cfg.model_config.provider = qnn ? "qnn" : "cpu";
     cfg.model_config.model_type = "nemo_transducer";
     cfg.decoding_method = "greedy_search";

@@ -19,7 +19,7 @@ use crate::transport::Transport;
 use engine::Engine;
 
 /// Keep an idle warm speech engine alive for this long between mic sessions.
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -292,6 +292,45 @@ impl SpeechPool {
             }
         });
     }
+
+    /// Silent background CPU warmup triggered when Mesa starts or enters the
+    /// foreground, so Nemotron 0.6B CPU is already hot before the first tap.
+    pub fn prewarm_cpu(&self, data: PathBuf, transport: Arc<dyn Transport>) {
+        if self.is_warm() || !packs::installed(&data, false) {
+            return;
+        }
+        let pool = self.clone();
+        tokio::spawn(async move {
+            let Ok(_open_guard) = pool.open_lock.clone().try_lock_owned() else {
+                return;
+            };
+            let cancel = CancellationToken::new();
+            let (generation, cancel_id) = {
+                let mut state = pool.lock();
+                if state.warm.is_some() {
+                    return;
+                }
+                let cancel_id = state.next_id;
+                state.next_id = state.next_id.wrapping_add(1).max(1);
+                if let Some((_, prev)) = state.warm_cancel.replace((cancel_id, cancel.clone())) {
+                    prev.cancel();
+                }
+                (state.generation, cancel_id)
+            };
+            let _cancel_guard = WarmCancelGuard {
+                pool: pool.clone(),
+                id: cancel_id,
+            };
+            let opened = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                res = Engine::open(&data, false, false, transport) => res,
+            };
+            if let Ok(engine) = opened {
+                pool.put("cpu", engine, generation);
+            }
+        });
+    }
 }
 
 pub struct Microphone {
@@ -533,13 +572,24 @@ impl SpeechTest {
 pub type TestResults = (Result<String, String>, Result<String, String>);
 
 pub fn test_report((npu, cpu): TestResults) -> (bool, String) {
-    let passed = npu.is_ok();
+    let npu_warm = npu.as_deref().ok().and_then(parse_warm_ms);
+    let cpu_warm = cpu.as_deref().ok().and_then(parse_warm_ms);
+    let cpu_faster = matches!((npu_warm, cpu_warm), (Some(n), Some(c)) if c <= n);
+    let passed = npu.is_ok() && !cpu_faster;
     let outcome = |result| match result {
         Ok(times) => format!("passed · {times}"),
         Err(reason) => format!("failed · {reason}"),
     };
-    let report = format!("NPU {}\nCPU {}", outcome(npu), outcome(cpu));
+    let mut report = format!("NPU {}\nCPU {}", outcome(npu), outcome(cpu));
+    if cpu_faster {
+        report.push_str("\nKeeping CPU (faster on this device)");
+    }
     (passed, report)
+}
+
+fn parse_warm_ms(summary: &str) -> Option<u64> {
+    let prefix = summary.split(" ms warm").next()?;
+    prefix.split_whitespace().next_back()?.parse().ok()
 }
 
 struct Reporter {
@@ -724,9 +774,9 @@ fn trailing_ms(partial: &str) -> usize {
         trimmed.split_whitespace().next_back(),
         Some("and" | "for" | "to" | "the" | "actually" | "open" | "search")
     ) {
-        780
+        720
     } else {
-        380
+        300
     }
 }
 
@@ -809,6 +859,21 @@ mod tests {
         assert!(report.contains("14001"));
         assert!(report.contains("CPU passed"));
         assert!(test_report((ok, fail)).0);
+    }
+
+    #[test]
+    fn test_report_prefers_cpu_when_cpu_is_faster_than_npu() {
+        let npu = Ok("11030 ms startup · 4900 ms first · 4530 ms warm (3200 ms audio)".into());
+        let cpu = Ok("4460 ms startup · 2100 ms first · 1910 ms warm (3200 ms audio)".into());
+        let (use_npu, report) = test_report((npu, cpu));
+        assert!(!use_npu, "slower NPU must not replace faster CPU");
+        assert!(report.contains("Keeping CPU"));
+
+        let fast_npu = Ok("1200 ms startup · 400 ms first · 350 ms warm (3200 ms audio)".into());
+        let slow_cpu = Ok("4460 ms startup · 2100 ms first · 1910 ms warm (3200 ms audio)".into());
+        let (use_npu, report) = test_report((fast_npu, slow_cpu));
+        assert!(use_npu, "faster NPU may be enabled");
+        assert!(!report.contains("Keeping CPU"));
     }
 
     #[test]

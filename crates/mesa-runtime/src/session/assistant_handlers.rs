@@ -130,6 +130,24 @@ impl super::Session {
         .await;
     }
 
+    /// Silently pre-warm CPU Nemotron in the background when Mesa starts or
+    /// resumes, so the first voice tap starts listening immediately.
+    pub(super) fn prewarm_assistant_speech(&self) {
+        if self.assistant.speech_busy
+            || self.assistant.speech_test.is_some()
+            || self.assistant.speech.is_some()
+            || self.assistant.speech_pool.is_warm()
+        {
+            return;
+        }
+        let data = self.shared.data_dir().to_path_buf();
+        if crate::assistant::packs::installed(&data, false) {
+            self.assistant
+                .speech_pool
+                .prewarm_cpu(data, self.shared.transport.clone());
+        }
+    }
+
     async fn test_assistant_npu(&mut self, cancel: bool) {
         if cancel {
             if let Some(test) = &self.assistant.speech_test {
@@ -291,7 +309,7 @@ impl super::Session {
         }
         if let AssistantWorkerEvent::Pack { busy, note } = event {
             if !busy && !crate::assistant::packs::installed(self.shared.data_dir(), true) {
-                self.assistant.npu_paused = false;
+                self.assistant.npu_paused = true;
                 self.assistant.speech_report.clear();
             }
             self.assistant.speech_busy = busy;
@@ -334,14 +352,27 @@ impl super::Session {
                 if !self.assistant.voice_continuous || self.assistant.denial_latch {
                     return;
                 }
-                // A partial can only update the preview. It cannot authorize a tap.
+                // A partial can only update the preview and pre-capture the screen.
+                // It can never authorize a tap before endpointing completes.
                 self.emit(DaemonBody::AssistantTranscript {
                     role: "user".into(),
                     text: if done { String::new() } else { text.clone() },
                     final_turn: false,
                 })
                 .await;
-                if done && !text.is_empty() {
+                if !done {
+                    if !text.trim().is_empty()
+                        && !self.assistant.tts_speaking
+                        && self.assistant.pending_confirm.is_none()
+                    {
+                        self.precapture_for_partial_speech();
+                    }
+                    return;
+                }
+                if let Some(run) = self.assistant.active_run.as_mut() {
+                    run.speech_precapture_done = false;
+                }
+                if !text.is_empty() {
                     let steering = crate::assistant::control::parse(&text);
                     if self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking {
                         // No voice approvals and no commands from our own speaker.
@@ -1606,9 +1637,48 @@ impl super::Session {
         true
     }
 
-    pub(super) async fn send_assistant_text(&mut self, text: String) {
-        use mesa_core::assistant::match_instant;
+    /// Early-start while speaking (#1): on the first live partial word of an
+    /// utterance, pre-warm local model memory and refresh the screen frame in
+    /// the background so turn 1 has a hot frame the moment the user stops talking.
+    fn precapture_for_partial_speech(&mut self) {
+        let Some(run) = self.assistant.active_run.as_mut() else {
+            return;
+        };
+        if run.speech_precapture_done {
+            return;
+        }
+        run.speech_precapture_done = true;
+        self.shared.local_llm().advise_resident();
+        if !self.assistant.settings.capture_source.captures_shizuku()
+            || self.shared.pilot().status().state != ShizukuState::Connected
+        {
+            return;
+        }
+        let ring = run.ring.clone();
+        if ring.is_held().is_some()
+            || ring
+                .newest()
+                .is_some_and(|f| f.captured_at.elapsed() < std::time::Duration::from_millis(700))
+        {
+            return;
+        }
+        let pilot = self.shared.pilot();
+        let cancel = run.cancel.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {}
+                res = crate::assistant::capture::capture_frame_fast(&pilot) => {
+                    if let Ok((jpeg, w, h, thumb)) = res {
+                        let activity = ring.newest().map(|f| f.activity).unwrap_or_default();
+                        ring.push_with_thumb(jpeg, w, h, thumb, activity);
+                    }
+                }
+            }
+        });
+    }
 
+    pub(super) async fn send_assistant_text(&mut self, text: String) {
         let text = text.trim().to_owned();
         if text.is_empty() {
             return;
@@ -1661,45 +1731,42 @@ impl super::Session {
             self.run_saved_workflow(wf).await;
             return;
         }
-        // Track the user request so an explicit later "remember this workflow"
-        // captures a clean semantic step trace (never auto-saved).
+        // Live barge-in (#11): if a Planner task is actively executing/thinking
+        // (and not paused or awaiting confirmation), any new spoken/typed task
+        // interrupts the in-flight turn immediately and pivots to the new goal.
+        let mut barge_in = false;
         let replacement = crate::assistant::control::correction(&text).filter(|_| planner);
-        let instant = replacement.filter(|s| match_instant(s, false).is_some());
-        let task = if let Some(command) = instant {
-            command.to_owned()
-        } else if replacement.is_some() && !self.assistant.last_task.is_empty() {
+        if planner
+            && replacement.is_none()
+            && self.assistant.state == AssistantLifecycleState::Thinking
+            && self.assistant.pending_confirm.is_none()
+            && !self.assistant.denial_latch
+        {
+            if let Some(run) = self.assistant.active_run.as_mut() {
+                run.playback.replace(&run.cancel);
+                self.assistant.tts_speaking = false;
+                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+                barge_in = true;
+            }
+        }
+        let redirect_text = replacement.unwrap_or(&text);
+        let task = if (replacement.is_some() || barge_in) && !self.assistant.last_task.is_empty() {
             let earlier: String = self.assistant.last_task.chars().take(400).collect();
             format!(
-                "Previous request (context only): {earlier}\nReplacement: {text}\nUse the current screen. Do not repeat completed actions."
+                "Previous request (context only): {earlier}\nReplacement: {redirect_text}\nUse the current screen. Do not repeat completed actions."
             )
         } else {
             text.clone()
         };
+        // Track the user request so an explicit later "remember this workflow"
+        // captures a clean semantic step trace (never auto-saved).
         self.assistant.last_task = text.clone();
         self.assistant.last_trace.clear();
-        if let Some(instant) = match_instant(instant.unwrap_or(&text), false) {
-            match instant {
-                mesa_core::assistant::InstantMatch::Open(target) => {
-                    self.assistant
-                        .last_trace
-                        .push(mesa_core::assistant::RecordedStep::Open { target });
-                }
-                mesa_core::assistant::InstantMatch::PressKey(key) => {
-                    self.assistant
-                        .last_trace
-                        .push(mesa_core::assistant::RecordedStep::Key {
-                            key: key.to_owned(),
-                        });
-                }
-                _ => {}
-            }
-        } else {
-            self.assistant
-                .last_trace
-                .push(mesa_core::assistant::RecordedStep::Goal {
-                    summary: text.clone(),
-                });
-        }
+        self.assistant
+            .last_trace
+            .push(mesa_core::assistant::RecordedStep::Goal {
+                summary: text.clone(),
+            });
         self.emit(DaemonBody::AssistantWorkflowSaveable(
             !self.assistant.last_trace.is_empty(),
         ))
@@ -2725,9 +2792,60 @@ mod tests {
         assert!(first.1.is_cancelled());
         assert!(ring.is_held().is_none());
         let replacement = tasks.try_recv().unwrap();
-        assert_eq!(replacement.0, "open Music.");
+        assert!(
+            replacement.0.contains("open Music."),
+            "replacement must carry the redirected instruction: {}",
+            replacement.0
+        );
         assert!(!replacement.1.is_cancelled());
         assert!(tasks.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn cpu_is_default_on_cold_start_without_npu_stall() {
+        let (session, _outbound, _dir) = live_rig_with_outbound();
+        assert!(
+            session.assistant.npu_paused,
+            "CPU Nemotron must be default until a benchmark proves NPU is faster"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_barge_in_interrupts_active_thinking_task_without_prefix() {
+        use crate::assistant::AssistantWorkerEvent;
+        use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+        let (mut session, _outbound, _dir) = live_rig_with_outbound();
+        session
+            .assistant
+            .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+        let mut tasks = session.assistant.attach_task_channel().unwrap();
+        session.assistant.settings.backend = AssistantBackendKind::Planner;
+        session.assistant.voice_continuous = true;
+        let run_id = session.assistant.active_run_id();
+        let heard = |text: &str, done| AssistantWorkerEvent::SpeechText {
+            run_id,
+            text: text.into(),
+            done,
+        };
+        session
+            .on_assistant_worker_event(heard("Open YouTube", true))
+            .await;
+        let first = tasks.try_recv().unwrap();
+        assert_eq!(session.assistant.status.label, "Thinking");
+        assert!(!first.1.is_cancelled());
+        // Speaking a brand-new task while Thinking immediately cancels the active turn.
+        session
+            .on_assistant_worker_event(heard("Open Settings", true))
+            .await;
+        assert!(
+            first.1.is_cancelled(),
+            "live barge-in must cancel the in-flight task without needing 'actually'"
+        );
+        let pivoted = tasks.try_recv().unwrap();
+        assert!(pivoted.0.contains("Open YouTube"));
+        assert!(pivoted.0.contains("Open Settings"));
+        assert!(!pivoted.1.is_cancelled());
     }
 
     #[tokio::test]

@@ -513,7 +513,11 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
                     }
                 }
                 if state.npu_paused && !testing {
-                    p { "NPU paused. Mesa will use CPU until a test passes, the pack changes or Mesa restarts." }
+                    if state.speech_report.is_empty() {
+                        p { "Using fast CPU speech by default. Run Test NPU to benchmark Qualcomm NPU." }
+                    } else {
+                        p { "Using CPU speech. Run Test NPU to re-test Qualcomm NPU." }
+                    }
                 }
                 if state.status.running {
                     p { "Stop the Assistant to test speech." }

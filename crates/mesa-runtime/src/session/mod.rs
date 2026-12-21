@@ -946,6 +946,7 @@ impl Session {
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
                     Some(SessionCmd::PublishApp) => {
                         self.shared.local_llm().advise_resident();
+                        self.prewarm_assistant_speech();
                         self.send_app_snapshot().await;
                     }
                     Some(SessionCmd::SyncMcp) => self.sync_mcp_configs().await,

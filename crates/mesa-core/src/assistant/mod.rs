@@ -6,14 +6,12 @@
 
 pub mod commands;
 pub mod draw;
-pub mod instant;
 pub mod safety;
 pub mod stream_guard;
 pub mod workflow;
 
 pub use commands::{parse_command_line, AssistantCmd, CoordSpace};
 pub use draw::{DrawAnchor, DrawBudget, DrawCmd, DrawKind};
-pub use instant::{match_instant, plan_instant, InstantMatch};
 pub use safety::{assess_command, assess_pilot_tool, SafetyAction, SafetyState, SafetyVerdict};
 pub use stream_guard::{DeltaChunk, StreamGuard};
 pub use workflow::{

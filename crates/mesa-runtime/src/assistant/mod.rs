@@ -327,7 +327,6 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 cancel: epoch.clone(),
                 width,
                 height,
-                utterance: Some(text.as_str()),
                 task: Some(text.as_str()),
             };
             let mut last_emitted = String::new();

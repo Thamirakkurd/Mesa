@@ -251,8 +251,6 @@ pub struct PlannerContext<'a> {
     pub cancel: CancellationToken,
     pub width: i32,
     pub height: i32,
-    /// The user's last utterance, if any; enables the instant matcher.
-    pub utterance: Option<&'a str>,
     /// The task this turn exists for: the `StartAssistant` prompt, or the text
     /// that arrived later through `AssistantSendText` / push-to-talk.
     ///
@@ -308,8 +306,6 @@ pub struct PlannerState {
     /// Rolling session memory (user requests and assistant replies/actions)
     /// preserved across tasks so follow-up commands keep context.
     history: VecDeque<PlannerHistoryTurn>,
-    /// Last vertical scroll delta in pixels, for instant "again" / "more".
-    last_scroll_dy: Option<i32>,
 }
 
 impl PlannerState {
@@ -332,7 +328,7 @@ impl PlannerState {
         }
     }
 
-    /// Reset per-task counters while keeping session-wide memory, scroll,
+    /// Reset per-task counters while keeping session-wide memory,
     /// safety and vision state.
     pub fn reset_for_task(&mut self) {
         self.last_turn.clear();
@@ -371,18 +367,6 @@ impl PlannerState {
     /// Snapshot of remembered session turns, oldest first.
     pub fn history(&self) -> Vec<PlannerHistoryTurn> {
         self.history.iter().cloned().collect()
-    }
-
-    /// Remember the latest vertical scroll delta for relative follow-ups.
-    pub fn record_scroll(&mut self, dy: i32) {
-        if dy != 0 {
-            self.last_scroll_dy = Some(dy);
-        }
-    }
-
-    /// Most recent vertical scroll delta, if the session has scrolled.
-    pub fn last_scroll_dy(&self) -> Option<i32> {
-        self.last_scroll_dy
     }
 
     /// Whether this run may still send screenshots to the model.
@@ -734,53 +718,6 @@ pub async fn run_planner(
             return RunOutcome::Listening(finish(status, "Listening"));
         }
     };
-    // The instant matcher runs before any model call: a phrase it understands
-    // costs zero tokens. It only fires for acting modes, since Guide must not
-    // inject input and Dry-Run only reports what it would do.
-    if ctx.mode != AssistantMode::Guide {
-        if let Some(cmd) = instant_command(&ctx, state).await {
-            let seq_before = ctx.device.frame_seq();
-            return match dispatch_lines(&ctx, state, vec![cmd], seq_before, on_event).await {
-                TurnResult::Done(summary) => {
-                    state.record_exchange(&task, &summary);
-                    RunOutcome::Listening(finish(status, "Done"))
-                }
-                TurnResult::Denied => RunOutcome::Listening(finish(status, "Paused")),
-                // Fully handled without a model, so the run ends here. The
-                // outcome is `Ready` (not `Done`) when the action failed, so a
-                // failed "open YouTube" is never reported as success.
-                TurnResult::Continue { completed, issues } if issues.trim().is_empty() => {
-                    let summary = if completed.is_empty() {
-                        "Done.".to_owned()
-                    } else {
-                        completed.join(" ")
-                    };
-                    state.record_exchange(&task, &summary);
-                    RunOutcome::Listening(finish(status, "Done"))
-                }
-                TurnResult::Continue { issues, .. } => {
-                    let text = issues.trim().to_owned();
-                    state.record_exchange(&task, &text);
-                    on_event(PlannerEvent::Finished(text.clone()));
-                    let mut status = finish(status, "Ready");
-                    if status.error.trim().is_empty() {
-                        status.error = text;
-                    }
-                    RunOutcome::Listening(status)
-                }
-            };
-        }
-    } else if let Some(cmd) = instant_command(&ctx, state).await {
-        // Guide mode must never silently swallow "open YouTube": say why it
-        // did nothing and go back to listening.
-        let parsed = parse_command_line(&cmd, ctx.width, ctx.height, CoordSpace::Pixels)
-            .ok()
-            .flatten();
-        if parsed.as_ref().is_some_and(|cmd| cmd.is_acting()) {
-            on_event(PlannerEvent::Finished(GUIDE_MODE_REFUSAL.to_owned()));
-            return RunOutcome::Listening(finish(status, "Listening"));
-        }
-    }
     let mut task_actions: Vec<String> = Vec::new();
     for turn in 1..=max_turns(ctx.mode) {
         if ctx.cancel.is_cancelled() {
@@ -916,9 +853,22 @@ pub async fn run_planner(
             return RunOutcome::Finished(finish(status, "Paused"));
         }
         // A reply with no command line at all is prose: treat it as the final
-        // answer instead of looping until the turn limit. The text is already
-        // in the transcript through `stream_turn`.
+        // answer instead of looping until the turn limit — EXCEPT when Act mode
+        // got a false "plan mode is still on" refusal on turn 1, in which case
+        // we correct the model once and ask for executable commands.
         if !has_command_lines_for(&lines, ctx.width, ctx.height) {
+            if ctx.mode == AssistantMode::Act
+                && turn == 1
+                && task_actions.is_empty()
+                && looks_like_plan_mode_refusal(&prose)
+            {
+                feedback.push_str(
+                    "Act mode is ON and Plan mode is OFF. Mesa executes the phone action lines \
+                     you print. Output the exact command lines (such as `open <app>`, `key back`, \
+                     `tap #N`, or `done \"...\"`) right now.\n",
+                );
+                continue;
+            }
             state.record_exchange(&task, &prose);
             log::info!(
                 "assistant: turn {turn} finished status=Listening cmds=0 reply_len={reply_len}"
@@ -1023,34 +973,17 @@ pub async fn run_planner(
     RunOutcome::Finished(finish(status, "Stopped"))
 }
 
-/// Try the zero-LLM path: match the last user utterance and plan it.
-///
-/// Returns the canonical command line when it matches, so it can go through
-/// the exact same dispatch (safety gate included) as a model line.
-async fn instant_command(ctx: &PlannerContext<'_>, state: &mut PlannerState) -> Option<String> {
-    let utterance = ctx.utterance?;
-    let recent_scroll = state.last_scroll_dy().is_some();
-    use mesa_core::assistant::instant::{match_instant, youtube_follow_up};
-    let matched = if let Some(link) =
-        youtube_follow_up(utterance).filter(|_| !utterance.to_ascii_lowercase().contains("youtube"))
-    {
-        let activity = ctx.device.activity().await;
-        let package = activity.split_once('/').map(|(id, _)| id).unwrap_or("");
-        if crate::pilot::apps::known_app_packages("youtube")?.contains(&package) {
-            link
-        } else {
-            return None;
-        }
-    } else {
-        match_instant(utterance, recent_scroll)?
-    };
-    let cmd = mesa_core::assistant::instant::plan_instant(
-        matched,
-        ctx.width,
-        ctx.height,
-        state.last_scroll_dy(),
-    )?;
-    Some(cmd.to_canonical())
+/// Detect false "plan mode is still on" prose refusals so Act mode can retry
+/// once instead of accepting a refusal as a completed response.
+fn looks_like_plan_mode_refusal(prose: &str) -> bool {
+    let lower = prose.to_ascii_lowercase();
+    lower.contains("plan mode")
+        && (lower.contains("still on")
+            || lower.contains("active")
+            || lower.contains("haven't touched")
+            || lower.contains("cannot ")
+            || lower.contains("can't ")
+            || lower.contains("read-only"))
 }
 
 fn finish(mut status: AssistantStatus, label: &str) -> AssistantStatus {
@@ -1267,20 +1200,6 @@ enum TurnResult {
     Denied,
 }
 
-/// Extract vertical scroll delta (positive = down, negative = up) from a
-/// swipe or scroll command so relative follow-ups ("more", "again") match it.
-fn vertical_scroll_dy(cmd: &AssistantCmd) -> Option<i32> {
-    match cmd {
-        AssistantCmd::Scroll { dy, .. } if *dy != 0 => Some(*dy),
-        AssistantCmd::Swipe { x1, y1, x2, y2, .. } => {
-            let dy = y1 - y2;
-            let dx = (x1 - x2).abs();
-            (dy.abs() >= 40 && dy.abs() >= dx).then_some(dy)
-        }
-        _ => None,
-    }
-}
-
 /// Parse and run every line of one turn, in order.
 async fn dispatch_lines(
     ctx: &PlannerContext<'_>,
@@ -1464,9 +1383,6 @@ async fn dispatch_lines(
             ExecOutcome::Executed => {
                 state.last_action_seq = seq_before_action;
                 crate::assistant::capture::note_assistant_action();
-                if let Some(dy) = vertical_scroll_dy(&cmd) {
-                    state.record_scroll(dy);
-                }
                 // Settle: wait for the screen to react relative to pre-action seq.
                 let changed = ctx.device.wait_screen_change(seq_before_action).await;
                 no_change = !changed;
@@ -1699,7 +1615,6 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
-            utterance: None,
             task: Some("do it"),
         };
         let mut state = PlannerState::new();
@@ -1785,7 +1700,6 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
-            utterance: None,
             task: Some("continue"),
         };
         let mut state = PlannerState::new();
@@ -1832,7 +1746,7 @@ mod tests {
     #[tokio::test]
     async fn guide_mode_explains_instead_of_silently_dropping_open() {
         let device = MockDevice::new(vec![node(1, "Button", "YouTube")]);
-        let model = MockModel::new(["done \"nothing to do\"\n"]);
+        let model = MockModel::new(["open YouTube\ndone \"explained\"\n"]);
         let cancel = CancellationToken::new();
         let ctx = PlannerContext {
             mode: AssistantMode::Guide,
@@ -1842,7 +1756,6 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
-            utterance: Some("open YouTube"),
             task: Some("open YouTube"),
         };
         let mut state = PlannerState::new();
@@ -1850,14 +1763,13 @@ mod tests {
         let mut sink = |event: PlannerEvent| events.push(event);
         let status = run_planner(ctx, &mut state, &mut sink).await.status();
         assert!(device.executed().is_empty(), "Guide must never launch apps");
-        // The user always gets an answer: never a silent return to Listening.
         assert!(
             events.iter().any(
-                |event| matches!(event, PlannerEvent::Finished(text) if text == GUIDE_MODE_REFUSAL)
+                |event| matches!(event, PlannerEvent::Notice(text) if text == GUIDE_MODE_REFUSAL)
             ),
             "guide mode must explain why nothing happened: {events:?}"
         );
-        assert_eq!(status.label, "Listening");
+        assert_eq!(status.label, "Done");
     }
 
     #[tokio::test]
@@ -1983,7 +1895,6 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
-            utterance: None,
             task: Some("say hi"),
         };
         let mut state = PlannerState::new();
@@ -2012,82 +1923,12 @@ mod tests {
         assert_eq!(buffer.finish(), Some("done \"tail\"".to_owned()));
     }
 
+    /// Hardcoded common commands are removed: every utterance routes to the model.
     #[tokio::test]
-    async fn contextual_history_only_skips_inference_in_youtube() {
-        for (package, youtube) in [("com.google.android.youtube", true), ("com.example", false)] {
-            let mut device = MockDevice::new(Vec::new());
-            device.activity = format!("{package}/.Main");
-            device.with_screen([true]);
-            let model = MockModel::new(["done \"answered\"\n"]);
-            let ctx = PlannerContext {
-                mode: AssistantMode::Act,
-                device: &device,
-                model: &model,
-                ring: None,
-                cancel: CancellationToken::new(),
-                width: 1080,
-                height: 2400,
-                utterance: Some("go to the history"),
-                task: Some("go to the history"),
-            };
-            let _ = run_planner(ctx, &mut PlannerState::new(), &mut |_| {}).await;
-            assert_eq!(model.prompts.lock().unwrap().is_empty(), youtube);
-            if youtube {
-                assert_eq!(
-                    device.executed(),
-                    ["open https://www.youtube.com/feed/history"]
-                );
-            } else {
-                assert!(device.executed().is_empty());
-            }
-        }
-    }
-
-    /// The instant path must never call the model.
-    #[tokio::test]
-    async fn an_instant_phrase_runs_without_a_model_call() {
+    async fn all_utterances_route_to_model_without_instant_bypass() {
         let device = MockDevice::new(vec![node(1, "Button", "Home")]);
         device.with_screen([true]);
-        // No scripted replies: any model call would return "" and do nothing.
-        let model = MockModel::new([]);
-        let cancel = CancellationToken::new();
-        let ctx = PlannerContext {
-            mode: AssistantMode::Act,
-            device: &device,
-            model: &model,
-            ring: None,
-            cancel,
-            width: 1080,
-            height: 2400,
-            utterance: Some("scroll down"),
-            task: Some("scroll down"),
-        };
-        let mut state = PlannerState::new();
-        let mut events = Vec::new();
-        let mut sink = |event: PlannerEvent| events.push(event);
-        let _ = run_planner(ctx, &mut state, &mut sink).await;
-        assert_eq!(
-            device.executed().len(),
-            1,
-            "the instant scroll ran exactly once: {events:?}"
-        );
-        assert!(
-            device.executed()[0].starts_with("swipe"),
-            "{:?}",
-            device.executed()
-        );
-        assert!(
-            model.prompts.lock().unwrap().is_empty(),
-            "no model call for an instant phrase"
-        );
-    }
-
-    /// A failed launch is reported, never shown as `Done`.
-    #[tokio::test]
-    async fn a_failed_action_ends_ready_with_the_reason() {
-        let device = MockDevice::new(vec![node(1, "Button", "Home")]);
-        device.fail_on("open", "App 'YouTube' is not installed.");
-        let model = MockModel::new([]);
+        let model = MockModel::new(["scroll down\ndone \"Scrolled down\"\n"]);
         let ctx = PlannerContext {
             mode: AssistantMode::Act,
             device: &device,
@@ -2096,54 +1937,79 @@ mod tests {
             cancel: CancellationToken::new(),
             width: 1080,
             height: 2400,
-            utterance: Some("open youtube"),
+            task: Some("scroll down"),
+        };
+        let mut state = PlannerState::new();
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(outcome.status().label, "Done");
+        assert_eq!(
+            model.prompts.lock().unwrap().len(),
+            1,
+            "every phrase must reach the model"
+        );
+        assert_eq!(device.executed().len(), 1, "{events:?}");
+    }
+
+    /// A failed launch surfaces the failure reason to the model and notice stream.
+    #[tokio::test]
+    async fn a_failed_action_surfaces_reason_and_continues() {
+        let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+        device.fail_on("open", "App 'YouTube' is not installed.");
+        let model = MockModel::new(["open youtube\n", "done \"YouTube is not installed.\"\n"]);
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
             task: Some("open youtube"),
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
         let mut sink = |event: PlannerEvent| events.push(event);
         let outcome = run_planner(ctx, &mut state, &mut sink).await;
-        let (status, summary) = outcome.end_status();
-        assert_eq!(status.label, "Ready", "a failure is not 'Done': {events:?}");
-        assert!(!status.running);
+        assert_eq!(outcome.status().label, "Done");
         assert!(
-            summary.contains("not installed"),
-            "the reason reaches the summary: {summary:?}"
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, PlannerEvent::Done(_))),
-            "a failure never emits Done: {events:?}"
-        );
-        assert!(
-            model.prompts.lock().unwrap().is_empty(),
-            "an instant phrase never calls the model"
+            events.iter().any(|event| matches!(
+                event,
+                PlannerEvent::Notice(note) if note.contains("not installed")
+            )),
+            "the failure reason must reach notices: {events:?}"
         );
     }
 
-    /// A successful instant action still ends `Ready` with a real summary.
+    /// A false "Plan mode is still on" refusal in Act mode triggers one corrective retry.
     #[tokio::test]
-    async fn a_successful_instant_action_reports_what_ran() {
+    async fn act_mode_retries_once_on_false_plan_mode_refusal() {
         let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+        device.with_screen([true, true]);
+        let model = MockModel::new([
+            "Plan mode is still on, so I haven't touched the screen.",
+            "open com.thamir.mesa\ndone \"Returned to Mesa\"\n",
+        ]);
         let ctx = PlannerContext {
             mode: AssistantMode::Act,
             device: &device,
-            model: &MockModel::new([]),
+            model: &model,
             ring: None,
             cancel: CancellationToken::new(),
             width: 1080,
             height: 2400,
-            utterance: Some("scroll down"),
-            task: Some("scroll down"),
+            task: Some("Go back to Mesa application"),
         };
         let mut state = PlannerState::new();
         let mut events = Vec::new();
         let mut sink = |event: PlannerEvent| events.push(event);
         let outcome = run_planner(ctx, &mut state, &mut sink).await;
-        let (status, _summary) = outcome.end_status();
-        assert_eq!(status.label, "Ready");
-        assert!(!status.running, "the sheet leaves Thinking");
+        assert_eq!(outcome.status().label, "Done", "{events:?}");
+        assert_eq!(device.executed(), ["open com.thamir.mesa"]);
+        let prompts = model.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("Act mode is ON and Plan mode is OFF"));
     }
 
     #[test]
@@ -2183,7 +2049,6 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
-            utterance: None,
             // Empty prompt: the run only listens.
             task: None,
         };
@@ -2219,7 +2084,6 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
-            utterance: None,
             task: Some("Describe what is on the screen right now."),
         };
         let mut state = PlannerState::new();
@@ -2262,7 +2126,6 @@ mod tests {
             cancel,
             width: 1080,
             height: 2400,
-            utterance: None,
             task: Some("Describe what is on the screen right now."),
         };
         let mut state = PlannerState::new();
@@ -2307,7 +2170,6 @@ mod tests {
                 cancel: CancellationToken::new(),
                 width: 1080,
                 height: 2400,
-                utterance: Some(task),
                 task: Some(task),
             };
             let mut events = Vec::new();
@@ -2352,33 +2214,5 @@ mod tests {
             "turn 2 must see turn 1 completed actions: {}",
             prompts[1]
         );
-    }
-
-    #[tokio::test]
-    async fn instant_scroll_tracks_direction_for_more_followup() {
-        let device = MockDevice::new(vec![node(1, "Button", "Home")]);
-        device.with_screen([true, true]);
-        let model = MockModel::new([]);
-        let mut state = PlannerState::new();
-        for phrase in ["scroll down", "more"] {
-            state.reset_for_task();
-            let ctx = PlannerContext {
-                mode: AssistantMode::Act,
-                device: &device,
-                model: &model,
-                ring: None,
-                cancel: CancellationToken::new(),
-                width: 1080,
-                height: 2400,
-                utterance: Some(phrase),
-                task: Some(phrase),
-            };
-            let mut events = Vec::new();
-            let mut sink = |event: PlannerEvent| events.push(event);
-            let outcome = run_planner(ctx, &mut state, &mut sink).await;
-            assert_eq!(outcome.status().label, "Done");
-        }
-        assert_eq!(device.executed().len(), 2);
-        assert!(model.prompts.lock().unwrap().is_empty());
     }
 }

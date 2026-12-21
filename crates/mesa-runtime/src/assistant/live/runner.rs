@@ -254,7 +254,6 @@ impl SessionLiveTools {
             cancel: self.cancel.clone(),
             width: self.width,
             height: self.height,
-            utterance: Some(prompt.as_str()),
             // A delegated task is the whole point of this run.
             task: Some(prompt.as_str()),
         };
