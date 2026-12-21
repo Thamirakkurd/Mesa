@@ -301,6 +301,49 @@ fn match_type(text: &str) -> Option<InstantMatch> {
     Some(InstantMatch::TypeText(inner.to_owned()))
 }
 
+/// Vague targets that must fall through to the model instead of local tapping.
+const TAP_STOPWORDS: [&str; 10] = [
+    "it", "this", "that", "there", "here", "something", "one", "first", "second", "last",
+];
+
+/// Match a single-clause tap phrase (`"tap create button"`, `"click search"`,
+/// `"press subscribe"`) so the runtime can try a high-confidence local UI-tree
+/// lookup before paying for a screenshot or LLM call.
+pub fn match_tap_target(raw: &str) -> Option<String> {
+    let text = normalize(raw);
+    if text.is_empty() || is_multi_clause(&text) || match_key(&text).is_some() {
+        return None;
+    }
+    let rest = ["tap ", "click ", "press ", "select ", "hit "]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))?
+        .trim();
+    let rest = rest
+        .strip_prefix("the ")
+        .or_else(|| rest.strip_prefix("on "))
+        .unwrap_or(rest)
+        .trim();
+    let rest = if let Some(inner) = rest.strip_prefix('"') {
+        inner.strip_suffix('"')?.trim()
+    } else if rest.contains('"') {
+        return None;
+    } else {
+        rest
+    };
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    if words.is_empty() || words.len() > 5 {
+        return None;
+    }
+    if words.iter().all(|w| TAP_STOPWORDS.contains(w)) {
+        return None;
+    }
+    // Skip hardware/navigation key phrases so they stay on the key path.
+    if match_key(&words.join(" ")).is_some() {
+        return None;
+    }
+    Some(words.join(" "))
+}
+
 /// Try to satisfy `text` without a model. `has_recent_scroll` enables the
 /// relative phrases (`again`, `a little more`).
 pub fn match_instant(text: &str, has_recent_scroll: bool) -> Option<InstantMatch> {
@@ -592,5 +635,17 @@ mod tests {
             match_instant("swipe left", false),
             Some(InstantMatch::SwipeHorizontal { dx_pct: -60 })
         );
+    }
+
+    #[test]
+    fn tap_target_matches_simple_phrases_only() {
+        assert_eq!(
+            match_tap_target("tap the create button"),
+            Some("create button".to_owned())
+        );
+        assert_eq!(match_tap_target("click search"), Some("search".to_owned()));
+        assert_eq!(match_tap_target("press back"), None);
+        assert_eq!(match_tap_target("tap it"), None);
+        assert_eq!(match_tap_target("tap search and type cats"), None);
     }
 }

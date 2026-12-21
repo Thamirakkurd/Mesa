@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Lets Mesa Assistant read on-screen controls instantly without waiting for uiautomator dumps. No data leaves your device except what your chosen Assistant turn sends.</string>
+</resources>

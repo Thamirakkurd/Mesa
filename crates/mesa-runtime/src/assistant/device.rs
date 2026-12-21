@@ -189,8 +189,18 @@ impl PilotPlannerDevice {
         }
     }
 
-    /// Read foreground activity and UI elements in ONE `rish` round-trip.
+    /// Read foreground activity and UI elements: try `MesaAccessibilityService`
+    /// first (~10–30 ms, no `rish_lock`, works during video playback), falling
+    /// back to a combined `rish` query (`activity` + `uiautomator dump`).
     async fn read_activity_and_elements_combined(&self) -> (String, Vec<UiElement>) {
+        if let Some((activity, elements)) = crate::pilot::a11y::try_snapshot(&self.pilot).await {
+            let activity = if activity.is_empty() {
+                self.read_activity().await
+            } else {
+                activity
+            };
+            return (activity, elements);
+        }
         let combined = format!(
             "({}); echo {ACTIVITY_UI_SPLIT}; ({})",
             apps::CURRENT_ACTIVITY_COMMAND,
@@ -224,8 +234,12 @@ impl PilotPlannerDevice {
         }
     }
 
-    /// Current elements, falling back to the pilot's cached snapshot.
+    /// Current elements: try `MesaAccessibilityService` first, then
+    /// `uiautomator dump`, falling back to the pilot's cached snapshot.
     async fn read_elements(&self) -> Vec<UiElement> {
+        if let Some((_, elements)) = crate::pilot::a11y::try_snapshot(&self.pilot).await {
+            return elements;
+        }
         let call = self.pilot.begin_call();
         match self
             .pilot

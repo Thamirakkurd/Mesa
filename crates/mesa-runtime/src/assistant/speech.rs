@@ -18,8 +18,10 @@ use super::{packs, voice, AssistantWorkerEvent as Event};
 use crate::transport::Transport;
 use engine::Engine;
 
-/// Keep an idle warm speech engine alive for this long between mic sessions.
+/// Keep an idle warm CPU speech engine alive for this long between mic sessions.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Shorter idle timeout for QNN because `htp_perf_mode` pins HTP clocks.
+pub const QNN_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -156,6 +158,14 @@ impl SpeechPool {
         let _ = self.open_lock.lock().await;
     }
 
+    fn idle_limit_for(&self, backend: &'static str) -> Duration {
+        if backend == "qnn" {
+            self.idle_timeout.min(QNN_IDLE_TIMEOUT)
+        } else {
+            self.idle_timeout
+        }
+    }
+
     fn take(&self, backend: &'static str) -> (Option<Engine>, u64) {
         let (entry, generation) = {
             let mut state = self.lock();
@@ -164,7 +174,7 @@ impl SpeechPool {
         let Some(entry) = entry else {
             return (None, generation);
         };
-        if entry.backend == backend && entry.returned_at.elapsed() < self.idle_timeout {
+        if entry.backend == backend && entry.returned_at.elapsed() < self.idle_limit_for(backend) {
             (Some(entry.engine), generation)
         } else {
             drop(entry);
@@ -182,7 +192,7 @@ impl SpeechPool {
                 state.next_id = state.next_id.wrapping_add(1).max(1);
                 let timer = if tokio::runtime::Handle::try_current().is_ok() {
                     let pool = self.clone();
-                    let wait = self.idle_timeout;
+                    let wait = self.idle_limit_for(backend);
                     let handle = tokio::spawn(async move {
                         tokio::time::sleep(wait).await;
                         pool.evict(id).await;

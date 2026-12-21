@@ -8,6 +8,7 @@
 //! Stop action) kills the running `rish` process group immediately and the
 //! stopped request can never start another device action.
 
+pub mod a11y;
 pub mod apps;
 pub mod bridge;
 pub mod burst;

@@ -85,6 +85,11 @@ impl Session {
                     }
                 }
             }
+            action if action.starts_with(crate::pilot::a11y::A11Y_REPLY_PREFIX) => {
+                if !crate::pilot::a11y::complete_reply(action) {
+                    log::debug!("a11y snapshot reply was no longer waiting");
+                }
+            }
             // The host resolved a spoken app name against its real launcher
             // labels (`resolve_app`): hand the package to the waiting lookup.
             action if action.starts_with("resolve_app_reply\t") => {

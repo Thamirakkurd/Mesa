@@ -782,6 +782,55 @@ pub async fn run_planner(
         }
     }
     let mut task_actions: Vec<String> = Vec::new();
+    // Pause background Shizuku capture polling while this turn runs so it
+    // never contends for `PilotService::rish_lock` against UI dumps/taps.
+    let _capture_guard = crate::assistant::capture::pause_background_capture();
+    let mut prefetched_tree: Option<(String, Vec<ElementNode>)> = None;
+    // Fast local element-tap path (`"tap create button"`, `"click search"`):
+    // uses the live UI tree (~15 ms with AccessibilityService) and runs only
+    // high-confidence unambiguous matches through the normal safety gate.
+    if ctx.mode == AssistantMode::Act {
+        if let Some(target) = mesa_core::assistant::instant::match_tap_target(&task) {
+            let (activity, elements) = ctx.device.read_activity_and_elements().await;
+            if ctx.cancel.is_cancelled() {
+                return RunOutcome::Finished(finish(status, "Paused"));
+            }
+            state.grounder.update(&activity, elements.clone());
+            if let Some(el) =
+                crate::assistant::grounder::match_confident(&target, state.grounder.elements())
+            {
+                let cmd = AssistantCmd::TapElement { index: el.index }.to_canonical();
+                let seq_before = ctx.device.frame_seq();
+                return match dispatch_lines(&ctx, state, vec![cmd], seq_before, on_event).await {
+                    TurnResult::Done(summary) => {
+                        state.record_exchange(&task, &summary);
+                        RunOutcome::Listening(finish(status, "Done"))
+                    }
+                    TurnResult::Denied => RunOutcome::Listening(finish(status, "Paused")),
+                    TurnResult::Continue { completed, issues } if issues.trim().is_empty() => {
+                        let summary = if completed.is_empty() {
+                            "Done.".to_owned()
+                        } else {
+                            completed.join(" ")
+                        };
+                        state.record_exchange(&task, &summary);
+                        RunOutcome::Listening(finish(status, "Done"))
+                    }
+                    TurnResult::Continue { issues, .. } => {
+                        let text = issues.trim().to_owned();
+                        state.record_exchange(&task, &text);
+                        on_event(PlannerEvent::Finished(text.clone()));
+                        let mut status = finish(status, "Ready");
+                        if status.error.trim().is_empty() {
+                            status.error = text;
+                        }
+                        RunOutcome::Listening(status)
+                    }
+                };
+            }
+            prefetched_tree = Some((activity, elements));
+        }
+    }
     for turn in 1..=max_turns(ctx.mode) {
         if ctx.cancel.is_cancelled() {
             return RunOutcome::Finished(finish(status, "Paused"));
@@ -801,21 +850,29 @@ pub async fn run_planner(
             f.seq > state.last_action_seq && f.captured_at.elapsed() <= FAST_FRAME_FRESH
         });
         let image_only = route.direct && ctx.mode == AssistantMode::Guide && pixels.is_some();
-        let controls = async {
-            if image_only {
-                (String::new(), Vec::new())
-            } else {
-                ctx.device.read_activity_and_elements().await
-            }
+        // Observe controls first (instant with AccessibilityService, and never
+        // races `screencap -p` for `rish_lock` when falling back to uiautomator).
+        let (activity, elements) = if image_only {
+            (String::new(), Vec::new())
+        } else if let Some(tree) = prefetched_tree.take() {
+            tree
+        } else {
+            ctx.device.read_activity_and_elements().await
         };
-        let visual = async {
+        if ctx.cancel.is_cancelled() {
+            return RunOutcome::Finished(finish(status, "Paused"));
+        }
+        let needs_pixels =
+            route.direct || route.reader.is_some() || elements.is_empty() || asks_for_visual(&task);
+        let observation = if needs_pixels {
             let frame = match pixels {
                 Some(f) => Some(f),
                 None => ctx.fresh_screen_frame(state.last_action_seq).await,
             };
             route.observe(frame, &task, &ctx.cancel).await
+        } else {
+            crate::assistant::screen::Observation::default()
         };
-        let ((activity, elements), observation) = tokio::join!(controls, visual);
         if ctx.cancel.is_cancelled() {
             return RunOutcome::Finished(finish(status, "Paused"));
         }
@@ -1021,6 +1078,16 @@ pub async fn run_planner(
     }
     on_event(PlannerEvent::Finished("turn limit reached".to_owned()));
     RunOutcome::Finished(finish(status, "Stopped"))
+}
+
+fn asks_for_visual(task: &str) -> bool {
+    let lower = task.to_ascii_lowercase();
+    [
+        "describe", "color", "colour", "look", "see ", "what is on", "what's on", "picture",
+        "image", "photo", "icon",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
 }
 
 /// Try the zero-LLM path: match the last user utterance and plan it.
