@@ -1,0 +1,60 @@
+name: Model lab
+# A scratch branch: which on-phone model follows the assistant's commands best.
+on:
+  push:
+    branches: ["lab/**"]
+permissions:
+  contents: read
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: worker
+          key: worker-${{ hashFiles('worker.cpp', 'patch-engine.sh') }}-avx2
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir llama && curl -fsSL https://codeload.github.com/ggml-org/llama.cpp/tar.gz/7b923e60af99239b876f33c192b736623ab573cf | tar -xz --strip-components=1 -C llama
+          bash patch-engine.sh llama
+          cp worker.cpp llama/tools/server/mesa-smoke.cpp
+          cat >> llama/tools/server/CMakeLists.txt <<'CMAKE'
+          add_executable(mesa-smoke mesa-smoke.cpp)
+          target_link_libraries(mesa-smoke PRIVATE server-context)
+          target_include_directories(mesa-smoke PRIVATE ../mtmd)
+          CMAKE
+          cmake -G Ninja -S llama -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_OPENMP=OFF \
+            -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON
+          cmake --build build --target mesa-smoke --parallel 4
+          mkdir worker && cp build/bin/mesa-smoke worker/
+      - uses: actions/upload-artifact@v4
+        with: { name: worker, path: worker, retention-days: 3 }
+  model:
+    needs: worker
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: LFM3-1.7B, url: LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf, booster: LiquidAI/LFM3-1.7B-DFlash2-GGUF/resolve/main/LFM3-1.7B-DFlash2-Q4_0.gguf }
+          - { name: LFM3-VL-2B, url: LiquidAI/LFM3-VL-2B-GGUF/resolve/main/LFM3-VL-2B-QAD-Q4_0.gguf, booster: LiquidAI/LFM3-VL-2B-DFlash2-GGUF/resolve/main/LFM3-VL-2B-DFlash2-Q4_0.gguf }
+          - { name: Llama-3.2-1B, url: bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf }
+          - { name: Qwen2.5-1.5B, url: Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf }
+          - { name: Llama-3.2-3B, url: bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf }
+          - { name: Phi-4-mini, url: bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/main/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf }
+          - { name: Qwen2.5-Coder-3B, url: Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: worker, path: worker }
+      - run: |
+          chmod +x worker/mesa-smoke
+          curl -fsSL --retry 3 "https://huggingface.co/${{ matrix.url }}" -o model.gguf
+          python3 run.py worker/mesa-smoke model.gguf "${{ matrix.name }}" -fa off
+      - if: matrix.booster
+        run: |
+          curl -fsSL --retry 3 "https://huggingface.co/${{ matrix.booster }}" -o booster.gguf
+          python3 run.py worker/mesa-smoke model.gguf "${{ matrix.name }} + booster" -fa on --model-draft booster.gguf -ngld 0 --spec-type draft-dflash --spec-draft-n-max 15
