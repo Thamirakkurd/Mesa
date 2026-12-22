@@ -5,7 +5,7 @@ def keep(name):
     im = Image.open(io.BytesIO(adb("exec-out", "screencap", "-p", raw=True))).convert("RGB")
     im.resize((540, int(im.height * 540 / im.width))).save(f"out/{name}.jpg", quality=80); print("KEPT", name, flush=True)
 apk = glob.glob("apk/*.apk")[0]; print(adb("install", "-r", "-g", apk, t=300))
-sh(f"appops set {P} SYSTEM_ALERT_WINDOW allow"); sh("settings put global hide_error_dialogs 1"); sh("settings put global device_provisioned 1")
+sh(f"appops set {P} SYSTEM_ALERT_WINDOW allow"); sh("settings put global hide_error_dialogs 1"); adb("root"); time.sleep(3); adb("wait-for-device"); time.sleep(40)
 keep("00_home"); print("wallpaper", sh("dumpsys wallpaper | grep -i color | head"))
 def film(name, s): return subprocess.Popen(["adb", "shell", f"screenrecord --size 540x1200 --bit-rate 6000000 --time-limit {s} /sdcard/{name}.mp4"])
 f = film("start", 25)
