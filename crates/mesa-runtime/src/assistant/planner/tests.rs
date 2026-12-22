@@ -1436,6 +1436,62 @@ async fn coordinates_on_a_risky_button_ask_first() {
     assert!(phone.executed.lock().unwrap().is_empty());
 }
 
+/// A long page with these rows in view.
+fn list_page(rows: &[&str]) -> (&'static str, Vec<ElementNode>) {
+    let mut nodes = vec![ElementNode {
+        scrollable: true,
+        clickable: false,
+        cx: 540,
+        cy: 1200,
+        width: 1080,
+        height: 2000,
+        ..node(1, "RecyclerView", "")
+    }];
+    let rows = rows.iter().zip(2..);
+    nodes.extend(rows.map(|(text, index)| node(index, "TextView", text)));
+    ("com.android.settings/.Settings", nodes)
+}
+
+#[tokio::test]
+async fn a_row_below_the_screen_is_scrolled_into_view() {
+    let phone = ScriptedPhone::new([
+        list_page(&["Network", "Sound"]),
+        list_page(&["Sound", "Battery"]),
+        list_page(&["Battery", "Location"]),
+        (
+            "com.android.settings/.Location",
+            vec![node(1, "Switch", "Use location")],
+        ),
+    ]);
+    let model = MockModel::new(["tap \"Location\"\ndone \"Location is open.\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut PlannerState::new(), "open location").await;
+    assert_eq!(outcome.status().label, "Done");
+    let down = "swipe 540 1700 540 700 500";
+    assert_eq!(*phone.executed.lock().unwrap(), [down, down, "tap 100 300"]);
+}
+
+#[tokio::test]
+async fn the_search_for_a_row_ends_with_the_list() {
+    let phone = ScriptedPhone::new([list_page(&["Network", "Sound"])]);
+    let model = MockModel::new(["tap \"Location\"", "say \"There is none.\""]);
+    let (_, _) = run_on(&phone, &model, &mut PlannerState::new(), "open location").await;
+    assert_eq!(phone.executed.lock().unwrap().len(), 1);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("Could not find \"Location\""));
+}
+
+#[tokio::test]
+async fn pressing_the_open_tab_is_enough() {
+    let mut tab = node(1, "Button", "Timer");
+    tab.selected = true;
+    let device = MockDevice::new(vec![tab]);
+    device.with_screen([false]);
+    let model = MockModel::new(["tap \"Timer\"\ndone \"The timer is open.\""]);
+    let (_, status) = run(AssistantMode::Act, &device, &model).await;
+    assert_eq!(status.label, "Done");
+    assert_eq!(model.prompts.lock().unwrap().len(), 1);
+}
+
 /// Android adds rows a moment after a page opens. The reply below was written without
 /// the row that the user asked for.
 #[tokio::test]

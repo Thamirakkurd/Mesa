@@ -25,6 +25,12 @@ use crate::assistant::grounder::match_confident;
 const FIND_TIMEOUT: Duration = Duration::from_millis(2500);
 /// Pause between readings while waiting for it.
 const FIND_PAUSE: Duration = Duration::from_millis(40);
+/// How far down a list to look for a row that is not visible yet.
+const MAX_FIND_SCROLLS: usize = 8;
+/// Slow enough that the list does not fly past rows nobody has read.
+const FIND_SCROLL_MS: u32 = 500;
+/// Readings to wait for a list to come to rest.
+const MAX_GLIDE_READS: usize = 25;
 /// An `open` target longer than this is a sentence, not an app name.
 const MAX_OPEN_WORDS: usize = 6;
 
@@ -614,11 +620,7 @@ impl Batch {
             if self.moved {
                 self.refresh(ctx, state).await;
             }
-            // Models are shown names, so an exact one always wins.
-            if let Some(found) = named(ctx, state, |screen| screen.find(label).cloned()) {
-                return Ok(found);
-            }
-            if let Some(found) = match_confident(label, state.grounder.elements()) {
+            if let Some(found) = visible(ctx, state, label) {
                 return Ok(found);
             }
             if !self.moved || Instant::now() >= deadline || ctx.cancel.is_cancelled() {
@@ -626,8 +628,62 @@ impl Batch {
             }
             tokio::time::sleep(FIND_PAUSE).await;
         }
+        if let Some(found) = self.find_below(ctx, state, label).await {
+            return Ok(found);
+        }
         // A similar name is not good enough: it may belong to something else entirely.
         Err(format!("Could not find {label:?} on screen"))
+    }
+
+    /// Look for a label further down the list on this page. Models often know what a
+    /// page holds before it has been scrolled into view.
+    async fn find_below(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        label: &str,
+    ) -> Option<ElementNode> {
+        if ctx.mode != AssistantMode::Act {
+            return None;
+        }
+        for _ in 0..MAX_FIND_SCROLLS {
+            let list = longest_list(state.grounder.elements())?;
+            let (x, reach) = (list.cx, list.height / 4);
+            let down = AssistantCmd::Swipe {
+                x1: x,
+                y1: list.cy + reach,
+                x2: x,
+                y2: list.cy - reach,
+                duration_ms: FIND_SCROLL_MS,
+            };
+            let before = places(state.grounder.elements());
+            let seq = ctx.device.frame_seq();
+            if ctx.cancel.is_cancelled()
+                || !matches!(ctx.device.execute(down).await, ExecOutcome::Executed)
+            {
+                return None;
+            }
+            self.moved = true;
+            ctx.device.wait_screen_change(seq).await;
+            self.refresh(ctx, state).await;
+            if let Some(mut found) = visible(ctx, state, label) {
+                // The list may still be gliding: press the row where it comes to rest.
+                for _ in 0..MAX_GLIDE_READS {
+                    tokio::time::sleep(FIND_PAUSE).await;
+                    self.refresh(ctx, state).await;
+                    let now = visible(ctx, state, label)?;
+                    if now.cy == found.cy {
+                        break;
+                    }
+                    found = now;
+                }
+                return Some(found);
+            }
+            if places(state.grounder.elements()) == before {
+                return None; // The end of the list.
+            }
+        }
+        None
     }
 
     async fn refresh_if_moved(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {
@@ -677,6 +733,14 @@ impl Batch {
                 }
             }
         }
+        // Pressing the tab that is already open changes nothing, and that is fine.
+        let name = target.filter(|_| taps(cmd)).map(label).unwrap_or_default();
+        let open = |el: &&ElementNode| el.selected && !name.is_empty() && label(el) == name;
+        if !changed && state.grounder.elements().iter().any(|el| open(&el)) {
+            self.no_change = false;
+            self.note.push_str(&format!("{name} is already open.\n"));
+            return;
+        }
         self.no_change = !changed;
         if changed {
             learn(state, cmd, target);
@@ -685,6 +749,27 @@ impl Batch {
                 .push_str("The screen did not change after the last action.\n");
         }
     }
+}
+
+/// The control with this label, if it is certain which one is meant.
+fn visible(ctx: &PlannerContext<'_>, state: &PlannerState, label: &str) -> Option<ElementNode> {
+    // Models are shown names, so an exact one always wins.
+    named(ctx, state, |screen| screen.find(label).cloned())
+        .or_else(|| match_confident(label, state.grounder.elements()))
+}
+
+/// The list that fills most of the page.
+fn longest_list(elements: &[ElementNode]) -> Option<&ElementNode> {
+    let bottom = elements.iter().map(|el| el.cy + el.height / 2).max()?;
+    elements
+        .iter()
+        .filter(|el| el.scrollable && el.height > el.width / 2 && el.height > bottom / 3)
+        .max_by_key(|el| i64::from(el.width) * i64::from(el.height))
+}
+
+/// Which rows are where, to tell whether a list has moved.
+fn places(elements: &[ElementNode]) -> Vec<(String, i32)> {
+    elements.iter().map(|el| (label(el), el.cy)).collect()
 }
 
 /// The control behind an item of the list that on-phone models see.
