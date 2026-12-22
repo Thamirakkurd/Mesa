@@ -33,7 +33,7 @@ use mesa_daemon::local_llm::LocalLlmSettings;
 use mesa_daemon::pilot::apps;
 use mesa_daemon::pilot::burst::fallback_trigger_index;
 use mesa_daemon::pilot::ci_tools::{pick_asset, rank_artifact_ids};
-use mesa_daemon::pilot::framing::{new_marker, split_stderr, split_stdout, wrap_command};
+use mesa_daemon::pilot::framing::{new_marker, split_output, wrap_command};
 use mesa_daemon::pilot::mcp::PilotServer;
 use mesa_daemon::pilot::rish::{RishOutput, DEFAULT_APP_ID};
 use mesa_daemon::pilot::stage_server::{
@@ -2685,14 +2685,13 @@ async fn pilot_100_sentinel_commands_in_order() {
     for _ in 0..100 {
         let marker = new_marker();
         assert!(markers.insert(marker.clone()), "markers unique");
-        let wrapped = wrap_command("echo hi", &marker, 20);
+        let wrapped = wrap_command("echo hi", &marker, 20, false);
         assert!(wrapped.contains(&marker));
-        let stream = format!("payload\n{marker}:0\n").into_bytes();
-        let (stdout, code) = split_stdout(&stream, &marker).expect("splits");
-        assert_eq!(stdout, b"payload");
-        assert_eq!(code, 0);
-        let err_stream = format!("oops\n{marker}\n").into_bytes();
-        assert_eq!(split_stderr(&err_stream, &marker).as_deref(), Some("oops"));
+        let stream = format!("payload\n{marker}:0\noops\n\n{marker}\n").into_bytes();
+        let output = split_output(&stream, &marker).expect("splits");
+        assert_eq!(output.stdout, b"payload");
+        assert_eq!(output.stderr, "oops");
+        assert_eq!(output.code, 0);
     }
 }
 
@@ -2725,10 +2724,10 @@ async fn pilot_1mib_binary_stdout_and_stderr() {
     // Framing layer is binary-safe at the same size.
     let marker = new_marker();
     let mut stream = pattern.clone();
-    stream.extend_from_slice(format!("\n{marker}:7\n").as_bytes());
-    let (stdout, code) = split_stdout(&stream, &marker).expect("splits 1MiB");
-    assert_eq!(stdout, pattern);
-    assert_eq!(code, 7);
+    stream.extend_from_slice(format!("\n{marker}:7\n\n\n{marker}\n").as_bytes());
+    let output = split_output(&stream, &marker).expect("splits 1MiB");
+    assert_eq!(output.stdout, pattern);
+    assert_eq!(output.code, 7);
 }
 
 #[tokio::test]
