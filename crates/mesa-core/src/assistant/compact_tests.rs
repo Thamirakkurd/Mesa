@@ -352,3 +352,19 @@ fn an_empty_screen_can_only_be_left() {
         .unwrap();
     assert_eq!(first, "first ::= open | \"key back\" | \"key home\"");
 }
+
+#[test]
+fn only_what_the_task_mentions_is_news() {
+    let screen = |names: &[&str]| {
+        let nodes: Vec<ElementNode> = (1..)
+            .zip(names)
+            .map(|(index, name)| node(index, "Button", name, 540, 200 * index as i32))
+            .collect();
+        compact_screen("com.android.settings/.Network", &nodes, 1080, 2400)
+    };
+    let early = screen(&["Internet", "SIMs", "8:05 AM"]);
+    let late = screen(&["Internet", "SIMs", "Airplane mode", "8:06 AM"]);
+    assert!(is_news("turn on airplane mode", &early, &late));
+    assert!(!is_news("turn on airplane mode", &late, &late));
+    assert!(!is_news("turn on bluetooth", &early, &late));
+}

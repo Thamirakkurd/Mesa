@@ -111,7 +111,7 @@ impl Session {
         if self.assistant.speech_test.is_some() {
             return;
         }
-        if self.assistant.pending_confirm.is_some() || self.assistant.denial_latch {
+        if self.assistant.pending_confirm.is_some() {
             return;
         }
         let planner = self.assistant.settings.backend == AssistantBackendKind::Planner;

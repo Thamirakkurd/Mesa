@@ -853,6 +853,18 @@ pub fn same_page(before: &CompactScreen, after: &CompactScreen) -> bool {
         && before.items.iter().filter(kept).count() * 2 >= before.items.len()
 }
 
+/// Whether the page has gained something the task mentions since the model saw it.
+pub fn is_news(task: &str, before: &CompactScreen, after: &CompactScreen) -> bool {
+    let wanted = without_politeness(task);
+    let names = |item: &Named| {
+        let mut words = words(&item.name).into_iter();
+        words.any(|word| word.len() > 3 && wanted.contains(&word))
+    };
+    let known = |item: &Named| before.items.iter().any(|old| old.name == item.name);
+    let same_app = before.text.lines().next() == after.text.lines().next();
+    same_app && after.items.iter().any(|item| names(item) && !known(item))
+}
+
 /// Whether the task wants something on or off. `None` if it says neither or both.
 fn wanted_state(task: &str) -> Option<bool> {
     let task = words(task);

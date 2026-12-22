@@ -426,7 +426,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             let task_id = next_task_id;
             next_task_id = next_task_id.saturating_add(1);
             // Fresh per-task turn/repeat/drawing budget state; session-wide
-            // safety (denial latch) and vision capability carry over.
+            // vision capability and history carry over.
             state.reset_for_task();
             let _ = send_worker_event(
                 &worker_tx,

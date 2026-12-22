@@ -1012,7 +1012,7 @@ async fn stale_worker_event_after_stop_is_ignored() {
 }
 
 #[tokio::test]
-async fn expired_prompt_disables_input_and_clears_both_controls() {
+async fn an_expired_prompt_clears_its_card_and_leaves_the_assistant_ready() {
     use mesa_proto::{AssistantBackendKind, AssistantMode, DaemonBody};
 
     let (mut session, mut outbound, _dir) = live_rig_with_outbound();
@@ -1034,13 +1034,12 @@ async fn expired_prompt_disables_input_and_clears_both_controls() {
     drop(rx);
     session.on_assistant_tick().await;
     assert!(session.assistant.pending_confirm.is_none());
-    assert!(session.assistant.denial_latch);
     let bodies = drain_bodies(&mut outbound);
     assert!(bodies.iter().any(|b| matches!(
         b,
         DaemonBody::AssistantControls {
             voice_on: false,
-            input_enabled: false,
+            input_enabled: true,
             confirm_id: None,
         }
     )));

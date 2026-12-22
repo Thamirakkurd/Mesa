@@ -407,7 +407,7 @@ impl Run {
             }
         };
         match Batch::single(ctx, state, &self.task, &line, on_event).await {
-            TurnResult::Denied => Some(Turn::End(denied(state, on_event))),
+            TurnResult::Denied => Some(Turn::End(denied())),
             TurnResult::Continue { completed, issues } if completed.is_empty() => {
                 let reason = match issues.trim() {
                     "" => format!("Mesa cannot run {line:?}"),
@@ -461,7 +461,7 @@ impl Run {
         let result = Batch::single(ctx, state, &self.task, &step, on_event).await;
         state.memory = saved;
         match result {
-            TurnResult::Denied => Some(Turn::End(denied(state, on_event))),
+            TurnResult::Denied => Some(Turn::End(denied())),
             TurnResult::Done(summary) => {
                 store.bump_edge(id, mesa_core::now_ms() as i64).await;
                 state.record_exchange(&self.task, &summary);
@@ -654,7 +654,7 @@ impl Run {
                 state.record_exchange(&self.task, &recorded);
                 Turn::End(End::Done)
             }
-            TurnResult::Denied => Turn::End(denied(state, on_event)),
+            TurnResult::Denied => Turn::End(denied()),
             TurnResult::Continue { completed, issues } => {
                 if let ([step], [_]) = (&batch.lines[..], &completed[..]) {
                     if self.questions == 1 && compact::was_everything(&self.task, step) {
@@ -728,12 +728,8 @@ struct Answer {
     reply: Result<String, String>,
 }
 
-fn denied(state: &mut PlannerState, on_event: &mut (dyn FnMut(PlannerEvent) + Send)) -> End {
-    let count = state.safety.record_denial();
-    on_event(PlannerEvent::Notice(format!(
-        "action denied (denial {count})"
-    )));
-    End::Paused
+fn denied() -> End {
+    End::Stopped("You did not approve this step, so I stopped.".to_owned())
 }
 
 /// Detect false "plan mode is still on" refusals so Act mode can retry once

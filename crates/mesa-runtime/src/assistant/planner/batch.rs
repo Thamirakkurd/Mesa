@@ -63,6 +63,8 @@ pub(super) struct Batch {
     seen: Vec<ElementNode>,
     /// The page the model saw.
     page: compact::CompactScreen,
+    /// The page was compared with the one the model saw.
+    compared: bool,
 }
 
 /// Run commands that a live model wrote, and report what happened in words.
@@ -222,6 +224,9 @@ impl Batch {
         for (line, err) in std::mem::take(&mut self.rejected) {
             self.reject(&line, err, on_event);
         }
+        if self.is_outdated(ctx, state, &cmd).await {
+            return Some(self.finish());
+        }
         let canonical = cmd.to_canonical();
         if !matches!(cmd, AssistantCmd::Done { .. }) {
             self.lines.push(canonical.clone());
@@ -348,6 +353,31 @@ impl Batch {
         on_event(PlannerEvent::Notice(format!("{line:?}: {err}")));
     }
 
+    /// Pages fill in while a slow model thinks. If what the user asked for has only
+    /// just appeared, the reply was a guess and the model gets another look.
+    async fn is_outdated(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: &AssistantCmd,
+    ) -> bool {
+        const MAX_REREADS: u8 = 2;
+        let leaves = matches!(
+            cmd,
+            AssistantCmd::Open { .. } | AssistantCmd::Intent { .. } | AssistantCmd::PressKey { .. }
+        );
+        if self.compared || leaves || !state.on_phone() || state.reread >= MAX_REREADS {
+            return false;
+        }
+        self.compared = true;
+        if self.page.text.is_empty() || !self.refresh(ctx, state).await {
+            return false;
+        }
+        let news = compact::is_news(&self.task, &self.page, &state.compact(ctx));
+        state.reread += u8::from(news);
+        news
+    }
+
     /// The model says that the task is finished. Small models say so too easily, so
     /// whatever can be checked is checked.
     async fn claim(
@@ -444,13 +474,12 @@ impl Batch {
             SafetyAction::Allow => {}
             SafetyAction::Deny => {
                 // Whatever was planned after it relied on this step.
-                state.safety.record_denial();
                 let reason = format!("Not allowed: {}", verdict.reason);
                 return Some(self.replan(reason, on_event));
             }
             SafetyAction::Confirm => {
                 state.confirm_count += 1;
-                let confirm_id = format!("c-{}-{}", state.confirm_count, state.safety.denials);
+                let confirm_id = format!("c-{}", state.confirm_count);
                 let summary = describe(&cmd, target.as_ref());
                 on_event(PlannerEvent::Confirm {
                     confirm_id: confirm_id.clone(),

@@ -273,7 +273,6 @@ impl super::Session {
             && self.assistant.is_running()
             && self.assistant.speech.is_none()
             && self.assistant.capture.is_none()
-            && !self.assistant.denial_latch
             && self.assistant.pending_confirm.is_none()
             && !self.assistant.tts_speaking
         {

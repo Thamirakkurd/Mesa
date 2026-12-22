@@ -20,7 +20,7 @@ pub use memory::{
     action_edge_id, extract_package, match_action_edge, normalize_goal_template,
     resolve_edge_command, screen_signature, target_signature, templatize_action, ActionEdge,
 };
-pub use safety::{assess_command, assess_pilot_tool, SafetyAction, SafetyState, SafetyVerdict};
+pub use safety::{assess_command, assess_pilot_tool, SafetyAction, SafetyVerdict};
 pub use som::{build_som_boxes, compute_zoom_crop, ui_tree_diff_summary, SomBox, UiTreeDiff};
 pub use workflow::{
     default_workflow_name, distill_trace, match_workflow, parse_remember_workflow, RecordedStep,

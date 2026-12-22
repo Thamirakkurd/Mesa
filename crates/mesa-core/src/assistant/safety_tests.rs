@@ -334,10 +334,3 @@ fn spoken_stops_match_exactly() {
         assert!(!is_spoken_stop(text), "{text:?}");
     }
 }
-
-#[test]
-fn denial_counter_accumulates() {
-    let mut state = SafetyState::default();
-    assert_eq!(state.record_denial(), 1);
-    assert_eq!(state.record_denial(), 2);
-}

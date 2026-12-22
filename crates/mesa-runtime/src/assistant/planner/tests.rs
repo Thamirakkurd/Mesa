@@ -412,16 +412,13 @@ async fn risky_action_waits_for_confirmation() {
 }
 
 #[tokio::test]
-async fn denial_stops_the_run_and_latches() {
+async fn a_no_stops_the_task() {
     let mut device = MockDevice::new(vec![node(1, "Button", "Delete")]);
     device.confirm_answer = false;
     let model = MockModel::new(["tap #1\ntap 10 20\ndone \"x\"\n"]);
-    let (events, status) = run(AssistantMode::Act, &device, &model).await;
+    let (_, status) = run(AssistantMode::Act, &device, &model).await;
     assert!(device.executed().is_empty(), "denied action must not run");
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, PlannerEvent::Notice(n) if n.contains("denied"))));
-    assert_eq!(status.label, "Paused");
+    assert_eq!(status.label, "Stopped");
 }
 
 #[tokio::test]
@@ -1434,9 +1431,70 @@ async fn coordinates_on_a_risky_button_ask_first() {
     let phone = ScriptedPhone::new([("a/.Chat", vec![node(1, "Button", "Send")])]);
     let model = MockModel::new(["tap 110 105\ndone \"sent\"\n"]);
     let (outcome, _) = run_on(&phone, &model, &mut PlannerState::new(), "send it").await;
-    assert_eq!(outcome.status().label, "Paused");
+    assert_eq!(outcome.status().label, "Stopped");
     assert_eq!(*phone.confirms.lock().unwrap(), ["tap \"Send\""]);
     assert!(phone.executed.lock().unwrap().is_empty());
+}
+
+/// Android adds rows a moment after a page opens. The reply below was written without
+/// the row that the user asked for.
+#[tokio::test]
+async fn a_row_that_appears_late_gets_a_second_look() {
+    struct Late(ScriptedPhone, AtomicU64);
+    impl PlannerDevice for Late {
+        fn activity(&self) -> BoxFuture<'_, String> {
+            self.0.activity()
+        }
+        fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+            let first = self.1.fetch_add(1, Ordering::SeqCst) == 0;
+            Box::pin(async move {
+                let mut rows = self.0.elements().await;
+                if first {
+                    rows.pop();
+                }
+                rows
+            })
+        }
+        fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+            self.0.execute(cmd)
+        }
+        fn confirm(&self, a: String, b: String, c: String) -> BoxFuture<'_, bool> {
+            self.0.confirm(a, b, c)
+        }
+        fn frame_seq(&self) -> u64 {
+            1
+        }
+        fn wait_screen_change(&self, _: u64) -> BoxFuture<'_, bool> {
+            Box::pin(async { true })
+        }
+    }
+    let page = |on| {
+        let mut switch = node(2, "Switch", "Airplane mode");
+        switch.checked = on;
+        let rows = vec![node(1, "TextView", "Mobile network security"), switch];
+        ("com.android.settings/.Network", rows)
+    };
+    let phone = Late(
+        ScriptedPhone::new([page(false), page(true)]),
+        AtomicU64::new(0),
+    );
+    let model = MockModel::new([
+        "tap \"Mobile network security\"",
+        "tap \"Airplane mode\"\ndone \"Airplane mode is on.\"",
+    ]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("turn on airplane mode"),
+    };
+    let outcome = run_planner(ctx, &mut on_phone(), &mut |_| {}).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(*phone.0.executed.lock().unwrap(), ["tap 100 200"]);
 }
 
 /// A failed task must leave the assistant ready for the next one.

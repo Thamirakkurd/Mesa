@@ -50,20 +50,6 @@ impl SafetyVerdict {
     }
 }
 
-/// Per-run safety bookkeeping.
-#[derive(Debug, Clone, Default)]
-pub struct SafetyState {
-    pub denials: u64,
-}
-
-impl SafetyState {
-    /// Remember a denial and return the running count.
-    pub fn record_denial(&mut self) -> u64 {
-        self.denials += 1;
-        self.denials
-    }
-}
-
 /// Strip invisible formatting characters, then lowercase and collapse spaces.
 ///
 /// Models (and hostile screens) can hide the difference between `"Send"` and

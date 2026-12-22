@@ -235,7 +235,7 @@ impl super::Session {
                 self.emit_speech_pack().await;
             }
             AssistantWorkerEvent::SpeechText { text, done, .. } => {
-                if !self.assistant.voice_continuous || self.assistant.denial_latch {
+                if !self.assistant.voice_continuous {
                     return;
                 }
                 // A partial can only update the preview and pre-capture the screen.
@@ -375,7 +375,7 @@ impl super::Session {
                     }
                 }
                 let err_opt = (!error.trim().is_empty()).then_some(error);
-                if keeps_ready && !self.assistant.denial_latch {
+                if keeps_ready {
                     if self.assistant.voice_continuous {
                         if self.assistant.tts_speaking {
                             self.assistant.transition(
@@ -404,7 +404,7 @@ impl super::Session {
                         );
                         self.emit_assistant_status().await;
                     }
-                } else if label == "Paused" || self.assistant.denial_latch {
+                } else if label == "Paused" {
                     self.assistant.speech = None;
                     self.assistant.voice_continuous = false;
                     self.assistant.tts_speaking = false;
@@ -908,7 +908,7 @@ impl super::Session {
             self.apply_user_stop().await;
             return true;
         }
-        if self.assistant.pending_confirm.is_some() || self.assistant.denial_latch {
+        if self.assistant.pending_confirm.is_some() {
             return true;
         }
         let Some(run) = self.assistant.active_run.as_mut() else {
@@ -1031,7 +1031,6 @@ impl super::Session {
             && replacement.is_none()
             && self.assistant.state == AssistantLifecycleState::Thinking
             && self.assistant.pending_confirm.is_none()
-            && !self.assistant.denial_latch
         {
             if let Some(run) = self.assistant.active_run.as_mut() {
                 run.playback.replace(&run.cancel);
@@ -1088,28 +1087,21 @@ impl super::Session {
     pub(super) async fn answer_assistant_confirm(&mut self, confirm_id: &str, approved: bool) {
         match self.assistant.answer_confirm(confirm_id, approved) {
             Some(answer) => {
-                if !answer && self.assistant.live.is_none() {
-                    let _ = self
-                        .shared
-                        .transport
-                        .host_request("assistant_audio", "stop");
-                    let _ = self
-                        .shared
-                        .transport
-                        .host_request("assistant_dock_mic_state", "0");
-                }
                 self.emit_assistant_confirm(None).await;
                 self.emit_assistant_transcript(
                     "system",
                     if answer {
                         "Approved".to_owned()
                     } else {
-                        "Denied".to_owned()
+                        "Not approved, so this task stopped.".to_owned()
                     },
                     true,
                 )
                 .await;
                 self.emit_assistant_status().await;
+                if !answer {
+                    self.resume_continuous_voice_listening().await;
+                }
             }
             None => log::debug!("confirmation {confirm_id} is no longer pending"),
         }

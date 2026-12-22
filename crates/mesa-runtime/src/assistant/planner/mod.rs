@@ -25,7 +25,6 @@ use std::time::Duration;
 
 use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::draw::DrawBudget;
-use mesa_core::assistant::safety::SafetyState;
 use mesa_core::assistant::{compact, memory, ActionEdge, ElementNode};
 use mesa_proto::{AssistantDrawItem, AssistantMode, AssistantStatus};
 use tokio_util::sync::CancellationToken;
@@ -350,7 +349,6 @@ pub trait ActionMemoryStore: Send + Sync {
 #[derive(Default)]
 pub struct PlannerState {
     pub grounder: Grounder,
-    pub safety: SafetyState,
     pub budget: DrawBudget,
     last_turn: String,
     streak: u32,
@@ -387,6 +385,8 @@ pub struct PlannerState {
     pictured: bool,
     /// An answer of this task was already questioned.
     doubted: bool,
+    /// How often the page changed while the model was thinking about it.
+    reread: u8,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
 }
@@ -412,8 +412,8 @@ impl PlannerState {
         }
     }
 
-    /// Reset per-task counters while keeping session-wide memory,
-    /// safety and vision state.
+    /// Reset what belongs to one task. What was said before, and whether the model
+    /// takes pictures, stays.
     pub fn reset_for_task(&mut self) {
         self.last_turn.clear();
         self.streak = 0;
@@ -424,6 +424,7 @@ impl PlannerState {
         self.numbers.clear();
         self.pictured = false;
         self.doubted = false;
+        self.reread = 0;
         self.budget.new_turn();
     }
 
