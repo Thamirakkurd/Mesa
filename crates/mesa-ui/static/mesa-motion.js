@@ -1,0 +1,312 @@
+/*
+ * Movement that needs more than a style rule: things that leave, cards that open into a
+ * page, sideways swipes, and the height of the floating dock.
+ */
+
+// A closed sheet or menu is removed at once. A short-lived copy finishes the way out.
+(function leaving() {
+  'use strict';
+  var SEL = '.sheet, .scrim, .popover, .pop-scrim, .action-sheet';
+  // A detached scroller reports zero. Remember its position until exit.
+  var offsets = new WeakMap();
+  var scrollers = '.sheet-body, .pop-body';
+  document.addEventListener('scroll', function (event) {
+    var node = event.target;
+    if (node instanceof Element && node.matches(scrollers)) {
+      offsets.set(node, node.scrollTop);
+    }
+  }, true);
+  function ghost(node) {
+    if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
+    var copy = node.cloneNode(true);
+    copy.style.animation = '';
+    copy.style.transition = '';
+    copy.style.transform = '';
+    copy.classList.add('leaving');
+    copy.setAttribute('aria-hidden', 'true');
+    copy.setAttribute('inert', '');
+    copy.querySelectorAll('input[type=password]').forEach(function (input) {
+      input.value = '';
+      input.removeAttribute('value');
+    });
+    copy.querySelectorAll('[id]').forEach(function (child) { child.removeAttribute('id'); });
+    copy.style.pointerEvents = 'none';
+    var original = node.querySelectorAll(scrollers);
+    // Beside the page, where the same colours apply.
+    document.body.appendChild(copy);
+    copy.querySelectorAll(scrollers).forEach(function (child, index) {
+      var offset = offsets.get(original[index]);
+      if (offset) { child.scrollTop = offset; }
+    });
+    var fallback = window.setTimeout(function () { copy.remove(); }, 450);
+    copy.addEventListener('animationend', function (event) {
+      if (event.target !== copy) { return; }
+      window.clearTimeout(fallback);
+      copy.remove();
+    });
+  }
+  function start() {
+    new MutationObserver(function (records) {
+      // Re-evaluate on dismissal so changing the preference takes effect now.
+      if (document.documentElement.dataset.motion === 'reduced') { return; }
+      records.forEach(function (record) {
+        record.removedNodes.forEach(function (node) {
+          if (!(node instanceof Element) || node.isConnected || node.classList.contains('leaving')) { return; }
+          if (node.matches(SEL)) { ghost(node); return; }
+          node.querySelectorAll(SEL).forEach(ghost);
+        });
+      });
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+  if (document.body) { start(); } else { document.addEventListener('DOMContentLoaded', start); }
+}());
+
+// Views with a single scroll host move only when their depth changes. Streaming answers and
+// edits to a filter leave the screen still.
+(function detailMotion() {
+  'use strict';
+  var attribute = 'data-nav-depth';
+  var moving = new Map();
+  function token(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || 'ease-out';
+  }
+  new MutationObserver(function (records) {
+    if (document.documentElement.dataset.motion === 'reduced') {
+      moving.forEach(function (animation) { animation.cancel(); });
+      moving.clear();
+      return;
+    }
+    records.forEach(function (record) {
+      var node = record.target;
+      if (record.attributeName !== attribute || record.oldValue === null ||
+          !node.isConnected || !node.animate || node.closest('.hidden, .leaving')) { return; }
+      var before = Number(record.oldValue);
+      var after = Number(node.getAttribute(attribute));
+      if (before === after) { return; }
+      var previous = moving.get(node);
+      if (previous) { previous.cancel(); }
+      var animation = node.animate([
+        { opacity: 0, translate: (after > before ? 48 : -28) + 'px 0' },
+        { opacity: 1, offset: 0.45 },
+        { opacity: 1, translate: '0 0' }
+      ], { duration: 440, easing: token('--glide') });
+      moving.set(node, animation);
+      animation.onfinish = animation.oncancel = function () {
+        if (moving.get(node) === animation) { moving.delete(node); }
+      };
+    });
+  }).observe(document.documentElement, {
+    subtree: true, attributes: true, attributeOldValue: true,
+    attributeFilter: [attribute, 'data-motion']
+  });
+}());
+
+// Haptics go to the phone itself.
+(function touch() {
+  'use strict';
+  function haptic(kind) {
+    try {
+      if (window.MesaHaptics) { window.MesaHaptics.tick(kind || 'tap'); }
+    } catch (ignored) { /* the host may not expose haptics */ }
+  }
+  if (window.mesaBridge) { window.mesaBridge.haptic = haptic; }
+}());
+
+/* ---- swipe the page sideways to switch tabs ---- */
+(function tabSwipe() {
+  'use strict';
+  var BLOCK = 'pre, input, textarea, select, .term-host, .keybar, .projects-row, .media-row, ' +
+    '.attachment-strip, .files-crumbs, .table-wrap, .code-view, .table-content, ' +
+    '.perm-command, .diff-pre, .git-output, .draft-log';
+  // Leave the screen edges to the Android back gesture.
+  var EDGE_DEAD_PX = 24;
+  var swipe = null;
+
+  function overlayOpen() {
+    return !!document.querySelector(':is(.scrim, .pop-scrim, .action-scrim, .sheet, .action-sheet):not(.leaving)');
+  }
+
+  function scrollsSideways(node, stop) {
+    for (var el = node; el && el !== stop; el = el.parentElement) {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        var overflow = getComputedStyle(el).overflowX;
+        if (overflow === 'auto' || overflow === 'scroll') { return true; }
+      }
+    }
+    return false;
+  }
+
+  function pane() {
+    return document.querySelector('.stage > .enter-left, .stage > .enter-right');
+  }
+
+  function reset(el, animate) {
+    if (!el) { return; }
+    el.style.transition = animate ? 'translate 0.45s var(--spring)' : '';
+    el.style.translate = '';
+  }
+
+  document.addEventListener('touchstart', function (event) {
+    if (event.touches.length > 1) {
+      // A second finger mid-swipe: settle the pane before dropping the swipe.
+      if (swipe && swipe.pane) { reset(swipe.pane, true); }
+      swipe = null;
+      return;
+    }
+    swipe = null;
+    if (event.touches.length !== 1) { return; }
+    var target = event.target;
+    var stage = document.querySelector('.stage');
+    if (!stage || !target || !target.closest || !stage.contains(target)) { return; }
+    if (target.closest(BLOCK) || scrollsSideways(target, stage) || overlayOpen()) { return; }
+    var touch = event.touches[0];
+    var width = window.innerWidth || document.documentElement.clientWidth;
+    if (touch.clientX < EDGE_DEAD_PX || touch.clientX > width - EDGE_DEAD_PX) { return; }
+    swipe = { x0: touch.clientX, y0: touch.clientY, t0: event.timeStamp, dx: 0, live: false, pane: null };
+  }, { passive: true });
+
+  document.addEventListener('touchmove', function (event) {
+    if (!swipe) { return; }
+    if (event.touches.length !== 1) {
+      if (swipe.pane) { reset(swipe.pane, true); }
+      swipe = null;
+      return;
+    }
+    var touch = event.touches[0];
+    var dx = touch.clientX - swipe.x0;
+    var dy = touch.clientY - swipe.y0;
+    if (!swipe.live) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) { swipe = null; return; }
+      if (Math.abs(dx) <= 12 || Math.abs(dx) <= 1.5 * Math.abs(dy)) { return; }
+      swipe.live = true;
+      swipe.pane = pane();
+      if (!swipe.pane) { swipe = null; return; }
+    }
+    swipe.dx = dx;
+    // The only non-passive document touchmove listener, and it only claims
+    // the gesture once a horizontal swipe is confirmed (swipe.live).
+    if (event.cancelable) { event.preventDefault(); }
+    if (document.documentElement.dataset.motion !== 'reduced') {
+      swipe.pane.style.transition = '';
+      swipe.pane.style.translate = (dx * 0.6) + 'px 0';
+    }
+  }, { passive: false });
+
+  function finish(event, cancelled) {
+    if (!swipe) { return; }
+    var state = swipe;
+    swipe = null;
+    if (!state.live) { return; }
+    var speed = Math.abs(state.dx) / Math.max(1, event.timeStamp - state.t0);
+    var go = !cancelled && (Math.abs(state.dx) > 80 || speed > 0.5);
+    if (go && typeof window.onMesaSwipe === 'function') {
+      // All panes stay mounted. Hand the drag offset to the outgoing keyframe
+      // only, so a fast return to this tab cannot inherit a stale translation.
+      var moved = window.onMesaSwipe(state.dx < 0 ? 1 : -1);
+      if (moved) {
+        var el = state.pane;
+        el.style.setProperty('--swipe-origin', (el.style.translate ? state.dx * 0.6 : 0) + 'px');
+        reset(el, false);
+      } else {
+        reset(state.pane, true);
+      }
+    } else {
+      reset(state.pane, true);
+    }
+  }
+  document.addEventListener('animationstart', function (event) {
+    if (event.animationName === 'tab-out') {
+      event.target.style.removeProperty('--swipe-origin');
+    }
+  });
+  document.addEventListener('touchend', function (event) { finish(event, false); }, { passive: true });
+  document.addEventListener('touchcancel', function (event) { finish(event, true); }, { passive: true });
+}());
+
+// What scrolls ends above the dock, however tall the composer has grown.
+(function dockHeight() {
+  'use strict';
+  var root = document.documentElement;
+  var watched = null;
+  var known = 0;
+  var observer = new ResizeObserver(function () {
+    if (!watched || !watched.isConnected) { return; }
+    var height = Math.ceil(watched.offsetHeight + 10 + parseFloat(
+      getComputedStyle(root).getPropertyValue('--sab')) || 0);
+    if (height === known) { return; }
+    known = height;
+    root.style.setProperty('--dock', height + 'px');
+    if (window.mesaBridge) { window.mesaBridge.repinChat(); }
+  });
+  function look() {
+    var bar = document.querySelector('.dock-bar');
+    if (bar === watched) { return; }
+    if (watched) { observer.unobserve(watched); }
+    watched = bar;
+    if (bar) { observer.observe(bar); }
+  }
+
+  // The landscape stands still behind the home page and moves back behind the others.
+  function home() {
+    var app = document.querySelector('.app');
+    var at = !app || app.classList.contains('home') ? '1' : '0';
+    if (root.dataset.home !== at) { root.dataset.home = at; }
+  }
+  function start() {
+    var main = document.getElementById('main') || document.body;
+    new MutationObserver(function (records) {
+      for (var i = 0; i < records.length; i++) {
+        var node = records[i].target;
+        if (records[i].type === 'childList' ||
+            (node.classList && node.classList.contains('app'))) { look(); home(); return; }
+      }
+    }).observe(main, { childList: true, attributes: true, attributeFilter: ['class'], subtree: true });
+    look();
+  }
+  if (document.body) { start(); } else { document.addEventListener('DOMContentLoaded', start); }
+}());
+
+// A tapped chat opens out of its own card. Only a plain panel grows, on the graphics chip,
+// so it stays smooth while the page behind it is still being built.
+(function cardOpens() {
+  'use strict';
+  var FRESH_MS = 700;
+  var tapped = null;
+  document.addEventListener('click', function (event) {
+    var card = event.target && event.target.closest
+      ? event.target.closest('.home-card .list-row, .recents-paper .list-row, .search-hit') : null;
+    if (!card) { return; }
+    tapped = { box: card.getBoundingClientRect(), at: event.timeStamp };
+  }, true);
+
+  function open() {
+    var from = tapped;
+    tapped = null;
+    if (!from || performance.now() - from.at > FRESH_MS ||
+        document.documentElement.dataset.motion === 'reduced') { return; }
+    var app = document.querySelector('.app');
+    var stage = document.querySelector('.stage');
+    if (!app || !stage) { return; }
+    var full = app.getBoundingClientRect();
+    var panel = document.createElement('div');
+    panel.className = 'opening-card';
+    app.insertBefore(panel, stage);
+    var easing = getComputedStyle(document.documentElement).getPropertyValue('--glide').trim() || 'ease-out';
+    var animation = panel.animate([
+      {
+        opacity: 0,
+        transform: 'translate(' + (from.box.left - full.left) + 'px,' + (from.box.top - full.top) + 'px) ' +
+          'scale(' + from.box.width / full.width + ',' + from.box.height / full.height + ')'
+      },
+      { opacity: 1, offset: 0.18 },
+      { opacity: 1, transform: 'none' }
+    ], { duration: 480, easing: easing });
+    animation.onfinish = animation.oncancel = function () { panel.remove(); };
+  }
+  new MutationObserver(function (records) {
+    for (var i = 0; i < records.length; i++) {
+      // The chat pane came to the front, or its home page made room for a chat.
+      if (records[i].attributeName === 'data-chat') { open(); return; }
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-chat'], subtree: true });
+}());

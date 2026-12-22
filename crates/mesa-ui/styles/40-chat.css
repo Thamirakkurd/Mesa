@@ -7,7 +7,7 @@
 
 .home .chat-scroller {
   display: flex;
-  padding-bottom: calc(var(--dock) + 10px);
+  padding-bottom: calc(var(--dock) + 10px + max(0px, var(--ime-committed) - var(--sab) - 62px));
 }
 
 .empty-state {
@@ -734,10 +734,6 @@
   align-items: center;
   gap: 4px;
   padding: 0 0 8px;
-}
-
-:root[data-ime="open"] .composer-row {
-  padding-bottom: 0;
 }
 
 .composer-chips {

@@ -222,3 +222,13 @@
   animation-delay: 0s !important;
   animation-iteration-count: 1 !important;
 }
+
+/* The panel that a tapped chat opens out of. */
+.opening-card {
+  position: absolute;
+  inset: 0;
+  border-radius: 28px;
+  background: var(--bg);
+  transform-origin: 0 0;
+  pointer-events: none;
+}

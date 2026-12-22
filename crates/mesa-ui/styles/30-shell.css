@@ -65,7 +65,7 @@
 .files-scroll {
   flex: 1;
   min-height: 0;
-  padding: var(--head) 14px calc(var(--dock) + 14px);
+  padding: var(--head) 14px calc(max(var(--dock), var(--ime-committed)) + 14px);
   overflow: hidden auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -75,6 +75,12 @@
 .stack-page::-webkit-scrollbar,
 .files-scroll::-webkit-scrollbar {
   display: none;
+}
+
+/* Under a composer or the terminal keys: these ride on the keyboard. 62px of the dock (the
+   tabs, paddings and margin) may lie behind the keyboard; mesa-bridge.js knows that too. */
+.chat-scroller {
+  padding-bottom: calc(var(--dock) + 14px + max(0px, var(--ime-committed) - var(--sab) - 62px));
 }
 
 /* ---- top ---- */
@@ -217,8 +223,8 @@ button.head-title:active {
 }
 
 /* ---- bottom ---- */
-/* The composer and the tabs share one floating panel. It is the only thing that follows
-   the keyboard, by moving only, so nothing is laid out again while the keyboard slides. */
+/* The composer and the tabs share one floating panel. It rides on the keyboard by moving
+   only, so nothing is laid out again while the keyboard slides; the tabs go behind it. */
 .dock {
   position: absolute;
   z-index: 3;
@@ -227,7 +233,10 @@ button.head-title:active {
   left: 10px;
   max-width: 620px;
   margin: 0 auto;
-  translate: 0 calc(-1 * max(0px, var(--ime) - var(--sab)));
+}
+
+.dock:has(> .dock-bar > :is(.composer, .keybar)) {
+  translate: 0 calc(-1 * max(0px, var(--ime) - var(--sab) - 62px));
 }
 
 .dock-bar {
@@ -248,10 +257,6 @@ button.head-title:active {
 .tabbar {
   position: relative;
   display: flex;
-}
-
-:root[data-ime="open"] .tabbar {
-  display: none;
 }
 
 .tab {
@@ -426,7 +431,7 @@ button.head-title:active {
 }
 
 .popover.above-dock {
-  bottom: calc(var(--dock) + 8px + max(0px, var(--ime) - var(--sab)));
+  bottom: calc(var(--dock) + 8px + max(0px, var(--ime) - var(--sab) - 62px));
   left: 14px;
   transform-origin: 34px calc(100% + 40px);
 }

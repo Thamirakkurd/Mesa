@@ -5,7 +5,7 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  margin: var(--head) 10px calc(var(--dock) + 10px + max(0px, var(--ime-committed) - var(--sab)));
+  margin: var(--head) 10px calc(var(--dock) + 10px + max(0px, var(--ime-committed) - var(--sab) - 62px));
   overflow: hidden;
   border-radius: 28px;
   background: var(--s1);
@@ -76,10 +76,6 @@
   padding: 0 0 8px;
   overflow: auto hidden;
   scrollbar-width: none;
-}
-
-:root[data-ime="open"] .keybar {
-  padding-bottom: 0;
 }
 
 .key {
