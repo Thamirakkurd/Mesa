@@ -5,6 +5,7 @@
 //! process-global mutable session state or pushes `DaemonBody` frames through
 //! Android host requests.
 
+mod background;
 pub mod capture;
 pub mod control;
 pub mod device;
@@ -23,6 +24,7 @@ pub mod voice;
 
 use std::sync::Arc;
 
+pub use background::take_over;
 pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop};
 pub use device::PilotPlannerDevice;
 pub use frame_ring::{FrameRing, ScreenFrame};
@@ -68,6 +70,12 @@ pub enum AssistantWorkerEvent {
     },
     SpeechTest {
         results: Option<speech::TestResults>,
+    },
+    /// A picture of the background display, for the user.
+    Preview {
+        run_id: u64,
+        display: u32,
+        jpeg: Vec<u8>,
     },
     /// News from a live conversation.
     Live {
@@ -183,7 +191,8 @@ impl AssistantWorkerEvent {
         match self {
             Self::Scoped { event, .. } => event.run_id(),
             Self::Pack { .. } | Self::SpeechTest { .. } => 0,
-            Self::Live { run_id, .. }
+            Self::Preview { run_id, .. }
+            | Self::Live { run_id, .. }
             | Self::NpuFailed { run_id, .. }
             | Self::SpeechText { run_id, .. }
             | Self::SpeechStatus { run_id, .. }
@@ -338,33 +347,23 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             cancel.clone(),
         );
         device.fast = playback.fast.clone();
-        let mut active_vd: u32 = 0;
-        // Only the driver can make one, so wait for it even though it has just started.
-        if background_display && pilot_for_vd.driver().ready().await {
-            let vd_w = width.clamp(480, 1080) as u32;
-            let vd_h = height.clamp(800, 2400) as u32;
-            match pilot_for_vd
-                .driver()
-                .create_virtual_display(vd_w, vd_h, 320)
-                .await
-            {
-                Ok(id) => {
-                    active_vd = id;
-                    device.set_display(id);
-                    let _ = worker_tx.try_send(AssistantWorkerEvent::Notice {
-                        run_id,
-                        task_id: 0,
-                        text: format!(
-                            "Background virtual display #{id} active; Mesa stays in front."
-                        ),
-                    });
+        let mut background = None;
+        if background_display {
+            let opened = background::Background::open(pilot_for_vd, (width, height)).await;
+            let text = match opened {
+                Ok(opened) => {
+                    device.set_display(opened.display);
+                    opened.show(run_id, worker_tx.clone());
+                    background = Some(opened);
+                    "Working in the background. You can keep using the phone.".to_owned()
                 }
-                Err(err) => {
-                    log::info!(
-                        "assistant: virtual display unavailable ({err}); using main display"
-                    );
-                }
-            }
+                Err(err) => format!("No background display, {err}. Using the screen."),
+            };
+            let _ = worker_tx.try_send(AssistantWorkerEvent::Notice {
+                run_id,
+                task_id: 0,
+                text,
+            });
         }
         let mut state = PlannerState::with_screen(screen);
         state.confirmations_enabled = confirmations;
@@ -564,11 +563,8 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 break;
             }
         }
-        if active_vd > 0 {
-            pilot_for_vd
-                .driver()
-                .destroy_virtual_display(active_vd)
-                .await;
+        if let Some(background) = background {
+            background.close().await;
         }
         log::info!("assistant: worker exited run={run_id}");
         // Notify the session without overwriting the published result label.

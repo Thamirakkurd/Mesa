@@ -7478,6 +7478,27 @@ button:not(.kit-row):not(.tab):active {
   white-space: normal;
 }
 
+.assistant-preview {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 16px;
+  background: var(--sage-soft);
+}
+
+.assistant-preview img {
+  width: 84px;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+.assistant-preview > div {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
 .assistant-disclosure,
 .assistant-review {
   display: grid;

@@ -34,6 +34,8 @@ pub struct AssistantUiState {
     pub confirm: Option<AssistantConfirmPrompt>,
     /// Active overlay annotations synced from the daemon.
     pub draws: Vec<AssistantDrawItem>,
+    /// JPEG (base64) of the display the assistant works on in the background.
+    pub preview: String,
     /// The voice switch can stay on while the assistant is thinking.
     pub voice_on: bool,
     pub input_enabled: bool,

@@ -341,6 +341,21 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             }
         }
         if running {
+            if !state.preview.is_empty() {
+                div { class: "assistant-preview",
+                    img { src: "data:image/jpeg;base64,{state.preview}", alt: "What the assistant is doing in the background" }
+                    div {
+                        strong { "Working in the background" }
+                        p { class: "assistant-caption", "Take over to continue this app yourself." }
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            onclick: move |_| bridge::send_body(ClientBody::TakeOverAssistant),
+                            "Take over"
+                        }
+                    }
+                }
+            }
             if state.input_enabled {
                 if state.voice_on && state.speech_installed && settings.backend == AssistantBackendKind::Planner {
                     div { class: "assistant-hearing", role: "status",

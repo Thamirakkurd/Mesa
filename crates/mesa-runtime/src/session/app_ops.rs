@@ -382,6 +382,7 @@ impl Session {
             | ClientBody::RenameAssistantWorkflow { .. }
             | ClientBody::DeleteAssistantWorkflow { .. }
             | ClientBody::OpenAccessibilitySettings
+            | ClientBody::TakeOverAssistant
             | ClientBody::ClearAssistantActionMemory) => {
                 self.on_assistant_command(command).await;
             }

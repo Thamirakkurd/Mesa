@@ -212,6 +212,8 @@ pub struct AssistantActor {
     pub active_cancel: Option<CancellationToken>,
     /// Cancels the background Shizuku capture loop, if one is running.
     pub capture_cancel: Option<CancellationToken>,
+    /// The display this run works on, if it is not the phone's own.
+    pub background: Option<u32>,
     /// The live backend for this run, when the run is a live one.
     pub live: Option<crate::assistant::live::session::LiveSession>,
     /// The risky action awaiting an answer.
@@ -261,6 +263,7 @@ impl Default for AssistantActor {
             active_cancel: None,
             capture_cancel: None,
             live: None,
+            background: None,
             pending_confirm: None,
             denial_latch: false,
             mic: false,

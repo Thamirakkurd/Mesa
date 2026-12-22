@@ -72,6 +72,7 @@ impl super::Session {
             ClientBody::DeleteAssistantWorkflow { id } => {
                 self.delete_assistant_workflow(id).await;
             }
+            ClientBody::TakeOverAssistant => self.take_over_assistant().await,
             ClientBody::OpenAccessibilitySettings => {
                 let transport = &self.shared.transport;
                 let _ = transport.host_request("open_a11y_settings", "");
@@ -455,6 +456,11 @@ impl super::Session {
                     }
                 }
             }
+            AssistantWorkerEvent::Preview { display, jpeg, .. } => {
+                let picture = crate::assistant::live::audio::encode(&jpeg);
+                self.assistant.background = Some(display);
+                self.emit(DaemonBody::AssistantPreview(picture)).await;
+            }
             AssistantWorkerEvent::DrawRequested { items, .. } => {
                 self.emit_assistant_draw(items).await;
             }
@@ -820,6 +826,21 @@ impl super::Session {
             .await;
     }
 
+    /// Bring the app from the background display to the user, and stop working on it.
+    async fn take_over_assistant(&mut self) {
+        let Some(display) = self.assistant.background else {
+            return;
+        };
+        let pilot = self.shared.pilot();
+        match crate::assistant::take_over(&pilot, display).await {
+            Ok(()) => self.stop_assistant().await,
+            Err(err) => {
+                let text = format!("Could not take over: {err}");
+                self.emit_assistant_transcript("system", text, false).await;
+            }
+        }
+    }
+
     pub(super) async fn stop_assistant_inner(
         &mut self,
         final_state: AssistantLifecycleState,
@@ -848,6 +869,9 @@ impl super::Session {
             .host_request("assistant_dock_hide", "1");
         self.emit_assistant_draw(Vec::new()).await;
         self.emit_assistant_confirm(None).await;
+        if self.assistant.background.take().is_some() {
+            self.emit(DaemonBody::AssistantPreview(String::new())).await;
+        }
         if let Some(err) = error {
             self.emit_assistant_transcript("assistant", err, true).await;
         }

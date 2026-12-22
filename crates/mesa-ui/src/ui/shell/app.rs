@@ -580,6 +580,9 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::AssistantDraw(items) => {
             stores.app.write().assistant.apply_draw(items);
         }
+        DaemonBody::AssistantPreview(picture) => {
+            stores.app.write().assistant.preview = picture;
+        }
         DaemonBody::AssistantWorkflows(workflows) => {
             stores.app.write().assistant.workflows = workflows;
         }

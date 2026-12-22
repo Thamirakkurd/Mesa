@@ -722,6 +722,8 @@ pub enum ClientBody {
     /// Clear all self-learned Assistant action memory edges.
     /// Open Android's list of accessibility services.
     OpenAccessibilitySettings,
+    /// Move the app from the assistant's own display to the real screen.
+    TakeOverAssistant,
     ClearAssistantActionMemory,
     /// Measure the selected on-phone model on every processor, or stop doing so.
     TestLocalSpeed {
@@ -930,6 +932,8 @@ pub enum DaemonBody {
     AssistantConfirmRequest(AssistantConfirmPrompt),
     /// Annotations to paint over the screen (empty vector clears).
     AssistantDraw(Vec<AssistantDrawItem>),
+    /// A small JPEG (base64) of the assistant's own display. Empty: it is gone.
+    AssistantPreview(String),
     /// Saved procedural workflows (replayed on open and after save/rename/delete).
     AssistantWorkflows(Vec<AssistantWorkflowInfo>),
     /// True when the active Assistant session has a distillable run trace ready
