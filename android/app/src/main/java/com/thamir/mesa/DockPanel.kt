@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlin.math.max
 import kotlin.math.min
 
 /** One thing the assistant did, or is doing. */
@@ -56,6 +57,7 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         }
     }
     private val rows = List(STEPS) { StepRow(ctx) }
+    private val end = LinearLayout(ctx)
     private val small = IconButton(ctx, R.drawable.ic_dock_down, 0.44f)
     private val quiet = WordButton(ctx, strong = false)
     private val strong = WordButton(ctx, strong = true)
@@ -87,7 +89,6 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
 
         rows.forEachIndexed { i, row -> addView(row, below(if (i == 0) 10f else 3f)) }
 
-        val end = LinearLayout(ctx)
         val tall = ctx.dpi(54f)
         end.addView(small, LayoutParams(tall, tall))
         end.addView(quiet, LayoutParams(0, tall, 1f).apply { marginStart = ctx.dpi(8f) })
@@ -164,6 +165,23 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         scroll.visibility == VISIBLE && y > scroll.top && y < scroll.bottom &&
             scroll.canScrollVertically(if (dy < 0) 1 else -1)
 
+    private var behind = 0f
+
+    /**
+     * The glass is on its way to this height. The title rides on its upper edge and the
+     * buttons on its lower one; a line in between appears once there is room for it.
+     */
+    fun follow(glassHeight: Float) {
+        val now = glassHeight - height
+        if (now == behind) return
+        behind = now
+        end.translationY = now
+        for (row in rows) {
+            val hidden = (row.bottom - (end.top + now)) / max(1, row.height)
+            row.alpha = (1f - hidden).coerceIn(0f, 1f)
+        }
+    }
+
     /** Let the parts rise one after the other while the glass opens. */
     fun arrive() {
         if (MesaLook.still) return
@@ -173,8 +191,8 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
             part.alpha = 0f
             part.translationY = ctx.dp(18f)
             part.animate().alpha(1f).translationY(0f)
-                .setStartDelay(40L + 32L * i)
-                .setDuration(420L)
+                .setStartDelay(24L * i)
+                .setDuration(380L)
                 .setInterpolator(GLIDE)
                 .start()
         }

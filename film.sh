@@ -6,6 +6,7 @@ adb shell getprop ro.surface_flinger.supports_background_blur > out/blur.txt
 adb shell wm size 1080x2340
 adb shell settings put global hide_error_dialogs 1
 adb shell settings put secure anr_show_background 0
+adb shell pm disable-user --user 0 com.google.android.apps.nexuslauncher; adb shell am force-stop com.google.android.apps.nexuslauncher; sleep 20
 film() { # name seconds extras...
   n=$1; t=$2; shift 2
   adb shell am force-stop com.thamir.mesa; adb logcat -c

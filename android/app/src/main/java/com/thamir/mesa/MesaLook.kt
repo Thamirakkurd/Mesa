@@ -248,7 +248,7 @@ object MesaLook {
     fun palette(ctx: Context): Palette = if (isDark(ctx)) {
         Palette(
             bg = colour(0.17, 0.022),
-            glass = colour(0.255, 0.05, 0.97),
+            glass = colour(0.255, 0.05, 0.985),
             glassOverBlur = colour(0.25, 0.055, 0.76),
             glassIn = colour(0.95, 0.04, 0.13),
             line = colour(0.95, 0.04, 0.2),
@@ -261,7 +261,7 @@ object MesaLook {
     } else {
         Palette(
             bg = colour(0.975, 0.012),
-            glass = colour(0.955, 0.028, 0.97),
+            glass = colour(0.955, 0.028, 0.985),
             glassOverBlur = colour(0.96, 0.035, 0.76),
             glassIn = colour(1.0, 0.0, 0.55),
             line = colour(1.0, 0.0, 0.7),

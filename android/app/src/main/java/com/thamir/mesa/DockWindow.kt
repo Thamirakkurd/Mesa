@@ -19,7 +19,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceControl
@@ -118,7 +117,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val place = RectF()
         pillPlace(place)
         place.roundOut(seatPlace)
-        val made = Dialog(ContextThemeWrapper(ctx, R.style.Theme_Mesa_Dock))
+        val made = Dialog(ctx, R.style.Theme_Mesa_Dock)
         val window = made.window ?: return false
         window.addFlags(FLAGS or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -362,6 +361,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         when (stand) {
             Stand.SEATED -> {
                 stand = Stand.TO_STAGE
+                // The picture in the seat must not shine through the new one.
+                glass.thicken()
                 placeStage(area)
                 seat.frozen = true
                 stage.frozen = false
@@ -592,6 +593,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             invalidate()
         }
 
+        fun thicken() = clear.jump(0f)
+
         fun goal() = RectF(sides[0].goal, sides[1].goal, sides[2].goal, sides[3].goal)
 
         private fun set(place: RectF) {
@@ -728,6 +731,13 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
          * next: a stage that changes while it is seen would shift its picture for a moment.
          */
         private fun room(place: RectF): Rect {
+            // On its way back to the button nothing follows, and the app below wants its touches.
+            if (place.width() <= ctx.dp(70f)) {
+                val way = Rect()
+                RectF(box).apply { union(place) }.roundOut(way)
+                way.inset(-ctx.dpi(48f), -ctx.dpi(48f))
+                return way
+            }
             val tall = if (open || folding) screen.height() * TALLEST + ctx.dp(40f) else ctx.dp(PILL_ROOM)
             val edge = ctx.dp(48f)
             val top = min(box.top, place.top)
@@ -815,10 +825,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             return if (down) place.top else place.bottom - pill.height
         }
 
-        /** The panel's buttons keep their place under the thumb when it becomes taller. */
         private fun panelLeft() = if (folding) panelSpot.left else box.left
 
-        private fun panelTop() = (if (folding) panelSpot else box).bottom - panel.height
+        private fun panelTop() = if (folding) panelSpot.bottom - panel.height else box.top
 
         override fun dispatchDraw(canvas: Canvas) {
             step()
@@ -837,7 +846,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             canvas.clipPath(shape)
             val time = drawingTime
             if (pill.visibility == VISIBLE && share < 0.98f) {
-                pill.alpha = (1f - share * 2.4f).coerceIn(0f, 1f)
+                pill.alpha = (1f - share * 3.4f).coerceIn(0f, 1f)
                 pill.follow(if (folding || tucked != null) pill.width.toFloat() else box.width())
                 canvas.save()
                 canvas.translate(pillLeft(), pillTop())
@@ -845,7 +854,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 canvas.restore()
             }
             if (panel.visibility == VISIBLE && share > 0.02f) {
-                panel.alpha = (share * 1.8f - 0.65f).coerceIn(0f, 1f)
+                panel.alpha = (share * 3f - 0.55f).coerceIn(0f, 1f)
+                panel.follow(if (folding) panel.height.toFloat() else box.height())
                 canvas.save()
                 canvas.translate(panelLeft(), panelTop())
                 drawChild(canvas, panel, time)
