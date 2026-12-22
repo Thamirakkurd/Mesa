@@ -1,3 +1,4 @@
+sh("pm grant com.google.android.youtube android.permission.POST_NOTIFICATIONS")
 
 ask("open youtube and search for the latest song by michael jackson", lambda: "youtube" in top() and "jackson" in page().lower() and "[box]" not in page(), show_page=True)
 ask("play the first video", playing, show_page=True); print("MEDIA", media()[:600])
