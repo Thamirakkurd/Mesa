@@ -61,6 +61,10 @@ pub enum AssistantCmd {
         index: u32,
         text: String,
     },
+    /// Look for something inside the app that is open.
+    Search {
+        text: String,
+    },
     PressKey {
         key: String,
     },
@@ -125,6 +129,7 @@ impl AssistantCmd {
             Self::Scroll { x, y, dx, dy } => format!("scroll {x} {y} {dx} {dy}"),
             Self::TypeText { text } => format!("type \"{text}\""),
             Self::TypeElement { index, text } => format!("type #{index} \"{text}\""),
+            Self::Search { text } => format!("search \"{text}\""),
             Self::PressKey { key } => format!("key {key}"),
             Self::Open { target } => format!("open {target}"),
             Self::Intent { action, data } => match data {
@@ -313,6 +318,10 @@ pub fn parse_command_line(
             (Some(first), _) if first.starts_with('@') => AssistantCmd::TapTarget {
                 target: first.trim_start_matches('@').trim_matches('"').to_owned(),
             },
+            // `tap "9"` is the button that says 9, not item 9.
+            (Some(_), _) if first_quoted => AssistantCmd::TapTarget {
+                target: args.join(" "),
+            },
             (Some(x), Some(y)) => AssistantCmd::Tap {
                 x: coord(x, width, space)?,
                 y: coord(y, height, space)?,
@@ -373,6 +382,9 @@ pub fn parse_command_line(
             _ => AssistantCmd::TypeText {
                 text: args.join(" "),
             },
+        },
+        "search" if !args.is_empty() => AssistantCmd::Search {
+            text: args.join(" "),
         },
         "key" | "press" | "press_key" => AssistantCmd::PressKey {
             key: normalize_key(arg(0).ok_or("key needs a name")?)
@@ -439,6 +451,20 @@ mod tests {
         let norm =
             parse_command_line("tap 500 500", 1080, 2400, CoordSpace::Norm1000).expect("parses");
         assert_eq!(norm, Some(AssistantCmd::Tap { x: 540, y: 1200 }));
+    }
+
+    #[test]
+    fn quoted_names_are_labels_even_when_they_are_numbers() {
+        for (line, name) in [
+            ("tap \"9\"", "9"),
+            ("tap \"Dark mode\"", "Dark mode"),
+            ("tap @\"Dark mode\"", "Dark mode"),
+        ] {
+            let target = name.to_owned();
+            assert_eq!(parse(line), Some(AssistantCmd::TapTarget { target }));
+        }
+        let search = parse("search \"oud music\"").expect("a command");
+        assert_eq!(search.to_canonical(), "search \"oud music\"");
     }
 
     #[test]

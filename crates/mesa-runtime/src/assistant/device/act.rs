@@ -36,6 +36,7 @@ impl PilotPlannerDevice {
             AssistantCmd::TapElement { .. }
             | AssistantCmd::TapTarget { .. }
             | AssistantCmd::LongPressElement { .. }
+            | AssistantCmd::Search { .. }
             | AssistantCmd::TypeElement { .. } => {
                 return ExecOutcome::Failed(
                     "a control must be turned into a checked position first".to_owned(),

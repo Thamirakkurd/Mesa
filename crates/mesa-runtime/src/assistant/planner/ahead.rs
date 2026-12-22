@@ -11,7 +11,7 @@
 use mesa_core::assistant::compact::{self, CompactScreen};
 use mesa_proto::AssistantMode;
 
-use super::{PlannerDevice, PlannerModel, PlannerPrompt, PlannerState};
+use super::{PlannerDevice, PlannerHistoryTurn, PlannerModel, PlannerPrompt, PlannerState};
 
 /// What an idle assistant has at hand.
 pub struct Idle<'a> {
@@ -81,9 +81,15 @@ impl PlannerState {
         }
         idle.model
             .read_ahead(PlannerPrompt {
-                system: compact::system_prompt(idle.mode != AssistantMode::Guide).to_owned(),
                 user: user.clone(),
-                ..PlannerPrompt::default()
+                grammar: None,
+                ..on_phone_prompt(
+                    idle.mode != AssistantMode::Guide,
+                    &screen,
+                    &self.earlier(),
+                    "",
+                    "",
+                )
             })
             .await;
         self.ahead.read = user;
@@ -125,7 +131,16 @@ pub(super) fn on_phone_prompt(
 ) -> PlannerPrompt {
     PlannerPrompt {
         system: compact::system_prompt(can_act).to_owned(),
-        history: Vec::new(),
+        history: compact::examples(can_act)
+            .iter()
+            .flat_map(|example| {
+                let turn = |is_user, text: &str| PlannerHistoryTurn {
+                    is_user,
+                    text: text.to_owned(),
+                };
+                [turn(true, example.user), turn(false, example.reply)]
+            })
+            .collect(),
         user: compact::user_prompt(screen, earlier, task, progress),
         grammar: Some(compact::plan_grammar(screen, can_act)),
     }

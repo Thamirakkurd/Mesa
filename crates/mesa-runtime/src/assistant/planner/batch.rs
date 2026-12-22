@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
-use mesa_core::assistant::{memory, som, ActionEdge, ElementNode};
+use mesa_core::assistant::{compact, memory, som, ActionEdge, ElementNode};
 use mesa_proto::AssistantMode;
 use tokio::sync::mpsc;
 
@@ -193,8 +193,79 @@ impl Batch {
                 annotate(state, &draw, on_event);
                 None
             }
-            cmd => self.act(ctx, state, cmd, on_event).await,
+            AssistantCmd::Search { text } => self.search(ctx, state, text, on_event).await,
+            AssistantCmd::TypeText { text } => {
+                // Without a cursor, choose the box the user most likely means.
+                self.refresh_if_moved(ctx, state).await;
+                let unfocused = state.grounder.focused().is_none();
+                let into = named(ctx, state, |screen| screen.text_box().cloned());
+                match into.filter(|_| unfocused) {
+                    Some(element) => self.type_into(ctx, state, element, text, on_event).await,
+                    None => {
+                        let cmd = AssistantCmd::TypeText { text };
+                        self.act(ctx, state, cmd, None, on_event).await
+                    }
+                }
+            }
+            cmd => self.act(ctx, state, cmd, None, on_event).await,
         }
+    }
+
+    /// Look for something in the open app, wherever it keeps its search.
+    async fn search(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        text: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        let deadline = Instant::now() + FIND_TIMEOUT;
+        let mut opened = false;
+        loop {
+            self.refresh_if_moved(ctx, state).await;
+            let place = named(ctx, state, |screen| {
+                let field = screen.search().filter(|item| item.input || !opened);
+                field.or_else(|| screen.text_box()).cloned()
+            });
+            match place {
+                Some(element) if element.is_text_input() => {
+                    let end = self.type_into(ctx, state, element, text, on_event).await;
+                    if end.is_some() {
+                        return end;
+                    }
+                    let key = "ENTER".to_owned();
+                    let enter = AssistantCmd::PressKey { key };
+                    return self.act(ctx, state, enter, None, on_event).await;
+                }
+                Some(button) if !opened => {
+                    opened = true;
+                    let index = button.index;
+                    let tap = AssistantCmd::TapElement { index };
+                    let end = self.act(ctx, state, tap, Some(button), on_event).await;
+                    if end.is_some() {
+                        return end;
+                    }
+                }
+                _ if !self.moved || Instant::now() >= deadline || ctx.cancel.is_cancelled() => {
+                    let reason = "There is no search field on this screen".to_owned();
+                    return Some(self.replan(reason, on_event));
+                }
+                _ => tokio::time::sleep(FIND_PAUSE).await,
+            }
+        }
+    }
+
+    async fn type_into(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        element: ElementNode,
+        text: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        let index = element.index;
+        let cmd = AssistantCmd::TypeElement { index, text };
+        self.act(ctx, state, cmd, Some(element), on_event).await
     }
 
     fn reject(&mut self, line: &str, err: String, on_event: Sink<'_>) {
@@ -223,22 +294,33 @@ impl Batch {
         Some(TurnResult::Done(remembered))
     }
 
-    /// Match, check, confirm and run one step on the phone.
+    /// Match, check, confirm and run one step on the phone. `known` is its control,
+    /// when that was just looked up.
     async fn act(
         &mut self,
         ctx: &PlannerContext<'_>,
         state: &mut PlannerState,
         cmd: AssistantCmd,
+        known: Option<ElementNode>,
         on_event: Sink<'_>,
     ) -> Option<TurnResult> {
         // Never carry out the same reply a third time.
         if state.streak + 1 >= STREAK_WARN && self.lines.join("\n") == state.last_turn {
             return Some(self.finish());
         }
-        let mut target = match self.target(ctx, state, &cmd).await {
-            Ok(target) => target,
-            Err(reason) => return Some(self.replan(reason, on_event)),
+        let mut target = match known {
+            Some(element) => Some(element),
+            None => match self.target(ctx, state, &cmd).await {
+                Ok(target) => target,
+                Err(reason) => return Some(self.replan(reason, on_event)),
+            },
         };
+        if let (Some(task), Some(switch)) = (ctx.task, &target) {
+            if taps(&cmd) && compact::already_set(task, switch) {
+                self.done.push(format!("{} is already set.", label(switch)));
+                return None;
+            }
+        }
         if ctx.cancel.is_cancelled() {
             return Some(self.finish());
         }
@@ -307,7 +389,8 @@ impl Batch {
                 self.settle(ctx, state, &cmd, target.as_ref(), &before, seq)
                     .await;
                 // Name what really happened, so a summary is never a bare "Done".
-                self.done.push(format!("Ran {canonical}."));
+                self.done
+                    .push(format!("Ran {}.", describe(&cmd, target.as_ref())));
                 None
             }
             ExecOutcome::Planned => None,
@@ -381,6 +464,10 @@ impl Batch {
             if self.moved {
                 self.refresh(ctx, state).await;
             }
+            // Models are shown names, so an exact one always wins.
+            if let Some(found) = named(ctx, state, |screen| screen.find(label).cloned()) {
+                return Ok(found);
+            }
             if let Some(found) = match_confident(label, state.grounder.elements()) {
                 return Ok(found);
             }
@@ -393,6 +480,12 @@ impl Batch {
             .grounder
             .by_target(label)
             .ok_or_else(|| format!("Could not find {label:?} on screen"))
+    }
+
+    async fn refresh_if_moved(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {
+        if self.moved {
+            self.refresh(ctx, state).await;
+        }
     }
 
     async fn refresh(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {
@@ -442,6 +535,26 @@ impl Batch {
     }
 }
 
+/// The control behind an item of the list that on-phone models see.
+fn named(
+    ctx: &PlannerContext<'_>,
+    state: &PlannerState,
+    choose: impl Fn(&compact::CompactScreen) -> Option<compact::Named>,
+) -> Option<ElementNode> {
+    let (width, height) = ctx.size();
+    let elements = state.grounder.elements();
+    let screen = compact::compact_screen("", elements, width, height);
+    let index = choose(&screen)?.index;
+    state.grounder.by_index(index).cloned()
+}
+
+fn taps(cmd: &AssistantCmd) -> bool {
+    matches!(
+        cmd,
+        AssistantCmd::TapElement { .. } | AssistantCmd::TapTarget { .. } | AssistantCmd::Tap { .. }
+    )
+}
+
 /// Turn item references into coordinates that were just checked.
 fn concrete(cmd: &AssistantCmd, target: Option<&ElementNode>) -> Vec<AssistantCmd> {
     match (cmd, target) {
@@ -466,23 +579,26 @@ fn concrete(cmd: &AssistantCmd, target: Option<&ElementNode>) -> Vec<AssistantCm
     }
 }
 
-/// What the user is asked to approve: the label, not an internal number.
+/// The words on a control. Empty for password fields.
+fn label(element: &ElementNode) -> String {
+    if element.password {
+        return String::new();
+    }
+    [&element.text, &element.content_desc, &element.hint]
+        .into_iter()
+        .find(|label| !label.trim().is_empty())
+        .map(|label| label.trim().chars().take(80).collect())
+        .unwrap_or_default()
+}
+
+/// A step in words: the label, not an internal number.
 fn describe(cmd: &AssistantCmd, target: Option<&ElementNode>) -> String {
-    let label = target
-        .filter(|el| !el.password)
-        .and_then(|el| {
-            [&el.text, &el.content_desc, &el.hint]
-                .into_iter()
-                .find(|label| !label.trim().is_empty())
-        })
-        .map(|label| label.trim().chars().take(80).collect::<String>());
-    match (cmd, label) {
-        (AssistantCmd::TapElement { .. } | AssistantCmd::Tap { .. }, Some(label)) => {
-            format!("tap \"{label}\"")
-        }
-        (AssistantCmd::TypeElement { text, .. }, Some(label)) => {
-            format!("type \"{text}\" into \"{label}\"")
-        }
+    let label = target.map(label).unwrap_or_default();
+    match cmd {
+        AssistantCmd::PressKey { key } => format!("key {}", key.to_lowercase()),
+        _ if label.is_empty() => cmd.to_canonical(),
+        AssistantCmd::TypeElement { text, .. } => format!("type \"{text}\" into \"{label}\""),
+        _ if taps(cmd) => format!("tap \"{label}\""),
         _ => cmd.to_canonical(),
     }
 }

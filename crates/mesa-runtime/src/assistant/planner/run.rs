@@ -397,7 +397,7 @@ impl Run {
             .iter()
             .map(|step| step.trim_start_matches("Ran ").trim_end_matches('.'))
             .collect();
-        format!("Already done: {}.", steps.join(", "))
+        format!("Done: {}.", steps.join(", "))
     }
 
     /// Stream one reply and run its steps as they arrive. An `early` reply was

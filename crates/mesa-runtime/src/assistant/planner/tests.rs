@@ -778,7 +778,7 @@ async fn multi_turn_task_feeds_completed_turn_one_actions_into_turn_two() {
     let prompts = model.prompts.lock().unwrap();
     assert_eq!(prompts.len(), 2);
     assert!(
-        prompts[1].contains("Completed in previous turn: Ran tap #1."),
+        prompts[1].contains("Completed in previous turn: Ran tap \"Search\"."),
         "turn 2 must see turn 1 completed actions: {}",
         prompts[1]
     );
@@ -1194,6 +1194,57 @@ async fn one_reply_can_cross_several_screens() {
     );
     assert_eq!(model.prompts.lock().unwrap().len(), 1);
     assert_eq!(phone.pictures.load(Ordering::SeqCst), 0, "no screenshots");
+}
+
+/// `search` works in any app: it opens the search field, types and submits.
+#[tokio::test]
+async fn one_search_command_opens_types_and_submits() {
+    let mut field = node(1, "EditText", "Search YouTube");
+    field.focused = true;
+    let phone = ScriptedPhone::new([
+        (
+            "com.google.android.youtube/.Home",
+            vec![node(1, "Button", "Cast"), node(2, "Button", "Search")],
+        ),
+        ("com.google.android.youtube/.Search", vec![field]),
+    ]);
+    let model = MockModel::new(["search \"cats\"\ndone \"Here are cats.\""]);
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "find cats").await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["tap 100 200", "type \"cats\"", "key ENTER"]
+    );
+}
+
+#[tokio::test]
+async fn text_without_a_cursor_goes_into_the_message_box() {
+    let phone = ScriptedPhone::new([(
+        "com.whatsapp/.Conversation",
+        vec![
+            node(1, "EditText", "Search"),
+            node(2, "EditText", "Message"),
+        ],
+    )]);
+    let model = MockModel::new(["type \"on my way\"\ndone \"Written.\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "write on my way").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["tap 100 200", "type \"on my way\""]
+    );
+}
+
+/// A small model likes to press a switch even if it is already right.
+#[tokio::test]
+async fn a_switch_is_never_undone() {
+    let mut switch = node(1, "Switch", "Bluetooth");
+    switch.checked = true;
+    let phone = ScriptedPhone::new([("com.android.settings/.Bluetooth", vec![switch])]);
+    let model = MockModel::new(["tap \"Bluetooth\"\ndone \"Bluetooth is on.\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "turn on bluetooth").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(phone.executed.lock().unwrap().is_empty());
 }
 
 /// Item numbers belong to the screen the model saw.
