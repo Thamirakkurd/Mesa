@@ -811,15 +811,6 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (intent?.getBooleanExtra(EXTRA_OPEN_ASSISTANT, false) == true) {
-            // Once only: turning the phone must not open it again.
-            intent.removeExtra(EXTRA_OPEN_ASSISTANT)
-            openAssistant(OPEN_ASSISTANT_TRIES)
-        }
-    }
-
     /** Open the assistant sheet as soon as the page can. A cold start takes a moment. */
     private fun openAssistant(tries: Int) {
         val retry = {
@@ -852,6 +843,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ASSISTANT, false) == true) {
+            // Once only: turning the phone must not open it again.
+            intent.removeExtra(EXTRA_OPEN_ASSISTANT)
+            openAssistant(OPEN_ASSISTANT_TRIES)
+        }
         // Re-assert after e.g. display sleep / mode switches; cheap no-op
         // when the hint is already applied (see applyHighRefreshRate).
         applyHighRefreshRate()
