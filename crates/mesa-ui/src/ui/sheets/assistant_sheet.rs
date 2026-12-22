@@ -586,7 +586,10 @@ fn PhoneControl(app: Signal<AppModel>) -> Element {
     let control = app.read().assistant.status.control.clone();
     let about = match control.as_str() {
         "Shizuku" => "On, through Shizuku.",
-        "Accessibility" => "On, through Android's accessibility service.",
+        "Accessibility" => {
+            "On, through Android's accessibility service. Android hides a few sensitive \
+             switches from it, such as airplane mode; start Shizuku to reach those too."
+        }
         _ => "Off. Start Shizuku, or turn on Mesa in Android's accessibility settings.",
     };
     rsx! {
