@@ -75,6 +75,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     private val seatPlace = Rect()
     private val stagePlace = Rect()
 
+    /** The room the glass needs now, and whether it changes stages for that. */
+    private val needed = Rect()
+    private var changing = false
+
     /** The side it lives on, and how far its lower edge is from the bottom of the screen. */
     private var atRight = true
     private var above = 0f
@@ -162,6 +166,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
     private fun remove() {
         turn++
+        changing = false
         leaving = false
         open = false
         tucked = null
@@ -358,6 +363,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
     /** The glass is about to move through [area]. */
     private fun toStage(area: Rect) {
+        needed.set(area)
         when (stand) {
             Stand.SEATED -> {
                 stand = Stand.TO_STAGE
@@ -374,13 +380,17 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                     seat.invalidate()
                     setBlur(null)
                     stand = Stand.MOVING
-                    glass.invalidate()
+                    if (stagePlace.contains(needed)) glass.invalidate() else changeStage()
                 }
             }
-            Stand.TO_STAGE, Stand.MOVING -> if (!stagePlace.contains(area)) {
-                placeStage(Rect(area).apply { union(stagePlace) })
+            // The frame it waits for looks at what is needed.
+            Stand.TO_STAGE -> return
+            Stand.MOVING -> {
+                if (!stagePlace.contains(area)) changeStage()
+                return
             }
             Stand.SEAT_READY -> {
+                if (changing) return
                 turn++
                 stand = Stand.MOVING
                 toStage(area)
@@ -390,6 +400,17 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             Stand.TO_SEAT -> return
         }
         report()
+    }
+
+    /**
+     * It needs more room than the stage has. A stage that is seen cannot change: the glass
+     * waits a blink in the seat, just where it is, and goes on from there on a larger one.
+     */
+    private fun changeStage() {
+        val here = Rect()
+        glass.here(here)
+        toSeat(here)
+        changing = stand == Stand.SEAT_READY || stand == Stand.TO_SEAT
     }
 
     /** The glass stands still at [place]. */
@@ -411,6 +432,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             afterFrame(seat) {
                 stage.visibility = View.GONE
                 stand = Stand.SEATED
+                changing = false
                 report()
                 glass.seated()
             }
@@ -421,6 +443,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     /** Without a movement: the glass is in its seat at [place]. */
     private fun sitAtOnce(place: RectF) {
         turn++
+        changing = false
         glass.sit(place)
         val whole = Rect()
         place.roundOut(whole)
@@ -608,6 +631,12 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             into.set(sides[0].at, sides[1].at, sides[2].at, sides[3].at)
         }
 
+        /** The whole pixels it covers at this moment. */
+        fun here(into: Rect) {
+            now(box)
+            box.roundOut(into)
+        }
+
         fun begin(place: RectF) {
             set(place)
             showOne()
@@ -774,7 +803,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             val seconds = if (last == 0L) 0.008f else (time - last) / 1000f
             last = time
             // While the windows change over, the glass is a still picture.
-            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE) {
+            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE || changing) {
                 last = 0L
                 return
             }

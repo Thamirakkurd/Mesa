@@ -67,6 +67,7 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
     init {
         orientation = VERTICAL
         clipChildren = false
+        clipToPadding = false
         setPadding(ctx.dpi(14f), ctx.dpi(10f), ctx.dpi(14f), ctx.dpi(14f))
         addView(grip, LayoutParams(ctx.dpi(46f), ctx.dpi(5f)).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
