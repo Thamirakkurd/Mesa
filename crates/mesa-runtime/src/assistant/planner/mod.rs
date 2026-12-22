@@ -38,7 +38,7 @@ pub use annotate::draw_cmd_to_item;
 pub use batch::run_commands;
 pub use mesa_core::assistant::compact::OWN_SHEET;
 use prompt::truncate_history;
-pub use run::run_planner;
+pub use run::{run_planner, REPLACES};
 
 /// Model turns per run, by mode.
 pub fn max_turns(mode: AssistantMode) -> u32 {
@@ -536,6 +536,12 @@ impl PlannerState {
                 !self.numbers.contains(*number) && !known(task) && !known(&earlier)
             })
             .map(str::to_owned)
+    }
+
+    /// "Turn it off again" with the name of what the last task turned on.
+    fn spelled_out(&self, task: &str) -> Option<String> {
+        let last = self.history.iter().rev().find(|turn| turn.is_user)?;
+        compact::spelled_out(task, &last.text).filter(|_| self.on_phone())
     }
 
     /// The last exchange in one line, for follow-ups such as "the next one".

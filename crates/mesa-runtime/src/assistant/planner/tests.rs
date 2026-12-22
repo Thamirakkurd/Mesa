@@ -2480,3 +2480,96 @@ async fn a_browser_that_only_suggests_is_helped_along() {
         "{events:?}"
     );
 }
+
+/// Asked to delete an alarm, a model tapped its time first. That opened a clock to change
+/// it, and "Delete" had been on the page before.
+#[tokio::test]
+async fn a_needless_step_is_taken_back() {
+    let clock = "com.android.deskclock/.Main";
+    let alarm = || {
+        vec![
+            node(1, "Button", "7:30 AM"),
+            node(2, "Button", "Snooze"),
+            node(3, "Button", "Add alarm"),
+        ]
+    };
+    let phone = ScriptedPhone::new([
+        (clock, alarm()),
+        (
+            clock,
+            vec![node(1, "Button", "Cancel"), node(2, "Button", "OK")],
+        ),
+        (clock, alarm()),
+        (clock, vec![node(1, "Button", "Add alarm")]),
+    ]);
+    let model = MockModel::new(["tap \"7:30 AM\"\ntap \"Snooze\"", "done \"Snoozed.\""]);
+    run_on(&phone, &model, &mut on_phone(), "snooze that alarm").await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["tap 100 100", "key BACK", "tap 100 200"]
+    );
+}
+
+/// A model that was asked to change Sara's number wrote it over her name.
+#[tokio::test]
+async fn a_phone_number_goes_into_its_box() {
+    let mut name = node(1, "EditText", "Sara");
+    name.focused = true;
+    let form = vec![
+        name,
+        node(2, "EditText", "+1"),
+        node(3, "TextView", "Phone (Mobile)"),
+        node(4, "Button", "Share"),
+    ];
+    let phone = ScriptedPhone::new([("com.google.android.contacts/.Editor", form)]);
+    let model = MockModel::new(["type \"07501234567\"", "say \"Written.\""]);
+    run_on(&phone, &model, &mut on_phone(), "write her number").await;
+    assert_eq!(phone.executed.lock().unwrap()[0], "tap 100 200");
+}
+
+/// "Turn it off again" says nothing about which switch is meant, so nothing could tell
+/// that it was done.
+#[tokio::test]
+async fn it_is_what_the_last_task_was_about() {
+    let page = |button: &'static str| {
+        let title = node(1, "TextView", "Do Not Disturb");
+        (
+            "com.android.settings/.Modes",
+            vec![title, node(2, "Button", button)],
+        )
+    };
+    let phone = ScriptedPhone::new([page("Turn off"), page("Turn on now")]);
+    let model = MockModel::new(["tap \"Do Not Disturb\""]);
+    let mut state = on_phone();
+    state.record_exchange("turn on do not disturb", "Not finished.");
+    let (_, events) = run_on(&phone, &model, &mut state, "turn it off again").await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["tap 100 200"]);
+    let done = PlannerEvent::Done("Do Not Disturb is off.".to_owned());
+    assert_eq!(events.last(), Some(&done), "{events:?}");
+    assert!(model.prompts.lock().unwrap()[0].contains("Task: turn off do not disturb"));
+}
+
+#[tokio::test]
+async fn a_new_wish_is_not_mixed_with_the_one_it_interrupts() {
+    let phone = ScriptedPhone::new([("com.launcher/.Home", vec![node(1, "Button", "Clock")])]);
+    let model = MockModel::new(["timer 5 minutes"]);
+    let task = format!("start a 5 minute timer{REPLACES}delete that alarm");
+    run_on(&phone, &model, &mut on_phone(), &task).await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["timer 5 minutes"]);
+    assert!(!model.prompts.lock().unwrap()[0].contains("delete that alarm"));
+}
+
+#[tokio::test]
+async fn a_number_is_typed_on_the_keys_of_a_dial_pad() {
+    let mut pad: Vec<ElementNode> = (0..10u32)
+        .map(|digit| node(digit + 1, "Button", &digit.to_string()))
+        .collect();
+    pad.push(node(11, "Button", "Call"));
+    let phone = ScriptedPhone::new([("com.dialer/.Pad", pad)]);
+    let model = MockModel::new(["type \"104\"\nsay \"Ready.\""]);
+    run_on(&phone, &model, &mut on_phone(), "write 104").await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["tap 100 200", "tap 100 100", "tap 100 500"]
+    );
+}

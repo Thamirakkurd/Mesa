@@ -6,7 +6,7 @@
 
 use super::assistant_models::PreparedPlanner;
 use crate::assistant::control::{Part, Sentence};
-use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels};
+use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels, REPLACES};
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, AssistantLifecycleState, SETTINGS_KEY};
 use mesa_core::assistant::flow;
@@ -1090,7 +1090,7 @@ impl super::Session {
         let task = if (replacement.is_some() || barge_in) && !self.assistant.last_task.is_empty() {
             let earlier: String = self.assistant.last_task.chars().take(400).collect();
             // The new wish comes first: small models follow what they read first.
-            format!("{redirect_text}\nThis replaces the earlier wish: {earlier}")
+            format!("{redirect_text}{REPLACES}{earlier}")
         } else {
             text.clone()
         };

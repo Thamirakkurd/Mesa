@@ -147,6 +147,8 @@ impl PlannerState {
             return;
         };
         let can_act = idle.mode != AssistantMode::Guide;
+        let meant = self.spelled_out(words);
+        let words = meant.as_deref().unwrap_or(words);
         let earlier = self.earlier_for(words);
         let prefix = compact::screen_prefix(&screen, &earlier);
         let prompt = on_phone_prompt(can_act, &screen, &earlier, words, "");

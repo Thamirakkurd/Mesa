@@ -890,6 +890,57 @@ pub fn is_question(task: &str) -> bool {
     }
 }
 
+/// What a task wants on or off, in its own words: "do not disturb".
+pub fn turned(task: &str) -> Option<String> {
+    const OTHER: [&str; 24] = [
+        "turn",
+        "switch",
+        "put",
+        "set",
+        "keep",
+        "leave",
+        "make",
+        "enable",
+        "activate",
+        "disable",
+        "deactivate",
+        "on",
+        "off",
+        "the",
+        "my",
+        "it",
+        "that",
+        "this",
+        "again",
+        "now",
+        "please",
+        "back",
+        "then",
+        "phone",
+    ];
+    wanted_state(task)?;
+    let named: Vec<String> = without_politeness(task)
+        .into_iter()
+        .filter(|word| !OTHER.contains(&word.as_str()))
+        .collect();
+    (!named.is_empty() && named.len() < 5).then(|| named.join(" "))
+}
+
+/// "Turn it off again" with the name of what was turned on before. Nothing that Mesa knows
+/// about switches fits "it".
+pub fn spelled_out(task: &str, earlier: &str) -> Option<String> {
+    let wanted = wanted_state(task)?;
+    let said = words(task);
+    let points = said
+        .iter()
+        .any(|word| ["it", "that"].contains(&word.as_str()));
+    if !points || turned(task).is_some() {
+        return None;
+    }
+    let name = turned(earlier)?;
+    Some(format!("turn {} {name}", if wanted { "on" } else { "off" }))
+}
+
 /// Whether the task only makes sense together with the one before it, as in "turn it
 /// off again". Small models follow whatever they are shown, so an earlier task they do
 /// not need only leads them astray.
@@ -1333,7 +1384,7 @@ pub fn would_undo(task: &str, element: &ElementNode) -> bool {
     if is_switch(&element.role) {
         return is_set(task, &label, element.checked);
     }
-    let offered = offer(&label, task).map(|(_, on)| on);
+    let offered = bare_offer(&label).or_else(|| offer(&label, task).map(|(_, on)| on));
     offered.is_some() && offered == wanted_state(task).map(|on| !on)
 }
 
@@ -1371,6 +1422,37 @@ fn offer(label: &str, task: &str) -> Option<(String, bool)> {
     };
     let known = squeeze(&name.concat());
     (known.len() > 3 && squeeze(task).contains(&known)).then(|| (name.join(" "), on))
+}
+
+/// What a button such as "Turn on now" offers. It does not say what it is about: the page
+/// it is on does.
+fn bare_offer(label: &str) -> Option<bool> {
+    let label = words(label);
+    let label: Vec<&str> = label.iter().map(String::as_str).collect();
+    let label = label.strip_suffix(&["now"]).unwrap_or(&label);
+    match label {
+        ["turn" | "switch", "on"] | ["enable" | "activate"] => Some(true),
+        ["turn" | "switch", "off"] | ["disable" | "deactivate"] => Some(false),
+        _ => None,
+    }
+}
+
+/// The page that is about what the task wants on or off, and has one button for it: its
+/// title, the button and what the button offers.
+fn offered_here<'a>(wish: &str, screen: &'a CompactScreen) -> Option<(&'a Named, &'a Named, bool)> {
+    let wish = squeeze(wish);
+    let titled = |item: &&Named| {
+        let title = squeeze(title(item));
+        title.len() > 3 && wish.contains(&title)
+    };
+    let page = screen.items.iter().take(4).find(titled)?;
+    let mut offers = screen
+        .items
+        .iter()
+        .filter(|item| item.enabled)
+        .filter_map(|item| bare_offer(&item.name).map(|on| (item, on)));
+    let (button, on) = offers.next()?;
+    offers.next().is_none().then_some((page, button, on))
 }
 
 /// The numbers in a text: "7:19 AM" has 7 and 19.
@@ -1477,6 +1559,8 @@ pub enum SwitchCheck<'a> {
     Fine,
     /// The user named this switch, and it is still the wrong way round.
     Wrong(&'a Named),
+    /// The page is about it, and this button still offers to do it.
+    Offered { page: &'a Named, button: &'a Named },
     /// No switch on this page has the name the user gave.
     Missing,
 }
@@ -1531,6 +1615,58 @@ pub fn is_box_called(names: &[&str], field: &ElementNode) -> bool {
     field.is_text_input() && label.iter().any(|word| names.contains(&word.as_str()))
 }
 
+/// The text box in a form that a text with one of these names belongs into. Contacts shows
+/// only the country in its box for the phone number, and says what it is for below it.
+pub fn box_called<'a>(names: &[&str], elements: &'a [ElementNode]) -> Option<&'a ElementNode> {
+    let boxes = || {
+        elements
+            .iter()
+            .enumerate()
+            .filter(|(_, el)| el.is_text_input())
+    };
+    let country = |field: &ElementNode| {
+        let code = field.text.trim().strip_prefix('+');
+        names.contains(&"phone")
+            && code.is_some_and(|code| {
+                (1..4).contains(&code.len()) && code.chars().all(|c| c.is_ascii_digit())
+            })
+    };
+    let below = |at: usize| {
+        let labels = elements[at + 1..]
+            .iter()
+            .take_while(|el| !el.is_text_input());
+        labels.map(spoken_label).any(|label| {
+            let first = words(&label).into_iter().next().unwrap_or_default();
+            names.contains(&first.as_str())
+        })
+    };
+    let found = boxes().find(|(_, field)| is_box_called(names, field));
+    let found = found.or_else(|| boxes().find(|(_, field)| country(field)));
+    let found = found.or_else(|| {
+        boxes().find(|(at, field)| spoken_label(field).trim().is_empty() && below(*at))
+    });
+    found.map(|(_, field)| field)
+}
+
+/// The keys to press for a number on a page that has keys instead of a text box, such as a
+/// timer or a dial pad.
+pub fn keys_for<'a>(text: &str, elements: &'a [ElementNode]) -> Option<Vec<&'a ElementNode>> {
+    let key = |wanted: char| {
+        elements.iter().find(|el| {
+            let label = spoken_label(el);
+            let mut name = label.split([',', ' ']).next().unwrap_or_default().chars();
+            el.enabled && el.clickable && name.next() == Some(wanted) && name.next().is_none()
+        })
+    };
+    let pad = ('0'..='9').all(|digit| key(digit).is_some());
+    let typed: Vec<char> = text.chars().filter(|c| !" -()".contains(*c)).collect();
+    let number = typed.iter().any(char::is_ascii_digit) && typed.len() <= 20;
+    if !pad || !number || elements.iter().any(|el| el.password) {
+        return None;
+    }
+    typed.into_iter().map(key).collect()
+}
+
 /// Whether an answer repeats a number out of the fixed examples. Small models do that
 /// when the screen does not hold what they look for.
 pub fn repeats_example(answer: &str) -> bool {
@@ -1552,7 +1688,11 @@ pub fn check_switch<'a>(task: &str, screen: &'a CompactScreen) -> SwitchCheck<'a
         return SwitchCheck::Fine;
     };
     match named_switches(task, screen)[..] {
-        [] => SwitchCheck::Missing,
+        [] => match offered_here(task, screen) {
+            Some((page, button, on)) if on == wanted => SwitchCheck::Offered { page, button },
+            Some(_) => SwitchCheck::Fine,
+            None => SwitchCheck::Missing,
+        },
         [only] if only.enabled && only.on == Some(!wanted) => SwitchCheck::Wrong(only),
         _ => SwitchCheck::Fine,
     }
@@ -1719,7 +1859,11 @@ pub fn reached(
                 .items
                 .iter()
                 .filter_map(|item| offer(&item.name, &wish))
-                .find_map(|(name, offered)| (offered != on).then_some(name))?,
+                .find_map(|(name, offered)| (offered != on).then_some(name))
+                .or_else(|| {
+                    let (page, _, offered) = offered_here(&wish, screen)?;
+                    (offered != on).then(|| title(page).to_owned())
+                })?,
             _ => return None,
         };
         let state = if on { "on" } else { "off" };
@@ -1872,10 +2016,14 @@ fn is_set(task: &str, name: &str, on: bool) -> bool {
     if wanted_state(task) != Some(on) {
         return false;
     }
+    const NAMELESS: [&str; 14] = [
+        "turn", "switch", "put", "set", "keep", "leave", "make", "you", "until", "the", "off",
+        "for", "now", "and",
+    ];
     let task = words(task);
     words(name)
         .iter()
-        .any(|word| word.len() > 2 && task.contains(word))
+        .any(|word| word.len() > 2 && !NAMELESS.contains(&word.as_str()) && task.contains(word))
 }
 
 #[cfg(test)]

@@ -34,6 +34,11 @@ const CONTENT_TIMEOUT: Duration = Duration::from_millis(2500);
 /// Pause between two looks while waiting for it.
 const CONTENT_PAUSE: Duration = Duration::from_millis(100);
 
+/// What the session puts between a new wish and the one it interrupts.
+pub const REPLACES: &str = "\nThis replaces the earlier wish: ";
+/// What is remembered about a task that did not get to its end.
+const NOT_FINISHED: &str = "Not finished.";
+
 /// Run one task: one or more model turns, until it is done or needs the user.
 ///
 /// With no task in the context this makes **zero** model calls and returns
@@ -53,6 +58,17 @@ pub async fn run_planner(
     let Some(task) = ctx.task.map(str::trim).filter(|task| !task.is_empty()) else {
         return RunOutcome::Listening(finish(status, "Listening"));
     };
+    // What it interrupts is over. Mixed into the new wish, "delete that alarm" kept a timer
+    // from being set at once.
+    let (task, replaced) = match task.split_once(REPLACES) {
+        Some((task, earlier)) if state.on_phone() => (task.trim(), Some(earlier.trim())),
+        _ => (task, None),
+    };
+    if let Some(earlier) = replaced {
+        state.record_exchange(earlier, NOT_FINISHED);
+    }
+    let meant = state.spelled_out(task);
+    let task = meant.as_deref().unwrap_or(task);
     let mut run = Run {
         task: task.to_owned(),
         goal: memory::normalize_goal_template(task),
@@ -84,6 +100,10 @@ pub async fn run_planner(
     log::info!("assistant: task took {}", state.timing);
     if matches!(end, End::Done) {
         run.remember(state).await;
+    }
+    if matches!(end, End::Stopped(_) | End::Error(_)) {
+        // "Now turn it off" is about this task, however it ended.
+        state.record_exchange(&run.task, NOT_FINISHED);
     }
     match end {
         End::Done => RunOutcome::Listening(finish(status, "Done")),

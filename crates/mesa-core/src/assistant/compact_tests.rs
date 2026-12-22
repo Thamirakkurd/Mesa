@@ -270,6 +270,7 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
         let screen = compact_screen("com.android.settings/.Network", nodes, 1080, 2400);
         match check_switch(task, &screen) {
             SwitchCheck::Wrong(item) => Some(item.name.clone()),
+            SwitchCheck::Offered { .. } => Some("offered".to_owned()),
             SwitchCheck::Missing => Some("missing".to_owned()),
             SwitchCheck::Fine => None,
         }
@@ -1175,4 +1176,114 @@ fn an_empty_search_box_shows_no_results() {
         node(2, "Button", "Erbil Citadel, 4.6 stars", 500, 900),
     ];
     assert!(said(&found).is_some());
+}
+
+#[test]
+fn it_is_spelled_out_for_switches() {
+    let said = |task, earlier| spelled_out(task, earlier);
+    assert_eq!(
+        said("turn it off again", "turn on do not disturb").as_deref(),
+        Some("turn off do not disturb")
+    );
+    assert_eq!(
+        said("now turn it off", "please turn on airplane mode").as_deref(),
+        Some("turn off airplane mode")
+    );
+    assert_eq!(
+        said("turn that on", "switch the wifi off").as_deref(),
+        Some("turn on wifi")
+    );
+    assert_eq!(said("turn it off again", "open youtube"), None);
+    assert_eq!(
+        said("turn off the wifi", "turn on bluetooth"),
+        None,
+        "it says what"
+    );
+    assert_eq!(said("open it again", "turn on bluetooth"), None);
+    // What it becomes still means the same.
+    assert_eq!(wanted_state("turn off do not disturb"), Some(false));
+    assert!(!is_question("turn off do not disturb"));
+}
+
+#[test]
+fn a_page_with_a_button_instead_of_a_switch() {
+    let page = |button: &str| {
+        let nodes = [
+            node(1, "TextView", "Do Not Disturb", 400, 200),
+            node(2, "ImageButton", "Navigate up", 80, 200),
+            node(3, "Button", button, 500, 600),
+            node(4, "TextView", "Notification filters", 500, 800),
+        ];
+        compact_screen("com.android.settings/.Modes", &nodes, 1080, 2400)
+    };
+    let (off, on) = (page("Turn on now"), page("Turn off"));
+    let turn_on = "turn on do not disturb";
+    let turn_off = "turn off do not disturb";
+    let press = ["Ran tap \"Turn on now\".".to_owned()];
+    assert_eq!(
+        reached(turn_on, &on, Some("Turn on now"), &press).as_deref(),
+        Some("Do Not Disturb is on.")
+    );
+    assert_eq!(
+        reached(turn_off, &off, Some("Do Not Disturb"), &press).as_deref(),
+        Some("Do Not Disturb is off.")
+    );
+    assert_eq!(reached(turn_on, &off, Some("Do Not Disturb"), &press), None);
+    assert!(matches!(
+        check_switch(turn_on, &off),
+        SwitchCheck::Offered { button, .. } if button.index == 3
+    ));
+    assert_eq!(check_switch(turn_on, &on), SwitchCheck::Fine);
+    assert_eq!(
+        check_switch("turn on bluetooth", &off),
+        SwitchCheck::Missing
+    );
+    let button = node(3, "Button", "Turn off", 500, 600);
+    assert!(would_undo(turn_on, &button));
+    assert!(!would_undo(turn_off, &button));
+    assert!(!would_undo("make it louder", &button));
+}
+
+#[test]
+fn a_choice_that_only_shares_small_words_is_not_the_answer() {
+    assert!(!is_set("turn on dark theme", "Until you turn off", true));
+    assert!(is_set("turn on dark theme", "Dark theme", true));
+}
+
+#[test]
+fn a_phone_number_finds_its_box() {
+    let names = box_names("07501234567").unwrap();
+    let mut code = node(4, "EditText", "+1", 500, 800);
+    code.resource_id = "com.google.contacts:id/value".to_owned();
+    let form = [
+        node(1, "EditText", "Sara", 500, 300),
+        node(2, "EditText", "Last name", 500, 450),
+        node(3, "EditText", "Company", 500, 600),
+        code,
+        node(5, "TextView", "Phone (Mobile)", 500, 900),
+        node(6, "EditText", "Notes", 500, 1100),
+    ];
+    assert_eq!(box_called(names, &form).map(|el| el.index), Some(4));
+    assert_eq!(box_called(names, &form[..3]).map(|el| el.index), None);
+    // A box without any words of its own, with its name below.
+    let mut bare = form.clone();
+    bare[3].text.clear();
+    bare[3].resource_id.clear();
+    assert_eq!(box_called(names, &bare).map(|el| el.index), Some(4));
+}
+
+#[test]
+fn numbers_are_pressed_on_a_pad() {
+    let mut pad: Vec<ElementNode> = (0..10u32)
+        .map(|digit| node(digit + 1, "Button", &digit.to_string(), 100, 100))
+        .collect();
+    pad[2].text = "2, ABC".to_owned();
+    let keys = |text: &str, pad: &[ElementNode]| {
+        keys_for(text, pad).map(|keys| keys.iter().map(|key| key.index).collect::<Vec<_>>())
+    };
+    assert_eq!(keys("0 20", &pad), Some(vec![1, 3, 1]));
+    assert_eq!(keys("5 minutes", &pad), None);
+    assert_eq!(keys("5", &pad[..9]), None, "a list of hours is not a pad");
+    pad[0].password = true;
+    assert_eq!(keys("5", &pad), None, "never a secret");
 }

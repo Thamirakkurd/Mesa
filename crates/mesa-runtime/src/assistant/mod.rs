@@ -29,7 +29,7 @@ pub use device::PilotPlannerDevice;
 pub use frame_ring::{FrameRing, ScreenFrame};
 pub use planner::{
     run_planner, PlannerContext, PlannerEvent, PlannerState, RunOutcome, GUIDE_MODE_REFUSAL,
-    LISTENING_FALLBACK, SETTLE_TIMEOUT, WALL_CAP,
+    LISTENING_FALLBACK, REPLACES, SETTLE_TIMEOUT, WALL_CAP,
 };
 #[cfg(test)]
 mod mod_tests;
