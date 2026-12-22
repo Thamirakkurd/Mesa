@@ -24,6 +24,8 @@ pub struct UiElement {
     /// Whether it can be on or off, such as a switch.
     pub checkable: bool,
     pub checked: bool,
+    /// Whether it is the current one, such as the open tab.
+    pub selected: bool,
     pub focused: bool,
     /// Android `password="true"`: the field masks its contents.
     pub password: bool,
@@ -305,6 +307,7 @@ fn parse_node(body: &str) -> UiElement {
             "enabled" => element.enabled = value == "true",
             "checkable" => element.checkable = value == "true",
             "checked" => element.checked = value == "true",
+            "selected" => element.selected = value == "true",
             "focused" => element.focused = value == "true",
             "password" => element.password = value == "true",
             "bounds" => element.bounds = parse_bounds(&value).unwrap_or_default(),

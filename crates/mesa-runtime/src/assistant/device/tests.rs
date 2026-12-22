@@ -215,6 +215,7 @@ fn element(class_name: &str, text: &str) -> UiElement {
         enabled: true,
         checkable: false,
         checked: false,
+        selected: false,
         focused: false,
         password: false,
         bounds: (0, 0, 100, 100),

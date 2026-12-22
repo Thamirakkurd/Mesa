@@ -286,3 +286,58 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
     switch.checked = true;
     assert_eq!(wrong("turn on airplane mode", &[switch, other]), None);
 }
+
+#[test]
+fn one_step_can_be_the_whole_task() {
+    for (task, step, expected) in [
+        ("Open the clock app.", "open clock", true),
+        ("please go back", "key BACK", true),
+        ("go to the home screen", "key HOME", true),
+        ("scroll down", "scroll 540 1680 0 1080", true),
+        ("open clock and go to the timer", "open clock", false),
+        ("open settings, dark theme", "open settings", false),
+        ("open the chat with Omar", "tap 540 300", false),
+        (
+            "scroll until you see the price",
+            "scroll 540 1680 0 1080",
+            false,
+        ),
+        ("find a recipe", "open youtube", false),
+    ] {
+        assert_eq!(was_everything(task, step), expected, "{task}");
+    }
+}
+
+#[test]
+fn a_new_page_is_told_from_the_same_page() {
+    let screen = |app: &str, names: &[&str]| {
+        let nodes: Vec<ElementNode> = (1..)
+            .zip(names)
+            .map(|(index, name)| node(index, "Button", name, 540, 200 * index as i32))
+            .collect();
+        compact_screen(app, &nodes, 1080, 2400)
+    };
+    let chat = screen("com.chat/.A", &["Back", "Omar", "Message", "Send"]);
+    let sent = screen(
+        "com.chat/.A",
+        &["Back", "Omar", "On my way", "Message", "Send"],
+    );
+    let list = screen("com.chat/.A", &["Search", "Layla", "Omar"]);
+    let other = screen("com.shop/.A", &["Back", "Omar", "Message", "Send"]);
+    assert!(same_page(&chat, &sent));
+    assert!(!same_page(&list, &chat));
+    assert!(!same_page(&chat, &other));
+    assert_eq!(
+        numbers("7:19 AM, 81% used").collect::<Vec<_>>(),
+        ["7", "19", "81"]
+    );
+}
+
+#[test]
+fn the_open_tab_is_marked_and_plain_hyphens_are_used() {
+    let mut tab = node(1, "FrameLayout", "Wi\u{2011}Fi", 540, 2300);
+    tab.selected = true;
+    let screen = compact_screen("a/.B", &[tab], 1080, 2400);
+    assert_eq!(screen.text, "Screen: a\n- Wi-Fi [selected]\n");
+    assert!(screen.find("Wi-Fi").is_some());
+}

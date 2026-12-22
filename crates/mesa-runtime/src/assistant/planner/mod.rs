@@ -18,7 +18,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -381,6 +381,12 @@ pub struct PlannerState {
     ahead: ahead::Ahead,
     /// Where the time of the last task went, in words.
     pub timing: String,
+    /// Every number that was on the screen during this task.
+    numbers: HashSet<String>,
+    /// The model saw a picture in this task, so it may know more than the list says.
+    pictured: bool,
+    /// An answer of this task was already questioned.
+    doubted: bool,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
 }
@@ -415,6 +421,9 @@ impl PlannerState {
         self.current_goal = (String::new(), Vec::new());
         self.current_screen = (String::new(), String::new());
         self.learned.clear();
+        self.numbers.clear();
+        self.pictured = false;
+        self.doubted = false;
         self.budget.new_turn();
     }
 
@@ -470,10 +479,30 @@ impl PlannerState {
 
     /// Take in a fresh reading of the screen.
     fn see(&mut self, activity: &str, elements: Vec<ElementNode>) {
+        if self.on_phone() {
+            let labels = elements.iter().flat_map(|el| [&el.text, &el.content_desc]);
+            let numbers = labels.flat_map(|label| compact::numbers(label));
+            self.numbers.extend(numbers.map(str::to_owned));
+        }
         self.grounder.update(activity, elements);
         let package = memory::extract_package(activity);
         let signature = memory::screen_signature(&package, self.grounder.elements());
         self.current_screen = (package, signature);
+    }
+
+    /// A number in this answer that the model cannot have read anywhere. Small models
+    /// make up versions and prices when they do not find them.
+    fn invented(&self, answer: &str, task: &str) -> Option<String> {
+        if !self.on_phone() || self.pictured {
+            return None;
+        }
+        let earlier = self.earlier();
+        compact::numbers(answer)
+            .find(|number| {
+                let known = |text: &str| compact::numbers(text).any(|other| other == *number);
+                !self.numbers.contains(*number) && !known(task) && !known(&earlier)
+            })
+            .map(str::to_owned)
     }
 
     /// The last exchange in one line, for follow-ups such as "the next one".

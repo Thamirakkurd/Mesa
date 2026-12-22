@@ -60,6 +60,8 @@ pub(super) struct Batch {
     moved: bool,
     /// The items the model saw. Its numbers only ever refer to these.
     seen: Vec<ElementNode>,
+    /// The page the model saw.
+    page: compact::CompactScreen,
 }
 
 /// Run commands that a live model wrote, and report what happened in words.
@@ -136,6 +138,7 @@ impl Batch {
         on_event: Sink<'_>,
     ) -> TurnResult {
         self.seen = state.grounder.elements().to_vec();
+        self.page = state.compact(ctx);
         while let Some(line) = lines.recv().await {
             if ctx.cancel.is_cancelled() {
                 break;
@@ -223,12 +226,7 @@ impl Batch {
                 on_event(PlannerEvent::Say(text));
                 None
             }
-            AssistantCmd::Done { summary } => {
-                if let Some(reason) = self.not_yet(ctx, state).await {
-                    return Some(self.replan(reason, on_event));
-                }
-                self.done(summary, on_event)
-            }
+            AssistantCmd::Done { summary } => self.claim(ctx, state, summary, on_event).await,
             AssistantCmd::Inspect { x, y, w, h } => {
                 state.pending_zoom = Some((x, y, w, h));
                 self.done
@@ -329,21 +327,43 @@ impl Batch {
         on_event(PlannerEvent::Notice(format!("{line:?}: {err}")));
     }
 
-    /// Small models like to report "Airplane mode is on" without having touched it. If
-    /// its switch is on the screen, that is easy to check.
-    async fn not_yet(
+    /// The model says that the task is finished. Small models say so too easily, so
+    /// whatever can be checked is checked.
+    async fn claim(
         &mut self,
         ctx: &PlannerContext<'_>,
         state: &mut PlannerState,
-    ) -> Option<String> {
-        if ctx.mode != AssistantMode::Act {
-            return None;
+        summary: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        if self.acted {
+            let fresh = !self.moved || self.refresh(ctx, state).await;
+            let page = state.compact(ctx);
+            if state.on_phone() && !(fresh && compact::same_page(&self.page, &page)) {
+                // Written before the model saw this page, so it was a guess.
+                return Some(self.finish());
+            }
         }
-        self.refresh_if_moved(ctx, state).await;
-        let screen = state.compact(ctx);
-        let switch = compact::still_wrong(&self.task, &screen)?;
-        let now = if switch.on == Some(true) { "on" } else { "off" };
-        Some(format!("Not done yet: {} is still {now}.", switch.name))
+        if ctx.mode == AssistantMode::Act {
+            let page = state.compact(ctx);
+            if let Some(switch) = compact::still_wrong(&self.task, &page) {
+                let now = if switch.on == Some(true) { "on" } else { "off" };
+                let reason = format!("Not done yet: {} is still {now}.", switch.name);
+                return Some(self.replan(reason, on_event));
+            }
+        }
+        match state.invented(&summary, &self.task) {
+            Some(number) if !state.doubted => {
+                state.doubted = true;
+                let reason = format!("{number} was not on the screen. Look for the answer.");
+                Some(self.replan(reason, on_event))
+            }
+            Some(_) => self.done(
+                format!("{summary} (I did not see this on the screen.)"),
+                on_event,
+            ),
+            None => self.done(summary, on_event),
+        }
     }
 
     fn done(&mut self, summary: String, on_event: Sink<'_>) -> Option<TurnResult> {
@@ -546,10 +566,8 @@ impl Batch {
             }
             tokio::time::sleep(FIND_PAUSE).await;
         }
-        state
-            .grounder
-            .by_target(label)
-            .ok_or_else(|| format!("Could not find {label:?} on screen"))
+        // A similar name is not good enough: it may belong to something else entirely.
+        Err(format!("Could not find {label:?} on screen"))
     }
 
     async fn refresh_if_moved(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {
@@ -558,12 +576,15 @@ impl Batch {
         }
     }
 
-    async fn refresh(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {
+    /// Read the screen again. `false` if it shows nothing yet.
+    async fn refresh(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) -> bool {
         let (activity, elements) = ctx.device.read_activity_and_elements().await;
+        let readable = !elements.is_empty();
         // An empty reading means a screen in transition, not an empty screen.
-        if !elements.is_empty() {
+        if readable {
             state.see(&activity, elements);
         }
+        readable
     }
 
     /// Wait for the step to show, and remember it if it did.

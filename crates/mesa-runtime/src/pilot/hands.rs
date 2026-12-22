@@ -292,6 +292,8 @@ struct RawNode {
     #[serde(default)]
     ch: bool,
     #[serde(default)]
+    se: bool,
+    #[serde(default)]
     fc: bool,
     #[serde(default)]
     pw: bool,
@@ -320,6 +322,7 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
             enabled: node.en,
             checkable: node.ck,
             checked: node.ch,
+            selected: node.se,
             focused: node.fc,
             password: node.pw,
             bounds: (node.b[0], node.b[1], node.b[2], node.b[3]),

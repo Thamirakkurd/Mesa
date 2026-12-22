@@ -1294,6 +1294,75 @@ async fn a_false_done_is_caught_by_the_switch() {
     );
 }
 
+/// The model writes "open settings" and "done" at once, before it has seen the settings.
+#[tokio::test]
+async fn a_claim_about_an_unseen_page_does_not_count() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        (
+            "com.android.settings/.Settings",
+            vec![node(1, "TextView", "About phone, Android 16")],
+        ),
+    ]);
+    let model = MockModel::new([
+        "open settings\ndone \"Android version is 13.\"",
+        "done \"It is Android 13.\"",
+        "done \"It is Android 16.\"",
+    ]);
+    let task = "open settings and show me the android version";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    let done: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event, PlannerEvent::Done(_)))
+        .collect();
+    assert_eq!(done, [&PlannerEvent::Done("It is Android 16.".to_owned())]);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[2].contains("13 was not on the screen"),
+        "{}",
+        prompts[2]
+    );
+}
+
+/// Nobody asks whether "open the clock" is finished once the clock is open.
+#[tokio::test]
+async fn a_task_of_one_step_takes_one_question() {
+    for reply in ["open clock", "open clock\ndone \"The clock is open.\""] {
+        let phone = ScriptedPhone::new([
+            (OWN_SHEET, Vec::new()),
+            ("com.clock/.Main", vec![node(1, "Button", "Alarm")]),
+        ]);
+        let model = MockModel::new([reply]);
+        let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "open the clock app").await;
+        assert_eq!(outcome.status().label, "Done");
+        assert_eq!(model.prompts.lock().unwrap().len(), 1);
+    }
+}
+
+/// Scrolling again is progress as long as the page moves.
+#[tokio::test]
+async fn the_same_step_on_a_moving_page_is_not_a_loop() {
+    let page = |name: &str| ("a/.List", vec![node(1, "TextView", name)]);
+    let phone = ScriptedPhone::new([
+        page("Adam"),
+        page("Bilal"),
+        page("Dana"),
+        page("Omar"),
+        page("Peter"),
+    ]);
+    let model = MockModel::new([
+        "scroll down",
+        "scroll down",
+        "scroll down",
+        "scroll down",
+        "done \"Here is Peter.\"",
+    ]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "show me peter").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(phone.executed.lock().unwrap().len(), 4);
+}
+
 #[tokio::test]
 async fn buttons_and_spoken_numbers_need_no_model() {
     let phone = ScriptedPhone::new([(

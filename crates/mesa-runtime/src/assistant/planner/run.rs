@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use mesa_core::assistant::{memory, ActionEdge, ElementNode};
+use mesa_core::assistant::{compact, memory, ActionEdge, ElementNode};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 
@@ -54,6 +54,7 @@ pub async fn run_planner(
         replayed: HashSet::new(),
         questions: 0,
         looking: Duration::ZERO,
+        pages: Default::default(),
     };
     state.current_goal.clone_from(&run.goal);
     let mut first_step = None;
@@ -178,6 +179,8 @@ struct Run {
     questions: u32,
     /// Time spent reading the screen.
     looking: Duration,
+    /// The page of the newest question, and of the one before.
+    pages: [String; 2],
 }
 
 impl Run {
@@ -341,6 +344,9 @@ impl Run {
 
         let asked = Instant::now();
         self.questions += 1;
+        state.pictured |= had_picture;
+        self.pages.swap(0, 1);
+        self.pages[0] = state.compact(ctx).text;
         let retry = picture.clone();
         let early = match &picture {
             None => state.ahead.take_reply(&prompt.user),
@@ -648,6 +654,12 @@ impl Run {
             }
             TurnResult::Denied => Turn::End(denied(state, on_event)),
             TurnResult::Continue { completed, issues } => {
+                if let ([step], [_]) = (&batch.lines[..], &completed[..]) {
+                    if self.questions == 1 && compact::was_everything(&self.task, step) {
+                        state.record_exchange(&self.task, &completed[0]);
+                        return Turn::End(End::Done);
+                    }
+                }
                 if let Some(stuck) = self.repeated(state, &batch.lines) {
                     return Turn::End(stuck);
                 }
@@ -672,7 +684,8 @@ impl Run {
         if key.is_empty() {
             return None;
         }
-        state.streak = if key == state.last_turn {
+        // The same step on a page that moved on, such as scrolling, is progress.
+        state.streak = if key == state.last_turn && self.pages[0] == self.pages[1] {
             state.streak + 1
         } else {
             0
@@ -681,7 +694,11 @@ impl Run {
         // `streak` counts repeats of an earlier turn, so add the first one.
         let identical = state.streak + 1;
         if identical >= STREAK_STOP {
-            return Some(End::Stopped("stuck repeating the same action".to_owned()));
+            let reason = match self.done_so_far().as_str() {
+                "" => "Stuck repeating the same action.".to_owned(),
+                done => format!("I do not know how to go on. {done}"),
+            };
+            return Some(End::Stopped(reason));
         }
         if identical >= STREAK_WARN {
             self.feedback

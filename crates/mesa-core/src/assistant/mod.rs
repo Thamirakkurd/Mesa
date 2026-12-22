@@ -51,6 +51,8 @@ pub struct ElementNode {
     pub password: bool,
     /// Whether a switch, checkbox or radio button is on.
     pub checked: bool,
+    /// Whether it is the current one, such as the open tab.
+    pub selected: bool,
     pub scrollable: bool,
     pub cx: i32,
     pub cy: i32,

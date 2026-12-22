@@ -133,6 +133,10 @@ public final class ScreenState {
                 Rect area = new Rect(bounds);
                 AccessibilityNodeInfo root = win.getRoot();
                 if (root == null) {
+                    if (front) {
+                        // It is still opening. What is behind it is not on the screen.
+                        modal = area;
+                    }
                     continue;
                 }
                 CharSequence owner = root.getPackageName();
@@ -143,9 +147,10 @@ public final class ScreenState {
                 }
                 if (front) {
                     modal = area;
-                    if (owner != null) {
-                        pkg = owner.toString();
-                    }
+                }
+                // The topmost app comes first. Its name goes with its controls.
+                if (owner != null && (front || (pkg.isEmpty() && !floating))) {
+                    pkg = owner.toString();
                 }
                 collect(root, bounds, nodes, 0);
             }
@@ -205,6 +210,7 @@ public final class ScreenState {
             flag(obj, "fo", node.isFocusable() || editable);
             flag(obj, "ck", node.isCheckable());
             flag(obj, "ch", node.isChecked());
+            flag(obj, "se", node.isSelected());
             flag(obj, "fc", focused);
             flag(obj, "pw", node.isPassword());
             obj.put("en", node.isEnabled());

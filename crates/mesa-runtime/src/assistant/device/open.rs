@@ -31,10 +31,14 @@ impl PilotPlannerDevice {
         }
         if let Some(intent) = intents::resolve_open_intent(target) {
             let intent = intent?;
-            return self.start(&intent.action, intent.data.as_deref()).await;
+            return self
+                .start_and_wait(&intent.action, intent.data.as_deref())
+                .await;
         }
         if apps::looks_like_url(target) {
-            return self.start("android.intent.action.VIEW", Some(target)).await;
+            return self
+                .start_and_wait("android.intent.action.VIEW", Some(target))
+                .await;
         }
         // Android knows the names under the icons, so its answer comes first.
         let named = self.resolve_app_on_host(target).await;
@@ -47,7 +51,7 @@ impl PilotPlannerDevice {
             None if apps::looks_like_site(target) => {
                 let address = format!("https://{target}");
                 return self
-                    .start("android.intent.action.VIEW", Some(&address))
+                    .start_and_wait("android.intent.action.VIEW", Some(&address))
                     .await;
             }
             None if direct.is_some() => apps::known_app_package(target)
@@ -105,6 +109,26 @@ impl PilotPlannerDevice {
         }
         self.run_checked(&apps::intent_command_on_display(action, data, self.display))
             .await
+    }
+
+    /// Start an intent, and wait until its app has taken over from Mesa or the home
+    /// screen. Which app that will be is not known.
+    async fn start_and_wait(&self, action: &str, data: Option<&str>) -> Result<(), String> {
+        let before = match self.display {
+            None => self.front().await,
+            Some(_) => String::new(),
+        };
+        self.start(action, data).await?;
+        if before.starts_with("com.thamir.mesa") || before.contains("launcher") {
+            let deadline = Instant::now() + OPEN_TIMEOUT;
+            while Instant::now() < deadline && self.pause(Duration::from_millis(60)).await {
+                let front = self.front().await;
+                if !front.is_empty() && front != before {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The package in front.

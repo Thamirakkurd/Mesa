@@ -131,7 +131,12 @@ fn clean(raw: &str, limit: usize) -> String {
             if count >= limit {
                 return out.trim_end().to_owned();
             }
-            out.push(if c == '"' { '\'' } else { c });
+            out.push(match c {
+                '"' | '\u{201C}' | '\u{201D}' | '\u{2018}' | '\u{2019}' => '\'',
+                // A typed name must match, and models only write the plain one.
+                '\u{2010}'..='\u{2015}' => '-',
+                c => c,
+            });
             count += 1;
         }
     }
@@ -273,7 +278,7 @@ pub fn compact_screen(
                 } else {
                     continue;
                 }
-            } else if !element.clickable && !input && !element.scrollable {
+            } else if !element.clickable && !input {
                 // An id alone never describes something the user can see.
                 continue;
             }
@@ -342,6 +347,9 @@ pub fn compact_screen(
         if is_switch(&element.role) {
             out.text
                 .push_str(if element.checked { " [on]" } else { " [off]" });
+        }
+        if element.selected && !is_switch(&element.role) {
+            out.text.push_str(" [selected]");
         }
         if element.focused && input {
             out.text.push_str(" [focused]");
@@ -692,22 +700,61 @@ fn name_rule(screen: &CompactScreen, name: &str) -> String {
     format!("\"\\\"\" {} {rule}", quoted(&name[..end]))
 }
 
-/// How some very common tasks have to begin, as a grammar rule. Small models get
-/// even these wrong now and then, and there is nothing to decide about them.
+/// A task that takes one step, by the kind of that step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OneStep {
+    Back,
+    Home,
+    Scroll,
+    /// Maybe only the beginning of a longer task.
+    Open,
+}
+
+impl OneStep {
+    fn of(words: &[String]) -> Option<Self> {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        Some(match words[..] {
+            ["back"] | ["go" | "step", "back"] => Self::Back,
+            ["home"] | ["go" | "take", .., "home"] | ["go" | "take", .., "home", "screen"]
+                if words.len() < 6 =>
+            {
+                Self::Home
+            }
+            ["scroll", ..] if words.len() < 4 => Self::Scroll,
+            ["open" | "launch", _, ..] => Self::Open,
+            _ => return None,
+        })
+    }
+}
+
+/// Whether this one step was the whole task, so that nobody has to ask the model
+/// whether "go back" is finished after it went back.
+pub fn was_everything(task: &str, step: &str) -> bool {
+    let words = without_politeness(task);
+    let first = step.split_whitespace().next().unwrap_or_default();
+    match OneStep::of(&words) {
+        Some(OneStep::Back) => step.eq_ignore_ascii_case("key back"),
+        Some(OneStep::Home) => step.eq_ignore_ascii_case("key home"),
+        Some(OneStep::Scroll) => first == "scroll",
+        Some(OneStep::Open) => {
+            let more = |word: &String| ["and", "then", "to", "in"].contains(&word.as_str());
+            first == "open" && words.len() < 6 && !task.contains(',') && !words.iter().any(more)
+        }
+        None => false,
+    }
+}
+
+/// How such a task has to begin, as a grammar rule. Small models get even these wrong
+/// now and then, and there is nothing to decide about them.
 fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
     let words = without_politeness(task);
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match words[..] {
-        ["back"] | ["go" | "step", "back"] => return Some("\"key back\"".to_owned()),
-        ["home"] | ["go" | "take", .., "home"] | ["go" | "take", .., "home", "screen"]
-            if words.len() < 6 =>
-        {
-            return Some("\"key home\"".to_owned());
-        }
-        ["scroll", ..] if words.len() < 4 => return Some("scroll".to_owned()),
-        ["open" | "launch", ..] => {}
-        _ => return None,
+    match OneStep::of(&words)? {
+        OneStep::Back => return Some("\"key back\"".to_owned()),
+        OneStep::Home => return Some("\"key home\"".to_owned()),
+        OneStep::Scroll => return Some("scroll".to_owned()),
+        OneStep::Open => {}
     }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     // "open the second video" is about the screen, not about an app called that.
     const ON_SCREEN: [&str; 17] = [
         "first", "second", "third", "last", "next", "top", "it", "this", "that", "one", "video",
@@ -786,6 +833,21 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
 /// way the user wants it. Small models often press it anyway.
 pub fn already_set(task: &str, element: &ElementNode) -> bool {
     is_switch(&element.role) && is_set(task, &spoken_label(element), element.checked)
+}
+
+/// The numbers in a text: "7:19 AM" has 7 and 19.
+pub fn numbers(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|digits| !digits.is_empty())
+}
+
+/// Whether two readings show the same page. A page may scroll or gain a line and stay
+/// the same page.
+pub fn same_page(before: &CompactScreen, after: &CompactScreen) -> bool {
+    let title = |screen: &CompactScreen| screen.text.lines().next().map(str::to_owned);
+    let kept = |item: &&Named| after.items.iter().any(|other| other.name == item.name);
+    title(before) == title(after)
+        && before.items.iter().filter(kept).count() * 2 >= before.items.len()
 }
 
 /// Whether the task wants something on or off. `None` if it says neither or both.

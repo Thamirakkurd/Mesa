@@ -297,6 +297,8 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
 /// Android's quick settings tile opens the assistant sheet through this.
 fn install_assistant_opener(mut overlay: Signal<Overlay>) {
     use_hook(move || {
+        // A page that was closed with its sheet open could not say so.
+        bridge::send_body(ClientBody::AssistantSheetOpen(false));
         let callback = Closure::wrap(Box::new(move || -> bool {
             overlay.set(Overlay::Assistant);
             true

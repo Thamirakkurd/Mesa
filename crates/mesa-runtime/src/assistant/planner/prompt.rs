@@ -35,6 +35,7 @@ pub(super) fn describe_screen(
             match compact::is_switch(&element.role) {
                 true if element.checked => " [on]",
                 true => " [off]",
+                false if element.selected => " [selected]",
                 false => "",
             },
             if element.dialog_text.is_empty() {
