@@ -1185,7 +1185,28 @@ pub fn reached(
     if place.eq_ignore_ascii_case("save") && was_saved(&wish, screen, done) {
         return Some("Saved.".to_owned());
     }
+    if was_chosen(&wish, screen, place) {
+        return Some(format!("{place} is selected."));
+    }
     (destination(&wish)? == squeeze(place)).then(|| format!("{place} is open."))
+}
+
+/// Whether this was one choice of several, is selected now, and is where the wish ends:
+/// "set the screen timeout to 5 minutes". Pages with a button to confirm are not done.
+fn was_chosen(wish: &str, screen: &CompactScreen, place: &str) -> bool {
+    const CONFIRM: [&str; 6] = ["ok", "save", "done", "set", "apply", "next"];
+    let (wish, name) = (words(wish), words(place));
+    let is = |item: &&Named| words(title(item)) == name;
+    let choices = || screen.items.iter().filter(|item| item.on.is_some());
+    !name.is_empty()
+        && wish.len() > name.len()
+        && wish.ends_with(&name)
+        && choices().any(|item| item.on == Some(true) && is(&item))
+        && choices().any(|item| item.on == Some(false) && !is(&item))
+        && !screen
+            .items
+            .iter()
+            .any(|item| item.enabled && CONFIRM.contains(&item.name.to_lowercase().as_str()))
 }
 
 fn is_set(task: &str, name: &str, on: bool) -> bool {

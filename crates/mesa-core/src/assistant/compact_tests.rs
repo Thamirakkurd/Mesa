@@ -562,6 +562,41 @@ fn saving_ends_a_task_that_makes_something() {
 }
 
 #[test]
+fn a_choice_that_was_made_ends_the_task() {
+    let page = |confirm: bool| {
+        let times = ["1 minute", "5 minutes", "10 minutes"];
+        let mut nodes: Vec<ElementNode> = (1..)
+            .zip(times)
+            .map(|(index, time)| {
+                let mut option = node(index, "RadioButton", time, 540, 200 * index as i32);
+                option.checked = time == "5 minutes";
+                option
+            })
+            .collect();
+        if confirm {
+            nodes.push(node(9, "Button", "OK", 900, 2000));
+        }
+        compact_screen("com.android.settings/.SubSettings", &nodes, 1080, 2400)
+    };
+    let task = "set the screen timeout to 5 minutes";
+    let chosen = |task: &str, tapped: &str, confirm: bool| {
+        reached(task, &page(confirm), Some(tapped), &[]).is_some()
+    };
+    assert!(chosen(task, "5 minutes", false));
+    assert!(chosen(
+        "open settings and choose 5 minutes",
+        "5 minutes",
+        false
+    ));
+    assert!(!chosen(task, "5 minutes", true), "OK has to be pressed");
+    assert!(!chosen(task, "Screen timeout", false));
+    let other = "set the screen timeout to 10 minutes";
+    assert!(!chosen(other, "10 minutes", false), "it was not selected");
+    let more = "choose 5 minutes and lock the phone";
+    assert!(!chosen(more, "5 minutes", false));
+}
+
+#[test]
 fn signing_in_has_to_be_asked_for() {
     let strays =
         |task: &str, label: &str| strays_to_account(task, &node(1, "Button", label, 540, 300));

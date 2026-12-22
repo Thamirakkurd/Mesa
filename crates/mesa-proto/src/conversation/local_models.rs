@@ -102,7 +102,7 @@ impl LocalModelPreset {
     }
 }
 
-/// Curated chat models of up to about 5 GB, and the extras for some of them.
+/// Curated chat models of up to about 6 GB, and the extras for some of them.
 pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "gemma4-e4b",
@@ -113,6 +113,17 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
         file: "gemma-4-E4B-it-Q4_K_M.gguf",
         sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
         approx_size_mb: 4977,
+        extra_for: "",
+    },
+    LocalModelPreset {
+        id: "nemotron35-e4b",
+        label: "Nemotron 3.5 Bolt E4B Q4_K_M (smart assistant)",
+        note: "Assistant test: 107 of 115 tasks. The largest file here, best with 16 GB of memory.",
+        repo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB",
+        revision: "f42033d1f1cbbb6c01610ee05d33644e7a611f49",
+        file: "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
+        sha256: "813360d24b7a366bd376f6ad479d4064d33c00568a9ca69eee514832f31f6514",
+        approx_size_mb: 6180,
         extra_for: "",
     },
     LocalModelPreset {
