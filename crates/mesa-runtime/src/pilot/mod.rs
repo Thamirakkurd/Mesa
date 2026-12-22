@@ -1220,13 +1220,8 @@ impl PilotService {
     /// Runner failures map through [`Self::map_runner_error`] so tool
     /// results carry the structured `PilotError::render()` text unchanged.
     pub async fn run(&self, call: &PilotCall, command: &str) -> Result<RishOutput, String> {
-        let _guard = self.lock_shell(call).await?;
-        self.ensure_warmed(call).await;
-        call.ensure_live()?;
-        self.runner
-            .run_shell(command, &call.token)
+        self.run_with_timeout(call, command, rish::CAPTURE_TIMEOUT)
             .await
-            .map_err(|err| self.map_runner_error(err))
     }
 
     /// Run one command with an explicit per-call timeout, serialized.
@@ -1237,12 +1232,31 @@ impl PilotService {
         timeout: Duration,
     ) -> Result<RishOutput, String> {
         let _guard = self.lock_shell(call).await?;
+        if let Some(result) = self.run_in_driver(call, command, timeout).await {
+            return result;
+        }
         self.ensure_warmed(call).await;
         call.ensure_live()?;
         self.runner
             .run_shell_timeout(command, timeout, &call.token)
             .await
             .map_err(|err| self.map_runner_error(err))
+    }
+
+    /// Run one command in the driver, which is quicker than Shizuku's shell and does
+    /// not depend on it. `None` when the command still has to run some other way.
+    async fn run_in_driver(
+        &self,
+        call: &PilotCall,
+        command: &str,
+        timeout: Duration,
+    ) -> Option<Result<RishOutput, String>> {
+        match self.driver().shell(command, timeout, &call.token).await {
+            Ok(output) => Some(Ok(output)),
+            Err(_) if call.token.is_cancelled() => Some(Err(rish::CANCELLED.to_owned())),
+            Err(hands::HandsError::NotSent(_)) => None,
+            Err(err) => Some(Err(format!("the command failed: {err}"))),
+        }
     }
 
     /// Run one command with `stdin` bytes piped through, serialized.

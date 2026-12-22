@@ -2,18 +2,25 @@
 
 use std::time::Duration;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{timeout, timeout_at, Instant};
+use tokio_util::sync::CancellationToken;
 
 use crate::assistant::capture::constant_time_eq;
 use crate::pilot::hands::{Frame, HandsError};
+use crate::pilot::rish::RishOutput;
 
 /// Longest wait for an answer. A long swipe takes its own duration on top.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
 /// A driver that connects must introduce itself at once.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+/// Time the driver gets to report a command it had to end.
+const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+/// Largest output accepted from a shell command (the driver keeps 16 MiB of each stream).
+const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 /// Largest screenshot accepted (8 MiB).
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
@@ -94,6 +101,81 @@ impl Channel {
             )),
         }
     }
+
+    /// Run one shell command: a header line, then its output, then its errors.
+    ///
+    /// Cancelling `stop` ends the command, and its answer is still read, so that the
+    /// connection stays usable.
+    pub(super) async fn ask_shell(
+        &mut self,
+        command: &str,
+        limit: Duration,
+        stop: &CancellationToken,
+    ) -> Result<RishOutput, HandsError> {
+        let lost =
+            |err: std::io::Error| HandsError::Unanswered(format!("driver connection lost: {err}"));
+        let encoded = STANDARD.encode(command);
+        self.writer
+            .write_all(format!("RUN {} {encoded}\n", limit.as_millis()).as_bytes())
+            .await
+            .map_err(|err| HandsError::NotSent(format!("driver connection lost: {err}")))?;
+        let mut deadline = Instant::now() + limit + STOP_TIMEOUT;
+        let mut stopping = false;
+        // One read across the stop: it must not lose half a line.
+        let (reader, writer) = (&mut self.reader, &mut self.writer);
+        let mut header = String::new();
+        let length = {
+            let line = reader.read_line(&mut header);
+            tokio::pin!(line);
+            loop {
+                tokio::select! {
+                    read = &mut line => break read.map_err(lost)?,
+                    () = tokio::time::sleep_until(deadline) => {
+                        return Err(HandsError::Unanswered("the driver did not answer".to_owned()));
+                    }
+                    () = stop.cancelled(), if !stopping => {
+                        stopping = true;
+                        deadline = Instant::now() + STOP_TIMEOUT;
+                        writer.write_all(b"STOP\n").await.map_err(lost)?;
+                    }
+                }
+            }
+        };
+        if length == 0 {
+            return Err(HandsError::Unanswered("the driver stopped".to_owned()));
+        }
+        let header = header.trim_end();
+        if let Some(reason) = header.strip_prefix("ERR ") {
+            return Err(HandsError::Refused(reason.to_owned()));
+        }
+        let broken = || HandsError::Unanswered(format!("unexpected driver answer: {header}"));
+        let numbers: Vec<i64> = header
+            .strip_prefix("EXIT ")
+            .ok_or_else(broken)?
+            .split(' ')
+            .map_while(|part| part.parse().ok())
+            .collect();
+        let &[code, output, errors] = numbers.as_slice() else {
+            return Err(broken());
+        };
+        let (output, errors) = (output as usize, errors as usize);
+        if output.saturating_add(errors) > MAX_OUTPUT_BYTES {
+            return Err(broken());
+        }
+        let mut bytes = vec![0; output + errors];
+        match timeout(ANSWER_TIMEOUT, reader.read_exact(&mut bytes)).await {
+            Ok(Ok(_)) => {
+                let stderr = String::from_utf8_lossy(&bytes[output..]).into_owned();
+                bytes.truncate(output);
+                Ok(RishOutput {
+                    code: code as i32,
+                    stdout: bytes,
+                    stderr,
+                })
+            }
+            _ => Err(HandsError::Unanswered("the output was cut off".to_owned())),
+        }
+    }
 }
 
 /// How long the finger is down: `SWIPE x1 y1 x2 y2 <ms> <display>`.
@@ -106,11 +188,12 @@ fn swipe_time(command: &str) -> Duration {
     Duration::from_millis(ms)
 }
 
-/// The driver's three connections.
+/// The driver's connections.
 pub(super) struct Connections {
     pub commands: Channel,
     pub frames: Channel,
     pub events: Channel,
+    pub shell: Channel,
 }
 
 /// Wait for the driver to open its connections.
@@ -123,7 +206,7 @@ pub(super) async fn accept(
     limit: Duration,
 ) -> Result<Connections, String> {
     let deadline = Instant::now() + limit;
-    let (mut commands, mut frames, mut events) = (None, None, None);
+    let (mut commands, mut frames, mut events, mut shell) = (None, None, None, None);
     loop {
         let (stream, _) = timeout_at(deadline, listener.accept())
             .await
@@ -143,14 +226,16 @@ pub(super) async fn accept(
             "cmd" => commands = Some(channel),
             "frames" => frames = Some(channel),
             "events" => events = Some(channel),
+            "shell" => shell = Some(channel),
             other => log::warn!("the driver opened an unknown connection: {other}"),
         }
-        (commands, frames, events) = match (commands, frames, events) {
-            (Some(commands), Some(frames), Some(events)) => {
+        (commands, frames, events, shell) = match (commands, frames, events, shell) {
+            (Some(commands), Some(frames), Some(events), Some(shell)) => {
                 return Ok(Connections {
                     commands,
                     frames,
                     events,
+                    shell,
                 });
             }
             waiting => waiting,

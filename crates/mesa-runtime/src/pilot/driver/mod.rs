@@ -2,10 +2,11 @@
 //!
 //! The driver is a small helper process, started once through Shizuku. It reads the
 //! screen in about 13 ms and taps in under 5 ms, where a shell command would need
-//! hundreds. It connects back over loopback three times:
+//! hundreds. It connects back over loopback four times:
 //! - *commands*: touch, keys, text and screen reads, one answer per command;
 //! - *frames*: screenshots, so that a slow one never holds up a tap;
-//! - *events*: a notice each time the screen changes.
+//! - *events*: a notice each time the screen changes;
+//! - *shell*: shell commands, such as starting an app.
 //!
 //! Everything still works without it, only slower: see [`super::hands`].
 
@@ -25,7 +26,7 @@ use self::channel::{accept, Channel, Connections};
 use super::bridge::mint_bridge_token;
 use super::changes::ScreenChanges;
 use super::hands::{Frame, HandsError};
-use super::rish::RishRunner;
+use super::rish::{RishOutput, RishRunner, NOT_SENT};
 
 /// Time for `app_process` to start and connect back.
 const START_TIMEOUT: Duration = Duration::from_secs(8);
@@ -41,6 +42,7 @@ const IDLE_LIMIT: Duration = Duration::from_secs(300);
 struct Link {
     commands: Arc<tokio::sync::Mutex<Channel>>,
     frames: Arc<tokio::sync::Mutex<Channel>>,
+    shell: Arc<tokio::sync::Mutex<Channel>>,
     /// Cancelled as soon as the process is known to be gone or wanted gone.
     gone: CancellationToken,
     last_used: Arc<Mutex<Instant>>,
@@ -190,7 +192,7 @@ impl DriverClient {
         let cancel = CancellationToken::new();
         let launching = cancel.clone();
         tokio::spawn(async move {
-            if let Err(err) = runner.run_shell(&command, &launching).await {
+            if let Err(err) = runner.run_once(&command, &launching).await {
                 log::debug!("the driver could not be launched: {err}");
             }
         });
@@ -207,6 +209,7 @@ impl DriverClient {
         let link = Link {
             commands: Arc::new(tokio::sync::Mutex::new(connections.commands)),
             frames: Arc::new(tokio::sync::Mutex::new(connections.frames)),
+            shell: Arc::new(tokio::sync::Mutex::new(connections.shell)),
             gone: CancellationToken::new(),
             last_used: Arc::new(Mutex::new(Instant::now())),
         };
@@ -256,6 +259,40 @@ impl DriverClient {
         }
         finish(tokio::spawn(async move {
             let answer = channel.ask_frame(&command).await;
+            if matches!(
+                answer,
+                Err(HandsError::NotSent(_) | HandsError::Unanswered(_))
+            ) {
+                link.gone.cancel();
+            }
+            answer
+        }))
+        .await
+    }
+
+    /// Run one shell command. It ends with `limit`, or as soon as the caller stops
+    /// waiting or `cancel` fires.
+    pub(super) async fn shell(
+        &self,
+        command: &str,
+        limit: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<RishOutput, HandsError> {
+        let link = self.link().ok_or_else(not_running)?;
+        *lock(&link.last_used) = Instant::now();
+        let mut channel = Arc::clone(&link.shell).lock_owned().await;
+        if link.gone.is_cancelled() {
+            return Err(not_running());
+        }
+        if cancel.is_cancelled() {
+            return Err(HandsError::NotSent(NOT_SENT.to_owned()));
+        }
+        let stop = cancel.child_token();
+        let _stop_with_the_caller = stop.clone().drop_guard();
+        let command = command.to_owned();
+        finish(tokio::spawn(async move {
+            let answer = channel.ask_shell(&command, limit, &stop).await;
+            *lock(&link.last_used) = Instant::now();
             if matches!(
                 answer,
                 Err(HandsError::NotSent(_) | HandsError::Unanswered(_))

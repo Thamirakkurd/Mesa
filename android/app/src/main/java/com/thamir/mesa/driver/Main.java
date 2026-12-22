@@ -243,9 +243,11 @@ public final class Main {
     private void serve(int port, String token) throws Exception {
         try (Socket cmd = open(port, token, "cmd");
                 Socket frames = open(port, token, "frames");
-                Socket events = open(port, token, "events")) {
+                Socket events = open(port, token, "events");
+                Socket shell = open(port, token, "shell")) {
             background("mesa-driver-frames", () -> answer(frames));
             background("mesa-driver-events", () -> announce(events));
+            background("mesa-driver-shell", () -> runCommands(shell));
             answer(cmd);
         }
     }
@@ -289,6 +291,25 @@ public final class Main {
             } catch (Throwable t) {
                 String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 writeLine(out, "ERR " + msg.replace('\n', ' ').replace('\r', ' '));
+            }
+        }
+    }
+
+    /** Run shell commands ({@code RUN <ms> <base64>}) one at a time until the connection closes. */
+    private static void runCommands(Socket socket) throws Exception {
+        BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+        String line;
+        while ((line = readLine(in)) != null) {
+            String[] parts = line.trim().split(" ");
+            if (!"RUN".equals(parts[0])) {
+                continue; // A stop, seen by the command it was for, or too late for it.
+            }
+            try {
+                String command = new String(Base64.decode(parts[2], Base64.DEFAULT), StandardCharsets.UTF_8);
+                ShellCommand.run(command, Long.parseLong(parts[1]), in, out);
+            } catch (Exception e) {
+                writeLine(out, "ERR " + String.valueOf(e.getMessage()).replace('\n', ' '));
             }
         }
     }

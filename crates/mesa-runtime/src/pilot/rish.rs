@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use mesa_proto::{ShizukuState, ShizukuStatus};
 use tokio::io::AsyncWriteExt;
 
-use super::framing::{PilotError, PilotPhase};
+use super::framing::{new_marker, split_output, wrap_command, PilotError, PilotPhase};
 use crate::util::process;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -212,6 +212,11 @@ pub trait RishRunner: Send + Sync + 'static {
     /// Run `cmd` with `rish`; cancellation must kill the child process group.
     fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a>;
 
+    /// Run `cmd` in a shell of its own, whatever state a long-lived one is in.
+    fn run_once<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
+        self.run_shell(cmd, cancel)
+    }
+
     /// Run `cmd` with an explicit per-call timeout.
     ///
     /// The default delegates to [`RishRunner::run_shell`], so host-test mocks
@@ -300,11 +305,16 @@ impl HostRishRunner {
         if cancel.is_cancelled() {
             return Err(NOT_SENT.to_owned());
         }
+        let marker = new_marker();
+        // Ended by Mesa itself first: the limit on the phone is only for what is left over.
+        let limit_secs = u32::try_from(timeout.as_secs())
+            .unwrap_or(u32::MAX)
+            .saturating_add(5);
         let mut command = Command::new(&self.shell);
         command
             .arg(&self.rish_path)
             .arg("-c")
-            .arg(cmd)
+            .arg(wrap_command(cmd, &marker, limit_secs, stdin.is_some()))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -346,11 +356,14 @@ impl HostRishRunner {
                 ))
             }
             result = &mut handle => match result {
-                Ok(Ok(output)) => Ok(RishOutput {
-                    code: output.status.code().unwrap_or(-1),
-                    stdout: output.stdout,
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                }),
+                Ok(Ok(output)) => Ok(split_output(&output.stdout, &marker)
+                    .or_else(|| split_output(&output.stderr, &marker))
+                    // Shizuku's own message, when the command never ran.
+                    .unwrap_or_else(|| RishOutput {
+                        code: output.status.code().unwrap_or(-1),
+                        stdout: output.stdout,
+                        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                    })),
                 Ok(Err(err)) => Err(format!("rish command failed: {err}")),
                 Err(err) => Err(format!("rish task failed: {err}")),
             },

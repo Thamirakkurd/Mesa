@@ -1,5 +1,6 @@
 use std::sync::atomic::AtomicUsize;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
@@ -35,6 +36,26 @@ async fn serve(stream: TcpStream, reply: impl Fn(&str) -> Vec<u8>) {
     }
 }
 
+/// The driver's shell: `echo <text>` prints it, `sleep` runs until it is stopped.
+async fn run_commands(stream: TcpStream) {
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Some(command) = line.strip_prefix("RUN ") else {
+            continue;
+        };
+        let (_limit, command) = command.split_once(' ').expect("limit");
+        let command = String::from_utf8(STANDARD.decode(command).expect("base64")).expect("text");
+        let answer = if let Some(text) = command.strip_prefix("echo ") {
+            format!("EXIT 3 {} 4\n{text}oops", text.len())
+        } else {
+            while lines.next_line().await.expect("read").expect("line") != "STOP" {}
+            "ERR stopped\n".to_owned()
+        };
+        writer.write_all(answer.as_bytes()).await.expect("reply");
+    }
+}
+
 /// A client joined to a pretend driver. Returns the events connection too.
 async fn joined(
     commands: impl Fn(&str) -> Vec<u8> + Send + 'static,
@@ -50,6 +71,7 @@ async fn joined(
     tokio::spawn(serve(connect(port, "token cmd").await, commands));
     tokio::spawn(serve(connect(port, "token frames").await, frames));
     let events = connect(port, "token events").await;
+    tokio::spawn(run_commands(connect(port, "token shell").await));
     let client = Arc::new(DriverClient::new(Arc::new(NoShell), "com.thamir.mesa"));
     client.adopt(accepted.await.expect("join"));
     (client, events)
@@ -74,7 +96,7 @@ async fn a_stranger_cannot_take_the_drivers_place() {
         tokio::spawn(async move { accept(listener, "token", Duration::from_secs(5)).await });
     let _stranger = connect(port, "wrong cmd").await;
     let mut _driver = Vec::new();
-    for role in ["cmd", "frames", "events"] {
+    for role in ["cmd", "frames", "events", "shell"] {
         _driver.push(connect(port, &format!("token {role}")).await);
     }
     assert!(accepted.await.expect("join").is_ok());
@@ -100,6 +122,39 @@ async fn commands_and_screenshots_are_answered() {
 }
 
 #[tokio::test]
+async fn a_shell_command_keeps_output_and_errors_apart() {
+    let (client, _events) = joined(none, none).await;
+    let cancel = CancellationToken::new();
+    let limit = Duration::from_secs(5);
+    let output = client.shell("echo line\nو", limit, &cancel).await.unwrap();
+    assert_eq!(output.stdout, "line\nو".as_bytes());
+    assert_eq!((output.stderr.as_str(), output.code), ("oops", 3));
+}
+
+#[tokio::test]
+async fn a_stopped_shell_command_leaves_the_connection_usable() {
+    let (client, _events) = joined(none, none).await;
+    let cancel = CancellationToken::new();
+    let limit = Duration::from_secs(5);
+    // The caller gives up, and later the user says stop.
+    let soon = Duration::from_millis(20);
+    assert!(timeout(soon, client.shell("sleep 9", limit, &cancel))
+        .await
+        .is_err());
+    let (stopped, ()) = tokio::join!(client.shell("sleep 9", limit, &cancel), async {
+        tokio::time::sleep(soon).await;
+        cancel.cancel();
+    });
+    assert_eq!(stopped, Err(HandsError::Refused("stopped".to_owned())));
+    let unsent = client.shell("echo no", limit, &cancel).await.unwrap_err();
+    assert!(matches!(unsent, HandsError::NotSent(_)));
+    let next = client
+        .shell("echo again", limit, &CancellationToken::new())
+        .await;
+    assert_eq!(next.unwrap().stdout, b"again");
+}
+
+#[tokio::test]
 async fn an_abandoned_command_does_not_answer_the_next_one() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
@@ -120,6 +175,7 @@ async fn an_abandoned_command_does_not_answer_the_next_one() {
     });
     let _frames = connect(port, "token frames").await;
     let _events = connect(port, "token events").await;
+    let _shell = connect(port, "token shell").await;
     let client = DriverClient::new(Arc::new(NoShell), "com.thamir.mesa");
     client.adopt(accepted.await.expect("join"));
 
@@ -140,6 +196,7 @@ async fn a_lost_answer_is_not_reported_as_safe_to_repeat() {
     let commands = connect(port, "token cmd").await;
     let _frames = connect(port, "token frames").await;
     let _events = connect(port, "token events").await;
+    let _shell = connect(port, "token shell").await;
     let client = DriverClient::new(Arc::new(NoShell), "com.thamir.mesa");
     client.adopt(accepted.await.expect("join"));
     tokio::spawn(async move {
@@ -198,9 +255,10 @@ impl RishRunner for FakeLauncher {
             tokio::spawn(serve(connect(port, &format!("{token} cmd")).await, ok));
             let frames = connect(port, &format!("{token} frames")).await;
             let events = connect(port, &format!("{token} events")).await;
+            let shell = connect(port, &format!("{token} shell")).await;
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(5)).await;
-                drop((frames, events));
+                drop((frames, events, shell));
             });
             Ok(RishOutput::default())
         })

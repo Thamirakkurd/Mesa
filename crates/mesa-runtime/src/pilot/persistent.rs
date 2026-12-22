@@ -5,7 +5,7 @@
 //! foreground, so commands issued after `launch_app` backgrounds Mesa run
 //! over the already-connected `uid=2000` shell: zero new `app_process`
 //! spawns and zero new Binder handshakes on the background path. Each
-//! command is framed with a unique sentinel ([`super::framing`]), and two
+//! command is packed with a unique marker ([`super::framing`]), and two
 //! background reader tasks drain stdout and stderr concurrently into
 //! unbounded channels, so the pipes are never left undrained and the
 //! child is never `wait()`ed before they are read.
@@ -39,8 +39,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::apps;
 use super::framing::{
-    chunk_b64, new_marker, split_stderr, split_stdout, wrap_command, PilotError, PilotPhase,
-    DEFAULT_CHUNK_BYTES,
+    chunk_b64, new_marker, split_output, wrap_command, PilotError, PilotPhase, DEFAULT_CHUNK_BYTES,
 };
 use super::rish::{
     kill_group_signal, parse_uid, HostRishRunner, RishFuture, RishOutput, RishRunner,
@@ -234,9 +233,7 @@ fn staged_command(staging: &str) -> String {
 /// installs and removes the staged file (see [`staged_command`]). The
 /// chunk payload travels base64 inside the command text (decoded once on
 /// device by `base64 -d`); `wrap_command` additionally base64-wraps the
-/// whole framed line for shell safety, which is framing, not a second
-/// payload encoding the fallback can remove. At the raised 512 KiB raw
-/// chunk size a 13 MB APK needs ~26 chunk round-trips instead of ~278.
+/// whole framed line for shell safety.
 /// [`PersistentRishRunner::chunked_stage`] additionally verifies the
 /// staged size with `stat` between the chunks and the install command.
 fn install_chunk_commands(bytes: &[u8], staging: &str) -> Vec<String> {
@@ -329,33 +326,28 @@ impl ShellProc {
         let started = Instant::now();
         let marker = new_marker();
         let device_secs = ceil_secs(timeout);
-        let line = format!("{}\n", wrap_command(cmd, &marker, device_secs));
+        let line = format!("{}\n", wrap_command(cmd, &marker, device_secs, false));
         write_frame(&mut self.stdin, &line, started).await?;
         let mut stdout_buf: Vec<u8> = Vec::new();
         let mut stderr_buf: Vec<u8> = Vec::new();
         let sleep = tokio::time::sleep(timeout.saturating_add(HOST_GRACE));
         tokio::pin!(sleep);
         loop {
-            if let Some(stderr) = split_stderr(&stderr_buf, &marker) {
-                if let Some((stdout, code)) = split_stdout(&stdout_buf, &marker) {
-                    let wrapper_fired = code == DEVICE_TIMEOUT_EXIT || code == DEVICE_KILL_EXIT;
-                    if wrapper_fired
-                        && (code == DEVICE_KILL_EXIT
-                            || started.elapsed() >= Duration::from_secs(u64::from(device_secs)))
-                    {
-                        return Err(pilot_error(
-                            PilotPhase::CommandTimeout,
-                            started,
-                            "device-side timeout killed the command".to_owned(),
-                            stderr,
-                        ));
-                    }
-                    return Ok(RishOutput {
-                        code,
-                        stdout,
-                        stderr,
-                    });
+            if let Some(output) =
+                split_output(&stdout_buf, &marker).or_else(|| split_output(&stderr_buf, &marker))
+            {
+                let wrapper_fired = output.code == DEVICE_KILL_EXIT
+                    || (output.code == DEVICE_TIMEOUT_EXIT
+                        && started.elapsed() >= Duration::from_secs(u64::from(device_secs)));
+                if wrapper_fired {
+                    return Err(pilot_error(
+                        PilotPhase::CommandTimeout,
+                        started,
+                        "device-side timeout killed the command".to_owned(),
+                        output.stderr,
+                    ));
                 }
+                return Ok(output);
             }
             tokio::select! {
                 biased;
@@ -950,7 +942,7 @@ impl PersistentRishRunner {
         }
     }
 
-    /// Fallback: upload in 512 KiB base64 chunks over the persistent
+    /// Fallback: upload in base64 chunks over the persistent
     /// shell, verify the staged size with `stat`, then install.
     ///
     /// A failing chunk stops the upload, removes the partial staging
@@ -1040,6 +1032,10 @@ impl RishRunner for PersistentRishRunner {
                 Err(err) => Err(err.render()),
             }
         })
+    }
+
+    fn run_once<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
+        self.fallback.run_shell(cmd, cancel)
     }
 
     fn run_shell_timeout<'a>(
