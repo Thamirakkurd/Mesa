@@ -1,0 +1,14 @@
+name: List speech files
+on: { push: { branches: ["lab/speech-list"] } }
+permissions: { contents: read }
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - run: |
+          for tag in asr-models asr-models-qnn asr-models-qnn-2 asr-models-qnn-binary; do
+            echo "== $tag"
+            id=$(gh api "repos/k2-fsa/sherpa-onnx/releases/tags/$tag" --jq '.id') || continue
+            gh api --paginate "repos/k2-fsa/sherpa-onnx/releases/$id/assets?per_page=100" --jq '.[]|select(.name|test("nemotron";"i"))|[.name,.size,.digest,.updated_at]|@tsv'
+          done
