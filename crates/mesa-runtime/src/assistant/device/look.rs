@@ -17,6 +17,8 @@ use crate::pilot::ui_tree::{self, UiElement};
 
 /// Longest wait for a shell screen read (the phone's own limit is 6 s).
 const UI_DUMP_TIMEOUT: Duration = Duration::from_secs(10);
+/// What the driver calls a background display without an app.
+const NOTHING_OPEN: &str = "none/none";
 /// Printed between the two halves of a combined shell read.
 const SPLIT: &str = "__MESA_ACT_UI_SPLIT__";
 
@@ -39,7 +41,9 @@ impl PilotPlannerDevice {
     pub(super) async fn look(&self) -> Screen {
         let mut screen = self.look_at_all().await;
         let ours = screen.activity.starts_with("com.thamir.mesa");
-        if ours && self.display.is_none() && self.pilot.own_sheet.load(Ordering::Relaxed) {
+        let covered =
+            ours && self.display.is_none() && self.pilot.own_sheet.load(Ordering::Relaxed);
+        if covered || screen.activity == NOTHING_OPEN {
             // The list would hold the conversation itself, and a model that reads its own
             // task there presses it.
             screen.activity = OWN_SHEET.to_owned();

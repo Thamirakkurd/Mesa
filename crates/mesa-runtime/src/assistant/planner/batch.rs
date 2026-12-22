@@ -26,6 +26,8 @@ use crate::assistant::grounder::match_confident;
 const FIND_TIMEOUT: Duration = Duration::from_millis(2500);
 /// Pause between readings while waiting for it.
 const FIND_PAUSE: Duration = Duration::from_millis(40);
+/// How long a text box that was just tapped may take to be ready for typing.
+const FOCUS_TIMEOUT: Duration = Duration::from_millis(1200);
 /// How far down a list to look for a row that is not visible yet.
 const MAX_FIND_SCROLLS: usize = 8;
 /// How often a page is scrolled for an answer that is not on it yet.
@@ -286,8 +288,17 @@ impl Batch {
             AssistantCmd::TypeText { text } => {
                 // Without a cursor, choose the box the user most likely means.
                 self.refresh_if_moved(ctx, state).await;
-                let cursor = state.grounder.focused();
-                let unfocused = !cursor.is_some_and(|el| el.is_text_input() || el.password);
+                // A box that was just tapped takes a moment to get the cursor.
+                let tapped = self
+                    .done
+                    .last()
+                    .is_some_and(|step| step.starts_with("Ran tap"));
+                let deadline = Instant::now() + FOCUS_TIMEOUT;
+                while tapped && !has_cursor(state) && Instant::now() < deadline {
+                    tokio::time::sleep(FIND_PAUSE).await;
+                    self.refresh(ctx, state).await;
+                }
+                let unfocused = !has_cursor(state);
                 // On a page the model has not seen, a search field is hardly what it meant.
                 let unseen = self.acted && state.on_phone();
                 let into = named(ctx, state, |screen| {
@@ -683,6 +694,9 @@ impl Batch {
             if self.moved {
                 self.refresh(ctx, state).await;
             }
+            if let Some(found) = self.meant_switch(ctx, state, label) {
+                return Ok(found);
+            }
             if let Some(found) = visible(ctx, state, label) {
                 return Ok(found);
             }
@@ -696,6 +710,23 @@ impl Batch {
         }
         // A similar name is not good enough: it may belong to something else entirely.
         Err(format!("Could not find {label:?} on screen"))
+    }
+
+    /// The page "Location" has a title and a switch "Use location". To turn it off,
+    /// "Location" can only mean the switch.
+    fn meant_switch(
+        &self,
+        ctx: &PlannerContext<'_>,
+        state: &PlannerState,
+        label: &str,
+    ) -> Option<ElementNode> {
+        let page = state.compact(ctx);
+        match compact::check_switch(&self.task, &page) {
+            SwitchCheck::Wrong(switch) if compact::is_called(switch, label) => {
+                state.grounder.by_index(switch.index).cloned()
+            }
+            _ => None,
+        }
     }
 
     /// Look for a label further down the list on this page. Models often know what a
@@ -818,6 +849,12 @@ impl Batch {
                 .push_str("The screen did not change after the last action.\n");
         }
     }
+}
+
+/// Whether typed text has a place to go.
+fn has_cursor(state: &PlannerState) -> bool {
+    let cursor = state.grounder.focused();
+    cursor.is_some_and(|el| el.is_text_input() || el.password)
 }
 
 /// The control with this label, if it is certain which one is meant.

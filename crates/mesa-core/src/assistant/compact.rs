@@ -972,6 +972,11 @@ fn title(item: &Named) -> &str {
     title.strip_prefix("Use ").unwrap_or(title)
 }
 
+/// Whether `label` is what this row is called: "Location" for "Use location, On".
+pub fn is_called(item: &Named, label: &str) -> bool {
+    squeeze(title(item)) == squeeze(label.split(',').next().unwrap_or_default())
+}
+
 /// The switches that are named in `wish`.
 fn named_switches<'a>(wish: &str, screen: &'a CompactScreen) -> Vec<&'a Named> {
     let wish = squeeze(wish);

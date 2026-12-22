@@ -1532,6 +1532,24 @@ async fn a_switch_that_is_right_already_ends_the_task() {
     assert!(model.prompts.lock().unwrap().is_empty());
 }
 
+/// The model pressed the title of the page again and again.
+#[tokio::test]
+async fn the_switch_is_meant_and_not_the_title() {
+    let page = |on| {
+        let switch = ElementNode {
+            checked: on,
+            ..node(2, "Switch", "Use location")
+        };
+        let rows = vec![node(1, "TextView", "Location"), switch];
+        ("com.android.settings/.Location", rows)
+    };
+    let phone = ScriptedPhone::new([page(true), page(false)]);
+    let model = MockModel::new(["tap \"Location\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "turn off location").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(*phone.executed.lock().unwrap(), ["tap 100 200"]);
+}
+
 /// With no app open, the answer is somewhere else.
 #[tokio::test]
 async fn an_answer_that_needs_an_app_opens_one() {

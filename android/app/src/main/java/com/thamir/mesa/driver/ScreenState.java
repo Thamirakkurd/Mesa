@@ -27,6 +27,8 @@ public final class ScreenState {
             | AccessibilityEvent.TYPE_VIEW_FOCUSED
             | AccessibilityEvent.TYPE_WINDOWS_CHANGED;
 
+    /** Reported as the activity of a background display on which no app was opened yet. */
+    private static final String NOTHING_OPEN = "none/none";
     private static final int MAX_NODES = 400;
     private static final int MAX_DEPTH = 60;
     private static final int MAX_LABEL = 240;
@@ -166,14 +168,15 @@ public final class ScreenState {
                 collect(root, bounds, nodes, 0);
             }
         }
-        if (pkg.isEmpty()) {
+        boolean empty = displayId != 0 && (windows == null || windows.isEmpty());
+        if (pkg.isEmpty() && !empty) {
             pkg = lastPackage;
         }
         boolean known = !pkg.isEmpty() && !lastClass.isEmpty() && pkg.equals(lastPackage);
         JSONObject payload = new JSONObject();
         payload.put("v", seen);
         payload.put("pkg", pkg);
-        payload.put("act", known ? pkg + "/" + lastClass : pkg);
+        payload.put("act", empty ? NOTHING_OPEN : known ? pkg + "/" + lastClass : pkg);
         payload.put("w", screen.right);
         payload.put("h", screen.bottom);
         payload.put("nodes", nodes);

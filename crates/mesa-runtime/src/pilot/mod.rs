@@ -457,10 +457,13 @@ impl PilotService {
 
     /// Latest non-secret Shizuku bridge status.
     pub fn status(&self) -> ShizukuStatus {
-        self.status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        let status = self.status.lock();
+        let mut status = status.unwrap_or_else(PoisonError::into_inner).clone();
+        if self.driver.is_connected() {
+            // It runs on Shizuku, whatever the last look at Shizuku's shell said.
+            status.state = ShizukuState::Connected;
+        }
+        status
     }
 
     /// Replace the cached bridge status.
