@@ -1,0 +1,20 @@
+name: Android lint
+on: { push: { branches: ["lab/lints"] } }
+permissions: { contents: read }
+jobs:
+  lints:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: |
+          cd android; python3 - <<'P'
+          import re,glob
+          for p in glob.glob("app/build.gradle*"):
+              s=open(p).read(); s=re.sub(r"lint \{.*?\n    \}", "lint {\n        abortOnError = false\n        checkAllWarnings = true\n        textReport = true\n        checkReleaseBuilds = false\n    }", s, flags=re.S); open(p,"w").write(s)
+          P
+          mkdir -p app/src/main/assets app/src/main/jniLibs/arm64-v8a
+          (./gradlew --console=plain lintDebug || gradle --console=plain lintDebug) 2>&1 | tail -30
+          grep -hE "^(/|src|\.\.).*(Error|Warning):" -r app/build/reports/lint-results-debug.txt | sed 's#.*/java/com/thamir/mesa/##' | cut -c1-260 | sort | uniq | head -400
