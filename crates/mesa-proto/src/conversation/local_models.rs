@@ -173,7 +173,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "qwen35-4b",
         label: "Qwen3.5 4B Q4_K_M (careful assistant)",
-        note: "@Q@",
+        note: "Assistant test: 100 of 115 tasks. Slower than the others.",
         repo: "unsloth/Qwen3.5-4B-GGUF",
         revision: "e87f176479d0855a907a41277aca2f8ee7a09523",
         file: "Qwen3.5-4B-Q4_K_M.gguf",
