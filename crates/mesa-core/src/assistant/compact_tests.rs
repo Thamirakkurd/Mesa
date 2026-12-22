@@ -162,6 +162,11 @@ fn the_grammar_only_allows_items_on_this_screen() {
         "{grammar}"
     );
     assert!(grammar.contains("{0,5}"));
+    // A page that goes on may have more items than it shows.
+    let mut list = node(1, "RecyclerView", "", 540, 1200);
+    (list.scrollable, list.width, list.height) = (true, 1080, 2000);
+    let long = compact_screen("a.b/.C", &[list, nodes[0].clone()], 1080, 2400);
+    assert!(plan_grammar(&long, true, "", "").contains("| text )"));
     assert!(!plan_grammar(&CompactScreen::default(), true, "", "").contains("tap ::="));
     assert!(!plan_grammar(&screen, false, "", "").contains("tap"));
 }
@@ -292,6 +297,57 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
     }
     switch.checked = true;
     assert_eq!(wrong("turn on airplane mode", &[switch, other]), None);
+}
+
+#[test]
+fn the_page_can_show_that_the_task_is_finished() {
+    let mut wifi = node(1, "Switch", "Use Wi-Fi", 500, 150);
+    let mut dark = node(2, "Switch", "Dark theme, Will never turn off", 500, 250);
+    (wifi.checked, dark.checked) = (false, true);
+    let screen = compact_screen("com.android.settings/.Page", &[wifi, dark], 1080, 2400);
+    for (task, tapped, expected) in [
+        (
+            "Open settings and turn on dark theme.",
+            None,
+            Some("Dark theme is on."),
+        ),
+        ("turn off wifi", None, Some("Wi-Fi is off.")),
+        ("turn on wifi", None, None),
+        ("turn on wifi and dark theme", None, None),
+        ("turn on wifi and turn on dark theme", None, None),
+        ("send Omar a message and turn on dark theme", None, None),
+        ("is dark theme on?", None, None),
+        (
+            "open clock and go to the timer",
+            Some("Timer"),
+            Some("Timer is open."),
+        ),
+        ("open clock and go to the timer", Some("Stopwatch"), None),
+        ("open clock and go to the timer", None, None),
+        (
+            "open my chat with Layla",
+            Some("Layla, Good night, 23:10"),
+            Some("Layla is open."),
+        ),
+        ("open the chat with Omar and say hi", Some("Omar"), None),
+        (
+            "open settings and show me the android version",
+            Some("Android version"),
+            None,
+        ),
+        ("go to the home screen", Some("Home"), None),
+        (
+            "tap on Bluetooth",
+            Some("Bluetooth"),
+            Some("Bluetooth is open."),
+        ),
+    ] {
+        assert_eq!(
+            reached(task, &screen, tapped).as_deref(),
+            expected,
+            "{task}"
+        );
+    }
 }
 
 #[test]

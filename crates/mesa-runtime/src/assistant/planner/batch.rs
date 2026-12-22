@@ -824,7 +824,7 @@ fn longest_list(elements: &[ElementNode]) -> Option<&ElementNode> {
     let bottom = elements.iter().map(|el| el.cy + el.height / 2).max()?;
     elements
         .iter()
-        .filter(|el| el.scrollable && el.height > el.width / 2 && el.height > bottom / 3)
+        .filter(|el| el.is_long_list() && el.height > bottom / 3)
         .max_by_key(|el| i64::from(el.width) * i64::from(el.height))
 }
 

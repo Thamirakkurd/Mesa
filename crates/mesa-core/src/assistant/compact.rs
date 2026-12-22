@@ -52,6 +52,8 @@ pub struct CompactScreen {
     /// `Screen: <app>` followed by one line per item.
     pub text: String,
     pub items: Vec<Named>,
+    /// The page may go on below the screen.
+    pub scrolls: bool,
 }
 
 impl CompactScreen {
@@ -325,6 +327,7 @@ pub fn compact_screen(
         }
     }
     let mut out = CompactScreen {
+        scrolls: elements.iter().any(ElementNode::is_long_list),
         text: format!("Screen: {}\n", app_name(activity)),
         items: Vec::with_capacity(items.len()),
     };
@@ -824,7 +827,9 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
     let mut tap = String::new();
     if !names.is_empty() {
         first.insert(0, "tap");
-        tap = format!("tap ::= \"tap \" ( {} )\n", names.join(" | "));
+        // On a long page, the row it needs may be further down. Mesa scrolls to it.
+        let below = if screen.scrolls { " | text" } else { "" };
+        tap = format!("tap ::= \"tap \" ( {}{below} )\n", names.join(" | "));
     }
     let start = if may_be_done(screen, task, progress) {
         "done | "
@@ -933,30 +938,111 @@ pub enum SwitchCheck<'a> {
     Missing,
 }
 
+/// Letters and digits only: "Wi-Fi" and "wifi" are the same word.
+fn squeeze(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// What a row is called, without the details after it.
+fn title(item: &Named) -> &str {
+    let title = item.name.split(',').next().unwrap_or_default();
+    title.strip_prefix("Use ").unwrap_or(title)
+}
+
+/// The switches that are named in `wish`.
+fn named_switches<'a>(wish: &str, screen: &'a CompactScreen) -> Vec<&'a Named> {
+    let wish = squeeze(wish);
+    let named = |item: &&Named| {
+        let title = squeeze(title(item));
+        item.on.is_some() && title.len() > 3 && wish.contains(&title)
+    };
+    screen.items.iter().filter(named).collect()
+}
+
 /// Whether the page proves that a switch was not turned yet.
 pub fn check_switch<'a>(task: &str, screen: &'a CompactScreen) -> SwitchCheck<'a> {
-    // "Wi-Fi" and "wifi" are the same word.
-    let squeeze = |text: &str| -> String {
-        text.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
     let Some(wanted) = wanted_state(task).filter(|_| !is_question(task)) else {
         return SwitchCheck::Fine;
     };
-    let task = squeeze(task);
-    let named = |item: &&Named| {
-        let title = item.name.split(',').next().unwrap_or_default();
-        let title = squeeze(title.strip_prefix("Use ").unwrap_or(title));
-        item.on.is_some() && title.len() > 3 && task.contains(&title)
-    };
-    let mut switches = screen.items.iter().filter(named);
-    match (switches.next(), switches.next()) {
-        (None, _) => SwitchCheck::Missing,
-        (Some(only), None) if only.enabled && only.on == Some(!wanted) => SwitchCheck::Wrong(only),
+    match named_switches(task, screen)[..] {
+        [] => SwitchCheck::Missing,
+        [only] if only.enabled && only.on == Some(!wanted) => SwitchCheck::Wrong(only),
         _ => SwitchCheck::Fine,
     }
+}
+
+/// The last thing a task asks for, when everything before only leads there: "open clock
+/// and go to the timer" is finished once the timer is open.
+fn last_wish(task: &str) -> Option<String> {
+    let text = task
+        .to_lowercase()
+        .replace(" and then ", " and ")
+        .replace(" then ", " and ");
+    let mut parts: Vec<&str> = text
+        .split(',')
+        .flat_map(|part| part.split(" and "))
+        .map(|part| {
+            part.trim()
+                .trim_start_matches("and ")
+                .trim_end_matches(['.', '!'])
+        })
+        .filter(|part| !part.is_empty())
+        .collect();
+    let last = parts.pop()?;
+    let leads = |part: &&str| {
+        let words = without_politeness(part);
+        let first = words.first().map(String::as_str);
+        matches!(first, Some("open" | "launch" | "go" | "start"))
+    };
+    parts.iter().all(leads).then(|| last.to_owned())
+}
+
+/// The place in "go to the timer" or "tap Bluetooth".
+fn destination(wish: &str) -> Option<String> {
+    let words = without_politeness(wish);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let rest = match words[..] {
+        ["go" | "switch" | "navigate", "to", ref rest @ ..]
+        | ["tap" | "click" | "press", "on", ref rest @ ..]
+        | ["open" | "tap" | "click" | "press" | "select" | "choose", ref rest @ ..] => rest,
+        _ => return None,
+    };
+    let rest = match *rest {
+        ["the" | "my" | "a", ref rest @ ..] => rest,
+        _ => rest,
+    };
+    let rest = match *rest {
+        ["chat" | "conversation", "with", ref name @ ..] => name,
+        [ref name @ .., "tab" | "page" | "section" | "screen" | "menu" | "button"] => name,
+        _ => rest,
+    };
+    let place: String = rest.concat();
+    // "Home" and "back" mean the phone's own buttons.
+    (!place.is_empty() && !["home", "back"].contains(&place.as_str())).then(|| squeeze(&place))
+}
+
+/// Whether the page itself shows that the task is finished, and how to say so. Small
+/// models often do not notice, and wander off again. `tapped` is what was just pressed,
+/// if that had an effect.
+pub fn reached(task: &str, screen: &CompactScreen, tapped: Option<&str>) -> Option<String> {
+    if is_question(task) {
+        return None;
+    }
+    let wish = last_wish(task)?;
+    if let Some(on) = wanted_state(&wish) {
+        return match named_switches(&wish, screen)[..] {
+            [only] if only.on == Some(on) => {
+                let state = if on { "on" } else { "off" };
+                Some(format!("{} is {state}.", title(only)))
+            }
+            _ => None,
+        };
+    }
+    let place = tapped?.split(',').next()?.trim();
+    (destination(&wish)? == squeeze(place)).then(|| format!("{place} is open."))
 }
 
 fn is_set(task: &str, name: &str, on: bool) -> bool {

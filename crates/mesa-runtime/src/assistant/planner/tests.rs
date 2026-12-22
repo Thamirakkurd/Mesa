@@ -1497,6 +1497,41 @@ async fn the_search_for_a_row_ends_with_the_list() {
     assert!(prompts[1].contains("Could not find \"Location\""));
 }
 
+/// A small model opened the timer, did not notice, and went on to the stopwatch.
+#[tokio::test]
+async fn a_task_ends_where_it_was_meant_to_go() {
+    let tabs = || vec![node(1, "Button", "Timer"), node(2, "Button", "Stopwatch")];
+    let mut open = tabs();
+    open[0].selected = true;
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        ("com.clock/.Main", tabs()),
+        ("com.clock/.Main", open),
+    ]);
+    let model = MockModel::new(["open clock", "tap \"Timer\"", "tap \"Stopwatch\""]);
+    let task = "open clock and go to the timer";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(text)) if text == "Timer is open."));
+    assert_eq!(phone.executed.lock().unwrap().len(), 2);
+    assert_eq!(model.prompts.lock().unwrap().len(), 2);
+}
+
+/// Nothing to do is no reason to press anything.
+#[tokio::test]
+async fn a_switch_that_is_right_already_ends_the_task() {
+    let mut switch = node(1, "Switch", "Use Dark theme");
+    switch.checked = true;
+    let phone = ScriptedPhone::new([("com.android.settings/.Dark", vec![switch])]);
+    let model = MockModel::new(["tap \"Dark theme\""]);
+    let task = "open settings and turn on dark theme";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(text)) if text == "Dark theme is on."));
+    assert!(phone.executed.lock().unwrap().is_empty());
+    assert!(model.prompts.lock().unwrap().is_empty());
+}
+
 /// "Location is off" is worth nothing on a page without a location switch.
 #[tokio::test]
 async fn a_switch_that_is_nowhere_in_sight_was_not_turned() {

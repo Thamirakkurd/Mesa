@@ -73,6 +73,11 @@ impl ElementNode {
         .collect()
     }
 
+    /// Whether this is a list that fills much of the page from top to bottom.
+    pub fn is_long_list(&self) -> bool {
+        self.scrollable && self.height * 2 > self.width
+    }
+
     /// Whether this element accepts typed text.
     pub fn is_text_input(&self) -> bool {
         const ROLES: [&str; 4] = [

@@ -276,6 +276,9 @@ impl Run {
         if let Some(end) = self.direct(turn, ctx, state, on_event).await {
             return end;
         }
+        if let Some(end) = self.reached(ctx, state, on_event) {
+            return Turn::End(end);
+        }
         if let Some(turn) = self.replay(ctx, state, on_event).await {
             return turn;
         }
@@ -420,6 +423,26 @@ impl Run {
         }
     }
 
+    /// Finish as soon as the page shows that the task is done.
+    fn reached(
+        &self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+    ) -> Option<End> {
+        if !state.on_phone() || ctx.mode != AssistantMode::Act {
+            return None;
+        }
+        let pressed = self.actions.last().and_then(|step| {
+            let label = step.strip_prefix("Ran tap \"")?.strip_suffix("\".")?;
+            (!self.feedback.contains("did not change")).then_some(label)
+        });
+        let summary = compact::reached(&self.task, &state.compact(ctx), pressed)?;
+        on_event(PlannerEvent::Done(summary.clone()));
+        state.record_exchange(&self.task, &summary);
+        Some(End::Done)
+    }
+
     /// Before spending a model turn, use a step learned from an earlier success
     /// if its exact control is on the screen.
     async fn replay(
@@ -471,8 +494,14 @@ impl Run {
                 if !completed.is_empty() && issues.is_empty() =>
             {
                 store.bump_edge(id, mesa_core::now_ms() as i64).await;
-                self.feedback
-                    .push_str(&format!("Replayed learned step: {}\n", completed.join(" ")));
+                if self.actions.is_empty() && compact::was_everything(&self.task, &step) {
+                    state.record_exchange(&self.task, &completed[0]);
+                    return Some(Turn::End(End::Done));
+                }
+                if !state.on_phone() {
+                    self.feedback
+                        .push_str(&format!("Replayed learned step: {}\n", completed.join(" ")));
+                }
                 self.actions.extend(completed);
                 Some(Turn::Next)
             }
