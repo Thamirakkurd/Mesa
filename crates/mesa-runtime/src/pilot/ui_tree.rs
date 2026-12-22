@@ -29,6 +29,8 @@ pub struct UiElement {
     pub focused: bool,
     /// Android `password="true"`: the field masks its contents.
     pub password: bool,
+    /// `text` only says what belongs into this empty box.
+    pub shows_hint: bool,
     /// Screen bounds as `(left, top, right, bottom)` in display pixels.
     pub bounds: (i32, i32, i32, i32),
 }

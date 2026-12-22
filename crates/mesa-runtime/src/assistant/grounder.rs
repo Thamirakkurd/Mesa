@@ -10,14 +10,18 @@ use crate::pilot::ui_tree::UiElement;
 /// by the caller when the element sits inside a dialog.
 pub fn ui_element_to_node(element: &UiElement, index: u32, dialog_text: &str) -> ElementNode {
     let (left, top, right, bottom) = element.bounds;
+    let (text, hint) = match element.shows_hint {
+        true => (String::new(), element.text.clone()),
+        false => (element.text.clone(), String::new()),
+    };
     ElementNode {
         ref_id: element.ref_id.clone(),
         index,
         role: short_role(&element.class_name),
-        text: element.text.clone(),
+        text,
         content_desc: element.content_desc.clone(),
         resource_id: element.resource_id.clone(),
-        hint: String::new(),
+        hint,
         dialog_text: dialog_text.to_owned(),
         clickable: element.clickable,
         enabled: element.enabled,

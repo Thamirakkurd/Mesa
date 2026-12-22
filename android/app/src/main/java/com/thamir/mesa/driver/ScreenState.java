@@ -198,8 +198,8 @@ public final class ScreenState {
             JSONObject node = nodes.optJSONObject(i);
             JSONArray b = node.optJSONArray("b");
             boolean whole = b != null && b.optInt(3) - b.optInt(1) >= area.height() * 4 / 5;
-            if (node.optBoolean("ck") || node.optBoolean("fc") && !whole
-                    || node.optBoolean("cl") && !whole) {
+            if (node.optBoolean("ck") || node.optBoolean("cl") && !whole
+                    || node.optString("c").endsWith("EditText")) {
                 return false;
             }
         }
@@ -231,7 +231,8 @@ public final class ScreenState {
         }
         node.getBoundsInScreen(bounds);
         String text = label(node.getText());
-        if (text.isEmpty() && node.isEditable()) {
+        boolean hint = node.isEditable() && (text.isEmpty() || node.isShowingHintText());
+        if (hint && text.isEmpty()) {
             text = label(node.getHintText());
         }
         String desc = label(node.getContentDescription());
@@ -256,6 +257,8 @@ public final class ScreenState {
             flag(obj, "se", node.isSelected());
             flag(obj, "fc", focused);
             flag(obj, "pw", node.isPassword());
+            // The words in the box are not something that was written into it.
+            flag(obj, "hi", hint);
             obj.put("en", node.isEnabled());
             out.put(obj);
         }

@@ -27,6 +27,8 @@ use crate::assistant::grounder::match_confident;
 
 /// How long a planned label may take to appear on the next screen.
 const FIND_TIMEOUT: Duration = Duration::from_millis(2500);
+/// A page on which nothing has moved for so long is complete.
+const STILL: Duration = Duration::from_millis(900);
 /// Pause between readings while waiting for it.
 const FIND_PAUSE: Duration = Duration::from_millis(40);
 /// How long a text box that was just tapped may take to be ready for typing.
@@ -370,7 +372,8 @@ impl Batch {
                 None
             }
             AssistantCmd::PressKey { key } if key == "ENTER" && state.on_phone() => {
-                self.refresh_if_moved(ctx, state).await;
+                // The results may have come while the model was thinking.
+                self.refresh(ctx, state).await;
                 if let Some(reason) = enters_nothing(state) {
                     return Some(self.replan(reason, on_event));
                 }
@@ -431,7 +434,31 @@ impl Batch {
         let end = self.act(ctx, state, enter, None, on_event).await;
         self.searching = false;
         self.submitted = true;
+        if end.is_none() {
+            self.await_results(ctx, state).await;
+        }
         end
+    }
+
+    /// Suggestions change while results are loading, and a model that sees those presses
+    /// Enter once more. Wait until the box has let go of the cursor, or until nothing
+    /// moves: some apps show their results right below the box.
+    async fn await_results(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {
+        let deadline = Instant::now() + FIND_TIMEOUT;
+        let mut still_since = Instant::now();
+        let mut shown = places(state.grounder.elements());
+        while Instant::now() < deadline && !ctx.cancel.is_cancelled() {
+            self.refresh(ctx, state).await;
+            if !has_cursor(state) || still_since.elapsed() >= STILL {
+                return;
+            }
+            let now = places(state.grounder.elements());
+            if now != shown {
+                shown = now;
+                still_since = Instant::now();
+            }
+            tokio::time::sleep(FIND_PAUSE).await;
+        }
     }
 
     /// Look for something in the open app, wherever it keeps its search.
@@ -783,6 +810,15 @@ impl Batch {
             ExecOutcome::Planned => None,
             ExecOutcome::Denied => Some(TurnResult::Denied),
             ExecOutcome::Failed(err) => {
+                // "Open shorts" may mean a tab of the app that is open.
+                if let AssistantCmd::Open { target } = &cmd {
+                    let tab = named(ctx, state, |screen| screen.find(target).cloned());
+                    if let Some(tab) = tab.filter(|_| state.on_phone()) {
+                        let tap = AssistantCmd::TapElement { index: tab.index };
+                        let end = Box::pin(self.act(ctx, state, tap, Some(tab), on_event)).await;
+                        return Some(end.unwrap_or_else(|| self.finish()));
+                    }
+                }
                 Some(self.replan(format!("{canonical:?} failed: {err}"), on_event))
             }
         }

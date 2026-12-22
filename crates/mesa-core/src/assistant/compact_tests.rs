@@ -533,6 +533,43 @@ fn a_search_box_without_a_name_is_known_by_its_microphone() {
 }
 
 #[test]
+fn a_task_about_the_phone_names_its_settings_page() {
+    let screen = |name| compact_screen("com.x/.A", &[node(1, "Button", name, 1, 1)], 1080, 2400);
+    for (shown, task, page) in [
+        ("YouTube", "turn on do not disturb", Some("do not disturb")),
+        ("YouTube", "turn the Wi-Fi off", Some("wifi")),
+        (
+            "YouTube",
+            "what android version do i have",
+            Some("android version"),
+        ),
+        ("YouTube", "how much storage is free?", Some("storage")),
+        (
+            "YouTube",
+            "set the screen timeout to 5 minutes",
+            Some("screen timeout"),
+        ),
+        ("Do Not Disturb", "turn on do not disturb", None),
+        ("YouTube", "share my location with Omar", None),
+        (
+            "YouTube",
+            "where is the nearest battery shop",
+            Some("battery"),
+        ),
+        ("YouTube", "find bluetooth speakers", None),
+    ] {
+        assert_eq!(own_page(&screen(shown), task), page, "{task}");
+        if let Some(page) = page {
+            let name = format!("{page} settings");
+            assert!(
+                super::super::intents::settings_page(&name).is_some(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_address_is_opened_at_once() {
     let screen = compact_screen("com.x/.A", &[node(1, "Button", "Chrome", 1, 1)], 1080, 2400);
     for (task, address) in [

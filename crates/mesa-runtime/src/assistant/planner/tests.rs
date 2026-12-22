@@ -1318,6 +1318,29 @@ async fn text_for_a_page_with_only_a_search_button_is_searched_for() {
     assert_eq!(*steps, wanted);
 }
 
+/// "Open shorts" is about a tab when no app is called that.
+#[tokio::test]
+async fn a_tab_is_opened_when_no_app_has_its_name() {
+    let mut tab = node(2, "Button", "Shorts");
+    tab.clickable = true;
+    let page = vec![node(1, "Button", "Home"), tab];
+    let device = MockDevice::new(page);
+    device.fail_on("open", "App 'shorts' is not installed.");
+    let model = MockModel::new(["open shorts", "done \"Shorts is open.\""]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("open shorts"),
+    };
+    run_planner(ctx, &mut on_phone(), &mut |_| {}).await;
+    assert_eq!(device.executed(), ["open shorts", "tap 100 200"]);
+}
+
 /// "Font size added to Quick Settings": until such a hint is closed, nothing else can be
 /// read or pressed, and every later task failed.
 #[tokio::test]

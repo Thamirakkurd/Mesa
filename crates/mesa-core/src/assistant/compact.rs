@@ -674,6 +674,11 @@ pub fn user_prompt(screen: &CompactScreen, earlier: &str, task: &str, progress: 
     let mut out = screen_prefix(screen, earlier);
     out.push(' ');
     out.push_str(task.trim());
+    if let Some(page) = own_page(screen, task) {
+        out.push_str(&format!(
+            "\nThe phone settings have it: open {page} settings"
+        ));
+    }
     let progress = progress.trim();
     if !progress.is_empty() {
         out.push('\n');
@@ -691,6 +696,53 @@ fn words(text: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// The page of the phone's settings that a task is about, unless the screen already shows
+/// it. Small models looked for "Do Not Disturb" on whatever page was open, and asked Google
+/// which Android version the phone has.
+fn own_page(screen: &CompactScreen, task: &str) -> Option<&'static str> {
+    const TURNED: [&str; 12] = [
+        "do not disturb",
+        "airplane mode",
+        "flight mode",
+        "mobile data",
+        "hotspot",
+        "dark mode",
+        "dark theme",
+        "bluetooth",
+        "wifi",
+        "battery saver",
+        "power saving",
+        "location",
+    ];
+    const ASKED: [&str; 3] = ["storage", "battery", "android version"];
+    const SET: [&str; 6] = [
+        "ringtone",
+        "brightness",
+        "screen timeout",
+        "font size",
+        "text size",
+        "language",
+    ];
+    const SETS: [&str; 8] = [
+        "set", "change", "make", "increase", "decrease", "raise", "lower", "turn",
+    ];
+    let names: &[&str] = if wanted_state(task).is_some() {
+        &TURNED
+    } else if is_question(task) {
+        &ASKED
+    } else {
+        let task = without_politeness(task);
+        let sets = task
+            .first()
+            .is_some_and(|word| SETS.contains(&word.as_str()));
+        sets.then_some(&SET[..])?
+    };
+    let wish = squeeze(task);
+    let name = names.iter().find(|name| wish.contains(&squeeze(name)))?;
+    let shown = |item: &Named| squeeze(&item.name).contains(&squeeze(name));
+    (!screen.items.iter().any(shown)).then_some(name)
 }
 
 /// Whether the user wants to know something rather than have something done.
