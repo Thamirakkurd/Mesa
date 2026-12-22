@@ -26,6 +26,7 @@ for _ in range(5):
     if any("Allow" in x for x in t): tap("Allow all the time", wait=4)
     else: break
 shot("sheet"); show()
+def driver(tag): print("DRIVER", tag, sh("ps -A -o USER,PID,ETIME,ARGS | grep -i 'driver.Main' | grep -v grep").strip(), "|", sh("cat /data/local/tmp/mesa-driver.log")[-600:])
 def finished(): return adb("logcat", "-d", "-s", "mesa").count("assistant: task took")
 def why():
     pid = min(sh(f"pidof {P}").split() or [""], key=lambda p: int(p or 0))
@@ -50,7 +51,7 @@ def run(tasks, tag, where=(400, 1020)):
             time.sleep(1)
         top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip()[-60:]
         print("AFTER", repr(task), f"{time.time()-began:.0f}s", "ended" if finished() > before else "STILL RUNNING", "| airplane", sh("settings get global airplane_mode_on").strip(), "| location", sh("settings get secure location_mode").strip(), "|", sh("cmd uimode night").strip(), "|", top)
-        time.sleep(1); shot(f"{tag}_after{i}")
+        driver(tag + str(i)); time.sleep(1); shot(f"{tag}_after{i}")
         if finished() == before: why(); return
 def fds(tag):
     open("f.sh", "w").write('''M=$(pidof com.thamir.mesa | tr " " "\\n" | sort -n | head -n1); echo "mesa $M"; ls -l /proc/$M/fd/0 /proc/$M/fd/1 /proc/$M/fd/2
@@ -61,7 +62,7 @@ fds("before")
 try:
     adb("shell", "sleep 1"); import threading; threading.Timer(9, lambda: fds("while it starts")).start()
     if any(n["t"] == "Start" for n in ui()): tap("Start", exact=True, wait=40)
-    shot("sz_started")
+    shot("sz_started"); driver("start")
     run(["open the clock app", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "go to the home screen", "open settings and show me the android version", "open contacts and create a contact named Omar", "open example.com", "/key back", "turn on airplane mode"], "sz")
     sh("cmd connectivity airplane-mode disable"); time.sleep(8)
     print("ARG LIMIT", sh("x=$(head -c 200000 /dev/zero | tr '\\0' a); printf %s $x | wc -c; type printf")[-300:])
@@ -78,6 +79,6 @@ except Exception as e: print("!! stopped:", repr(e))
 print("DRIVER", sh("ps -A -o USER,PID,ARGS | grep -i 'driver.Main' | grep -v grep"), sh("cat /data/local/tmp/mesa-driver.log"))
 print("=== anr"); print("\n\n".join(b[:2500] for b in sh("su 0 sh -c 'cat /data/anr/*'").split("\n\n") if b.startswith('"main"'))[:6000])
 print("=== deaths"); print("\n".join(l[:300] for l in adb("logcat", "-d", "-b", "events,crash", "-v", "time").splitlines() if re.search(r"am_(kill|proc_died|crash|anr|low)|DEBUG|backtrace|signal|#0|AndroidRuntime", l) and ("mesa" in l or "DEBUG" in l or "AndroidRuntime" in l))[-9000:])
-print("=== app log"); log(r"[DIWE]/mesa    \(|AndroidRuntime|MesaDriver|UiAutomationM|RISH|Rish|ActivityManager.*mesa", 420, 420)
+print("=== app log"); log(r"[DIWE]/mesa    \((?!.*(mcp_ops|skill_ops|shell setup|guest|replaying))|E/AndroidRuntime|FATAL|MesaDriver|UiAutomationM|RISH .*arg|ActivityManager.*(ANR|mesa)", 1500, 360)
 print("=== engine"); print(open("engine.log").read()[-40000:]); print(open("worker.err").read()[-800:] if os.path.exists("worker.err") else "no worker")
 import signal; os.killpg(ENGINE.pid, signal.SIGKILL)
