@@ -11,6 +11,7 @@ use crate::pilot::apps;
 
 /// How long the list of installed apps stays good.
 const PACKAGES_FRESH: Duration = Duration::from_secs(60);
+const SETTINGS: &str = "com.android.settings";
 /// Longest wait for an app to come to the front. A cold start can take seconds.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long something else may be in front before it counts as part of the start, such
@@ -62,6 +63,9 @@ impl PilotPlannerDevice {
                 .to_owned(),
             None => apps::resolve_open_target(target, &self.installed_packages().await)?,
         };
+        if package == SETTINGS && !target.contains('.') {
+            return self.start_and_wait("android.settings.SETTINGS", None).await;
+        }
         let before = match self.display {
             None => self.front().await,
             Some(_) => String::new(),

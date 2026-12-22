@@ -38,7 +38,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var view: OrbView? = null
     private var sheetOpen = false
-    private var mesaInFront = false
+    @Volatile private var mesaInFront = false
     private var params: WindowManager.LayoutParams? = null
     @Volatile private var showing = false
     @Volatile private var active = false
@@ -119,7 +119,6 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         }
     }
 
-    /** Hide the floating orb and clear any confirmation card. */
     /** The assistant sheet has the same buttons, and the orb would lie on top of them. */
     fun setSheetOpen(open: Boolean) {
         main.post {
@@ -140,6 +139,9 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         view?.visibility = if (sheetOpen && mesaInFront) View.GONE else View.VISIBLE
     }
 
+    fun isMesaInFront(): Boolean = mesaInFront
+
+    /** Hide the floating orb and clear any confirmation card. */
     fun hide() {
         main.post {
             active = false

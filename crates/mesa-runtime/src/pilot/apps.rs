@@ -212,9 +212,18 @@ pub fn intent_command_on_display(
         .filter(|id| *id > 0)
         .map(|id| format!(" --display {id}"))
         .unwrap_or_default();
+    // Settings would come back on whatever page was left open.
+    let fresh = if action.starts_with("android.settings.") {
+        " --activity-clear-task"
+    } else {
+        ""
+    };
     match data.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(uri) => format!("am start{display} -a {action} -d {}", shell_quote(uri)),
-        None => format!("am start{display} -a {action}"),
+        Some(uri) => format!(
+            "am start{display}{fresh} -a {action} -d {}",
+            shell_quote(uri)
+        ),
+        None => format!("am start{display}{fresh} -a {action}"),
     }
 }
 

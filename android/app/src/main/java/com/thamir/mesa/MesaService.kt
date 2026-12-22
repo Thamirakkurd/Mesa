@@ -150,6 +150,7 @@ class MesaService : Service() {
             // JNI call itself is a non-blocking actor hop.
             ACTION_PILOT_STOP -> MesaNative.nativePilotAction("stop")
             ACTION_PILOT_BACK -> MesaNative.nativePilotAction("back_to_mesa")
+            ApprovalNotice.ACTION_ANSWER -> ApprovalNotice.answered(this, intent)
         }
         return START_NOT_STICKY
     }
@@ -307,7 +308,9 @@ class MesaService : Service() {
             "assistant_dock_hide" -> AssistantDockOverlay.get(this).hide()
             "assistant_dock_sheet" -> AssistantDockOverlay.get(this).setSheetOpen(payload == "1")
             "assistant_confirm" -> {
-                AssistantDockOverlay.get(this).applyConfirm(payload)
+                val dock = AssistantDockOverlay.get(this)
+                dock.applyConfirm(payload)
+                ApprovalNotice.apply(this, payload, dock.isMesaInFront())
                 sink?.onHostRequest(kind, payload)
             }
             "assistant_status" -> {

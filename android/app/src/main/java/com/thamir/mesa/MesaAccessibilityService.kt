@@ -266,7 +266,14 @@ class MesaAccessibilityService : AccessibilityService() {
         if (box.isShowingHintText) "" else box.text?.toString().orEmpty()
 
     private fun open(intent: Intent): String {
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (intent.component?.packageName == SETTINGS ||
+            intent.action?.startsWith("android.settings.") == true
+        ) {
+            // Settings would come back on whatever page was left open.
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        startActivity(intent)
         return "OK"
     }
 
@@ -331,6 +338,7 @@ class MesaAccessibilityService : AccessibilityService() {
             KeyEvent.KEYCODE_MEDIA_REWIND,
         )
 
+        private const val SETTINGS = "com.android.settings"
         private const val TAP_MS = 40L
         private const val DOUBLE_TAP_GAP_MS = 120L
         private const val GESTURE_GRACE_MS = 1_500L

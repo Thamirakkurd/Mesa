@@ -234,6 +234,16 @@ impl Batch {
         }
         if needs_a_page(&cmd) {
             self.refresh_if_moved(ctx, state).await;
+            // An app that was just opened shows nothing yet, for a moment.
+            let deadline = Instant::now() + FIND_TIMEOUT;
+            while self.moved
+                && state.grounder.last_activity() == OWN_SHEET
+                && Instant::now() < deadline
+                && !ctx.cancel.is_cancelled()
+            {
+                tokio::time::sleep(FIND_PAUSE).await;
+                self.refresh(ctx, state).await;
+            }
             if state.grounder.last_activity() == OWN_SHEET {
                 // It would type into the box the user gives tasks in.
                 let reason = "No app is open here. Open one first.".to_owned();
