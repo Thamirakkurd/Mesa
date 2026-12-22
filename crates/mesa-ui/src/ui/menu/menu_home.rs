@@ -704,7 +704,9 @@ fn MenuSearch(mut app: Signal<AppModel>) -> Element {
 mod tests {
     use mesa_proto::{SessionSummary, ThinkingLevel};
 
-    use super::{date_bucket, recent_items, Bucket, DAY_MS, HOUR_MS};
+    use super::{date_bucket, recent_items, Bucket, DAY_MS};
+
+    const HOUR_MS: u64 = 3_600_000;
 
     fn session(id: &str, updated_at_ms: u64) -> SessionSummary {
         SessionSummary {
