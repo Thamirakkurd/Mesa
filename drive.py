@@ -52,5 +52,5 @@ for i, task in enumerate(TASKS):
 print("STACKS", sh("am stack list")[:1200])
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3); shot("end"); show()
 print("=== app log"); log(r"[IWE]/mesa    \(|MesaA11y|AndroidRuntime: |FATAL EXC", 160, 330)
-print("=== engine"); print(open("engine.log").read()[-9000:]); print(open("worker.err").read()[-1500:] if os.path.exists("worker.err") else "no worker")
+print("=== engine"); print(open("engine.log").read()[-40000:]); print(open("worker.err").read()[-1500:] if os.path.exists("worker.err") else "no worker")
 print(open("engine.err").read()[-800:]); import signal; os.killpg(ENGINE.pid, signal.SIGKILL)
