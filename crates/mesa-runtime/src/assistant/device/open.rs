@@ -30,10 +30,7 @@ impl PilotPlannerDevice {
             return Err("open: empty target".to_owned());
         }
         if let Some(intent) = intents::resolve_open_intent(target) {
-            let intent = intent?;
-            return self
-                .start_and_wait(&intent.action, intent.data.as_deref())
-                .await;
+            return self.open_intent(intent).await;
         }
         if apps::looks_like_url(target) {
             return self
@@ -48,6 +45,11 @@ impl PilotPlannerDevice {
             .filter(|hands| !hands.has_shizuku());
         let package = match named {
             Some(package) => package,
+            None if intents::settings_page(target).is_some() => {
+                let page = intents::settings_page(target).unwrap_or_default();
+                let intent = intents::resolve_open_intent(page).ok_or("no such page")?;
+                return self.open_intent(intent).await;
+            }
             None if apps::looks_like_site(target) => {
                 let address = format!("https://{target}");
                 return self
@@ -87,6 +89,15 @@ impl PilotPlannerDevice {
             }
         }
         self.wait_for_app(&package, &before).await
+    }
+
+    async fn open_intent(
+        &self,
+        intent: Result<intents::ResolvedIntent, String>,
+    ) -> Result<(), String> {
+        let intent = intent?;
+        self.start_and_wait(&intent.action, intent.data.as_deref())
+            .await
     }
 
     pub(super) async fn intent(&self, action: &str, data: Option<&str>) -> ExecOutcome {

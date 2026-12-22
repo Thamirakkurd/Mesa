@@ -24,9 +24,6 @@ use mesa_proto::LocalLlmStatus;
 
 use crate::shell::ShellLauncher;
 
-/// Guest directory holding every imported/downloaded `.gguf` file.
-pub const MODELS_GUEST_DIR: &str = "/root/.mesa/models";
-
 /// `app_meta` key holding the JSON-encoded [`LocalLlmSettings`].
 pub const SETTINGS_META_KEY: &str = "local_llm_settings";
 

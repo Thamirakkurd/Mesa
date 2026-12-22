@@ -16,7 +16,8 @@ use tokio::sync::mpsc;
 
 use super::annotate::draw_cmd_to_item;
 use super::{
-    ExecOutcome, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL, STREAK_WARN,
+    ExecOutcome, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL, OWN_SHEET,
+    STREAK_WARN,
 };
 use crate::assistant::grounder::match_confident;
 
@@ -106,6 +107,18 @@ fn is_silent(cmd: &AssistantCmd) -> bool {
     matches!(cmd, AssistantCmd::Wait { .. })
         || matches!(cmd, AssistantCmd::PressKey { key }
             if key.starts_with("VOLUME_") || key == "MEDIA_PLAY_PAUSE")
+}
+
+/// Steps that make no sense while only Mesa's own sheet is in front.
+fn needs_a_page(cmd: &AssistantCmd) -> bool {
+    match cmd {
+        AssistantCmd::TypeText { .. }
+        | AssistantCmd::TypeElement { .. }
+        | AssistantCmd::Search { .. }
+        | AssistantCmd::TapTarget { .. } => true,
+        AssistantCmd::PressKey { key } => key == "ENTER" || key == "DEL",
+        _ => false,
+    }
 }
 
 /// A sentence that merely begins with the word "open".
@@ -213,6 +226,14 @@ impl Batch {
         if !matches!(cmd, AssistantCmd::Done { .. }) {
             self.lines.push(canonical.clone());
             on_event(PlannerEvent::Command(canonical));
+        }
+        if needs_a_page(&cmd) {
+            self.refresh_if_moved(ctx, state).await;
+            if state.grounder.last_activity() == OWN_SHEET {
+                // It would type into the box the user gives tasks in.
+                let reason = "No app is open here. Open one first.".to_owned();
+                return Some(self.replan(reason, on_event));
+            }
         }
         match cmd {
             _ if ctx.mode == AssistantMode::Guide && cmd.is_acting() => {

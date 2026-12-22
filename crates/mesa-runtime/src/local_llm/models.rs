@@ -11,8 +11,6 @@ use mesa_proto::{LocalModelInfo, LOCAL_MODEL_PRESETS};
 use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
 
-use super::MODELS_GUEST_DIR;
-
 /// SHA-256 of the two ggml-org/SmolVLM-500M-Instruct-GGUF Q8_0 files.
 fn model_digest(url: &str) -> Option<&'static str> {
     if url == mesa_proto::reader_url(false) {
@@ -27,7 +25,7 @@ fn model_digest(url: &str) -> Option<&'static str> {
         .map(|preset| preset.sha256)
 }
 
-/// Host directory mirroring guest [`MODELS_GUEST_DIR`] inside the rootfs.
+/// Host directory mirroring guest `/root/.mesa/models` inside the rootfs.
 ///
 /// PRoot maps the rootfs root onto guest `/`, so guest `/root/.mesa/models`
 /// is `<rootfs>/root/.mesa/models` on the host.
@@ -302,13 +300,12 @@ pub fn part_path(models_dir: &Path, file_name: &str) -> PathBuf {
 mod tests {
     use super::{
         hf_model_file, range_header, resume_offset, sanitize_model_name, scan_models,
-        valid_hf_model_url, MODELS_GUEST_DIR,
+        valid_hf_model_url,
     };
     use std::path::Path;
 
     #[test]
     fn guest_model_paths_live_under_the_models_dir() {
-        assert_eq!(MODELS_GUEST_DIR, "/root/.mesa/models");
         assert_eq!(
             super::models_host_dir(Path::new("/data/ubuntu")),
             Path::new("/data/ubuntu/root/.mesa/models")

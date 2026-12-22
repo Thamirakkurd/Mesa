@@ -561,8 +561,5 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
         fun get(ctx: Context): AssistantDockOverlay {
             return instance ?: AssistantDockOverlay(ctx.applicationContext).also { instance = it }
         }
-
-        /** Kept for compatibility with callers referencing the dock last text. */
-        @Volatile var lastText: String = ""
     }
 }

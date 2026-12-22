@@ -1253,6 +1253,26 @@ async fn a_switch_is_never_undone() {
     assert!(phone.executed.lock().unwrap().is_empty());
 }
 
+/// A real model typed its task into the box that the user gives tasks in.
+#[tokio::test]
+async fn nothing_is_typed_into_the_assistant_itself() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        ("com.notes/.Main", vec![node(1, "EditText", "Note")]),
+    ]);
+    let model = MockModel::new([
+        "type \"milk\"",
+        "open notes\ntype \"milk\"",
+        "done \"Written.\"",
+    ]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "note that i need milk").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["open notes", "tap 100 100", "type \"milk\""]
+    );
+}
+
 /// Mesa's own window would only show the model its own conversation.
 #[tokio::test]
 async fn the_assistant_never_photographs_or_waits_for_its_own_sheet() {

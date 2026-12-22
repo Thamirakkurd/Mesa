@@ -17,19 +17,14 @@ use mesa_proto::{AppPatch, PermissionDecision, PermissionPrompt};
 use tokio::sync::oneshot;
 
 use super::Session;
-use crate::harness::PendingTool;
 use crate::harness::{session_rule, SessionAllowlist};
 use crate::pilot::status::PilotStatusUpdate;
 
 /// One pending prompt plus the run blocked on its answer.
 pub(crate) struct PendingPermission {
     pub(crate) prompt: PermissionPrompt,
-    /// Exact original `input` for the `updatedInput` echo.
-    pub(crate) pending_tool: PendingTool,
     /// Chat session that owns the allowlist entry for this prompt.
     pub(crate) chat_session_id: String,
-    /// Set when routed from an Orchestrator/Table stage (kept for labels).
-    pub(crate) stage_label: Option<String>,
     reply: oneshot::Sender<PermissionReply>,
 }
 
@@ -223,59 +218,9 @@ impl Session {
         }
         let entry = PendingPermission {
             prompt,
-            pending_tool: pending,
             chat_session_id: req.chat_session_id.clone(),
-            stage_label: req.stage_label.clone(),
             reply: req.reply,
         };
         let _ = self.register_permission(entry).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use mesa_proto::PermissionPrompt;
-    use serde_json::json;
-    use tokio::sync::oneshot;
-
-    use super::{PendingPermission, PermissionReply};
-    use crate::harness::PendingTool;
-
-    fn entry(request_id: &str) -> (PendingPermission, oneshot::Receiver<PermissionReply>) {
-        let (tx, rx) = oneshot::channel();
-        let prompt = PermissionPrompt {
-            request_id: request_id.to_owned(),
-            session_id: "msg-1".to_owned(),
-            ..Default::default()
-        };
-        let pending = PendingTool {
-            request_id: request_id.to_owned(),
-            tool_name: "Bash".to_owned(),
-            tool_use_id: "t1".to_owned(),
-            input: json!({"command": "git status"}),
-            description: String::new(),
-        };
-        (
-            PendingPermission {
-                prompt,
-                pending_tool: pending,
-                chat_session_id: "chat-1".to_owned(),
-                stage_label: None,
-                reply: tx,
-            },
-            rx,
-        )
-    }
-
-    #[test]
-    fn entries_keep_stage_pending_tool_and_chat_session() {
-        let (mut entry, _rx) = entry("r1");
-        entry.stage_label = Some("Orchestrator · Executor".to_owned());
-        assert_eq!(entry.pending_tool.tool_name, "Bash");
-        assert_eq!(entry.chat_session_id, "chat-1");
-        assert_eq!(
-            entry.stage_label.as_deref(),
-            Some("Orchestrator · Executor")
-        );
     }
 }

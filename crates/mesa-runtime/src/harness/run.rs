@@ -228,8 +228,6 @@ pub struct PermissionRequestMsg {
     pub chat_session_id: String,
     /// Modal header, e.g. `"Claude · opus"` / `"Orchestrator · Executor"`.
     pub source_label: String,
-    /// Stage label for orchestrator/table runs, when applicable.
-    pub stage_label: Option<String>,
     /// Reply channel the run blocks on (kept off `GenEvent` on purpose).
     pub reply: tokio::sync::oneshot::Sender<PermissionReply>,
 }
@@ -1015,8 +1013,6 @@ async fn handle_can_use_tool(run: &HarnessRun, writer: Option<&StdinWriter>, pen
             generation_id: run.generation_id,
             chat_session_id: run.chat_session_id.clone(),
             source_label: run.source_label.clone(),
-            stage_label: (!run.source_label.starts_with("Claude"))
-                .then(|| run.source_label.clone()),
             reply: reply_tx,
         })
         .is_err()

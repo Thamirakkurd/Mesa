@@ -646,6 +646,8 @@ impl Run {
             TurnResult::Done(summary) => {
                 let recorded = match (self.actions.is_empty(), summary.trim().is_empty()) {
                     (true, _) => summary,
+                    // The steps would only tempt a small model to repeat them.
+                    (false, false) if state.on_phone() => summary,
                     (false, true) => self.actions.join(" "),
                     (false, false) => format!("{summary} ({})", self.actions.join(" ")),
                 };

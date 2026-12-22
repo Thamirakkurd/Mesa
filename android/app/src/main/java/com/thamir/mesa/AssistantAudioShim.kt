@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -41,9 +40,6 @@ object AssistantAudioShim {
     @Volatile private var track: AudioTrack? = null
     @Volatile private var echoCanceler: AcousticEchoCanceler? = null
     private var playbackQueue: LinkedBlockingQueue<ByteArray>? = null
-
-    /** True while the microphone is open. */
-    fun isCapturing(): Boolean = capturing.get()
 
     private fun openRecorder(duplex: Boolean, bufferBytes: Int): AudioRecord? {
         // Planner speech recognition needs full-gain VOICE_RECOGNITION audio
@@ -311,9 +307,6 @@ object AssistantAudioShim {
         }
         track = null
     }
-
-    /** The audio mode needed for low-latency two-way voice. */
-    fun audioMode(): Int = AudioManager.MODE_IN_COMMUNICATION
 
     /** Compute normalized RMS amplitude (`0f..1f`) from little-endian PCM16. */
     private fun computeRmsLevel(buf: ByteArray, length: Int): Float {

@@ -797,7 +797,10 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
     let mut first = vec!["search", "scroll", "key", "open"];
     // Typing into a field that only searches is a search.
     let mut boxes = screen.items.iter().filter(|item| item.input).peekable();
-    if boxes.peek().is_none() || boxes.any(|item| !item.search) {
+    if screen.items.is_empty() {
+        // There is nothing here to press, fill in or search. Leave first.
+        first = vec!["open", "\"key back\"", "\"key home\""];
+    } else if boxes.peek().is_none() || boxes.any(|item| !item.search) {
         first.insert(0, "write");
     }
     let mut tap = String::new();

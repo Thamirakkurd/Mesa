@@ -5,8 +5,8 @@
 //! policy - the daemon does.
 
 use mesa_proto::{
-    AppSnapshot, AssistantBackendKind, AssistantCaptureSource, AssistantConfirmPrompt,
-    AssistantDrawItem, AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo,
+    AppSnapshot, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
+    AssistantSettings, AssistantStatus, AssistantWorkflowInfo,
 };
 
 /// Transcript entries kept in memory.
@@ -244,21 +244,6 @@ impl AssistantUiState {
             self.status.label.clear();
         }
     }
-
-    /// One-line status for the dock.
-    pub fn status_line(&self) -> String {
-        if !self.status.error.is_empty() {
-            return self.status.error.clone();
-        }
-        if !self.status.label.is_empty() {
-            return self.status.label.clone();
-        }
-        if self.status.running {
-            "Listening".to_owned()
-        } else {
-            "Idle".to_owned()
-        }
-    }
 }
 
 #[cfg(test)]
@@ -332,7 +317,7 @@ mod tests {
             ..AssistantStatus::default()
         });
         assert!(state.confirm.is_none(), "no stale card after a stop");
-        assert_eq!(state.status_line(), "Paused");
+        assert_eq!(state.status.label, "Paused");
     }
 
     #[test]
@@ -411,9 +396,9 @@ mod tests {
             error: "No key for Gemini".to_owned(),
             ..AssistantStatus::default()
         });
-        assert_eq!(state.status_line(), "No key for Gemini");
         state.clear_error();
-        assert_eq!(state.status_line(), "Listening");
+        assert!(state.status.error.is_empty());
+        assert_eq!(state.status.label, "Listening");
     }
 
     #[test]
@@ -442,29 +427,5 @@ mod tests {
             1,
             "the live transcript survives a snapshot"
         );
-    }
-
-    #[test]
-    fn status_line_prefers_error_then_label() {
-        let mut state = AssistantUiState::default();
-        assert_eq!(state.status_line(), "Idle");
-        state.apply_status(AssistantStatus {
-            running: true,
-            ..AssistantStatus::default()
-        });
-        assert_eq!(state.status_line(), "Listening");
-        state.apply_status(AssistantStatus {
-            running: true,
-            label: "Thinking".to_owned(),
-            ..AssistantStatus::default()
-        });
-        assert_eq!(state.status_line(), "Thinking");
-        state.apply_status(AssistantStatus {
-            running: false,
-            label: "Thinking".to_owned(),
-            error: "Disclosure required".to_owned(),
-            ..AssistantStatus::default()
-        });
-        assert_eq!(state.status_line(), "Disclosure required");
     }
 }

@@ -51,8 +51,6 @@ object ScreenCaptureShim {
     private var newest: Image? = null
     private var sendPending = false
 
-    fun isRunning(): Boolean = running.get()
-
     /** The consent Intent to launch (always a fresh one). */
     @Synchronized
     fun requestIntent(ctx: Context): Intent? {

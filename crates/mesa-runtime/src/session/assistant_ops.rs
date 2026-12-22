@@ -135,8 +135,6 @@ impl PendingConfirm {
 pub struct AssistantRun {
     pub run_id: u64,
     pub task_id: u64,
-    pub mode: AssistantMode,
-    pub backend: AssistantBackendKind,
     pub frozen_provider_id: String,
     pub frozen_model_id: String,
     pub cancel: CancellationToken,
@@ -149,10 +147,7 @@ pub struct AssistantRun {
     pub ring: FrameRing,
     pub pending_confirm: Option<PendingConfirm>,
     pub denial_latch: bool,
-    pub mic: bool,
-    pub capture: Option<VoiceCapture>,
     pub last_result: String,
-    pub audio_overflow_count: u64,
     /// Whether an early-start screen pre-capture has already fired for the
     /// currently spoken partial utterance.
     pub speech_precapture_done: bool,
@@ -160,17 +155,10 @@ pub struct AssistantRun {
 
 impl AssistantRun {
     /// Allocate a fresh isolated run.
-    pub fn new(
-        run_id: u64,
-        mode: AssistantMode,
-        backend: AssistantBackendKind,
-        cancel: CancellationToken,
-    ) -> Self {
+    pub fn new(run_id: u64, cancel: CancellationToken) -> Self {
         Self {
             run_id,
             task_id: 0,
-            mode,
-            backend,
             frozen_provider_id: String::new(),
             frozen_model_id: String::new(),
             playback: Playback::new(&cancel),
@@ -183,10 +171,7 @@ impl AssistantRun {
             ring: FrameRing::default(),
             pending_confirm: None,
             denial_latch: false,
-            mic: false,
-            capture: None,
             last_result: String::new(),
-            audio_overflow_count: 0,
             speech_precapture_done: false,
         }
     }
@@ -449,7 +434,7 @@ impl AssistantActor {
         self.next_run_id = self.next_run_id.saturating_add(1).max(1);
         let run_id = self.next_run_id;
         let cancel = CancellationToken::new();
-        self.active_run = Some(AssistantRun::new(run_id, mode, backend, cancel.clone()));
+        self.active_run = Some(AssistantRun::new(run_id, cancel.clone()));
         self.active_cancel = Some(cancel.clone());
         self.denial_latch = false;
         self.mic = false;

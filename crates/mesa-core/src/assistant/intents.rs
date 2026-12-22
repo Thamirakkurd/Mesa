@@ -52,8 +52,58 @@ const SETTINGS_SHORTCUTS: &[(&str, &str)] = &[
     ("settings:security", "android.settings.SECURITY_SETTINGS"),
     ("settings:network", "android.settings.WIRELESS_SETTINGS"),
     ("settings:date", "android.settings.DATE_SETTINGS"),
+    ("settings:about", "android.settings.DEVICE_INFO_SETTINGS"),
     ("settings:alarms", "android.intent.action.SHOW_ALARMS"),
 ];
+
+/// What people call the things on those pages.
+const SETTINGS_NAMES: &[(&str, &[&str])] = &[
+    ("settings:wifi", &["wifi", "wlan", "internet"]),
+    ("settings:bluetooth", &["bluetooth"]),
+    (
+        "settings:network",
+        &[
+            "airplanemode",
+            "flightmode",
+            "mobiledata",
+            "network",
+            "hotspot",
+        ],
+    ),
+    (
+        "settings:display",
+        &["display", "darkmode", "darktheme", "brightness", "fontsize"],
+    ),
+    ("settings:sound", &["sound", "ringtone", "vibration"]),
+    (
+        "settings:battery",
+        &["battery", "batterysaver", "powersaving"],
+    ),
+    ("settings:location", &["location", "gps"]),
+    ("settings:notifications", &["notifications"]),
+    ("settings:storage", &["storage"]),
+    ("settings:accessibility", &["accessibility"]),
+    ("settings:language", &["language"]),
+    ("settings:security", &["security"]),
+    ("settings:date", &["date", "dateandtime", "timezone"]),
+    ("settings:developer", &["developeroptions"]),
+    ("settings:about", &["aboutphone", "androidversion"]),
+];
+
+/// The settings page behind a name such as "airplane mode" or "Wi-Fi settings".
+/// Only useful once no app has that name.
+pub fn settings_page(name: &str) -> Option<&'static str> {
+    let name: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    let name = name.strip_suffix("settings").unwrap_or(&name);
+    SETTINGS_NAMES
+        .iter()
+        .find(|(_, names)| names.contains(&name))
+        .map(|(page, _)| *page)
+}
 
 /// URI schemes safe to hand to `android.intent.action.VIEW` / `DIAL` / `SENDTO`.
 ///
@@ -214,6 +264,18 @@ pub fn validate_intent(action: &str, data: Option<&str>) -> Result<ResolvedInten
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_are_found_by_their_everyday_names() {
+        assert_eq!(settings_page("airplane mode"), Some("settings:network"));
+        assert_eq!(settings_page("Wi-Fi settings"), Some("settings:wifi"));
+        assert_eq!(settings_page("About phone"), Some("settings:about"));
+        assert_eq!(settings_page("settings"), None);
+        assert_eq!(settings_page("spotify"), None);
+        for (page, _) in SETTINGS_NAMES {
+            assert!(matches!(resolve_open_intent(page), Some(Ok(_))), "{page}");
+        }
+    }
 
     #[test]
     fn resolves_settings_shortcuts_without_confirmation() {

@@ -105,8 +105,6 @@
   --r-row: 12px;
   --r-md: 14px;
   --r-sm: 8px;
-  --gap-page: 16px;
-  --gap-row: 14px;
 
   /* Type. `font: var(--t-body)` sets weight, size/line-height and family. */
   --font-sans: "Mesa Sans", "Inter", system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic",
@@ -1786,29 +1784,6 @@ pre > code {
   touch-action: pan-x;
 }
 
-.attachment-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  max-width: 160px;
-  padding: 3px 6px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 11px;
-}
-
-.attachment-thumb {
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  object-fit: cover;
-  flex: 0 0 auto;
-}
-
-.attachment-name,
 .queue-text {
   min-width: 0;
   overflow: hidden;
@@ -2008,10 +1983,6 @@ input {
   flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 4px;
-}
-
-.attachment-chip.inert {
-  pointer-events: none;
 }
 
 .section-title {
@@ -2403,9 +2374,6 @@ input {
 
 /* Interactive permission pop-up (hosted CLI approvals) */
 
-@keyframes perm-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.perm-head{display:flex;align-items:center;gap:8px}
-
 .perm-head-text{display:flex;flex-direction:column;flex:1;min-width:0}
 .perm-source{font-weight:700;font-size:13px}
 .perm-summary{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -2424,8 +2392,6 @@ input {
 
 .perm-note{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);padding:8px 10px;background:transparent;color:inherit}
 .perm-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-
-@keyframes perm-pulse{0%,100%{opacity:1}50%{opacity:.72}}
 
 /* ======================================================================
    Redesign (UI phases 2-10): flat content, floating controls, bottom
@@ -3120,17 +3086,6 @@ html[data-ime="open"] .tabbar {
   gap: 6px;
 }
 
-.attachment-chip.inert {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
-  color: var(--muted);
-  font: var(--t-sub);
-}
-
 .msg-assistant {
   display: flex;
   flex-direction: column;
@@ -3374,10 +3329,6 @@ html[data-ime="open"] .tabbar {
   gap: 14px;
   padding: 18vh 16px 0;
   color: var(--text);
-}
-
-.empty-mark {
-  display: inline-flex;
 }
 
 .empty-greeting {
@@ -4080,49 +4031,6 @@ button.kit-row:active {
   background: var(--surface-3);
 }
 
-.menu-foot {
-  display: flex;
-  gap: 10px;
-  margin-top: 18px;
-}
-
-.menu-foot-btn {
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 12px 4px;
-  border: 0;
-  border-radius: var(--r-card);
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.menu-foot-btn:active {
-  background: var(--surface-3);
-}
-
-.menu-foot-icon {
-  position: relative;
-  display: inline-flex;
-}
-
-.menu-foot-dot {
-  position: absolute;
-  top: -2px;
-  right: -4px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--danger);
-}
-
-.menu-foot-label {
-  color: var(--muted);
-  font: var(--t-sub);
-}
-
 /* ---- legacy settings classes, restyled to the kit chrome ------------------
    Pages that still use these classes get the same look as the kit parts:
    soft grey groups, small sentence-case labels, segmented choices. */
@@ -4219,14 +4127,12 @@ button.kit-row:active {
 }
 
 .kit-row:active,
-.menu-foot-btn:active,
 .pill-btn:active,
 .list-row:active {
   transform: scale(0.98);
 }
 
 .kit-row,
-.menu-foot-btn,
 .pill-btn,
 .list-row {
   transition: transform var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
@@ -4267,16 +4173,6 @@ button.kit-row:active {
   display: block;
   width: 100%;
   height: 100%;
-}
-
-.empty-art {
-  width: min(70vw, 280px);
-  height: 112px;
-  margin-top: 6px;
-  border-radius: var(--r-card);
-  background: var(--ink-card);
-  color: var(--on-card);
-  overflow: hidden;
 }
 
 .mk-a {
@@ -4933,17 +4829,6 @@ button.kit-row:active {
   to { transform: perspective(1150px) translate3d(0, calc(100% + 48px), -65px) rotateX(14deg); }
 }
 
-@keyframes paper-pop {
-  from {
-    opacity: 0;
-    transform: perspective(780px) translateZ(-110px) rotateX(-18deg) rotate(var(--pop-from, -7deg)) scale(0.74);
-  }
-  to {
-    opacity: 1;
-    transform: perspective(780px) translateZ(0) rotateX(0) rotate(var(--tilt, 0deg)) scale(1);
-  }
-}
-
 @keyframes paper-pop-away {
   from { opacity: 1; transform: perspective(780px) translateZ(0) rotateX(0) rotate(var(--tilt, 0deg)); }
   to {
@@ -5348,9 +5233,6 @@ button.kit-row:active {
   --sky: #A9C7D9;
   --sky-soft: #CFE0EB;
   --sky-deep: #2F6E96;
-  --lilac: #C9B8DD;
-  --lilac-soft: #E4DAF0;
-  --lilac-deep: #6E58A0;
   --bg: var(--paper);
   --surface: var(--sheet);
   --text: var(--ink);
@@ -5365,41 +5247,9 @@ button.kit-row:active {
   border-radius: 0;
 }
 
-.tilt-l {
-  transform: rotate(-0.4deg);
-}
-
-.tilt-r {
-  transform: rotate(0.5deg);
-}
-
 .paper-press:active {
   transform: translateY(1px) scale(0.99);
   transition: transform 160ms var(--paper-ease);
-}
-
-/* ==== Phase 41: touch wash and paper press ==================================
-   Every pointer-down leaves a soft colour wash under the finger (spans are
-   added by mesa-bridge.js) and a haptic tick; the paper under the finger
-   presses down. */
-.touch-wash {
-  position: fixed;
-  z-index: 90;
-  width: 150px;
-  height: 150px;
-  border-radius: 50%;
-  pointer-events: none;
-  transform: translate(-50%, -50%) scale(0.2);
-  opacity: 0.7;
-  background: radial-gradient(circle, var(--wash) 0, transparent 70%);
-  animation: touch-wash 560ms var(--paper-ease) forwards;
-}
-
-@keyframes touch-wash {
-  to {
-    transform: translate(-50%, -50%) scale(1);
-    opacity: 0;
-  }
 }
 
 .project-card:active,
@@ -5483,9 +5333,6 @@ button:not(.kit-row):not(.tab):active {
   --sky: #4A6B80;
   --sky-soft: rgba(169, 199, 217, 0.2);
   --sky-deep: #A9C7D9;
-  --lilac: #6E5C88;
-  --lilac-soft: rgba(201, 184, 221, 0.2);
-  --lilac-deep: #C9B8DD;
 }
 
 .msg-user-bubble {
@@ -7751,12 +7598,6 @@ button:not(.kit-row):not(.tab):active {
 
 :root:not([data-theme="light"]) .settings-sheet .btn.outline {
   border-color: rgba(255, 255, 255, 0.16);
-}
-
-.chat-head .head-title-btn,
-.head-title-wrap {
-  min-width: 0;
-  gap: 6px;
 }
 
 .head-tag {

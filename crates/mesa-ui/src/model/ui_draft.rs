@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 
-use mesa_proto::{
-    UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftStatus, UiDraftViewport,
-};
+use mesa_proto::{UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport};
 
 const MAX_LOG_LINES: usize = 12;
 
