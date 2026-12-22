@@ -56,7 +56,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     private enum class Stand { SEATED, TO_STAGE, MOVING, SEAT_READY, TO_SEAT }
 
     /** What the finger is doing. */
-    private enum class Pull { NONE, OPENING, PILL, PANEL }
+    private enum class Pull { NONE, PILL, PANEL }
 
     val pill = DockPill(ctx, host)
     val panel = DockPanel(ctx, host)
@@ -950,14 +950,14 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     track(event)
-                    if (pull == Pull.NONE && max(abs(dx), abs(dy)) > slop) pull = meant(event, dx, dy)
+                    if (pull == Pull.NONE && max(abs(dx), abs(dy)) > slop) pull = meant(dx, dy)
                     drag(dx, dy)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     track(event)
                     val was = pull
                     pull = Pull.NONE
-                    if (was != Pull.NONE) release(was, dy, event.actionMasked == MotionEvent.ACTION_UP)
+                    if (was != Pull.NONE) release(was, dy, event)
                     speeds?.recycle()
                     speeds = null
                 }
@@ -965,18 +965,11 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             return pull != Pull.NONE
         }
 
-        private fun meant(event: MotionEvent, dx: Float, dy: Float): Pull {
-            val steep = abs(dy) > abs(dx)
-            if (open) {
-                val reads = panel.scrollsAt(downY - panelTop(), dy)
-                if (!steep || reads) return Pull.NONE
-                grab(Pull.PANEL)
-                return Pull.PANEL
-            }
-            // A quick flick up opens it. Anything slower carries it along.
-            if (dy < 0 && steep && event.eventTime - event.downTime < FLICK_MS) return Pull.OPENING
-            grab(Pull.PILL)
-            return Pull.PILL
+        private fun meant(dx: Float, dy: Float): Pull {
+            val how = if (open) Pull.PANEL else Pull.PILL
+            if (open && (abs(dy) <= abs(dx) || panel.scrollsAt(downY - panelTop(), dy))) return Pull.NONE
+            grab(how)
+            return how
         }
 
         private fun track(event: MotionEvent) {
@@ -1001,23 +994,29 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 // Down it comes along. Up it only gives a little.
                 Pull.PANEL -> set(RectF(from).apply { offset(0f, if (dy > 0) dy else max(dy * 0.18f, -ctx.dp(40f))) })
                 Pull.PILL -> set(RectF(from).apply { offset(dx, dy) })
-                Pull.OPENING, Pull.NONE -> return
+                Pull.NONE -> return
             }
             postInvalidateOnAnimation()
         }
 
-        private fun release(was: Pull, dy: Float, up: Boolean) {
+        private fun release(was: Pull, dy: Float, event: MotionEvent) {
+            val up = event.actionMasked == MotionEvent.ACTION_UP
             speeds?.computeCurrentVelocity(1000)
             val vx = speeds?.xVelocity ?: 0f
             val vy = speeds?.yVelocity ?: 0f
             when (was) {
-                Pull.OPENING -> if (up && dy < -ctx.dp(22f)) host.openPanel(listen = false)
                 Pull.PANEL -> {
                     sides[1].speed = vy
                     sides[3].speed = vy
                     if (up && (dy > ctx.dp(90f) || vy > ctx.dp(900f))) host.makeSmall() else refit()
                 }
                 Pull.PILL -> {
+                    // A quick flick up opens it. Anything slower has carried it somewhere.
+                    val quick = event.eventTime - event.downTime < FLICK_MS && -vy > ctx.dp(500f)
+                    if (up && quick && -vy > abs(vx) * 1.2f) {
+                        host.openPanel(listen = false)
+                        return
+                    }
                     now(box)
                     // Where a throw would take it decides the side.
                     atRight = box.centerX() + vx * 0.12f > screen.exactCenterX()

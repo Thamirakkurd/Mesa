@@ -18,8 +18,8 @@ film() { # name seconds extras...
   adb logcat -d -s DOCK AndroidRuntime AssistantDock MesaLook > out/$n.log
   adb shell dumpsys gfxinfo com.thamir.mesa > out/$n.gfx
 }
-film dark 48 --es theme dark
-film slow 42 --es theme light --es play moves
+[ -f only_touch ] || film dark 48 --es theme dark
+[ -f only_touch ] || film slow 42 --es theme light --es play moves
 cat > touch.sh <<'T'
 sleep 5
 w() { log -t DOCK "TOUCH $1"; }
@@ -27,7 +27,7 @@ w tap; input tap 960 2000; sleep 5
 w outside; input tap 500 600; sleep 5
 w flick; input swipe 960 2000 950 1700 120; sleep 5
 w pulldown; input swipe 540 1900 540 2300 200; sleep 5
-w drag; input swipe 960 2000 200 900 900; sleep 5
+w drag; input swipe 960 2000 200 900 700; sleep 5
 w tapthere; input tap 120 900; sleep 5
 w small; input tap 110 2235; sleep 5
 w hold; input swipe 120 900 120 900 1200; sleep 3
