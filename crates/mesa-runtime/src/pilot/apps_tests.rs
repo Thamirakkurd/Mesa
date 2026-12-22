@@ -433,10 +433,10 @@ fn display_targeted_launch_and_intent_commands_include_display_flag() {
     let intent = super::intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(7));
     assert_eq!(
         intent,
-        "am start --display 7 -a android.settings.WIFI_SETTINGS"
+        "am start --display 7 --activity-clear-task -a android.settings.WIFI_SETTINGS"
     );
     assert_eq!(
         super::intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(0)),
-        "am start -a android.settings.WIFI_SETTINGS"
+        "am start --activity-clear-task -a android.settings.WIFI_SETTINGS"
     );
 }

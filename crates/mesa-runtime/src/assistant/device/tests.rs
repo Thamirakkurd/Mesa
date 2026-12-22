@@ -297,7 +297,7 @@ async fn open_shortcut_and_explicit_intent_run_am_start() {
     assert!(
         calls
             .iter()
-            .any(|c| c.contains("am start -a android.settings.WIFI_SETTINGS")),
+            .any(|c| c.contains("am start --activity-clear-task -a android.settings.WIFI_SETTINGS")),
         "{calls:?}"
     );
     assert!(
