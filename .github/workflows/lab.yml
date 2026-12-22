@@ -43,11 +43,11 @@ jobs:
           - { name: LFM3-VL-2B, repo: LiquidAI/LFM3-VL-2B-GGUF, file: "QAD-Q4_0.gguf$" }
           - { name: Qwen3.5-2B, repo: unsloth/Qwen3.5-2B-GGUF, file: "Q4_K_M.gguf$" }
           - { name: Qwen3.5-4B, repo: unsloth/Qwen3.5-4B-GGUF, file: "Q4_K_M.gguf$" }
-          - { name: Gemma-4-E2B, repo: unsloth/gemma-4-E2B-it-qat-GGUF, file: "(?i)q4.*gguf$" }
+          - { name: Gemma-4-E2B, repo: unsloth/gemma-4-E2B-it-qat-GGUF, file: "gguf$" }
+          - { name: Gemma-4-E2B-mobile, repo: unsloth/gemma-4-E2B-it-qat-mobile-GGUF, file: "gguf$" }
           - { name: Nemotron-3.5-E2B, repo: nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB, file: "gguf$" }
+          - { name: Nemotron-3.5-E2B-small, repo: nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB, file: "(?i)(iq|q[23]).*gguf$" }
           - { name: Nanbeige4.3-3B, repo: Nanbeige/Nanbeige4.3-3B-GGUF, file: "(?i)q4.*gguf$" }
-          - { name: Llama-3.2-1B, repo: bartowski/Llama-3.2-1B-Instruct-GGUF, file: "Q4_K_M.gguf$" }
-          - { name: Qwen2.5-1.5B, repo: Qwen/Qwen2.5-1.5B-Instruct-GGUF, file: "q4_k_m.gguf$" }
           - { name: Llama-3.2-3B, repo: bartowski/Llama-3.2-3B-Instruct-GGUF, file: "Q4_K_M.gguf$" }
           - { name: Phi-4-mini, repo: bartowski/microsoft_Phi-4-mini-instruct-GGUF, file: "Q4_K_M.gguf$" }
           - { name: Qwen2.5-Coder-3B, repo: Qwen/Qwen2.5-Coder-3B-Instruct-GGUF, file: "q4_k_m.gguf$" }

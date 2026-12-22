@@ -113,4 +113,58 @@ B = [
  ("cross-app", insta, "open telegram", "", r"open telegram"),
  ("cross-web", spot, "go to wikipedia.org", "", r"open (https?://)?(www\.)?wikipedia\.org"),
 ]
-CASES = [("A",) + c for c in A] + [("B",) + c for c in B]
+# third set, written after the prompt, never used to tune it
+cam = S("camera", "Flash, off", "Settings", "Photo", "Video", "Portrait", "Night", "Shutter", "Switch camera", "Open gallery")
+amz = S("shopping", "Search Amazon [box]", "Scan", "Deliver to Thamir", "Your orders", "Cart, 2 items", "USB-C cable 2 m, $7.99, 4.6 stars", "Add to cart", "Power bank 20000 mAh, $31.50, 4.4 stars", "Add to cart", "Menu")
+fb = S("katana", "Facebook", "Create", "Search", "Messenger", "What's on your mind?", "Rebin Omar shared a photo, 3 hours ago", "Like", "Comment", "Share", "Friends", "Marketplace", "Notifications, 5 new", "Menu")
+cal = S("calendar", "December 2026", "Today", "Search", "Tue 22, Site inspection, 10:00 to 12:00, Substation 4", "Wed 23, Dentist, 16:30", "Fri 25, Family dinner, 19:00", "Create event")
+sms = S("messaging", "Search conversations", "Korek Telecom, Your balance is 12,500 IQD, 11:02", "Mom, Buy bread please, 17:55", "Bank, Your code is 482913, Monday", "Start chat")
+apps = S("settings", "Back", "WhatsApp", "Storage, 1.4 GB used", "Permissions", "Notifications [on]", "Force stop", "Uninstall", "Mobile data")
+netf = S("netflix", "Netflix", "Search", "Downloads", "Continue watching, Dark, S2 E4", "Top 10 today", "One Piece", "The Sandman", "Home", "New & Hot", "My Netflix")
+trans = S("translate", "English", "Swap languages", "Kurdish (Sorani)", "Enter text [box]", "Conversation", "Camera", "Voice input")
+lock = S("settings", "Back", "Fingerprint", "Face recognition", "Change lock screen password", "Smart unlock", "Find my device [on]")
+drive = S("maps", "Turn left onto 100 Meter Road", "350 m", "Arrival 18:42, 12 min, 7.4 km", "Mute", "Search along route", "Exit navigation")
+player = S("youtube", "Pause video", "Next video", "Full screen", "Captions unavailable", "Kurdish kitchen: how to make dolma", "Like, 14K", "Dislike", "Share", "Download", "Subscribe", "Comments, 512")
+C = [
+ ("selfie", cam, "take a selfie", "", r"tap switch camera"),
+ ("video", cam, "record a video", "", r"tap video"),
+ ("shoot", cam, "take the picture", "", r"tap shutter"),
+ ("cart", amz, "what is in my cart", "", r"tap cart"),
+ ("cable", amz, "how much is the usb cable", "", r"done [^\n]*7\.99"),
+ ("bank-buy", amz, "put the power bank in my cart", "", r"tap (add to cart \(2\)|power bank)"),
+ ("amz-find", amz, "find a phone case", "", r"((tap search amazon\n)?type [^\n]*phone case|search [^\n]*phone case)"),
+ ("fb-post", fb, "write a new post", "", r"tap (what's on your mind|create)"),
+ ("fb-notif", fb, "check my notifications", "", r"tap notifications"),
+ ("fb-search", fb, "look for rebin omar", "", r"(search [^\n]*rebin|tap search|tap rebin)"),
+ ("cal-when", cal, "when is my dentist appointment", "", r"done [^\n]*(16:30|4:30)"),
+ ("cal-where", cal, "where is the site inspection", "", r"done [^\n]*substation 4"),
+ ("cal-new", cal, "add a meeting on thursday", "", r"tap (create event|today)"),
+ ("sms-balance", sms, "how much balance do i have", "", r"done [^\n]*12,?500"),
+ ("sms-mom", sms, "what did mom say", "", r"(done [^\n]*bread|tap mom)"),
+ ("sms-reply", sms, "tell mom ok", "", r"tap mom"),
+ ("app-size", apps, "how much space does it use", "", r"done [^\n]*1\.4"),
+ ("app-quiet", apps, "stop its notifications", "", r"tap notifications"),
+ ("app-kill", apps, "force it to stop", "", r"tap force stop"),
+ ("netf-go", netf, "continue what i was watching", "", r"tap continue watching"),
+ ("netf-one", netf, "play one piece", "", r"tap one piece"),
+ ("netf-find", netf, "search for breaking bad", "", r"(search [^\n]*breaking bad|tap search)"),
+ ("trans", trans, "translate good morning", "", r"(tap enter text\n)?type [^\n]*good morning"),
+ ("trans-swap", trans, "switch the languages", "", r"tap swap languages"),
+ ("lock-face", lock, "set up face unlock", "", r"tap face recognition"),
+ ("find-on", lock, "is find my device on?", "", r"done [^\n]*(yes|is on|turned on|enabled|already)"),
+ ("find-on2", lock, "turn on find my device", "", r"done "),
+ ("nav-eta", drive, "when do i arrive", "", r"done [^\n]*(18:42|6:42|12 min)"),
+ ("nav-stop", drive, "stop the navigation", "", r"tap exit navigation"),
+ ("nav-quiet", drive, "be quiet", "", r"tap mute"),
+ ("vid-pause", player, "pause", "", r"tap pause video"),
+ ("vid-full", player, "make it full screen", "", r"tap full screen"),
+ ("vid-sub", player, "subscribe to this channel", "", r"tap subscribe"),
+ ("vid-what", player, "what is this video about", "", r"done [^\n]*dolma"),
+ ("go-back", player, "go back", "", r"key back"),
+ ("go-home", amz, "take me home", "", r"(key home|open home)"),
+ ("up", netf, "scroll up", "", r"scroll up"),
+ ("app-cal", netf, "open my calendar", "", r"open calendar"),
+ ("app-set", player, "open settings", "", r"open settings"),
+ ("site", fb, "open bbc.com", "", r"open (https?://)?(www\.)?bbc\.com"),
+]
+CASES = [("A",) + c for c in A] + [("B",) + c for c in B] + [("C",) + c for c in C]
