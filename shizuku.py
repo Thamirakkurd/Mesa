@@ -19,8 +19,7 @@ print("RISH", sh(f"su 0 ls -laZ {FILES}/shizuku"))
 def rish(label, script):
     open("t.sh", "w").write(script.replace("$R", "sh " + R)); adb("push", "t.sh", "/data/local/tmp/t.sh"); a = time.time()
     out = sh(f"su {uid} sh /data/local/tmp/t.sh 2>&1", t=40); print(f"RISH {label} {time.time()-a:.1f}s", repr(out[-600:]))
-rish("two pipes", """( $R -c 'echo OUT; echo ERR >&2' </dev/null 2>&3 | sed s/^/1:/ ) 3>&1 | sed s/^/x:/""")
-rish("two pipes and stdin", """( (echo 'echo OUT; echo ERR >&2'; sleep 2) | $R 2>&3 | sed s/^/1:/ ) 3>&1 | sed s/^/x:/""")
+import streams; streams.test(uid, R)
 print("RISHLOG"); log(r"Rish|RISH", 60, 200)
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(15)
 for _ in range(5):
@@ -31,7 +30,7 @@ for _ in range(5):
 shot("sheet"); show()
 def finished(): return adb("logcat", "-d", "-s", "mesa").count("assistant: task took")
 def why():
-    pid = (sh(f"pidof {P}").split() or [""])[0]
+    pid = min(sh(f"pidof {P}").split() or [""], key=lambda p: int(p or 0))
     if not pid: print("!! Mesa is gone"); return
     print("=== threads"); print(sh(f"su 0 sh -c 'for t in /proc/{pid}/task/*; do echo $t $(cat $t/comm) $(cat $t/wchan); done'"))
     sh(f"su 0 sh -c 'rm -f /data/anr/*; kill -3 {pid}'"); time.sleep(6); dump = sh("su 0 sh -c 'cat /data/anr/*'")
@@ -56,7 +55,7 @@ def run(tasks, tag, where=(400, 1020)):
         time.sleep(1); shot(f"{tag}_after{i}")
         if finished() == before: why(); return
 def fds(tag):
-    open("f.sh", "w").write('''M=$(pidof com.thamir.mesa); echo "mesa $M"; ls -l /proc/$M/fd/0 /proc/$M/fd/1 /proc/$M/fd/2
+    open("f.sh", "w").write('''M=$(pidof com.thamir.mesa | tr " " "\\n" | sort -n | head -n1); echo "mesa $M"; ls -l /proc/$M/fd/0 /proc/$M/fd/1 /proc/$M/fd/2
 for p in $(ps -A -o PID,PPID | grep " $M$" | while read a b; do echo $a; done); do echo "child $p $(cat /proc/$p/comm) | $(tr '\\0' ' ' < /proc/$p/cmdline | cut -c1-90)"; ls -l /proc/$p/fd/0 /proc/$p/fd/1 /proc/$p/fd/2 | sed 's/.*:..//'
 if tr '\\0' ' ' < /proc/$p/cmdline | grep -q '^com.thamir.mesa *$'; then cat /proc/$p/wchan; echo; cat /proc/$p/syscall; debuggerd -b $p | grep -E '#|sysTid' | cut -c1-170 | head -14; fi; done
 '''); adb("push", "f.sh", "/data/local/tmp/f.sh"); print("=== fds", tag); print(sh("su 0 sh /data/local/tmp/f.sh 2>&1", t=60)[:9000])
@@ -65,7 +64,7 @@ try:
     adb("shell", "sleep 1"); import threading; threading.Timer(9, lambda: fds("while it starts")).start()
     if any(n["t"] == "Start" for n in ui()): tap("Start", exact=True, wait=40)
     shot("sz_started")
-    run(["open the clock app", "turn on airplane mode", "turn off airplane mode", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "go to the home screen"], "sz")
+    run(["open the clock app", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "turn off wifi calling", "go to the home screen", "open settings and show me the android version", "/key back", "turn on airplane mode"], "sz")
 except Exception as e: print("!! stopped:", repr(e))
 print("DRIVER", sh("ps -A -o USER,PID,ARGS | grep -i 'driver.Main' | grep -v grep"), sh("cat /data/local/tmp/mesa-driver.log"))
 print("=== anr"); print("\n\n".join(b[:2500] for b in sh("su 0 sh -c 'cat /data/anr/*'").split("\n\n") if b.startswith('"main"'))[:6000])
