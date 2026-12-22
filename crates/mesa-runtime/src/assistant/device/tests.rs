@@ -27,13 +27,15 @@ impl RishRunner for RecordingRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
             self.calls.lock().expect("calls").push(cmd.to_owned());
-            let stdout: Vec<u8> = if cmd == "pm list packages" {
-                b"package:com.google.android.youtube\n\
-                  package:com.spotify.music\n\
-                  package:com.facebook.katana\n\
-                  package:com.facebook.orca\n\
-                  package:com.twitter.android\n\
-                  package:com.zhiliaoapp.musically\n"
+            let stdout: Vec<u8> = if cmd == apps::LIST_APPS_COMMAND {
+                b"6 activities found:\n\
+                  priority=0 preferredOrder=0 match=0x108000 isDefault=true\n\
+                  com.google.android.youtube/.app.honeycomb.Shell$HomeActivity\n\
+                  com.spotify.music/.MainActivity\n\
+                  com.facebook.katana/.LoginActivity\n\
+                  com.facebook.orca/.auth.StartScreenActivity\n\
+                  com.twitter.android/.StartActivity\n\
+                  com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity\n"
                     .to_vec()
             } else if cmd.contains("am start") {
                 for pkg in [
@@ -136,7 +138,7 @@ async fn act_mode_resolves_youtube_and_launches_it() {
 #[tokio::test]
 async fn unknown_app_lists_packages_and_reports_when_missing() {
     let (device, runner, _dir) = rig();
-    // Installed: matched through `pm list packages`.
+    // Installed: matched by its package.
     device
         .execute(AssistantCmd::Open {
             target: "Spotify".to_owned(),

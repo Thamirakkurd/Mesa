@@ -1567,6 +1567,40 @@ async fn a_row_below_the_screen_is_scrolled_into_view() {
     assert_eq!(*phone.executed.lock().unwrap(), [down, down, "tap 100 300"]);
 }
 
+/// The box for the number was below the screen, so a real model wrote it into "Last name".
+#[tokio::test]
+async fn a_phone_number_finds_its_box_further_down() {
+    let form = |boxes: &[(&str, bool)]| {
+        let (app, mut nodes) = list_page(&[]);
+        let boxes = boxes.iter().zip(2..);
+        nodes.extend(boxes.map(|((text, focused), index)| ElementNode {
+            focused: *focused,
+            ..node(index, "EditText", text)
+        }));
+        (app, nodes)
+    };
+    let phone = ScriptedPhone::new([
+        form(&[("First name", true), ("Last name", false)]),
+        form(&[("Sara", true), ("Last name", false)]),
+        form(&[("Last name", false), ("Phone", false)]),
+        form(&[("Last name", false), ("Phone", true)]),
+    ]);
+    let model = MockModel::new([
+        "type \"Sara\"\ntype \"07501234567\"",
+        "done \"Sara is ready.\"",
+        "done \"Sara is ready.\"",
+    ]);
+    let task = "new contact sara with the number 07501234567";
+    run_on(&phone, &model, &mut on_phone(), task).await;
+    let steps = [
+        "type \"Sara\"",
+        "swipe 540 1700 540 700 500",
+        "tap 100 300",
+        "type \"07501234567\"",
+    ];
+    assert_eq!(*phone.executed.lock().unwrap(), steps);
+}
+
 #[tokio::test]
 async fn an_answer_further_down_the_page_is_found() {
     let phone = ScriptedPhone::new([

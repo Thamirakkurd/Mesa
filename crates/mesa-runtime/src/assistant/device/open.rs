@@ -187,7 +187,7 @@ impl PilotPlannerDevice {
         }
     }
 
-    /// Every installed package, remembered for a minute.
+    /// Every app that can be opened, remembered for a minute.
     async fn installed_packages(&self) -> Vec<String> {
         let mut known = self.packages.lock().await;
         if let Some((at, packages)) = known.as_ref() {
@@ -196,10 +196,10 @@ impl PilotPlannerDevice {
             }
         }
         let listing = self
-            .shell(apps::LIST_PACKAGES_COMMAND)
+            .shell(apps::LIST_APPS_COMMAND)
             .await
             .unwrap_or_default();
-        let packages = apps::parse_packages(&listing, None);
+        let packages = apps::parse_apps(&listing);
         if !packages.is_empty() {
             *known = Some((Instant::now(), packages.clone()));
         }

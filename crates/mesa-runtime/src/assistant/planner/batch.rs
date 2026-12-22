@@ -319,7 +319,10 @@ impl Batch {
                     still = places(state.grounder.elements()) == before;
                 }
                 if let Some(reason) = already_filled(state, &text) {
-                    return Some(self.replan(reason, on_event));
+                    return match self.find_box(ctx, state, &text).await {
+                        Some(field) => self.type_into(ctx, state, field, text, on_event).await,
+                        None => Some(self.replan(reason, on_event)),
+                    };
                 }
                 let unfocused = !has_cursor(state);
                 // On a page the model has not seen, a search field is hardly what it meant.
@@ -576,6 +579,8 @@ impl Batch {
         if state.doubted {
             let warned = if compact::says_missing(&summary) {
                 summary
+            } else if compact::repeats_example(&summary) {
+                "I could not find it on the screen.".to_owned()
             } else {
                 format!("{summary} (I did not see this on the screen.)")
             };
@@ -869,18 +874,9 @@ impl Batch {
         let mut scrolled = 0;
         while scrolled < MAX_FIND_SCROLLS && self.scroll_list(ctx, state, Way::Down).await {
             scrolled += 1;
-            if let Some(mut found) = visible(ctx, state, label) {
-                // The list may still be gliding: press the row where it comes to rest.
-                for _ in 0..MAX_GLIDE_READS {
-                    tokio::time::sleep(FIND_PAUSE).await;
-                    self.refresh(ctx, state).await;
-                    let now = visible(ctx, state, label)?;
-                    if now.cy == found.cy {
-                        break;
-                    }
-                    found = now;
-                }
-                return Some(found);
+            let look = |state: &PlannerState| visible(ctx, state, label);
+            if look(state).is_some() {
+                return self.at_rest(ctx, state, look).await;
             }
         }
         // Leave the page as the model knows it.
@@ -888,6 +884,53 @@ impl Batch {
             scrolled -= 1;
         }
         None
+    }
+
+    /// The box in a form that a phone number or an e-mail address belongs into. It may be
+    /// further down.
+    async fn find_box(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        text: &str,
+    ) -> Option<ElementNode> {
+        let names = compact::box_names(text)?;
+        let look = |state: &PlannerState| {
+            let mut fields = state.grounder.elements().iter();
+            fields.find(|el| compact::is_box_called(names, el)).cloned()
+        };
+        for _ in 0..MAX_LOOKS_DOWN {
+            if look(state).is_some() {
+                break;
+            }
+            if !self.scroll_list(ctx, state, Way::Down).await {
+                break;
+            }
+        }
+        match look(state) {
+            Some(_) if self.moved => self.at_rest(ctx, state, look).await,
+            found => found,
+        }
+    }
+
+    /// The list may still be gliding: find something where it comes to rest.
+    async fn at_rest(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        look: impl Fn(&PlannerState) -> Option<ElementNode>,
+    ) -> Option<ElementNode> {
+        let mut found = look(state)?;
+        for _ in 0..MAX_GLIDE_READS {
+            tokio::time::sleep(FIND_PAUSE).await;
+            self.refresh(ctx, state).await;
+            let now = look(state)?;
+            if now.cy == found.cy {
+                break;
+            }
+            found = now;
+        }
+        Some(found)
     }
 
     /// Move along the list that fills the page by about half its height. `false` if

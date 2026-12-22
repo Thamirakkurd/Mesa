@@ -3,10 +3,10 @@ use super::{
     force_stop_command, install_apk_stdin_command, install_apk_stdin_command_at,
     install_staged_command, install_staging_path, is_update_incompatible, known_app_package,
     launch_app_command, log_output, looks_like_package, looks_like_site, looks_like_url,
-    parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
-    parse_pids, parse_resumed_activity, pidof_command, resolve_open_target, return_to_mesa_command,
-    return_to_mesa_component, uninstall_command, valid_package, validate_apk_path,
-    watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
+    parse_apps, parse_dumpsys_version, parse_incompatible_package, parse_installed_package,
+    parse_packages, parse_pids, parse_resumed_activity, pidof_command, resolve_open_target,
+    return_to_mesa_command, return_to_mesa_component, uninstall_command, valid_package,
+    validate_apk_path, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
 };
 use crate::pilot::rish::RishOutput;
 use crate::util::shell::shell_quote;
@@ -475,4 +475,15 @@ fn display_targeted_launch_and_intent_commands_include_display_flag() {
         super::intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(0)),
         "am start --activity-clear-task -a android.settings.WIFI_SETTINGS"
     );
+}
+
+/// "Open notes" once started `com.android.role.notes.enabled`, a part of Android.
+#[test]
+fn only_apps_with_an_icon_can_be_opened() {
+    let output = "2 activities found:\n  priority=0 match=0x108000 isDefault=true\n  \
+                  com.android.settings/.Settings\n  priority=0 match=0x108000\n  \
+                  com.android.chrome/com.google.android.apps.chrome.Main\n";
+    let apps = ["com.android.chrome", "com.android.settings"];
+    assert_eq!(parse_apps(output), apps);
+    assert!(parse_apps("Error: unknown command\n").is_empty());
 }

@@ -665,6 +665,57 @@ fn a_filled_search_box_is_still_one() {
 }
 
 #[test]
+fn a_phone_number_has_its_own_box() {
+    let mut field = node(1, "EditText", "", 540, 300);
+    let fits = |text: &str, field: &ElementNode| {
+        box_names(text).is_some_and(|names| is_box_called(names, field))
+    };
+    field.hint = "Phone (Mobile)".to_owned();
+    assert!(fits("0750 123 4567", &field) && !fits("omar@mail.com", &field));
+    field.hint = "Last name".to_owned();
+    assert!(!fits("07501234567", &field));
+    field.hint = String::new();
+    field.resource_id = "com.app:id/email_input".to_owned();
+    assert!(fits("omar@mail.com", &field) && !fits("07501234567", &field));
+    for text in ["Sara", "7 30", "meet me @ home"] {
+        assert_eq!(box_names(text), None, "{text}");
+    }
+}
+
+/// With no storage in sight, a real model answered with the storage of an example.
+#[test]
+fn an_answer_out_of_the_examples_is_recognised() {
+    assert!(repeats_example("81% used"));
+    assert!(repeats_example("Your storage is 81 percent full."));
+    assert!(!repeats_example("9 times 9 is 81."));
+    assert!(!repeats_example("4.45 GB is free."));
+    let items = [node(1, "Button", "Storage, 12 GB used", 540, 300)];
+    let screen = compact_screen("com.android.settings/.Main", &items, 1080, 2400);
+    assert!(screen.find("Storage, 81% used").is_some());
+    assert!(screen.find("Location, On").is_none());
+}
+
+#[test]
+fn a_task_can_end_on_the_home_screen() {
+    let home = compact_screen("com.launcher/.Home", &[], 1080, 2400);
+    let steps = |steps: &[&str]| {
+        steps
+            .iter()
+            .map(|&step| step.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let tapped = steps(&["Ran open settings.", "Ran tap \"Sound\".", "Ran key home."]);
+    let task = "turn the sound off and then go to the home screen";
+    assert!(reached(task, &home, None, &tapped).is_some());
+    assert!(reached(task, &home, None, &tapped[..2]).is_none());
+    assert!(
+        reached(task, &home, None, &tapped[2..]).is_none(),
+        "too early"
+    );
+    assert!(reached("turn the sound off", &home, None, &tapped).is_none());
+}
+
+#[test]
 fn a_task_mentions_what_it_is_about() {
     assert!(mentions("Turn on airplane mode", "Airplane mode"));
     assert!(mentions("turn on wi-fi", "WiFi, On"));

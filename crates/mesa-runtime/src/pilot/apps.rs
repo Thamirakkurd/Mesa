@@ -631,9 +631,6 @@ pub fn forget_label_lookup(name: &str) {
         .remove(&name.trim().to_ascii_lowercase());
 }
 
-/// `pm list packages`; filtering happens in Rust via [`parse_packages`].
-pub const LIST_PACKAGES_COMMAND: &str = "pm list packages";
-
 /// Parse `pm list packages` output, filtering in Rust (never in the shell).
 pub fn parse_packages(output: &str, filter: Option<&str>) -> Vec<String> {
     let filter = filter
@@ -658,6 +655,24 @@ pub fn parse_packages(output: &str, filter: Option<&str>) -> Vec<String> {
         }
     }
     packages.sort();
+    packages
+}
+
+/// Every activity with an icon on the home screen, as `package/activity` lines. Many
+/// other packages are parts of Android that nobody can open.
+pub const LIST_APPS_COMMAND: &str = "cmd package query-activities --brief \
+     -a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+
+/// The packages in the output of [`LIST_APPS_COMMAND`].
+pub fn parse_apps(output: &str) -> Vec<String> {
+    let mut packages: Vec<String> = output
+        .lines()
+        .filter_map(|line| line.trim().split_once('/'))
+        .map(|(package, _)| package.to_owned())
+        .filter(|package| looks_like_package(package))
+        .collect();
+    packages.sort();
+    packages.dedup();
     packages
 }
 

@@ -80,9 +80,22 @@ impl CompactScreen {
             Some(found) => Some(found),
             None => match (&titled[..], &starting[..]) {
                 ([only], _) | ([], [only]) => Some(*only),
+                ([], []) => self.titled_like(name),
                 _ => None,
             },
         }
+    }
+
+    /// The only item with this title. Models remember a row with old details: "Storage,
+    /// 81% used" is still the row "Storage, 12 GB used".
+    fn titled_like(&self, name: &str) -> Option<&Named> {
+        let (wanted, _) = name.split_once(',')?;
+        let wanted = squeeze(wanted);
+        let mut same = self
+            .items
+            .iter()
+            .filter(|item| !wanted.is_empty() && !item.input && squeeze(title(item)) == wanted);
+        same.next().filter(|_| same.next().is_none())
     }
 
     /// Where text goes when no box was chosen: never into a search field if
@@ -1121,6 +1134,42 @@ fn named_switches<'a>(wish: &str, screen: &'a CompactScreen) -> Vec<&'a Named> {
     screen.items.iter().filter(named).collect()
 }
 
+/// What a box is called that this text belongs into, for texts that can only be one
+/// thing: a phone number or an e-mail address.
+pub fn box_names(text: &str) -> Option<&'static [&'static str]> {
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    let number = |c: char| c.is_ascii_digit() || " +-()".contains(c);
+    if digits >= 5 && text.chars().all(number) {
+        Some(&["phone", "mobile", "telephone", "tel"])
+    } else if text.contains('@') && !text.trim().contains(' ') {
+        Some(&["email", "mail"])
+    } else {
+        None
+    }
+}
+
+/// Whether this is a text box with one of these names.
+pub fn is_box_called(names: &[&str], field: &ElementNode) -> bool {
+    let mut label = words(&format!("{} {}", spoken_label(field), field.hint));
+    label.extend(id_words(&field.resource_id));
+    field.is_text_input() && label.iter().any(|word| names.contains(&word.as_str()))
+}
+
+/// Whether an answer repeats a number out of the fixed examples. Small models do that
+/// when the screen does not hold what they look for.
+pub fn repeats_example(answer: &str) -> bool {
+    let told = words(answer);
+    let lines = ACT_EXAMPLES.iter().flat_map(|example| example.user.lines());
+    let same = |line: &str| {
+        let line = words(line);
+        let shared =
+            |wanted: fn(&str) -> bool| line.iter().any(|word| wanted(word) && told.contains(word));
+        shared(|word| word.len() > 1 && word.chars().all(|c| c.is_ascii_digit()))
+            && shared(|word| word.len() > 3 && !word.chars().any(|c| c.is_ascii_digit()))
+    };
+    lines.filter(|line| line.starts_with("- ")).any(same)
+}
+
 /// Whether the page proves that a switch was not turned yet.
 pub fn check_switch<'a>(task: &str, screen: &'a CompactScreen) -> SwitchCheck<'a> {
     let Some(wanted) = wanted_state(task).filter(|_| !is_question(task)) else {
@@ -1133,15 +1182,13 @@ pub fn check_switch<'a>(task: &str, screen: &'a CompactScreen) -> SwitchCheck<'a
     }
 }
 
-/// The last thing a task asks for, when everything before only leads there: "open clock
-/// and go to the timer" is finished once the timer is open.
-fn last_wish(task: &str) -> Option<String> {
+/// The things a task asks for, one after the other.
+fn wishes(task: &str) -> Vec<String> {
     let text = task
         .to_lowercase()
         .replace(" and then ", " and ")
         .replace(" then ", " and ");
-    let mut parts: Vec<&str> = text
-        .split(',')
+    text.split(',')
         .flat_map(|part| part.split(" and "))
         .map(|part| {
             part.trim()
@@ -1149,14 +1196,34 @@ fn last_wish(task: &str) -> Option<String> {
                 .trim_end_matches(['.', '!'])
         })
         .filter(|part| !part.is_empty())
-        .collect();
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The last thing a task asks for, when everything before only leads there: "open clock
+/// and go to the timer" is finished once the timer is open.
+fn last_wish(task: &str) -> Option<String> {
+    let mut parts = wishes(task);
     let last = parts.pop()?;
-    let leads = |part: &&str| {
+    let leads = |part: &String| {
         let words = without_politeness(part);
         let first = words.first().map(String::as_str);
         matches!(first, Some("open" | "launch" | "go" | "start"))
     };
-    parts.iter().all(leads).then(|| last.to_owned())
+    parts.iter().all(leads).then_some(last)
+}
+
+/// Whether a task that ends with "and go to the home screen" just got there, after
+/// something else was done for it.
+fn went_home(task: &str, done: &[String]) -> bool {
+    let wishes = wishes(task);
+    let [_, .., last] = &wishes[..] else {
+        return false;
+    };
+    let acted = |step: &String| step.starts_with("Ran tap") || step.starts_with("Ran type");
+    OneStep::of(&without_politeness(last)) == Some(OneStep::Home)
+        && done.last().is_some_and(|step| step == "Ran key home.")
+        && done.iter().any(acted)
 }
 
 /// The place in "go to the timer" or "tap Bluetooth".
@@ -1224,6 +1291,9 @@ pub fn reached(
 ) -> Option<String> {
     if is_question(task) {
         return None;
+    }
+    if went_home(task, done) {
+        return Some("Done. This is the home screen.".to_owned());
     }
     let wish = last_wish(task)?;
     if let Some(on) = wanted_state(&wish) {
