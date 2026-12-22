@@ -156,7 +156,7 @@ pub fn App() -> Element {
         "stage"
     };
     // Changes when a chat opens, so that it can grow out of the card that was tapped.
-    let chat = if current == View::Chat && !home {
+    let open_chat = if current == View::Chat && !home {
         app.read().active_session_id.clone().unwrap_or_default()
     } else {
         String::new()
@@ -166,7 +166,7 @@ pub fn App() -> Element {
     let files_class = pane(View::Files, "files-pane");
     let menu_class = pane(View::Menu, "menu-pane");
     rsx! {
-        div { class: "{app_class}", "data-chat": "{chat}",
+        div { class: "{app_class}", "data-chat": "{open_chat}",
             Header { app, files_search, overlay }
             main { class: "{stage_class}",
                 div { class: "{chat_class}",

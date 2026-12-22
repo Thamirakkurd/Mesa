@@ -70,7 +70,7 @@ pub enum AppearanceMode {
 }
 
 impl AppearanceMode {
-    /// Every mode in selector order (Light, the Paper theme, is the default).
+    /// Every mode in selector order (Light is the default).
     pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::System];
 
     /// Stable lowercase value persisted in SQLite, localStorage and the

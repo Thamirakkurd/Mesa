@@ -994,7 +994,7 @@ fn appearance_mode_round_trips_and_parses() {
     );
     assert_eq!(AppearanceMode::parse("sepia"), None);
     assert_eq!(AppearanceMode::System.as_str(), "system");
-    assert_eq!(AppearanceMode::Light.label(), "Paper");
+    assert_eq!(AppearanceMode::Light.label(), "Light");
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         appearance: AppearanceMode::System,
         ..sample_snapshot()
