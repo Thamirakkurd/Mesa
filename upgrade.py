@@ -12,18 +12,34 @@ for _ in range(50):
 time.sleep(10); shot("old"); show(30); sh(f"am force-stop {P}"); time.sleep(2)
 own = sh(f"stat -c %u:%g {FILES}/mesa.db").strip()
 settings = dict(mode="Act", backend="Planner", live_model="", capture_source="Shizuku", spoken_replies=False, confirmations=True, disclosure_accepted=True, disclosed_providers=["local"], provider_id="local-gguf", model_id="x.gguf")
-open("set.sql", "w").write(f"""INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms) VALUES('s-keep','Transformer notes','openai','gpt-5','off',1797900000000,1797900000000);
-INSERT INTO messages(id,session_id,role,content,status,created_at_ms) VALUES('m1','s-keep','user','Which transformer is on site B?','complete',1797900000000);
-INSERT INTO messages(id,session_id,role,content,status,created_at_ms) VALUES('m2','s-keep','assistant','The 630 kVA one.','complete',1797900001000);
-INSERT OR REPLACE INTO app_meta(key,value) VALUES('assistant_settings','{json.dumps(settings)}');
-""")
-adb("push", "set.sql", "/data/local/tmp/set.sql"); print("SQL", sh(f"sqlite3 {FILES}/mesa.db < /data/local/tmp/set.sql; chown {own} {FILES}/mesa.db*; restorecon -R {FILES}/mesa.db"))
+import sqlite3, os
+def local(name):
+    """Copy the app's database here, so that this computer's sqlite can read it."""
+    for x in ("", "-wal", "-shm"):
+        if os.path.exists(name + x): os.remove(name + x)
+        sh(f"cp {FILES}/mesa.db{x} /data/local/tmp/c.db{x}; chmod 666 /data/local/tmp/c.db{x}"); adb("pull", f"/data/local/tmp/c.db{x}", name + x)
+    return sqlite3.connect(name)
+db = local("old.db")
+db.execute("INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms) VALUES('s-keep','Transformer notes','openai','gpt-5','off',1797900000000,1797900000000)")
+for n, (role, text) in enumerate([("user", "Which transformer is on site B?"), ("assistant", "The 630 kVA one.")]):
+    db.execute("INSERT INTO messages(id,session_id,role,content,status,created_at_ms) VALUES(?,'s-keep',?,?,'complete',?)", (f"m{n}", role, text, 1797900000000 + n))
+db.execute("INSERT OR REPLACE INTO app_meta(key,value) VALUES('assistant_settings',?)", (json.dumps(settings),))
+db.commit(); db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); db.close()
+adb("push", "old.db", "/data/local/tmp/n.db"); print("PUT BACK", sh(f"rm -f {FILES}/mesa.db-wal {FILES}/mesa.db-shm; cat /data/local/tmp/n.db > {FILES}/mesa.db; chown {own} {FILES}/mesa.db*; restorecon -R {FILES}/mesa.db; ls -la {FILES}/mesa.db"))
 sh(f"echo 'my work' > {FILES}/rootfs/root/keep.txt; echo 'my work' > {FILES}/ubuntu/root/keep.txt; chown {own} {FILES}/rootfs/root/keep.txt {FILES}/ubuntu/root/keep.txt")
 def state(tag):
-    print("STATE", tag, sh(f"sqlite3 {FILES}/mesa.db \"SELECT count(*) FROM sessions; SELECT count(*) FROM messages; PRAGMA user_version; SELECT key,substr(value,1,60) FROM app_meta; SELECT provider_id,enabled FROM provider_configs;\"; ls {FILES}; cat {FILES}/rootfs/root/keep.txt {FILES}/ubuntu/root/keep.txt"))
-sh(f"am start -W -n {P}/.MainActivity"); time.sleep(25); shot("old_data"); show(30); state("before"); sh(f"am force-stop {P}")
+    db = local(tag + ".db"); kept = {}
+    for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'messages_fts%' AND name NOT LIKE 'sqlite%' ORDER BY name").fetchall():
+        kept[t] = sorted(map(repr, db.execute(f'SELECT * FROM "{t}"').fetchall()))
+    print("STATE", tag, {t: len(r) for t, r in kept.items() if r}, sh(f"cat {FILES}/rootfs/root/keep.txt {FILES}/ubuntu/root/keep.txt").split())
+    return kept
+sh(f"am start -W -n {P}/.MainActivity"); time.sleep(25); shot("old_data"); show(30); sh(f"am force-stop {P}"); time.sleep(2); before = state("before")
 adb("logcat", "-c"); print("NEW", adb("install", "-r", *glob.glob("apk/*.apk"), t=180)); print(sh(f"dumpsys package {P} | grep -E 'versionCode|versionName'"))
-sh(f"am start -W -n {P}/.MainActivity"); time.sleep(40); shot("new"); show(40); state("after")
+sh(f"am start -W -n {P}/.MainActivity"); time.sleep(40); shot("new"); show(40); after = state("after")
+for t in before:
+    gone = [r for r in before[t] if r not in after.get(t, [])]
+    if gone: print("CHANGED OR GONE in", t, gone[:6], "NOW", [r for r in after.get(t, []) if r not in before[t]][:6])
+print("MESSAGES", after["messages"])
 tap("New chat", wait=3); shot("new_list"); show(40); tap("Transformer notes", wait=4); shot("new_chat"); show(40)
 for tab in ("Files", "Terminal", "Menu", "Chat"): sh("input keyevent 4") if tab == "x" else tap(tab, exact=True, wait=6); shot("tab_" + tab); show(40)
 print("CRASHES"); log(r"FATAL|AndroidRuntime|panicked|am_crash|E/mesa", 60, 300)
