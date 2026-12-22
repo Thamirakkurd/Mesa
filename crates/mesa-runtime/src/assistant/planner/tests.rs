@@ -2442,3 +2442,41 @@ async fn a_search_goes_back_to_the_page_that_has_one() {
         "{events:?}"
     );
 }
+
+/// Chrome sometimes takes no notice of Enter and only offers the words as a suggestion.
+#[tokio::test]
+async fn a_browser_that_only_suggests_is_helped_along() {
+    let browser = "com.android.chrome/.Main";
+    let mut bar = node(1, "EditText", "weather in Erbil");
+    bar.focused = true;
+    bar.resource_id = "com.android.chrome:id/url_bar".to_owned();
+    let mut empty = bar.clone();
+    empty.text = "Search or type web address".to_owned();
+    let waiting = vec![
+        bar,
+        node(2, "Button", "weather in erbil"),
+        node(3, "Button", "weather in erbil tomorrow"),
+    ];
+    let phone = ScriptedPhone::new([
+        (browser, vec![empty, node(2, "Button", "Tabs")]),
+        (browser, waiting.clone()),
+        (browser, waiting),
+        (
+            browser,
+            vec![node(1, "Button", "Results"), node(2, "Button", "Sunny")],
+        ),
+    ]);
+    let model = MockModel::new(["search \"weather in Erbil\"", "done \"It is sunny.\""]);
+    let (_, events) = run_on(
+        &phone,
+        &model,
+        &mut on_phone(),
+        "how is the weather in Erbil",
+    )
+    .await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["type \"weather in Erbil\"", "key ENTER", "tap 100 200"],
+        "{events:?}"
+    );
+}

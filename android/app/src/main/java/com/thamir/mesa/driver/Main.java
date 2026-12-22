@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.VirtualDisplay;
+import android.media.AudioManager;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
@@ -26,10 +27,13 @@ import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -382,7 +386,9 @@ public final class Main {
             case "KEY": {
                 int keyCode = Integer.parseInt(parts[1]);
                 int displayId = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
-                injectKey(keyCode, displayId);
+                if (!mediaVolume(keyCode)) {
+                    injectKey(keyCode, displayId);
+                }
                 writeLine(out, "OK");
                 break;
             }
@@ -484,6 +490,32 @@ public final class Main {
         }
         SystemClock.sleep(stepMs);
         touch(MotionEvent.ACTION_UP, downTime, x2, y2, displayId);
+    }
+
+    /**
+     * Turn the sound of music and videos up or down. While nothing plays, Android answers the
+     * first press of such a key with the slider alone, and the volume stays as it was.
+     */
+    private static boolean mediaVolume(int keyCode) {
+        String way = keyCode == KeyEvent.KEYCODE_VOLUME_UP ? "raise"
+                : keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ? "lower" : null;
+        if (way == null) {
+            return false;
+        }
+        try {
+            Process process = new ProcessBuilder("cmd", "media_session", "volume", "--show",
+                    "--stream", String.valueOf(AudioManager.STREAM_MUSIC), "--adj", way)
+                    .redirectErrorStream(true).start();
+            BufferedReader said = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+            boolean refused = false;
+            for (String line = said.readLine(); line != null; line = said.readLine()) {
+                refused |= line.contains("rror") || line.contains("nknown");
+            }
+            return process.waitFor() == 0 && !refused;
+        } catch (IOException | InterruptedException e) {
+            return false;
+        }
     }
 
     private void injectKey(int keyCode, int displayId) {

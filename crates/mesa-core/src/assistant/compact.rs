@@ -46,7 +46,11 @@ pub struct Named {
     pub search: bool,
     /// Whether it is on, if it is a switch.
     pub on: Option<bool>,
+    /// It plays a video.
+    pub video: bool,
 }
+
+const VIDEO: &str = " [video]";
 
 /// What may stand behind a name in the list.
 const TAGS: [&str; 8] = [
@@ -220,6 +224,13 @@ fn is_search_id(resource_id: &str) -> bool {
                 .all(|word| word == "search" || PLACE.contains(&word.as_str()))
 }
 
+/// Whether this is the address bar of a browser.
+pub fn is_address_bar(element: &ElementNode) -> bool {
+    let name = id_words(&element.resource_id);
+    let is = |wanted: &str| name.iter().any(|word| word == wanted);
+    element.is_text_input() && (is("url") || is("omnibox") || is("address"))
+}
+
 /// Whether this shows what was searched for, and is no result with that name.
 pub fn echoes_search(element: &ElementNode, wanted: &str) -> bool {
     is_search_id(&element.resource_id)
@@ -356,10 +367,14 @@ fn spoken_label(element: &ElementNode) -> String {
 /// overlooked: a video to play, or an advertisement among the results.
 fn kind(label: &str) -> Option<&'static str> {
     let label = label.to_lowercase();
+    if label == "play video" {
+        // The button of a player, and not one of the videos to choose from.
+        return None;
+    }
     if label.starts_with("sponsored") || label.starts_with("advertisement") {
         Some(" [ad]")
     } else if label.ends_with("play video") || label.ends_with("play short") {
-        Some(" [video]")
+        Some(VIDEO)
     } else {
         None
     }
@@ -367,7 +382,7 @@ fn kind(label: &str) -> Option<&'static str> {
 
 /// Whether pressing this plays a video.
 pub fn is_video(element: &ElementNode) -> bool {
-    kind(&spoken_label(element)) == Some(" [video]")
+    kind(&spoken_label(element)) == Some(VIDEO)
 }
 
 /// Rough place on the screen for an icon with no name at all.
@@ -572,6 +587,7 @@ pub fn compact_screen(
             enabled: element.enabled,
             input: input && !element.password,
             on: is_switch(&element.role).then_some(element.checked),
+            video: kind(&item.label) == Some(VIDEO),
         });
     }
     if items.is_empty() {
@@ -1157,6 +1173,21 @@ fn site(task: &str) -> Option<String> {
         .map(str::to_lowercase)
 }
 
+/// "The second video" on this page, counted without advertisements and small players. Models
+/// count badly.
+fn counted_video<'a>(screen: &'a CompactScreen, task: &str) -> Option<&'a Named> {
+    const ORDINALS: [&str; 5] = ["first", "second", "third", "fourth", "fifth"];
+    let words = without_politeness(task);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (["open" | "play" | "watch" | "tap", "the", ordinal, "video" | "one" | "result"]
+    | ["open" | "play" | "watch" | "tap", ordinal, "video"]) = words[..]
+    else {
+        return None;
+    };
+    let at = ORDINALS.iter().position(|name| *name == ordinal)?;
+    screen.items.iter().filter(|item| item.video).nth(at)
+}
+
 /// How such a task has to begin, as a grammar rule. Small models get even these wrong
 /// now and then, and there is nothing to decide about them.
 fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
@@ -1165,6 +1196,9 @@ fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
     }
     if let Some(app) = own_app(screen, task) {
         return Some(quoted(&format!("open {app}")));
+    }
+    if let Some(video) = counted_video(screen, task) {
+        return Some(format!("\"tap \" ( {} )", name_rule(screen, &video.name)));
     }
     if let Some(site) = site(task) {
         // The browser opens it from any page, without anybody typing.
@@ -1610,9 +1644,14 @@ fn was_searched<'a>(wish: &str, screen: &CompactScreen, done: &'a [String]) -> O
     let query = query.trim_end_matches('.').trim_end_matches('"');
     let asked = self::words(query);
     let fits = asked.iter().filter(|word| rest.contains(&word.as_str()));
+    // An empty search box means that the app forgot the words, and shows no results.
+    let shown = self::words(&screen.text);
+    let forgotten = screen.items.iter().any(|item| item.input && item.search)
+        && !asked.iter().any(|word| shown.contains(word));
     (enter == "Ran key enter."
         && !asked.is_empty()
         && fits.count() * 2 >= asked.len()
+        && !forgotten
         && !screen.text.contains(" [focused]"))
     .then_some(query)
 }

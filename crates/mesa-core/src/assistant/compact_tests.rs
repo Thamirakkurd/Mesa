@@ -1116,3 +1116,63 @@ fn a_task_starts_in_the_app_that_holds_it() {
     let (first, _) = start(youtube, &video, "set an alarm for 7:30");
     assert_eq!(first, "first ::= alarm");
 }
+
+#[test]
+fn videos_are_counted_without_ads_and_players() {
+    let page = [
+        node(1, "Button", "Video player", 500, 100),
+        node(2, "Button", "Play video", 500, 200),
+        node(
+            3,
+            "Button",
+            "Sponsored - Get the app - play video",
+            500,
+            300,
+        ),
+        node(
+            4,
+            "Button",
+            "1 hour of oud - 890K views - play video",
+            500,
+            600,
+        ),
+        node(
+            5,
+            "Button",
+            "3 hours of oud - 12K views - play video",
+            500,
+            900,
+        ),
+        node(6, "Button", "Home", 500, 2300),
+    ];
+    let screen = compact_screen("com.google.android.youtube/.W", &page, 1080, 2400);
+    let start = |task: &str| plain_start(&screen, task);
+    let second = start("open the second video").unwrap();
+    assert!(second.contains("12K"), "{second}");
+    assert!(start("play the first one").unwrap().contains("890K"));
+    assert_eq!(start("open the third video"), None);
+    assert!(!screen.text.contains("Play video [video]"));
+}
+
+#[test]
+fn an_empty_search_box_shows_no_results() {
+    let done = [
+        "Ran type \"Erbil citadel\" into \"Search here\".".to_owned(),
+        "Ran key enter.".to_owned(),
+    ];
+    let task = "open maps and search for Erbil citadel";
+    let said = |nodes: &[ElementNode]| {
+        let screen = compact_screen("com.google.android.apps.maps/.M", nodes, 1080, 2400);
+        reached(task, &screen, None, &done)
+    };
+    let empty = [
+        node(1, "EditText", "Search here", 500, 100),
+        node(2, "Button", "Voice search", 900, 100),
+    ];
+    assert_eq!(said(&empty), None);
+    let found = [
+        node(1, "EditText", "Search here", 500, 100),
+        node(2, "Button", "Erbil Citadel, 4.6 stars", 500, 900),
+    ];
+    assert!(said(&found).is_some());
+}

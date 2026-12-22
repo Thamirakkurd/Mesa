@@ -239,9 +239,10 @@ class MesaAccessibilityService : AccessibilityService() {
         }
         return when {
             volume != null -> {
-                audio.adjustSuggestedStreamVolume(
+                // Left to choose, Android only shows the slider while nothing plays.
+                audio.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
                     volume,
-                    AudioManager.USE_DEFAULT_STREAM_TYPE,
                     AudioManager.FLAG_SHOW_UI,
                 )
                 "OK"

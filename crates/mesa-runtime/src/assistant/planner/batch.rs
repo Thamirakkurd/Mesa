@@ -436,10 +436,22 @@ impl Batch {
         let end = self.act(ctx, state, enter, None, on_event).await;
         self.searching = false;
         self.submitted = true;
-        if end.is_none() {
-            self.await_results(ctx, state).await;
+        if end.is_some() {
+            return end;
         }
-        end
+        self.await_results(ctx, state).await;
+        // Browsers sometimes only offer the words as the first suggestion.
+        match suggestion(state) {
+            Some(same) => {
+                let index = same.index;
+                let tap = AssistantCmd::TapElement { index };
+                let end = self.act(ctx, state, tap, Some(same), on_event).await;
+                // How it was started does not matter afterwards.
+                self.done.pop();
+                end
+            }
+            None => None,
+        }
     }
 
     /// Suggestions change while results are loading, and a model that sees those presses
@@ -632,6 +644,10 @@ impl Batch {
         let steps = self.before.iter().chain(&self.done);
         if state.on_phone() && compact::changed_nothing(&self.task, steps) {
             let reason = "Nothing was changed yet. Do it first.".to_owned();
+            return self.doubt(state, reason, summary, on_event);
+        }
+        if state.on_phone() && still_typed(state).is_some() {
+            let reason = "The search has not started yet. Tap one of the suggestions.".to_owned();
             return self.doubt(state, reason, summary, on_event);
         }
         let invented = state.invented(&summary, &self.task);
@@ -1165,6 +1181,24 @@ impl Batch {
 fn steps_back(ctx: &PlannerContext<'_>, state: &PlannerState) -> bool {
     let writes = named(ctx, state, |screen| screen.text_box().cloned()).is_some();
     state.on_phone() && !state.stepped && !writes && !ctx.cancel.is_cancelled()
+}
+
+/// The words that were searched for, while they still stand in the address bar of a browser
+/// with the cursor. Below it are suggestions then, and no results.
+fn still_typed(state: &PlannerState) -> Option<&str> {
+    let words = state.searched.as_deref()?.trim();
+    let field = state.grounder.focused()?;
+    let same = field.text.trim().eq_ignore_ascii_case(words);
+    (same && compact::is_address_bar(field)).then_some(words)
+}
+
+/// The suggestion that says exactly what was searched for.
+fn suggestion(state: &PlannerState) -> Option<ElementNode> {
+    let words = still_typed(state)?;
+    let same = |el: &&ElementNode| {
+        !el.is_text_input() && el.enabled && label(el).eq_ignore_ascii_case(words)
+    };
+    state.grounder.elements().iter().find(same).cloned()
 }
 
 /// Whether typed text has a place to go.
