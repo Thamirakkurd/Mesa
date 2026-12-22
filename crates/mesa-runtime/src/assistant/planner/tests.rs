@@ -2170,6 +2170,36 @@ impl PlannerModel for StreamingFailure {
     }
 }
 
+/// The engine is gone the first time, and answers from then on.
+struct Restarting(AtomicU64);
+
+impl PlannerModel for Restarting {
+    fn stream<'a>(
+        &'a self,
+        _: String,
+        write: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                let gone = crate::local_llm::STOPPED;
+                return Err(format!("planner stream failed: {gone}"));
+            }
+            write("done \"One button.\"");
+            Ok(())
+        })
+    }
+}
+
+/// While a video plays, Android may stop the engine to get its memory.
+#[tokio::test]
+async fn an_engine_that_was_stopped_is_asked_again() {
+    let phone = ScriptedPhone::new([("a/.One", vec![node(1, "Button", "Next")])]);
+    let model = Restarting(AtomicU64::new(0));
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "what is here").await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(model.0.load(Ordering::SeqCst), 2);
+}
+
 /// Records what an on-phone model is asked to read, and when.
 #[derive(Default)]
 struct PhoneModel {

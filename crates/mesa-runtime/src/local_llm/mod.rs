@@ -26,6 +26,8 @@ use mesa_proto::LocalLlmStatus;
 
 use crate::shell::ShellLauncher;
 
+/// Why a reply ends early when the engine is gone, mostly because Android needed its memory.
+pub const STOPPED: &str = "Local engine stopped";
 /// `app_meta` key holding the JSON-encoded [`LocalLlmSettings`].
 pub const SETTINGS_META_KEY: &str = "local_llm_settings";
 

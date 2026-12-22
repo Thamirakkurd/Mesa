@@ -477,7 +477,7 @@ impl ChunkSource for NativeStream<'_> {
         let frame = tokio::select! {
             _ = stop.cancelled() => return Err("Local model stopped".to_owned()),
             _ = turn_cancel.cancelled() => return Err("Local model interrupted".to_owned()),
-            frame = worker.receive() => frame.ok_or("Local engine stopped")?,
+            frame = worker.receive() => frame.ok_or(super::STOPPED)?,
         };
         if frame.is_empty() {
             self.completed = true;

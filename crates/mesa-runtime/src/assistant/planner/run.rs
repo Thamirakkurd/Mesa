@@ -61,6 +61,7 @@ pub async fn run_planner(
         feedback: String::new(),
         replayed: HashSet::new(),
         problem: String::new(),
+        restarted: false,
         questions: 0,
         troubles: 0,
         looking: Duration::ZERO,
@@ -220,6 +221,8 @@ struct Run {
     replayed: HashSet<String>,
     /// What went wrong last.
     problem: String,
+    /// The model had to start again.
+    restarted: bool,
     /// How often the model was asked.
     questions: u32,
     /// How many of its replies did not work out.
@@ -734,6 +737,13 @@ impl Run {
                 return Turn::End(End::Error(format!(
                     "Reply interrupted after an action. Check the screen before retrying. ({err})"
                 )));
+            }
+            // Android stops the engine when other apps need its memory. Nothing was done
+            // yet, so it can start again and be asked once more.
+            Err(err) if err.contains(crate::local_llm::STOPPED) && !self.restarted => {
+                log::warn!("assistant: the model was stopped, asking it again");
+                self.restarted = true;
+                return Turn::Next;
             }
             Err(err) => return Turn::End(End::Error(format!("model error: {err}"))),
         };

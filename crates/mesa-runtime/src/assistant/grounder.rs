@@ -256,6 +256,7 @@ mod tests {
             selected: false,
             focused: false,
             password: true,
+            shows_hint: false,
             bounds: (10, 20, 110, 60),
         };
         let node = ui_element_to_node(&element, 2, "Delete draft?");
@@ -267,6 +268,13 @@ mod tests {
         assert_eq!(node.dialog_text, "Delete draft?");
         // text, content_desc, resource_id and dialog_text; hint is empty.
         assert_eq!(node.labels().len(), 4);
+        let empty = UiElement {
+            text: "Search".to_owned(),
+            shows_hint: true,
+            ..element
+        };
+        let node = ui_element_to_node(&empty, 2, "");
+        assert_eq!((node.text.as_str(), node.hint.as_str()), ("", "Search"));
     }
 
     #[test]

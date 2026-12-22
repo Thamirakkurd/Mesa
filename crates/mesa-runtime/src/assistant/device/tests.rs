@@ -248,6 +248,7 @@ fn element(class_name: &str, text: &str) -> UiElement {
         selected: false,
         focused: false,
         password: false,
+        shows_hint: false,
         bounds: (0, 0, 100, 100),
     }
 }
