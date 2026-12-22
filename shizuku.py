@@ -13,7 +13,20 @@ base = sh(f"pm path {SZ}").strip().replace("package:", "").rsplit("/", 1)[0]
 adb("unroot"); time.sleep(4); adb("wait-for-device"); time.sleep(2); print("id", sh("id"))
 print("start", sh(f"{base}/lib/x86_64/libshizuku.so")[-600:])
 time.sleep(5); print("server", sh("ps -A | grep -i shizuku"))
-import direct; direct.test()
+adb("root"); time.sleep(3); adb("wait-for-device"); time.sleep(1)
+R = f"{FILES}/shizuku/rish"; sh(f"am start -W -n {P}/.MainActivity"); time.sleep(8)
+print("RISH", sh(f"ls -laZ {FILES}/shizuku; cat {R}"))
+def rish(label, script):
+    open("t.sh", "w").write(script.replace("$R", "sh " + R)); adb("push", "t.sh", "/data/local/tmp/t.sh"); a = time.time()
+    out = sh(f"su {uid} sh /data/local/tmp/t.sh 2>&1", t=40); print(f"RISH {label} {time.time()-a:.1f}s", repr(out[-600:]))
+rish("plain", "$R -c id < /dev/null")
+rish("stdin", "(echo id; sleep 5) | $R")
+rish("stdin split", "(echo id; sleep 5) | $R 2>/dev/null | cat")
+rish("dash", "(echo id; sleep 5) | $R -")
+rish("-s", "(echo id; sleep 5) | $R -s")
+rish("loop", """(sleep 1; echo id; sleep 5) | $R -c 'while IFS= read -r l; do eval "$l"; done'""")
+rish("two", "(echo id; sleep 2; echo date; sleep 3) | $R -c sh")
+print("RISHLOG"); log(r"Rish|RISH", 60, 200)
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(15)
 for _ in range(5):
     t = [n["t"] for n in ui()]
@@ -28,6 +41,8 @@ def why():
     sh(f"rm -f /data/anr/*; kill -3 {pid}"); time.sleep(6); dump = sh("cat /data/anr/*")
     keep = [b for b in dump.split("\n\n") if re.search(r"tokio|\"main\"|mesa|Binder|WebView|daemon|JavaBridge", b.split("\n")[0]) and "at " in b]
     print("=== java stacks"); print("\n\n".join(b[:1500] for b in keep)[:30000])
+    for c in sh(f"ps -A -o PID,PPID,ARGS | grep ' {pid} com.thamir.mesa'").split("\n"):
+        if c.strip(): c = c.split()[0]; print("STUCK", c, sh(f"cat /proc/{c}/wchan; echo; cat /proc/{c}/syscall; ls /proc/{c}/task; cat /proc/{c}/stack; debuggerd -b {c}")[:5000])
     print("=== children"); print(sh("ps -A -o USER,PID,PPID,ETIME,ARGS | grep -E 'rish|app_process|mesa|uiautomator' | grep -v grep"))
 def front(): sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3)
 def run(tasks, tag, where=(400, 1020)):
