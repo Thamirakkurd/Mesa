@@ -334,6 +334,7 @@ fn assistant_status_error_reaches_the_banner() {
         mode: Default::default(),
         backend: AssistantBackendKind::Planner,
         error: "No API key set for deepseek".to_owned(),
+        ..AssistantStatus::default()
     });
     assert_eq!(model.assistant.status.error, "No API key set for deepseek");
     assert!(!model.assistant.status.running);
@@ -344,6 +345,7 @@ fn assistant_status_error_reaches_the_banner() {
         mode: Default::default(),
         backend: AssistantBackendKind::Planner,
         error: String::new(),
+        ..AssistantStatus::default()
     });
     assert!(model.assistant.status.error.is_empty());
 }
