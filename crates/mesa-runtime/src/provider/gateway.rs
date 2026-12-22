@@ -9,8 +9,9 @@ use mesa_proto::ProviderConfig;
 use sha2::{Digest, Sha256};
 
 use super::{
-    adapter_for, AnthropicAdapter, Dialect, GenerationRequest, HttpRequestSpec,
-    OpenAiCompatibleAdapter, ProviderAdapter, OPENCODE_ANTHROPIC_MODELS,
+    adapter_for, current_model, is_openai_host, AnthropicAdapter, Dialect, GenerationRequest,
+    HttpRequestSpec, OpenAiCompatibleAdapter, ProviderAdapter, ResponsesAdapter,
+    OPENCODE_ANTHROPIC_MODELS,
 };
 
 /// Protocol chosen for one generation request.
@@ -96,7 +97,12 @@ pub fn resolve_adapter(
         return Some((Box::new(OpenAiCompatibleAdapter), routed));
     }
     if req.provider_id != "opencode" {
-        return adapter_for(&req.provider_id).map(|adapter| (adapter, req.clone()));
+        let mut routed = req.clone();
+        routed.model = current_model(&req.provider_id, &req.model).to_owned();
+        if req.provider_id == "openai" && is_openai_host(&req.base_url) {
+            return Some((Box::new(ResponsesAdapter), routed));
+        }
+        return adapter_for(&req.provider_id).map(|adapter| (adapter, routed));
     }
     let base = opencode_base(&req.base_url);
     let mut routed = req.clone();
@@ -410,6 +416,20 @@ mod tests {
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
         assert_eq!(dialect_for(&req), Dialect::OpenAi);
+    }
+
+    #[test]
+    fn openai_itself_gets_the_newer_request_and_a_model_that_still_exists() {
+        let url = |base: &str, model: &str| {
+            let (adapter, routed) = resolve_adapter(&request("openai", base, model)).unwrap();
+            let spec = adapter.build_request(&routed).unwrap();
+            (spec.url, spec.body["model"].clone())
+        };
+        let (address, model) = url("https://api.openai.com/v1", "gpt-5");
+        assert_eq!(address, "https://api.openai.com/v1/responses");
+        assert_eq!(model, "gpt-6.2-sol");
+        let (address, _) = url("https://proxy.example.com/v1", "gpt-6.2-sol");
+        assert_eq!(address, "https://proxy.example.com/v1/chat/completions");
     }
 
     #[test]

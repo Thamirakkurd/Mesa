@@ -507,6 +507,7 @@ impl Session {
             .unwrap_or_else(|| request.model.clone());
         request.model = model_file.clone();
         self.touch_local_llm();
+        self.drop_other_preparation(&model_file);
         self.local_llm_ensure(model_file)
     }
 

@@ -740,6 +740,11 @@ pub enum ClientBody {
     TestAssistantNpu {
         cancel: bool,
     },
+    /// The user is about to use this on-phone model. Load it now instead of making the
+    /// first message wait for it.
+    PrepareModel {
+        model_id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

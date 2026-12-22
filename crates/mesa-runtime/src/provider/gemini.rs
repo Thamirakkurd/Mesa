@@ -75,9 +75,33 @@ pub(crate) fn gemini_model_supports_thinking(model: &str) -> bool {
     !NON_THINKING.iter().any(|prefix| id.starts_with(prefix))
 }
 
-fn gemini_model_always_thinks(model: &str) -> bool {
-    let id = normalized_gemini_model(model);
-    id.starts_with("gemini-2.5-pro") || id.starts_with("gemini-3")
+/// Gemini 2.5 takes a number of tokens to think with. Everything newer takes a level.
+fn thinks_in_levels(model: &str) -> bool {
+    !normalized_gemini_model(model).starts_with("gemini-2")
+}
+
+/// The `thinkingConfig` for this model, or `None` to say nothing about it.
+fn thinking_config(level: ThinkingLevel, model: &str) -> Option<Value> {
+    if !gemini_model_supports_thinking(model) {
+        return None;
+    }
+    if thinks_in_levels(model) {
+        // These cannot stop thinking. "Low" is the least that all of them know.
+        let level = match level {
+            ThinkingLevel::Off | ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High | ThinkingLevel::XHigh => "high",
+        };
+        return Some(json!({"thinkingLevel": level, "includeThoughts": true}));
+    }
+    match thinking_budget(level, model) {
+        Some(budget) => Some(json!({"thinkingBudget": budget, "includeThoughts": true})),
+        // It thinks even when nobody asked, so show it.
+        None if normalized_gemini_model(model).starts_with("gemini-2.5-pro") => {
+            Some(json!({"includeThoughts": true}))
+        }
+        None => None,
+    }
 }
 
 fn is_flash_model(model: &str) -> bool {
@@ -241,21 +265,8 @@ impl ProviderAdapter for GeminiAdapter {
         if let Some(set) = &req.tool_set {
             body["tools"] = tool_schemas(set, Dialect::Gemini);
         }
-        if gemini_model_supports_thinking(&req.model) {
-            if let Some(budget) = thinking_budget(req.thinking, &req.model) {
-                body["generationConfig"] = json!({
-                    "thinkingConfig": {
-                        "thinkingBudget": budget,
-                        "includeThoughts": true,
-                    },
-                });
-            } else if gemini_model_always_thinks(&req.model) {
-                body["generationConfig"] = json!({
-                    "thinkingConfig": {
-                        "includeThoughts": true,
-                    },
-                });
-            }
+        if let Some(config) = thinking_config(req.thinking, &req.model) {
+            body["generationConfig"] = json!({"thinkingConfig": config});
         }
         // The key is a header only; it must never appear in a URL or a log.
         let mut headers = Vec::new();
@@ -407,8 +418,7 @@ impl StreamParser for GeminiParser {
 #[cfg(test)]
 mod tests {
     use super::{
-        gemini_model_always_thinks, gemini_model_supports_thinking, GeminiAdapter, GeminiParser,
-        BUDGET_HIGH,
+        gemini_model_supports_thinking, thinking_config, GeminiAdapter, GeminiParser, BUDGET_HIGH,
     };
     use crate::provider::{
         ChatTurn, GenerationRequest, ProviderAdapter, SseEvent, StreamEvent, StreamParser,
@@ -679,10 +689,26 @@ mod tests {
                 "{model} must not receive thinkingConfig"
             );
         }
-        assert!(gemini_model_always_thinks("models/gemini-2.5-pro"));
-        assert!(gemini_model_always_thinks("gemini-3-flash"));
-        assert!(!gemini_model_always_thinks("gemini-2.5-flash"));
-        assert!(!gemini_model_always_thinks("gemini-2.0-flash"));
+    }
+
+    #[test]
+    fn newer_models_are_told_a_level_and_never_a_budget() {
+        for model in [
+            "gemini-helium",
+            "gemini-4-neon",
+            "models/gemini-3.5-flash-lite",
+        ] {
+            for (level, name) in [
+                (ThinkingLevel::Off, "low"),
+                (ThinkingLevel::Low, "low"),
+                (ThinkingLevel::Medium, "medium"),
+                (ThinkingLevel::XHigh, "high"),
+            ] {
+                let config = thinking_config(level, model).expect("it thinks");
+                assert_eq!(config["thinkingLevel"], name, "{model}");
+                assert!(config.get("thinkingBudget").is_none(), "{model}");
+            }
+        }
     }
 
     #[test]

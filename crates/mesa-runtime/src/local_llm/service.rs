@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mesa_core::now_ms;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard as Lease};
@@ -37,6 +37,8 @@ struct Status {
     /// The files in use, to keep them in memory.
     files: Vec<PathBuf>,
     boosted: bool,
+    /// How long loading took, and where the model ended up.
+    loaded: String,
     turn_cancel: CancellationToken,
     preempt_kill: bool,
 }
@@ -85,6 +87,11 @@ impl LocalLlmService {
 
     pub fn is_boosted(&self) -> bool {
         self.status().boosted
+    }
+
+    /// "Loaded in 9.4 s on the GPU." Empty while nothing is loaded.
+    pub fn load_note(&self) -> String {
+        self.status().loaded.clone()
     }
 
     pub fn last_error(&self) -> String {
@@ -148,6 +155,15 @@ fn will_need(path: &std::path::Path) {
     let _ = path;
 }
 
+fn load_note(took: Duration, backend: &str, problems: &[String]) -> String {
+    let mut note = format!("Loaded in {:.1} s on the {backend}.", took.as_secs_f32());
+    if let Some(problem) = problems.first() {
+        let reason = problem.lines().next().unwrap_or_default();
+        note.push_str(&format!(" Tried first: {reason}"));
+    }
+    note
+}
+
 /// `VmRSS` out of `/proc/<pid>/status`, in megabytes.
 fn parse_rss_mb(status: &str) -> u32 {
     status
@@ -189,13 +205,17 @@ impl LocalLlmEnsure {
         *guard = None;
         self.service.offline("");
         let stop = self.service.status().stop.clone();
+        let began = Instant::now();
         let started = tokio::select! {
             () = stop.cancelled() => return Err("Local model load stopped".to_owned()),
             started = self.start_somewhere() => started,
         };
         match started {
-            Ok(worker) => {
+            Ok((worker, problems)) => {
+                let loaded = load_note(began.elapsed(), &worker.backend, &problems);
+                log::info!("{}: {loaded}", self.request.model_file);
                 let mut status = self.service.status();
+                status.loaded = loaded;
                 status.pid = worker.process.id().unwrap_or_default() as i32;
                 status.model.clone_from(&self.request.model_file);
                 status.backend.clone_from(&worker.backend);
@@ -220,7 +240,8 @@ impl LocalLlmEnsure {
     ///
     /// The worker remembers what was asked for, not what worked in the end, so a file
     /// that does not fit is not tried again on every turn.
-    async fn start_somewhere(&self) -> Result<Worker, String> {
+    /// What went wrong before that comes along.
+    async fn start_somewhere(&self) -> Result<(Worker, Vec<String>), String> {
         let request = &self.request;
         check_file(&request.path, "Model file missing. Import it again.").await?;
         if let Some(projector) = &request.projector {
@@ -241,7 +262,7 @@ impl LocalLlmEnsure {
                     continue;
                 }
                 match Worker::start(request, processor, with_draft).await {
-                    Ok(worker) => return Ok(worker),
+                    Ok(worker) => return Ok((worker, problems)),
                     Err(err) => {
                         let extra = if with_draft { " with booster" } else { "" };
                         log::warn!("local model on {}{extra}: {err}", processor.label());
@@ -273,6 +294,21 @@ impl LocalLlmEnsure {
                 _ = engine.load(guard) => {}
             }
         });
+    }
+
+    /// Load this model because the user is about to need it, in place of an idle one.
+    /// `true` if it had to be loaded.
+    pub async fn prepare(&self, cancel: &CancellationToken) -> bool {
+        let work = async {
+            let guard = self.service.worker.clone().lock_owned().await;
+            let before = self.service.status().pid;
+            self.load(guard).await.is_ok() && self.service.status().pid != before
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => false,
+            loaded = work => loaded,
+        }
     }
 
     pub async fn ensure(&self) -> Result<(), String> {

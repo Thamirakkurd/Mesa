@@ -95,7 +95,10 @@ pub fn build_status(
         models,
         downloading: service.download.try_lock().is_err(),
         progress: progress.min(100),
-        message: message.to_owned(),
+        message: match message {
+            "" => service.load_note(),
+            message => message.to_owned(),
+        },
         last_error: service.last_error(),
     }
 }

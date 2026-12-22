@@ -22,6 +22,8 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) -> bool
         "api.openai.com" => {
             let effort = if name.contains("pro") || name.contains("chat") {
                 return false;
+            } else if name.starts_with("gpt-6-luna") || name.starts_with("gpt-6.1-terra") {
+                "none"
             } else if name.starts_with("gpt-6")
                 || name.contains("codex")
                 || name.starts_with("o3")
@@ -35,7 +37,7 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) -> bool
             } else {
                 return false;
             };
-            body["reasoning_effort"] = json!(effort);
+            body["reasoning"] = json!({"effort": effort});
         }
         "generativelanguage.googleapis.com" => {
             let config = if name.starts_with("gemini-2.5-flash") {
@@ -130,10 +132,11 @@ mod tests {
             ("gpt-5.4", "none"),
             ("gpt-5-mini", "minimal"),
             ("gpt-6.3-astra", "low"),
+            ("gpt-6-luna", "none"),
         ] {
             let mut body = json!({});
             tune(&mut body, "https://api.openai.com/v1", model, false);
-            assert_eq!(body["reasoning_effort"], effort);
+            assert_eq!(body["reasoning"]["effort"], effort);
         }
         let mut body = json!({"stream": true});
         tune(&mut body, "https://custom.test", "gpt-5.4", false);
@@ -146,7 +149,7 @@ mod tests {
     fn rejected_effort_falls_back_once_and_preserves_the_request() {
         let mut body = json!({"messages":[],"stream":true});
         assert!(tune(&mut body, "https://api.openai.com", "gpt-5.4", false));
-        let err = "Unsupported reasoning_effort";
+        let err = "Unsupported reasoning effort";
         assert!(!remove_rejected(&mut body, 429, err));
         assert!(!remove_rejected(&mut body, 400, "Invalid image"));
         assert!(remove_rejected(&mut body, 400, err));

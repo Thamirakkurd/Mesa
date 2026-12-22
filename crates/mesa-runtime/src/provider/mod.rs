@@ -11,13 +11,16 @@ mod gemini;
 mod openai;
 mod pump;
 pub mod quota;
+mod responses;
 mod sse;
 pub mod tool_loop;
 pub mod tools;
 mod video_tool;
 
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
-pub use catalog::{catalog_models, OPENCODE_ANTHROPIC_MODELS, OPENCODE_OPENAI_MODELS};
+pub use catalog::{
+    catalog_models, current_model, OPENCODE_ANTHROPIC_MODELS, OPENCODE_OPENAI_MODELS,
+};
 pub use gateway::{
     apply_gateway_headers, canonical_provider_id, dialect_for, is_local_provider, is_opencode_host,
     local_provider_config, opencode_base, opencode_route, opencode_session_uuid, resolve_adapter,
@@ -27,6 +30,7 @@ pub use gemini::{GeminiAdapter, GeminiParser};
 pub use openai::{OpenAiCompatibleAdapter, OpenAiParser};
 pub use pump::{pump_sse, ChunkSource, PumpOutcome};
 pub use quota::compact_history;
+pub use responses::{is_openai_host, ResponsesAdapter};
 pub use sse::{SseDecoder, SseEvent};
 pub use tool_loop::execute_tool_calls;
 pub use tools::{

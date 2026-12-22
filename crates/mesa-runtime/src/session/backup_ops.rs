@@ -145,6 +145,7 @@ impl Session {
         self.load_voice_engine().await;
         self.load_local_llm_settings().await;
         self.load_harness_models().await;
+        self.load_provider_models().await;
     }
 
     /// Reload every in-memory preference the archive can replace.
