@@ -1012,8 +1012,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 }
                 Pull.PILL -> {
                     // A quick flick up opens it. Anything slower has carried it somewhere.
-                    val quick = event.eventTime - event.downTime < FLICK_MS && -vy > ctx.dp(500f)
-                    if (up && quick && -vy > abs(vx) * 1.2f) {
+                    val time = event.eventTime - event.downTime
+                    val rise = max(-vy, -dy * 1000f / max(1L, time))
+                    if (up && time < FLICK_MS && rise > ctx.dp(500f) && rise > abs(vx) * 1.2f) {
                         host.openPanel(listen = false)
                         return
                     }
@@ -1064,7 +1065,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         const val PANEL_CORNER = 40f
         const val BLUR = 26f
         const val FADE = 18f
-        const val FLICK_MS = 260L
+        const val FLICK_MS = 340L
         const val TUCK_MS = 1100L
         const val LEAVE_MS = 420L
 
