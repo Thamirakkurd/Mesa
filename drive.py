@@ -45,7 +45,9 @@ for i, task in enumerate(TASKS):
     b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input keyevent 123"); sh("input keyevent " + " ".join(["67"] * 60)); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}")
     before = finished(); began = time.time(); last = ''
     sh("input keyevent 66")
-    while time.time() - began < 150 and finished() == before:
+    mid = False
+    while time.time() - began < 110 and finished() == before:
+        if time.time() - began > 40 and not mid: mid = True; shot(f"mid{i}")
         time.sleep(1.5); top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip(); print(f"  {time.time()-began:.0f}s {top[-60:]}") if top != last else None; last = top
     print("AFTER", repr(task), f"{time.time()-began:.0f}s", "ended" if finished() > before else "STILL RUNNING", "| airplane", sh("settings get global airplane_mode_on").strip(), "| night", sh("cmd uimode night").strip())
     time.sleep(1); shot(f"after{i}"); show(26)
