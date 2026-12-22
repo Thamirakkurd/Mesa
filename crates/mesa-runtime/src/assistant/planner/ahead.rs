@@ -9,7 +9,6 @@
 //! checks as any other.
 
 use mesa_core::assistant::compact::{self, CompactScreen};
-use mesa_core::assistant::plain;
 use mesa_proto::AssistantMode;
 
 use super::{PlannerDevice, PlannerHistoryTurn, PlannerModel, PlannerPrompt, PlannerState};
@@ -99,11 +98,6 @@ impl PlannerState {
     /// Work out the reply to what the user has said so far.
     pub async fn think_ahead(&mut self, idle: &Idle<'_>, words: &str) {
         self.ahead.reply = None;
-        let nothing = CompactScreen::default();
-        if plain::wish(words).is_some() || plain::first_step(words, &nothing, true).is_some() {
-            // This starts without the model.
-            return;
-        }
         let Some(screen) = self.screen_now(idle).await else {
             return;
         };

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
-use mesa_core::assistant::{compact, memory, plain, som, ActionEdge, ElementNode};
+use mesa_core::assistant::{compact, memory, som, ActionEdge, ElementNode};
 use mesa_proto::AssistantMode;
 use tokio::sync::mpsc;
 
@@ -43,7 +43,7 @@ pub(super) type Sink<'a> = &'a mut (dyn FnMut(PlannerEvent) + Send);
 /// Progress through one reply.
 #[derive(Default)]
 pub(super) struct Batch {
-    /// What the user still wants, to recognise a step that would undo it.
+    /// What the user wants, to recognise a step that would undo it.
     task: String,
     /// Valid commands seen so far. Zero means the reply is plain prose.
     pub commands: usize,
@@ -336,11 +336,13 @@ impl Batch {
         ctx: &PlannerContext<'_>,
         state: &mut PlannerState,
     ) -> Option<String> {
-        let wish = plain::wish(&self.task).filter(|_| ctx.mode == AssistantMode::Act)?;
+        if ctx.mode != AssistantMode::Act {
+            return None;
+        }
         self.refresh_if_moved(ctx, state).await;
         let screen = state.compact(ctx);
-        let switch = wish.unmet(&screen)?;
-        let now = if wish.on { "off" } else { "on" };
+        let switch = compact::still_wrong(&self.task, &screen)?;
+        let now = if switch.on == Some(true) { "on" } else { "off" };
         Some(format!("Not done yet: {} is still {now}.", switch.name))
     }
 

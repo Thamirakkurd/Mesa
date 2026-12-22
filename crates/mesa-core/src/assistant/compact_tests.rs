@@ -258,3 +258,31 @@ fn the_examples_follow_their_own_rules() {
     }
     assert!(examples(false).is_empty());
 }
+
+#[test]
+fn a_switch_can_show_that_a_task_is_not_finished() {
+    let mut switch = node(1, "Switch", "Airplane mode", 540, 300);
+    let mut other = node(2, "Switch", "Use Wi-Fi", 540, 500);
+    other.checked = true;
+    let wrong = |task: &str, nodes: &[ElementNode]| {
+        let screen = compact_screen("com.android.settings/.Network", nodes, 1080, 2400);
+        still_wrong(task, &screen).map(|item| item.name.clone())
+    };
+    let page = [switch.clone(), other.clone()];
+    for (task, expected) in [
+        (
+            "open settings and turn on airplane mode",
+            Some("Airplane mode"),
+        ),
+        ("turn off airplane mode", None),
+        ("turn off the wifi", Some("Use Wi-Fi")),
+        ("turn on wifi", None),
+        ("turn on bluetooth", None),
+        ("turn on airplane mode and turn off wifi", None),
+        ("is airplane mode on?", None),
+    ] {
+        assert_eq!(wrong(task, &page).as_deref(), expected, "{task}");
+    }
+    switch.checked = true;
+    assert_eq!(wrong("turn on airplane mode", &[switch, other]), None);
+}

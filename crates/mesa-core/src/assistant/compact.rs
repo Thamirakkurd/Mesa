@@ -514,7 +514,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// Whether the user wants to know something rather than have something done.
-pub(super) fn is_question(task: &str) -> bool {
+fn is_question(task: &str) -> bool {
     const ASKS: [&str; 25] = [
         "who", "what", "when", "where", "which", "why", "how", "is", "are", "am", "was", "were",
         "does", "did", "will", "has", "have", "who's", "what's", "when's", "where's", "how's",
@@ -534,15 +534,9 @@ pub(super) fn is_question(task: &str) -> bool {
 }
 
 /// Words that say nothing about what to do.
-pub(super) const POLITE: [&str; 22] = [
+const POLITE: [&str; 22] = [
     "please", "can", "could", "would", "will", "you", "i", "want", "need", "like", "to", "i'd",
     "let's", "just", "now", "hey", "ok", "okay", "and", "then", "do", "not",
-];
-
-/// "Open the second video" is about the screen, not about an app called that.
-pub(super) const ON_SCREEN: [&str; 17] = [
-    "first", "second", "third", "last", "next", "top", "it", "this", "that", "one", "video",
-    "link", "chat", "photo", "picture", "message", "mail",
 ];
 
 /// The task without "can you please" and the like in front.
@@ -555,7 +549,7 @@ fn without_politeness(task: &str) -> Vec<String> {
 
 /// Whether the task starts with something to do, so that it cannot be finished
 /// before any step. Small models like to claim that it is.
-pub(super) fn is_command(task: &str) -> bool {
+fn is_command(task: &str) -> bool {
     const ACTS: [&str; 87] = [
         "open",
         "play",
@@ -714,6 +708,11 @@ fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
         ["open" | "launch", ..] => {}
         _ => return None,
     }
+    // "open the second video" is about the screen, not about an app called that.
+    const ON_SCREEN: [&str; 17] = [
+        "first", "second", "third", "last", "next", "top", "it", "this", "that", "one", "video",
+        "link", "chat", "photo", "picture", "message", "mail",
+    ];
     let wanted: Vec<&str> = words[1..]
         .iter()
         .copied()
@@ -789,14 +788,44 @@ pub fn already_set(task: &str, element: &ElementNode) -> bool {
     is_switch(&element.role) && is_set(task, &spoken_label(element), element.checked)
 }
 
-fn is_set(task: &str, name: &str, on: bool) -> bool {
+/// Whether the task wants something on or off. `None` if it says neither or both.
+fn wanted_state(task: &str) -> Option<bool> {
     let task = words(task);
     let has = |wanted: &[&str]| task.iter().any(|word| wanted.contains(&word.as_str()));
     let turn_on = has(&["on", "enable", "activate"]);
     let turn_off = has(&["off", "disable", "deactivate"]);
-    if turn_on == turn_off || turn_on != on {
+    (turn_on != turn_off).then_some(turn_on)
+}
+
+/// The switch that shows a finished task is not finished: the user named it, and it is
+/// still the wrong way round. `None` when there is any doubt.
+pub fn still_wrong<'a>(task: &str, screen: &'a CompactScreen) -> Option<&'a Named> {
+    // "Wi-Fi" and "wifi" are the same word.
+    let squeeze = |text: &str| -> String {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let wanted = wanted_state(task).filter(|_| is_command(task))?;
+    let task = squeeze(task);
+    let named = |item: &&Named| {
+        let title = item.name.split(',').next().unwrap_or_default();
+        let title = squeeze(title.strip_prefix("Use ").unwrap_or(title));
+        item.on.is_some() && item.enabled && title.len() > 3 && task.contains(&title)
+    };
+    let mut switches = screen.items.iter().filter(named);
+    match (switches.next(), switches.next()) {
+        (Some(only), None) if only.on == Some(!wanted) => Some(only),
+        _ => None,
+    }
+}
+
+fn is_set(task: &str, name: &str, on: bool) -> bool {
+    if wanted_state(task) != Some(on) {
         return false;
     }
+    let task = words(task);
     words(name)
         .iter()
         .any(|word| word.len() > 2 && task.contains(word))
