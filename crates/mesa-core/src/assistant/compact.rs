@@ -105,12 +105,65 @@ impl CompactScreen {
     }
 }
 
-/// Whether a label belongs to a place to search.
+/// Whether a label belongs to a place to write what to look for. "Search with your
+/// voice" and "Search settings" only sound like one.
 fn is_search_label(label: &str) -> bool {
+    const OTHER: [&str; 17] = [
+        "voice",
+        "mic",
+        "microphone",
+        "camera",
+        "lens",
+        "image",
+        "photo",
+        "clear",
+        "close",
+        "cancel",
+        "delete",
+        "history",
+        "language",
+        "filter",
+        "filters",
+        "options",
+        "preferences",
+    ];
     let lower = label.to_lowercase();
     ["search", "find ", "web address"]
         .iter()
         .any(|word| lower.starts_with(word) || lower.contains(&format!(" {word}")))
+        && !words(&lower)
+            .iter()
+            .any(|word| OTHER.contains(&word.as_str()))
+}
+
+/// The same for a control's id. It stays when the label is replaced by what was
+/// searched last, and it is English in every language.
+fn is_search_id(resource_id: &str) -> bool {
+    const PLACE: [&str; 14] = [
+        "bar", "box", "btn", "button", "edit", "field", "icon", "input", "menu", "query", "src",
+        "text", "toolbar", "view",
+    ];
+    let name = id_words(resource_id);
+    let is = |wanted: &str| name.iter().any(|word| word == wanted);
+    is("url") && is("bar")
+        || is("search")
+            && name
+                .iter()
+                .all(|word| word == "search" || PLACE.contains(&word.as_str()))
+}
+
+/// Whether this button lets another app listen, although the task did not ask for it.
+/// That app would take the microphone and hear what is said to Mesa.
+pub fn strays_to_voice(task: &str, element: &ElementNode) -> bool {
+    const ASKED: [&str; 6] = ["voice", "mic", "microphone", "speak", "listen", "dictate"];
+    let mut name = words(&spoken_label(element));
+    name.extend(id_words(&element.resource_id));
+    let has = |wanted: &str| name.iter().any(|word| word == wanted);
+    has("search")
+        && (has("voice") || has("mic") || has("microphone"))
+        && !words(task)
+            .iter()
+            .any(|word| ASKED.contains(&word.as_str()))
 }
 
 /// A readable app name from `com.example.app/.Activity`.
@@ -181,6 +234,15 @@ fn id_label(resource_id: &str) -> String {
         "scroll",
         "main",
     ];
+    let words: Vec<String> = id_words(resource_id)
+        .into_iter()
+        .filter(|word| !NOISE.contains(&word.as_str()) && !word.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    clean(&words.join(" "), MAX_LABEL)
+}
+
+/// `pkg:id/searchButton_2` -> `search`, `button`, `2`.
+fn id_words(resource_id: &str) -> Vec<String> {
     let name = resource_id.rsplit('/').next().unwrap_or_default();
     let mut spaced = String::new();
     let mut previous_lower = false;
@@ -196,11 +258,7 @@ fn id_label(resource_id: &str) -> String {
             spaced.extend(c.to_lowercase());
         }
     }
-    let words: Vec<&str> = spaced
-        .split_whitespace()
-        .filter(|word| !NOISE.contains(word) && !word.chars().all(|c| c.is_ascii_digit()))
-        .collect();
-    clean(&words.join(" "), MAX_LABEL)
+    spaced.split_whitespace().map(str::to_owned).collect()
 }
 
 /// Text and description, without repeating one inside the other.
@@ -385,7 +443,8 @@ pub fn compact_screen(
         }
         out.text.push('\n');
         out.items.push(Named {
-            search: is_search_label(&name) && (input || element.clickable),
+            search: (input || element.clickable)
+                && (is_search_label(&name) || is_search_id(&element.resource_id)),
             name,
             index: element.index,
             enabled: element.enabled,
@@ -1144,7 +1203,9 @@ fn was_saved(wish: &str, screen: &CompactScreen, done: &[String]) -> bool {
     let mut named = words
         .iter()
         .skip_while(|word| !["named", "called"].contains(&word.as_str()))
-        .skip(1);
+        .skip(1)
+        // "Sara with the phone number 0750": the numbers are checked on their own.
+        .take_while(|word| !["with", "and", "at", "on", "phone"].contains(&word.as_str()));
     let unsaved = |item: &Named| item.enabled && item.name.eq_ignore_ascii_case("save");
     !typed.is_empty()
         && named.all(|word| typed.contains(&squeeze(word)))

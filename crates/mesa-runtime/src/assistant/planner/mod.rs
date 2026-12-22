@@ -396,6 +396,8 @@ pub struct PlannerState {
     left: bool,
     /// What the last step typed. The cursor is still in that box.
     typed: Option<String>,
+    /// What was looked for last in an app.
+    searched: Option<String>,
 }
 
 impl PlannerState {

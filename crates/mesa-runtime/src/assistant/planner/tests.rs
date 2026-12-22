@@ -1238,6 +1238,55 @@ async fn text_without_a_cursor_goes_into_the_message_box() {
     );
 }
 
+/// In Chrome a model only wrote the words and then waited for results, again and again.
+#[tokio::test]
+async fn text_in_a_search_field_is_searched_for() {
+    let mut field = node(1, "EditText", "Search or type URL");
+    field.resource_id = "com.android.chrome:id/url_bar".to_owned();
+    field.focused = true;
+    let page = || vec![node(1, "TextView", "Sunny, 18 degrees")];
+    let steps = |reply: &'static str, task: &'static str| {
+        let field = field.clone();
+        async move {
+            let phone = ScriptedPhone::new([
+                ("com.android.chrome/.Main", vec![field.clone()]),
+                ("com.android.chrome/.Main", vec![field]),
+                ("com.android.chrome/.Main", page()),
+            ]);
+            let model = MockModel::new([reply, "done \"It is sunny.\""]);
+            run_on(&phone, &model, &mut on_phone(), task).await;
+            let steps = phone.executed.lock().unwrap().clone();
+            steps
+        }
+    };
+    let searched = ["type \"weather\"", "key ENTER"];
+    let task = "search for the weather";
+    assert_eq!(steps("type \"weather\"", task).await, searched);
+    // Enter is pressed once, whether or not the model thinks of it.
+    assert_eq!(steps("type \"weather\"\nkey enter", task).await, searched);
+    let only = steps("type \"weather\"", "type weather").await;
+    assert_eq!(only, searched[..1]);
+}
+
+/// The app would take the microphone and hear what is said to Mesa.
+#[tokio::test]
+async fn another_app_is_not_told_to_listen() {
+    let mut voice = node(2, "Button", "Search with your voice");
+    voice.resource_id = "com.google.android.youtube:id/voice_search".to_owned();
+    let page = vec![node(1, "Button", "Earth Song"), voice];
+    let phone = ScriptedPhone::new([("com.google.android.youtube/.Results", page)]);
+    let model = MockModel::new([
+        "search \"smooth criminal\"",
+        "tap \"Search with your voice\"",
+        "say \"I cannot search here.\"",
+    ]);
+    run_on(&phone, &model, &mut on_phone(), "play smooth criminal").await;
+    assert!(phone.executed.lock().unwrap().is_empty());
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("There is no search field"));
+    assert!(prompts[2].contains("makes the app listen"));
+}
+
 /// Someone who returns to Mesa in the middle of a task wants the phone back.
 #[tokio::test]
 async fn coming_back_to_mesa_ends_the_task() {

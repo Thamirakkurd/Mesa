@@ -557,6 +557,10 @@ fn saving_ends_a_task_that_makes_something() {
         let ended = reached(task, page, Some("Save"), &done).is_some();
         assert_eq!(ended, expected, "{task}");
     }
+    let mut full = done.to_vec();
+    full.insert(0, "Ran type \"0750\" into \"Phone\".".to_owned());
+    let task = "create a contact named Omar with the phone number 0750";
+    assert!(reached(task, &saved, Some("Save"), &full).is_some());
     assert_eq!(reached("add Omar", &saved, Some("Cancel"), &done), None);
     assert_eq!(reached("add Omar", &saved, Some("Save"), &[]), None);
 }
@@ -607,6 +611,56 @@ fn signing_in_has_to_be_asked_for() {
     }
     for label in ["Signal", "Design inbox", "Next"] {
         assert!(!strays("what android version do i have", label), "{label}");
+    }
+}
+
+/// On YouTube's results page Mesa pressed the microphone, and then the settings of the
+/// voice search, because both have "search" in their name.
+#[test]
+fn a_microphone_is_not_a_search_field() {
+    let button = |index: u32, label: &str, id: &str| {
+        let mut button = node(index, "ImageView", label, 540, 100 * index as i32);
+        button.resource_id = format!("com.google.android.youtube:id/{id}");
+        button
+    };
+    let mut query = button(2, "", "search_query");
+    query.text = "latest song michael jackson".to_owned();
+    let page = [
+        button(1, "Navigate up", ""),
+        button(3, "Clear search", "search_clear"),
+        button(4, "Search with your voice", "voice_search"),
+        query,
+        button(5, "Voice search settings", ""),
+    ];
+    let screen = compact_screen("com.google.android.youtube/.Results", &page, 1080, 2400);
+    assert_eq!(screen.search().map(|item| item.index), Some(2));
+    let screen = compact_screen("com.google.android.youtube/.Voice", &page[..3], 1080, 2400);
+    assert_eq!(screen.search(), None);
+
+    let voice = &page[2];
+    assert!(strays_to_voice("play the latest song", voice));
+    assert!(!strays_to_voice("tap voice search", voice));
+    assert!(!strays_to_voice("play the latest song", &page[3]));
+    let record = button(1, "Voice message, double tap to record", "voice_note_btn");
+    assert!(!strays_to_voice("tell Omar I am late", &record));
+}
+
+/// A search box loses its label once something is written in it.
+#[test]
+fn a_filled_search_box_is_still_one() {
+    for (id, search) in [
+        ("com.android.chrome:id/url_bar", true),
+        ("com.app:id/search_src_text", true),
+        ("com.app:id/searchInput", true),
+        ("com.app:id/message_input", false),
+        ("com.app:id/search_result_title", false),
+        ("com.app:id/research_text", false),
+        ("", false),
+    ] {
+        let mut field = node(1, "EditText", "weather in Erbil", 540, 100);
+        field.resource_id = id.to_owned();
+        let screen = compact_screen("com.app/.Main", &[field], 1080, 2400);
+        assert_eq!(screen.items[0].search, search, "{id}");
     }
 }
 

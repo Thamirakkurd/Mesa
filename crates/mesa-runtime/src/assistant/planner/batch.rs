@@ -79,6 +79,8 @@ pub(super) struct Batch {
     compared: bool,
     /// It is typing into a field that is certainly for searching, so Enter sends nothing.
     searching: bool,
+    /// Enter was just pressed for it.
+    submitted: bool,
 }
 
 /// Run commands that a live model wrote, and report what happened in words.
@@ -252,6 +254,7 @@ impl Batch {
             self.lines.push(canonical.clone());
             on_event(PlannerEvent::Command(canonical));
         }
+        self.submitted &= matches!(cmd, AssistantCmd::PressKey { .. });
         if needs_a_page(&cmd) {
             self.refresh_if_moved(ctx, state).await;
             // An app that was just opened shows nothing yet, for a moment.
@@ -325,7 +328,11 @@ impl Batch {
                     let place = screen.text_box();
                     place.filter(|place| !(unseen && place.search)).cloned()
                 });
-                match into.filter(|_| unfocused) {
+                let into = into.filter(|_| unfocused);
+                if let Some(field) = self.search_field(ctx, state, into.as_ref()) {
+                    return self.submit(ctx, state, field, text, on_event).await;
+                }
+                match into {
                     None if unseen && unfocused => Some(self.finish()),
                     Some(element) => self.type_into(ctx, state, element, text, on_event).await,
                     None => {
@@ -334,8 +341,63 @@ impl Batch {
                     }
                 }
             }
+            AssistantCmd::PressKey { key } if key == "ENTER" && self.submitted => {
+                self.submitted = false;
+                None
+            }
             cmd => self.act(ctx, state, cmd, None, on_event).await,
         }
+    }
+
+    /// The box that typed text goes into, if it only looks things up. An on-phone model
+    /// often leaves out Enter there, and waits for results that never come.
+    fn search_field(
+        &self,
+        ctx: &PlannerContext<'_>,
+        state: &PlannerState,
+        into: Option<&ElementNode>,
+    ) -> Option<ElementNode> {
+        let place = into.or(state.grounder.focused())?.index;
+        let only_types = matches!(
+            self.task
+                .split_whitespace()
+                .next()
+                .map(str::to_lowercase)
+                .as_deref(),
+            Some("type" | "write")
+        );
+        if !state.on_phone() || only_types {
+            return None;
+        }
+        named(ctx, state, |screen| {
+            let search = |item: &&compact::Named| item.input && item.search && item.index == place;
+            screen.items.iter().find(search).cloned()
+        })
+    }
+
+    /// Write into a search field and start the search.
+    async fn submit(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        field: ElementNode,
+        text: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        let index = field.index;
+        let search = named(ctx, state, |screen| screen.search().cloned());
+        self.searching = search.is_some_and(|search| search.index == index);
+        state.searched = Some(text.clone());
+        let end = self.type_into(ctx, state, field, text, on_event).await;
+        if end.is_some() {
+            return end;
+        }
+        let key = "ENTER".to_owned();
+        let enter = AssistantCmd::PressKey { key };
+        let end = self.act(ctx, state, enter, None, on_event).await;
+        self.searching = false;
+        self.submitted = true;
+        end
     }
 
     /// Look for something in the open app, wherever it keeps its search.
@@ -356,22 +418,13 @@ impl Batch {
                 // be a message to somebody.
                 field
                     .or_else(|| screen.text_box().filter(|_| opened))
+                    // Above its results, an app shows what was looked for last.
+                    .or_else(|| screen.find(state.searched.as_deref()?).filter(|_| !opened))
                     .cloned()
             });
             match place {
                 Some(element) if element.is_text_input() => {
-                    let index = element.index;
-                    let field = named(ctx, state, |screen| screen.search().cloned());
-                    self.searching = field.is_some_and(|field| field.index == index);
-                    let end = self.type_into(ctx, state, element, text, on_event).await;
-                    if end.is_some() {
-                        return end;
-                    }
-                    let key = "ENTER".to_owned();
-                    let enter = AssistantCmd::PressKey { key };
-                    let end = self.act(ctx, state, enter, None, on_event).await;
-                    self.searching = false;
-                    return end;
+                    return self.submit(ctx, state, element, text, on_event).await;
                 }
                 Some(button) if !opened => {
                     opened = true;
@@ -580,6 +633,10 @@ impl Batch {
             if state.on_phone() && compact::strays_to_account(&self.task, control) {
                 let reason = "The task does not ask for an account. Do not sign in.".to_owned();
                 return Some(self.replan(reason, on_event));
+            }
+            if state.on_phone() && compact::strays_to_voice(&self.task, control) {
+                let reason = "That button makes the app listen. Write search \"text\" instead.";
+                return Some(self.replan(reason.to_owned(), on_event));
             }
             if compact::would_undo(&self.task, control) {
                 self.done.push(match compact::is_switch(&control.role) {
@@ -958,7 +1015,11 @@ fn already_filled(state: &PlannerState, text: &str) -> Option<String> {
         .collect();
     (!others.is_empty()).then(|| {
         let others = others.join(", ");
-        format!("This box holds {typed:?} now. Tap the box for {text:?} first: {others}.")
+        let more = match longest_list(state.grounder.elements()) {
+            Some(_) => ", or one further down",
+            None => "",
+        };
+        format!("This box holds {typed:?} now. Tap the box for {text:?} first: {others}{more}.")
     })
 }
 
