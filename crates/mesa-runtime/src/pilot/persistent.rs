@@ -236,8 +236,8 @@ fn uploaded_bytes(command_index: usize, total: u64) -> u64 {
         .min(total)
 }
 
-/// One live persistent shell: child process, its stdin, both reader
-/// channels and their tasks, plus the verified `uid` once warmed.
+/// One live persistent shell: child process, its stdin and
+/// output, plus the verified `uid` once warmed.
 struct ShellProc {
     child: Child,
     stdin: ChildStdin,
@@ -248,7 +248,7 @@ struct ShellProc {
     /// that command's future completes normally. Still set when the
     /// next call acquires the slot means the previous future was
     /// dropped mid-command: its unread output is still queued in the
-    /// channels, so the shell must be recycled before reuse.
+    /// pipe, so the shell must be recycled before reuse.
     in_flight: bool,
 }
 
@@ -1053,8 +1053,6 @@ impl RishRunner for PersistentRishRunner {
             if let Some(proc) = slot.take() {
                 self.recycle_pending.store(false, Ordering::SeqCst);
                 kill_group_signal(proc.pid(), libc::SIGKILL);
-                proc.stdout_task.abort();
-                proc.stderr_task.abort();
             }
         }
     }

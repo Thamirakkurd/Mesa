@@ -76,6 +76,9 @@ impl super::Session {
             ClientBody::AssistantSheetOpen(open) => {
                 let covered = &self.shared.pilot().own_sheet;
                 covered.store(open, std::sync::atomic::Ordering::Relaxed);
+                if open {
+                    self.prepare_phone_control();
+                }
                 let transport = &self.shared.transport;
                 let open = if open { "1" } else { "0" };
                 let _ = transport.host_request("assistant_dock_sheet", open);
@@ -573,6 +576,15 @@ impl super::Session {
             .host_request("assistant_confirm", &payload);
     }
 
+    /// Get Mesa's helper going before the first task needs it. The user may have started
+    /// Shizuku only after Mesa.
+    fn prepare_phone_control(&self) {
+        let pilot = self.shared.pilot();
+        if !pilot.warm_driver() && pilot.status().state != mesa_proto::ShizukuState::MissingDex {
+            self.check_shizuku();
+        }
+    }
+
     /// Spawn the Shizuku capture loop for the active run.
     ///
     /// Any previous loop is cancelled first, so a restart can never leave two
@@ -582,7 +594,6 @@ impl super::Session {
     /// the list of controls and takes a picture only when it needs one, so for it a
     /// loop would only cost battery and speed.
     pub(super) fn start_capture_loop(&mut self, continuous: bool) {
-        self.shared.pilot().warm_driver();
         if let Some(previous) = self.assistant.capture_cancel.take() {
             previous.cancel();
         }
@@ -660,7 +671,7 @@ impl super::Session {
         }
         let (run_id, cancel) = self.assistant.begin_run(mode, backend);
         self.shared.set_assistant_run_id(run_id);
-        self.shared.pilot().warm_driver();
+        self.prepare_phone_control();
         self.emit_assistant_status().await;
         if !prompt.is_empty() {
             self.emit_assistant_transcript("user", prompt.clone(), true)

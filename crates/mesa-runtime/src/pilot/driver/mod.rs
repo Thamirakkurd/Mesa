@@ -190,17 +190,20 @@ impl DriverClient {
         let command = Self::launch_command(&lock(&self.app_id), port, &token);
         let runner = Arc::clone(&self.runner);
         let cancel = CancellationToken::new();
-        let launching = cancel.clone();
-        tokio::spawn(async move {
-            if let Err(err) = runner.run_once(&command, &launching).await {
-                log::debug!("the driver could not be launched: {err}");
-            }
-        });
-        let result = accept(listener, &token, START_TIMEOUT).await;
-        if result.is_err() {
-            cancel.cancel();
+        let _give_up_together = cancel.clone().drop_guard();
+        let mut launch = tokio::spawn(async move { runner.run_once(&command, &cancel).await });
+        let connected = accept(listener, &token, START_TIMEOUT);
+        tokio::pin!(connected);
+        tokio::select! {
+            result = &mut connected => result,
+            // The command ends at once and leaves the driver running.
+            launched = &mut launch => match launched {
+                Ok(Ok(output)) if output.ok() => connected.await,
+                Ok(Ok(output)) => Err(output.combined()),
+                Ok(Err(err)) => Err(err),
+                Err(err) => Err(err.to_string()),
+            },
         }
-        result
     }
 
     /// Take over the connections of a driver that has just started.

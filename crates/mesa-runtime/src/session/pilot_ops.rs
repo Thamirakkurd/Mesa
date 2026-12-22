@@ -596,6 +596,12 @@ impl Session {
         self.emit_pilot_status().await;
         if self.pilot.shizuku.state.connected() {
             let _ = self.on_connected(became_connected).await;
+            let pilot = self.shared.pilot();
+            let watched = pilot.own_sheet.load(std::sync::atomic::Ordering::Relaxed);
+            if watched || self.assistant.is_running() {
+                pilot.warm_driver();
+                self.emit_assistant_status().await;
+            }
         }
         self.send_app_snapshot().await;
     }
