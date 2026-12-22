@@ -484,6 +484,8 @@ impl super::Session {
                     .shared
                     .transport
                     .host_request("assistant_dock_mic_state", "0");
+                // "Press Send" reads better than the step itself.
+                let summary = mesa_core::assistant::in_words(&summary).unwrap_or(summary);
                 match self.assistant.install_confirm(
                     run_id,
                     confirm_id,
@@ -602,12 +604,9 @@ impl super::Session {
         let payload = card
             .as_ref()
             .map(|card| {
-                // "Press Send" reads better than the step itself.
-                let step = mesa_core::assistant::in_words(&card.summary)
-                    .unwrap_or_else(|| card.summary.clone());
                 format!(
-                    "{}\t{}\t{step}\t{}",
-                    card.confirm_id, card.countdown_s, card.reason
+                    "{}\t{}\t{}\t{}",
+                    card.confirm_id, card.countdown_s, card.summary, card.reason
                 )
             })
             .unwrap_or_default();

@@ -202,7 +202,8 @@ button.tl-step:active {
   text-overflow: ellipsis;
 }
 
-.perm-command {
+/* Nobody should allow what they cannot read to its end. */
+.sheet :is(.perm-command, .perm-preview) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
