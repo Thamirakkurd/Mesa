@@ -1,6 +1,6 @@
 from phone import *
 import json, os, subprocess, sys
-FILES = f"/data/data/{P}/files"; MODELS = f"{FILES}/rootfs/root/.mesa/models"; MODEL = "LFM3-VL-2B-QAD-Q4_0.gguf"
+FILES = f"/data/data/{P}/files"; MODELS = f"{FILES}/rootfs/root/.mesa/models"; MODEL = open("model_url").read().strip().split("/")[-1]
 ENGINE = subprocess.Popen([sys.executable, "engine.py", "model.gguf"], stdout=subprocess.DEVNULL, stderr=open("engine.err", "w"), stdin=subprocess.DEVNULL, start_new_session=True)
 adb("root"); time.sleep(3); adb("wait-for-device"); sh("settings put global hide_error_dialogs 1"); time.sleep(75)
 print(adb("install", "-g", *__import__("glob").glob("apk/*.apk"), t=180)); adb("logcat", "-G", "16M"); adb("logcat", "-c")
