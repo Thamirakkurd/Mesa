@@ -61,7 +61,7 @@ if tr '\\0' ' ' < /proc/$p/cmdline | grep -q '^com.thamir.mesa *$'; then cat /pr
 fds("before")
 try:
     adb("shell", "sleep 1"); import threading; threading.Timer(9, lambda: fds("while it starts")).start()
-    if any(n["t"] == "Start" for n in ui()): tap("Start", exact=True, wait=40)
+    sh("input tap 890 820"); time.sleep(40)
     shot("sz_started"); driver("start")
     run(["open the clock app", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "go to the home screen", "open settings and show me the android version", "open contacts and create a contact named Omar", "open example.com", "/key back", "turn on airplane mode"], "sz")
     sh("cmd connectivity airplane-mode disable"); time.sleep(8)
@@ -70,7 +70,7 @@ try:
     open("set.sql", "w").write(f"INSERT OR REPLACE INTO app_meta(key,value) VALUES('assistant_settings','{json.dumps(settings)}');\n")
     sh(f"am force-stop {P}"); time.sleep(2); adb("push", "set.sql", "/data/local/tmp/set.sql"); sh(f"su 0 sh -c 'sqlite3 {FILES}/mesa.db < /data/local/tmp/set.sql; chown {own} {FILES}/mesa.db*'")
     front(); time.sleep(12)
-    if any(n["t"] == "Start" for n in ui()): tap("Start", exact=True, wait=40)
+    sh("input tap 890 820"); time.sleep(40)
     shot("bg_started")
     run(["open the clock app", "go to the timer"], "bg")
     print("DISPLAYS", sh("dumpsys display | grep -oE 'mesa-bg|displayId [0-9]+' | sort | uniq -c | head")); print("STACKS", sh("am stack list | grep -E 'RootTask|taskId' | cut -c1-140 | head -12"))
