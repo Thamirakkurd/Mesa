@@ -598,7 +598,7 @@ async fn act_mode_retries_once_on_false_plan_mode_refusal() {
 fn turn_limits_follow_the_mode() {
     assert_eq!(max_turns(AssistantMode::Guide), 3);
     assert_eq!(max_turns(AssistantMode::DryRun), 6);
-    assert_eq!(max_turns(AssistantMode::Act), 10);
+    assert_eq!(max_turns(AssistantMode::Act), 20);
 }
 
 /// Starting Planner with nothing to do must cost zero model calls.
@@ -776,7 +776,7 @@ async fn multi_turn_task_feeds_completed_turn_one_actions_into_turn_two() {
     let prompts = model.prompts.lock().unwrap();
     assert_eq!(prompts.len(), 2);
     assert!(
-        prompts[1].contains("Completed in previous turn: Ran tap \"Search\"."),
+        prompts[1].contains("already did for this task: tap \"Search\"."),
         "turn 2 must see turn 1 completed actions: {}",
         prompts[1]
     );
@@ -1309,7 +1309,7 @@ async fn a_drawing_is_many_strokes_and_one_note() {
     let shown = commands(&events);
     assert_eq!(shown.len(), 3, "{shown:?}");
     let prompts = model.prompts.lock().unwrap();
-    let noted = "Ran strokes. Ran tap \"Red\". Ran strokes.";
+    let noted = "already did for this task: strokes, tap \"Red\", strokes.";
     assert!(prompts[1].contains(noted), "{}", prompts[1]);
 }
 

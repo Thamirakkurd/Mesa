@@ -12,8 +12,13 @@ use super::planner::PlannerModel;
 
 #[derive(Clone, Default)]
 pub struct ScreenInput {
+    /// The model takes pictures.
     pub direct: bool,
+    /// The model runs on this phone.
     pub local: bool,
+    /// It opens a picture as a file, which takes seconds: only when the list of controls
+    /// cannot answer.
+    pub sparing: bool,
     pub reader: Option<Arc<dyn PlannerModel>>,
 }
 
@@ -309,6 +314,7 @@ pub(crate) mod tests {
         let mut route = ScreenInput {
             direct: true,
             local: true,
+            sparing: false,
             reader: Some(Arc::new(Reader)),
         };
         let view = route.observe(Some(sample()), "describe", &cancel).await;

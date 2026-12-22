@@ -11,7 +11,8 @@ use super::ahead::on_phone_prompt;
 use super::annotate::som_overlay_items;
 use super::batch::{Batch, TurnResult, DREW};
 use super::prompt::{
-    asks_for_visual, build_structured_prompt, describe_screen, looks_like_image_rejection,
+    asks_for_visual, asks_to_draw, build_structured_prompt, describe_screen,
+    looks_like_image_rejection,
 };
 use super::reply::Reader;
 use super::{
@@ -21,6 +22,10 @@ use super::{
 use crate::assistant::frame_ring::ScreenFrame;
 use crate::assistant::screen::Observation;
 
+/// After this many replies that did not work out, the model may think longer.
+const TROUBLES: u32 = 2;
+/// Most earlier steps told to the model.
+const MAX_STEPS_TOLD: usize = 30;
 /// The same as [`WALL_CAP`] for a drawing, which nobody expects at once.
 const DRAWING_CAP: Duration = Duration::from_secs(420);
 /// How long an app that lists nothing yet may take.
@@ -55,6 +60,7 @@ pub async fn run_planner(
         feedback: String::new(),
         replayed: HashSet::new(),
         questions: 0,
+        troubles: 0,
         looking: Duration::ZERO,
         page: String::new(),
         replies: HashMap::new(),
@@ -189,6 +195,8 @@ struct Run {
     replayed: HashSet<String>,
     /// How often the model was asked.
     questions: u32,
+    /// How many of its replies did not work out.
+    troubles: u32,
     /// Time spent reading the screen.
     looking: Duration,
     /// The page of the newest question.
@@ -256,11 +264,12 @@ impl Run {
         // Questions about the screen can start from a ready picture alone.
         let image_only = route.direct
             && !route.local
+            && !route.sparing
             && ctx.mode == AssistantMode::Guide
             && !state.show_numbers
             && ready.is_some();
         // A cloud vision model always gets a picture, so fetch it alongside.
-        let eager = route.direct && !route.local;
+        let eager = route.direct && !route.local && !route.sparing;
         let controls = async {
             if image_only {
                 (String::new(), Vec::new())
@@ -577,15 +586,27 @@ impl Run {
             screen.push_str(description);
             screen.push('\n');
         }
-        build_structured_prompt(
-            ctx,
-            turn,
-            &screen,
-            vision,
-            &self.feedback,
-            std::slice::from_ref(&self.task),
-            state.history(),
-        )
+        // Without its own earlier steps, a model starts over again and again.
+        let feedback = match self.done_so_far().as_str() {
+            "" => self.feedback.clone(),
+            done => format!(
+                "Steps you already did for this task: {}\n{}",
+                done.trim_start_matches("Done: "),
+                self.feedback
+            ),
+        };
+        PlannerPrompt {
+            careful: self.troubles >= TROUBLES || asks_to_draw(&self.task),
+            ..build_structured_prompt(
+                ctx,
+                turn,
+                &screen,
+                vision,
+                &feedback,
+                std::slice::from_ref(&self.task),
+                state.history(),
+            )
+        }
     }
 
     fn done_so_far(&self) -> String {
@@ -597,6 +618,8 @@ impl Run {
             .iter()
             .map(|step| step.trim_start_matches("Ran ").trim_end_matches('.'))
             .collect();
+        // The newest steps say most about a long task.
+        let steps = &steps[steps.len().saturating_sub(MAX_STEPS_TOLD)..];
         format!("Done: {}.", steps.join(", "))
     }
 
@@ -724,15 +747,8 @@ impl Run {
                 if let Some(stuck) = self.repeated(state, &batch.lines) {
                     return Turn::End(stuck);
                 }
-                if !completed.is_empty() {
-                    if !state.on_phone() {
-                        self.feedback.push_str(&format!(
-                            "Completed in previous turn: {}\n",
-                            completed.join(" ")
-                        ));
-                    }
-                    self.actions.extend(completed);
-                }
+                self.actions.extend(completed);
+                self.troubles += u32::from(!issues.trim().is_empty());
                 self.feedback.push_str(&issues);
                 Turn::Next
             }
@@ -760,6 +776,7 @@ impl Run {
             return Some(End::Stopped(reason));
         }
         if identical >= STREAK_WARN {
+            self.troubles += 1;
             self.feedback
                 .push_str("You repeated the same action; try a different approach.\n");
         }

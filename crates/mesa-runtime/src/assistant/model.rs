@@ -7,10 +7,11 @@
 
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::StreamExt;
 use mesa_proto::{HarnessId, MessageStatus, PermissionDecision};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -34,6 +35,16 @@ use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 
 /// Idle timeout for one model stream.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Screenshots that stay on the phone for a CLI. Older ones are written over.
+const PICTURES_KEPT: u32 = 4;
+
+/// How one reply should come about.
+#[derive(Default)]
+struct Extras {
+    grammar: Option<String>,
+    careful: bool,
+}
 
 /// Everything needed to talk to one provider.
 pub struct ProviderPlannerModel {
@@ -79,24 +90,25 @@ impl ProviderPlannerModel {
         &'a self,
         turns: Vec<ChatTurn>,
         frame: Option<crate::assistant::frame_ring::ScreenFrame>,
-        grammar: Option<String>,
+        mut extras: Extras,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let grammar = grammar.filter(|_| {
+            extras.grammar = extras.grammar.filter(|_| {
                 crate::provider::is_local_provider(&self.request.provider_id)
                     && !self.no_grammar.load(Ordering::Acquire)
             });
-            if grammar.is_none() {
-                return self.stream_once(turns, frame, None, on_delta).await;
+            if extras.grammar.is_none() {
+                return self.stream_once(turns, frame, extras, on_delta).await;
             }
+            let careful = extras.careful;
             let mut wrote = false;
             let result = {
                 let mut watch = |chunk: &str| {
                     wrote |= !chunk.trim().is_empty();
                     on_delta(chunk);
                 };
-                self.stream_once(turns.clone(), frame.clone(), grammar, &mut watch)
+                self.stream_once(turns.clone(), frame.clone(), extras, &mut watch)
                     .await
             };
             match result {
@@ -107,7 +119,11 @@ impl ProviderPlannerModel {
                         return Ok(());
                     }
                     log::info!("assistant: this model's template refuses a grammar");
-                    self.stream_once(turns, frame, None, on_delta).await
+                    let extras = Extras {
+                        careful,
+                        grammar: None,
+                    };
+                    self.stream_once(turns, frame, extras, on_delta).await
                 }
                 result => result,
             }
@@ -118,7 +134,7 @@ impl ProviderPlannerModel {
         &'a self,
         turns: Vec<ChatTurn>,
         frame: Option<crate::assistant::frame_ring::ScreenFrame>,
-        grammar: Option<String>,
+        extras: Extras,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
@@ -143,8 +159,14 @@ impl ProviderPlannerModel {
             apply_gateway_headers(&mut spec, &request);
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
-            let mut tuned = super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
-            if let Some(grammar) = grammar {
+            let mut tuned = super::speed::tune(
+                &mut spec.body,
+                &spec.url,
+                &request.model,
+                local,
+                extras.careful,
+            );
+            if let Some(grammar) = extras.grammar {
                 spec.body["grammar"] = serde_json::Value::String(grammar);
             }
             let mut source = if local {
@@ -273,7 +295,7 @@ impl PlannerModel for ProviderPlannerModel {
         self.stream_turns(
             vec![ChatTurn::new(mesa_core::MessageRole::User, prompt)],
             frame,
-            None,
+            Extras::default(),
             on_delta,
         )
     }
@@ -284,8 +306,11 @@ impl PlannerModel for ProviderPlannerModel {
         frame: Option<crate::assistant::frame_ring::ScreenFrame>,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
-        let grammar = prompt.grammar.clone();
-        self.stream_turns(chat_turns(prompt), frame, grammar, on_delta)
+        let extras = Extras {
+            grammar: prompt.grammar.clone(),
+            careful: prompt.careful,
+        };
+        self.stream_turns(chat_turns(prompt), frame, extras, on_delta)
     }
 
     fn read_ahead(&self, prompt: PlannerPrompt) -> BoxFuture<'_, ()> {
@@ -298,7 +323,7 @@ impl PlannerModel for ProviderPlannerModel {
             let Ok(mut spec) = self.adapter.build_request(&request) else {
                 return;
             };
-            super::speed::tune(&mut spec.body, &spec.url, &request.model, true);
+            super::speed::tune(&mut spec.body, &spec.url, &request.model, true, false);
             // The prompt goes on later, so leave out the "now answer" marker.
             spec.body["max_tokens"] = serde_json::json!(0);
             spec.body["add_generation_prompt"] = serde_json::json!(false);
@@ -554,6 +579,8 @@ pub struct CliPlannerModel {
     /// CLI session id returned by `agy` / `claude`, reused via `--resume`
     /// across turns in the same Assistant run so context stays warm.
     cli_session_id: Mutex<Option<String>>,
+    /// How many screenshots were saved for it.
+    pictures: AtomicU32,
     /// Persistent warm Claude Code `stream-json` process reused across turns.
     warm_claude: tokio::sync::Mutex<Option<WarmClaudeProcess>>,
 }
@@ -585,6 +612,7 @@ impl CliPlannerModel {
             probe,
             verified: AtomicBool::new(false),
             cli_session_id: Mutex::new(None),
+            pictures: AtomicU32::new(0),
             warm_claude: tokio::sync::Mutex::new(None),
         }
     }
@@ -661,6 +689,24 @@ impl CliPlannerModel {
         })
     }
 
+    /// Put a screenshot where the CLI can open it. The path inside its Linux system, or
+    /// `None` if that is not possible.
+    fn save_picture(&self, jpeg: &[u8]) -> Option<String> {
+        const FOLDER: &str = "root/.mesa";
+        let ShellLauncher::Proot { rootfs, .. } = &self.launcher else {
+            return None;
+        };
+        // A new name each time, or the CLI may show the model an older one.
+        let number = self.pictures.fetch_add(1, Ordering::AcqRel) % PICTURES_KEPT;
+        let folder = rootfs.join(FOLDER);
+        let name = format!("screen-{number}.jpg");
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(folder.join(&name), jpeg))
+            .map_err(|err| log::warn!("assistant: no picture for the CLI: {err}"))
+            .ok()?;
+        Some(format!("/{FOLDER}/{name}"))
+    }
+
     fn current_resume_id(&self) -> Option<String> {
         self.cli_session_id
             .lock()
@@ -682,6 +728,7 @@ impl CliPlannerModel {
         &self,
         fresh_prompt: String,
         warm_prompt: String,
+        picture: Option<crate::assistant::frame_ring::ScreenFrame>,
         on_delta: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(), String> {
         let mut slot = self.warm_claude.lock().await;
@@ -705,11 +752,24 @@ impl CliPlannerModel {
         } else {
             fresh_prompt.clone()
         };
-        let frame = serde_json::json!({
-            "type": "user",
-            "message": {"role": "user", "content": content},
-        });
-        if proc.send_json(&frame).await.is_err() {
+        let message = |text: String| {
+            let content = match &picture {
+                None => serde_json::json!(text),
+                Some(picture) => serde_json::json!([
+                    {"type": "image", "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": STANDARD.encode(&picture.jpeg),
+                    }},
+                    {"type": "text", "text": text},
+                ]),
+            };
+            serde_json::json!({
+                "type": "user",
+                "message": {"role": "user", "content": content},
+            })
+        };
+        if proc.send_json(&message(content)).await.is_err() {
             if !reused {
                 let stderr = proc.stderr_summary();
                 return Err(if stderr.is_empty() {
@@ -726,11 +786,7 @@ impl CliPlannerModel {
                 self.guest_cwd.clone(),
                 &self.model,
             )?;
-            let fresh_frame = serde_json::json!({
-                "type": "user",
-                "message": {"role": "user", "content": fresh_prompt},
-            });
-            proc.send_json(&fresh_frame).await?;
+            proc.send_json(&message(fresh_prompt)).await?;
         }
         let mut answer = String::new();
         let mut failure: Option<String> = None;
@@ -835,7 +891,7 @@ impl PlannerModel for CliPlannerModel {
         Box::pin(async move {
             if self.id == HarnessId::Claude {
                 return self
-                    .stream_claude_warm(prompt.clone(), prompt, on_delta)
+                    .stream_claude_warm(prompt.clone(), prompt, None, on_delta)
                     .await;
             }
             self.check_available().await?;
@@ -918,15 +974,21 @@ impl PlannerModel for CliPlannerModel {
 
     fn stream_structured<'a>(
         &'a self,
-        prompt: PlannerPrompt,
-        _frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        mut prompt: PlannerPrompt,
+        frame: Option<crate::assistant::frame_ring::ScreenFrame>,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         if self.id == HarnessId::Claude {
             return Box::pin(async move {
                 let fresh = prompt.render_flat();
-                self.stream_claude_warm(fresh, prompt.user, on_delta).await
+                self.stream_claude_warm(fresh, prompt.user, frame, on_delta)
+                    .await
             });
+        }
+        if let Some(path) = frame.and_then(|frame| self.save_picture(&frame.jpeg)) {
+            prompt.user.push_str(&format!(
+                "\nThe screenshot is this picture. Look at it first, then answer:\n@{path}\n"
+            ));
         }
         // When the CLI already has a warm session id, send only the compact
         // per-turn delta so we avoid re-sending the system instructions.
@@ -1136,5 +1198,23 @@ mod tests {
                 "{provider} must be planned by CliPlannerModel, not the HTTP adapter"
             );
         }
+    }
+
+    /// The CLI opens the picture itself, inside its own Linux system.
+    #[test]
+    fn a_cli_gets_the_screenshot_as_a_file() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let launcher = ShellLauncher::Proot {
+            proot: "proot".into(),
+            loader: "loader".into(),
+            rootfs: dir.path().to_path_buf(),
+            tmp_dir: dir.path().to_path_buf(),
+        };
+        let model = CliPlannerModel::new(HarnessId::Agy, launcher, None, "neon".to_owned());
+        let names: Vec<String> = (0..5).filter_map(|_| model.save_picture(b"jpeg")).collect();
+        assert_eq!(names[0], "/root/.mesa/screen-0.jpg");
+        assert_eq!(names[4], names[0], "older ones are written over");
+        let file = dir.path().join("root/.mesa/screen-3.jpg");
+        assert_eq!(std::fs::read(file).expect("a picture"), b"jpeg");
     }
 }

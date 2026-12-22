@@ -875,9 +875,13 @@ async fn vision_routes_are_explicit_and_keep_text_models_image_free() {
     session.assistant.settings.screen_projector = "mmproj.gguf".into();
     let vision = session.screen_input("local-gguf", "reader.gguf").unwrap();
     assert!(vision.direct && vision.local && vision.reader.is_none());
-    for provider in ["local-llm", "cli-claude", "cli-agy", "cli-deepseek"] {
+    for provider in ["local-llm", "cli-deepseek"] {
         let route = session.screen_input(provider, "text.gguf").unwrap();
         assert!(!route.direct && route.reader.is_none(), "{provider}");
+    }
+    for provider in ["cli-claude", "cli-agy"] {
+        let route = session.screen_input(provider, "model").unwrap();
+        assert!(route.direct && route.sparing && !route.local, "{provider}");
     }
     for describe_only in [true, false] {
         session.assistant.settings.describe_only = describe_only;

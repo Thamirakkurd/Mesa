@@ -281,10 +281,12 @@ impl super::Session {
 
     pub(super) fn screen_input(&self, provider: &str, model: &str) -> Result<ScreenInput, String> {
         let local = crate::provider::is_local_provider(provider);
-        let cli = crate::assistant::model::harness_for_provider(provider).is_some();
+        let cli = crate::assistant::model::harness_for_provider(provider);
+        let reads_pictures = cli != Some(mesa_proto::HarnessId::Deepseek);
         let mut screen = ScreenInput {
             local,
-            direct: !local && !cli && !self.assistant.settings.describe_only,
+            direct: !local && reads_pictures && !self.assistant.settings.describe_only,
+            sparing: cli.is_some(),
             reader: None,
         };
         let Some(engine) = self.vision_engine()? else {

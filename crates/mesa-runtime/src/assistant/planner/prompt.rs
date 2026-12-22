@@ -73,9 +73,21 @@ pub(super) fn asks_for_visual(task: &str) -> bool {
         "describe", "color", "colour", "colors", "look", "looks", "picture", "image", "photo",
         "icon", "see",
     ];
+    asks_to_draw(task) || has_word(task, &WORDS)
+}
+
+/// Whether the task is to draw something in an app.
+pub(super) fn asks_to_draw(task: &str) -> bool {
+    has_word(
+        task,
+        &["draw", "drawing", "sketch", "paint", "doodle", "redraw"],
+    )
+}
+
+fn has_word(task: &str, words: &[&str]) -> bool {
     task.to_ascii_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .any(|word| WORDS.contains(&word))
+        .any(|word| words.contains(&word))
 }
 
 /// Cap one remembered history string cleanly on a char boundary.
@@ -127,6 +139,7 @@ pub fn build_system_prompt(
              Output plain command lines only (no markdown fences):\n\
              tap #N | tap @\"label\" | long_press #N | type #N \"text\" | type \"text\" | \
              swipe X1 Y1 X2 Y2 | scroll X Y DX DY | key BACK|HOME|RECENTS|ENTER|DEL | \
+             stroke curve X Y X Y X Y ... or stroke oval X Y RX RY (to draw in an app) | \
              open <app, settings:wifi, or url> | intent <action> [uri] | wait MS | \
              done \"short reply\"\n\
              Rules:\n\
@@ -227,6 +240,6 @@ pub fn build_structured_prompt(
         system: build_system_prompt(ctx.mode, width, height, supports_vision),
         history,
         user: build_turn_prompt(turn, screen, feedback, user_text),
-        grammar: None,
+        ..PlannerPrompt::default()
     }
 }

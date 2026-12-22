@@ -45,12 +45,12 @@ pub fn max_turns(mode: AssistantMode) -> u32 {
     match mode {
         AssistantMode::Guide => 3,
         AssistantMode::DryRun => 6,
-        AssistantMode::Act => 10,
+        AssistantMode::Act => 20,
     }
 }
 
 /// Wall-clock cap for one run.
-pub const WALL_CAP: Duration = Duration::from_secs(120);
+pub const WALL_CAP: Duration = Duration::from_secs(180);
 /// How long a risky action waits for the user before failing closed.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long to wait for the screen to react to an action.
@@ -84,6 +84,8 @@ pub struct PlannerPrompt {
     pub user: String,
     /// GBNF the reply must follow. Only on-phone models can enforce it.
     pub grammar: Option<String>,
+    /// Think before answering. Most steps are too simple for that, and the user waits.
+    pub careful: bool,
 }
 
 impl PlannerPrompt {
