@@ -206,7 +206,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "qwen25-coder-3b",
         label: "Qwen2.5-Coder 3B Q4_K_M (coding)",
-        note: "@C@",
+        note: "Assistant test: 95 of 115 tasks.",
         repo: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
         revision: "main",
         file: "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
@@ -217,7 +217,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "llama32-3b",
         label: "Llama 3.2 3B Q4_K_M (general)",
-        note: "@L@",
+        note: "Assistant test: 62 of 115 tasks.",
         repo: "bartowski/Llama-3.2-3B-Instruct-GGUF",
         revision: "main",
         file: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
@@ -228,7 +228,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "phi4-mini",
         label: "Phi-4-mini 3.8B Q4_K_M (general)",
-        note: "@P@",
+        note: "Assistant test: 92 of 115 tasks.",
         repo: "bartowski/microsoft_Phi-4-mini-instruct-GGUF",
         revision: "main",
         file: "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",

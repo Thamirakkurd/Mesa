@@ -88,7 +88,7 @@ impl Background {
 }
 
 /// Move everything from the display to the real screen.
-pub async fn take_over(pilot: &PilotService, display: u32) -> Result<(), String> {
+pub async fn take_over(pilot: &Arc<PilotService>, display: u32) -> Result<(), String> {
     let call = pilot.begin_call();
     let run = |command: String| {
         let call = &call;
