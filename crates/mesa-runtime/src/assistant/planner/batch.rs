@@ -468,15 +468,25 @@ impl Batch {
         if end.is_some() {
             return end;
         }
-        let key = "ENTER".to_owned();
-        let enter = AssistantCmd::PressKey { key };
-        let end = self.act(ctx, state, enter, None, on_event).await;
+        let enter = || AssistantCmd::PressKey {
+            key: "ENTER".to_owned(),
+        };
+        let mut end = self.act(ctx, state, enter(), None, on_event).await;
+        if end.is_none() {
+            self.await_results(ctx, state).await;
+            // A busy phone can miss the key while its keyboard is still coming up.
+            if only_typed(state) {
+                let steps = self.done.len();
+                end = self.act(ctx, state, enter(), None, on_event).await;
+                self.done.truncate(steps);
+                self.await_results(ctx, state).await;
+            }
+        }
         self.searching = false;
         self.submitted = true;
         if end.is_some() {
             return end;
         }
-        self.await_results(ctx, state).await;
         // Browsers sometimes only offer the words as the first suggestion.
         match suggestion(state) {
             Some(same) => {
@@ -1282,6 +1292,19 @@ fn still_typed(state: &PlannerState) -> Option<&str> {
     let field = state.grounder.focused()?;
     let same = field.text.trim().eq_ignore_ascii_case(words);
     (same && compact::is_address_bar(field)).then_some(words)
+}
+
+/// Whether an app still shows the words in its search box and offers them as a suggestion.
+fn only_typed(state: &PlannerState) -> bool {
+    let Some(words) = state.searched.as_deref().map(str::trim) else {
+        return false;
+    };
+    let field = state.grounder.focused().filter(|el| el.is_text_input());
+    let written = field.is_some_and(|field| {
+        field.text.trim().eq_ignore_ascii_case(words) && !compact::is_address_bar(field)
+    });
+    let same = |el: &ElementNode| !el.is_text_input() && label(el).eq_ignore_ascii_case(words);
+    written && state.grounder.elements().iter().any(same)
 }
 
 /// The suggestion that says exactly what was searched for.

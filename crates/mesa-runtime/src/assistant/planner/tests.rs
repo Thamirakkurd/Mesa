@@ -2573,3 +2573,27 @@ async fn a_number_is_typed_on_the_keys_of_a_dial_pad() {
         ["tap 100 200", "tap 100 100", "tap 100 500"]
     );
 }
+
+/// YouTube was still opening its keyboard when Enter came, and only offered suggestions.
+#[tokio::test]
+async fn a_missed_enter_is_pressed_again() {
+    let app = "com.google.android.youtube/.Search";
+    let mut field = node(1, "EditText", "oud music");
+    field.focused = true;
+    field.resource_id = "com.google.android.youtube:id/search_edit_text".to_owned();
+    let mut empty = field.clone();
+    empty.text = "Search YouTube".to_owned();
+    let waiting = vec![field, node(2, "Button", "oud music")];
+    let phone = ScriptedPhone::new([
+        (app, vec![empty]),
+        (app, waiting.clone()),
+        (app, waiting),
+        (app, vec![node(1, "Button", "Oud by the river")]),
+    ]);
+    let model = MockModel::new(["search \"oud music\"", "done \"Here it is.\""]);
+    run_on(&phone, &model, &mut on_phone(), "look for oud music").await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["type \"oud music\"", "key ENTER", "key ENTER"]
+    );
+}
