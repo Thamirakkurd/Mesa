@@ -85,6 +85,10 @@ impl Session {
                     }
                 }
             }
+            action if action.starts_with("dock_bounds\t") => {
+                let bounds = action.split_once('\t').map_or("", |(_, bounds)| bounds);
+                self.shared.pilot().dock_moved(bounds);
+            }
             // The host resolved a spoken app name against its real launcher
             // labels (`resolve_app`): hand the package to the waiting lookup.
             action if action.starts_with("resolve_app_reply\t") => {

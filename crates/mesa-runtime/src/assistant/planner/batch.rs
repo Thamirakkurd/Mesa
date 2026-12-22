@@ -315,6 +315,9 @@ impl Batch {
                     self.refresh(ctx, state).await;
                     still = places(state.grounder.elements()) == before;
                 }
+                if let Some(reason) = already_filled(state, &text) {
+                    return Some(self.replan(reason, on_event));
+                }
                 let unfocused = !has_cursor(state);
                 // On a page the model has not seen, a search field is hardly what it meant.
                 let unseen = self.acted && state.on_phone();
@@ -655,6 +658,12 @@ impl Batch {
             ExecOutcome::Executed => {
                 state.last_action_seq = seq;
                 self.moved = true;
+                state.typed = match &cmd {
+                    AssistantCmd::TypeText { text } | AssistantCmd::TypeElement { text, .. } => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                };
                 self.settle(ctx, state, &cmd, target.as_ref(), &before, seq)
                     .await;
                 // Name what really happened, so a summary is never a bare "Done".
@@ -931,6 +940,26 @@ impl Batch {
 fn has_cursor(state: &PlannerState) -> bool {
     let cursor = state.grounder.focused();
     cursor.is_some_and(|el| el.is_text_input() || el.password)
+}
+
+/// Why `text` must not go where the cursor is: the last step already filled that box, and
+/// the form has others. Typing there again would replace the name with the phone number.
+fn already_filled(state: &PlannerState, text: &str) -> Option<String> {
+    let typed = state.typed.as_ref().filter(|typed| *typed != text)?;
+    let filled = state.grounder.focused().filter(|el| el.text == *typed)?;
+    let others: Vec<String> = state
+        .grounder
+        .elements()
+        .iter()
+        .filter(|el| el.is_text_input() && el.index != filled.index)
+        .map(label)
+        .filter(|label| !label.is_empty())
+        .take(6)
+        .collect();
+    (!others.is_empty()).then(|| {
+        let others = others.join(", ");
+        format!("This box holds {typed:?} now. Tap the box for {text:?} first: {others}.")
+    })
 }
 
 /// The control with this label, if it is certain which one is meant.

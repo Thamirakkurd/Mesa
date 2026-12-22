@@ -45,6 +45,11 @@ impl PilotPlannerDevice {
             }
             _ => {}
         }
+        if self.display.is_none() {
+            if let Some((x, y)) = self.first_touch(&cmd) {
+                self.pilot.uncover(x, y).await;
+            }
+        }
         if let Some(hands) = self.pilot.hands_on(self.display) {
             match self.touch(&hands, &cmd).await {
                 Some(Ok(())) => return ExecOutcome::Executed,
@@ -56,6 +61,14 @@ impl PilotPlannerDevice {
             }
         }
         self.touch_through_shell(&cmd).await
+    }
+
+    /// Where a finger comes down first, if this command has one.
+    fn first_touch(&self, cmd: &AssistantCmd) -> Option<(i32, i32)> {
+        match cmd {
+            AssistantCmd::Tap { x, y } | AssistantCmd::DoubleTap { x, y } => Some((*x, *y)),
+            _ => self.drag(cmd).map(|drag| drag.from),
+        }
     }
 
     /// Do it directly. `None` when these hands do not know the command.

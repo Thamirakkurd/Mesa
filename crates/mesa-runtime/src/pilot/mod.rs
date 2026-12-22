@@ -104,6 +104,8 @@ fn return_budgets(timeout: Duration) -> ReturnBudgets {
 pub struct PilotService {
     /// Whether the assistant's own sheet covers Mesa.
     pub(crate) own_sheet: AtomicBool,
+    /// Where Mesa's floating button takes touches: left, top, right and bottom.
+    dock: Mutex<Option<[i32; 4]>>,
     data_dir: PathBuf,
     app_id: Mutex<String>,
     runner: Arc<dyn RishRunner>,
@@ -281,6 +283,7 @@ impl PilotService {
         let driver = Arc::new(driver::DriverClient::new(Arc::clone(&runner), app_id));
         Self {
             own_sheet: AtomicBool::new(false),
+            dock: Mutex::new(None),
             data_dir: data_dir.to_path_buf(),
             app_id: Mutex::new(app_id.to_owned()),
             runner,
@@ -665,6 +668,40 @@ impl PilotService {
             .host_sink
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// The app reports where its floating button is. Nothing: it is hidden.
+    pub(crate) fn dock_moved(&self, bounds: &str) {
+        let sides: Vec<i32> = bounds
+            .split('\t')
+            .filter_map(|side| side.parse().ok())
+            .collect();
+        *self.dock.lock().unwrap_or_else(PoisonError::into_inner) = sides.try_into().ok();
+    }
+
+    fn dock_covers(&self, x: i32, y: i32) -> bool {
+        let dock = self.dock.lock().unwrap_or_else(PoisonError::into_inner);
+        dock.is_some_and(|[left, top, right, bottom]| {
+            (left..right).contains(&x) && (top..bottom).contains(&y)
+        })
+    }
+
+    /// Move Mesa's own floating button away before touching what is under it. It would
+    /// catch the touch.
+    pub(crate) async fn uncover(&self, x: i32, y: i32) {
+        const LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+        /// Android passes on touches by the old place for a few frames.
+        const SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
+        if !self.dock_covers(x, y) {
+            return;
+        }
+        self.emit_host_request("assistant_dock_aside", "");
+        let began = std::time::Instant::now();
+        while self.dock_covers(x, y) && began.elapsed() < LIMIT {
+            tokio::time::sleep(PAUSE).await;
+        }
+        tokio::time::sleep(SETTLE).await;
     }
 
     /// Forward one host request (`kind`, `payload`) to the installed sink

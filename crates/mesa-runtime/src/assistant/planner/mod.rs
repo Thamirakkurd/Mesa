@@ -392,6 +392,8 @@ pub struct PlannerState {
     jumped: bool,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
+    /// What the last step typed. The cursor is still in that box.
+    typed: Option<String>,
 }
 
 impl PlannerState {
@@ -431,6 +433,7 @@ impl PlannerState {
         self.looked_down = 0;
         self.jumped = false;
         self.blank_app = None;
+        self.typed = None;
         self.budget.new_turn();
     }
 

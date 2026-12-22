@@ -1238,6 +1238,36 @@ async fn text_without_a_cursor_goes_into_the_message_box() {
     );
 }
 
+/// The cursor stays where the name was typed. The number belongs somewhere else.
+#[tokio::test]
+async fn a_second_text_never_replaces_the_first() {
+    let mut empty = node(1, "EditText", "First name");
+    empty.focused = true;
+    let mut filled = node(1, "EditText", "Sara");
+    filled.focused = true;
+    let form = |first: ElementNode| vec![first, node(2, "EditText", "Phone")];
+    let page = "com.android.contacts/.Editor";
+    let phone = ScriptedPhone::new([(page, form(empty)), (page, form(filled))]);
+    let model = MockModel::new([
+        "type \"Sara\"\ntype \"0750\"",
+        "done \"Sara is ready.\"",
+        "done \"Sara is ready.\"",
+    ]);
+    let (_, events) = run_on(
+        &phone,
+        &model,
+        &mut on_phone(),
+        "new contact sara with the number 0750",
+    )
+    .await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["type \"Sara\""]);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[1].contains("Tap the box for \"0750\" first: Phone."),
+        "{prompts:?} {events:?}"
+    );
+}
+
 /// A small model likes to press a switch even if it is already right.
 #[tokio::test]
 async fn a_switch_is_never_undone() {

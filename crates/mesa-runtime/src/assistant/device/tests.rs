@@ -80,6 +80,34 @@ fn rig() -> (PilotPlannerDevice, Arc<RecordingRunner>, TempDir) {
     (PilotPlannerDevice::new(pilot), runner, dir)
 }
 
+/// The floating button caught a tap on "AM", and the alarm rang in the evening.
+#[tokio::test]
+async fn mesas_own_button_moves_away_before_a_touch() {
+    let (device, runner, _dir) = rig();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (seen, pilot) = (asked.clone(), Arc::downgrade(&device.pilot));
+    let sink = move |kind: &str, _: &str| {
+        if kind == "assistant_dock_aside" {
+            seen.lock().expect("seen").push(runner.calls().len());
+            if let Some(pilot) = pilot.upgrade() {
+                pilot.dock_moved("0\t200\t100\t300");
+            }
+        }
+    };
+    device.pilot.set_host_request_sink(Some(Arc::new(sink)));
+    device.pilot.dock_moved("600\t200\t700\t300");
+    let tap = |x| AssistantCmd::Tap { x, y: 250 };
+    device.execute(tap(500)).await;
+    assert!(
+        asked.lock().expect("asked").is_empty(),
+        "nothing in the way"
+    );
+    device.execute(tap(650)).await;
+    assert_eq!(asked.lock().expect("asked").len(), 1);
+    device.execute(tap(650)).await;
+    assert_eq!(asked.lock().expect("asked").len(), 1, "it is gone");
+}
+
 #[tokio::test]
 async fn act_mode_resolves_youtube_and_launches_it() {
     let (device, runner, _dir) = rig();
