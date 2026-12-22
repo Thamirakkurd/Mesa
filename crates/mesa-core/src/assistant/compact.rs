@@ -1221,7 +1221,11 @@ fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
     let wanted: Vec<&str> = words[1..]
         .iter()
         .copied()
-        .filter(|word| word.len() > 2 && !["the", "app", "website", "page"].contains(word))
+        .filter(|word| {
+            word.len() > 2
+                && !["the", "app", "website", "page"].contains(word)
+                && !ON_SCREEN.contains(word)
+        })
         .collect();
     let fits = |item: &&Named| {
         let name = self::words(&item.name);
