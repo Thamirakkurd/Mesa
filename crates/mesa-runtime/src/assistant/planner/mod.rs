@@ -392,6 +392,8 @@ pub struct PlannerState {
     jumped: bool,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
+    /// This task was in another app already. Mesa's own sheet means the user came back.
+    left: bool,
     /// What the last step typed. The cursor is still in that box.
     typed: Option<String>,
 }
@@ -433,6 +435,7 @@ impl PlannerState {
         self.looked_down = 0;
         self.jumped = false;
         self.blank_app = None;
+        self.left = false;
         self.typed = None;
         self.budget.new_turn();
     }

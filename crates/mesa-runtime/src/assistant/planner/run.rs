@@ -117,6 +117,7 @@ async fn wait_for_content(
     };
     // Without anything open there is nothing to wait for.
     while (opened || activity != OWN_SHEET)
+        && !(state.left && activity == OWN_SHEET)
         && state.blank_app.as_ref() != Some(&activity)
         && began.elapsed() < timeout
         && !ctx.cancel.is_cancelled()
@@ -285,6 +286,16 @@ impl Run {
             return Turn::End(End::Paused);
         }
         let own_sheet = activity == OWN_SHEET;
+        // "Back" and "home" may lead here too.
+        let by_key = self
+            .actions
+            .last()
+            .is_some_and(|step| step.starts_with("Ran key"));
+        if own_sheet && state.left && !by_key {
+            let reason = "You came back to Mesa, so I stopped.".to_owned();
+            return Turn::End(End::Stopped(reason));
+        }
+        state.left |= !own_sheet && !activity.is_empty();
         state.see(&activity, elements);
         let (width, height) = ctx.size();
         if let Some(end) = self.direct(turn, ctx, state, on_event).await {

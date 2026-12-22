@@ -1238,6 +1238,24 @@ async fn text_without_a_cursor_goes_into_the_message_box() {
     );
 }
 
+/// Someone who returns to Mesa in the middle of a task wants the phone back.
+#[tokio::test]
+async fn coming_back_to_mesa_ends_the_task() {
+    let phone = ScriptedPhone::new([
+        ("com.launcher/.Home", vec![node(1, "Button", "Clock")]),
+        ("com.shop/.Main", vec![node(1, "Button", "Offers")]),
+        (OWN_SHEET, Vec::new()),
+    ]);
+    let model = MockModel::new(["open shop", "tap \"Offers\"", "tap \"Offers\""]);
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "find a cheap phone").await;
+    assert_eq!(
+        outcome.status().error,
+        "You came back to Mesa, so I stopped.",
+        "{events:?}"
+    );
+    assert_eq!(model.prompts.lock().unwrap().len(), 2);
+}
+
 /// The cursor stays where the name was typed. The number belongs somewhere else.
 #[tokio::test]
 async fn a_second_text_never_replaces_the_first() {
