@@ -93,6 +93,7 @@ pub fn App() -> Element {
     });
     install_back_handler(app, overlay, nav);
     install_swipe_handler(app, nav);
+    install_assistant_opener(overlay);
 
     // One commit per animation frame (250 ms fallback when hidden).
     use_future(move || {
@@ -287,6 +288,22 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
         let _ = Reflect::set(
             &js_sys::global(),
             &JsValue::from_str("onMesaBack"),
+            callback.as_ref().unchecked_ref(),
+        );
+        callback.forget();
+    });
+}
+
+/// Android's quick settings tile opens the assistant sheet through this.
+fn install_assistant_opener(mut overlay: Signal<Overlay>) {
+    use_hook(move || {
+        let callback = Closure::wrap(Box::new(move || -> bool {
+            overlay.set(Overlay::Assistant);
+            true
+        }) as Box<dyn FnMut() -> bool>);
+        let _ = Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("onMesaAssistant"),
             callback.as_ref().unchecked_ref(),
         );
         callback.forget();

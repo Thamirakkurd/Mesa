@@ -992,6 +992,13 @@
       : 'false';
   };
 
+  // The quick settings tile opens the assistant. False until the page is ready.
+  window.mesaAssistant = function () {
+    return typeof window.onMesaAssistant === 'function' && window.onMesaAssistant()
+      ? 'true'
+      : 'false';
+  };
+
   window.mesaBridge = {
     send: send,
     onControl: registerControl,
