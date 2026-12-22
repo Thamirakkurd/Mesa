@@ -5,7 +5,6 @@
 //! confirmation channel.
 
 use crate::assistant::device::PilotPlannerDevice;
-use crate::assistant::live::agent::AgentAction;
 use crate::assistant::model::{CliPlannerModel, ProviderPlannerModel};
 use crate::assistant::screen::ScreenInput;
 use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels};
@@ -20,42 +19,10 @@ use mesa_proto::{
     AssistantSettings, ClientBody, DaemonBody, Notice,
 };
 
-/// One thing the live agent produced.
-///
-/// Audio is the only high-rate variant: it is base64 because the host
-/// channel is String-only (raw bytes would be corrupted by UTF-16), and
-/// the Kotlin shim decodes it before queueing playback.
-pub enum LiveAction {
-    /// Play this audio now (24 kHz PCM16).
-    Audio(Vec<u8>),
-    /// Drop queued audio (barge-in, stop, spoken stop).
-    FlushAudio,
-    /// Show this text in the transcript.
-    Transcript { role: &'static str, text: String },
-    /// The user said stop.
-    SpokenStop,
-}
-
-impl From<AgentAction> for LiveAction {
-    fn from(action: AgentAction) -> Self {
-        match action {
-            AgentAction::Audio(pcm) => Self::Audio(pcm),
-            AgentAction::FlushAudio => Self::FlushAudio,
-            AgentAction::Transcript { role, text } => Self::Transcript { role, text },
-            // Tool results already went back to the model inside the agent.
-            AgentAction::ToolResult { .. } => Self::Transcript {
-                role: "tool",
-                text: String::new(),
-            },
-            AgentAction::SpokenStop => Self::SpokenStop,
-        }
-    }
-}
-
 /// Longest a start waits to learn the size of the screen.
 const SCREEN_SIZE_WAIT: std::time::Duration = std::time::Duration::from_millis(700);
 /// Taken when the size is not known in time.
-const USUAL_SCREEN: (i32, i32) = (1080, 2400);
+pub(super) const USUAL_SCREEN: (i32, i32) = (1080, 2400);
 
 struct PreparedPlanner {
     model: Box<dyn crate::assistant::planner::PlannerModel>,
@@ -345,6 +312,7 @@ impl super::Session {
             AssistantWorkerEvent::Scoped { .. }
             | AssistantWorkerEvent::SpeechTest { .. }
             | AssistantWorkerEvent::Pack { .. } => {}
+            AssistantWorkerEvent::Live { update, .. } => self.on_live_update(update).await,
             AssistantWorkerEvent::NpuFailed {
                 reason, started, ..
             } => {
@@ -808,20 +776,10 @@ impl super::Session {
                 .await;
         }
         if backend != AssistantBackendKind::Planner {
-            match self.start_live(backend, cancel.clone()).await {
-                Ok(()) => {
-                    if !prompt.is_empty() {
-                        if let Some(live) = self.assistant.live.as_ref() {
-                            live.send_text(prompt);
-                        }
-                    }
-                    return;
-                }
-                Err(err) => {
-                    self.refuse_assistant_start(backend, err).await;
-                    return;
-                }
+            if let Err(err) = self.start_live(backend, prompt, cancel.clone()).await {
+                self.refuse_assistant_start(backend, err).await;
             }
+            return;
         }
         let (provider_id, model_id) = match self.routed_chat_request_pair().await {
             Ok(pair) => pair,
@@ -964,209 +922,6 @@ impl super::Session {
                 }))
                 .await;
             }
-        }
-    }
-
-    /// Connect, spawn and start a live backend.
-    ///
-    /// Order matters and is the whole point: connect first, and only then
-    /// announce `assistant_audio_start` (so the microphone never opens for a
-    /// backend that failed), start capture, and begin pumping actions.
-    async fn start_live(
-        &mut self,
-        backend: AssistantBackendKind,
-        cancel: CancellationToken,
-    ) -> Result<(), String> {
-        let required = crate::assistant::live::factory::requirement(backend)
-            .ok_or_else(|| "not a live backend".to_owned())?;
-        let key = self.shared.provider_key(required.key);
-        let Some(mut live_backend) =
-            crate::assistant::live::factory::backend(backend, key.as_deref())
-        else {
-            return Err(crate::assistant::live::factory::LiveRefusal::MissingKey.message(backend));
-        };
-        live_backend
-            .connect()
-            .await
-            .map_err(|err| format!("could not connect: {err}"))?;
-        // Connected: request Activity-side mic preparation if visible, then open.
-        let _ = self
-            .shared
-            .transport
-            .host_request("assistant_audio_prepare", "");
-        let _ = self
-            .shared
-            .transport
-            .host_request("assistant_audio_start", "");
-        self.start_capture_loop(true);
-        let pilot = self.shared.pilot();
-        // The live tool surface parses commands on the real pixel grid.
-        let ring = self.assistant.active_ring().unwrap_or_default();
-        let device = PilotPlannerDevice::new(pilot.clone()).with_run(
-            self.assistant.active_run_id(),
-            ring.clone(),
-            self.assistant_worker_tx.clone(),
-            cancel.clone(),
-        );
-        let (width, height) = device.read_screen_size().await;
-        // Give the live grounder the same tier 2/3 fallback the planner has:
-        // a spoken "tap the blue one" needs it exactly like a typed one.
-        let mut shared_grounder =
-            tokio::sync::RwLock::new(std::mem::take(&mut self.assistant.grounder));
-        // Accepting a Live vendor does not authorize a second provider to
-        // receive the user's screen or delegated tasks.
-        let allowed = self
-            .resolve_assistant_model()
-            .await
-            .is_ok_and(|(provider, _)| {
-                self.assistant
-                    .check_disclosure(AssistantBackendKind::Planner, &provider)
-                    .is_ok()
-            });
-        let delegate = if allowed {
-            self.planner_model(cancel.clone(), false).await.ok()
-        } else {
-            None
-        };
-        let grounding = if delegate.is_some() {
-            self.routed_chat_request()
-                .await
-                .ok()
-                .and_then(|(_, routed)| Self::grounding_client(&routed))
-        } else {
-            None
-        };
-        shared_grounder.get_mut().set_grounding(grounding);
-        // The overlay channel: the agent draws, the session paints and drains.
-        let (draw_sink, draw_rx) = tokio::sync::mpsc::channel(16);
-        let tools = std::sync::Arc::new(crate::assistant::live::runner::SessionLiveTools {
-            mode: self.assistant.settings.mode,
-            confirmations_enabled: self.assistant.settings.confirmations,
-            ring,
-            width,
-            height,
-            grounder: std::sync::Arc::new(shared_grounder),
-            device: std::sync::Arc::new(device),
-            pilot: pilot.clone(),
-            draw_sink,
-            draw_budget: std::sync::Arc::new(tokio::sync::Mutex::new(
-                mesa_core::assistant::DrawBudget::new(),
-            )),
-            // Delegated tasks reuse the planner model when one is available.
-            screen: delegate
-                .as_ref()
-                .map(|plan| plan.screen.clone())
-                .unwrap_or_default(),
-            model: delegate.map(|plan| std::sync::Arc::from(plan.model)),
-            cancel: cancel.clone(),
-        });
-        self.live_draw_rx = Some(draw_rx);
-        let live = crate::assistant::live::session::LiveSession::spawn(
-            live_backend,
-            tools,
-            cancel,
-            backend,
-        );
-        self.assistant.live = Some(live);
-        // The host's "started" event owns the transition to Listening.
-        self.assistant
-            .transition(AssistantLifecycleState::Ready, None, None);
-        self.emit_assistant_status().await;
-        Ok(())
-    }
-
-    /// Drain everything the live agent has produced so far.
-    ///
-    /// Called from the session tick, so the pump never blocks the loop: audio
-    /// goes out immediately, a spoken stop tears the run down like the Stop
-    /// button, and transcripts land in the chat.
-    pub(super) async fn pump_live_actions(&mut self) {
-        // The worker also has a timeout. Retire its prompt on both surfaces
-        // even when the user never touches either one.
-        if let Some(card) = &self.assistant.pending_confirm {
-            if card.expired() {
-                let id = card.confirm_id.clone();
-                self.answer_assistant_confirm(&id, false).await;
-            }
-        }
-
-        // Collect first so the borrow of `self.assistant.live` ends before
-        // anything below needs `&mut self` (transcripts, stop).
-        let mut actions = Vec::new();
-        let mut closed = false;
-        let ring = self.assistant.active_ring();
-        if let Some(live) = self.assistant.live.as_mut() {
-            if let Some(ring) = ring {
-                live.publish_latest(&ring);
-            }
-            while let Some(action) = live.try_next_action() {
-                actions.push(action);
-            }
-            // The agent cancels this token when the backend reports `Closed`
-            // or a fatal error, so a closed session tears down like a Stop.
-            closed = live.is_closed();
-        }
-        let mut stop = false;
-        let mut flushed = false;
-        for action in actions {
-            match LiveAction::from(action) {
-                LiveAction::Audio(pcm) => {
-                    use base64::{engine::general_purpose::STANDARD, Engine as _};
-                    // Spoken replies are a setting; a duplex voice model is
-                    // voice-first, so its audio always plays.
-                    let backend = self
-                        .assistant
-                        .live
-                        .as_ref()
-                        .map(|live| live.backend_kind())
-                        .unwrap_or(mesa_proto::AssistantBackendKind::Planner);
-                    let speak = self.assistant.settings.spoken_replies
-                        || matches!(backend, mesa_proto::AssistantBackendKind::GeminiLiveDuplex1);
-                    if speak {
-                        let _ = self
-                            .shared
-                            .transport
-                            .host_request("assistant_audio_out", &STANDARD.encode(pcm));
-                    }
-                }
-                LiveAction::FlushAudio => {
-                    if !flushed {
-                        flushed = true;
-                        let _ = self
-                            .shared
-                            .transport
-                            .host_request("assistant_audio_flush", "");
-                    }
-                }
-                LiveAction::Transcript { role, text } => {
-                    if text.is_empty() {
-                        continue;
-                    }
-                    self.emit(DaemonBody::AssistantTranscript {
-                        role: role.to_owned(),
-                        text,
-                        final_turn: true,
-                    })
-                    .await;
-                }
-                LiveAction::SpokenStop => stop = true,
-            }
-        }
-        if closed {
-            stop = true;
-        }
-        // Overlay items the agent drew: painted through the normal path.
-        let mut drawn = Vec::new();
-        if let Some(rx) = self.live_draw_rx.as_mut() {
-            while let Ok(item) = rx.try_recv() {
-                drawn.push(item);
-            }
-        }
-        if !drawn.is_empty() {
-            self.emit_assistant_draw(drawn).await;
-        }
-        if stop {
-            self.stop_assistant().await;
         }
     }
 
@@ -1788,7 +1543,7 @@ impl super::Session {
         .await;
         // Live backends consume text directly on their own channel.
         if let Some(live) = self.assistant.live.as_ref() {
-            live.send_text(text.clone());
+            live.type_text(text.clone());
             self.emit_assistant_transcript("user", text, true).await;
             return;
         }
@@ -1923,7 +1678,7 @@ impl super::Session {
         if all_instant {
             for line in plan_lines {
                 if let Some(live) = self.assistant.live.as_ref() {
-                    live.send_text(line);
+                    live.type_text(line);
                 } else {
                     let _ = self.assistant.enqueue_task(line);
                 }
@@ -1940,7 +1695,7 @@ impl super::Session {
                     .join("\n")
             );
             if let Some(live) = self.assistant.live.as_ref() {
-                live.send_text(prompt);
+                live.type_text(prompt);
             } else {
                 let _ = self.assistant.enqueue_task(prompt);
             }
@@ -2141,7 +1896,7 @@ impl super::Session {
             return;
         }
         if let Some(live) = self.assistant.live.as_ref() {
-            live.feed_audio(pcm);
+            live.hear(pcm);
         }
     }
 
@@ -3300,7 +3055,7 @@ mod tests {
             )
             .expect("install");
         drop(rx);
-        session.pump_live_actions().await;
+        session.retire_expired_confirm().await;
         assert!(session.assistant.pending_confirm.is_none());
         assert!(session.assistant.denial_latch);
         let bodies = drain_bodies(&mut outbound);

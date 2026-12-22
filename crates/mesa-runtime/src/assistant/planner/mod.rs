@@ -36,6 +36,7 @@ use crate::assistant::screen::ScreenInput;
 
 pub use ahead::Idle;
 pub use annotate::draw_cmd_to_item;
+pub use batch::run_commands;
 use prompt::truncate_history;
 pub use run::run_planner;
 

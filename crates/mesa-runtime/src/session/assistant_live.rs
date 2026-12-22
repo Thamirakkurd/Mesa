@@ -1,0 +1,181 @@
+//! Live voice assistants inside the session: starting one and showing what it says.
+//!
+//! The conversation runs on its own task ([`LiveSession`]). Sound goes straight from
+//! there to the speaker; only what the user can see passes through the session.
+
+use std::sync::Arc;
+
+use mesa_proto::{AssistantBackendKind, DaemonBody};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::assistant_ops::AssistantLifecycleState;
+use crate::assistant::live::protocol::{Brief, Speaker, ToolCall};
+use crate::assistant::live::session::{LiveHost, LiveSession, LiveUpdate};
+use crate::assistant::live::{audio, factory, tools};
+use crate::assistant::planner::BoxFuture;
+use crate::assistant::{AssistantWorkerEvent, PilotPlannerDevice, PlannerEvent, PlannerState};
+
+/// Connects one conversation with this phone.
+struct Host {
+    run_id: u64,
+    transport: Arc<dyn crate::transport::Transport>,
+    events: mpsc::Sender<AssistantWorkerEvent>,
+    phone: tools::Phone,
+}
+
+impl Host {
+    fn ask(&self, kind: &str, payload: &str) {
+        if let Err(err) = self.transport.host_request(kind, payload) {
+            log::warn!("assistant: {kind} failed: {err}");
+        }
+    }
+}
+
+impl LiveHost for Host {
+    fn play(&self, pcm: Vec<u8>) {
+        self.ask("assistant_audio_out", &audio::encode(&pcm));
+    }
+
+    fn hush(&self) {
+        self.ask("assistant_audio_flush", "");
+    }
+
+    fn update(&self, update: LiveUpdate) -> BoxFuture<'_, ()> {
+        let run_id = self.run_id;
+        let event = AssistantWorkerEvent::Live { run_id, update };
+        Box::pin(async move {
+            let _ = self.events.send(event).await;
+        })
+    }
+
+    fn screen(&self) -> BoxFuture<'_, String> {
+        Box::pin(self.phone.glance())
+    }
+
+    fn run(&self, call: ToolCall, heard: String, stop: CancellationToken) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            let run_id = self.run_id;
+            let mut drawn = Vec::new();
+            let mut on_event = |event: PlannerEvent| match event {
+                PlannerEvent::Draw(items) => drawn.extend(items),
+                event => log::debug!("assistant: live step: {event:?}"),
+            };
+            let report = self.phone.run(&call, &heard, stop, &mut on_event).await;
+            if !drawn.is_empty() {
+                let items = drawn;
+                let event = AssistantWorkerEvent::DrawRequested { run_id, items };
+                let _ = self.events.send(event).await;
+            }
+            report
+        })
+    }
+}
+
+impl super::Session {
+    /// Start talking to a live service. The microphone opens right away: what is said
+    /// before the service answers is kept.
+    pub(super) async fn start_live(
+        &mut self,
+        backend: AssistantBackendKind,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
+        let needed = factory::requirement(backend).ok_or("not a live backend")?;
+        let key = self.shared.provider_key(needed.key);
+        let protocol = factory::protocol(backend, key.as_deref())
+            .ok_or_else(|| factory::LiveRefusal::MissingKey.message(backend))?;
+        let transport = self.shared.transport.clone();
+        for kind in ["assistant_audio_prepare", "assistant_audio_start"] {
+            let _ = transport.host_request(kind, "");
+        }
+        self.start_capture_loop(true);
+        let ring = self.assistant.active_ring().unwrap_or_default();
+        let run_id = self.assistant.active_run_id();
+        let events = self.assistant_worker_tx.clone();
+        let device = PilotPlannerDevice::new(self.shared.pilot()).with_run(
+            run_id,
+            ring.clone(),
+            events.clone(),
+            cancel.clone(),
+        );
+        let settings = &self.assistant.settings;
+        let mut state = PlannerState::new();
+        state.confirmations_enabled = settings.confirmations;
+        state.action_memory_enabled = false;
+        let host = Host {
+            run_id,
+            transport,
+            events,
+            phone: tools::Phone {
+                mode: settings.mode,
+                device: Arc::new(device),
+                size: super::assistant_handlers::USUAL_SCREEN,
+                state: tokio::sync::Mutex::new(state),
+            },
+        };
+        let brief = Brief {
+            instructions: tools::INSTRUCTIONS.to_owned(),
+            task: (!prompt.is_empty()).then_some(prompt),
+            earlier: String::new(),
+        };
+        let live = LiveSession::start(protocol, brief, Arc::new(host), ring, cancel);
+        self.assistant.live = Some(live);
+        Ok(())
+    }
+
+    /// Show what a live conversation reports.
+    pub(super) async fn on_live_update(&mut self, update: LiveUpdate) {
+        let state = match update {
+            LiveUpdate::Connected | LiveUpdate::Waiting if self.assistant.mic => {
+                AssistantLifecycleState::Listening
+            }
+            LiveUpdate::Connected | LiveUpdate::Waiting => AssistantLifecycleState::Ready,
+            LiveUpdate::Working => AssistantLifecycleState::Thinking,
+            LiveUpdate::Words {
+                speaker,
+                text,
+                last,
+            } => {
+                let role = match speaker {
+                    Speaker::User => "user",
+                    Speaker::Model => "assistant",
+                };
+                if last {
+                    self.emit_assistant_transcript(role, text, true).await;
+                } else {
+                    self.emit(DaemonBody::AssistantTranscript {
+                        role: role.to_owned(),
+                        text,
+                        final_turn: false,
+                    })
+                    .await;
+                }
+                return;
+            }
+            LiveUpdate::Notice(text) => {
+                self.emit_assistant_transcript("system", text, false).await;
+                return;
+            }
+            LiveUpdate::Ended(Some(reason)) if !reason.is_empty() => {
+                self.stop_assistant_with_error(reason).await;
+                return;
+            }
+            LiveUpdate::Ended(_) => {
+                self.stop_assistant().await;
+                return;
+            }
+        };
+        self.assistant.transition(state, Some(String::new()), None);
+        self.emit_assistant_status().await;
+    }
+
+    /// An unanswered approval card expires on both screens, even if nobody touches it.
+    pub(super) async fn retire_expired_confirm(&mut self) {
+        let expired = self.assistant.pending_confirm.as_ref();
+        if let Some(card) = expired.filter(|card| card.expired()) {
+            let id = card.confirm_id.clone();
+            self.answer_assistant_confirm(&id, false).await;
+        }
+    }
+}

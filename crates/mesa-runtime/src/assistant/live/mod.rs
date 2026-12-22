@@ -1,18 +1,15 @@
-//! Live voice/vision backends.
+//! Live voice assistants: speech in, speech out, working on the phone meanwhile.
+//!
+//! * [`protocol`] is what every service has in common; [`gemini`] and [`openai`]
+//!   speak their languages. They only translate, so tests need no network.
+//! * [`session`] owns the connection: sound, pictures, tools and reconnecting.
+//! * [`tools`] is what the voice model may do on the phone.
+//! * [`factory`] picks a service and checks that it may be used.
 
-pub mod agent;
+pub mod audio;
 pub mod factory;
-pub mod gemini_duplex;
-pub mod gemini_live;
-pub mod openai_realtime;
-pub mod runner;
+mod gemini;
+mod openai;
+pub mod protocol;
 pub mod session;
-pub mod socket;
 pub mod tools;
-pub mod traits;
-
-pub use agent::{action_channel, AgentAction, AgentHandles, LiveAgent, LiveTools};
-pub use traits::{
-    base64_decode, base64_encode, is_voiced_pcm16, resample_pcm16_mono, silence_16k, LiveBackend,
-    LiveEvent, Outbox, MIC_RATE, OUT_RATE,
-};

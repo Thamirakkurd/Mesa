@@ -148,7 +148,6 @@ pub struct AssistantRun {
     pub playback: Playback,
     pub resume_thinking: bool,
     pub ring: FrameRing,
-    pub live: Option<crate::assistant::live::session::LiveSession>,
     pub pending_confirm: Option<PendingConfirm>,
     pub denial_latch: bool,
     pub mic: bool,
@@ -183,7 +182,6 @@ impl AssistantRun {
             planner_handle: None,
             task_tx: None,
             ring: FrameRing::default(),
-            live: None,
             pending_confirm: None,
             denial_latch: false,
             mic: false,
@@ -505,9 +503,6 @@ impl AssistantActor {
                 handles.push(handle);
             }
             run.task_tx.take();
-            if let Some(mut live) = run.live.take() {
-                live.close();
-            }
             if let Some(pending) = run.pending_confirm.take() {
                 let _ = pending.reply.send(false);
             }
@@ -518,9 +513,7 @@ impl AssistantActor {
         if let Some(capture) = self.capture_cancel.take() {
             capture.cancel();
         }
-        if let Some(mut live) = self.live.take() {
-            live.close();
-        }
+        self.live = None;
         if let Some(pending) = self.pending_confirm.take() {
             let _ = pending.reply.send(false);
         }

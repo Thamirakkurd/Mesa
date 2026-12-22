@@ -28,7 +28,8 @@ object AssistantAudioShim {
     private const val SAMPLE_RATE = 16000
     private const val OUT_RATE = 24000
     private const val CHUNK_MS = 20
-    private const val MAX_PLAYBACK_QUEUE = 64
+    /** Services send a whole answer at once, far faster than it plays. */
+    private const val MAX_PLAYBACK_QUEUE = 4096
 
     private val capturing = AtomicBoolean(false)
     private val playing = AtomicBoolean(false)
@@ -266,14 +267,11 @@ object AssistantAudioShim {
         playbackThread = thread
     }
 
-    /** Queue model speech (24 kHz PCM16) for playback. */
+    /** Queue model speech (24 kHz PCM16). It also plays while the microphone is off. */
     fun enqueueAudio(pcm24k: ByteArray) {
+        startPlayback()
         val queue = playbackQueue ?: return
-        // Dropping the oldest keeps latency bounded on a slow device.
-        if (!queue.offer(pcm24k)) {
-            queue.poll()
-            queue.offer(pcm24k)
-        }
+        if (!queue.offer(pcm24k)) Log.w(TAG, "speech dropped: the queue is full")
     }
 
     /** Barge-in: drop everything queued and everything already buffered. */

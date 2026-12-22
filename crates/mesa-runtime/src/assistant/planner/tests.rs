@@ -1361,11 +1361,12 @@ async fn the_screen_is_read_before_the_task_exists() {
     let asked = model.asked.lock().unwrap().clone();
     assert_eq!(ahead.len(), 1, "an unchanged screen is read once");
     assert_eq!(asked[0].system, ahead[0].system);
+    assert_eq!(asked[0].history, ahead[0].history);
     assert_eq!(
         asked[0].user.strip_prefix(&ahead[0].user),
         Some(" press next")
     );
-    assert!(asked[0].grammar.as_ref().unwrap().contains("\"1\""));
+    assert!(asked[0].grammar.as_ref().unwrap().contains("tap ::="));
 
     // Cloud models have nothing to keep, so nothing is sent early.
     PlannerState::new().read_ahead(&idle).await;

@@ -41,6 +41,8 @@ pub struct Named {
     pub input: bool,
     /// A box or button that looks for things.
     pub search: bool,
+    /// Whether it is on, if it is a switch.
+    pub on: Option<bool>,
 }
 
 /// What the model sees of one screen.
@@ -346,6 +348,7 @@ pub fn compact_screen(
             index: element.index,
             enabled: element.enabled,
             input: input && !element.password,
+            on: is_switch(&element.role).then_some(element.checked),
         });
     }
     if items.is_empty() {
@@ -488,8 +491,155 @@ pub fn user_prompt(screen: &CompactScreen, earlier: &str, task: &str, progress: 
         out.push('\n');
         out.push_str(progress);
         out.push_str("\nWrite only the remaining steps.");
+    } else if is_question(task) {
+        out.push_str("\nAnswer with done if the list shows it.");
     }
     out
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether the user wants to know something rather than have something done.
+fn is_question(task: &str) -> bool {
+    const ASKS: [&str; 25] = [
+        "who", "what", "when", "where", "which", "why", "how", "is", "are", "am", "was", "were",
+        "does", "did", "will", "has", "have", "who's", "what's", "when's", "where's", "how's",
+        "do", "can", "could",
+    ];
+    let words = words(task);
+    let mut words = words.iter().map(String::as_str);
+    let Some(first) = words.next().filter(|first| ASKS.contains(first)) else {
+        return task.trim_end().ends_with('?');
+    };
+    // "can you open maps" and "do not allow it" are requests.
+    match (first, words.next()) {
+        ("do", next) => next.is_some_and(|next| ["i", "you", "we", "they"].contains(&next)),
+        ("can" | "could", next) => next != Some("you"),
+        _ => true,
+    }
+}
+
+/// Whether the task starts with something to do, so that it cannot be finished
+/// before any step. Small models like to claim that it is.
+fn is_command(task: &str) -> bool {
+    const POLITE: [&str; 22] = [
+        "please", "can", "could", "would", "will", "you", "i", "want", "need", "like", "to", "i'd",
+        "let's", "just", "now", "hey", "ok", "okay", "and", "then", "do", "not",
+    ];
+    const ACTS: [&str; 87] = [
+        "open",
+        "play",
+        "turn",
+        "switch",
+        "tap",
+        "press",
+        "click",
+        "go",
+        "scroll",
+        "search",
+        "find",
+        "send",
+        "write",
+        "reply",
+        "answer",
+        "call",
+        "message",
+        "text",
+        "set",
+        "start",
+        "stop",
+        "pause",
+        "skip",
+        "install",
+        "uninstall",
+        "update",
+        "delete",
+        "remove",
+        "add",
+        "put",
+        "take",
+        "record",
+        "like",
+        "share",
+        "subscribe",
+        "unsubscribe",
+        "close",
+        "enable",
+        "disable",
+        "mute",
+        "unmute",
+        "show",
+        "type",
+        "wake",
+        "make",
+        "create",
+        "get",
+        "continue",
+        "resume",
+        "save",
+        "mark",
+        "force",
+        "buy",
+        "order",
+        "download",
+        "shoot",
+        "reject",
+        "allow",
+        "deny",
+        "accept",
+        "run",
+        "launch",
+        "navigate",
+        "watch",
+        "listen",
+        "change",
+        "move",
+        "copy",
+        "paste",
+        "swipe",
+        "zoom",
+        "translate",
+        "book",
+        "cancel",
+        "use",
+        "connect",
+        "disconnect",
+        "lock",
+        "unlock",
+        "post",
+        "follow",
+        "unfollow",
+        "block",
+        "invite",
+        "join",
+        "leave",
+        "hide",
+    ];
+    if is_question(task) {
+        return false;
+    }
+    let words = words(task);
+    let mut words = words.iter().map(String::as_str);
+    let Some(first) = words.find(|word| !POLITE.contains(word)) else {
+        return false;
+    };
+    match (first, words.next()) {
+        ("tell", next) => next.is_some_and(|next| !["me", "us"].contains(&next)),
+        ("look", next) => next == Some("for"),
+        _ => ACTS.contains(&first),
+    }
+}
+
+/// Whether the very first line may already be `done`.
+pub fn may_be_done(screen: &CompactScreen, task: &str, progress: &str) -> bool {
+    let set = |item: &Named| item.on.is_some_and(|on| is_set(task, &item.name, on));
+    !progress.trim().is_empty() || !is_command(task) || screen.items.iter().any(set)
 }
 
 fn quoted(text: &str) -> String {
@@ -525,7 +675,9 @@ fn name_rule(screen: &CompactScreen, name: &str) -> String {
 }
 
 /// GBNF for one reply: up to [`MAX_STEPS`] steps and an optional `done`.
-pub fn plan_grammar(screen: &CompactScreen, can_act: bool) -> String {
+///
+/// With `may_be_done` false the reply has to start with a step.
+pub fn plan_grammar(screen: &CompactScreen, can_act: bool, may_be_done: bool) -> String {
     const TEXT: &str = "text ::= \"\\\"\" ( [^\"\\\\\\n] | \"\\\\\" [\"\\\\n] )+ \"\\\"\"\n";
     if !can_act {
         return format!("root ::= \"done \" text\n{TEXT}");
@@ -547,8 +699,9 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool) -> String {
         first.insert(0, "tap");
         tap = format!("tap ::= \"tap \" ( {} )\n", names.join(" | "));
     }
+    let start = if may_be_done { "done | " } else { "" };
     format!(
-        "root ::= done | first ( \"\\n\" next ){{0,{}}} ( \"\\n\" done )?\n\
+        "root ::= {start}first ( \"\\n\" next ){{0,{}}} ( \"\\n\" done )?\n\
          first ::= {}\n\
          next ::= \"tap \" text | write | search | scroll | open\n\
          {tap}\
@@ -567,21 +720,20 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool) -> String {
 /// Whether pressing this switch would undo what was asked: it already is the
 /// way the user wants it. Small models often press it anyway.
 pub fn already_set(task: &str, element: &ElementNode) -> bool {
-    if !is_switch(&element.role) {
+    is_switch(&element.role) && is_set(task, &spoken_label(element), element.checked)
+}
+
+fn is_set(task: &str, name: &str, on: bool) -> bool {
+    let task = words(task);
+    let has = |wanted: &[&str]| task.iter().any(|word| wanted.contains(&word.as_str()));
+    let turn_on = has(&["on", "enable", "activate"]);
+    let turn_off = has(&["off", "disable", "deactivate"]);
+    if turn_on == turn_off || turn_on != on {
         return false;
     }
-    let task = task.to_lowercase();
-    let words: Vec<&str> = task.split(|c: char| !c.is_alphanumeric()).collect();
-    let has = |word: &str| words.contains(&word);
-    let on = has("on") || has("enable") || has("activate");
-    let off = has("off") || has("disable") || has("deactivate");
-    if on == off || on != element.checked {
-        return false;
-    }
-    spoken_label(element)
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.len() > 2 && has(word))
+    words(name)
+        .iter()
+        .any(|word| word.len() > 2 && task.contains(word))
 }
 
 #[cfg(test)]
@@ -730,10 +882,10 @@ mod tests {
         let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
         assert_eq!(screen.text_box().map(|item| item.index), Some(2));
         assert_eq!(screen.search().map(|item| item.index), Some(1));
-        assert!(plan_grammar(&screen, true).contains("first ::= tap | write |"));
+        assert!(plan_grammar(&screen, true, true).contains("first ::= tap | write |"));
         elements.pop();
         let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
-        assert!(plan_grammar(&screen, true).contains("first ::= tap | search |"));
+        assert!(plan_grammar(&screen, true, true).contains("first ::= tap | search |"));
     }
 
     #[test]
@@ -743,7 +895,7 @@ mod tests {
             node(9, "EditText", "Go home", 100, 900),
         ];
         let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
-        let grammar = plan_grammar(&screen, true);
+        let grammar = plan_grammar(&screen, true, true);
         // "Go" alone fits both, so the model has to go on.
         assert!(
             grammar
@@ -751,8 +903,8 @@ mod tests {
             "{grammar}"
         );
         assert!(grammar.contains("{0,5}"));
-        assert!(!plan_grammar(&CompactScreen::default(), true).contains("tap ::="));
-        assert!(!plan_grammar(&screen, false).contains("tap"));
+        assert!(!plan_grammar(&CompactScreen::default(), true, true).contains("tap ::="));
+        assert!(!plan_grammar(&screen, false, true).contains("tap"));
     }
 
     #[test]
@@ -767,6 +919,36 @@ mod tests {
         assert!(!already_set("turn on auto brightness", &switch));
         let button = node(1, "Button", "Auto brightness", 100, 100);
         assert!(!already_set("turn on auto brightness", &button));
+    }
+
+    #[test]
+    fn nothing_is_done_before_it_was_started() {
+        for (task, question, command) in [
+            ("open youtube", false, true),
+            ("please turn on the wifi", false, true),
+            ("can you call mom", false, true),
+            ("do not allow it", false, true),
+            ("tell sara i will call", false, true),
+            ("tell me the time", false, false),
+            ("i want to take a photo", false, true),
+            ("do i need an umbrella", true, false),
+            ("what did ahmed write last", true, false),
+            ("is it on?", true, false),
+            ("thank you", false, false),
+            ("my eyes hurt", false, false),
+        ] {
+            assert_eq!(is_question(task), question, "{task}");
+            assert_eq!(is_command(task), command, "{task}");
+        }
+        let mut switch = node(1, "Switch", "Bluetooth", 100, 100);
+        switch.checked = true;
+        let screen = compact_screen("a.b/.C", &[switch], 1080, 2400);
+        assert!(may_be_done(&screen, "turn on bluetooth", ""));
+        assert!(!may_be_done(&screen, "turn off bluetooth", ""));
+        assert!(may_be_done(&screen, "turn off bluetooth", "Done: tap."));
+        let grammar = plan_grammar(&screen, true, false);
+        assert!(grammar.starts_with("root ::= first "), "{grammar}");
+        assert!(user_prompt(&screen, "", "is it on?", "").ends_with("if the list shows it."));
     }
 
     #[test]

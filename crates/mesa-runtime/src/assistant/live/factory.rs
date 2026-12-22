@@ -7,10 +7,9 @@
 
 use mesa_proto::{AssistantBackendKind, AssistantSettings};
 
-use crate::assistant::live::gemini_duplex::{DuplexConfig, GeminiDuplex};
-use crate::assistant::live::gemini_live::GeminiLive;
-use crate::assistant::live::openai_realtime::OpenAiRealtime;
-use crate::assistant::live::traits::LiveBackend;
+use super::gemini::Gemini;
+use super::openai::OpenAi;
+use super::protocol::Protocol;
 
 /// The provider key a backend needs, and the vendor it discloses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,18 +83,13 @@ pub fn check(
     Ok(Some(required))
 }
 
-/// Build the backend for `kind`.
-///
-/// The key is handed to the backend here and nowhere else; backends redact
-/// their endpoint when reporting it.
-pub fn backend(kind: AssistantBackendKind, key: Option<&str>) -> Option<Box<dyn LiveBackend>> {
+/// The service for `kind`. The key goes in here and nowhere else.
+pub fn protocol(kind: AssistantBackendKind, key: Option<&str>) -> Option<Box<dyn Protocol>> {
     let key = key?;
     Some(match kind {
-        AssistantBackendKind::GeminiLive1 => Box::new(GeminiLive::new(key)),
-        AssistantBackendKind::GeminiLiveDuplex1 => {
-            Box::new(GeminiDuplex::new(DuplexConfig::new(key)))
-        }
-        AssistantBackendKind::OpenAiRealtime => Box::new(OpenAiRealtime::new(key)),
+        AssistantBackendKind::GeminiLive1 => Box::new(Gemini::new(key, false)),
+        AssistantBackendKind::GeminiLiveDuplex1 => Box::new(Gemini::new(key, true)),
+        AssistantBackendKind::OpenAiRealtime => Box::new(OpenAi::new(key)),
         AssistantBackendKind::Planner => return None,
     })
 }
@@ -151,9 +145,9 @@ mod tests {
     }
 
     #[test]
-    fn backends_are_only_built_with_a_key() {
-        assert!(backend(AssistantBackendKind::OpenAiRealtime, None).is_none());
-        assert!(backend(AssistantBackendKind::OpenAiRealtime, Some("k")).is_some());
-        assert!(backend(AssistantBackendKind::Planner, Some("k")).is_none());
+    fn services_are_only_built_with_a_key() {
+        assert!(protocol(AssistantBackendKind::OpenAiRealtime, None).is_none());
+        assert!(protocol(AssistantBackendKind::OpenAiRealtime, Some("k")).is_some());
+        assert!(protocol(AssistantBackendKind::Planner, Some("k")).is_none());
     }
 }

@@ -352,6 +352,10 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                             p { "{state.draft_speech}" }
                         }
                     }
+                } else if !state.draft_speech.is_empty() {
+                    div { class: "assistant-hearing", role: "status",
+                        p { "{state.draft_speech}" }
+                    }
                 }
                 TaskInput { app }
                 if settings.backend == AssistantBackendKind::Planner {
@@ -444,8 +448,7 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
 fn PreferencesLink(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let model = app.read();
     let settings = &model.assistant.settings;
-    let spoken =
-        settings.spoken_replies || settings.backend == AssistantBackendKind::GeminiLiveDuplex1;
+    let spoken = settings.spoken_replies || settings.backend != AssistantBackendKind::Planner;
     let voice = if spoken {
         "Spoken replies"
     } else {
@@ -471,8 +474,8 @@ fn VoiceSwitch(app: Signal<AppModel>) -> Element {
     let model = app.read();
     let settings = &model.assistant.settings;
     rsx! {
-        if settings.backend == AssistantBackendKind::GeminiLiveDuplex1 {
-            div { class: "kit-row static", "Spoken replies are always on in duplex mode." }
+        if settings.backend != AssistantBackendKind::Planner {
+            div { class: "kit-row static", "Live voices always speak." }
         } else {
             SwitchRow {
                 label: "Spoken replies".to_owned(),

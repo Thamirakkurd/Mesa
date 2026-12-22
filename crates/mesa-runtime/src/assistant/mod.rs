@@ -69,6 +69,11 @@ pub enum AssistantWorkerEvent {
     SpeechTest {
         results: Option<speech::TestResults>,
     },
+    /// News from a live conversation.
+    Live {
+        run_id: u64,
+        update: live::session::LiveUpdate,
+    },
     NpuFailed {
         run_id: u64,
         reason: String,
@@ -177,7 +182,8 @@ impl AssistantWorkerEvent {
         match self {
             Self::Scoped { event, .. } => event.run_id(),
             Self::Pack { .. } | Self::SpeechTest { .. } => 0,
-            Self::NpuFailed { run_id, .. }
+            Self::Live { run_id, .. }
+            | Self::NpuFailed { run_id, .. }
             | Self::SpeechText { run_id, .. }
             | Self::SpeechStatus { run_id, .. }
             | Self::Initialized { run_id }

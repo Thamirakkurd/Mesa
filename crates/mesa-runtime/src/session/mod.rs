@@ -2,6 +2,7 @@
 
 mod app_ops;
 mod assistant_handlers;
+mod assistant_live;
 mod assistant_ops;
 mod attach_ops;
 mod backup_ops;
@@ -240,8 +241,6 @@ pub struct Session {
     assistant_backend_label: String,
     assistant_provider_label: String,
     assistant_model_label: String,
-    /// Overlay items the live agent drew; drained on the session tick.
-    live_draw_rx: Option<mpsc::Receiver<mesa_proto::AssistantDrawItem>>,
     /// Full Device Self-Test run state (see `selftest`): the
     /// single-flight flag, live step rows behind the Diagnostics timeline
     /// and the device-info lines folded into the final Markdown report.
@@ -852,7 +851,6 @@ impl Session {
             assistant_backend_label: String::new(),
             assistant_provider_label: String::new(),
             assistant_model_label: String::new(),
-            live_draw_rx: None,
             device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
             pricing_overrides: String::new(),
@@ -1052,7 +1050,7 @@ impl Session {
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;
                     self.flush_generations().await;
-                    self.pump_live_actions().await;
+                    self.retire_expired_confirm().await;
                 }
                 _ = pty_tick.tick() => self.on_pty_tick().await,
                 _ = stats_tick.tick() => {

@@ -102,7 +102,10 @@ impl PlannerState {
             return;
         };
         let can_act = idle.mode != AssistantMode::Guide;
+        let prefix = compact::screen_prefix(&screen, &self.earlier());
         let prompt = on_phone_prompt(can_act, &screen, &self.earlier(), words, "");
+        // The question as the model sees it, so that the real one can be compared.
+        let words = spoken_words(prompt.user.strip_prefix(&prefix).unwrap_or(words));
         let mut text = String::new();
         let mut write = |piece: &str| text.push_str(piece);
         let written = idle
@@ -112,8 +115,8 @@ impl PlannerState {
             .is_ok();
         if written && !text.trim().is_empty() {
             self.ahead.reply = Some(EarlyReply {
-                screen: compact::screen_prefix(&screen, &self.earlier()),
-                words: spoken_words(words),
+                screen: prefix,
+                words,
                 text,
             });
         }
@@ -142,7 +145,11 @@ pub(super) fn on_phone_prompt(
             })
             .collect(),
         user: compact::user_prompt(screen, earlier, task, progress),
-        grammar: Some(compact::plan_grammar(screen, can_act)),
+        grammar: Some(compact::plan_grammar(
+            screen,
+            can_act,
+            compact::may_be_done(screen, task, progress),
+        )),
     }
 }
 

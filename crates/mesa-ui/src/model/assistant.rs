@@ -22,6 +22,8 @@ pub struct AssistantUiState {
     pub settings: AssistantSettings,
     pub transcript: Vec<TranscriptEntry>,
     pub draft_speech: String,
+    /// The newest answer is still being written.
+    reply_open: bool,
     pub speech_installed: bool,
     pub speech_npu: bool,
     pub speech_busy: bool,
@@ -63,6 +65,7 @@ impl AssistantUiState {
             self.confirm = None;
             self.voice_on = false;
             self.draft_speech.clear();
+            self.reply_open = false;
             self.input_enabled = false;
         }
         self.status = status;
@@ -76,7 +79,7 @@ impl AssistantUiState {
 
     /// Apply one transcript entry, collapsing adjacent duplicate replays.
     pub fn apply_transcript(&mut self, role: String, text: String, final_turn: bool) {
-        if role == "user" && self.status.backend == AssistantBackendKind::Planner {
+        if role == "user" {
             if !final_turn {
                 self.draft_speech = text;
                 return;
@@ -85,6 +88,16 @@ impl AssistantUiState {
         }
         if text.is_empty() {
             return;
+        }
+        if role == "assistant" {
+            // A live answer grows in place until it is final.
+            let grows = std::mem::replace(&mut self.reply_open, !final_turn);
+            if let Some(last) = self.transcript.last_mut().filter(|last| last.0 == role) {
+                if grows {
+                    last.1 = text;
+                    return;
+                }
+            }
         }
         if self
             .transcript
@@ -299,6 +312,23 @@ mod tests {
         state.apply_transcript("user".into(), "Open Maps.".into(), true);
         assert!(state.draft_speech.is_empty());
         assert_eq!(state.transcript.len(), 1);
+    }
+
+    #[test]
+    fn a_live_answer_grows_in_place() {
+        let mut state = AssistantUiState::default();
+        let mut say =
+            |text: &str, last| state.apply_transcript("assistant".into(), text.into(), last);
+        say("Opening", false);
+        say("Opening maps", false);
+        say("Opening maps.", true);
+        say("Done.", true);
+        let texts: Vec<&str> = state
+            .transcript
+            .iter()
+            .map(|line| line.1.as_str())
+            .collect();
+        assert_eq!(texts, ["Opening maps.", "Done."]);
     }
 
     #[test]

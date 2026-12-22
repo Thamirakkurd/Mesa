@@ -61,6 +61,43 @@ pub(super) struct Batch {
     seen: Vec<ElementNode>,
 }
 
+/// Run commands that a live model wrote, and report what happened in words.
+pub async fn run_commands(
+    ctx: &PlannerContext<'_>,
+    state: &mut PlannerState,
+    commands: &str,
+    on_event: Sink<'_>,
+) -> String {
+    let (tx, mut lines) = mpsc::unbounded_channel();
+    for line in commands.lines() {
+        let _ = tx.send(line.to_owned());
+    }
+    drop(tx);
+    state.reset_for_task();
+    // Time has passed since the last call, so the first step looks again.
+    let mut batch = Batch {
+        moved: true,
+        ..Batch::default()
+    };
+    batch.refresh(ctx, state).await;
+    let end = batch.run(ctx, state, &mut lines, on_event).await;
+    if batch.commands == 0 {
+        return format!("Nothing done: these are not commands: {commands:?}");
+    }
+    match end {
+        TurnResult::Denied => "The user did not approve this step.".to_owned(),
+        TurnResult::Done(summary) => summary,
+        TurnResult::Continue { completed, issues } => {
+            let mut report = completed.join(" ");
+            if !issues.trim().is_empty() {
+                report.push_str("\nProblem: ");
+                report.push_str(issues.trim());
+            }
+            report
+        }
+    }
+}
+
 /// Steps whose effect never shows in the control list.
 fn is_silent(cmd: &AssistantCmd) -> bool {
     matches!(cmd, AssistantCmd::PressKey { key }
