@@ -85,14 +85,14 @@
   background: var(--s1);
 }
 
-.search-input {
+.search-input,
+.search-input:focus {
   flex: 1;
   min-width: 0;
   height: 56px;
-  border: 0;
-  outline: 0;
+  padding: 0 4px;
   background: none;
-  font: var(--t-body);
+  box-shadow: none;
 }
 
 .chat-search .icon-btn:disabled {

@@ -167,7 +167,7 @@ pub fn App() -> Element {
     let menu_class = pane(View::Menu, "menu-pane");
     rsx! {
         div { class: "{app_class}", "data-chat": "{open_chat}",
-            Header { app, files_search, overlay }
+            Header { app, overlay }
             main { class: "{stage_class}",
                 div { class: "{chat_class}",
                     ChatPane { app, stream, overlay }

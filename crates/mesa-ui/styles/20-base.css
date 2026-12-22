@@ -203,6 +203,7 @@ strong {
   color: var(--on);
   font: 600 15px/1.2 var(--sans);
   text-align: center;
+  white-space: nowrap;
   transition: border-radius var(--quick), background-color var(--quick), opacity var(--quick);
 }
 
@@ -322,18 +323,12 @@ strong {
 }
 
 /* ---- fields ---- */
-:is(
-    .text-input,
-    .search-field,
-    .menu-filter,
-    .field-input,
-    .settings-textarea,
-    .queue-edit-input,
-    .select-text-area,
-    .skill-body-input,
-    .kit-input
-  ),
-:is(.field, .harness-keys, .harness-prefs, .mcp-form, .skill-form) :is(input:not([type="checkbox"]), select, textarea) {
+/* Every field on a page or in a sheet looks like this without asking for it. `:where` keeps
+   it weak, so a class can still say otherwise. */
+:where(.sheet, .page, .code-view-wrap, .files-scroll)
+  :where(input:not([type="checkbox"], [type="range"], [type="radio"]), select, textarea),
+.search-field,
+.queue-edit-input {
   display: block;
   width: 100%;
   min-width: 0;
@@ -353,8 +348,9 @@ strong {
   outline: 0;
 }
 
-:is(.text-input, .menu-filter, .field-input, .settings-textarea, .queue-edit-input, .skill-body-input):focus,
-:is(.field, .harness-keys, .harness-prefs, .mcp-form, .skill-form) :is(input, select, textarea):focus,
+:where(.sheet, .page, .code-view-wrap, .files-scroll)
+  :where(input:not([type="checkbox"], [type="range"], [type="radio"]), select, textarea):focus,
+.queue-edit-input:focus,
 .search-field:focus-within {
   box-shadow: inset 0 0 0 2px var(--p);
 }
@@ -369,9 +365,37 @@ textarea {
 }
 
 input[type="checkbox"] {
-  width: 24px;
-  height: 24px;
-  accent-color: var(--p);
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--faint);
+  border-radius: 9px;
+  appearance: none;
+  transition: background-color 0.2s, border-color 0.2s;
+}
+
+input[type="checkbox"]::before {
+  content: "";
+  width: 13px;
+  height: 7px;
+  margin-top: -4px;
+  border: solid var(--on-p);
+  border-width: 0 0 3px 3px;
+  border-radius: 1px;
+  rotate: -45deg;
+  scale: 0;
+  transition: scale 0.4s var(--spring);
+}
+
+input[type="checkbox"]:checked {
+  border-color: var(--p);
+  background: var(--p);
+}
+
+input[type="checkbox"]:checked::before {
+  scale: 1;
 }
 
 .field {

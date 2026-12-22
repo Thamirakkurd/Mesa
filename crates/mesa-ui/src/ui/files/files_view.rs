@@ -86,7 +86,7 @@ fn Directory(app: Signal<AppModel>, filter: Signal<String>, files_search: Signal
         FilesBody {
             app,
             filter,
-            show_filter: files_search(),
+            files_search,
             crumbs,
             needle,
             entries,
@@ -139,7 +139,7 @@ fn ProjectChooser(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elemen
 fn FilesBody(
     app: Signal<AppModel>,
     mut filter: Signal<String>,
-    show_filter: bool,
+    mut files_search: Signal<bool>,
     crumbs: Vec<(String, String)>,
     needle: String,
     entries: Vec<FileEntry>,
@@ -147,16 +147,27 @@ fn FilesBody(
     truncated: bool,
 ) -> Element {
     let last = crumbs.len().saturating_sub(1);
+    let show_filter = files_search();
     rsx! {
         div { class: "files-scroll",
-            div { class: "files-crumbs",
-                for (index, (label, target)) in crumbs.into_iter().enumerate() {
-                    Chip {
-                        key: "crumb-{target}",
-                        label,
-                        on: index == last,
-                        on_tap: move |_| app.read().list_dir(&target),
+            div { class: "files-bar",
+                div { class: "files-crumbs",
+                    for (index, (label, target)) in crumbs.into_iter().enumerate() {
+                        Chip {
+                            key: "crumb-{target}",
+                            label,
+                            on: index == last,
+                            on_tap: move |_| app.read().list_dir(&target),
+                        }
                     }
+                }
+                button {
+                    class: if show_filter { "icon-btn on" } else { "icon-btn" },
+                    r#type: "button",
+                    title: "Filter files",
+                    aria_pressed: show_filter.to_string(),
+                    onclick: move |_| files_search.set(!files_search()),
+                    Icon { name: IconName::Search, size: 20 }
                 }
             }
             if show_filter {

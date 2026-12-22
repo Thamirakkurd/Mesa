@@ -1,7 +1,7 @@
 //! Slim top bar whose contents follow the active tab.
 //!
 //! Chat: session title (opens the sessions popover), new chat, actions.
-//! Files: project name (opens the project popover), search, actions.
+//! Files: project name (opens the project popover), commit, release, get code, actions.
 //! Terminal: title with the Ubuntu status, restart, actions.
 //! Menu: the Mesa mark, or a back arrow and page title when a page is open.
 
@@ -16,15 +16,11 @@ use crate::ui::shell::overlay::Overlay;
 use crate::ui::terminal::terminal_view::{restart_shell, stage_label};
 
 #[component]
-pub fn Header(
-    app: Signal<AppModel>,
-    files_search: Signal<bool>,
-    overlay: Signal<Overlay>,
-) -> Element {
+pub fn Header(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
     match (nav.view)() {
         View::Chat => rsx! { ChatHeader { app } },
-        View::Files => rsx! { FilesHeader { app, files_search, overlay } },
+        View::Files => rsx! { FilesHeader { app, overlay } },
         View::Terminal => rsx! { TerminalHeader { app } },
         View::Menu => rsx! { MenuHeader { app } },
     }
@@ -130,11 +126,7 @@ fn ChatHeader(app: Signal<AppModel>) -> Element {
 }
 
 #[component]
-fn FilesHeader(
-    app: Signal<AppModel>,
-    mut files_search: Signal<bool>,
-    mut overlay: Signal<Overlay>,
-) -> Element {
+fn FilesHeader(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
     let has_project = app.read().active_project_id.is_some();
     let title = if has_project {
@@ -170,11 +162,6 @@ fn FilesHeader(
                         icon: IconName::Download,
                         title: "Get code".to_owned(),
                         on_tap: move |_| overlay.set(Overlay::GetCode),
-                    }
-                    HeadButton {
-                        icon: IconName::Search,
-                        title: "Filter files".to_owned(),
-                        on_tap: move |_| files_search.set(!files_search()),
                     }
                     HeadButton {
                         icon: IconName::More,

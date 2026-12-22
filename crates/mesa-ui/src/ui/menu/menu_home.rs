@@ -240,6 +240,7 @@ fn ProjectList(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
             Group {
                 if "general".contains(&needle) {
                     Row {
+                        icon: IconName::Folder,
                         label: "General".to_owned(),
                         sub: "Start a chat without a project".to_owned(),
                         end: if model.active_project_id.is_none() { RowEnd::Check } else { RowEnd::None },
@@ -249,6 +250,7 @@ fn ProjectList(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                 for project in projects {
                     div { key: "{project.id}", class: "menu-action-row",
                         Row {
+                            icon: IconName::Folder,
                             label: project.name.clone(),
                             sub: project.default_branch.clone(),
                             end: if model.active_project_id.as_ref() == Some(&project.id) {

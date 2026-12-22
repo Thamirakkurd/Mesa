@@ -10,7 +10,7 @@
 
 .sheet-actions > .primary:last-child,
 .assistant-actions > * {
-  flex: 1;
+  flex: 1 1 auto;
 }
 
 :is(.git-output, .draft-log, .devtools-log pre, .preview-console, .code-box, .diff-pre, .perm-command, .perm-preview) {
@@ -327,6 +327,19 @@ button.tl-step:active {
 .mcp-note,
 .mcp-detail {
   margin: 0 8px 12px;
+}
+
+.mcp-sheet > .btn {
+  margin-bottom: 14px;
+}
+
+.backup-actions {
+  justify-content: space-between;
+  margin: 14px 0 6px;
+}
+
+.backup-actions > .kit-label {
+  margin: 0 8px;
 }
 
 :is(.mcp-row, .skill-detail) .mcp-detail {
