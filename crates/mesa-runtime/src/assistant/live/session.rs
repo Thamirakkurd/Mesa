@@ -88,8 +88,8 @@ impl LiveSession {
         frames: FrameRing,
         stop: CancellationToken,
     ) -> Self {
-        // About two seconds of sound. A full queue means the network is stuck.
-        let (sound, sound_rx) = mpsc::channel(64);
+        // Eight seconds of sound: connecting may take a while, and the user already talks.
+        let (sound, sound_rx) = mpsc::channel(400);
         let (typed, typed_rx) = mpsc::channel(16);
         let talk = Talk {
             protocol,

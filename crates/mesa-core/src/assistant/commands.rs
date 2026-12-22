@@ -41,6 +41,10 @@ pub enum AssistantCmd {
         index: u32,
         duration_ms: u32,
     },
+    LongPressTarget {
+        target: String,
+        duration_ms: u32,
+    },
     Swipe {
         x1: i32,
         y1: i32,
@@ -114,6 +118,10 @@ impl AssistantCmd {
             Self::TapTarget { target } => format!("tap @\"{target}\""),
             Self::DoubleTap { x, y } => format!("double_tap {x} {y}"),
             Self::LongPress { x, y, duration_ms } => format!("long_press {x} {y} {duration_ms}"),
+            Self::LongPressTarget {
+                target,
+                duration_ms,
+            } => format!("long_press \"{target}\" {duration_ms}"),
             Self::LongPressElement { index, duration_ms } => {
                 format!("long_press #{index} {duration_ms}")
             }
@@ -337,6 +345,12 @@ pub fn parse_command_line(
             y: coord(arg(1).ok_or("double_tap needs y")?, height, space)?,
         },
         "long_press" | "longpress" => match arg(0) {
+            Some(target) if first_quoted || target.starts_with('@') => {
+                AssistantCmd::LongPressTarget {
+                    target: target.trim_start_matches('@').trim_matches('"').to_owned(),
+                    duration_ms: number(arg(1), 700, 300, 5000, "duration")?,
+                }
+            }
             Some(first) if first.starts_with('#') => {
                 let index = first[1..]
                     .parse()
@@ -463,6 +477,8 @@ mod tests {
             let target = name.to_owned();
             assert_eq!(parse(line), Some(AssistantCmd::TapTarget { target }));
         }
+        let press = parse("long_press \"Sara\"").expect("a command");
+        assert_eq!(parse(&press.to_canonical()), Some(press));
         let search = parse("search \"oud music\"").expect("a command");
         assert_eq!(search.to_canonical(), "search \"oud music\"");
     }

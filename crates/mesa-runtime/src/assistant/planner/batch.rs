@@ -100,8 +100,9 @@ pub async fn run_commands(
 
 /// Steps whose effect never shows in the control list.
 fn is_silent(cmd: &AssistantCmd) -> bool {
-    matches!(cmd, AssistantCmd::PressKey { key }
-        if key.starts_with("VOLUME_") || key == "MEDIA_PLAY_PAUSE")
+    matches!(cmd, AssistantCmd::Wait { .. })
+        || matches!(cmd, AssistantCmd::PressKey { key }
+            if key.starts_with("VOLUME_") || key == "MEDIA_PLAY_PAUSE")
 }
 
 /// A sentence that merely begins with the word "open".
@@ -234,7 +235,8 @@ impl Batch {
             AssistantCmd::TypeText { text } => {
                 // Without a cursor, choose the box the user most likely means.
                 self.refresh_if_moved(ctx, state).await;
-                let unfocused = state.grounder.focused().is_none();
+                let cursor = state.grounder.focused();
+                let unfocused = !cursor.is_some_and(|el| el.is_text_input() || el.password);
                 let into = named(ctx, state, |screen| screen.text_box().cloned());
                 match into.filter(|_| unfocused) {
                     Some(element) => self.type_into(ctx, state, element, text, on_event).await,
@@ -262,7 +264,11 @@ impl Batch {
             self.refresh_if_moved(ctx, state).await;
             let place = named(ctx, state, |screen| {
                 let field = screen.search().filter(|item| item.input || !opened);
-                field.or_else(|| screen.text_box()).cloned()
+                // Any box will do only once the search page is open. Elsewhere it may
+                // be a message to somebody.
+                field
+                    .or_else(|| screen.text_box().filter(|_| opened))
+                    .cloned()
             });
             match place {
                 Some(element) if element.is_text_input() => {
@@ -447,7 +453,9 @@ impl Batch {
         cmd: &AssistantCmd,
     ) -> Result<Option<ElementNode>, String> {
         match cmd {
-            AssistantCmd::TapTarget { target } => self.find(ctx, state, target).await.map(Some),
+            AssistantCmd::TapTarget { target } | AssistantCmd::LongPressTarget { target, .. } => {
+                self.find(ctx, state, target).await.map(Some)
+            }
             AssistantCmd::TapElement { index }
             | AssistantCmd::LongPressElement { index, .. }
             | AssistantCmd::TypeElement { index, .. } => {
@@ -598,7 +606,11 @@ fn concrete(cmd: &AssistantCmd, target: Option<&ElementNode>) -> Vec<AssistantCm
         (AssistantCmd::TapElement { .. } | AssistantCmd::TapTarget { .. }, Some(el)) => {
             vec![AssistantCmd::Tap { x: el.cx, y: el.cy }]
         }
-        (AssistantCmd::LongPressElement { duration_ms, .. }, Some(el)) => {
+        (
+            AssistantCmd::LongPressElement { duration_ms, .. }
+            | AssistantCmd::LongPressTarget { duration_ms, .. },
+            Some(el),
+        ) => {
             vec![AssistantCmd::LongPress {
                 x: el.cx,
                 y: el.cy,

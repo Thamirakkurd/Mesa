@@ -1081,7 +1081,7 @@ impl super::Session {
     pub(super) async fn answer_assistant_confirm(&mut self, confirm_id: &str, approved: bool) {
         match self.assistant.answer_confirm(confirm_id, approved) {
             Some(answer) => {
-                if !answer {
+                if !answer && self.assistant.live.is_none() {
                     let _ = self
                         .shared
                         .transport

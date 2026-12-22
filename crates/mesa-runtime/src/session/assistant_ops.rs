@@ -599,6 +599,11 @@ impl AssistantActor {
         // arrived too late or that the waiting worker could not receive.
         let approved = approved && !pending.expired();
         let approved = pending.reply.send(approved).is_ok() && approved;
+        if self.live.is_some() {
+            // A live voice hears the answer itself and asks what to do instead.
+            self.transition(AssistantLifecycleState::Thinking, None, None);
+            return Some(approved);
+        }
         if !approved {
             self.denial_latch = true;
             self.speech = None;

@@ -36,6 +36,7 @@ impl PilotPlannerDevice {
             AssistantCmd::TapElement { .. }
             | AssistantCmd::TapTarget { .. }
             | AssistantCmd::LongPressElement { .. }
+            | AssistantCmd::LongPressTarget { .. }
             | AssistantCmd::Search { .. }
             | AssistantCmd::TypeElement { .. } => {
                 return ExecOutcome::Failed(
