@@ -10,8 +10,10 @@ sh(f"mkdir -p {FILES}/shizuku; cp /data/local/tmp/rish.dex {FILES}/shizuku/rish_
 uid = own.split(":")[0]
 sh("mkdir -p /data/user_de/0/com.android.shell; echo '" + json.dumps(dict(version=2, packages=[dict(uid=int(uid), flags=2, packages=[P])])) + "' > /data/user_de/0/com.android.shell/shizuku.json; chown 2000:2000 /data/user_de/0/com.android.shell/shizuku.json; chmod 600 /data/user_de/0/com.android.shell/shizuku.json; restorecon /data/user_de/0/com.android.shell/shizuku.json")
 base = sh(f"pm path {SZ}").strip().replace("package:", "").rsplit("/", 1)[0]
-print("start", sh(f"ls {base}/lib/*; su 2000 {base}/lib/x86_64/libshizuku.so")[-900:])
-time.sleep(6); print("server", sh("ps -A | grep -i shizuku"))
+adb("unroot"); time.sleep(4); adb("wait-for-device"); time.sleep(2); print("id", sh("id"))
+print("start", sh(f"{base}/lib/x86_64/libshizuku.so")[-600:])
+time.sleep(5); print("server", sh("ps -A | grep -i shizuku"))
+import direct; direct.test()
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(15)
 for _ in range(5):
     t = [n["t"] for n in ui()]
@@ -20,6 +22,13 @@ for _ in range(5):
     else: break
 shot("sheet"); show()
 def finished(): return adb("logcat", "-d", "-s", "mesa").count("assistant: task took")
+def why():
+    adb("root"); time.sleep(3); adb("wait-for-device"); time.sleep(1); pid = sh(f"pidof {P}").split()[0]
+    print("=== threads"); print(sh(f"cd /proc/{pid}/task; for t in *; do echo $t $(cat $t/comm) $(cat $t/wchan) $(cut -d' ' -f3 $t/stat); done"))
+    sh(f"rm -f /data/anr/*; kill -3 {pid}"); time.sleep(6); dump = sh("cat /data/anr/*")
+    keep = [b for b in dump.split("\n\n") if re.search(r"tokio|\"main\"|mesa|Binder|WebView|daemon|JavaBridge", b.split("\n")[0]) and "at " in b]
+    print("=== java stacks"); print("\n\n".join(b[:1500] for b in keep)[:30000])
+    print("=== children"); print(sh("ps -A -o USER,PID,PPID,ETIME,ARGS | grep -E 'rish|app_process|mesa|uiautomator' | grep -v grep"))
 def front(): sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3)
 def run(tasks, tag, where=(400, 1020)):
     """Types tasks without reading the screen: only one program may do that, and it is Mesa now."""
@@ -34,21 +43,11 @@ def run(tasks, tag, where=(400, 1020)):
         top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip()[-60:]
         print("AFTER", repr(task), f"{time.time()-began:.0f}s", "ended" if finished() > before else "STILL RUNNING", "| airplane", sh("settings get global airplane_mode_on").strip(), "| location", sh("settings get secure location_mode").strip(), "|", sh("cmd uimode night").strip(), "|", top)
         time.sleep(1); shot(f"{tag}_after{i}")
+        if finished() == before: why(); return
 if any(n["t"] == "Start" for n in ui()): tap("Start", exact=True, wait=40)
 shot("sz_started")
 run(["open the clock app", "turn on airplane mode", "turn off airplane mode", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "go to the home screen"], "sz")
-print("DRIVER", sh("ps -A -o USER,PID,ARGS | grep -i 'driver.Main' | grep -v grep"))
-# Phase 2: work on a display of its own
-sh(f"am force-stop {P}"); time.sleep(2)
-settings["background_display"] = True
-open("set.sql", "w").write(f"INSERT OR REPLACE INTO app_meta(key,value) VALUES('assistant_settings','{json.dumps(settings)}');\n")
-adb("push", "set.sql", "/data/local/tmp/set.sql"); sh(f"sqlite3 {FILES}/mesa.db < /data/local/tmp/set.sql; chown {own} {FILES}/mesa.db*")
-sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(15)
-if any(n["t"] == "Start" for n in ui()): tap("Start", exact=True, wait=40)
-shot("bg_started")
-run(["open the clock app"], "bg")
-print("DISPLAYS", sh("dumpsys display | grep -E 'mDisplayId|uniqueId' | head -12")); print("STACKS", sh("am stack list")[:1500])
-sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3); shot("bg_sheet"); sh("pkill -f driver.Main"); show(); tap("Take over", wait=6); shot("bg_taken"); show(); print("STACKS", sh("am stack list")[:900])
-print("=== app log"); log(r"[IWE]/mesa    \(|AndroidRuntime: |FATAL EXC|MesaDriver", 200, 330)
+print("DRIVER", sh("ps -A -o USER,PID,ARGS | grep -i 'driver.Main' | grep -v grep"), sh("cat /data/local/tmp/mesa-driver.log"))
+print("=== app log"); log(r"[DIWE]/mesa    \(|AndroidRuntime|MesaDriver|UiAutomation|rish", 420, 420)
 print("=== engine"); print(open("engine.log").read()[-40000:]); print(open("worker.err").read()[-800:] if os.path.exists("worker.err") else "no worker")
 import signal; os.killpg(ENGINE.pid, signal.SIGKILL)
