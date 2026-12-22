@@ -39,10 +39,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { name: Gemma-4-E4B, repo: "unsloth/gemma-4-E4B-it-GGUF", file: "Q4_K_M.gguf$" }
           - { name: Nemotron-3.5-E4B, repo: "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF", file: "Q4_K_M.gguf$" }
-          - { name: Nemotron-3.5-E4B-nvidia, repo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB", file: "gguf$" }
-          - { name: Holo-3.1-9B, repo: "prithivMLmods/Holo-3.1-9B-GGUF", file: "(?i)Q4_K_M.gguf$" }
-          - { name: Qwen3.5-9B-UD, repo: "unsloth/Qwen3.5-9B-GGUF", file: "UD-Q4_K_XL.gguf$" }
+          - { name: Qwen3.5-9B, repo: "unsloth/Qwen3.5-9B-GGUF", file: "/?Qwen3.5-9B-Q4_K_M.gguf$" }
+          - { name: Nemotron-3.5-E2B, repo: "?Nemotron-3.5-Bolt-E2B", file: "Q4_K_M.gguf$" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -51,4 +51,4 @@ jobs:
       - run: |
           chmod +x worker/mesa-smoke
           python3 fetch.py "${{ matrix.repo }}" "${{ matrix.file }}" model.gguf
-          python3 run3.py worker/mesa-smoke model.gguf "${{ matrix.name }}" -fa off
+          python3 draw_lab.py worker/mesa-smoke model.gguf "${{ matrix.name }}" -fa off
