@@ -1,8 +1,35 @@
 from phone import *
-print(adb("root")); time.sleep(3); adb("wait-for-device")
-print(adb("install", "-g", *__import__("glob").glob("apk/*.apk"), t=180)); adb("logcat", "-c")
-sh(f"am start -W -n {P}/.MainActivity"); time.sleep(30); shot("start"); show()
-print(sh(f"ls -la /data/app/*/{P}*/lib/arm64 /data/data/{P} /data/data/{P}/files /data/data/{P}/databases; dumpsys webviewupdate | head -5"))
-sh(f"settings put secure enabled_accessibility_services {P}/{P}.MesaAccessibilityService; settings put secure accessibility_enabled 1"); time.sleep(2)
-for n in ui()[:80]: print(n["c"], n["b"], n["t"][:80])
-log(r"MesaSpike|mesa_daemon|AndroidRuntime|FATAL")
+import json, os, subprocess, sys
+FILES = f"/data/data/{P}/files"; MODELS = f"{FILES}/rootfs/root/.mesa/models"; MODEL = "LFM3-VL-2B-QAD-Q4_0.gguf"
+subprocess.Popen([sys.executable, "engine.py", "model.gguf"])
+adb("root"); time.sleep(3); adb("wait-for-device")
+print(adb("install", "-g", *__import__("glob").glob("apk/*.apk"), t=180)); adb("logcat", "-G", "16M"); adb("logcat", "-c")
+sh(f"am start -W -n {P}/.MainActivity"); time.sleep(20)
+sh(f"am force-stop {P}"); time.sleep(1)
+sh(f"appops set {P} SYSTEM_ALERT_WINDOW allow")
+own = sh(f"stat -c %u:%g {FILES}/mesa.db").strip()
+settings = dict(mode="Act", backend="Planner", live_model="", capture_source="Shizuku", spoken_replies=False, confirmations=True, disclosure_accepted=True,
+                disclosed_providers=["local", "mesa", "local-gguf"], provider_id="local-gguf", model_id=MODEL)
+local = {"model": MODEL}
+open("set.sql", "w").write(f"INSERT OR REPLACE INTO app_meta(key,value) VALUES('assistant_settings','{json.dumps(settings)}');\nINSERT OR REPLACE INTO app_meta(key,value) VALUES('local_llm_settings','{json.dumps(local)}');\nSELECT key,substr(value,1,80) FROM app_meta;\n")
+adb("push", "set.sql", "/data/local/tmp/set.sql"); print(sh(f"sqlite3 {FILES}/mesa.db < /data/local/tmp/set.sql; chown {own} {FILES}/mesa.db*; ls -laZ {FILES}/mesa.db"))
+open("stub.gguf", "wb").write(b"GGUF" + b"\0" * 4096); adb("push", "stub.gguf", "/data/local/tmp/stub.gguf")
+sh(f"mkdir -p {MODELS}; cp /data/local/tmp/stub.gguf {MODELS}/{MODEL}; chown -R {own} {FILES}/rootfs/root/.mesa; restorecon -R {FILES}/rootfs/root/.mesa {FILES}/mesa.db")
+lib = sh(f"ls -d /data/app/*/{P}*/lib/arm64").strip()
+open("bridge", "w").write("#!/system/bin/sh\nexec /system/bin/toybox nc 10.0.2.2 9000\n"); adb("push", "bridge", "/data/local/tmp/bridge")
+print(sh(f"cat /data/local/tmp/bridge > {lib}/libmesa_compute.so; ls -laZ {lib}/libmesa_compute.so"))
+sh(f"settings put secure enabled_accessibility_services {P}/{P}.MesaAccessibilityService; settings put secure accessibility_enabled 1")
+sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(12); shot("sheet"); show()
+tap("Start", exact=True, wait=25); shot("started"); show()
+for i, task in enumerate(["open the clock app", "open settings and turn on airplane mode", "what is on this screen?"]):
+    sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3)
+    box = [n for n in nodes() if n["c"] == "EditText"]
+    print("boxes", [(n["t"][:30], n["b"]) for n in box])
+    if not box: show(); shot(f"nobox{i}"); continue
+    b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}")
+    adb("logcat", "-c") if False else None
+    if not tap("Send", wait=0.2): sh("input keyevent 66")
+    time.sleep(30); shot(f"after{i}"); print("AFTER", task, "->", sh("dumpsys activity activities | grep -m1 topResumedActivity").strip()); show(40)
+sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3); shot("end"); show()
+print("=== app log"); log(r"mesa    \(|MesaSpike|MesaA11y|AndroidRuntime: |FATAL|DEBUG   ", 160, 330)
+print("=== engine"); print(open("engine.log").read()[-9000:]); print(open("worker.err").read()[-1500:] if os.path.exists("worker.err") else "no worker")
