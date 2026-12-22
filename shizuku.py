@@ -19,13 +19,8 @@ print("RISH", sh(f"su 0 ls -laZ {FILES}/shizuku"))
 def rish(label, script):
     open("t.sh", "w").write(script.replace("$R", "sh " + R)); adb("push", "t.sh", "/data/local/tmp/t.sh"); a = time.time()
     out = sh(f"su {uid} sh /data/local/tmp/t.sh 2>&1", t=40); print(f"RISH {label} {time.time()-a:.1f}s", repr(out[-600:]))
-rish("plain", "$R -c id < /dev/null")
-rish("stdin", "(echo id; sleep 5) | $R")
-rish("stdin split", "(echo id; sleep 5) | $R 2>/dev/null | cat")
-rish("dash", "(echo id; sleep 5) | $R -")
-rish("-s", "(echo id; sleep 5) | $R -s")
-rish("loop", """(sleep 1; echo id; sleep 5) | $R -c 'while IFS= read -r l; do eval "$l"; done'""")
-rish("two", "(echo id; sleep 2; echo date; sleep 3) | $R -c sh")
+rish("when", "(sleep 1; echo id; sleep 6) | $R | while read -r l; do echo $(date +%s.%N) $l; done; date +%s.%N")
+rish("framed", "(echo 'timeout -s KILL 8 sh -c \"$(printf %s aWQ= | base64 -d)\" </dev/null; printf \"\\\\n__M:%d\\\\n\" $?; printf \"\\\\n__M\\\\n\" >&2'; sleep 4) | $R")
 print("RISHLOG"); log(r"Rish|RISH", 60, 200)
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(15)
 for _ in range(5):
@@ -36,7 +31,8 @@ for _ in range(5):
 shot("sheet"); show()
 def finished(): return adb("logcat", "-d", "-s", "mesa").count("assistant: task took")
 def why():
-    pid = sh(f"pidof {P}").split()[0]
+    pid = (sh(f"pidof {P}").split() or [""])[0]
+    if not pid: print("!! Mesa is gone"); return
     print("=== threads"); print(sh(f"su 0 sh -c 'for t in /proc/{pid}/task/*; do echo $t $(cat $t/comm) $(cat $t/wchan); done'"))
     sh(f"su 0 sh -c 'rm -f /data/anr/*; kill -3 {pid}'"); time.sleep(6); dump = sh("su 0 sh -c 'cat /data/anr/*'")
     keep = [b for b in dump.split("\n\n") if re.search(r"tokio|\"main\"|mesa|Binder|WebView|daemon|JavaBridge", b.split("\n")[0]) and "at " in b]
@@ -59,10 +55,13 @@ def run(tasks, tag, where=(400, 1020)):
         print("AFTER", repr(task), f"{time.time()-began:.0f}s", "ended" if finished() > before else "STILL RUNNING", "| airplane", sh("settings get global airplane_mode_on").strip(), "| location", sh("settings get secure location_mode").strip(), "|", sh("cmd uimode night").strip(), "|", top)
         time.sleep(1); shot(f"{tag}_after{i}")
         if finished() == before: why(); return
-if any(n["t"] == "Start" for n in ui()): tap("Start", exact=True, wait=40)
-shot("sz_started")
-run(["open the clock app", "turn on airplane mode", "turn off airplane mode", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "go to the home screen"], "sz")
+try:
+    if any(n["t"] == "Start" for n in ui()): tap("Start", exact=True, wait=40)
+    shot("sz_started")
+    run(["open the clock app", "turn on airplane mode", "turn off airplane mode", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "go to the home screen"], "sz")
+except Exception as e: print("!! stopped:", repr(e))
 print("DRIVER", sh("ps -A -o USER,PID,ARGS | grep -i 'driver.Main' | grep -v grep"), sh("cat /data/local/tmp/mesa-driver.log"))
-print("=== app log"); log(r"[DIWE]/mesa    \(|AndroidRuntime|MesaDriver|UiAutomation|rish", 420, 420)
+print("=== deaths"); print("\n".join(l[:300] for l in adb("logcat", "-d", "-b", "events,crash", "-v", "time").splitlines() if re.search(r"am_(kill|proc_died|crash|anr|low)|DEBUG|backtrace|signal|#0|AndroidRuntime", l) and ("mesa" in l or "DEBUG" in l or "AndroidRuntime" in l))[-9000:])
+print("=== app log"); log(r"[DIWE]/mesa    \(|AndroidRuntime|MesaDriver|UiAutomationM|RISH|Rish|ActivityManager.*mesa", 420, 420)
 print("=== engine"); print(open("engine.log").read()[-40000:]); print(open("worker.err").read()[-800:] if os.path.exists("worker.err") else "no worker")
 import signal; os.killpg(ENGINE.pid, signal.SIGKILL)
