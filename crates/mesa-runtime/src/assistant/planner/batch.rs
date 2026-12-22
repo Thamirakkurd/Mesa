@@ -7,7 +7,9 @@
 
 use std::time::{Duration, Instant};
 
-use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
+use mesa_core::assistant::commands::{
+    is_device_key, key_name, parse_command_line, AssistantCmd, CoordSpace,
+};
 use mesa_core::assistant::compact::SwitchCheck;
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::intents::settings_page;
@@ -133,8 +135,7 @@ enum Way {
 /// not wait for the last one either.
 fn is_silent(cmd: &AssistantCmd) -> bool {
     matches!(cmd, AssistantCmd::Wait { .. } | AssistantCmd::Stroke(_))
-        || matches!(cmd, AssistantCmd::PressKey { key }
-            if key.starts_with("VOLUME_") || key == "MEDIA_PLAY_PAUSE")
+        || matches!(cmd, AssistantCmd::PressKey { key } if is_device_key(key))
 }
 
 /// Steps that make no sense while only Mesa's own sheet is in front.
@@ -344,8 +345,17 @@ impl Batch {
                 if let Some(field) = self.search_field(ctx, state, into.as_ref()) {
                     return self.submit(ctx, state, field, text, on_event).await;
                 }
+                let searches = || named(ctx, state, |screen| screen.search().cloned()).is_some();
                 match into {
                     None if unseen && unfocused => Some(self.finish()),
+                    // Many apps have only a button that leads to their search box.
+                    None if unfocused && state.on_phone() && searches() => {
+                        self.search(ctx, state, text, on_event).await
+                    }
+                    None if unfocused && state.on_phone() && lists_controls(state) => {
+                        let reason = "There is no text box on this screen. Go to it first.";
+                        Some(self.replan(reason.to_owned(), on_event))
+                    }
                     Some(element) => self.type_into(ctx, state, element, text, on_event).await,
                     None => {
                         let cmd = AssistantCmd::TypeText { text };
@@ -356,6 +366,14 @@ impl Batch {
             AssistantCmd::PressKey { key } if key == "ENTER" && self.submitted => {
                 self.submitted = false;
                 None
+            }
+            AssistantCmd::PressKey { key } if key == "ENTER" && state.on_phone() => {
+                self.refresh_if_moved(ctx, state).await;
+                if let Some(reason) = enters_nothing(state) {
+                    return Some(self.replan(reason, on_event));
+                }
+                let cmd = AssistantCmd::PressKey { key };
+                self.act(ctx, state, cmd, None, on_event).await
             }
             cmd => self.act(ctx, state, cmd, None, on_event).await,
         }
@@ -420,10 +438,20 @@ impl Batch {
         text: String,
         on_event: Sink<'_>,
     ) -> Option<TurnResult> {
-        let deadline = Instant::now() + FIND_TIMEOUT;
+        let deadline = Instant::now() + OPEN_TIMEOUT;
+        // The first page of an app that was just opened may take a while to fill in. Once
+        // it stands still, nothing more is coming.
+        let mut still_since = Instant::now();
+        let mut shown = places(state.grounder.elements());
         let mut opened = false;
         loop {
             self.refresh_if_moved(ctx, state).await;
+            let now = places(state.grounder.elements());
+            if now != shown || !lists_controls(state) {
+                shown = now;
+                still_since = Instant::now();
+            }
+            let given_up = still_since.elapsed() >= FIND_TIMEOUT || Instant::now() >= deadline;
             let place = named(ctx, state, |screen| {
                 let field = screen.search().filter(|item| item.input || !opened);
                 // Any box will do only once the search page is open. Elsewhere it may
@@ -447,7 +475,7 @@ impl Batch {
                         return end;
                     }
                 }
-                _ if !self.moved || Instant::now() >= deadline || ctx.cancel.is_cancelled() => {
+                _ if !self.moved || given_up || ctx.cancel.is_cancelled() => {
                     let reason = "There is no search field on this screen".to_owned();
                     return Some(self.replan(reason, on_event));
                 }
@@ -1059,6 +1087,27 @@ fn has_cursor(state: &PlannerState) -> bool {
     cursor.is_some_and(|el| el.is_text_input() || el.password)
 }
 
+/// Whether the screen says what is on it. A game or a drawing says nothing, and may
+/// still take typing.
+fn lists_controls(state: &PlannerState) -> bool {
+    state.grounder.elements().len() > 2
+}
+
+/// Why Enter would do nothing good now. It would press whatever button is marked, or
+/// send an empty box. Small models press it again when results are slow to appear.
+fn enters_nothing(state: &PlannerState) -> Option<String> {
+    match state.grounder.focused() {
+        Some(field) if field.password => None,
+        Some(field) if field.is_text_input() => {
+            let written = field.text.trim();
+            let empty = written.is_empty() || written == field.hint.trim();
+            empty.then(|| "That box is empty. Write search \"text\" to fill it in.".to_owned())
+        }
+        _ if !lists_controls(state) => None,
+        _ => Some("No text box is open, so Enter does nothing. Use what the list shows.".into()),
+    }
+}
+
 /// Why `text` must not go where the cursor is: the last step already filled that box, and
 /// the form has others. Typing there again would replace the name with the phone number.
 fn already_filled(state: &PlannerState, text: &str) -> Option<String> {
@@ -1171,7 +1220,7 @@ fn label(element: &ElementNode) -> String {
 fn describe(cmd: &AssistantCmd, target: Option<&ElementNode>) -> String {
     let label = target.map(label).unwrap_or_default();
     match cmd {
-        AssistantCmd::PressKey { key } => format!("key {}", key.to_lowercase()),
+        AssistantCmd::PressKey { key } => format!("key {}", key_name(key)),
         AssistantCmd::Stroke(_) => "strokes".to_owned(),
         AssistantCmd::Scroll { dx: 0, dy, .. } => {
             format!("scroll {}", if *dy > 0 { "down" } else { "up" })

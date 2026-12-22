@@ -68,6 +68,15 @@ pub const KNOWN_APP_PACKAGES: &[(&str, &[&str])] = &[
     ("camera", &["com.android.camera"]),
     ("files", &["com.google.android.documentsui"]),
     ("play store", &["com.android.vending"]),
+    ("google play", &["com.android.vending"]),
+    (
+        "app store",
+        &[
+            "com.android.vending",
+            "com.hihonor.appmarket",
+            "com.huawei.appmarket",
+        ],
+    ),
     ("gmail", &["com.google.android.gm"]),
     ("maps", &["com.google.android.apps.maps"]),
     ("calculator", &["com.google.android.calculator"]),

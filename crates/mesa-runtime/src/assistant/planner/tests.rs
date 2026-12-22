@@ -562,6 +562,10 @@ async fn a_failed_action_surfaces_reason_and_continues() {
         )),
         "the failure reason must reach notices: {events:?}"
     );
+    // Small models then searched for the name, pressed a suggestion and called it open.
+    assert_eq!(model.prompts.lock().unwrap().len(), 1);
+    let said = PlannerEvent::Done("App 'YouTube' is not installed.".to_owned());
+    assert!(events.contains(&said), "{events:?}");
 }
 
 /// A false "Plan mode is still on" refusal in Act mode triggers one corrective retry.
@@ -1137,6 +1141,10 @@ impl PlannerDevice for ScriptedPhone {
         self.pictures.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { None })
     }
+
+    fn shows_tip(&self) -> bool {
+        matches!(&self.front().1[..], [only] if only.text.starts_with("Tip:"))
+    }
 }
 
 async fn run_on(
@@ -1266,6 +1274,89 @@ async fn text_in_a_search_field_is_searched_for() {
     assert_eq!(steps("type \"weather\"\nkey enter", task).await, searched);
     let only = steps("type \"weather\"", "type weather").await;
     assert_eq!(only, searched[..1]);
+}
+
+/// On a phone the results took a while, and the model pressed Enter once more. That opened
+/// the button that happened to be marked, and the results were gone.
+#[tokio::test]
+async fn enter_is_only_pressed_in_a_text_box() {
+    let home = || {
+        let mut home = node(1, "Button", "Home");
+        home.focused = true;
+        vec![home, node(2, "Button", "Shorts"), node(3, "Button", "You")]
+    };
+    let mut empty = node(1, "EditText", "");
+    empty.hint = "Search".to_owned();
+    empty.focused = true;
+    for page in [home(), vec![empty]] {
+        let phone = ScriptedPhone::new([("com.tube/.Main", page)]);
+        let model = MockModel::new(["key enter", "done \"Nothing is playing.\""]);
+        run_on(&phone, &model, &mut on_phone(), "is anything playing").await;
+        assert!(phone.executed.lock().unwrap().is_empty());
+        assert!(phone.confirms.lock().unwrap().is_empty());
+        let prompts = model.prompts.lock().unwrap();
+        assert!(prompts[1].contains("box"), "{}", prompts[1]);
+    }
+}
+
+/// Most apps show a button first, and the box only after it is pressed.
+#[tokio::test]
+async fn text_for_a_page_with_only_a_search_button_is_searched_for() {
+    let mut field = node(1, "EditText", "Search YouTube");
+    field.focused = true;
+    let phone = ScriptedPhone::new([
+        (
+            "com.google.android.youtube/.Home",
+            vec![node(1, "Button", "Cast"), node(2, "Button", "Search")],
+        ),
+        ("com.google.android.youtube/.Search", vec![field]),
+    ]);
+    let model = MockModel::new(["type \"earth song\"\nkey enter", "done \"Found it.\""]);
+    run_on(&phone, &model, &mut on_phone(), "play earth song").await;
+    let steps = phone.executed.lock().unwrap();
+    let wanted = ["tap 100 200", "type \"earth song\"", "key ENTER"];
+    assert_eq!(*steps, wanted);
+}
+
+/// "Font size added to Quick Settings": until such a hint is closed, nothing else can be
+/// read or pressed, and every later task failed.
+#[tokio::test]
+async fn a_hint_that_covers_the_page_is_closed() {
+    let phone = ScriptedPhone::new([
+        (
+            "com.android.settings/.Settings",
+            vec![node(
+                1,
+                "TextView",
+                "Tip: swipe down to change the font size",
+            )],
+        ),
+        (
+            "com.android.settings/.Settings",
+            vec![node(1, "Button", "Sound"), node(2, "Button", "Display")],
+        ),
+    ]);
+    let model = MockModel::new(["done \"The page has Sound and Display.\""]);
+    run_on(&phone, &model, &mut on_phone(), "what is on this page").await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["key BACK"]);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[0].contains("- Display"), "{}", prompts[0]);
+}
+
+/// Pressing play or making it louder is done after one step.
+#[tokio::test]
+async fn sound_keys_need_one_question() {
+    for (task, step, key) in [
+        ("pause it", "key pause", "key MEDIA_PAUSE"),
+        ("make it louder", "key volume up", "key VOLUME_UP"),
+    ] {
+        let phone = ScriptedPhone::new([("com.tube/.Watch", vec![node(1, "Button", "Like")])]);
+        let model = MockModel::new([step]);
+        let (outcome, _) = run_on(&phone, &model, &mut on_phone(), task).await;
+        assert_eq!(outcome.status().label, "Done");
+        assert_eq!(*phone.executed.lock().unwrap(), [key]);
+        assert_eq!(model.prompts.lock().unwrap().len(), 1, "{task}");
+    }
 }
 
 /// The app would take the microphone and hear what is said to Mesa.

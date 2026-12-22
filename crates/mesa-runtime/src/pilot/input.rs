@@ -54,7 +54,15 @@ pub fn key_code_for_name(key: &str) -> Option<u32> {
         "RECENTS" => Some(187),
         "VOLUME_UP" => Some(24),
         "VOLUME_DOWN" => Some(25),
+        "VOLUME_MUTE" => Some(164),
         "MEDIA_PLAY_PAUSE" => Some(85),
+        "MEDIA_PLAY" => Some(126),
+        "MEDIA_PAUSE" => Some(127),
+        "MEDIA_NEXT" => Some(87),
+        "MEDIA_PREVIOUS" => Some(88),
+        "NOTIFICATION" => Some(83),
+        "SLEEP" => Some(223),
+        "SYSRQ" => Some(120),
         _ => None,
     }
 }

@@ -430,9 +430,100 @@ fn one_step_can_be_the_whole_task() {
             false,
         ),
         ("find a recipe", "open youtube", false),
+        ("Next one.", "scroll 540 1680 0 1080", true),
+        ("skip this video", "scroll 540 1680 0 1080", true),
+        ("the next page", "tap 540 300", true),
+        ("next one and like it", "scroll 540 1680 0 1080", false),
+        ("pause it", "key MEDIA_PAUSE", true),
+        ("make it louder", "key VOLUME_UP", true),
+        ("turn the volume all the way up", "key VOLUME_UP", false),
+        ("pause it and go home", "key MEDIA_PAUSE", false),
+        ("lock my phone", "key SLEEP", true),
     ] {
         assert_eq!(was_everything(task, step), expected, "{task}");
     }
+}
+
+#[test]
+fn a_search_is_finished_when_its_results_are_there() {
+    let page = |focused: bool| {
+        let mut elements = vec![node(1, "EditText", "oud music", 500, 100)];
+        elements[0].focused = focused;
+        elements.push(node(2, "Button", "Relaxing oud music", 500, 400));
+        compact_screen("com.x.tube/.Main", &elements, 1080, 2400)
+    };
+    let done = |steps: &[&str]| {
+        steps
+            .iter()
+            .map(|step| (*step).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let searched = done(&[
+        "Ran open tube.",
+        "Ran type \"oud music\" into \"Search\".",
+        "Ran key enter.",
+    ]);
+    for (task, focused, expected) in [
+        ("open tube and search for oud music", false, true),
+        ("search for oud music", false, true),
+        ("search for oud music", true, false),
+        ("search for oud music and play the first one", false, false),
+        ("search for the weather in Erbil", false, false),
+        ("play oud music", false, false),
+    ] {
+        let end = reached(task, &page(focused), None, &searched);
+        assert_eq!(end.is_some(), expected, "{task}: {end:?}");
+    }
+    assert_eq!(
+        reached("search for oud music", &page(false), None, &searched[..2]),
+        None
+    );
+}
+
+#[test]
+fn on_and_off_are_only_meant_when_something_is_turned() {
+    for (task, expected) in [
+        ("turn on the wifi", Some(true)),
+        ("turn the wifi off", Some(false)),
+        ("turn it off again", Some(false)),
+        ("wifi on", Some(true)),
+        ("switch off dark theme in settings", Some(false)),
+        ("make the text on my phone bigger", None),
+        ("set the alarm on my phone to 7", None),
+        ("write on my way", None),
+    ] {
+        assert_eq!(wanted_state(task), expected, "{task}");
+    }
+}
+
+#[test]
+fn a_search_box_without_a_name_is_known_by_its_microphone() {
+    let mut mic = node(3, "Button", "Voice search", 900, 100);
+    mic.height = 100;
+    let elements = [
+        node(1, "Button", "Labs", 100, 40),
+        node(2, "View", "android version 14", 500, 100),
+        mic,
+        node(
+            4,
+            "Button",
+            "Android 14 is the 14th major release",
+            500,
+            500,
+        ),
+    ];
+    let screen = compact_screen(
+        "com.google.android.googlequicksearchbox/.A",
+        &elements,
+        1080,
+        2400,
+    );
+    assert!(
+        screen.text.contains("- Search: android version 14\n"),
+        "{}",
+        screen.text
+    );
+    assert_eq!(screen.search().map(|item| item.index), Some(2));
 }
 
 #[test]

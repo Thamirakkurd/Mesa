@@ -116,6 +116,8 @@ public final class ScreenState {
         // A focused window takes every touch outside it as well, so what it covers
         // cannot be tapped and must not be offered.
         Rect modal = null;
+        boolean tip = false;
+        Rect small = null;
         List<AccessibilityWindowInfo> windows = source.windows(displayId);
         if (windows != null) {
             for (AccessibilityWindowInfo win : windows) {
@@ -154,8 +156,14 @@ public final class ScreenState {
                 if (owner != null && (front || (pkg.isEmpty() && !floating))) {
                     pkg = owner.toString();
                 }
+                int first = nodes.length();
                 collect(root, bounds, nodes, 0);
+                if (front && !floating && first == 0) {
+                    tip = onlyTells(root, area, nodes);
+                    small = area;
+                }
             }
+            tip &= small != null && small.height() * 5 < screen.height() * 3;
         }
         if (nodes.length() == 0) {
             AccessibilityNodeInfo root = displayId == 0 ? source.activeRoot() : null;
@@ -179,8 +187,40 @@ public final class ScreenState {
         payload.put("act", empty ? NOTHING_OPEN : known ? pkg + "/" + lastClass : pkg);
         payload.put("w", screen.right);
         payload.put("h", screen.bottom);
+        flag(payload, "tip", tip);
         payload.put("nodes", nodes);
         return payload.toString();
+    }
+
+    /** Whether a window has words and nothing to press, such as a hint in a bubble. */
+    private static boolean onlyTells(AccessibilityNodeInfo root, Rect area, JSONArray nodes) {
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject node = nodes.optJSONObject(i);
+            JSONArray b = node.optJSONArray("b");
+            boolean whole = b != null && b.optInt(3) - b.optInt(1) >= area.height() * 4 / 5;
+            if (node.optBoolean("ck") || node.optBoolean("fc") && !whole
+                    || node.optBoolean("cl") && !whole) {
+                return false;
+            }
+        }
+        return nodes.length() > 0 && !isBusy(root, 0);
+    }
+
+    /** "Please wait" is no hint: closing it could stop what the app is doing. */
+    private static boolean isBusy(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > MAX_DEPTH) {
+            return false;
+        }
+        if (String.valueOf(node.getClassName()).endsWith("ProgressBar")
+                || node.getRangeInfo() != null) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (isBusy(node.getChild(i), depth + 1)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void collect(

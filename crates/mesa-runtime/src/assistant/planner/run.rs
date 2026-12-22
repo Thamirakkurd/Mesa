@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::{compact, memory, ActionEdge, ElementNode};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
@@ -59,6 +60,7 @@ pub async fn run_planner(
         actions: Vec::new(),
         feedback: String::new(),
         replayed: HashSet::new(),
+        problem: String::new(),
         questions: 0,
         troubles: 0,
         looking: Duration::ZERO,
@@ -144,6 +146,29 @@ async fn wait_for_content(
     (activity, Vec::new())
 }
 
+/// Apps show hints such as "New: swipe down to change the font size" in a bubble, and
+/// until it is gone nothing else can be read or pressed. Nobody asked for it: close it.
+async fn close_tip(
+    ctx: &PlannerContext<'_>,
+    activity: String,
+    elements: Vec<ElementNode>,
+) -> (String, Vec<ElementNode>) {
+    if ctx.mode != AssistantMode::Act || !ctx.device.shows_tip() {
+        return (activity, elements);
+    }
+    log::info!("assistant: closing a hint that covers the page");
+    let seq = ctx.device.frame_seq();
+    let key = "BACK".to_owned();
+    ctx.device.execute(AssistantCmd::PressKey { key }).await;
+    ctx.device.wait_screen_change(seq).await;
+    let (now, page) = ctx.device.read_activity_and_elements().await;
+    if page.is_empty() {
+        (activity, elements)
+    } else {
+        (now, page)
+    }
+}
+
 /// The number in "tap 7", "number seven" or just "7".
 fn spoken_number(task: &str) -> Option<u32> {
     const NAMES: [&str; 13] = [
@@ -193,6 +218,8 @@ struct Run {
     feedback: String,
     /// Learned steps already used, so none runs twice in a task.
     replayed: HashSet<String>,
+    /// What went wrong last.
+    problem: String,
     /// How often the model was asked.
     questions: u32,
     /// How many of its replies did not work out.
@@ -299,7 +326,7 @@ impl Run {
                 .is_some_and(|step| step.starts_with("Ran open"));
             wait_for_content(ctx, state, activity, opened).await
         } else {
-            (activity, elements)
+            close_tip(ctx, activity, elements).await
         };
         self.looking += began.elapsed();
         if ctx.cancel.is_cancelled() {
@@ -751,6 +778,18 @@ impl Run {
                         return Turn::End(End::Done);
                     }
                 }
+                if let ([step], Some(problem)) = (&batch.lines[..], not_installed(&issues)) {
+                    // Nothing else can open it, and looking for its name would only lead
+                    // somewhere else.
+                    if self.actions.is_empty() && compact::was_everything(&self.task, step) {
+                        on_event(PlannerEvent::Done(problem.to_owned()));
+                        state.record_exchange(&self.task, problem);
+                        return Turn::End(End::Done);
+                    }
+                }
+                if !issues.trim().is_empty() {
+                    issues.trim().clone_into(&mut self.problem);
+                }
                 if let Some(stuck) = self.repeated(state, &batch.lines) {
                     return Turn::End(stuck);
                 }
@@ -777,7 +816,8 @@ impl Run {
         let identical = state.streak + 1;
         if identical >= STREAK_STOP {
             let reason = match self.done_so_far().as_str() {
-                "" => "Stuck repeating the same action.".to_owned(),
+                "" if self.problem.is_empty() => "Stuck repeating the same action.".to_owned(),
+                "" => format!("It did not work. {}", self.problem),
                 done => format!("Stuck, not finished. {done}"),
             };
             return Some(End::Stopped(reason));
@@ -807,6 +847,12 @@ struct Answer {
     result: TurnResult,
     /// The reply as plain words, or why it broke off.
     reply: Result<String, String>,
+}
+
+/// "App 'Facebook' is not installed.", if that is what went wrong.
+fn not_installed(issues: &str) -> Option<&str> {
+    let (_, reason) = issues.trim().split_once(" failed: ")?;
+    (reason.starts_with("App '") && reason.ends_with("is not installed.")).then_some(reason)
 }
 
 fn denied() -> End {

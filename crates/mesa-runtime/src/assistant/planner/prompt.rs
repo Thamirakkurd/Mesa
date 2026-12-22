@@ -139,6 +139,7 @@ pub fn build_system_prompt(
              Output plain command lines only (no markdown fences):\n\
              tap #N | tap @\"label\" | long_press #N | type #N \"text\" | type \"text\" | \
              swipe X1 Y1 X2 Y2 | scroll X Y DX DY | key BACK|HOME|RECENTS|ENTER|DEL | \
+             key PLAY|PAUSE|NEXT SONG|VOLUME UP|VOLUME DOWN|MUTE|LOCK|SCREENSHOT | \
              stroke curve X Y X Y X Y ... or stroke oval X Y RX RY (to draw in an app) | \
              open <app, settings:wifi, or url> | intent <action> [uri] | wait MS | \
              done \"short reply\"\n\
@@ -166,7 +167,8 @@ pub fn build_system_prompt(
          - swipe X1 Y1 X2 Y2 [MS] | scroll X Y DX DY \
            (positive DY scrolls down, negative scrolls up)\n\
          - type #N \"text\" | type \"text\"\n\
-         - key BACK | HOME | RECENTS | ENTER | DEL | VOLUME_UP | VOLUME_DOWN | MEDIA_PLAY_PAUSE\n\
+         - key BACK | HOME | RECENTS | ENTER | DEL | PLAY | PAUSE | NEXT SONG | PREVIOUS SONG | \
+         VOLUME UP | VOLUME DOWN | MUTE | LOCK | SCREENSHOT | NOTIFICATIONS\n\
          - open <app, settings:wifi, or https://url> | intent <action> [uri]\n\
          - inspect X Y W H (zoom into a small region at high resolution on the next turn)\n\
          - wait MS | say \"...\" | done \"...\"\n\

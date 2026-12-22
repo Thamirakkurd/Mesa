@@ -41,7 +41,9 @@ type \"text\" - write into the text box
 search \"text\" - look for something inside the open app
 open name - open an app, a web address or a settings page such as settings:wifi
 scroll down | scroll up | scroll left | scroll right
-key back | key home | key enter | key recents | key volume_up | key volume_down
+key back | key home | key enter | key recents
+key pause | key play | key next song | key previous song
+key volume up | key volume down | key mute | key lock | key screenshot
 wait 1000 - only when something is loading
 card \"text\" - show the user a short note on the screen";
 

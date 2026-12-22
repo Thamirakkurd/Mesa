@@ -158,7 +158,7 @@ impl AssistantCmd {
 }
 
 /// Keys accepted by [`AssistantCmd::PressKey`], uppercased.
-pub const ALLOWED_KEYS: [&str; 13] = [
+pub const ALLOWED_KEYS: [&str; 21] = [
     "BACK",
     "HOME",
     "RECENTS",
@@ -171,19 +171,52 @@ pub const ALLOWED_KEYS: [&str; 13] = [
     "ESCAPE",
     "VOLUME_UP",
     "VOLUME_DOWN",
+    "VOLUME_MUTE",
     "MEDIA_PLAY_PAUSE",
+    "MEDIA_PLAY",
+    "MEDIA_PAUSE",
+    "MEDIA_NEXT",
+    "MEDIA_PREVIOUS",
+    "NOTIFICATION",
+    "SLEEP",
+    "SYSRQ",
+];
+
+/// Simple words for keys with a technical name. The first word is the one shown.
+const KEY_WORDS: [(&str, &[&str]); 11] = [
+    ("ENTER", &["ENTER", "RETURN"]),
+    ("DEL", &["DEL", "BACKSPACE"]),
+    ("ESCAPE", &["ESCAPE", "ESC"]),
+    ("VOLUME_MUTE", &["MUTE"]),
+    ("MEDIA_PLAY", &["PLAY", "RESUME"]),
+    ("MEDIA_PAUSE", &["PAUSE"]),
+    ("MEDIA_NEXT", &["NEXT_SONG", "NEXT_TRACK"]),
+    ("MEDIA_PREVIOUS", &["PREVIOUS_SONG", "PREVIOUS_TRACK"]),
+    ("NOTIFICATION", &["NOTIFICATIONS"]),
+    ("SLEEP", &["LOCK"]),
+    ("SYSRQ", &["SCREENSHOT"]),
 ];
 
 /// Map a raw key name to its canonical form.
 fn normalize_key(raw: &str) -> Option<&'static str> {
-    let upper = raw.trim().to_ascii_uppercase();
-    let alias = match upper.as_str() {
-        "RETURN" => "ENTER",
-        "BACKSPACE" => "DEL",
-        "ESC" => "ESCAPE",
-        other => return ALLOWED_KEYS.iter().copied().find(|key| *key == other),
-    };
-    ALLOWED_KEYS.iter().copied().find(|key| *key == alias)
+    let upper = raw.trim().to_ascii_uppercase().replace(' ', "_");
+    let word = KEY_WORDS
+        .iter()
+        .find(|(_, words)| words.contains(&&*upper))
+        .map(|(key, _)| *key);
+    word.or_else(|| ALLOWED_KEYS.iter().copied().find(|key| *key == upper))
+}
+
+/// What a key is called in words: "pause" for `MEDIA_PAUSE`.
+pub fn key_name(key: &str) -> String {
+    let word = KEY_WORDS.iter().find(|(name, _)| *name == key);
+    let name = word.map_or(key, |(_, words)| words[0]);
+    name.to_lowercase().replace('_', " ")
+}
+
+/// Whether a key changes the sound or the phone itself, and not what an app shows.
+pub fn is_device_key(key: &str) -> bool {
+    key.starts_with("VOLUME_") || key.starts_with("MEDIA_") || ["SLEEP", "SYSRQ"].contains(&key)
 }
 
 /// Split an argument string into whitespace-separated tokens, honouring
@@ -406,8 +439,9 @@ pub fn parse_command_line(
             text: args.join(" "),
         },
         "key" | "press" | "press_key" => AssistantCmd::PressKey {
-            key: normalize_key(arg(0).ok_or("key needs a name")?)
-                .ok_or_else(|| format!("unsupported key {:?}", arg(0)))?
+            key: normalize_key(&args.join(" "))
+                .or_else(|| normalize_key(arg(0)?))
+                .ok_or_else(|| format!("unsupported key {:?}", args.join(" ")))?
                 .to_owned(),
         },
         "open" => AssistantCmd::Open {
@@ -608,6 +642,26 @@ mod tests {
             })
         );
         assert!(parse_command_line("key F13", 1080, 2400, CoordSpace::Pixels).is_err());
+    }
+
+    #[test]
+    fn keys_for_sound_and_the_phone_have_simple_names() {
+        for (line, key) in [
+            ("key pause", "MEDIA_PAUSE"),
+            ("key play", "MEDIA_PLAY"),
+            ("key next song", "MEDIA_NEXT"),
+            ("key volume up", "VOLUME_UP"),
+            ("key mute", "VOLUME_MUTE"),
+            ("key lock", "SLEEP"),
+            ("key screenshot", "SYSRQ"),
+        ] {
+            let key = key.to_owned();
+            assert!(is_device_key(&key), "{line}");
+            assert_eq!(format!("key {}", key_name(&key)), line);
+            assert_eq!(parse(line), Some(AssistantCmd::PressKey { key }));
+        }
+        assert_eq!(key_name("BACK"), "back");
+        assert!(!is_device_key("BACK") && !is_device_key("ENTER"));
     }
 
     #[test]

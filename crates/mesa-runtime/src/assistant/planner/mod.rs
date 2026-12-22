@@ -169,6 +169,10 @@ pub trait PlannerDevice: Send + Sync {
     fn screen_size(&self) -> Option<(i32, i32)> {
         None
     }
+    /// Whether the screen that was read last is a hint in a bubble that covers the page.
+    fn shows_tip(&self) -> bool {
+        false
+    }
     /// Whether the model can accept a screenshot this turn.
     ///
     /// Text-only backends override this with `false`: the planner then skips

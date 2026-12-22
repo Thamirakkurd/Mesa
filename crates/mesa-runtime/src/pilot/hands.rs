@@ -55,6 +55,8 @@ pub struct Screen {
     pub activity: String,
     pub width: i32,
     pub height: i32,
+    /// Only a hint in a bubble can be read, because it covers the page.
+    pub tip: bool,
     pub elements: Vec<UiElement>,
 }
 
@@ -273,6 +275,8 @@ struct RawScreen {
     #[serde(default)]
     h: i32,
     #[serde(default)]
+    tip: bool,
+    #[serde(default)]
     nodes: Vec<RawNode>,
 }
 
@@ -348,6 +352,7 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
         activity,
         width: raw.w,
         height: raw.h,
+        tip: raw.tip,
         elements: ui_tree::filter_and_number_elements(elements, raw.w, raw.h),
     })
 }
