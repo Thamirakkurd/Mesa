@@ -538,11 +538,7 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
                     }
                 }
                 if state.npu_paused && !testing {
-                    if state.speech_report.is_empty() {
-                        p { "Using fast CPU speech by default. Run Test NPU to benchmark Qualcomm NPU." }
-                    } else {
-                        p { "Using CPU speech. Run Test NPU to re-test Qualcomm NPU." }
-                    }
+                    p { "Voice uses the CPU, because it was faster or the NPU failed. Run Test NPU to try again." }
                 }
                 if state.status.running {
                     p { "Stop the Assistant to test speech." }

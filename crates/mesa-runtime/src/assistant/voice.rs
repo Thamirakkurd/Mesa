@@ -50,6 +50,18 @@ pub fn is_spoken_stop(text: &str) -> bool {
     mesa_core::assistant::safety::is_spoken_stop(text)
 }
 
+/// Whether nothing was really said. Recognizers turn a sigh or a cough into these.
+pub fn is_filler(text: &str) -> bool {
+    const SOUNDS: [&str; 14] = [
+        "uh", "um", "uhm", "hm", "hmm", "mm", "mmm", "mhm", "ah", "oh", "eh", "huh", "er", "ugh",
+    ];
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase);
+    words.all(|word| SOUNDS.contains(&word.as_str()))
+}
+
 /// One in-flight push-to-talk recording.
 #[derive(Debug, Default)]
 pub struct VoiceCapture {
@@ -152,6 +164,16 @@ mod tests {
                 value.to_le_bytes()
             })
             .collect()
+    }
+
+    #[test]
+    fn sighs_are_not_tasks() {
+        for text in ["", "Uh.", "Um, hmm", "Mhm!"] {
+            assert!(is_filler(text), "{text}");
+        }
+        for text in ["Stop", "Um, open YouTube", "Go", "بەڵێ"] {
+            assert!(!is_filler(text), "{text}");
+        }
     }
 
     #[test]

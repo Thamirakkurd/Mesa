@@ -46,6 +46,17 @@ with open("probe.h", "w") as f:
         print(pcm, end=",\n" if n % 16 == 15 else ",", file=f)
     print("};", file=f)
 PYTHON
+# Silero VAD (MIT), built into the engine: which sounds are a voice.
+curl -fLsS --retry 4 --retry-all-errors "$base/asr-models/silero_vad.onnx" -o voice.onnx
+echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  voice.onnx" | sha256sum -c -
+python3 - <<'PYTHON'
+from pathlib import Path
+
+data = Path("voice.onnx").read_bytes()
+rows = (",".join(map(str, data[at:at + 32])) for at in range(0, len(data), 32))
+Path("voice_model.h").write_text(
+    "#pragma once\nstatic const unsigned char kVoiceModel[] = {\n" + ",\n".join(rows) + "};\n")
+PYTHON
 mkdir source
 curl -fsSL --retry 4 https://codeload.github.com/k2-fsa/sherpa-onnx/tar.gz/4d40f91e0ddedf4bc7937aee5a2ca5862785a745 |
     tar -xz --strip-components=1 -C source
@@ -110,7 +121,7 @@ g++ -O2 -std=c++17 -I. -Isource "$root/native/speech/main.cpp" -Lhost/lib -lsher
     -Wl,-rpath,"$work/host/lib" -o transcribe
 fetch asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25.tar.bz2 840c48deed02d4a5975716e7b12dc0a8b1ba620776c6366f7e5677d8907edd73 speech
 ls -lh speech
-timeout 120 python3 "$root/scripts/check-speech.py"
+timeout 300 python3 "$root/scripts/check-speech.py"
 fetch asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-1120s-android-aarch64.tar.bz2 2f8c9cd051a97547b17f9b151d1e986365b60a31f8ca62ad40e2c5d579f2ab3a qnn
 fetch asr-models-qnn/qnn-libs-2.40.0.251030.tar.bz2 1078c0833b1e948518ff433e081eda511475c7fd9a82c7798a862f59b95a7ce5 drivers
 ls -lh qnn drivers

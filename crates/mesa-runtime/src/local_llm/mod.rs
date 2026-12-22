@@ -14,7 +14,7 @@ mod speed_test;
 mod tuning;
 mod worker;
 
-pub use memory::fits_beside_other_apps;
+pub use memory::{fits_beside_other_apps, has_room};
 pub use service::{LocalLlmEnsure, LocalLlmService, NativeStream, ProviderStream};
 pub use speed_test::measure;
 pub use tuning::{booster_for, should_idle_stop, LocalLlmSettings, Plan};

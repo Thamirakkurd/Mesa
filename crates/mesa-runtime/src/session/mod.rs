@@ -962,7 +962,7 @@ impl Session {
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
                     Some(SessionCmd::PublishApp) => {
                         self.shared.local_llm().advise_resident();
-                        self.prewarm_assistant_speech();
+                        self.prewarm_assistant_speech(true);
                         self.send_app_snapshot().await;
                         self.refresh_stale_models().await;
                     }
@@ -1118,6 +1118,7 @@ impl Session {
         // the picker populated before the first quiet `agy models` probe
         // returns) and is reused verbatim by backup restore.
         self.reload_persisted_settings().await;
+        self.assistant.npu_paused = !crate::assistant::packs::npu_wanted(self.shared.data_dir());
         // Reconcile harness configs with the authoritative registry before the
         // first CLI turn, dropping any stale Mesa-managed entries.
         self.sync_mcp_configs().await;

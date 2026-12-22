@@ -79,6 +79,7 @@ impl super::Session {
                 if open {
                     self.prepare_phone_control();
                     self.prepare_assistant_model().await;
+                    self.prewarm_assistant_speech(false);
                 }
                 let transport = &self.shared.transport;
                 let open = if open { "1" } else { "0" };
@@ -187,6 +188,7 @@ impl super::Session {
             };
             if let Some(results) = results.filter(|_| !test.cancelled()) {
                 let (passed, report) = crate::assistant::speech::test_report(results);
+                crate::assistant::packs::npu_result(self.shared.data_dir(), passed);
                 self.assistant.npu_paused = !passed;
                 self.assistant.speech_report = report;
                 self.assistant.speech_note = "Speech test complete".into();
@@ -197,8 +199,9 @@ impl super::Session {
             return;
         }
         if let AssistantWorkerEvent::Pack { busy, note } = event {
-            if !busy && !crate::assistant::packs::installed(self.shared.data_dir(), true) {
-                self.assistant.npu_paused = true;
+            if !busy {
+                self.assistant.npu_paused =
+                    !crate::assistant::packs::npu_wanted(self.shared.data_dir());
                 self.assistant.speech_report.clear();
             }
             self.assistant.speech_busy = busy;
@@ -225,6 +228,7 @@ impl super::Session {
                 reason, started, ..
             } => {
                 self.assistant.npu_paused = true;
+                crate::assistant::packs::npu_failed(self.shared.data_dir());
                 self.assistant.speech_report = format!("NPU failed · {reason}");
                 self.assistant.speech_note = if started {
                     "Switching to CPU. Please repeat."
@@ -235,6 +239,9 @@ impl super::Session {
                 self.emit_speech_pack().await;
             }
             AssistantWorkerEvent::SpeechStatus { text, .. } => {
+                if text == crate::assistant::speech::ON_NPU {
+                    crate::assistant::packs::npu_result(self.shared.data_dir(), true);
+                }
                 self.assistant.speech_note = text;
                 self.emit_speech_pack().await;
             }
@@ -266,7 +273,7 @@ impl super::Session {
                     run.speech_precapture_done = false;
                     run.playback.speech.send_replace(String::new());
                 }
-                if !text.is_empty() {
+                if !crate::assistant::voice::is_filler(&text) {
                     let steering = crate::assistant::control::parse(&text);
                     if self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking {
                         // No voice approvals and no commands from our own speaker.
@@ -775,10 +782,9 @@ impl super::Session {
                         self.assistant.speech_pool.prewarm(
                             self.shared.data_dir().to_path_buf(),
                             self.shared.transport.clone(),
-                            run.run_id,
-                            self.assistant_worker_tx.clone(),
-                            &run.cancel,
                             !self.assistant.npu_paused,
+                            &run.cancel,
+                            Some((run.run_id, self.assistant_worker_tx.clone())),
                         );
                     }
                 }

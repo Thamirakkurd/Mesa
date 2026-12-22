@@ -1,6 +1,7 @@
 // A private, length-framed microphone channel. Driver failures stay in :speech.
 #include "sherpa-onnx/c-api/c-api.h"
 #include "probe.h"
+#include "voice_model.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -124,6 +125,84 @@ static void mark_qnn_cache_ready(const std::string &dir) {
     }
 }
 
+/// Tells a voice from music, traffic and other noise, however loud. Without its model
+/// everything counts as a voice, and only loudness decides, as it did before.
+class VoiceDetector {
+public:
+    explicit VoiceDetector(const std::string &dir) {
+        const std::string path = dir + "voice.onnx";
+        struct stat st{};
+        if (stat(path.c_str(), &st) != 0 || st.st_size != sizeof(kVoiceModel)) {
+            const std::string part = path + ".part";
+            FILE *f = fopen(part.c_str(), "wb");
+            const bool whole =
+                f && fwrite(kVoiceModel, 1, sizeof(kVoiceModel), f) == sizeof(kVoiceModel);
+            if (f) fclose(f);
+            if (!whole || rename(part.c_str(), path.c_str()) != 0) {
+                fprintf(stderr, "mesa:voice-model %s\n", strerror(errno));
+                unlink(part.c_str());
+                return;
+            }
+        }
+        SherpaOnnxVadModelConfig cfg{};
+        cfg.silero_vad.model = path.c_str();
+        cfg.silero_vad.threshold = 0.5f;
+        cfg.silero_vad.min_silence_duration = 0.1f;
+        cfg.silero_vad.min_speech_duration = 0.1f;
+        cfg.silero_vad.window_size = 512;
+        cfg.silero_vad.max_speech_duration = 60;
+        cfg.sample_rate = kRate;
+        cfg.num_threads = 1;
+        cfg.provider = "cpu";
+        vad_ = SherpaOnnxCreateVoiceActivityDetector(&cfg, 10);
+    }
+    ~VoiceDetector() {
+        if (vad_) SherpaOnnxDestroyVoiceActivityDetector(vad_);
+    }
+    VoiceDetector(const VoiceDetector &) = delete;
+    VoiceDetector &operator=(const VoiceDetector &) = delete;
+
+    /// `true` when there is something new to tell: a voice began or ended, or the last
+    /// report is a while ago.
+    bool hear(const std::vector<float> &samples) {
+        bool voice = true;
+        if (vad_) {
+            SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad_, samples.data(), samples.size());
+            voice = SherpaOnnxVoiceActivityDetectorDetected(vad_) != 0;
+            while (!SherpaOnnxVoiceActivityDetectorEmpty(vad_)) {
+                SherpaOnnxVoiceActivityDetectorPop(vad_);
+            }
+        }
+        heard_ += samples.size();
+        if (voice) spoken_ += samples.size();
+        const bool news = voice != voice_ || heard_ - told_ >= kRate / 5;
+        voice_ = voice;
+        if (news) told_ = heard_;
+        return news;
+    }
+
+    /// Whether there is a voice now, how much was heard, and how much of it was a voice.
+    std::string report() const {
+        return std::string(voice_ ? "1 " : "0 ") + std::to_string(heard_ * 1000 / kRate) + " " +
+               std::to_string(spoken_ * 1000 / kRate);
+    }
+
+    void reset() {
+        if (vad_) SherpaOnnxVoiceActivityDetectorReset(vad_);
+        voice_ = false;
+        heard_ = spoken_ = told_ = 0;
+    }
+
+private:
+    static constexpr size_t kRate = 16000;
+    const SherpaOnnxVoiceActivityDetector *vad_ = nullptr;
+    bool voice_ = false;
+    size_t heard_ = 0, spoken_ = 0, told_ = 0;
+};
+
+/// In place of a length: forget what was heard since the last end marker.
+static constexpr uint32_t kForget = 0xFFFFFFFF;
+
 static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend, bool probe) {
     const bool qnn = strcmp(backend, "qnn") == 0;
     const std::string dir = std::string(dir_arg) + "/";
@@ -159,6 +238,7 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
     if (!engine) return 3;
     if (qnn) mark_qnn_cache_ready(dir);
     auto *stream = SherpaOnnxCreateOnlineStream(engine);
+    VoiceDetector voice(dir);
     if (!stream || !publish(out, 'R', backend)) return 4;
     std::string last;
     // The test feeds the same 20 ms blocks and end marker as the live pipe.
@@ -175,6 +255,15 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
         } else if (!read_exact(in_fd, &count, 4)) {
             break;
         }
+        if (count == kForget) {
+            SherpaOnnxDestroyOnlineStream(stream);
+            stream = SherpaOnnxCreateOnlineStream(engine);
+            if (!stream) return 9;
+            voice.reset();
+            last.clear();
+            if (!publish(out, 'F', "")) return 8;
+            continue;
+        }
         if (count > 16000) return 5;
         // Nemotron 1120 ms uses window_size = 121 frames (1210 ms). Pad 1.4 s
         // on end-of-utterance so short commands and trailing words always flush.
@@ -185,6 +274,7 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
             std::vector<int16_t> pcm(count);
             if (!read_exact(in_fd, pcm.data(), static_cast<size_t>(count) * 2)) return 6;
             for (uint32_t i = 0; i < count; ++i) samples[i] = pcm[i] / 32768.f;
+            if (voice.hear(samples) && !publish(out, 'V', voice.report())) return 14;
         }
         SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, samples.data(), samples.size());
         if (!count) SherpaOnnxOnlineStreamInputFinished(stream);
@@ -212,9 +302,10 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
                 if (++passes == 2) break;
                 offset = 0;
                 start = Clock::now();
-            } else if (!publish(out, 'F', text)) {
+            } else if (!publish(out, 'V', voice.report()) || !publish(out, 'F', text)) {
                 return 8;
             }
+            voice.reset();
             SherpaOnnxDestroyOnlineStream(stream);
             stream = SherpaOnnxCreateOnlineStream(engine);
             if (!stream) return 9;

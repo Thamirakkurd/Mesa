@@ -57,6 +57,7 @@ async fn frames_round_trip_for_all_protocol_kinds_over_unix_stream() {
     let cases = [
         (b'H', "12345"),
         (b'R', "qnn"),
+        (b'V', "1 200 160"),
         (b'P', "open you"),
         (b'F', "open youtube"),
         (b'B', "3650 142"),
@@ -122,6 +123,7 @@ async fn in_progress_utterance_is_flushed_and_discarded_before_reuse() {
         // Expect end marker (count = 0), then emit a partial and final.
         let count = peer.read_u32_le().await.expect("end marker");
         assert_eq!(count, 0);
+        write_frame(&mut peer, b'V', "1 400 300").await;
         write_frame(&mut peer, b'P', "partial").await;
         write_frame(&mut peer, b'F', "discard me").await;
         peer
@@ -232,4 +234,117 @@ async fn endpoint_captures_quiet_speech_and_endpoints_cleanly() {
             .unwrap();
     }
     assert!(ended);
+}
+
+/// 20 ms of a tone, as loud as a television in the room.
+fn loud() -> Frame {
+    let sample = |i: usize| (((i as f32) * 0.4).sin() * 3000.0) as i16;
+    Frame {
+        pcm: (0..320).flat_map(|i| sample(i).to_le_bytes()).collect(),
+        protected: false,
+    }
+}
+
+#[tokio::test]
+async fn loud_noise_is_forgotten_and_a_voice_after_it_is_not_cut() {
+    let mut endpoint = Endpoint::default();
+    let mut sink = Vec::new();
+    for _ in 0..20 {
+        assert!(!endpoint.push(&mut sink, loud(), "").await.unwrap());
+    }
+    endpoint.heard = Heard::parse("0 820 0").unwrap();
+    assert!(endpoint.push(&mut sink, loud(), "").await.unwrap());
+    assert!(sink.ends_with(&FORGET.to_le_bytes()));
+    assert_eq!(endpoint.sent, 0);
+
+    // The first sounds of the next utterance are sent again.
+    sink.clear();
+    assert!(!endpoint.push(&mut sink, loud(), "").await.unwrap());
+    assert_eq!(sink.len(), PRE_ROLL_FRAMES * (4 + 640));
+}
+
+/// With music in the room, loudness alone never ended an utterance.
+#[tokio::test]
+async fn an_utterance_ends_when_the_voice_does_even_in_noise() {
+    let mut endpoint = Endpoint::default();
+    let mut sink = Vec::new();
+    assert!(!endpoint.push(&mut sink, loud(), "").await.unwrap());
+    let mut frames = 0;
+    loop {
+        frames += 1;
+        assert!(frames < 100, "it has to end");
+        let total = endpoint.sent / BYTES_PER_MS;
+        endpoint.heard = Heard {
+            voice: frames <= 30,
+            total,
+            spoken: total.min(600),
+        };
+        if endpoint.push(&mut sink, loud(), "").await.unwrap() {
+            break;
+        }
+    }
+    assert_eq!(frames, 30 + 26, "520 ms after the last word");
+    assert!(sink.ends_with(&[0; 4]));
+}
+
+/// While the engine starts, its detector knows nothing yet. Then only loudness counts.
+#[tokio::test]
+async fn words_from_before_the_engine_was_ready_are_kept() {
+    let mut endpoint = Endpoint::default();
+    let mut sink = Vec::new();
+    for _ in 0..150 {
+        assert!(!endpoint.push(&mut sink, loud(), "").await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn only_a_voice_becomes_text() {
+    let (mut engine, mut peer, _err) = pair_engine();
+    let frames = FrameQueue::new();
+    frames.mark_ready();
+    let (output, mut events) = mpsc::channel(16);
+    let cancel = CancellationToken::new();
+    let tx = Reporter {
+        run_id: 1,
+        output,
+        cancel: cancel.clone(),
+    };
+    let silent = || Frame {
+        pcm: vec![0; 640],
+        protected: false,
+    };
+    let queue = Arc::clone(&frames);
+    let server = tokio::spawn(async move {
+        for (spoken, text) in [(40, "the the"), (900, "open youtube")] {
+            for frame in (0..10).map(|_| loud()).chain((0..30).map(|_| silent())) {
+                queue.push(frame);
+            }
+            while peer.read_u32_le().await.expect("a length") != 0 {
+                let mut pcm = [0; 640];
+                peer.read_exact(&mut pcm).await.expect("a frame");
+            }
+            write_frame(&mut peer, b'V', &format!("0 1000 {spoken}")).await;
+            write_frame(&mut peer, b'F', text).await;
+        }
+        peer
+    });
+    let mut texts = Vec::new();
+    let listen = live(&mut engine, &frames, &tx, &cancel);
+    let collect = async {
+        while texts.len() < 2 {
+            let Some(Event::Scoped { event, .. }) = events.recv().await else {
+                break;
+            };
+            if let Event::SpeechText { text, done, .. } = *event {
+                assert!(done);
+                texts.push(text);
+            }
+        }
+    };
+    tokio::select! {
+        ended = listen => panic!("it stopped: {:?}", ended.err()),
+        () = collect => {}
+    }
+    assert_eq!(texts, ["", "open youtube"]);
+    server.await.expect("the engine's side");
 }

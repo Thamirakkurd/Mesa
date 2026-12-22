@@ -30,6 +30,42 @@ pub fn installed(data: &Path, npu: bool) -> bool {
     directory(data, npu).join("ready").is_file()
 }
 
+/// How often in a row the NPU may fail before voice stays on the CPU.
+const NPU_FAILURES: u32 = 2;
+
+/// Written next to the NPU files: how often it has failed since it last worked, or that
+/// the CPU won the test. Without it, the NPU was not tried yet.
+fn npu_record(data: &Path) -> PathBuf {
+    directory(data, true).join("failures")
+}
+
+/// Whether voice should run on the NPU. Whoever downloads its files wants that.
+pub fn npu_wanted(data: &Path) -> bool {
+    let failures = std::fs::read_to_string(npu_record(data)).ok();
+    let failures = failures.map_or(0, |text| text.trim().parse().unwrap_or(NPU_FAILURES));
+    installed(data, true) && failures < NPU_FAILURES
+}
+
+/// Remember that the NPU worked, or that the CPU does better.
+pub fn npu_result(data: &Path, works: bool) {
+    note_failures(data, if works { 0 } else { NPU_FAILURES });
+}
+
+/// Remember that the NPU failed once.
+pub fn npu_failed(data: &Path) {
+    let failures = std::fs::read_to_string(npu_record(data)).unwrap_or_default();
+    note_failures(data, failures.trim().parse::<u32>().unwrap_or(0) + 1);
+}
+
+fn note_failures(data: &Path, count: u32) {
+    if !installed(data, true) {
+        return;
+    }
+    if let Err(err) = std::fs::write(npu_record(data), count.to_string()) {
+        log::warn!("speech: the NPU result was not saved: {err}");
+    }
+}
+
 fn progress(tx: &Sender<AssistantWorkerEvent>, note: String) {
     let _ = tx.try_send(AssistantWorkerEvent::Pack { busy: true, note });
 }
@@ -213,4 +249,29 @@ pub async fn change(
         .await
         .map_err(io_error)?;
     Ok("English speech ready. Turn on the Assistant microphone.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_npu_is_used_again_after_a_restart_until_it_fails_twice() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let data = dir.path();
+        assert!(!npu_wanted(data), "nothing is installed");
+        npu_result(data, true);
+        assert!(!npu_wanted(data));
+        std::fs::create_dir_all(directory(data, true)).expect("a folder");
+        std::fs::write(directory(data, true).join("ready"), b"1120ms").expect("a file");
+        assert!(npu_wanted(data), "downloaded, and not tried yet");
+        npu_failed(data);
+        assert!(npu_wanted(data), "once can be bad luck");
+        npu_failed(data);
+        assert!(!npu_wanted(data));
+        npu_result(data, true);
+        assert!(npu_wanted(data));
+        npu_result(data, false);
+        assert!(!npu_wanted(data), "the CPU was faster");
+    }
 }

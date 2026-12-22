@@ -6,11 +6,16 @@ use std::path::Path;
 /// well before the memory is really full.
 const SPARE_MB: u64 = 2048;
 
-/// Whether the model fits into the memory that is free now. `true` if nobody can tell.
+/// Whether the model fits into the memory that is free now.
 pub fn fits_beside_other_apps(model: &Path) -> bool {
-    let size = std::fs::metadata(model).map_or(0, |file| file.len() >> 20);
+    has_room(std::fs::metadata(model).map_or(0, |file| file.len() >> 20))
+}
+
+/// Whether so many megabytes are free without closing other apps. `true` if nobody can
+/// tell.
+pub fn has_room(megabytes: u64) -> bool {
     let memory = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    available_mb(&memory).is_none_or(|free| free >= size + SPARE_MB)
+    available_mb(&memory).is_none_or(|free| free >= megabytes + SPARE_MB)
 }
 
 /// `MemAvailable` out of `/proc/meminfo`: free memory and what can be freed at once.
