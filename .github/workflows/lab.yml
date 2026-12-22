@@ -51,4 +51,4 @@ jobs:
       - run: |
           chmod +x worker/mesa-smoke
           python3 fetch.py "${{ matrix.repo }}" "${{ matrix.file }}" model.gguf
-          python3 draw_lab.py worker/mesa-smoke model.gguf "${{ matrix.name }}" -fa off
+          python3 think.py worker/mesa-smoke model.gguf "${{ matrix.name }}" -fa off
