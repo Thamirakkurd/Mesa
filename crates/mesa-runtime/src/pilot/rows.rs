@@ -57,6 +57,23 @@ fn switch_class(class: &str) -> &str {
 
 /// Join the rows of one screen of this height.
 pub(super) fn join(mut elements: Vec<UiElement>, height: i32) -> Vec<UiElement> {
+    // A box around a box of the same size is the same row twice.
+    let twice: Vec<Bounds> = elements
+        .iter()
+        .filter(|element| element.clickable && element.label().is_empty())
+        .map(|element| element.bounds)
+        .collect();
+    let mut met: Vec<Bounds> = Vec::new();
+    elements.retain(|element| {
+        let bounds = element.bounds;
+        let nameless = element.clickable && !element.checkable && element.label().is_empty();
+        if !nameless || twice.iter().filter(|other| **other == bounds).count() < 2 {
+            return true;
+        }
+        let first = !met.contains(&bounds);
+        met.push(bounds);
+        first
+    });
     let mut gone = vec![false; elements.len()];
     // What each element sits in: the smallest box around it that takes a touch.
     let owners: Vec<Option<usize>> = elements
@@ -288,6 +305,18 @@ mod tests {
             node("TextView", "Internet", (190, 650, 360, 710)),
         ];
         assert_eq!(join(rows.clone(), 0), rows);
+    }
+
+    /// The large switch on top of a settings page: a box, a box and a frame.
+    #[test]
+    fn a_box_in_a_box_is_one_row() {
+        let page = vec![
+            row((0, 816, 1080, 1097)),
+            row((0, 816, 1080, 1097)),
+            node("TextView", "Use Dark theme", (116, 921, 785, 992)),
+            switch(true, (848, 893, 985, 1019)),
+        ];
+        assert_eq!(read(page), [item("Switch", "Use Dark theme", true)]);
     }
 
     #[test]
