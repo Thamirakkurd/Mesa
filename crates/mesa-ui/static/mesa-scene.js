@@ -140,6 +140,27 @@
     write('mesa.blur', on ? 'on' : 'off');
   }
 
+  // The clock, the first frame and the assistant over other apps take their look from here.
+  var told = '';
+  function tell() {
+    if (!window.MesaLook) { return; }
+    var now = current();
+    var look = root.dataset;
+    var size = function (name) { return parseFloat(root.style.getPropertyValue(name)) || 0; };
+    var bar = Math.max(0, size('--dock') - size('--sab'));
+    var line = [
+      now.hue, now.colour, look.appearance || 'dark', state.choice, look.blur === 'off' ? 0 : 1,
+      look.motion === 'reduced' ? 1 : 0, look.home === '1' ? 1 : 0, bar
+    ].join(' ');
+    if (line === told) { return; }
+    told = line;
+    try { window.MesaLook.set(line); } catch (ignored) { /* only the look of the frame */ }
+  }
+  new MutationObserver(tell).observe(root, {
+    attributes: true,
+    attributeFilter: ['style', 'data-appearance', 'data-blur', 'data-motion', 'data-home']
+  });
+
   state.choice = read('mesa.scene') || 'wallpaper';
   var known = (read('mesa.wallpaper') || '').split(' ').map(Number);
   if (known.length === 2 && isFinite(known[0]) && isFinite(known[1])) {

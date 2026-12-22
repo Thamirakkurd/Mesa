@@ -8,7 +8,7 @@
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:enforceStatusBarContrast">false</item>
         <item name="android:enforceNavigationBarContrast">false</item>
-        <item name="android:windowSplashScreenBackground">@color/paper_splash</item>
+        <item name="android:windowSplashScreenBackground">@color/mesa_splash</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_anim</item>
         <item name="android:windowSplashScreenAnimationDuration">500</item>
     </style>

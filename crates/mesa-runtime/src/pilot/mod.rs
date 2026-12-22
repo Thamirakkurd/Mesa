@@ -696,7 +696,7 @@ impl PilotService {
         if !self.dock_covers(x, y) {
             return;
         }
-        self.emit_host_request("assistant_dock_aside", "");
+        self.emit_host_request("assistant_dock_aside", &format!("{x}\t{y}"));
         let began = std::time::Instant::now();
         while self.dock_covers(x, y) && began.elapsed() < LIMIT {
             tokio::time::sleep(PAUSE).await;

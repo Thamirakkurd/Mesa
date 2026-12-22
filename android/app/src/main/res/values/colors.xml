@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="mesa_bg">#FF1E1F1D</color>
-    <color name="paper_splash">#FF1E1F1D</color>
-    <color name="ic_launcher_bg">#FF2A2B29</color>
+    <!-- Only for the moment before Mesa draws its own page. MesaLook has the real colours. -->
+    <color name="mesa_bg">#FF1B1118</color>
+    <color name="mesa_splash">#FF1B1118</color>
+    <color name="ic_launcher_bg">#FF3A1530</color>
 </resources>

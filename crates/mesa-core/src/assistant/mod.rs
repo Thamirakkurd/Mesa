@@ -15,6 +15,7 @@ pub mod memory;
 pub mod safety;
 pub mod som;
 pub mod stroke;
+pub mod words;
 pub mod workflow;
 
 pub use aim::aim;
@@ -27,6 +28,7 @@ pub use memory::{
 };
 pub use safety::{assess_command, assess_pilot_tool, SafetyAction, SafetyVerdict};
 pub use som::{build_som_boxes, compute_zoom_crop, ui_tree_diff_summary, SomBox, UiTreeDiff};
+pub use words::in_words;
 pub use workflow::{
     default_workflow_name, distill_trace, match_workflow, parse_remember_workflow, RecordedStep,
 };

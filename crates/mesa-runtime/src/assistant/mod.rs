@@ -121,6 +121,11 @@ pub enum AssistantWorkerEvent {
         text: String,
         final_turn: bool,
     },
+    /// What the assistant is doing right now, in words.
+    Step {
+        run_id: u64,
+        text: String,
+    },
     /// A non-fatal operational notice from the worker.
     Notice {
         run_id: u64,
@@ -205,6 +210,7 @@ impl AssistantWorkerEvent {
             | Self::InitFailed { run_id, .. }
             | Self::TaskStarted { run_id, .. }
             | Self::Reply { run_id, .. }
+            | Self::Step { run_id, .. }
             | Self::Notice { run_id, .. }
             | Self::RecoverableError { run_id, .. }
             | Self::FatalError { run_id, .. }
@@ -531,6 +537,11 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                                 task_id,
                                 text: cleaned,
                             });
+                        }
+                    }
+                    E::Command(ref step) => {
+                        if let Some(text) = mesa_core::assistant::in_words(step) {
+                            emit_now(AssistantWorkerEvent::Step { run_id, text });
                         }
                     }
                     E::Draw(items) => {

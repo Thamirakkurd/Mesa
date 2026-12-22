@@ -158,12 +158,19 @@ impl super::Session {
             return;
         }
         self.assistant.push_recent(role, &trimmed, final_turn);
+        self.tell_dock(role, &trimmed, final_turn);
         self.emit(DaemonBody::AssistantTranscript {
             role: role.to_owned(),
             text: trimmed,
             final_turn,
         })
         .await;
+    }
+
+    /// The floating assistant shows the same words over other apps.
+    pub(super) fn tell_dock(&self, role: &str, text: &str, last: bool) {
+        let line = format!("{role}\t{}\t{text}", u8::from(last));
+        let _ = self.shared.transport.host_request("assistant_say", &line);
     }
 
     /// Replay active status, retained Recent entries and any pending confirm card
@@ -264,6 +271,7 @@ impl super::Session {
                 }
                 // A partial can only update the preview and pre-capture the screen.
                 // It can never authorize a tap before endpointing completes.
+                self.tell_dock("user", if done { "" } else { &text }, false);
                 self.emit(DaemonBody::AssistantTranscript {
                     role: "user".into(),
                     text: if done { String::new() } else { text.clone() },
@@ -376,6 +384,7 @@ impl super::Session {
                     });
                 }
             }
+            AssistantWorkerEvent::Step { text, .. } => self.tell_dock("step", &text, false),
             AssistantWorkerEvent::Notice { text, .. } => {
                 self.emit_assistant_transcript("system", text, false).await;
             }
@@ -593,9 +602,12 @@ impl super::Session {
         let payload = card
             .as_ref()
             .map(|card| {
+                // "Press Send" reads better than the step itself.
+                let step = mesa_core::assistant::in_words(&card.summary)
+                    .unwrap_or_else(|| card.summary.clone());
                 format!(
-                    "{}\t{}\t{}\t{}",
-                    card.confirm_id, card.countdown_s, card.summary, card.reason
+                    "{}\t{}\t{step}\t{}",
+                    card.confirm_id, card.countdown_s, card.reason
                 )
             })
             .unwrap_or_default();
@@ -1003,6 +1015,39 @@ impl super::Session {
             .await;
         self.emit_assistant_status().await;
         true
+    }
+
+    /// Stop what the assistant is doing now, and stay ready for something else.
+    pub(super) async fn cancel_assistant_task(&mut self) {
+        if self.assistant.settings.backend != AssistantBackendKind::Planner {
+            // A live service has no single task that could be taken away from it.
+            self.stop_assistant().await;
+            return;
+        }
+        if let Some(card) = self.assistant.pending_confirm_prompt() {
+            self.answer_assistant_confirm(&card.confirm_id, false).await;
+        }
+        let Some(run) = self.assistant.active_run.as_mut() else {
+            return;
+        };
+        if *run.playback.paused.borrow() {
+            run.ring.set_privacy_hold(None);
+        }
+        run.playback.replace(&run.cancel);
+        run.resume_thinking = false;
+        self.assistant.tts_speaking = false;
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.assistant.transition(
+            AssistantLifecycleState::Ready,
+            Some(String::new()),
+            Some("Stopped".to_owned()),
+        );
+        self.emit_assistant_transcript("system", "Stopped".to_owned(), true)
+            .await;
+        if self.assistant.voice_continuous {
+            self.resume_continuous_voice_listening().await;
+        }
+        self.emit_assistant_status().await;
     }
 
     pub(super) async fn send_assistant_text(&mut self, text: String) {

@@ -144,6 +144,7 @@ impl super::Session {
                 if last {
                     self.emit_assistant_transcript(role, text, true).await;
                 } else {
+                    self.tell_dock(role, &text, false);
                     self.emit(DaemonBody::AssistantTranscript {
                         role: role.to_owned(),
                         text,

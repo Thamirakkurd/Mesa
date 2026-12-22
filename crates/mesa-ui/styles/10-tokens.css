@@ -38,7 +38,7 @@
   --ime: 0px;
   --ime-committed: 0px;
   --dock: 150px;
-  --head: calc(var(--sat) + 68px);
+  --head: calc(var(--sat) + 78px);
 
   /* Dark. */
   --bg: oklch(0.17 calc(0.022 * var(--c)) var(--h));

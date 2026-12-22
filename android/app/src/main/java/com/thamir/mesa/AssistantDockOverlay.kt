@@ -1,125 +1,93 @@
 package com.thamir.mesa
 
 import android.content.Context
-import android.content.res.Configuration
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.RadialGradient
-import android.graphics.RectF
-import android.graphics.Shader
-import android.graphics.Typeface
-import android.os.Build
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.text.TextPaint
-import android.text.TextUtils
-import android.util.Log
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewConfiguration
-import android.view.WindowManager
-import kotlin.math.abs
-import kotlin.math.sin
+import java.util.Locale
 
 /**
- * Single draggable floating assistant icon (orb) that grows and glows in real
- * time when hearing the user's voice.
+ * The floating assistant over other apps: a round button that becomes a pill while it
+ * hears, works, answers or asks, and a panel of almost half a screen when it is opened.
  *
- * Thin UI only: every gesture forwards into Rust, and every decision (mic
- * toggle, stop, risky-action approval/denial, timeout) lives there. A compact
- * confirmation card unfolds below the orb ONLY when a risky action needs a
- * yes/no decision.
+ * It only shows. The engine tells what is heard and done, every touch goes back to it, and
+ * it alone decides, also about what needs a yes and when that expires.
  */
-class AssistantDockOverlay private constructor(private val ctx: Context) {
+internal class AssistantDockOverlay private constructor(private val ctx: Context) : DockWindow.Host {
     private val main = Handler(Looper.getMainLooper())
-    @Volatile private var view: OrbView? = null
+    private val window by lazy { DockWindow(ctx, this) }
+
+    // What the engine told. Everything here lives on the main thread.
+    private var running = false
+    private var label = ""
+    private var mode = ""
+    private var mic = false
+    private var ownVoice = false
+    private var planner = true
+    private var hearing = ""
+    private var heard = ""
+    private var answer = ""
+    private var wrong = false
+    private var lastError = ""
+    private var began = 0L
+    private var ended = 0L
+    private val steps = ArrayList<DockStep>()
+    private var card: Card? = null
+    private var told: Told? = null
+
     private var sheetOpen = false
+
     @Volatile private var mesaInFront = false
-    private var params: WindowManager.LayoutParams? = null
-    @Volatile private var showing = false
-    @Volatile private var active = false
-    @Volatile private var status: String = ""
-    @Volatile private var mode: String = "Guide"
-    @Volatile private var confirm: ConfirmCard? = null
-    @Volatile private var micOn = false
-    @Volatile private var audioLevel = 0f
+    private var shown: Shown? = null
 
-    private data class ConfirmCard(
-        val confirmId: String,
-        val countdown: Int,
-        val summary: String,
-        val reason: String,
-        val shownAt: Long,
-    )
+    /** A step that needs the user's yes. */
+    private class Card(val id: String, val words: String, val reason: String, val until: Long) {
+        val since = SystemClock.uptimeMillis()
+    }
 
-    fun isActive(): Boolean = active
+    /** A result or an answer. It stays for as long as it takes to read. */
+    private class Told(val kind: Pill, val words: String, val note: String, var until: Long)
 
-    private fun dp(value: Float): Int = (value * ctx.resources.displayMetrics.density).toInt()
+    private data class Shown(val kind: Pill, val words: String, val note: String)
 
-    private fun orbCanvasSizePx(): Int = dp(96f)
-
-    private fun dockWidthPx(): Int {
-        return if (confirm == null) {
-            orbCanvasSizePx()
-        } else {
-            val dm = ctx.resources.displayMetrics
-            dp(328f).coerceAtMost(dm.widthPixels - dp(16f))
+    init {
+        MesaLook.start(ctx)
+        MesaLook.listen {
+            window.lift = if (mesaInFront) MesaLook.pageBar else 0f
+            if (window.showing) window.look()
         }
     }
 
-    private fun dockHeightPx(): Int {
-        return if (confirm == null) {
-            orbCanvasSizePx()
-        } else {
-            orbCanvasSizePx() + dp(154f)
-        }
-    }
+    fun isMesaInFront(): Boolean = mesaInFront
 
-    /** Show the floating orb (idempotent). */
+    /** Show the assistant. It can be called again at any time. */
     fun show() {
         main.post {
-            if (showing) return@post
-            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
-            val orb = OrbView(ctx)
-            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
-            val dm = ctx.resources.displayMetrics
-            val layout = WindowManager.LayoutParams(
-                dockWidthPx(),
-                dockHeightPx(),
-                type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT,
-            )
-            layout.gravity = Gravity.TOP or Gravity.LEFT
-            // Dock below the sheet header so it never covers the top-right close button.
-            layout.x = (dm.widthPixels - dockWidthPx() - dp(8f)).coerceAtLeast(0)
-            layout.y = dp(164f)
-            clampToScreen(layout)
-            try {
-                wm.addView(orb, layout)
-            } catch (err: Exception) {
-                Log.w(TAG, "orb refused: ${err.javaClass.simpleName}")
-                return@post
-            }
-            view = orb
-            params = layout
-            showing = true
+            window.lift = if (mesaInFront) MesaLook.pageBar else 0f
+            if (window.showing) return@post
+            shown = null
+            render(now = true)
+            if (!window.show()) return@post
             stepAside()
-            orb.describeState()
             PilotOverlay.suppressForDock(ctx, true)
         }
     }
 
-    /** The assistant sheet has the same buttons, and the orb would lie on top of them. */
+    fun hide() {
+        main.post {
+            main.removeCallbacksAndMessages(LATER)
+            hearing = ""
+            told = null
+            card = null
+            mic = false
+            if (!window.showing) return@post
+            window.hide()
+            PilotOverlay.suppressForDock(ctx, false)
+        }
+    }
+
+    /** The assistant's page in Mesa has the same buttons, and this would lie on top of them. */
     fun setSheetOpen(open: Boolean) {
         main.post {
             sheetOpen = open
@@ -129,475 +97,342 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
 
     /** Whether Mesa itself is on the screen, rather than another app. */
     fun setMesaInFront(inFront: Boolean) {
+        mesaInFront = inFront
         main.post {
-            mesaInFront = inFront
+            window.lift = if (inFront) MesaLook.pageBar else 0f
+            window.refit()
             stepAside()
         }
     }
 
-    private fun stepAside() {
-        view?.visibility = if (sheetOpen && mesaInFront) View.GONE else View.VISIBLE
-        reportBounds()
+    private fun stepAside() = window.setVisible(!(sheetOpen && mesaInFront))
+
+    /** Mesa is about to press the point "x<tab>y". */
+    fun moveAside(point: String) {
+        val (x, y) = point.split('\t').mapNotNull(String::toIntOrNull).takeIf { it.size == 2 } ?: return
+        main.post { window.makeWay(x, y) }
     }
 
-    /** Move to the other side: Mesa is about to touch what lies under the orb. */
-    fun moveAside() {
+    /** The engine's `assistant_status`. */
+    fun updateStatus(status: Status) {
         main.post {
-            val orb = view ?: return@post
-            val layout = params ?: return@post
-            val screen = ctx.resources.displayMetrics.widthPixels
-            val onTheRight = layout.x + layout.width / 2 > screen / 2
-            layout.x = if (onTheRight) dp(8f) else screen - layout.width - dp(8f)
-            clampToScreen(layout)
-            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-            try {
-                wm?.updateViewLayout(orb, layout)
-            } catch (_: IllegalArgumentException) {
+            val wasBusy = busy()
+            running = status.running
+            label = status.label
+            mode = status.mode
+            mic = status.mic
+            ownVoice = status.ownVoice
+            planner = status.planner
+            if (busy() && !wasBusy) begin()
+            if (!busy() && wasBusy) {
+                finishStep()
+                ended = SystemClock.uptimeMillis()
             }
-            reportBounds()
+            if (status.error.isNotEmpty() && status.error != lastError && status.error != answer) {
+                tell(Pill.TELL, status.error, bad = true)
+            }
+            lastError = status.error
+            if (running) {
+                show()
+                render()
+            } else {
+                hide()
+            }
         }
     }
 
-    /** Tell Rust where the orb takes touches, once it is really there. */
-    private fun reportBounds() {
-        val orb = view
-        if (orb == null || orb.visibility != View.VISIBLE) {
-            action("dock_bounds\t")
-            return
-        }
-        orb.postOnAnimation {
-            orb.post {
-                val at = IntArray(2)
-                orb.getLocationOnScreen(at)
-                val (left, top) = at
-                if (orb === view && orb.visibility == View.VISIBLE) {
-                    action("dock_bounds\t$left\t$top\t${left + orb.width}\t${top + orb.height}")
+    /** Something new is being done. The parts of one sentence follow each other at once. */
+    private fun begin() {
+        told = null
+        val now = SystemClock.uptimeMillis()
+        if (now - ended < SAME_TASK_MS && steps.isNotEmpty()) return
+        steps.clear()
+        began = now
+    }
+
+    /** One `assistant_status` message. */
+    class Status(
+        val label: String,
+        val mode: String,
+        val running: Boolean,
+        val mic: Boolean,
+        val ownVoice: Boolean = false,
+        val planner: Boolean = true,
+        val error: String = "",
+    )
+
+    /** One line "role<tab>last<tab>text": what was heard, said or is being done. */
+    fun say(line: String) {
+        val parts = line.split('\t', limit = 3)
+        if (parts.size < 3) return
+        val (role, end, text) = parts
+        val last = end == "1"
+        main.post {
+            when (role) {
+                "user" -> {
+                    hearing = if (last) "" else text
+                    if (last) {
+                        heard = text
+                        answer = ""
+                        told = null
+                    }
                 }
+                "step" -> step(text)
+                "assistant" -> {
+                    finishStep()
+                    val short = steps.isNotEmpty() && text.length <= SHORT
+                    tell(if (short) Pill.DONE else Pill.TELL, text, forGood = !last)
+                }
+                "system" -> if (last && text != "Approved") tell(Pill.DONE, text)
             }
+            render()
         }
     }
 
-    fun isMesaInFront(): Boolean = mesaInFront
-
-    /** Hide the floating orb and clear any confirmation card. */
-    fun hide() {
-        main.post {
-            active = false
-            confirm = null
-            micOn = false
-            audioLevel = 0f
-            val orb = view ?: return@post
-            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-            try {
-                wm?.removeView(orb)
-            } catch (err: Exception) {
-                Log.w(TAG, "orb already gone: ${err.javaClass.simpleName}")
-            }
-            view = null
-            params = null
-            showing = false
-            reportBounds()
-            PilotOverlay.suppressForDock(ctx, false)
-        }
+    private fun step(words: String) {
+        finishStep()
+        told = null
+        // A page that is scrolled ten times is one step for the user.
+        if (steps.lastOrNull()?.words == words) steps.removeAt(steps.lastIndex)
+        steps.add(DockStep(words, SystemClock.uptimeMillis()))
     }
 
-    /** Update orb state strictly from the authoritative `running` flag. */
-    fun updateStatus(label: String, modeLabel: String, running: Boolean) {
-        status = label
-        mode = modeLabel
-        active = running
-        if (!running) {
-            hide()
+    private fun finishStep() {
+        val step = steps.lastOrNull() ?: return
+        if (step.took < 0) step.took = SystemClock.uptimeMillis() - step.began
+    }
+
+    private fun tell(kind: Pill, words: String, bad: Boolean = false, forGood: Boolean = false) {
+        if (words.isBlank()) return
+        val now = SystemClock.uptimeMillis()
+        answer = words
+        wrong = bad || words.startsWith("Voice error")
+        val note = if (kind != Pill.DONE || steps.isEmpty()) {
+            ""
         } else {
-            show()
+            val count = if (steps.size == 1) "1 step" else "${steps.size} steps"
+            "%s, %.1f s".format(Locale.ROOT, count, (now - began) / 1000f)
         }
-        main.post { view?.describeState() }
+        val time = if (kind == Pill.DONE) 2000L + 45L * words.length else 3500L + 60L * words.length
+        told = Told(kind, words, note, if (forGood) Long.MAX_VALUE else now + time.coerceAtMost(LONGEST))
+        later(time.coerceAtMost(LONGEST) + 20L)
     }
 
-    /** Mirror live microphone state (true only while capturing). */
-    fun setMic(on: Boolean) {
-        micOn = on
-        if (!on) audioLevel = 0f
-        main.post { view?.describeState() }
-    }
-
-    /** Update normalized voice input amplitude (`0f..1f`) for grow & glow. */
-    fun setAudioLevel(level: Float) {
-        audioLevel = level.coerceIn(0f, 1f)
-    }
-
-    /** Show (or clear) the risky-action confirmation card below the orb. */
+    /** Show (or clear) a step that needs a yes: id, seconds, step and reason. */
     fun applyConfirm(payload: String) {
-        if (payload.isBlank()) {
-            main.post {
-                confirm = null
-                relayout()
+        val fields = payload.split('\t')
+        val seconds = (fields.getOrNull(1)?.toIntOrNull() ?: 60).coerceAtLeast(1)
+        main.post {
+            card = if (payload.isBlank()) {
+                null
+            } else {
+                Card(
+                    id = fields[0],
+                    words = fields.getOrElse(2) { "" },
+                    reason = fields.getOrElse(3) { "" },
+                    until = SystemClock.uptimeMillis() + seconds * 1000L,
+                )
             }
+            if (card != null) {
+                show()
+                if (window.open) window.closePanel()
+                // It says so when the time is almost over, and the engine ends it.
+                for (left in WARNINGS) later((seconds - left) * 1000L)
+                later(seconds * 1000L + 20L)
+            }
+            render()
+        }
+    }
+
+    fun setMic(on: Boolean) {
+        main.post {
+            if (mic == on) return@post
+            mic = on
+            render()
+        }
+    }
+
+    /** How loud the voice is, from 0 to 1. */
+    fun setAudioLevel(level: Float) {
+        if (level < 0.02f) return
+        main.post {
+            if (!mic || !window.showing) return@post
+            (if (window.open) window.panel.shape else window.pill.shape).hear(level)
+        }
+    }
+
+    private fun busy() = label == "Thinking" || label == "Transcribing" || label == "Paused"
+
+    private fun later(delay: Long) {
+        main.postDelayed({ render() }, LATER, delay.coerceAtLeast(0L))
+    }
+
+    /** What matters most right now. */
+    private fun most(): Shown {
+        val now = SystemClock.uptimeMillis()
+        if ((told?.until ?: 0L) <= now && !window.open) told = null
+        if ((card?.until ?: Long.MAX_VALUE) <= now) card = null
+        card?.let { ask ->
+            val left = ((ask.until - now + 500L) / 1000L).toInt()
+            val warning = if (left <= WARNINGS[0]) "$left seconds left" else ""
+            return Shown(Pill.ASK, ask.words + "?", warning.ifEmpty { ask.reason })
+        }
+        if (hearing.isNotBlank()) return Shown(Pill.HEAR, hearing.trim(), "")
+        told?.let { return Shown(it.kind, it.words, it.note) }
+        if (label == "Paused") return Shown(Pill.WORK, "Paused", "Say “continue”")
+        if (busy()) {
+            val step = steps.lastOrNull() ?: return Shown(Pill.WORK, "Thinking", heard)
+            val note = if (steps.size > 1) "Step ${steps.size}" else heard
+            return Shown(Pill.WORK, step.words, note)
+        }
+        return Shown(Pill.REST, "", "")
+    }
+
+    /** Bring the glass up to date. Going back to the button waits a moment: more may follow. */
+    private fun render(now: Boolean = false) {
+        main.removeCallbacksAndMessages(REST)
+        val next = most()
+        if (window.open) showPanel()
+        if (next == shown) return
+        if (!now && next.kind == Pill.REST && shown != null) {
+            main.postDelayed({ draw(most()) }, REST, REST_MS)
             return
         }
-        val fields = payload.split('\t')
-        val card = ConfirmCard(
-            confirmId = fields.getOrNull(0) ?: "",
-            countdown = (fields.getOrNull(1)?.toIntOrNull() ?: 60).coerceAtLeast(1),
-            summary = fields.getOrNull(2) ?: "",
-            reason = fields.getOrNull(3) ?: "",
-            shownAt = SystemClock.elapsedRealtime(),
+        draw(next)
+    }
+
+    private fun draw(next: Shown) {
+        if (next == shown) return
+        shown = next
+        window.pill.show(next.kind, next.words, next.note, describe())
+        window.pill.shape.working = busy() && label != "Paused"
+        if (!window.open) window.refit()
+    }
+
+    private fun showPanel() {
+        val busy = busy()
+        val paused = label == "Paused"
+        val (quiet, strong) = when {
+            card != null -> "No" to "Yes"
+            paused -> "Stop" to "Continue"
+            busy -> (if (planner) "Pause" else null) to "Stop"
+            else -> "Turn off" to if (mic) "Mute" else "Talk"
+        }
+        val ask = card
+        window.panel.show(
+            PanelState(
+                title = title(),
+                note = if (ownVoice) "Only your voice" else manner(),
+                heard = hearing.trim().ifEmpty { heard },
+                answer = ask?.let { "${it.words}? ${it.reason}" } ?: answer,
+                wrong = wrong && ask == null,
+                steps = steps,
+                working = busy && !paused && ask == null,
+                quiet = quiet,
+                strong = strong,
+            ),
         )
-        main.post {
-            confirm = card
-            relayout()
+        window.refit()
+    }
+
+    private fun title(): String = when {
+        card != null -> "Waiting for your yes"
+        hearing.isNotBlank() -> "Listening"
+        label == "Thinking" && steps.isNotEmpty() -> "Working"
+        label == "Transcribing" -> "Thinking"
+        label == "Error" -> "Something went wrong"
+        label == "Ready" && mic -> "Listening"
+        else -> label
+    }
+
+    /** What the chosen mode means. */
+    private fun manner(): String = when (mode) {
+        "Act" -> "Does it for you"
+        "Guide" -> "Shows you where"
+        "Dry" -> "Only says what it would do"
+        else -> mode
+    }
+
+    private fun describe(): String {
+        val ears = if (mic) "The microphone is on" else "The microphone is off"
+        return "Mesa Assistant. ${title()}. $ears. Tap to open, hold to turn off."
+    }
+
+    // ---- what the user does ----
+
+    override fun openPanel(listen: Boolean) {
+        if (listen && !mic && !busy() && card == null) action("assistant_toggle_mic")
+        window.panel.look(MesaLook.palette(ctx))
+        window.openPanel()
+        render()
+    }
+
+    override fun makeSmall() {
+        window.closePanel()
+        shown = null
+        render(now = true)
+    }
+
+    override fun toggleVoice() = action("assistant_toggle_mic")
+
+    override fun stopTask() = action("assistant_cancel_task")
+
+    override fun turnOff() = action("assistant_stop")
+
+    override fun press(word: String) {
+        when (word) {
+            "Yes" -> answer(true)
+            "No" -> answer(false)
+            "Stop" -> stopTask()
+            "Pause" -> action("assistant_pause")
+            "Continue" -> action("assistant_continue")
+            "Turn off" -> turnOff()
+            "Mute", "Talk" -> toggleVoice()
         }
-        show()
-        // Display countdown only: Rust auto-denies on timeout.
-        main.postDelayed({
-            if (confirm === card) {
-                confirm = null
-                relayout()
+    }
+
+    override fun answer(yes: Boolean) {
+        val ask = card ?: return
+        // A card that has just appeared under a finger was not read yet.
+        if (yes && SystemClock.uptimeMillis() - ask.since < READ_MS) return
+        MesaNative.nativeAssistantConfirm(ask.id, yes)
+        card = null
+        render()
+    }
+
+    override fun touched() {
+        val now = SystemClock.uptimeMillis()
+        told?.let {
+            if (it.until < now + HOLD_MS) {
+                it.until = now + HOLD_MS
+                later(HOLD_MS + 20L)
             }
-        }, card.countdown * 1000L)
-    }
-
-    private fun clampToScreen(layout: WindowManager.LayoutParams) {
-        val dm = ctx.resources.displayMetrics
-        layout.x = layout.x.coerceIn(0, (dm.widthPixels - layout.width).coerceAtLeast(0))
-        layout.y = layout.y.coerceIn(0, (dm.heightPixels - layout.height).coerceAtLeast(0))
-    }
-
-    private fun relayout() {
-        val orb = view ?: return
-        val layout = params ?: return
-        // The orb sits at the right of the expanded card. Keep its screen
-        // position as the card opens and closes, including after a drag.
-        val right = layout.x + layout.width
-        layout.width = dockWidthPx()
-        layout.height = dockHeightPx()
-        layout.x = right - layout.width
-        clampToScreen(layout)
-        orb.describeState()
-        orb.requestLayout()
-        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        try {
-            wm.updateViewLayout(orb, layout)
-        } catch (_: IllegalArgumentException) {
         }
-        reportBounds()
     }
 
-    private fun answer(card: ConfirmCard, approved: Boolean) {
-        if (card !== confirm) return
-        MesaNative.nativeAssistantConfirm(card.confirmId, approved)
-        confirm = null
-        relayout()
+    override fun covers(place: Rect?) {
+        val sides = place?.let { "${it.left}\t${it.top}\t${it.right}\t${it.bottom}" }.orEmpty()
+        action("dock_bounds\t$sides")
     }
 
     private fun action(name: String) {
         MesaNative.nativePilotAction(name)
     }
 
-    /** Draggable single-icon glowing orb view. */
-    private inner class OrbView(context: Context) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-        }
-        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        private val slop = ViewConfiguration.get(context).scaledTouchSlop
-        private var downCard: ConfirmCard? = null
-        private var downLocalX = 0f
-        private var downLocalY = 0f
-        private var lastFrame = 0L
-        private var smoothedLevel = 0f
-        private var downX = 0f
-        private var downY = 0f
-        private var originX = 0
-        private var originY = 0
-        private var dragging = false
-        private var longPressed = false
-
-        private val cardDeny = RectF()
-        private val cardApprove = RectF()
-        private val arcBounds = RectF()
-        private val nextFrame = Runnable { invalidate() }
-
-        private val longPressRunnable = Runnable {
-            if (!dragging && downCard == null && confirm == null && isAttachedToWindow) {
-                longPressed = true
-                performLongClick()
-            }
-        }
-
-        init {
-            setOnClickListener {
-                if (confirm == null) action("assistant_toggle_mic")
-            }
-            setOnLongClickListener {
-                action("assistant_stop")
-                true
-            }
-        }
-
-        fun describeState() {
-            val card = confirm
-            isClickable = card == null
-            contentDescription = if (card == null) {
-                val mic = if (micOn) "Microphone on" else "Microphone off"
-                "Mesa Assistant. $mode. $status. $mic. Tap to toggle voice. Hold to stop."
-            } else {
-                "Review in Mesa Assistant. ${card.summary}. ${card.reason}"
-            }
-            invalidate()
-        }
-
-        override fun onDetachedFromWindow() {
-            main.removeCallbacks(longPressRunnable)
-            removeCallbacks(nextFrame)
-            super.onDetachedFromWindow()
-        }
-
-        override fun onConfigurationChanged(newConfig: Configuration) {
-            super.onConfigurationChanged(newConfig)
-            post { if (isAttachedToWindow) relayout() }
-        }
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            setMeasuredDimension(dockWidthPx(), dockHeightPx())
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val orbSize = orbCanvasSizePx().toFloat()
-            val cx = if (confirm == null) width / 2f else width - orbSize / 2f
-            val cy = orbSize / 2f
-            val density = ctx.resources.displayMetrics.density
-            val baseRadius = 26f * density
-            val lowerStatus = status.lowercase()
-            val isThinking = lowerStatus.contains("think") ||
-                lowerStatus.contains("act") ||
-                lowerStatus.contains("work") ||
-                lowerStatus.contains("transcrib")
-            val isError = lowerStatus.contains("error")
-            // Use elapsed time for a smooth attack/decay even if a frame
-            // drops. No handler loop keeps an idle or detached orb alive.
-            val now = SystemClock.elapsedRealtime()
-            val dt = (now - lastFrame).coerceIn(0L, 66L).toFloat()
-            lastFrame = now
-            val target = if (micOn) audioLevel else 0f
-            val tau = if (target > smoothedLevel) 60f else 185f
-            smoothedLevel += (target - smoothedLevel) * (1f - kotlin.math.exp(-dt / tau))
-            removeCallbacks(nextFrame)
-            if (micOn || isThinking || smoothedLevel > 0.005f) {
-                postDelayed(nextFrame, 33L)
-            } else if (confirm != null) {
-                postDelayed(nextFrame, 250L)
-            }
-            val isHearing = micOn && smoothedLevel > 0.04f
-
-            // Subtle breathing when idle/listening; strong organic growth when hearing.
-            val breath = 0.5f + 0.5f * sin((now % 2600L) * (2 * Math.PI / 2600)).toFloat()
-            val radius = baseRadius * (1f + smoothedLevel * 0.30f + if (micOn && !isHearing) 0.04f * breath else 0f)
-
-            val accent = when {
-                isError -> Color.parseColor("#E5574C")
-                isHearing -> Color.parseColor("#6EE7A8")
-                micOn -> Color.parseColor("#8AA27F")
-                isThinking -> Color.parseColor("#D9A84E")
-                else -> Color.parseColor("#8AA27F")
-            }
-
-            // Multi-layer luminous radial glow when hearing or active.
-            val glowStrength = when {
-                isHearing -> (0.35f + smoothedLevel * 0.65f).coerceIn(0f, 1f)
-                micOn -> 0.22f + 0.14f * breath
-                isThinking -> 0.20f + 0.12f * breath
-                else -> 0.12f
-            }
-            val glowRadius = (radius * (1.55f + smoothedLevel * 0.55f)).coerceAtMost(orbSize / 2f)
-            val glowColor = Color.argb(
-                (glowStrength * 180).toInt().coerceIn(0, 255),
-                Color.red(accent),
-                Color.green(accent),
-                Color.blue(accent),
-            )
-            paint.shader = RadialGradient(
-                cx,
-                cy,
-                glowRadius,
-                intArrayOf(glowColor, Color.argb(0, Color.red(accent), Color.green(accent), Color.blue(accent))),
-                floatArrayOf(0.35f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawCircle(cx, cy, glowRadius, paint)
-            paint.shader = null
-
-            // Solid circular orb body.
-            paint.color = Color.parseColor("#1E1F1D")
-            canvas.drawCircle(cx, cy, radius, paint)
-
-            // Crisp ring around the orb (rotates while thinking/acting).
-            strokePaint.strokeWidth = (if (isHearing) 3.2f else 2.2f) * density
-            strokePaint.color = accent
-            if (isThinking) {
-                strokePaint.alpha = 85
-                canvas.drawCircle(cx, cy, radius, strokePaint)
-                strokePaint.alpha = 255
-                arcBounds.set(cx - radius, cy - radius, cx + radius, cy + radius)
-                val startAngle = (now % 1200L) * 0.3f
-                strokePaint.strokeCap = Paint.Cap.ROUND
-                canvas.drawArc(arcBounds, startAngle, 110f, false, strokePaint)
-                strokePaint.strokeCap = Paint.Cap.BUTT
-            } else {
-                strokePaint.alpha = if (isHearing) 255 else 210
-                canvas.drawCircle(cx, cy, radius, strokePaint)
-                strokePaint.alpha = 255
-            }
-
-            // Minimal centered microphone glyph (scales cleanly with the orb).
-            val iconScale = radius / baseRadius
-            drawMicIcon(canvas, cx, cy, density * iconScale, if (isHearing || micOn) accent else Color.WHITE)
-
-            // Optional confirmation card when a risky action waits for Approve/Deny.
-            val card = confirm ?: return
-            val top = orbSize + dp(4f).toFloat()
-            val pad = dp(10f).toFloat()
-            val box = RectF(pad, top, width - pad, height - pad)
-            paint.color = Color.parseColor("#242623")
-            canvas.drawRoundRect(box, 18f * density, 18f * density, paint)
-
-            val elapsed = (now - card.shownAt) / 1000f
-            val seconds = kotlin.math.ceil(card.countdown - elapsed).toInt().coerceAtLeast(0)
-            val left = box.left + 12f * density
-            val available = box.width() - 24f * density
-            textPaint.color = Color.parseColor("#F2D98B")
-            textPaint.textSize = 12f * density
-            canvas.drawText("Review action · ${seconds}s", left, top + 19f * density, textPaint)
-            textPaint.color = Color.WHITE
-            textPaint.textSize = 14f * density
-            val summary = TextUtils.ellipsize(card.summary, textPaint, available, TextUtils.TruncateAt.END)
-            canvas.drawText(summary.toString(), left, top + 40f * density, textPaint)
-            textPaint.color = Color.parseColor("#C7C9C6")
-            textPaint.textSize = 12f * density
-            val reason = TextUtils.ellipsize(card.reason, textPaint, available, TextUtils.TruncateAt.END)
-            canvas.drawText(reason.toString(), left, top + 59f * density, textPaint)
-
-            val btnTop = top + 72f * density
-            val btnBot = btnTop + 48f * density
-            val mid = (box.left + box.right) / 2f
-            cardDeny.set(box.left + 12f * density, btnTop, mid - 6f * density, btnBot)
-            cardApprove.set(mid + 6f * density, btnTop, box.right - 12f * density, btnBot)
-
-            paint.color = Color.parseColor("#3A3B39")
-            canvas.drawRoundRect(cardDeny, 12f * density, 12f * density, paint)
-            paint.color = Color.parseColor("#8AA27F")
-            canvas.drawRoundRect(cardApprove, 12f * density, 12f * density, paint)
-
-            textPaint.textSize = 14f * density
-            textPaint.color = Color.WHITE
-            val denyLabel = "Deny"
-            canvas.drawText(denyLabel, cardDeny.centerX() - textPaint.measureText(denyLabel) / 2f, cardDeny.centerY() + 4f * density, textPaint)
-            textPaint.color = Color.parseColor("#1E1F1D")
-            val okLabel = "Approve"
-            canvas.drawText(okLabel, cardApprove.centerX() - textPaint.measureText(okLabel) / 2f, cardApprove.centerY() + 4f * density, textPaint)
-
-            val progress = ((card.countdown - elapsed) / card.countdown).coerceIn(0f, 1f)
-            paint.color = Color.parseColor(if (seconds <= 10) "#E5574C" else "#F2D98B")
-            canvas.drawRect(
-                left,
-                box.bottom - 10f * density,
-                left + available * progress,
-                box.bottom - 6f * density,
-                paint,
-            )
-        }
-
-        private fun drawMicIcon(canvas: Canvas, cx: Float, cy: Float, d: Float, color: Int) {
-            paint.color = color
-            val capsule = RectF(cx - 4.5f * d, cy - 10.5f * d, cx + 4.5f * d, cy + 1.5f * d)
-            canvas.drawRoundRect(capsule, 4.5f * d, 4.5f * d, paint)
-
-            strokePaint.color = color
-            strokePaint.strokeWidth = 2.0f * d
-            strokePaint.strokeCap = Paint.Cap.ROUND
-            arcBounds.set(cx - 8f * d, cy - 7f * d, cx + 8f * d, cy + 5.5f * d)
-            canvas.drawArc(arcBounds, 0f, 180f, false, strokePaint)
-            canvas.drawLine(cx, cy + 5.5f * d, cx, cy + 10.5f * d, strokePaint)
-            canvas.drawLine(cx - 4.5f * d, cy + 10.5f * d, cx + 4.5f * d, cy + 10.5f * d, strokePaint)
-            strokePaint.strokeCap = Paint.Cap.BUTT
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    downLocalX = event.x
-                    downLocalY = event.y
-                    downCard = confirm
-                    originX = params?.x ?: 0
-                    originY = params?.y ?: 0
-                    dragging = false
-                    longPressed = false
-                    if (downCard == null) {
-                        main.postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    // A second finger cancels the tap, including any pending approval.
-                    main.removeCallbacks(longPressRunnable)
-                    longPressed = true
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downX
-                    val dy = event.rawY - downY
-                    if (!dragging && (abs(dx) > slop || abs(dy) > slop)) {
-                        dragging = true
-                        main.removeCallbacks(longPressRunnable)
-                    }
-                    if (dragging) {
-                        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-                        params?.let {
-                            it.x = (originX + dx).toInt()
-                            it.y = (originY + dy).toInt()
-                            clampToScreen(it)
-                            try {
-                                wm?.updateViewLayout(this, it)
-                            } catch (_: IllegalArgumentException) {
-                            }
-                        }
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    main.removeCallbacks(longPressRunnable)
-                    if (dragging) reportBounds()
-                    if (!dragging && !longPressed && event.action == MotionEvent.ACTION_UP) {
-                        val card = confirm
-                        // A card appearing, expiring or changing under a finger
-                        // must never turn the gesture into a different action.
-                        if (downCard !== card) return true
-                        if (card == null) {
-                            performClick()
-                        } else if (cardDeny.contains(downLocalX, downLocalY) &&
-                            cardDeny.contains(event.x, event.y)
-                        ) {
-                            answer(card, false)
-                        } else if (cardApprove.contains(downLocalX, downLocalY) &&
-                            cardApprove.contains(event.x, event.y)
-                        ) {
-                            answer(card, true)
-                        }
-                    }
-                    return true
-                }
-            }
-            return false
-        }
-    }
-
     companion object {
-        private const val TAG = "AssistantOrb"
+        /** Marks of delayed work on the main thread, to take it back. */
+        private val LATER = Any()
+        private val REST = Any()
+
+        /** A result this short is a line and no text to read. */
+        private const val SHORT = 60
+        private const val REST_MS = 280L
+        private const val SAME_TASK_MS = 1200L
+        private const val READ_MS = 450L
+        private const val HOLD_MS = 4000L
+        private const val LONGEST = 20_000L
+        private val WARNINGS = intArrayOf(10, 5)
+
         @Volatile private var instance: AssistantDockOverlay? = null
 
         @Synchronized

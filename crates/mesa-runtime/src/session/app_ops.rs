@@ -651,7 +651,6 @@ impl Session {
     async fn set_appearance(&mut self, mode: AppearanceMode) {
         self.appearance = mode;
         self.conv(ConvCmd::SetAppearance(mode));
-        self.push_host_theme();
         let value_json = format!("\"{}\"", mode.as_str());
         self.emit_setting_patch("appearance", value_json).await;
     }
@@ -666,7 +665,6 @@ impl Session {
             Ok(Err(err)) => log::error!("appearance load failed: {err}"),
             Err(_) => log::error!("appearance receiver was dropped"),
         }
-        self.push_host_theme();
     }
 
     /// Load the persisted sectioned-mode controls once on cold start.
@@ -742,14 +740,6 @@ impl Session {
             session.thinking_level,
         )
         .await;
-    }
-
-    /// Ask the Android shell to flip its system bar icons; no dim or scrim.
-    pub(super) fn push_host_theme(&self) {
-        let host = &self.shared.transport;
-        if let Err(err) = host.host_request("set_theme", self.appearance.as_str()) {
-            log::error!("theme host request failed: {err}");
-        }
     }
 
     /// Persist a header model-picker change onto the active session row.

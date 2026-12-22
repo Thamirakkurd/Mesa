@@ -1,17 +1,16 @@
-Fonts bundled with Mesa (crates/mesa-ui/static/mesa-sans-*.woff, mesa-serif*.woff)
-=================================================================================
+Fonts bundled with Mesa (crates/mesa-ui/static/roboto-*.woff2)
+================================================================
 
 Both families are licensed under the SIL Open Font License, Version 1.1.
-The files here are Latin subsets converted to WOFF.
+The files here are Latin subsets of the variable fonts, converted to WOFF2.
 
-mesa-sans-Regular / -Medium / -SemiBold .woff
-  Inter. Copyright 2016-2023 The Inter Project Authors (https://github.com/rsms/inter)
+roboto-flex.woff2
+  Roboto Flex. Copyright 2017 The Roboto Flex Project Authors
+  (https://github.com/googlefonts/roboto-flex)
 
-mesa-serif.woff / mesa-serif-italic.woff
-  Lora, renamed "Mesa Serif" because this is a modified (subset) version and
-  the original carries a Reserved Font Name.
-  Copyright 2011 The Lora Project Authors (https://github.com/cyrealtype/Lora-Cyrillic),
-  with Reserved Font Name "Lora".
+roboto-mono.woff2
+  Roboto Mono. Copyright 2015 The Roboto Mono Project Authors
+  (https://github.com/googlefonts/robotomono)
 
 SIL OPEN FONT LICENSE Version 1.1
 ---------------------------------

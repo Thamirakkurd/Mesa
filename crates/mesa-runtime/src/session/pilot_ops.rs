@@ -56,6 +56,11 @@ impl Session {
                 // Stop ONLY the Assistant without cancelling active chat/pilot runs.
                 self.stop_assistant().await;
             }
+            "assistant_cancel_task" => self.cancel_assistant_task().await,
+            // The same words the user could say.
+            "assistant_pause" => self.send_assistant_text("Pause".to_owned()).await,
+            "assistant_continue" => self.send_assistant_text("Continue".to_owned()).await,
+            "assistant_faster" => self.send_assistant_text("Faster".to_owned()).await,
             // The dock/tile asks for the assistant: start it in the saved mode,
             // or stop it when it is already running (a toggle).
             "assistant_toggle" => {
