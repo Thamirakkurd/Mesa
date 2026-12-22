@@ -898,9 +898,11 @@ fn wanted_state(task: &str) -> Option<bool> {
 
 /// Whether an answer only says that the page does not have it.
 pub fn says_missing(answer: &str) -> bool {
-    const PHRASES: [&str; 16] = [
+    const PHRASES: [&str; 18] = [
         "not show",
         "n't show",
+        "not shown",
+        "n't shown",
         "not in the",
         "n't in the",
         "not listed",
