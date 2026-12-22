@@ -1,0 +1,14 @@
+name: Drawings
+on: { push: { branches: ["lab/drawings"] } }
+permissions: { contents: read }
+jobs:
+  sheet:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pip install -q pillow numpy svgpathtools
+          npm pack lucide-static@latest @tabler/icons@latest >/dev/null; ls -la *.tgz
+          mkdir lucide tabler; tar -xzf lucide-static-*.tgz -C lucide; tar -xzf tabler-icons-*.tgz -C tabler
+          ls lucide/package tabler/package; ls lucide/package/icons | wc -l; ls tabler/package/icons/outline | wc -l
+          python3 sheet.py
