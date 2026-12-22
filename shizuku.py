@@ -63,9 +63,16 @@ try:
     adb("shell", "sleep 1"); import threading; threading.Timer(9, lambda: fds("while it starts")).start()
     sh("input tap 890 820"); time.sleep(40)
     shot("sz_started"); driver("start")
-    run(["what android version do i have", "set an alarm for 7 30 in the morning", "how much storage is free on this phone", "create a contact named Sara with the phone number 07501234567", "what is the phone number of Sara", "set the screen timeout to 5 minutes", "turn on battery saver and then go to the home screen", "start a 5 minute timer", "make the text on my phone bigger", "delete the alarm at 7 30", "open chrome and search for the weather in Erbil"], "hard")
-    print("ALARMS", sh("dumpsys alarm | grep -A3 deskclock | head -20")); print("TIMEOUT", sh("settings get system screen_off_timeout"), "FONT", sh("settings get system font_scale"), "SAVER", sh("settings get global low_power"))
-    print("CONTACTS", sh("content query --uri content://com.android.contacts/data/phones --projection display_name:data1"))
+    print("PACKAGES", sh("pm list packages | grep -iE 'youtube|music|chrome|maps'"))
+    run(["open youtube and search for the latest song by michael jackson", "play the latest song by michael jackson", "scroll down", "play smooth criminal", "search for thriller"], "yt")
+    for d in range(1):
+        sh("su 0 pkill -f driver.Main"); time.sleep(2)
+        sh("am start -W -a android.intent.action.VIEW -d 'https://www.youtube.com/results?search_query=latest+song+michael+jackson' com.google.android.youtube"); time.sleep(12); shot("yt_results")
+        sh("uiautomator dump /sdcard/u.xml", t=60); x = sh("cat /sdcard/u.xml")
+        import re as _r
+        for m in _r.findall(r"<node [^>]*>", x):
+            g = lambda k: (_r.search(k + r'="([^"]*)"', m) or [0, ""])[1]
+            print("NODE", g("class").split(".")[-1], "| t=", g("text")[:90], "| d=", g("content-desc")[:170], "| id=", g("resource-id").split("/")[-1], "| c", g("clickable")[:1], "f", g("focused")[:1], "s", g("scrollable")[:1], g("bounds"))
 except Exception as e: print("!! stopped:", repr(e))
 print("DRIVER", sh("ps -A -o USER,PID,ARGS | grep -i 'driver.Main' | grep -v grep"), sh("cat /data/local/tmp/mesa-driver.log"))
 print("=== anr"); print("\n\n".join(b[:2500] for b in sh("su 0 sh -c 'cat /data/anr/*'").split("\n\n") if b.startswith('"main"'))[:6000])
