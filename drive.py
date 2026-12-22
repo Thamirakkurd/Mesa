@@ -42,7 +42,7 @@ for i, task in enumerate(TASKS):
     if not sheet(): break
     box = [n for n in nodes() if n["c"] == "EditText"]
     if not box: show(); shot(f"nobox{i}"); continue
-    b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}")
+    b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input keyevent 123"); sh("input keyevent " + " ".join(["67"] * 60)); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}")
     before = finished(); began = time.time(); last = ''
     sh("input keyevent 66")
     while time.time() - began < 150 and finished() == before:
