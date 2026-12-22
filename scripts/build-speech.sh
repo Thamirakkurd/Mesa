@@ -120,9 +120,13 @@ fetch v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared.tar.bz2 941e4d2617bd6cc7a57c0b5
 g++ -O2 -std=c++17 -I. -Isource "$root/native/speech/main.cpp" -Lhost/lib -lsherpa-onnx-c-api \
     -Wl,-rpath,"$work/host/lib" -o transcribe
 fetch asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25.tar.bz2 840c48deed02d4a5975716e7b12dc0a8b1ba620776c6366f7e5677d8907edd73 speech
+# The optional file that tells voices apart. The app downloads it, too.
+mkdir speaker
+curl -fLsS --retry 4 --retry-all-errors "$base/speaker-recongition-models/nemo_en_titanet_small.onnx" -o speaker/model.onnx
+echo "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e  speaker/model.onnx" | sha256sum -c -
 ls -lh speech
 timeout 300 python3 "$root/scripts/check-speech.py"
-fetch asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-1120s-android-aarch64.tar.bz2 2f8c9cd051a97547b17f9b151d1e986365b60a31f8ca62ad40e2c5d579f2ab3a qnn
+fetch asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-560s-android-aarch64.tar.bz2 2741bde1618acaaae6de58896ab6aace94cd57d741e8558982de87d2640d054f qnn
 fetch asr-models-qnn/qnn-libs-2.40.0.251030.tar.bz2 1078c0833b1e948518ff433e081eda511475c7fd9a82c7798a862f59b95a7ce5 drivers
 ls -lh qnn drivers
 for file in qnn/lib{encoder,decoder,joiner}.so qnn/tokens.txt drivers/libQnnHtp{,V79Stub,V79Skel}.so drivers/libQnnSystem.so; do

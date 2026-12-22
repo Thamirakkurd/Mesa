@@ -85,6 +85,12 @@ pub enum AssistantWorkerEvent {
         reason: String,
         started: bool,
     },
+    /// A sentence was read aloud, to teach Mesa the voice of its owner.
+    Lesson {
+        run_id: u64,
+        text: String,
+        sample: Option<speech::speaker::Sample>,
+    },
     SpeechText {
         run_id: u64,
         text: String,
@@ -192,6 +198,7 @@ impl AssistantWorkerEvent {
             Self::Preview { run_id, .. }
             | Self::Live { run_id, .. }
             | Self::NpuFailed { run_id, .. }
+            | Self::Lesson { run_id, .. }
             | Self::SpeechText { run_id, .. }
             | Self::SpeechStatus { run_id, .. }
             | Self::Initialized { run_id }

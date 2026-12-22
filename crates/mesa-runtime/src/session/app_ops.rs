@@ -373,6 +373,8 @@ impl Session {
             | ClientBody::AssistantSendText { .. }
             | ClientBody::AssistantToggleMic
             | ClientBody::TestAssistantNpu { .. }
+            | ClientBody::TeachVoice { .. }
+            | ClientBody::RemoveOlderSpeech
             | ClientBody::AssistantSpeechPack { .. }
             | ClientBody::AssistantConfirmReply { .. }
             | ClientBody::SetAssistantSettings(_)

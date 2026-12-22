@@ -310,6 +310,7 @@ async fn only_a_voice_becomes_text() {
         run_id: 1,
         output,
         cancel: cancel.clone(),
+        ears: speaker::Ears::default(),
     };
     let silent = || Frame {
         pcm: vec![0; 640],
@@ -348,5 +349,84 @@ async fn only_a_voice_becomes_text() {
         () = collect => {}
     }
     assert_eq!(texts, ["", "open youtube"]);
+    server.await.expect("the engine's side");
+}
+
+/// One row of the engine about who is speaking. Everybody has a direction.
+fn row(ms: usize, person: usize) -> String {
+    let numbers = (0..192).map(|i| if i % 5 == person { " 1.0" } else { " 0.05" });
+    format!("{ms}{}", numbers.collect::<String>())
+}
+
+/// "Only my voice": a stranger's words are neither shown nor acted on, the owner's are,
+/// and everybody may say stop.
+#[tokio::test]
+async fn a_stranger_is_not_heard() {
+    let dir = tempfile::tempdir().expect("a folder");
+    std::fs::create_dir_all(packs::speaker_directory(dir.path())).expect("a folder");
+    let mut lessons = speaker::Lessons::default();
+    for text in speaker::LESSONS {
+        lessons.hear(dir.path(), text, Sample::parse(&row(3000, 1)));
+    }
+    let owner = speaker::Voice::load(dir.path()).expect("taught");
+    let ears = Ears::default();
+    ears.set(speaker::Listen::Only(owner));
+
+    let (mut engine, mut peer, _err) = pair_engine();
+    let frames = FrameQueue::new();
+    frames.mark_ready();
+    let (output, mut events) = mpsc::channel(16);
+    let cancel = CancellationToken::new();
+    let tx = Reporter {
+        run_id: 1,
+        output,
+        cancel: cancel.clone(),
+        ears,
+    };
+    let silent = || Frame {
+        pcm: vec![0; 640],
+        protected: false,
+    };
+    let queue = Arc::clone(&frames);
+    let server = tokio::spawn(async move {
+        for (person, words) in [(3, "open maps"), (1, "open youtube"), (3, "stop")] {
+            for frame in (0..10).map(|_| loud()).chain((0..34).map(|_| silent())) {
+                queue.push(frame);
+            }
+            // Words may arrive before the engine knows who says them.
+            let mut pcm = [0; 640];
+            assert_ne!(peer.read_u32_le().await.expect("a length"), 0);
+            peer.read_exact(&mut pcm).await.expect("a frame");
+            write_frame(&mut peer, b'V', "1 1000 900").await;
+            write_frame(&mut peer, b'P', words).await;
+            write_frame(&mut peer, b'S', &row(1000, person)).await;
+            while peer.read_u32_le().await.expect("a length") != 0 {
+                peer.read_exact(&mut pcm).await.expect("a frame");
+            }
+            write_frame(&mut peer, b'V', "0 1600 1500").await;
+            write_frame(&mut peer, b'F', words).await;
+        }
+        peer
+    });
+    let mut texts = Vec::new();
+    let listen = live(&mut engine, &frames, &tx, &cancel);
+    let collect = async {
+        while texts.iter().filter(|(_, done)| *done).count() < 3 {
+            let Some(Event::Scoped { event, .. }) = events.recv().await else {
+                break;
+            };
+            if let Event::SpeechText { text, done, .. } = *event {
+                texts.push((text, done));
+            }
+        }
+    };
+    tokio::select! {
+        ended = listen => panic!("it stopped: {:?}", ended.err()),
+        () = collect => {}
+    }
+    let whole = texts.iter().filter(|(_, done)| *done);
+    let whole: Vec<&str> = whole.map(|(text, _)| text.as_str()).collect();
+    assert_eq!(whole, ["", "open youtube", "stop"]);
+    assert!(!texts.iter().any(|(text, _)| text == "open maps"));
     server.await.expect("the engine's side");
 }

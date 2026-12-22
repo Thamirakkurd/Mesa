@@ -127,6 +127,9 @@ pub struct AssistantSettings {
     /// Learn and replay verified multi-step navigation edges locally (M6).
     #[serde(default = "default_true")]
     pub action_memory_enabled: bool,
+    /// Ignore every voice but the one that Mesa was taught.
+    #[serde(default)]
+    pub only_my_voice: bool,
 }
 
 fn default_true() -> bool {
@@ -152,6 +155,7 @@ impl Default for AssistantSettings {
             show_numbers: false,
             background_display: false,
             action_memory_enabled: true,
+            only_my_voice: false,
         }
     }
 }

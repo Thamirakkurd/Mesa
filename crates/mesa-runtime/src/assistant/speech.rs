@@ -13,10 +13,12 @@ use tokio_util::sync::CancellationToken;
 
 mod diagnostics;
 mod engine;
+pub mod speaker;
 
 use super::{packs, voice, AssistantWorkerEvent as Event};
 use crate::transport::Transport;
 use engine::Engine;
+use speaker::{Ears, Gate, Sample, Verdict};
 
 /// Keep an idle warm CPU speech engine alive for this long between mic sessions.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -439,6 +441,7 @@ impl Microphone {
         output: mpsc::Sender<Event>,
         run: &CancellationToken,
         try_npu: bool,
+        ears: Ears,
     ) -> Self {
         let queue = FrameQueue::new();
         let frames = Arc::clone(&queue);
@@ -451,6 +454,7 @@ impl Microphone {
                 run_id,
                 output,
                 cancel: cancel.clone(),
+                ears,
             };
             if try_npu && packs::installed(&data, true) {
                 let acquired = acquire_engine(&data, true, &transport, &pool, &cancel).await;
@@ -596,7 +600,7 @@ async fn flush_and_return(
         let next = timeout(FLUSH_TIMEOUT, read(&mut engine.output, &mut engine.reader)).await;
         match next {
             Ok(Ok((b'F', _))) => pending_finals -= 1,
-            Ok(Ok((b'P' | b'V', _))) => {}
+            Ok(Ok((b'P' | b'V' | b'S', _))) => {}
             _ => {
                 engine.shutdown_quiet().await;
                 return false;
@@ -676,11 +680,18 @@ struct Reporter {
     run_id: u64,
     output: mpsc::Sender<Event>,
     cancel: CancellationToken,
+    /// Whom Mesa listens to.
+    ears: Ears,
 }
 
 impl Reporter {
     async fn send(&self, event: Event) {
         let _ = self.output.send(event.scoped(&self.cancel)).await;
+    }
+
+    async fn words(&self, text: String, done: bool) {
+        let run_id = self.run_id;
+        self.send(Event::SpeechText { run_id, text, done }).await;
     }
 
     async fn status(&self, text: &str) {
@@ -773,6 +784,7 @@ async fn live(
     // How much of the utterance that is closing was a voice.
     let mut spoken = 0;
     let mut partial = String::new();
+    let mut gate = Gate::new(tx.ears.clone());
     loop {
         let over = |voice: &Endpoint, closing: &VecDeque<Closing>| FlushState {
             utterance_open: voice.sent > 0,
@@ -821,31 +833,56 @@ async fn live(
                 let ended = closing
                     .pop_front()
                     .ok_or("Unexpected final speech result")?;
-                let noise = std::mem::take(&mut spoken) < MIN_SPOKEN_MS;
-                let unwanted = ended.protected && !voice::is_spoken_stop(&text);
+                let spoken = std::mem::take(&mut spoken);
+                let noise = spoken < MIN_SPOKEN_MS;
                 partial.clear();
-                tx.send(Event::SpeechText {
-                    run_id: tx.run_id,
-                    text: if noise || unwanted {
-                        String::new()
-                    } else {
-                        text
-                    },
-                    done: true,
-                })
-                .await;
+                let lesson = gate.is_lesson();
+                let (counts, sample) = gate.finish(spoken);
+                if lesson {
+                    let text = if noise { String::new() } else { text };
+                    let run_id = tx.run_id;
+                    tx.send(Event::Lesson {
+                        run_id,
+                        text,
+                        sample,
+                    })
+                    .await;
+                    continue;
+                }
+                // Everybody may stop Mesa, whoever it listens to.
+                let unwanted = (ended.protected || !counts) && !voice::is_spoken_stop(&text);
+                let text = if noise || unwanted {
+                    String::new()
+                } else {
+                    text
+                };
+                tx.words(text, true).await;
+            }
+            b'S' => {
+                let sample = Sample::parse(&text).ok_or("Invalid speech result")?;
+                match gate.sample(sample) {
+                    Verdict::Go(Some(text)) if closing.is_empty() && !voice.protected => {
+                        tx.words(text, false).await;
+                    }
+                    Verdict::Stranger if closing.is_empty() => {
+                        voice.forget(&mut engine.input).await?;
+                        closing.push_back(Closing {
+                            by: tokio::time::Instant::now() + LIMIT,
+                            protected: std::mem::take(&mut voice.protected),
+                        });
+                        partial.clear();
+                    }
+                    _ => {}
+                }
             }
             b'P' if closing.is_empty()
                 && !voice.protected
                 && voice.heard.spoken >= MIN_SPOKEN_MS =>
             {
                 partial.clone_from(&text);
-                tx.send(Event::SpeechText {
-                    run_id: tx.run_id,
-                    text,
-                    done: false,
-                })
-                .await;
+                if gate.may_begin(&text) || voice::is_spoken_stop(&text) {
+                    tx.words(text, false).await;
+                }
             }
             _ => {}
         }
@@ -979,9 +1016,8 @@ impl Endpoint {
             return Err("Long recording. Try a shorter command.".into());
         }
         if self.heard.spoken < MIN_SPOKEN_MS && self.heard.total >= NOBODY_MS {
-            // Only noise. The newest frames stay, in case somebody begins to speak now.
-            writer.write_u32_le(FORGET).await.map_err(failure)?;
-            self.begin_again();
+            // Only noise.
+            self.forget(writer).await?;
             return Ok(true);
         }
         if self.silence >= trailing_ms(partial) * BYTES_PER_MS {
@@ -991,6 +1027,14 @@ impl Endpoint {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Nothing of this utterance counts. The newest frames stay, in case somebody else
+    /// begins to speak now.
+    async fn forget(&mut self, writer: &mut (impl AsyncWrite + Unpin)) -> Result<(), String> {
+        writer.write_u32_le(FORGET).await.map_err(failure)?;
+        self.begin_again();
+        Ok(())
     }
 
     fn remember(&mut self, pcm: Vec<u8>) {

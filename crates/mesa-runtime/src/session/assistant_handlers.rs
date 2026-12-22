@@ -44,6 +44,11 @@ impl super::Session {
             ClientBody::TestAssistantNpu { cancel } => {
                 self.test_assistant_npu(cancel).await;
             }
+            ClientBody::TeachVoice { cancel } => self.teach_voice(cancel).await,
+            ClientBody::RemoveOlderSpeech => {
+                crate::assistant::packs::remove_older_npu(self.shared.data_dir()).await;
+                self.emit_speech_pack().await;
+            }
             ClientBody::AssistantSpeechPack { npu, remove } => {
                 self.change_speech_pack(npu, remove).await;
             }
@@ -208,6 +213,9 @@ impl super::Session {
             }
             self.assistant.speech_busy = busy;
             self.assistant.speech_note = note;
+            if !busy && self.assistant.lessons.is_some() {
+                self.begin_lessons().await;
+            }
             self.emit_speech_pack().await;
             return;
         }
@@ -246,6 +254,9 @@ impl super::Session {
                 }
                 self.assistant.speech_note = text;
                 self.emit_speech_pack().await;
+            }
+            AssistantWorkerEvent::Lesson { text, sample, .. } => {
+                self.hear_lesson(&text, sample).await;
             }
             AssistantWorkerEvent::SpeechText { text, done, .. } => {
                 if !self.assistant.voice_continuous {
@@ -881,6 +892,7 @@ impl super::Session {
     ) {
         self.shared.set_assistant_run_id(0);
         self.shared.pilot().stop_driver();
+        self.drop_lessons().await;
         let (was_running, handles) = self.assistant.stop_with_handles(final_state, error.clone());
         // Always flush playback, stop TTS, stop mic, stop capture, hide dock.
         let _ = self
@@ -1221,9 +1233,10 @@ impl super::Session {
         settings.disclosure_accepted = prev.disclosure_accepted;
         settings.disclosed_providers = prev.disclosed_providers.clone();
         if was_running {
-            // Only `spoken_replies` may change while a run is active.
+            // Only what concerns the voice may change while a run is active.
             let mut locked = prev.clone();
             locked.spoken_replies = settings.spoken_replies;
+            locked.only_my_voice = settings.only_my_voice;
             self.assistant.settings = locked;
             if !self.assistant.settings.spoken_replies {
                 self.assistant.tts_speaking = false;
@@ -1251,6 +1264,7 @@ impl super::Session {
             self.assistant.status.backend = self.assistant.settings.backend;
             self.assistant.status.error.clear();
         }
+        self.set_ears();
         let json = self.assistant.settings_json();
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::SetMetaAck {

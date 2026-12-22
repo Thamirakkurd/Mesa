@@ -206,6 +206,10 @@ pub struct AssistantActor {
     pub voice_continuous: bool,
     pub speech: Option<crate::assistant::speech::Microphone>,
     pub speech_pool: crate::assistant::speech::SpeechPool,
+    /// Whom the microphone listens to.
+    pub ears: crate::assistant::speech::speaker::Ears,
+    /// The owner is teaching Mesa a voice.
+    pub lessons: Option<crate::assistant::speech::speaker::Lessons>,
     pub speech_test: Option<crate::assistant::speech::SpeechTest>,
     pub speech_report: String,
     /// Defaults to `true` (CPU Nemotron) so startup never stalls on QNN HTP;
@@ -250,6 +254,8 @@ impl Default for AssistantActor {
             voice_continuous: false,
             speech: None,
             speech_pool: crate::assistant::speech::SpeechPool::default(),
+            ears: crate::assistant::speech::speaker::Ears::default(),
+            lessons: None,
             speech_test: None,
             speech_report: String::new(),
             npu_paused: true,

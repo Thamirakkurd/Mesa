@@ -1032,6 +1032,19 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
         let below = if screen.scrolls { " | text" } else { "" };
         tap = format!("tap ::= \"tap \" ( {}{below} )\n", names.join(" | "));
     }
+    // For "take a photo", a small model took a screenshot.
+    let mut phone = String::new();
+    for (key, named) in [
+        ("lock", &["lock", "sleep"][..]),
+        ("screenshot", &["screenshot", "screen"]),
+    ] {
+        if words(task)
+            .iter()
+            .any(|word| named.contains(&word.as_str()))
+        {
+            phone.push_str(&format!(" | \"{key}\""));
+        }
+    }
     let start = if may_be_done(screen, task, progress) {
         "done | "
     } else {
@@ -1047,8 +1060,7 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
          write ::= \"type \" text ( \"\\nkey enter\" )?\n\
          search ::= \"search \" text\n\
          key ::= \"key \" ( \"enter\" | \"back\" | \"home\" | \"pause\" | \"play\" | \
-         \"next song\" | \"previous song\" | \"volume up\" | \"volume down\" | \"mute\" | \
-         \"lock\" | \"screenshot\" )\n\
+         \"next song\" | \"previous song\" | \"volume up\" | \"volume down\" | \"mute\"{phone} )\n\
          scroll ::= \"scroll \" ( \"down\" | \"up\" )\n\
          open ::= \"open \" [^ \"\\n] [^\"\\n]*\n\
          done ::= \"done \" text\n\

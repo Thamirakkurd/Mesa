@@ -54,6 +54,33 @@ print("Live partials and repeat transcription verified", len(events), finals[0])
 print("Voice in the sample:", voice, "of", length, "ms")
 assert voice * 2 > length
 
+
+
+# Who is speaking: one row of numbers for each voice.
+def voices(events):
+    """How much speech each row is based on, and the row."""
+    rows = [[float(n) for n in e[1:].split()] for e in events if e.startswith("S")]
+    return [(int(row[0]), row[1:]) for row in rows]
+
+
+def likeness(a, b):
+    dot = lambda x, y: sum(p * q for p, q in zip(x, y))
+    return dot(a, b) / math.sqrt(dot(a, a) * dot(b, b))
+
+
+rows = voices(events)
+print("Voice described after", [ms for ms, _ in rows], "ms of speech")
+assert rows and 1000 <= rows[0][0] <= 1100 and all(len(row) >= 64 for _, row in rows)
+with wave.open("sample.wav", "rb") as wav:
+    rate = wav.getframerate()
+    robot = [s for s, in struct.iter_unpack("<h", wav.readframes(wav.getnframes()))]
+robot = [robot[t * rate // RATE] for t in range(len(robot) * RATE // rate)]
+half = len(words) // 2
+first, second = (voices(run(frames(part) + END))[-1][1] for part in (words[:half], words[half:]))
+other = voices(run(frames(robot) + END))[-1][1]
+print("Same person: %.2f, somebody else: %.2f" % (likeness(first, second), likeness(first, other)))
+assert likeness(first, second) > 0.36 > 0.28 > likeness(first, other)
+
 # Loud sounds that nobody spoke, each for four seconds.
 random.seed(7)
 time = range(RATE * 4)

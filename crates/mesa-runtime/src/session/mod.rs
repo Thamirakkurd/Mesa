@@ -2,6 +2,7 @@
 
 mod app_ops;
 mod assistant_handlers;
+mod assistant_lessons;
 mod assistant_live;
 mod assistant_models;
 mod assistant_ops;

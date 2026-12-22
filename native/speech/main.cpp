@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <errno.h>
+#include <fstream>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -181,6 +182,8 @@ public:
         return news;
     }
 
+    bool voice() const { return voice_; }
+
     /// Whether there is a voice now, how much was heard, and how much of it was a voice.
     std::string report() const {
         return std::string(voice_ ? "1 " : "0 ") + std::to_string(heard_ * 1000 / kRate) + " " +
@@ -199,6 +202,82 @@ private:
     bool voice_ = false;
     size_t heard_ = 0, spoken_ = 0, told_ = 0;
 };
+
+/// Describes who is speaking: how many milliseconds it has heard, and a row of numbers
+/// that Mesa compares with its owner's.
+/// Without its model, which is optional, there is no description.
+class SpeakerDetector {
+public:
+    explicit SpeakerDetector(const std::string &path) {
+        if (!file_non_empty(path)) return;
+        SherpaOnnxSpeakerEmbeddingExtractorConfig cfg{};
+        cfg.model = path.c_str();
+        cfg.num_threads = 2;
+        cfg.provider = "cpu";
+        model_ = SherpaOnnxCreateSpeakerEmbeddingExtractor(&cfg);
+    }
+    ~SpeakerDetector() {
+        if (model_) SherpaOnnxDestroySpeakerEmbeddingExtractor(model_);
+    }
+    SpeakerDetector(const SpeakerDetector &) = delete;
+    SpeakerDetector &operator=(const SpeakerDetector &) = delete;
+
+    /// `true` when there is enough new speech for a better description.
+    bool hear(const std::vector<float> &samples) {
+        if (!model_ || speech_.size() >= kMost) return false;
+        speech_.insert(speech_.end(), samples.begin(), samples.end());
+        return speech_.size() >= described_ + (described_ ? kMore : kFirst);
+    }
+
+    /// Whether the end of the utterance has something that was not described yet.
+    bool unheard() const {
+        return model_ && speech_.size() >= kLeast && speech_.size() > described_;
+    }
+
+    std::string describe() {
+        described_ = speech_.size();
+        auto *stream = SherpaOnnxSpeakerEmbeddingExtractorCreateStream(model_);
+        if (!stream) return "";
+        SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, speech_.data(), speech_.size());
+        SherpaOnnxOnlineStreamInputFinished(stream);
+        std::string text = std::to_string(described_ / 16);
+        if (SherpaOnnxSpeakerEmbeddingExtractorIsReady(model_, stream)) {
+            const float *row = SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(model_, stream);
+            const int size = SherpaOnnxSpeakerEmbeddingExtractorDim(model_);
+            char number[24];
+            for (int i = 0; row && i < size; ++i) {
+                snprintf(number, sizeof number, " %.4f", row[i]);
+                text += number;
+            }
+            if (row) SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding(row);
+        }
+        SherpaOnnxDestroyOnlineStream(stream);
+        return text;
+    }
+
+    void reset() {
+        speech_.clear();
+        described_ = 0;
+    }
+
+private:
+    // Samples: half a second, one second, then another 1.5 s each time, up to six seconds.
+    static constexpr size_t kLeast = 8000, kFirst = 16000, kMore = 24000, kMost = 96000;
+    const SherpaOnnxSpeakerEmbeddingExtractor *model_ = nullptr;
+    std::vector<float> speech_;
+    size_t described_ = 0;
+};
+
+/// How much sound the recognizer takes at once: 1120 or 560 ms, as Mesa noted when it
+/// installed the model.
+static size_t step_ms(const std::string &dir) {
+    static size_t ms = 0;
+    if (!ms) {
+        std::ifstream(dir + "ready") >> ms;
+        if (ms < 80 || ms > 1120) ms = 1120;
+    }
+    return ms;
+}
 
 /// In place of a length: forget what was heard since the last end marker.
 static constexpr uint32_t kForget = 0xFFFFFFFF;
@@ -239,6 +318,7 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
     if (qnn) mark_qnn_cache_ready(dir);
     auto *stream = SherpaOnnxCreateOnlineStream(engine);
     VoiceDetector voice(dir);
+    SpeakerDetector speaker(dir + "../speaker/model.onnx");
     if (!stream || !publish(out, 'R', backend)) return 4;
     std::string last;
     // The test feeds the same 20 ms blocks and end marker as the live pipe.
@@ -260,14 +340,15 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
             stream = SherpaOnnxCreateOnlineStream(engine);
             if (!stream) return 9;
             voice.reset();
+            speaker.reset();
             last.clear();
             if (!publish(out, 'F', "")) return 8;
             continue;
         }
         if (count > 16000) return 5;
-        // Nemotron 1120 ms uses window_size = 121 frames (1210 ms). Pad 1.4 s
-        // on end-of-utterance so short commands and trailing words always flush.
-        std::vector<float> samples(count ? count : 22400, 0.f);
+        // The recognizer only works on whole steps. Silence of one step and a bit completes
+        // the last one, so that short commands and last words always come out.
+        std::vector<float> samples(count ? count : (step_ms(dir) + 280) * 16, 0.f);
         if (probe) {
             for (uint32_t i = 0; i < count; ++i) samples[i] = kProbe[offset++] / 32768.f;
         } else if (count) {
@@ -275,6 +356,10 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
             if (!read_exact(in_fd, pcm.data(), static_cast<size_t>(count) * 2)) return 6;
             for (uint32_t i = 0; i < count; ++i) samples[i] = pcm[i] / 32768.f;
             if (voice.hear(samples) && !publish(out, 'V', voice.report())) return 14;
+            if (voice.voice() && speaker.hear(samples) &&
+                !publish(out, 'S', speaker.describe())) {
+                return 15;
+            }
         }
         SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, samples.data(), samples.size());
         if (!count) SherpaOnnxOnlineStreamInputFinished(stream);
@@ -302,10 +387,12 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
                 if (++passes == 2) break;
                 offset = 0;
                 start = Clock::now();
-            } else if (!publish(out, 'V', voice.report()) || !publish(out, 'F', text)) {
+            } else if ((speaker.unheard() && !publish(out, 'S', speaker.describe())) ||
+                       !publish(out, 'V', voice.report()) || !publish(out, 'F', text)) {
                 return 8;
             }
             voice.reset();
+            speaker.reset();
             SherpaOnnxDestroyOnlineStream(stream);
             stream = SherpaOnnxCreateOnlineStream(engine);
             if (!stream) return 9;

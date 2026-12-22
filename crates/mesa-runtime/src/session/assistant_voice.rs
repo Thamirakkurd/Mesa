@@ -34,6 +34,7 @@ impl super::Session {
                 if self.assistant.settings.backend == AssistantBackendKind::Planner {
                     self.assistant.voice_continuous = true;
                     let data = self.shared.data_dir().to_path_buf();
+                    self.set_ears();
                     if crate::assistant::packs::installed(&data, false) {
                         if let Some(run) = self.assistant.active_run.as_ref() {
                             let mic = crate::assistant::speech::Microphone::open(
@@ -44,6 +45,7 @@ impl super::Session {
                                 self.assistant_worker_tx.clone(),
                                 &run.cancel,
                                 !self.assistant.npu_paused,
+                                self.assistant.ears.clone(),
                             );
                             self.assistant.mic = true;
                             self.assistant.speech = Some(mic);
@@ -83,6 +85,7 @@ impl super::Session {
                 }
             }
             "stopped" => {
+                self.drop_lessons().await;
                 self.assistant.mic = false;
                 self.assistant.speech = None;
                 self.assistant.voice_continuous = false;
@@ -97,6 +100,7 @@ impl super::Session {
                 self.emit_assistant_status().await;
             }
             "permission_denied" | "promotion_failed" | "init_failed" | "read_failed" => {
+                self.drop_lessons().await;
                 self.assistant.speech = None;
                 self.assistant.voice_continuous = false;
                 self.assistant.tts_speaking = false;
@@ -238,6 +242,8 @@ impl super::Session {
         self.emit(DaemonBody::AssistantSpeech {
             installed: crate::assistant::packs::installed(data, false),
             accelerated: crate::assistant::packs::installed(data, true),
+            newest: crate::assistant::packs::newest_npu(data),
+            older: crate::assistant::packs::older_npu(data),
             busy: self.assistant.speech_busy,
             note: self.assistant.speech_note.clone(),
         })
@@ -248,6 +254,7 @@ impl super::Session {
             report: self.assistant.speech_report.clone(),
         })
         .await;
+        self.emit_voice().await;
     }
 
     /// Start the recognizer before the first word. When Mesa was only `opened`, that must

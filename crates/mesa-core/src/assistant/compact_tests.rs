@@ -527,6 +527,18 @@ fn a_search_box_without_a_name_is_known_by_its_microphone() {
 }
 
 #[test]
+fn locking_and_screenshots_have_to_be_asked_for() {
+    let screen = compact_screen("com.x/.A", &[node(1, "Button", "Photo", 1, 1)], 1080, 2400);
+    let offers = |task: &str, key: &str| {
+        plan_grammar(&screen, true, task, "").contains(&format!("\"{key}\""))
+    };
+    assert!(offers("take a screenshot", "screenshot"));
+    assert!(offers("lock my phone", "lock"));
+    assert!(!offers("take a photo", "screenshot") && !offers("take a photo", "lock"));
+    assert!(offers("take a photo", "pause"));
+}
+
+#[test]
 fn a_new_page_is_told_from_the_same_page() {
     let screen = |app: &str, names: &[&str]| {
         let nodes: Vec<ElementNode> = (1..)
