@@ -2,7 +2,7 @@ from phone import *
 import json, os, subprocess, sys
 FILES = f"/data/data/{P}/files"; MODELS = f"{FILES}/rootfs/root/.mesa/models"; MODEL = "LFM3-VL-2B-QAD-Q4_0.gguf"
 ENGINE = subprocess.Popen([sys.executable, "engine.py", "model.gguf"], stdout=subprocess.DEVNULL, stderr=open("engine.err", "w"), stdin=subprocess.DEVNULL, start_new_session=True)
-adb("root"); time.sleep(3); adb("wait-for-device")
+adb("root"); time.sleep(3); adb("wait-for-device"); sh("settings put global hide_error_dialogs 1"); time.sleep(75)
 print(adb("install", "-g", *__import__("glob").glob("apk/*.apk"), t=180)); adb("logcat", "-G", "16M"); adb("logcat", "-c")
 sh(f"am start -W -n {P}/.MainActivity"); time.sleep(20)
 sh(f"am force-stop {P}"); time.sleep(1)
@@ -22,7 +22,8 @@ sh(f"settings put secure enabled_accessibility_services {P}/{P}.MesaAccessibilit
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(12); shot("sheet"); show()
 print("EVENTS", adb("logcat", "-d", "-b", "events", "-v", "brief")[-0:] and "\n".join(l[:200] for l in adb("logcat", "-d", "-b", "events").splitlines() if "mesa" in l and re.search("am_|wm_", l))[-3500:])
 def sheet():
-    for _ in range(3):
+    for _ in range(4):
+        if any("responding" in n["t"] for n in ui()): tap("Wait", exact=True, wait=3)
         if any(n["t"] in ("Start", "Stop") for n in ui()): return True
         sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3)
     print("!! the sheet does not open"); show(); shot("nosheet"); return False
