@@ -1,11 +1,12 @@
 """Talks to Mesa's helper directly, the way the app does, so its own errors can be seen."""
 from phone import *
 import socket, threading
-def test():
+def test(shell):
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); srv.bind(("127.0.0.1", 7777)); srv.listen(5); srv.settimeout(15)
     print("reverse", adb("reverse", "tcp:7777", "tcp:7777"))
     out = {}
     cmd = f'APK="$(pm path {P} | head -n1 | cut -d: -f2)"; MESA_DRIVER_TOKEN=abc CLASSPATH="$APK" app_process /system/bin com.thamir.mesa.driver.Main 7777; echo exit $?'
+    open("d.sh", "w").write(cmd); adb("push", "d.sh", "/data/local/tmp/d.sh"); sh("chmod 644 /data/local/tmp/d.sh"); cmd = shell + "sh /data/local/tmp/d.sh"
     t = threading.Thread(target=lambda: out.update(o=adb("shell", cmd + " 2>&1", t=150))); began = time.time(); t.start()
     chans = {}
     try:

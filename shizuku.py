@@ -10,10 +10,10 @@ sh(f"mkdir -p {FILES}/shizuku; cp /data/local/tmp/rish.dex {FILES}/shizuku/rish_
 uid = own.split(":")[0]
 sh("mkdir -p /data/user_de/0/com.android.shell; echo '" + json.dumps(dict(version=2, packages=[dict(uid=int(uid), flags=2, packages=[P])])) + "' > /data/user_de/0/com.android.shell/shizuku.json; chown 2000:2000 /data/user_de/0/com.android.shell/shizuku.json; chmod 600 /data/user_de/0/com.android.shell/shizuku.json; restorecon /data/user_de/0/com.android.shell/shizuku.json")
 base = sh(f"pm path {SZ}").strip().replace("package:", "").rsplit("/", 1)[0]
-adb("unroot"); time.sleep(4); adb("wait-for-device"); time.sleep(2); print("id", sh("id"))
-print("start", sh(f"{base}/lib/x86_64/libshizuku.so")[-600:])
-time.sleep(5); print("server", sh("ps -A | grep -i shizuku"))
-adb("root"); time.sleep(3); adb("wait-for-device"); time.sleep(1)
+SHELL = "su 2000 runcon u:r:shell:s0 "
+print("id", sh(SHELL + "id")); print("start", sh(SHELL + f"{base}/lib/x86_64/libshizuku.so")[-600:])
+time.sleep(5); print("server", sh("ps -A -Z | grep -i shizuku"))
+import direct; direct.test(SHELL)
 R = f"{FILES}/shizuku/rish"; sh(f"am start -W -n {P}/.MainActivity"); time.sleep(8)
 print("RISH", sh(f"ls -laZ {FILES}/shizuku; cat {R}"))
 def rish(label, script):
