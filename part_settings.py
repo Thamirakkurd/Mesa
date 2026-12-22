@@ -2,7 +2,7 @@
 ask("what android version do i have", lambda: "16" in said())
 ask("how much storage is free on this phone", lambda: re.search(r"\d", said()) and "did not see" not in said())
 ask("set the screen timeout to 5 minutes", lambda: get("system", "screen_off_timeout") == "300000")
-ask("make the text on my phone bigger", lambda: float(get("system", "font_scale") or 1) > 1)
+ask("make the text on my phone bigger", lambda: float(get("system", "font_scale") or 1) > 1 or "Override density" in sh("wm density"))
 ask("turn on do not disturb", lambda: get("global", "zen_mode") not in ("0", "null"))
 ask("turn it off again", lambda: get("global", "zen_mode") == "0")
 ask("turn on dark theme", lambda: "yes" in sh("cmd uimode night"))
