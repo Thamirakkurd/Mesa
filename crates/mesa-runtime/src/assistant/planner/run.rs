@@ -116,8 +116,9 @@ async fn wait_for_content(
         CONTENT_TIMEOUT
     };
     // Without anything open there is nothing to wait for.
-    while (opened || activity != OWN_SHEET)
-        && !(state.left && activity == OWN_SHEET)
+    // Mesa's sheet stays on top while an app opens, unless the user brought it back.
+    let opening = opened && !state.left;
+    while (opening || activity != OWN_SHEET)
         && state.blank_app.as_ref() != Some(&activity)
         && began.elapsed() < timeout
         && !ctx.cancel.is_cancelled()
