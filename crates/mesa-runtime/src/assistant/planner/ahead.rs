@@ -67,7 +67,7 @@ impl PlannerState {
             return None;
         }
         let (width, height) = idle.device.screen_size().unwrap_or(idle.size);
-        Some(compact::compact_screen(&activity, &elements, width, height))
+        Some(compact::compact_screen(&activity, &elements, width, height).after(&self.last_app))
     }
 
     /// Let the model read the current screen. An unchanged screen costs nothing.
@@ -77,6 +77,7 @@ impl PlannerState {
             // The long part that never changes can be read without knowing the screen.
             None if self.on_phone() && self.ahead.read.is_empty() => {
                 compact::compact_screen(super::OWN_SHEET, &[], idle.size.0, idle.size.1)
+                    .after(&self.last_app)
             }
             None => return,
         };

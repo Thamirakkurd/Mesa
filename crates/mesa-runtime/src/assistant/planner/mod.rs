@@ -400,6 +400,8 @@ pub struct PlannerState {
     typed: Option<String>,
     /// What was looked for last in an app.
     searched: Option<String>,
+    /// The app that was open last. "Play it" from Mesa's own sheet is about that one.
+    last_app: String,
 }
 
 impl PlannerState {
@@ -492,6 +494,7 @@ impl PlannerState {
         let (width, height) = ctx.size();
         let elements = self.grounder.elements();
         compact::compact_screen(self.grounder.last_activity(), elements, width, height)
+            .after(&self.last_app)
     }
 
     /// Take in a fresh reading of the screen.
@@ -502,6 +505,10 @@ impl PlannerState {
             self.numbers.extend(numbers.map(str::to_owned));
         }
         self.grounder.update(activity, elements);
+        let app = compact::app_name(activity);
+        if activity != OWN_SHEET && !["home screen", "unknown", "mesa"].contains(&app.as_str()) {
+            self.last_app = app;
+        }
         let package = memory::extract_package(activity);
         let signature = memory::screen_signature(&package, self.grounder.elements());
         self.current_screen = (package, signature);

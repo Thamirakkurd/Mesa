@@ -78,7 +78,7 @@ fn a_card_is_listed_once() {
     let menu = node(3, "ImageView", "Action menu", 1000, 700);
     let screen = compact_screen("a.b/.C", &[card, title, menu], 1080, 2400);
     assert_eq!(indexes(&screen), [1, 3]);
-    assert!(screen.text.lines().all(|line| line.chars().count() < 70));
+    assert!(screen.text.lines().all(|line| line.chars().count() <= 70));
 }
 
 #[test]
@@ -643,6 +643,44 @@ fn a_microphone_is_not_a_search_field() {
     assert!(!strays_to_voice("play the latest song", &page[3]));
     let record = button(1, "Voice message, double tap to record", "voice_note_btn");
     assert!(!strays_to_voice("tell Omar I am late", &record));
+}
+
+/// What YouTube really shows after a search.
+#[test]
+fn results_are_told_from_ads_and_from_the_words_searched_for() {
+    let mut query = node(1, "TextView", "latest song michael jackson", 540, 190);
+    query.resource_id = "com.google.android.youtube:id/search_query".to_owned();
+    let row = |index: u32, text: &str| {
+        let mut row = node(index, "ViewGroup", "", 540, 400 * index as i32);
+        row.content_desc = text.to_owned();
+        row
+    };
+    let ad = row(2, "Sponsored - Get Wonderful Videos with Just A Tap");
+    let song = "Michael Jackson - Earth Song (Official Video) - 6 minutes, 45 seconds -  - \
+                Michael Jackson - 596 million views - 17 years ago - play video";
+    let page = [query, ad, row(3, song)];
+    let screen = compact_screen("com.google.android.youtube/.Results", &page, 1080, 2400);
+    assert_eq!(
+        screen.text,
+        "Screen: youtube\n\
+         - Search: latest song michael jackson\n\
+         - Sponsored - Get Wonderful Videos with Just A Tap [ad]\n\
+         - Michael Jackson - Earth Song (Official Video) - 6 minutes, 4 [video]\n"
+    );
+    assert_eq!(screen.find("latest song michael jackson"), None);
+    assert!(echoes_search(&page[0], "latest song michael jackson"));
+    assert!(!echoes_search(&page[0], "Search: latest song"));
+    assert!(!echoes_search(&page[2], "Earth Song"));
+}
+
+#[test]
+fn the_last_app_is_known_while_only_the_assistant_is_open() {
+    let idle = || compact_screen(OWN_SHEET, &[], 1080, 2400);
+    let text = "Screen: home screen\n(no app is open, the last one was youtube)\n";
+    assert_eq!(idle().after("youtube").text, text);
+    assert_eq!(idle().after(""), idle());
+    let open = compact_screen("com.shop/.Main", &[], 1080, 2400);
+    assert_eq!(open.clone().after("youtube"), open);
 }
 
 /// A search box loses its label once something is written in it.

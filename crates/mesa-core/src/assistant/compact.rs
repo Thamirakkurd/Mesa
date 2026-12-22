@@ -64,6 +64,15 @@ pub struct CompactScreen {
 }
 
 impl CompactScreen {
+    /// Say which app the user has just come from, when only the assistant is open.
+    pub fn after(mut self, last_app: &str) -> Self {
+        if self.idle && !last_app.is_empty() {
+            let open = format!("(no app is open, the last one was {last_app})");
+            self.text = self.text.replace("(no app is open)", &open);
+        }
+        self
+    }
+
     /// The item with this name, or with the only name that starts like it.
     pub fn find(&self, name: &str) -> Option<&Named> {
         let wanted = name.trim().to_lowercase();
@@ -163,6 +172,13 @@ fn is_search_id(resource_id: &str) -> bool {
             && name
                 .iter()
                 .all(|word| word == "search" || PLACE.contains(&word.as_str()))
+}
+
+/// Whether this shows what was searched for, and is no result with that name.
+pub fn echoes_search(element: &ElementNode, wanted: &str) -> bool {
+    is_search_id(&element.resource_id)
+        && !is_search_label(wanted)
+        && !is_search_label(&spoken_label(element))
 }
 
 /// Whether this button lets another app listen, although the task did not ask for it.
@@ -290,6 +306,19 @@ fn spoken_label(element: &ElementNode) -> String {
     clean(&format!("{text}, {desc}"), MAX_FULL)
 }
 
+/// What a long description says at its very end or beginning, where it is cut off or easily
+/// overlooked: a video to play, or an advertisement among the results.
+fn kind(label: &str) -> Option<&'static str> {
+    let label = label.to_lowercase();
+    if label.starts_with("sponsored") || label.starts_with("advertisement") {
+        Some(" [ad]")
+    } else if label.ends_with("play video") || label.ends_with("play short") {
+        Some(" [video]")
+    } else {
+        None
+    }
+}
+
 /// Rough place on the screen for an icon with no name at all.
 fn place(element: &ElementNode, width: i32, height: i32) -> &'static str {
     let column = (element.cx * 3 / width.max(1)).clamp(0, 2);
@@ -371,6 +400,10 @@ pub fn compact_screen(
                 continue;
             }
         }
+        if is_search_id(&element.resource_id) && !is_search_label(&label) && !label.is_empty() {
+            // The words that were searched for. They read like a result, and are none.
+            label = format!("Search: {label}");
+        }
         let weight = match (element.focused || input, element.clickable) {
             (true, _) => 3,
             (false, true) => 2,
@@ -440,6 +473,9 @@ pub fn compact_screen(
         out.text.push_str(&name);
         if input && !element.password {
             out.text.push_str(" [box]");
+        }
+        if let Some(kind) = kind(&item.label) {
+            out.text.push_str(kind);
         }
         if is_switch(&element.role) {
             out.text

@@ -850,6 +850,12 @@ impl Batch {
             }
             tokio::time::sleep(FIND_PAUSE).await;
         }
+        let searched = state.searched.as_deref();
+        if searched.is_some_and(|words| words.eq_ignore_ascii_case(label.trim())) {
+            return Err(format!(
+                "{label:?} is what you searched for. Choose a result."
+            ));
+        }
         if let Some(found) = self.find_below(ctx, state, label).await {
             return Ok(found);
         }
@@ -1082,7 +1088,7 @@ fn visible(ctx: &PlannerContext<'_>, state: &PlannerState, label: &str) -> Optio
     // Models are shown names, so an exact one always wins.
     named(ctx, state, |screen| screen.find(label).cloned())
         .or_else(|| match_confident(label, state.grounder.elements()))
-        .filter(|found| !is_typed(found, label))
+        .filter(|found| !is_typed(found, label) && !compact::echoes_search(found, label))
 }
 
 /// Whether this is the box in which the label was just typed. A result is meant.
