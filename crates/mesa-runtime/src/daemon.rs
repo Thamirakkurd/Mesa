@@ -121,7 +121,7 @@ impl MesaDaemon {
         // Provider streams use reqwest/hyper, which need Tokio's IO driver in
         // addition to timers; without it a generation cannot open a socket.
         let runtime = Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .thread_name("mesa-tokio")
             .enable_all()
             .build()?;

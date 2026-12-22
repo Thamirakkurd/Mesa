@@ -3,12 +3,14 @@ package com.thamir.mesa.driver;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.ClipData;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
@@ -40,6 +42,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Persistent Shizuku {@code app_process} helper providing thin Android OS primitives
@@ -148,17 +152,28 @@ public final class Main {
             System.exit(2);
             return;
         }
+        // Newer Android versions hand the accessibility connection a handler on the main
+        // looper and crash without one, so the main thread only serves that looper.
+        Looper.prepareMainLooper();
+        new Thread(() -> work(port, token), "mesa-driver").start();
+        Looper.loop();
+    }
+
+    /** Connect to the screen and answer Mesa until it hangs up, then end the process. */
+    private static void work(int port, String token) {
         Main driver = null;
+        int code = 0;
         try {
             driver = connectUiAutomation();
             driver.serve(port, token);
         } catch (Throwable t) {
             System.err.println("mesa-driver fatal: " + t.getClass().getSimpleName() + ": " + t.getMessage());
-            System.exit(1);
+            code = 1;
         } finally {
             if (driver != null) {
                 driver.shutdown();
             }
+            System.exit(code);
         }
     }
 
@@ -659,7 +674,8 @@ public final class Main {
         if (dmg == null) {
             return null;
         }
-        Object sysCtx = getSystemContext();
+        Context context = shellContext();
+        Throwable reason = null;
         Executor directExec = Runnable::run;
         for (Method m : dmgCls.getMethods()) {
             if (!"createVirtualDisplay".equals(m.getName())) {
@@ -669,45 +685,54 @@ public final class Main {
             if (params.length == 5
                     && params[2].isAssignableFrom(config.getClass())) {
                 try {
-                    Object res = m.invoke(dmg, sysCtx, null, config, null, directExec);
+                    Object res = m.invoke(dmg, context, null, config, null, directExec);
                     if (res instanceof VirtualDisplay) {
                         return (VirtualDisplay) res;
                     }
-                } catch (Throwable ignored) {
-                    // Try next overload.
+                } catch (InvocationTargetException e) {
+                    reason = e.getCause();
+                } catch (Throwable e) {
+                    reason = e;
                 }
             } else if (params.length == 6
                     && params[2].isAssignableFrom(config.getClass())) {
                 try {
-                    Object res = m.invoke(dmg, sysCtx, null, config, null, directExec, sysCtx);
+                    Object res = m.invoke(dmg, context, null, config, null, directExec, context);
                     if (res instanceof VirtualDisplay) {
                         return (VirtualDisplay) res;
                     }
-                } catch (Throwable ignored) {
-                    // Try next overload.
+                } catch (InvocationTargetException e) {
+                    reason = e.getCause();
+                } catch (Throwable e) {
+                    reason = e;
                 }
             }
+        }
+        if (reason != null) {
+            throw new IllegalStateException(String.valueOf(reason.getMessage()), reason);
         }
         return null;
     }
 
-    private static Object getSystemContext() {
-        try {
-            Class<?> atCls = Class.forName("android.app.ActivityThread");
-            Object thread = atCls.getMethod("currentActivityThread").invoke(null);
+    /** The shell's context, or null where this process may not have one. */
+    private static Context shellContext() {
+        FutureTask<Context> task = new FutureTask<>(() -> {
+            Class<?> threadClass = Class.forName("android.app.ActivityThread");
+            Object thread = threadClass.getMethod("currentActivityThread").invoke(null);
             if (thread == null) {
-                if (Looper.getMainLooper() == null) {
-                    Looper.prepareMainLooper();
-                }
-                thread = atCls.getMethod("systemMain").invoke(null);
+                thread = threadClass.getMethod("systemMain").invoke(null);
             }
-            if (thread != null) {
-                return atCls.getMethod("getSystemContext").invoke(thread);
-            }
-        } catch (Throwable ignored) {
-            // Fall back to null context if ActivityThread is restricted.
+            Context system = (Context) threadClass.getMethod("getSystemContext").invoke(thread);
+            // Android checks that the package belongs to this process: the shell's does.
+            return system.createPackageContext("com.android.shell", 0);
+        });
+        // It belongs to the thread that creates it, which must have a looper.
+        new Handler(Looper.getMainLooper()).post(task);
+        try {
+            return task.get(5, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return null;
         }
-        return null;
     }
 
     private Bitmap captureVirtualDisplayBitmap(int displayId) {

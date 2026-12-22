@@ -167,9 +167,9 @@ impl Worker {
         with_draft: bool,
     ) -> Result<Self, String> {
         let binary = WORKER.get().ok_or("Native engine unavailable")?;
-        let mut process = command(binary, request, processor, with_draft)
+        let command = command(binary, request, processor, with_draft).await;
+        let mut process = crate::util::process::start(command)
             .await
-            .spawn()
             .map_err(|err| err.to_string())?;
         let input = process.stdin.take().ok_or("Missing model input")?;
         let mut output = process.stdout.take().ok_or("Missing model output")?;

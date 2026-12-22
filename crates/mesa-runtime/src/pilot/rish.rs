@@ -20,6 +20,7 @@ use mesa_proto::{ShizukuState, ShizukuStatus};
 use tokio::io::AsyncWriteExt;
 
 use super::framing::{PilotError, PilotPhase};
+use crate::util::process;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -310,11 +311,10 @@ impl HostRishRunner {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         command.process_group(0);
-        let mut child = command
-            .spawn()
+        let mut child = process::start(command)
+            .await
             .map_err(|err| format!("cannot start rish: {err}"))?;
         let pid = child.id();
         if let Some(bytes) = stdin {

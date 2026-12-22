@@ -50,6 +50,7 @@ use super::stage_server::{
     parse_stage_verify, sha256_hex, stage_download_command, StageServer, STAGE_ACCEPT_TIMEOUT,
 };
 use super::PilotStatusUpdate;
+use crate::util::process;
 
 /// Budget for the warm-up `id` handshake over a freshly spawned shell.
 #[cfg(not(test))]
@@ -604,17 +605,16 @@ impl PersistentRishRunner {
     }
 
     /// Spawn a fresh persistent shell and hand out its stdio plumbing.
-    fn spawn_proc(&self) -> Result<ShellProc, PilotError> {
+    async fn spawn_proc(&self) -> Result<ShellProc, PilotError> {
         let started = Instant::now();
         let mut command = Command::new(&self.shell);
         command
             .arg(&self.rish_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         command.process_group(0);
-        let mut child = command.spawn().map_err(|err| {
+        let mut child = process::start(command).await.map_err(|err| {
             pilot_error(
                 PilotPhase::Spawn,
                 started,
@@ -714,7 +714,7 @@ impl PersistentRishRunner {
             return Err(not_sent_error());
         }
         if slot.is_none() {
-            *slot = Some(self.spawn_proc()?);
+            *slot = Some(self.spawn_proc().await?);
         }
         let started = Instant::now();
         let proc = slot.as_mut().expect("shell just spawned");
