@@ -46,7 +46,7 @@ variants = os.environ.get("VARIANTS", "third+gate third+gate2 third+gate+hint").
 w = Worker()
 def rate(n, ms): return n * 1000 / ms if ms else 0
 for v in variants:
-    good = {"A": 0, "B": 0, "C": 0}; count = {"A": 0, "B": 0, "C": 0}; wrote = write_ms = secs = left = extra_tokens = 0; bad = []
+    good = {"A": 0, "B": 0, "C": 0}; count = {"A": 0, "B": 0, "C": 0}; wrote = write_ms = secs = left = drafted = accepted = 0; bad = []
     for group, name, screen, task, progress, want in screens.CASES:
         head, scr, grammar = prompts.build(v, screen, task, progress)
         w.ask(messages=head + [{"role": "user", "content": scr + "Task:"}], max_tokens=0, add_generation_prompt=False)
@@ -54,8 +54,11 @@ for v in variants:
                                      max_tokens=120, grammar=grammar)
         reply = prompts.normal(v, screen, text, task); ok = bool(re.match(want, reply)) and not error
         count[group] += 1; good[group] += ok; secs += took; left += t.get("prompt_n", 0)
-        wrote += t.get("predicted_n", 0); write_ms += t.get("predicted_ms", 0)
+        wrote += t.get("predicted_n", 0); drafted += t.get("draft_n", 0); accepted += t.get("draft_n_accepted", 0); write_ms += t.get("predicted_ms", 0)
         if not ok: bad.append(f"    {group} {name:11} {task!r:.45} -> {reply!r:.110}{' ' + str(error) if error else ''}")
     n = sum(count.values())
-    print(f"RESULT {label} | {v} | A {good['A']}/{count['A']} B {good['B']}/{count['B']} C {good['C']}/{count['C']} | {secs / n:.2f}s per task | reads {left / n:.0f}, writes {wrote / n:.1f} tokens at {rate(wrote, write_ms):.0f}/s", flush=True)
+    print(f"RESULT {label} | {v} | A {good['A']}/{count['A']} B {good['B']}/{count['B']} C {good['C']}/{count['C']} | {secs / n:.2f}s per task | reads {left / n:.0f}, writes {wrote / n:.1f} tokens at {rate(wrote, write_ms):.0f}/s | drafted {drafted}, accepted {accepted}", flush=True)
     print("\n".join(bad), flush=True)
+
+    _, p, _, _ = w.ask(messages=[{"role": "user", "content": "Explain in four short sentences why the sea is salty."}], max_tokens=120)
+    print(f"PROSE {label} {rate(p['predicted_n'], p['predicted_ms']):.1f}/s drafted {p.get('draft_n', 0)} accepted {p.get('draft_n_accepted', 0)}")
