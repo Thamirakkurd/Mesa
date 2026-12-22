@@ -1,7 +1,7 @@
 from phone import *
 import json, os, subprocess, sys
 FILES = f"/data/data/{P}/files"; MODELS = f"{FILES}/rootfs/root/.mesa/models"; MODEL = "LFM3-VL-2B-QAD-Q4_0.gguf"
-subprocess.Popen([sys.executable, "engine.py", "model.gguf"])
+ENGINE = subprocess.Popen([sys.executable, "engine.py", "model.gguf"], stdout=subprocess.DEVNULL, stderr=open("engine.err", "w"), stdin=subprocess.DEVNULL, start_new_session=True)
 adb("root"); time.sleep(3); adb("wait-for-device")
 print(adb("install", "-g", *__import__("glob").glob("apk/*.apk"), t=180)); adb("logcat", "-G", "16M"); adb("logcat", "-c")
 sh(f"am start -W -n {P}/.MainActivity"); time.sleep(20)
@@ -18,18 +18,30 @@ sh(f"mkdir -p {MODELS}; cp /data/local/tmp/stub.gguf {MODELS}/{MODEL}; chown -R 
 lib = sh(f"ls -d /data/app/*/{P}*/lib/arm64").strip()
 open("bridge", "w").write("#!/system/bin/sh\nexec /system/bin/toybox nc 10.0.2.2 9000\n"); adb("push", "bridge", "/data/local/tmp/bridge")
 print(sh(f"cat /data/local/tmp/bridge > {lib}/libmesa_compute.so; ls -laZ {lib}/libmesa_compute.so"))
-sh(f"settings put secure enabled_accessibility_services {P}/{P}.MesaAccessibilityService; settings put secure accessibility_enabled 1")
+sh(f"settings put secure enabled_accessibility_services {P}/{P}.MesaAccessibilityService; settings put secure accessibility_enabled 1"); time.sleep(3)
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(12); shot("sheet"); show()
-tap("Start", exact=True, wait=25); shot("started"); show()
-for i, task in enumerate(["open the clock app", "open settings and turn on airplane mode", "what is on this screen?"]):
-    sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3)
+print("EVENTS", adb("logcat", "-d", "-b", "events", "-v", "brief")[-0:] and "\n".join(l[:200] for l in adb("logcat", "-d", "-b", "events").splitlines() if "mesa" in l and re.search("am_|wm_", l))[-3500:])
+def sheet():
+    for _ in range(3):
+        if any(n["t"] in ("Start", "Stop") for n in ui()): return True
+        sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3)
+    print("!! the sheet does not open"); show(); shot("nosheet"); return False
+if sheet():
+    tap("Start", exact=True, wait=40); shot("started"); show()
+for i, task in enumerate(["open the clock app", "open settings and turn on airplane mode", "open contacts"]):
+    if not sheet(): break
     box = [n for n in nodes() if n["c"] == "EditText"]
     print("boxes", [(n["t"][:30], n["b"]) for n in box])
     if not box: show(); shot(f"nobox{i}"); continue
-    b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}")
-    adb("logcat", "-c") if False else None
+    b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}"); show(40)
+    began = time.time()
     if not tap("Send", wait=0.2): sh("input keyevent 66")
-    time.sleep(30); shot(f"after{i}"); print("AFTER", task, "->", sh("dumpsys activity activities | grep -m1 topResumedActivity").strip()); show(40)
+    for _ in range(12):
+        time.sleep(3); top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip(); print(f"  {time.time()-began:.0f}s {top[-70:]}")
+    shot(f"after{i}"); print("AFTER", task); show(40)
+    print("airplane", sh("settings get global airplane_mode_on").strip())
+print("STACKS", sh("am stack list")[:1200])
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3); shot("end"); show()
-print("=== app log"); log(r"mesa    \(|MesaSpike|MesaA11y|AndroidRuntime: |FATAL|DEBUG   ", 160, 330)
+print("=== app log"); log(r"[IWE]/mesa    \(|MesaA11y|AndroidRuntime: |FATAL EXC", 160, 330)
 print("=== engine"); print(open("engine.log").read()[-9000:]); print(open("worker.err").read()[-1500:] if os.path.exists("worker.err") else "no worker")
+print(open("engine.err").read()[-800:]); import signal; os.killpg(ENGINE.pid, signal.SIGKILL)
