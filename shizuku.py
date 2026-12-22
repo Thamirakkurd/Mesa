@@ -10,12 +10,12 @@ sh(f"mkdir -p {FILES}/shizuku; cp /data/local/tmp/rish.dex {FILES}/shizuku/rish_
 uid = own.split(":")[0]
 sh("mkdir -p /data/user_de/0/com.android.shell; echo '" + json.dumps(dict(version=2, packages=[dict(uid=int(uid), flags=2, packages=[P])])) + "' > /data/user_de/0/com.android.shell/shizuku.json; chown 2000:2000 /data/user_de/0/com.android.shell/shizuku.json; chmod 600 /data/user_de/0/com.android.shell/shizuku.json; restorecon /data/user_de/0/com.android.shell/shizuku.json")
 base = sh(f"pm path {SZ}").strip().replace("package:", "").rsplit("/", 1)[0]
-SHELL = "su 2000 runcon u:r:shell:s0 "
-print("id", sh(SHELL + "id")); print("start", sh(SHELL + f"{base}/lib/x86_64/libshizuku.so")[-600:])
-time.sleep(5); print("server", sh("ps -A -Z | grep -i shizuku"))
-import direct; direct.test(SHELL)
+adb("unroot"); time.sleep(4); adb("wait-for-device"); time.sleep(2); print("id", sh("id"), sh("su 0 id"))
+print("start", sh(f"{base}/lib/x86_64/libshizuku.so")[-600:])
+time.sleep(5); print("server", sh("ps -A | grep -i shizuku"))
+import direct; direct.test("")
 R = f"{FILES}/shizuku/rish"; sh(f"am start -W -n {P}/.MainActivity"); time.sleep(8)
-print("RISH", sh(f"ls -laZ {FILES}/shizuku; cat {R}"))
+print("RISH", sh(f"su 0 ls -laZ {FILES}/shizuku"))
 def rish(label, script):
     open("t.sh", "w").write(script.replace("$R", "sh " + R)); adb("push", "t.sh", "/data/local/tmp/t.sh"); a = time.time()
     out = sh(f"su {uid} sh /data/local/tmp/t.sh 2>&1", t=40); print(f"RISH {label} {time.time()-a:.1f}s", repr(out[-600:]))
@@ -36,13 +36,13 @@ for _ in range(5):
 shot("sheet"); show()
 def finished(): return adb("logcat", "-d", "-s", "mesa").count("assistant: task took")
 def why():
-    adb("root"); time.sleep(3); adb("wait-for-device"); time.sleep(1); pid = sh(f"pidof {P}").split()[0]
-    print("=== threads"); print(sh(f"cd /proc/{pid}/task; for t in *; do echo $t $(cat $t/comm) $(cat $t/wchan) $(cut -d' ' -f3 $t/stat); done"))
-    sh(f"rm -f /data/anr/*; kill -3 {pid}"); time.sleep(6); dump = sh("cat /data/anr/*")
+    pid = sh(f"pidof {P}").split()[0]
+    print("=== threads"); print(sh(f"su 0 sh -c 'for t in /proc/{pid}/task/*; do echo $t $(cat $t/comm) $(cat $t/wchan); done'"))
+    sh(f"su 0 sh -c 'rm -f /data/anr/*; kill -3 {pid}'"); time.sleep(6); dump = sh("su 0 sh -c 'cat /data/anr/*'")
     keep = [b for b in dump.split("\n\n") if re.search(r"tokio|\"main\"|mesa|Binder|WebView|daemon|JavaBridge", b.split("\n")[0]) and "at " in b]
     print("=== java stacks"); print("\n\n".join(b[:1500] for b in keep)[:30000])
     for c in sh(f"ps -A -o PID,PPID,ARGS | grep ' {pid} com.thamir.mesa'").split("\n"):
-        if c.strip(): c = c.split()[0]; print("STUCK", c, sh(f"cat /proc/{c}/wchan; echo; cat /proc/{c}/syscall; ls /proc/{c}/task; cat /proc/{c}/stack; debuggerd -b {c}")[:5000])
+        if c.strip(): c = c.split()[0]; print("STUCK", c, sh(f"su 0 sh -c 'cat /proc/{c}/wchan; echo; cat /proc/{c}/syscall; ls /proc/{c}/task; cat /proc/{c}/stack; debuggerd -b {c}'")[:5000])
     print("=== children"); print(sh("ps -A -o USER,PID,PPID,ETIME,ARGS | grep -E 'rish|app_process|mesa|uiautomator' | grep -v grep"))
 def front(): sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3)
 def run(tasks, tag, where=(400, 1020)):
