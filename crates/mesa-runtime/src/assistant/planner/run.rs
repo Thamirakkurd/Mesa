@@ -696,7 +696,7 @@ impl Run {
         if identical >= STREAK_STOP {
             let reason = match self.done_so_far().as_str() {
                 "" => "Stuck repeating the same action.".to_owned(),
-                done => format!("I do not know how to go on. {done}"),
+                done => format!("Stuck, not finished. {done}"),
             };
             return Some(End::Stopped(reason));
         }

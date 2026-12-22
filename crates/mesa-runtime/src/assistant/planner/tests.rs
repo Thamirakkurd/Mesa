@@ -462,7 +462,7 @@ async fn identical_turns_stop_as_stuck() {
     let (events, status) = run(AssistantMode::Act, &device, &model).await;
     assert!(events
         .iter()
-        .any(|e| matches!(e, PlannerEvent::Finished(r) if r.contains("stuck"))));
+        .any(|e| matches!(e, PlannerEvent::Finished(r) if r.contains("Stuck"))));
     assert_eq!(status.label, "Stopped");
 }
 
@@ -1171,7 +1171,8 @@ fn on_phone() -> PlannerState {
     })
 }
 
-/// One model call carries a task across several screens.
+/// One reply carries out a task across several screens. A second one says how it went,
+/// once the model has seen where it ended.
 #[tokio::test]
 async fn one_reply_can_cross_several_screens() {
     let mut focused = node(1, "EditText", "Search YouTube");
@@ -1186,6 +1187,7 @@ async fn one_reply_can_cross_several_screens() {
     ]);
     let model = MockModel::new([
         "open youtube\ntap @\"Search\"\ntype \"cats\"\nkey enter\ndone \"Here are cats.\"",
+        "done \"Here are cats.\"",
     ]);
     let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "find cats").await;
     assert_eq!(outcome.status().label, "Done", "{events:?}");
@@ -1193,7 +1195,7 @@ async fn one_reply_can_cross_several_screens() {
         *phone.executed.lock().unwrap(),
         ["open youtube", "tap 100 200", "type \"cats\"", "key ENTER"]
     );
-    assert_eq!(model.prompts.lock().unwrap().len(), 1);
+    assert_eq!(model.prompts.lock().unwrap().len(), 2);
     assert_eq!(phone.pictures.load(Ordering::SeqCst), 0, "no screenshots");
 }
 
@@ -1209,7 +1211,10 @@ async fn one_search_command_opens_types_and_submits() {
         ),
         ("com.google.android.youtube/.Search", vec![field]),
     ]);
-    let model = MockModel::new(["search \"cats\"\ndone \"Here are cats.\""]);
+    let model = MockModel::new([
+        "search \"cats\"\ndone \"Here are cats.\"",
+        "done \"Here are cats.\"",
+    ]);
     let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "find cats").await;
     assert_eq!(outcome.status().label, "Done", "{events:?}");
     assert_eq!(
@@ -1265,18 +1270,11 @@ async fn a_false_done_is_caught_by_the_switch() {
     let page = |checked| {
         let mut switch = node(1, "Switch", "Airplane mode");
         switch.checked = checked;
-        vec![switch]
+        ("com.android.settings/.Network", vec![switch])
     };
-    let phone = ScriptedPhone::new([
-        (
-            "com.android.settings/.Settings",
-            vec![node(1, "TextView", "Network")],
-        ),
-        ("com.android.settings/.Network", page(false)),
-        ("com.android.settings/.Network", page(true)),
-    ]);
+    let phone = ScriptedPhone::new([page(false), page(false), page(true)]);
     let model = MockModel::new([
-        "tap \"Network\"\ndone \"Airplane mode is now on.\"",
+        "scroll down\ndone \"Airplane mode is now on.\"",
         "tap \"Airplane mode\"\ndone \"Airplane mode is on.\"",
     ]);
     let task = "open settings and turn on airplane mode";
