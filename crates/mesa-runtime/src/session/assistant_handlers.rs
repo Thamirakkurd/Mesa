@@ -3260,7 +3260,6 @@ mod tests {
                 error: String::new(),
                 keeps_ready: true,
                 timing: String::new(),
-                timing: String::new(),
             })
             .await;
         assert_eq!(
@@ -3289,7 +3288,6 @@ mod tests {
                 label: "Ready".to_owned(),
                 error: String::new(),
                 keeps_ready: true,
-                timing: String::new(),
                 timing: String::new(),
             })
             .await;
