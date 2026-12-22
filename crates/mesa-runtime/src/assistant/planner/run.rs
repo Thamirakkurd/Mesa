@@ -47,7 +47,7 @@ pub async fn run_planner(
         actions: Vec::new(),
         feedback: String::new(),
         replayed: HashSet::new(),
-        turns: 0,
+        questions: 0,
         looking: Duration::ZERO,
     };
     state.current_goal.clone_from(&run.goal);
@@ -143,7 +143,8 @@ struct Run {
     feedback: String,
     /// Learned steps already used, so none runs twice in a task.
     replayed: HashSet<String>,
-    turns: u32,
+    /// How often the model was asked.
+    questions: u32,
     /// Time spent reading the screen.
     looking: Duration,
 }
@@ -157,9 +158,10 @@ impl Run {
             parts.push(format!("first step after {}", seconds(time)));
         }
         parts.push(format!("finished in {}", seconds(self.started.elapsed())));
-        parts.push(match self.turns {
+        parts.push(match self.questions {
+            0 => "no model needed".to_owned(),
             1 => "1 question to the model".to_owned(),
-            turns => format!("{turns} questions to the model"),
+            questions => format!("{questions} questions to the model"),
         });
         parts.push(format!(
             "reading the screen {} ms",
@@ -225,7 +227,6 @@ impl Run {
             }
         };
         let ((activity, elements), mut frame) = tokio::join!(controls, picture);
-        self.turns = turn;
         self.looking += began.elapsed();
         if ctx.cancel.is_cancelled() {
             return Turn::End(End::Paused);
@@ -301,6 +302,7 @@ impl Run {
         self.feedback.clear();
 
         let asked = Instant::now();
+        self.questions += 1;
         let retry = picture.clone();
         let early = match &picture {
             None => state.ahead.take_reply(&prompt.user),
