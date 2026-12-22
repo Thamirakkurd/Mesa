@@ -11,7 +11,7 @@ use mesa_proto::{
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::icons::{Icon, IconName, VOICE_SHAPE};
 use crate::ui::kit::parts::{Group, PageHead, Row, RowEnd, Segmented, SwitchRow};
 use crate::ui::kit::stack::use_page_stack;
 use crate::ui::shell::nav::{use_back_layer, Nav};
@@ -150,8 +150,6 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
             class: "sheet assistant-sheet",
             role: "dialog",
             aria_label: current.title(),
-            span { class: "sheet-edge e1" }
-            span { class: "sheet-edge e2" }
             div { class: "sheet-grab", div { class: "sheet-grabber" } }
             PageHead {
                 title: current.title().to_owned(),
@@ -284,11 +282,14 @@ fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     };
     rsx! {
         div { class: "assistant-controls", "data-mode": "{mode:?}",
+            span {
+                class: if running && state.status.label != "Listening" { "voice-shape busy" } else { "voice-shape" },
+                aria_hidden: "true",
+                span { dangerous_inner_html: VOICE_SHAPE }
+                Icon { name: IconName::Mic, size: 26 }
+            }
             div { class: "kit-row-text", role: "status",
                 strong {
-                    if running {
-                        span { class: "assistant-live-dot" }
-                    }
                     "{status}"
                 }
                 span { class: "assistant-caption",

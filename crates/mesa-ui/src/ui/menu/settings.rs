@@ -11,7 +11,9 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd, RowTone, Segmented, SwitchRow};
+use crate::ui::kit::parts::{
+    FieldLabel, Group, GroupNote, Row, RowEnd, RowTone, Segmented, StepRow, SwitchRow,
+};
 use crate::ui::menu::local_llm_card::LocalLlmCard;
 use crate::ui::menu::updates::UpdatesCard;
 use crate::ui::shell::nav::{MenuRoute, Nav, SettingsPage};
@@ -22,7 +24,7 @@ use crate::ui::shell::nav::{MenuRoute, Nav, SettingsPage};
 pub fn SettingsPageBody(app: Signal<AppModel>, page: SettingsPage) -> Element {
     let auto_commit = app.read().auto_commit_global;
     rsx! {
-        div { class: "page settings-sheet", style: "padding: 0;",
+        div { class: "page settings-sheet",
             match page {
                 SettingsPage::Appearance => rsx! { AppearancePanel { app } },
                 SettingsPage::Providers => rsx! { ProvidersPage { app } },
@@ -84,34 +86,76 @@ fn ApprovalsPanel(mut app: Signal<AppModel>) -> Element {
     }
 }
 
-/// Paper / Ink / System, then the motion switch.
+/// The landscapes to choose from, by the name mesa-scene.js knows them.
+const SCENES: [(&str, &str); 5] = [
+    ("wallpaper", "Phone"),
+    ("plum", "Plum"),
+    ("desert", "Desert"),
+    ("river", "River"),
+    ("night", "Night"),
+];
+
+/// Where the colours come from, light or dark, then blur and movement.
 #[component]
 fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
     let appearance = app.read().appearance;
-    let modes: Vec<(AppearanceMode, &'static str, bool)> = AppearanceMode::ALL
-        .into_iter()
-        .map(|mode| (mode, mode.label(), mode == appearance))
-        .collect();
+    let mut scene = use_signal(bridge::scene_choice);
+    let mut blur = use_signal(bridge::blur);
     let mut reduced = use_signal(|| bridge::pref("mesa.motion").as_deref() == Some("reduced"));
+    let modes = AppearanceMode::ALL;
     rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Theme" }
-            div { class: "pill-row",
-                for (mode, label, active) in modes {
-                    button {
-                        key: "{label}",
-                        class: if active { "level-pill on" } else { "level-pill" },
-                        r#type: "button",
-                        onclick: move |_| app.write().set_appearance(mode),
-                        "{label}"
+        FieldLabel { text: "Colours".to_owned() }
+        div { class: "scene-picks", role: "radiogroup", aria_label: "Colours",
+            for (name, label) in SCENES {
+                button {
+                    key: "{name}",
+                    class: if scene() == name { "scene-pick on" } else { "scene-pick" },
+                    r#type: "button",
+                    role: "radio",
+                    aria_checked: (scene() == name).to_string(),
+                    onclick: move |_| {
+                        bridge::set_scene(name);
+                        scene.set(name.to_owned());
+                    },
+                    span {
+                        class: "scene-pick-art",
+                        style: bridge::scene_tint(name),
+                        dangerous_inner_html: if name == "wallpaper" {
+                            bridge::scene_art(&bridge::scene_nearest(), "")
+                        } else {
+                            bridge::scene_art(name, "")
+                        },
                     }
+                    "{label}"
                 }
             }
         }
+        GroupNote { text: "“Phone” takes its colour from your wallpaper and changes with it.".to_owned() }
+        FieldLabel { text: "Brightness".to_owned() }
+        Segmented {
+            options: modes.iter().map(|mode| mode.label().to_owned()).collect::<Vec<_>>(),
+            selected: modes.iter().position(|mode| *mode == appearance).unwrap_or(0),
+            label: "Brightness".to_owned(),
+            on_select: move |index: usize| {
+                if let Some(mode) = modes.get(index) {
+                    app.write().set_appearance(*mode);
+                }
+            },
+        }
         Group {
             SwitchRow {
-                label: "Reduce motion".to_owned(),
-                sub: "Skip page slides, tilts and zooms".to_owned(),
+                label: "Blurred glass".to_owned(),
+                sub: "Panels show what is behind them, softly".to_owned(),
+                on: blur(),
+                on_toggle: move |_| {
+                    let value = !blur();
+                    blur.set(value);
+                    bridge::set_blur(value);
+                },
+            }
+            SwitchRow {
+                label: "Less movement".to_owned(),
+                sub: "Things appear without sliding or springing".to_owned(),
                 on: reduced(),
                 on_toggle: move |_| {
                     let value = !reduced();
@@ -209,138 +253,71 @@ fn ProvidersPage(app: Signal<AppModel>) -> Element {
     }
 }
 
-/// Global default for deterministic post-turn commits; projects may override.
+/// Commit after every turn, unless a project says otherwise.
 #[component]
 fn AutoCommitPanel(auto_commit: bool) -> Element {
     rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Auto-Commit After Turn" }
-            div { class: "pill-row",
-                button {
-                    class: if !auto_commit { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::SetAutoCommitGlobal {
-                        enabled: false,
-                    }),
-                    "Off"
-                }
-                button {
-                    class: if auto_commit { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::SetAutoCommitGlobal {
-                        enabled: true,
-                    }),
-                    "On"
-                }
+        Group {
+            SwitchRow {
+                label: "Commit after each turn".to_owned(),
+                sub: "A project can override this in Git. The message costs no model call.".to_owned(),
+                on: auto_commit,
+                on_toggle: move |_| bridge::send_body(ClientBody::SetAutoCommitGlobal {
+                    enabled: !auto_commit,
+                }),
             }
-            p { class: "menu-note", "Override in Git. Deterministic message, no extra model call." }
         }
     }
 }
 
-/// Assemble Quota Saver values from the panel's current primitives.
-fn quota_values(
-    cache_breakpoints: bool,
-    prune_images_keep_turns: u32,
-    tool_output_cap_bytes: u32,
-    digest_after_tool_turns: u32,
-    llm_commit_messages: bool,
-    max_tool_turns: u32,
-) -> QuotaSettings {
-    QuotaSettings {
-        cache_breakpoints,
-        prune_images_keep_turns,
-        tool_output_cap_bytes,
-        digest_after_tool_turns,
-        llm_commit_messages,
-        max_tool_turns,
-    }
+/// Change one of the quota settings and keep the others.
+fn change_quota(mut app: Signal<AppModel>, change: impl FnOnce(&mut QuotaSettings)) {
+    let mut settings = app.peek().quota_settings.clone();
+    change(&mut settings);
+    app.write().set_quota_settings(settings);
 }
 
-/// Quota Saver: prompt-cache breakpoints and tool-output compaction.
+/// Prompt-cache breakpoints and tool-output compaction.
 #[component]
 fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
+    const CAP: std::ops::RangeInclusive<u32> = 2048..=32_768;
     let settings = app.read().quota_settings.clone();
     let cache = settings.cache_breakpoints;
-    let prune = settings.prune_images_keep_turns;
+    let pictures = settings.prune_images_keep_turns;
     let cap = settings.tool_output_cap_bytes;
-    let digest = settings.digest_after_tool_turns;
-    let llm = settings.llm_commit_messages;
-    let max_tool_turns = settings.max_tool_turns;
-    let cap_down = cap.saturating_sub(1024).max(2048);
-    let cap_up = cap.saturating_add(1024).min(32_768);
     rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Quota Saver" }
-            p { class: "menu-note", "Prompt cache breakpoints" }
-            div { class: "pill-row",
-                button {
-                    class: if cache { "level-pill" } else { "level-pill on" },
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(quota_values(false, prune, cap, digest, llm, max_tool_turns))
-                    },
-                    "Off"
-                }
-                button {
-                    class: if cache { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(quota_values(true, prune, cap, digest, llm, max_tool_turns))
-                    },
-                    "On"
-                }
+        Group {
+            SwitchRow {
+                label: "Prompt cache".to_owned(),
+                sub: "Marks system, tools and the newest turn (Anthropic and gateway)".to_owned(),
+                on: cache,
+                on_toggle: move |_| change_quota(app, |quota| quota.cache_breakpoints = !cache),
             }
-            p { class: "menu-note",
-                "Marks system, tools and the newest turn (Anthropic/gateway)."
+            StepRow {
+                label: "Keep screenshots".to_owned(),
+                sub: "Newest turns that still show their pictures".to_owned(),
+                value: pictures,
+                can_decrease: pictures > 0,
+                can_increase: pictures < 10,
+                on_decrease: move |()| change_quota(app, |quota| {
+                    quota.prune_images_keep_turns = pictures.saturating_sub(1);
+                }),
+                on_increase: move |()| change_quota(app, |quota| {
+                    quota.prune_images_keep_turns = pictures.saturating_add(1).min(10);
+                }),
             }
-            p { class: "menu-note", "Keep recent screenshots (image turns)" }
-            div { class: "pill-row",
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(cache, prune.saturating_sub(1), cap, digest, llm, max_tool_turns),
-                        )
-                    },
-                    "-"
-                }
-                span { class: "status-badge", "{prune}" }
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(cache, prune.saturating_add(1).min(10), cap, digest, llm, max_tool_turns),
-                        )
-                    },
-                    "+"
-                }
-            }
-            p { class: "menu-note", "Tool output cap (bytes, 2048-32768)" }
-            div { class: "pill-row",
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(cache, prune, cap_down, digest, llm, max_tool_turns),
-                        )
-                    },
-                    "-"
-                }
-                span { class: "status-badge", "{cap} B" }
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(cache, prune, cap_up, digest, llm, max_tool_turns),
-                        )
-                    },
-                    "+"
-                }
+            StepRow {
+                label: "Tool output limit".to_owned(),
+                sub: "Bytes of each result, 2048 to 32768".to_owned(),
+                value: cap,
+                can_decrease: cap > *CAP.start(),
+                can_increase: cap < *CAP.end(),
+                on_decrease: move |()| change_quota(app, |quota| {
+                    quota.tool_output_cap_bytes = cap.saturating_sub(1024).max(*CAP.start());
+                }),
+                on_increase: move |()| change_quota(app, |quota| {
+                    quota.tool_output_cap_bytes = cap.saturating_add(1024).min(*CAP.end());
+                }),
             }
         }
     }
@@ -350,108 +327,45 @@ fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
 #[component]
 fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
     let settings = app.read().quota_settings.clone();
-    let cache = settings.cache_breakpoints;
-    let prune = settings.prune_images_keep_turns;
-    let cap = settings.tool_output_cap_bytes;
     let digest = settings.digest_after_tool_turns;
-    let llm = settings.llm_commit_messages;
-    let max_tool_turns = settings.max_tool_turns;
-    let digest_up = digest.saturating_add(1).min(20);
+    let written = settings.llm_commit_messages;
+    let turns = settings.max_tool_turns;
     rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Quota History & Commits" }
-            p { class: "menu-note", "Digest older tool results after (tool turns)" }
-            div { class: "pill-row",
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(cache, prune, cap, digest.saturating_sub(1), llm, max_tool_turns),
-                        )
-                    },
-                    "-"
-                }
-                span { class: "status-badge", "{digest}" }
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(cache, prune, cap, digest_up, llm, max_tool_turns),
-                        )
-                    },
-                    "+"
-                }
+        Group {
+            StepRow {
+                label: "Shorten old results".to_owned(),
+                sub: "After this many tool turns".to_owned(),
+                value: digest,
+                can_decrease: digest > 0,
+                can_increase: digest < 20,
+                on_decrease: move |()| change_quota(app, |quota| {
+                    quota.digest_after_tool_turns = digest.saturating_sub(1);
+                }),
+                on_increase: move |()| change_quota(app, |quota| {
+                    quota.digest_after_tool_turns = digest.saturating_add(1).min(20);
+                }),
             }
-            p { class: "menu-note", "Prompt-derived commit messages" }
-            div { class: "pill-row",
-                button {
-                    class: if llm { "level-pill" } else { "level-pill on" },
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(cache, prune, cap, digest, false, max_tool_turns),
-                        )
-                    },
-                    "Off"
-                }
-                button {
-                    class: if llm { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(cache, prune, cap, digest, true, max_tool_turns),
-                        )
-                    },
-                    "On"
-                }
+            StepRow {
+                label: "Tool loop limit".to_owned(),
+                sub: "10 to 100. The hard limit is ten times this, at least 1000 turns".to_owned(),
+                value: turns,
+                can_decrease: turns > 10,
+                can_increase: turns < 100,
+                on_decrease: move |()| change_quota(app, |quota| {
+                    quota.max_tool_turns = turns.saturating_sub(5).max(10);
+                }),
+                on_increase: move |()| change_quota(app, |quota| {
+                    quota.max_tool_turns = turns.saturating_add(5).min(100);
+                }),
             }
-            p { class: "menu-note",
-                "Off uses the deterministic stat-only commit message; zero extra model calls."
-            }
-            p { class: "menu-note", "Tool loop ceiling (scales the hard turn limit, 10-100)" }
-            div { class: "pill-row",
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(
-                                cache,
-                                prune,
-                                cap,
-                                digest,
-                                llm,
-                                (max_tool_turns.saturating_sub(5)).max(10)
-                            ),
-                        )
-                    },
-                    "-"
-                }
-                span { class: "status-badge", "{max_tool_turns}" }
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| {
-                        app.write().set_quota_settings(
-                            quota_values(
-                                cache,
-                                prune,
-                                cap,
-                                digest,
-                                llm,
-                                (max_tool_turns.saturating_add(5)).min(100)
-                            ),
-                        )
-                    },
-                    "+"
-                }
-            }
-            p { class: "menu-note",
-                "The limit is ten times this value (at least 1000 turns): a long task is never cut off, only a stuck model hits the wall."
+            SwitchRow {
+                label: "Written commit messages".to_owned(),
+                sub: "The model writes them from your prompt. Off costs no extra call".to_owned(),
+                on: written,
+                on_toggle: move |_| change_quota(app, |quota| quota.llm_commit_messages = !written),
             }
         }
+        GroupNote { text: "A long task is never cut off; only a stuck model reaches the limit.".to_owned() }
     }
 }
 
@@ -518,28 +432,15 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
             p { class: "menu-note",
                 "MCP tools run on the Android host through rish — never raw Binder inside PRoot."
             }
-            div { class: "pill-row",
-                button {
-                    class: if overlay_on { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
-                        enabled: true,
+            Group {
+                SwitchRow {
+                    label: "Show steps over other apps".to_owned(),
+                    sub: "A small floating pill. It hides during screenshots.".to_owned(),
+                    on: overlay_on,
+                    on_toggle: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
+                        enabled: !overlay_on,
                     }),
-                    "Pill On"
                 }
-                button {
-                    class: if !overlay_on { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
-                        enabled: false,
-                    }),
-                    "Pill Off"
-                }
-            }
-            p { class: "menu-note",
-                "Floating pill shows the live pilot step over other apps. \
-                 Android may ask for the draw-over permission; the pill hides \
-                 itself during screenshots and burst captures."
             }
         }
     }

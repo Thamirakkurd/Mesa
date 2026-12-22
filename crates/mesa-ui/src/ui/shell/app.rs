@@ -45,8 +45,9 @@ use crate::ui::shell::tab_bar::TabBar;
 use crate::ui::terminal::keybar::KeyBar;
 use crate::ui::terminal::terminal_view::TerminalView;
 
-/// Keep the outgoing tab until its 350 ms slide has settled.
-const LEAVE_MS: u32 = 380;
+/// While this lasts, the page that was left is still there and the new one arrives, row by
+/// row. Longer than the longest of these movements in `80-motion.css`.
+const LEAVE_MS: u32 = 900;
 
 /// Signal bundle carried through the coalescing loop into `apply_frame`.
 #[derive(Clone, Copy)]
@@ -100,6 +101,14 @@ pub fn App() -> Element {
         run_coalescing_loop(inbox.clone(), chat, stats, health, app, stream, overlay)
     });
 
+    // The very first page arrives like any other.
+    let mut first = use_signal(|| true);
+    use_hook(move || {
+        spawn(async move {
+            TimeoutFuture::new(LEAVE_MS).await;
+            first.set(false);
+        });
+    });
     // The tab just left stays on screen while the new one slides over it.
     let mut leaving = use_signal(|| None::<View>);
     let mut leave_gen = use_signal(|| 0u32);
@@ -138,17 +147,28 @@ pub fn App() -> Element {
             format!("{base} hidden")
         }
     };
-    // Something laid over the app: the page underneath sinks a little.
-    let covered = overlay() != Overlay::None || (nav.action)().is_some();
-    let app_class = if covered { "app covered" } else { "app" };
+    // The empty chat is the home page: it shows the landscape, every other page covers it.
+    let home = current == View::Chat && app.read().is_home();
+    let app_class = if home { "app home" } else { "app" };
+    let stage_class = if leaving_view.is_some() || first() {
+        "stage moving"
+    } else {
+        "stage"
+    };
+    // Changes when a chat opens, so that it can grow out of the card that was tapped.
+    let chat = if current == View::Chat && !home {
+        app.read().active_session_id.clone().unwrap_or_default()
+    } else {
+        String::new()
+    };
     let chat_class = pane(View::Chat, "chat-pane");
     let term_class = pane(View::Terminal, "term-pane");
     let files_class = pane(View::Files, "files-pane");
     let menu_class = pane(View::Menu, "menu-pane");
     rsx! {
-        div { class: "{app_class}",
+        div { class: "{app_class}", "data-chat": "{chat}",
             Header { app, files_search, overlay }
-            main { class: "stage",
+            main { class: "{stage_class}",
                 div { class: "{chat_class}",
                     ChatPane { app, stream, overlay }
                 }
@@ -171,8 +191,8 @@ pub fn App() -> Element {
     }
 }
 
-/// Bottom container: toasts, the composer or key bar, then the tab bar.
-/// It is the only element that owns the keyboard (IME) inset.
+/// Bottom container: toasts, then one floating panel with the composer or key bar above
+/// the tabs. It rides on the keyboard.
 #[component]
 fn Dock(app: Signal<AppModel>, overlay: Signal<Overlay>, current: View) -> Element {
     rsx! {
@@ -181,12 +201,14 @@ fn Dock(app: Signal<AppModel>, overlay: Signal<Overlay>, current: View) -> Eleme
                 PermissionToast { app }
                 NoticeToast { app, overlay }
             }
-            if current == View::Chat {
-                Composer { app, overlay }
-            } else if current == View::Terminal {
-                KeyBar {}
+            div { class: "dock-bar",
+                if current == View::Chat {
+                    Composer { app, overlay }
+                } else if current == View::Terminal {
+                    KeyBar {}
+                }
+                TabBar { app }
             }
-            TabBar { app }
         }
     }
 }

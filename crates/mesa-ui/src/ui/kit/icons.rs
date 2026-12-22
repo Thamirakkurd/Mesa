@@ -1,4 +1,4 @@
-//! Inline SVG icon set: 24 px viewBox, 1.6 px stroke, round caps, `currentColor`.
+//! Inline SVG icon set: 24 px viewBox, 2 px stroke, round caps, `currentColor`.
 //!
 //! Icons are static markup strings rendered through `dangerous_inner_html`
 //! (the same mechanism the Markdown renderer already uses), so nothing here
@@ -10,6 +10,10 @@
 //! restyles through its own CSS class and never through the icon.
 
 use dioxus::prelude::*;
+
+/// The assistant's own shape, a circle with nine soft corners, on a 100 by 100 field. The
+/// floating pill (`AssistantShape.kt`) draws the same one.
+pub const VOICE_SHAPE: &str = r#"<svg viewBox="0 0 100 100" aria-hidden="true"><path d="M95.0 50.0L94.0 53.8L91.4 57.3L88.6 60.3L86.8 63.4L86.2 66.9L86.4 71.0L86.2 75.3L84.5 78.9L81.2 81.2L77.0 82.2L72.9 82.7L69.6 83.9L66.9 86.2L64.4 89.5L61.4 92.6L57.8 94.3L53.8 94.0L50.0 92.1L46.5 89.8L43.2 88.5L39.7 88.6L35.6 89.5L31.3 90.0L27.5 89.0L24.7 86.2L23.0 82.2L21.7 78.3L20.0 75.1L17.3 72.9L13.6 71.0L10.0 68.7L7.7 65.4L7.4 61.4L8.6 57.3L10.2 53.5L10.9 50.0L10.2 46.5L8.6 42.7L7.4 38.6L7.7 34.6L10.0 31.3L13.6 29.0L17.3 27.1L20.0 24.9L21.7 21.7L23.0 17.8L24.7 13.8L27.5 11.0L31.3 10.0L35.6 10.5L39.7 11.4L43.2 11.5L46.5 10.2L50.0 7.9L53.8 6.0L57.8 5.7L61.4 7.4L64.4 10.5L66.9 13.8L69.6 16.1L72.9 17.3L77.0 17.8L81.2 18.8L84.5 21.1L86.2 24.7L86.4 29.0L86.2 33.1L86.8 36.6L88.6 39.7L91.4 42.7L94.0 46.2Z"/></svg>"#;
 
 /// Every icon the shell uses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,9 +55,15 @@ pub enum IconName {
     Download,
     Commit,
     Tag,
+    Chart,
+    Chip,
+    Drop,
 }
 
-const SVG_ATTRS: &str = r#"xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false""#;
+const CHART: &str = r#"<path d="M5 20v-8M12 20V4M19 20v-5"/>"#;
+const CHIP: &str = r#"<rect x="7" y="7" width="10" height="10" rx="2.5"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/>"#;
+const DROP: &str = r#"<path d="M12 3.5c3.600 4 6 7 6 10a6 6 0 0 1-12 0c0-3 2.400-6 6-10z"/><path d="M12 16.500a3 3 0 0 0 3-3"/>"#;
+const SVG_ATTRS: &str = r#"xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false""#;
 
 const MENU: &str = r#"<path d="M4 9h16M4 15h10"/>"#;
 const PLUS: &str = r#"<path d="M12 5v14M5 12h14"/>"#;
@@ -146,12 +156,18 @@ impl IconName {
             IconName::Download => DOWNLOAD,
             IconName::Commit => COMMIT,
             IconName::Tag => TAG,
+            IconName::Chart => CHART,
+            IconName::Chip => CHIP,
+            IconName::Drop => DROP,
         }
     }
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 37] = [
+    const ALL: [IconName; 40] = [
+        IconName::Chart,
+        IconName::Chip,
+        IconName::Drop,
         IconName::Menu,
         IconName::Plus,
         IconName::Mic,

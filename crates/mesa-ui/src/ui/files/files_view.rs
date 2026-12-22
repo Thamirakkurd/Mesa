@@ -12,7 +12,7 @@ use crate::format::format_size;
 use crate::model::AppModel;
 use crate::ui::files::code_view::CodeView;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::Chip;
+use crate::ui::kit::{Chip, Tile};
 use crate::ui::menu::menu_home::ProjectCard;
 use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
@@ -101,13 +101,13 @@ fn Directory(app: Signal<AppModel>, filter: Signal<String>, files_search: Signal
 fn ProjectChooser(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let projects = app.read().projects.clone();
     rsx! {
-        div { class: "choose-project",
+        div { class: "files-scroll choose-project",
             p { class: "section-label", "Choose a project" }
             if projects.is_empty() {
                 p { class: "empty-note", "Projects are folders Mesa can read, edit and run in." }
             }
             div { class: "choose-cards",
-                for (index, project) in projects.into_iter().enumerate() {
+                for project in projects {
                     {
                         let id = project.id.clone();
                         rsx! {
@@ -116,7 +116,6 @@ fn ProjectChooser(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elemen
                                 name: project.name.clone(),
                                 branch: project.default_branch.clone(),
                                 active: false,
-                                tone: index,
                                 on_open: move |_| app.read().switch_project(&id),
                                 on_long: move |_| {},
                             }
@@ -127,6 +126,7 @@ fn ProjectChooser(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elemen
                     class: "project-card project-new",
                     r#type: "button",
                     onclick: move |_| overlay.set(Overlay::NewProject),
+                    Icon { name: IconName::Plus, size: 26 }
                     span { "New project" }
                 }
             }
@@ -134,7 +134,7 @@ fn ProjectChooser(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elemen
     }
 }
 
-/// Breadcrumb chips, optional filter field and the unboxed file list.
+/// Breadcrumb chips, optional filter field and the file list.
 #[component]
 fn FilesBody(
     app: Signal<AppModel>,
@@ -148,47 +148,49 @@ fn FilesBody(
 ) -> Element {
     let last = crumbs.len().saturating_sub(1);
     rsx! {
-        div { class: "files-crumbs",
-            for (index, (label, target)) in crumbs.into_iter().enumerate() {
-                Chip {
-                    key: "crumb-{target}",
-                    label,
-                    on: index == last,
-                    on_tap: move |_| app.read().list_dir(&target),
+        div { class: "files-scroll",
+            div { class: "files-crumbs",
+                for (index, (label, target)) in crumbs.into_iter().enumerate() {
+                    Chip {
+                        key: "crumb-{target}",
+                        label,
+                        on: index == last,
+                        on_tap: move |_| app.read().list_dir(&target),
+                    }
                 }
             }
-        }
-        if show_filter {
-            input {
-                class: "search-field",
-                r#type: "text",
-                placeholder: "Filter by filename",
-                value: "{filter}",
-                oninput: move |event| filter.set(event.value()),
-            }
-        }
-        div { class: "file-list",
-            if loading {
-                p { class: "empty-note", "Loading…" }
-            } else if entries.is_empty() {
-                p {
-                    class: "empty-note",
-                    if needle.is_empty() { "This folder is empty." } else { "No matches." }
+            if show_filter {
+                input {
+                    class: "search-field",
+                    r#type: "text",
+                    placeholder: "Filter by filename",
+                    value: "{filter}",
+                    oninput: move |event| filter.set(event.value()),
                 }
             }
-            for entry in entries {
-                FileRow { entry, app }
+            div { class: "file-list",
+                if loading {
+                    p { class: "empty-note", "Loading…" }
+                } else if entries.is_empty() {
+                    p {
+                        class: "empty-note",
+                        if needle.is_empty() { "This folder is empty." } else { "No matches." }
+                    }
+                }
+                for entry in entries {
+                    FileRow { entry, app }
+                }
             }
-        }
-        if truncated {
-            p { class: "empty-note", "Listing capped at 2000 entries." }
+            if truncated {
+                p { class: "empty-note", "Listing capped at 2000 entries." }
+            }
         }
     }
 }
 
 /// `(label, target_rel)` crumbs from the root to the current directory.
 fn breadcrumb(rel: &str) -> Vec<(String, String)> {
-    let mut crumbs = vec![("⌂".to_owned(), String::new())];
+    let mut crumbs = vec![("All files".to_owned(), String::new())];
     let mut prefix = String::new();
     for segment in rel.split('/').filter(|part| !part.is_empty()) {
         if !prefix.is_empty() {
@@ -239,6 +241,7 @@ fn FileRow(entry: FileEntry, app: Signal<AppModel>) -> Element {
                     app.write().open_file(&path);
                 }
             },
+            Tile { icon: if is_dir { IconName::Folder } else { IconName::File }, square: !is_dir }
             span { class: "list-text",
                 span { class: "list-title", "{entry.name}" }
             }

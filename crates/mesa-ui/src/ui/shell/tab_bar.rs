@@ -1,6 +1,6 @@
 //! Floating four-icon tab bar: Chat · Files · Terminal · Menu.
 //!
-//! A single pill slides behind the active icon (CSS keyed off
+//! A single pill slides behind the open tab, which also shows its name (CSS keyed off
 //! `data-active`). Long-pressing Chat opens the recent-sessions popover.
 
 use dioxus::prelude::*;
@@ -62,6 +62,7 @@ pub fn TabBar(app: Signal<AppModel>) -> Element {
                 app,
                 target: View::Chat,
                 icon: IconName::Chat,
+                name: "Chat",
                 label: "Chat".to_owned(),
                 dot: chat_dot.to_owned(),
             }
@@ -69,6 +70,7 @@ pub fn TabBar(app: Signal<AppModel>) -> Element {
                 app,
                 target: View::Files,
                 icon: IconName::Folder,
+                name: "Files",
                 label: "Files".to_owned(),
                 dot: String::new(),
             }
@@ -76,6 +78,7 @@ pub fn TabBar(app: Signal<AppModel>) -> Element {
                 app,
                 target: View::Terminal,
                 icon: IconName::Terminal,
+                name: "Terminal",
                 label: "Terminal".to_owned(),
                 dot: String::new(),
             }
@@ -83,6 +86,7 @@ pub fn TabBar(app: Signal<AppModel>) -> Element {
                 app,
                 target: View::Menu,
                 icon: IconName::Menu,
+                name: "Menu",
                 label: if review_action {
                     "Menu, assistant action waiting".to_owned()
                 } else {
@@ -100,6 +104,7 @@ fn TabItem(
     app: Signal<AppModel>,
     target: View,
     icon: IconName,
+    name: &'static str,
     label: String,
     dot: String,
 ) -> Element {
@@ -126,7 +131,8 @@ fn TabItem(
                     popup.set(Popup::Sessions);
                 }
             },
-            Icon { name: icon, size: 26 }
+            Icon { name: icon, size: 24 }
+            span { class: "tab-label", aria_hidden: "true", "{name}" }
             if !dot.is_empty() {
                 span { class: "tab-dot {dot}" }
             }

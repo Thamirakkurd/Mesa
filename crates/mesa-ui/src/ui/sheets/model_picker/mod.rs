@@ -109,8 +109,6 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
     rsx! {
         div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
         section { class: "sheet model-sheet", role: "dialog", aria_label: "{title}",
-            span { class: "sheet-edge e1" }
-            span { class: "sheet-edge e2" }
             div { class: "sheet-grab", div { class: "sheet-grabber" } }
             PageHead {
                 title: title.clone(),

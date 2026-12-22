@@ -30,7 +30,7 @@
   color: var(--on-p);
 }
 
-.voice-shape > svg {
+.voice-shape > span:first-child > svg {
   position: absolute;
   inset: -3px;
   width: 66px;
@@ -41,7 +41,7 @@
   animation: spin 24s linear infinite;
 }
 
-.voice-shape.busy > svg {
+.voice-shape.busy > span:first-child > svg {
   animation-duration: 5s;
 }
 

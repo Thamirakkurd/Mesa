@@ -7,7 +7,7 @@ use mesa_proto::{ClientBody, SessionSummary};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::sheet::{SheetFrame, SheetSize};
-use crate::ui::kit::{ActionRow, ActionSheet, Band, ListRow, PopAnchor, PopGap, Popover, Tone};
+use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, PopGap, Popover};
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -70,9 +70,6 @@ fn SessionsPopover(app: Signal<AppModel>) -> Element {
     rsx! {
         Popover {
             anchor: PopAnchor::TopLeft,
-            tone: Tone::Sky,
-            back: Tone::Sage,
-            band: Band::Dots,
             title,
             on_close: move |_| close_popup(nav),
             for session in rows {
@@ -126,9 +123,6 @@ fn ProjectsPopover(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
     rsx! {
         Popover {
             anchor: PopAnchor::TopLeft,
-            tone: Tone::Sage,
-            back: Tone::Butter,
-            band: Band::Lines,
             title: "Projects".to_owned(),
             on_close: move |_| close_popup(nav),
             for (id, name) in rows {
@@ -176,9 +170,6 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
     rsx! {
         Popover {
             anchor: PopAnchor::TopRight,
-            tone: Tone::Lilac,
-            back: Tone::Sage,
-            band: Band::Dots,
             title: "Files".to_owned(),
             on_close: move |_| close_popup(nav),
             ActionRow {
@@ -239,9 +230,6 @@ fn TerminalMenu() -> Element {
     rsx! {
         Popover {
             anchor: PopAnchor::TopRight,
-            tone: Tone::Sage,
-            back: Tone::Clay,
-            band: Band::Stripes,
             title: "Terminal".to_owned(),
             on_close: move |_| close_popup(nav),
             ActionRow {
@@ -276,9 +264,6 @@ fn ChatMenu(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     rsx! {
         Popover {
             anchor: PopAnchor::TopRight,
-            tone: Tone::Clay,
-            back: Tone::Sky,
-            band: Band::Stripes,
             title: "This chat".to_owned(),
             on_close: move |_| close_popup(nav),
             ActionRow {

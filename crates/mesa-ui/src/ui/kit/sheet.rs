@@ -50,8 +50,6 @@ pub fn SheetFrame(
             onclick: move |_| on_close.call(()),
         }
         section { class: "{class}",
-            span { class: "sheet-edge e1" }
-            span { class: "sheet-edge e2" }
             div { class: "sheet-grab",
                 div { class: "sheet-grabber" }
             }
