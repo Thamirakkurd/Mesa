@@ -248,6 +248,8 @@ impl AssistantUiState {
 
 #[cfg(test)]
 mod tests {
+    use mesa_proto::AssistantMode;
+
     use super::*;
 
     fn confirm(id: &str) -> AssistantConfirmPrompt {

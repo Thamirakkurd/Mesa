@@ -151,7 +151,7 @@ impl IconName {
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 46] = [
+    const ALL: [IconName; 37] = [
         IconName::Menu,
         IconName::Plus,
         IconName::Mic,
