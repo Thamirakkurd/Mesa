@@ -63,8 +63,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     private val main = Handler(Looper.getMainLooper())
     private val manager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val glass = Glass()
-    private val seat = Holder(isSeat = true)
-    private val stage = Holder(isSeat = false)
+    private val seat = Holder()
+    private val stage = Holder()
     private var dialog: Dialog? = null
     private var stand = Stand.SEATED
 
@@ -121,7 +121,13 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val place = RectF()
         pillPlace(place)
         place.roundOut(seatPlace)
-        val made = Dialog(ctx, R.style.Theme_Mesa_Dock)
+        val made = object : Dialog(ctx, R.style.Theme_Mesa_Dock) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked != MotionEvent.ACTION_OUTSIDE) return super.dispatchTouchEvent(event)
+                if (open && stand == Stand.SEATED) host.makeSmall()
+                return true
+            }
+        }
         val window = made.window ?: return false
         window.addFlags(FLAGS or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -484,7 +490,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
     /** One window's side of it: it holds the glass or nothing, and passes on every finger. */
     @SuppressLint("ViewConstructor")
-    private inner class Holder(private val isSeat: Boolean) : FrameLayout(ctx) {
+    private inner class Holder : FrameLayout(ctx) {
         /** Keep the picture that is on the screen, whatever happens to the contents. */
         var frozen = false
         private val at = IntArray(2)
@@ -511,10 +517,6 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                if (isSeat && open && stand == Stand.SEATED) host.makeSmall()
-                return false
-            }
             glass.finger(event)
             return true
         }
@@ -997,7 +999,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         private fun drag(dx: Float, dy: Float) {
             when (pull) {
                 // Down it comes along. Up it only gives a little.
-                Pull.PANEL -> set(RectF(from).apply { offset(0f, if (dy > 0) dy else dy * 0.18f) })
+                Pull.PANEL -> set(RectF(from).apply { offset(0f, if (dy > 0) dy else max(dy * 0.18f, -ctx.dp(40f))) })
                 Pull.PILL -> set(RectF(from).apply { offset(dx, dy) })
                 Pull.OPENING, Pull.NONE -> return
             }
