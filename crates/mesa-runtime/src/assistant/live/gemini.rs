@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::audio;
-use super::protocol::{Address, Brief, LiveEvent, Protocol, Speaker, ToolCall};
+use super::protocol::{is_temporary, Address, Brief, LiveEvent, Protocol, Speaker, ToolCall};
 use super::tools;
 
 const URL: &str = "wss://generativelanguage.googleapis.com/v1beta/interactions/live";
@@ -179,12 +179,17 @@ impl Protocol for Gemini {
             "interaction.requires_reconnection" => LiveEvent::Moving,
             "error" => {
                 let error = &message["error"];
-                let reason = error["message"].as_str().unwrap_or("Gemini Live error");
-                if self.interaction.is_some() && error["code"].to_string().contains("not_found") {
+                let reason = string(error, "message");
+                let code = error["code"].to_string();
+                if self.interaction.is_none() && !is_temporary(&code) {
+                    // It would say the same again.
+                    return vec![LiveEvent::Refused(format!("Gemini: {reason}"))];
+                }
+                if code.contains("not_found") {
                     // The old conversation is gone. The next connection starts a new one.
                     self.interaction = None;
                 }
-                LiveEvent::Error(reason.to_owned())
+                LiveEvent::Error(reason)
             }
             _ => return Vec::new(),
         };
@@ -212,6 +217,23 @@ mod tests {
 
     fn read(gemini: &mut Gemini, message: Value) -> Vec<LiveEvent> {
         gemini.read(&message, &mut Vec::new())
+    }
+
+    #[test]
+    fn a_wrong_key_ends_it_at_once_and_a_busy_service_does_not() {
+        let mut gemini = Gemini::new("k", false);
+        let error = |code: &str| {
+            json!({"event_type": "error", "error": {"code": code,
+                "message": "API key not valid."}})
+        };
+        assert_eq!(
+            read(&mut gemini, error("invalid_request")),
+            [LiveEvent::Refused("Gemini: API key not valid.".to_owned())]
+        );
+        assert!(matches!(
+            read(&mut gemini, error("unavailable"))[..],
+            [LiveEvent::Error(_)]
+        ));
     }
 
     fn brief() -> Brief {

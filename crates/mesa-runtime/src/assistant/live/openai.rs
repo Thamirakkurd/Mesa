@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::audio::{self, MIC_RATE, SPEAKER_RATE};
-use super::protocol::{Address, Brief, LiveEvent, Protocol, Speaker, ToolCall};
+use super::protocol::{is_temporary, Address, Brief, LiveEvent, Protocol, Speaker, ToolCall};
 use super::tools;
 
 const URL: &str = "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1";
+/// What writes down the user's words, best first. Without any, the voice still works.
+const LISTENERS: [&str; 2] = ["gpt-live-transcribe", "gpt-4o-mini-transcribe"];
 
 /// The spoken answer that is playing, to tell the service how much was heard.
 struct Playing {
@@ -25,8 +27,8 @@ struct Playing {
 pub struct OpenAi {
     key: String,
     brief: Brief,
-    /// The full settings were refused once, so only the needed ones are sent.
-    basic: bool,
+    /// How many of [`LISTENERS`] the service refused.
+    refused: usize,
     ready: bool,
     answering: bool,
     /// Something new was added while an answer was in progress.
@@ -44,7 +46,7 @@ impl OpenAi {
         Self {
             key: key.to_owned(),
             brief: Brief::default(),
-            basic: false,
+            refused: 0,
             ready: false,
             answering: false,
             answer_again: false,
@@ -66,8 +68,8 @@ impl OpenAi {
                 "interrupt_response": true,
             },
         });
-        if !self.basic {
-            input["transcription"] = json!({"model": "gpt-4o-mini-transcribe"});
+        if let Some(listener) = LISTENERS.get(self.refused) {
+            input["transcription"] = json!({"model": listener});
         }
         json!({
             "type": "session.update",
@@ -133,6 +135,23 @@ impl OpenAi {
     }
 }
 
+/// What an error means for the conversation.
+fn problem(error: &Value, ready: bool) -> LiveEvent {
+    let code = error["code"].as_str().or(error["type"].as_str());
+    let code = code.unwrap_or_default();
+    let reason = error["message"].as_str().unwrap_or("unknown error");
+    if code == "insufficient_quota" {
+        return LiveEvent::Refused(format!(
+            "OpenAI: this key has no API credit. A ChatGPT plan does not include it. ({reason})"
+        ));
+    }
+    if ready || is_temporary(code) {
+        LiveEvent::Error(reason.to_owned())
+    } else {
+        LiveEvent::Refused(format!("OpenAI: {reason}"))
+    }
+}
+
 fn id(message: &Value) -> String {
     message["item_id"].as_str().unwrap_or_default().to_owned()
 }
@@ -150,9 +169,9 @@ impl Protocol for OpenAi {
     }
 
     fn open(&mut self, brief: &Brief) -> Vec<Value> {
-        let (key, basic, count) = (std::mem::take(&mut self.key), self.basic, self.count);
+        let (key, refused, count) = (std::mem::take(&mut self.key), self.refused, self.count);
         *self = Self {
-            basic,
+            refused,
             count,
             brief: brief.clone(),
             ..Self::new(&key)
@@ -261,21 +280,20 @@ impl Protocol for OpenAi {
                     out.extend(self.answer());
                     return Vec::new();
                 }
-                let failed = &message["response"]["status_details"]["error"]["message"];
-                match failed.as_str() {
-                    Some(reason) => LiveEvent::Error(reason.to_owned()),
-                    None => LiveEvent::TurnDone,
+                match &message["response"]["status_details"]["error"] {
+                    Value::Null => LiveEvent::TurnDone,
+                    error => problem(error, self.ready),
                 }
             }
             "error" => {
-                if !self.ready && !self.basic {
-                    // A setting this model does not know. Try with fewer.
-                    self.basic = true;
+                let error = &message["error"];
+                let about = error["param"].as_str().unwrap_or_default();
+                if about.contains("transcription") && self.refused < LISTENERS.len() {
+                    self.refused += 1;
                     out.push(self.settings());
                     return Vec::new();
                 }
-                let reason = message["error"]["message"].as_str();
-                LiveEvent::Error(reason.unwrap_or("OpenAI Realtime error").to_owned())
+                problem(error, self.ready)
             }
             _ => return Vec::new(),
         };
@@ -336,13 +354,47 @@ mod tests {
         let input = &first[0]["session"]["audio"]["input"];
         assert!(input["transcription"].is_object());
         assert_eq!(first[0]["session"]["type"], "realtime");
-        let error = json!({"type": "error", "error": {"message": "unknown parameter"}});
+        let error = json!({"type": "error", "error": {"message": "unknown model",
+            "param": "session.audio.input.transcription.model"}});
         let mut out = Vec::new();
-        assert!(openai.read(&error, &mut out).is_empty());
-        assert!(out[0]["session"]["audio"]["input"]["transcription"].is_null());
-        out.clear();
-        let second = openai.read(&error, &mut out);
-        assert_eq!(second, [LiveEvent::Error("unknown parameter".to_owned())]);
+        for listener in [json!({"model": LISTENERS[1]}), Value::Null] {
+            assert!(openai.read(&error, &mut out).is_empty());
+            let sent = out.pop().expect("new settings");
+            assert_eq!(sent["session"]["audio"]["input"]["transcription"], listener);
+        }
+        let last = openai.read(&error, &mut out);
+        assert_eq!(
+            last,
+            [LiveEvent::Refused("OpenAI: unknown model".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_wrong_key_or_missing_credit_ends_it_with_the_reason() {
+        // What the service really sends for a wrong key, after connecting.
+        let error = |code: &str| {
+            json!({"type": "error", "error": {"type": "invalid_request_error",
+                "code": code, "message": "Incorrect API key provided.", "param": null}})
+        };
+        let mut openai = OpenAi::new("k");
+        openai.open(&Brief::default());
+        let mut out = Vec::new();
+        assert_eq!(
+            openai.read(&error("invalid_api_key"), &mut out),
+            [LiveEvent::Refused(
+                "OpenAI: Incorrect API key provided.".to_owned()
+            )]
+        );
+        assert!(out.is_empty(), "no other settings are tried");
+        let mut openai = ready();
+        assert!(matches!(
+            &openai.read(&error("insufficient_quota"), &mut out)[..],
+            [LiveEvent::Refused(reason)] if reason.contains("no API credit")
+        ));
+        assert!(matches!(
+            openai.read(&error("server_error"), &mut out)[..],
+            [LiveEvent::Error(_)]
+        ));
     }
 
     #[test]

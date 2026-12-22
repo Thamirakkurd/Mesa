@@ -288,6 +288,10 @@ impl Talk {
                                 }
                             }
                             LiveEvent::Moving => moving = true,
+                            LiveEvent::Refused(reason) => {
+                                self.note_error(reason);
+                                return End::Refused;
+                            }
                             event => {
                                 if self.on_event(event, out).await {
                                     return End::Stopped;
@@ -341,7 +345,7 @@ impl Talk {
     /// Returns true when the conversation is over.
     async fn on_event(&mut self, event: LiveEvent, out: &mpsc::Sender<Value>) -> bool {
         match event {
-            LiveEvent::Ready | LiveEvent::Moving => {}
+            LiveEvent::Ready | LiveEvent::Moving | LiveEvent::Refused(_) => {}
             LiveEvent::Audio(pcm) => self.host.play(pcm),
             LiveEvent::Interrupted => self.host.hush(),
             LiveEvent::Speaking => self.show_screen(out).await,

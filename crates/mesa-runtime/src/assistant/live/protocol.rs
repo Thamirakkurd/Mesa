@@ -43,6 +43,22 @@ pub enum LiveEvent {
     /// The service asks to connect again soon. The conversation goes on.
     Moving,
     Error(String),
+    /// Trying again cannot help, for example with a wrong key or without credit.
+    Refused(String),
+}
+
+/// Whether an error code means that the service itself has a problem that may pass.
+pub fn is_temporary(code: &str) -> bool {
+    [
+        "server",
+        "internal",
+        "unavailable",
+        "overloaded",
+        "deadline",
+        "timeout",
+    ]
+    .iter()
+    .any(|sign| code.to_lowercase().contains(sign))
 }
 
 /// Where and how to connect.
