@@ -1490,11 +1490,11 @@ async fn an_answer_further_down_the_page_is_found() {
 #[tokio::test]
 async fn the_search_for_a_row_ends_with_the_list() {
     let phone = ScriptedPhone::new([list_page(&["Network", "Sound"])]);
-    let model = MockModel::new(["tap \"Location\"", "say \"There is none.\""]);
-    let (_, _) = run_on(&phone, &model, &mut PlannerState::new(), "open location").await;
+    let model = MockModel::new(["tap \"Printer\"", "say \"There is none.\""]);
+    let (_, _) = run_on(&phone, &model, &mut PlannerState::new(), "open printer").await;
     assert_eq!(phone.executed.lock().unwrap().len(), 1);
     let prompts = model.prompts.lock().unwrap();
-    assert!(prompts[1].contains("Could not find \"Location\""));
+    assert!(prompts[1].contains("Could not find \"Printer\""));
 }
 
 /// A small model opened the timer, did not notice, and went on to the stopwatch.
