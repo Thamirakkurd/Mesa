@@ -101,7 +101,9 @@ pub async fn take_over(pilot: &Arc<PilotService>, display: u32) -> Result<(), St
     if tasks.is_empty() {
         return Err("there is nothing open on the background display".to_owned());
     }
-    for task in tasks {
+    // The list starts with the app in front. Each move puts an app on top, so that one
+    // goes last.
+    for task in tasks.into_iter().rev() {
         run(format!("am display move-stack {task} 0")).await?;
     }
     Ok(())

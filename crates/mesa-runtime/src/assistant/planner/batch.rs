@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
 use mesa_core::assistant::compact::SwitchCheck;
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
+use mesa_core::assistant::intents::settings_page;
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
 use mesa_core::assistant::{compact, memory, som, ActionEdge, ElementNode};
 use mesa_proto::AssistantMode;
@@ -387,53 +388,6 @@ impl Batch {
         }
     }
 
-    /// Whether the open app is one whose own search finds every page of it. Only the
-    /// settings are, and searching there changes nothing.
-    async fn can_look_up(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) -> bool {
-        const MAX_LOOKUPS: u8 = 2;
-        // Where the page never had a search, scrolling back up will not show one.
-        if ctx.mode != AssistantMode::Act
-            || self.page.search().is_none()
-            || state.lookups >= MAX_LOOKUPS
-            || compact::app_name(state.grounder.last_activity()) != "settings"
-        {
-            return false;
-        }
-        state.lookups += 1;
-        // The search may have scrolled away at the top of the list.
-        for _ in 0..MAX_FIND_SCROLLS {
-            if state.compact(ctx).search().is_some() {
-                return true;
-            }
-            if !self.scroll_list(ctx, state, Way::Up).await {
-                break;
-            }
-        }
-        state.compact(ctx).search().is_some()
-    }
-
-    /// Settings keep most switches a few pages deep. Search for one that is not here.
-    async fn look_up(
-        &mut self,
-        ctx: &PlannerContext<'_>,
-        state: &mut PlannerState,
-        label: String,
-        on_event: Sink<'_>,
-    ) -> Option<TurnResult> {
-        if let Some(end) = self.search(ctx, state, label.clone(), on_event).await {
-            return Some(end);
-        }
-        let found = match self.find(ctx, state, &label).await {
-            Ok(found) => found,
-            Err(reason) => return Some(self.replan(reason, on_event)),
-        };
-        let index = found.index;
-        let tap = AssistantCmd::TapElement { index };
-        let end = self.act(ctx, state, tap, Some(found), on_event).await;
-        // The model has not seen the page this leads to.
-        Some(end.unwrap_or_else(|| self.finish()))
-    }
-
     async fn type_into(
         &mut self,
         ctx: &PlannerContext<'_>,
@@ -610,17 +564,21 @@ impl Batch {
             None => match self.target(ctx, state, &cmd).await {
                 Ok(target) => target,
                 Err(reason) => {
-                    if let AssistantCmd::TapTarget { target } = cmd {
-                        if self.can_look_up(ctx, state).await {
-                            return Box::pin(self.look_up(ctx, state, target, on_event)).await;
-                        }
-                    }
-                    return Some(self.replan(reason, on_event));
+                    let Some(page) = self.page_of(state, &cmd) else {
+                        return Some(self.replan(reason, on_event));
+                    };
+                    let end = Box::pin(self.act(ctx, state, page, None, on_event)).await;
+                    // The model has not seen the page this leads to.
+                    return Some(end.unwrap_or_else(|| self.finish()));
                 }
             },
         };
-        if let Some(control) = &target {
-            if taps(&cmd) && compact::would_undo(&self.task, control) {
+        if let Some(control) = target.as_ref().filter(|_| taps(&cmd)) {
+            if state.on_phone() && compact::strays_to_account(&self.task, control) {
+                let reason = "The task does not ask for an account. Do not sign in.".to_owned();
+                return Some(self.replan(reason, on_event));
+            }
+            if compact::would_undo(&self.task, control) {
                 self.done.push(match compact::is_switch(&control.role) {
                     true => format!("{} is already set.", label(control)),
                     false => format!("{:?} would undo it.", label(control)),
@@ -712,6 +670,22 @@ impl Batch {
         }
     }
 
+    /// Settings keep most switches a few pages deep. When the model names one that the
+    /// user asked for and Android can open its page, that is the way there.
+    fn page_of(&self, state: &mut PlannerState, cmd: &AssistantCmd) -> Option<AssistantCmd> {
+        let AssistantCmd::TapTarget { target } = cmd else {
+            return None;
+        };
+        let in_settings = compact::app_name(state.grounder.last_activity()) == "settings";
+        if !in_settings || !compact::mentions(&self.task, target) || state.jumped {
+            return None;
+        }
+        settings_page(target)?;
+        state.jumped = true;
+        let target = target.clone();
+        Some(AssistantCmd::Open { target })
+    }
+
     /// The control a step is about, checked against the screen as it is now.
     async fn target(
         &mut self,
@@ -773,7 +747,14 @@ impl Batch {
     ) -> Result<ElementNode, String> {
         let deadline = Instant::now() + FIND_TIMEOUT;
         loop {
-            if self.moved {
+            // What was typed into a search is on the screen before its results are.
+            let typed = state
+                .grounder
+                .elements()
+                .iter()
+                .any(|el| is_typed(el, label));
+            let loading = self.moved || typed;
+            if loading {
                 self.refresh(ctx, state).await;
             }
             if let Some(found) = self.meant_switch(ctx, state, label) {
@@ -782,7 +763,7 @@ impl Batch {
             if let Some(found) = visible(ctx, state, label) {
                 return Ok(found);
             }
-            if !self.moved || Instant::now() >= deadline || ctx.cancel.is_cancelled() {
+            if !loading || Instant::now() >= deadline || ctx.cancel.is_cancelled() {
                 break;
             }
             tokio::time::sleep(FIND_PAUSE).await;
@@ -819,10 +800,9 @@ impl Batch {
         state: &mut PlannerState,
         label: &str,
     ) -> Option<ElementNode> {
-        for _ in 0..MAX_FIND_SCROLLS {
-            if !self.scroll_list(ctx, state, Way::Down).await {
-                return None;
-            }
+        let mut scrolled = 0;
+        while scrolled < MAX_FIND_SCROLLS && self.scroll_list(ctx, state, Way::Down).await {
+            scrolled += 1;
             if let Some(mut found) = visible(ctx, state, label) {
                 // The list may still be gliding: press the row where it comes to rest.
                 for _ in 0..MAX_GLIDE_READS {
@@ -836,6 +816,10 @@ impl Batch {
                 }
                 return Some(found);
             }
+        }
+        // Leave the page as the model knows it.
+        while scrolled > 0 && self.scroll_list(ctx, state, Way::Up).await {
+            scrolled -= 1;
         }
         None
     }
@@ -954,6 +938,12 @@ fn visible(ctx: &PlannerContext<'_>, state: &PlannerState, label: &str) -> Optio
     // Models are shown names, so an exact one always wins.
     named(ctx, state, |screen| screen.find(label).cloned())
         .or_else(|| match_confident(label, state.grounder.elements()))
+        .filter(|found| !is_typed(found, label))
+}
+
+/// Whether this is the box in which the label was just typed. A result is meant.
+fn is_typed(element: &ElementNode, label: &str) -> bool {
+    element.is_text_input() && element.focused && element.text.eq_ignore_ascii_case(label.trim())
 }
 
 /// The list that fills most of the page.

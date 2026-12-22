@@ -1620,47 +1620,82 @@ async fn an_offer_to_undo_the_task_ends_it() {
     assert_eq!(*phone.executed.lock().unwrap(), ["tap 100 100"]);
 }
 
-/// The settings hide most switches a few pages deep, but their search finds them.
+/// The settings hide most switches a few pages deep, but Android can open those pages.
 #[tokio::test]
-async fn a_setting_that_is_not_on_the_page_is_searched_for() {
+async fn a_setting_that_is_not_on_the_page_is_opened() {
     let app = "com.android.settings/.Settings";
-    let start = vec![
-        node(1, "Button", "Search Settings"),
-        node(2, "Button", "System"),
-    ];
-    let mut results = vec![node(1, "EditText", "Search")];
-    let empty = results.clone();
-    (results[0].text, results[0].focused) = ("Airplane mode".to_owned(), true);
-    results.push(node(2, "Button", "Airplane mode, Network & internet"));
     let page = |on| {
         let mut switch = node(3, "Switch", "Airplane mode");
         switch.checked = on;
         (app, vec![switch])
     };
-    let phone = ScriptedPhone::new([
-        (app, start),
-        (app, empty.clone()),
-        (app, empty),
-        (app, results.clone()),
-        (app, results),
-        page(false),
-        page(true),
-    ]);
+    let start = || (app, vec![node(2, "Button", "System")]);
+    let phone = ScriptedPhone::new([start(), page(false), page(true)]);
     let model = MockModel::new(["tap \"Airplane mode\"", "tap \"Airplane mode\""]);
     let task = "turn on airplane mode";
     let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
     assert_eq!(outcome.status().label, "Done", "{events:?}");
-    assert_eq!(
-        *phone.executed.lock().unwrap(),
-        [
-            "tap 100 100",
-            "tap 100 100",
-            "type \"Airplane mode\"",
-            "key ENTER",
-            "tap 100 200",
-            "tap 100 300"
+    let steps = phone.executed.lock().unwrap().clone();
+    assert_eq!(steps, ["open Airplane mode", "tap 100 300"]);
+
+    // Nobody asked for airplane mode here.
+    let phone = ScriptedPhone::new([start()]);
+    let model = MockModel::new(["tap \"Airplane mode\"", "say \"No.\""]);
+    run_on(&phone, &model, &mut on_phone(), "turn on dark theme").await;
+    assert!(phone.executed.lock().unwrap().is_empty());
+}
+
+/// A real model pressed the box that held its own search instead of the result.
+#[tokio::test]
+async fn a_search_result_is_waited_for() {
+    let app = "com.shop/.Search";
+    let empty = vec![node(1, "EditText", "Search")];
+    let mut results = vec![node(1, "EditText", "green jacket")];
+    results[0].focused = true;
+    let typed = results.clone();
+    results.push(node(2, "Button", "Green jacket, 40 dollars"));
+    let phone = ScriptedPhone::new([
+        (app, empty.clone()),
+        (app, empty),
+        (app, typed),
+        (app, results),
+        ("com.shop/.Item", vec![node(1, "TextView", "Green jacket")]),
+    ]);
+    let model = MockModel::new([
+        "search \"green jacket\"\ntap \"Green jacket\"",
+        "done \"Here is the green jacket.\"",
+    ]);
+    let task = "find the green jacket";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    let steps = phone.executed.lock().unwrap().clone();
+    let search = ["tap 100 100", "type \"green jacket\"", "key ENTER"];
+    assert_eq!(steps[..3], search, "Enter in a search asks nobody");
+    assert_eq!(steps[3..], ["tap 100 200"]);
+}
+
+/// Asked for the Android version, a real model began to sign in to Google.
+#[tokio::test]
+async fn nobody_is_signed_in_unasked() {
+    let page = || {
+        vec![
+            node(1, "Button", "Sign in"),
+            node(2, "Button", "More options"),
         ]
-    );
+    };
+    let phone = ScriptedPhone::new([("com.google.android.gms/.Main", page())]);
+    let model = MockModel::new(["tap \"Sign in\"", "say \"I do not know.\""]);
+    let task = "what android version do i have";
+    run_on(&phone, &model, &mut on_phone(), task).await;
+    assert!(phone.executed.lock().unwrap().is_empty());
+    assert!(model.prompts.lock().unwrap()[1].contains("Do not sign in"));
+
+    // When it was asked for, the user still has to approve it.
+    let phone = ScriptedPhone::new([("com.google.android.gms/.Main", page())]);
+    let model = MockModel::new(["tap \"Sign in\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "sign in to google").await;
+    assert_eq!(outcome.status().label, "Stopped");
+    assert_eq!(phone.confirms.lock().unwrap().len(), 1);
 }
 
 /// Two wrong steps in turn are a loop as well.

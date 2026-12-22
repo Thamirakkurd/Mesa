@@ -74,6 +74,17 @@ pub fn normalize_for_match(s: &str) -> String {
         .join(" ")
 }
 
+/// Buttons that begin to sign in or to make an account.
+pub const ACCOUNT_TERMS: [&str; 7] = [
+    "sign in",
+    "sign up",
+    "log in",
+    "login",
+    "create account",
+    "add account",
+    "add another account",
+];
+
 /// Labels of actions that change the world outside the app.
 pub const RISKY_ACTION_TERMS: [&str; 73] = [
     // English
@@ -297,6 +308,12 @@ fn risky_element(el: &ElementNode) -> Option<String> {
     ];
     let visible = [&el.text, &el.content_desc, &el.hint];
     if let Some(term) = visible.iter().find_map(|label| risky_label(label)) {
+        return Some(term);
+    }
+    if let Some(term) = visible
+        .iter()
+        .find_map(|label| matches_any(label, &ACCOUNT_TERMS))
+    {
         return Some(term);
     }
     let vague = visible.iter().all(|label| {

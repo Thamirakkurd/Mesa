@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 
+use super::safety::ACCOUNT_TERMS;
 use super::ElementNode;
 
 /// Most items listed for one screen.
@@ -901,6 +902,26 @@ pub fn would_undo(task: &str, element: &ElementNode) -> bool {
     }
     let offered = offer(&label, task).map(|(_, on)| on);
     offered.is_some() && offered == wanted_state(task).map(|on| !on)
+}
+
+/// Whether the task names what this label is called.
+pub fn mentions(task: &str, label: &str) -> bool {
+    let name = squeeze(label.split(',').next().unwrap_or_default());
+    name.len() > 2 && squeeze(task).contains(&name)
+}
+
+/// Whether pressing this would sign in somewhere although the task says nothing about
+/// it. A small model did so to find out which Android version the phone has.
+pub fn strays_to_account(task: &str, element: &ElementNode) -> bool {
+    const ASKED: [&str; 8] = [
+        "sign", "log", "login", "signup", "register", "account", "accounts", "join",
+    ];
+    let label = format!(" {} ", words(&spoken_label(element)).join(" "));
+    let names = |term: &&str| label.contains(&format!(" {term} "));
+    ACCOUNT_TERMS.iter().any(|term| names(&term))
+        && !words(task)
+            .iter()
+            .any(|word| ASKED.contains(&word.as_str()))
 }
 
 /// What a label such as "Turn on location" offers to turn on or off, if the task is

@@ -388,8 +388,8 @@ pub struct PlannerState {
     reread: u8,
     /// How often this task was answered by looking further down a page.
     looked_down: u8,
-    /// How often this task searched the settings for something not on the page.
-    lookups: u8,
+    /// This task already went straight to a settings page.
+    jumped: bool,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
 }
@@ -429,7 +429,7 @@ impl PlannerState {
         self.doubted = false;
         self.reread = 0;
         self.looked_down = 0;
-        self.lookups = 0;
+        self.jumped = false;
         self.blank_app = None;
         self.budget.new_turn();
     }

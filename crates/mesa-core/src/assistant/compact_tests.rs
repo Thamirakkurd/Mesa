@@ -560,3 +560,25 @@ fn saving_ends_a_task_that_makes_something() {
     assert_eq!(reached("add Omar", &saved, Some("Cancel"), &done), None);
     assert_eq!(reached("add Omar", &saved, Some("Save"), &[]), None);
 }
+
+#[test]
+fn signing_in_has_to_be_asked_for() {
+    let strays =
+        |task: &str, label: &str| strays_to_account(task, &node(1, "Button", label, 540, 300));
+    let row = "Sign in, Sign in to your Google Account to get helpful services";
+    for label in ["Sign in", "SIGN IN ANOTHER WAY", "Create account", row] {
+        assert!(strays("what android version do i have", label), "{label}");
+        assert!(!strays("log in to my google account", label), "{label}");
+    }
+    for label in ["Signal", "Design inbox", "Next"] {
+        assert!(!strays("what android version do i have", label), "{label}");
+    }
+}
+
+#[test]
+fn a_task_mentions_what_it_is_about() {
+    assert!(mentions("Turn on airplane mode", "Airplane mode"));
+    assert!(mentions("turn on wi-fi", "WiFi, On"));
+    assert!(!mentions("turn on dark theme", "Airplane mode"));
+    assert!(!mentions("turn on dark theme", ""));
+}
