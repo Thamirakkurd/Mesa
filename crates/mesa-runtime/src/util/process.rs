@@ -3,6 +3,7 @@
 use std::io;
 use std::time::Duration;
 
+use tokio::net::unix::pipe;
 use tokio::process::{Child, Command};
 
 /// Longest wait for a program to start. Normally it takes a few milliseconds.
@@ -26,9 +27,30 @@ pub async fn start(mut command: Command) -> io::Result<Child> {
     }
 }
 
+/// Collect everything `command` will print, output and errors alike, in one pipe.
+pub fn merge_output(command: &mut Command) -> io::Result<pipe::Receiver> {
+    let (sender, receiver) = pipe::pipe()?;
+    let writer = sender.into_blocking_fd()?;
+    command.stdout(writer.try_clone()?).stderr(writer);
+    Ok(receiver)
+}
+
 #[cfg(test)]
 mod tests {
+    use tokio::io::AsyncReadExt;
+
     use super::*;
+
+    #[tokio::test]
+    async fn merged_output_keeps_its_order() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo 1; echo 2 >&2; echo 3"]);
+        let mut output = merge_output(&mut command).expect("pipe");
+        let _child = start(command).await.expect("starts");
+        let mut printed = String::new();
+        output.read_to_string(&mut printed).await.expect("read");
+        assert_eq!(printed, "1\n2\n3\n");
+    }
 
     #[tokio::test]
     async fn a_program_starts_and_a_missing_one_is_an_error() {

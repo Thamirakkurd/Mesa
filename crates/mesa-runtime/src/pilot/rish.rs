@@ -17,7 +17,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use mesa_proto::{ShizukuState, ShizukuStatus};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::framing::{new_marker, split_output, wrap_command, PilotError, PilotPhase};
 use crate::util::process;
@@ -310,19 +310,21 @@ impl HostRishRunner {
         let limit_secs = u32::try_from(timeout.as_secs())
             .unwrap_or(u32::MAX)
             .saturating_add(5);
+        // Shizuku's shell drops output that is still on its way when the command ends.
+        let packed = wrap_command(cmd, &marker, limit_secs, stdin.is_some()) + "; sleep 0.1";
         let mut command = Command::new(&self.shell);
         command
             .arg(&self.rish_path)
             .arg("-c")
-            .arg(wrap_command(cmd, &marker, limit_secs, stdin.is_some()))
+            .arg(packed)
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
             })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command.process_group(0);
+            .process_group(0);
+        let mut output = process::merge_output(&mut command)
+            .map_err(|err| format!("cannot start rish: {err}"))?;
         let mut child = process::start(command)
             .await
             .map_err(|err| format!("cannot start rish: {err}"))?;
@@ -339,7 +341,11 @@ impl HostRishRunner {
                 });
             }
         }
-        let mut handle = tokio::spawn(async move { child.wait_with_output().await });
+        let mut handle = tokio::spawn(async move {
+            let mut printed = Vec::new();
+            output.read_to_end(&mut printed).await?;
+            std::io::Result::Ok((child.wait().await?, printed))
+        });
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -356,14 +362,14 @@ impl HostRishRunner {
                 ))
             }
             result = &mut handle => match result {
-                Ok(Ok(output)) => Ok(split_output(&output.stdout, &marker)
-                    .or_else(|| split_output(&output.stderr, &marker))
-                    // Shizuku's own message, when the command never ran.
-                    .unwrap_or_else(|| RishOutput {
-                        code: output.status.code().unwrap_or(-1),
-                        stdout: output.stdout,
-                        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                    })),
+                Ok(Ok((status, printed))) => {
+                    // Without a result it is Shizuku's own message: the command never ran.
+                    Ok(split_output(&printed, &marker).unwrap_or_else(|| RishOutput {
+                        code: status.code().filter(|code| *code != 0).unwrap_or(-1),
+                        stdout: Vec::new(),
+                        stderr: String::from_utf8_lossy(&printed).into_owned(),
+                    }))
+                }
                 Ok(Err(err)) => Err(format!("rish command failed: {err}")),
                 Err(err) => Err(format!("rish task failed: {err}")),
             },

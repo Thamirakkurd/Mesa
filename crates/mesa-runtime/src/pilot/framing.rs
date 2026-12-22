@@ -1,10 +1,10 @@
 //! Packing one shell command so that its result survives Shizuku's shell.
 //!
-//! That shell loses everything a command writes to its error stream, and sometimes
-//! delivers the output on the error stream instead (seen with Shizuku 13.6). So a
-//! packed command puts everything on one stream: its output, then
-//! `\n<marker>:<exit code>\n`, then its errors, then `\n<marker>\n`. Mesa looks for that
-//! on both streams.
+//! Up to version 13.6, that shell loses what a command writes to its error stream, and
+//! scatters the output over both streams. (Two of its threads read the output, and none
+//! the errors. Fixed in its source in November 2026.) So Mesa collects both streams in
+//! one pipe, and a packed command puts everything on its output: what it printed, then
+//! `\n<marker>:<exit code>\n`, then its errors, then `\n<marker>\n`.
 //!
 //! The command itself travels as base64, so quotes and newlines are safe.
 
