@@ -4,6 +4,7 @@ src = open("run.py").read(); exec(src[:src.index("w = Worker()")])
 lines = [json.loads(l) for l in open("app_cases.jsonl")]
 head = [{"role": "system", "content": lines[0]["system"]}]
 for u, a in lines[0]["examples"]: head += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
+def head_for(c): return [{"role": "system", "content": c.get("system", lines[0]["system"])}] + head[1:]
 def normal(case, text):
     out = []
     for line in text.strip().splitlines():
@@ -13,8 +14,8 @@ def normal(case, text):
 w = Worker(); rate = lambda n, ms: n * 1000 / ms if ms else 0
 good, count, bad = {}, {}, []; wrote = ms = secs = left = 0
 for c in lines[1:]:
-    w.ask(messages=head + [{"role": "user", "content": c["ahead"]}], max_tokens=0, add_generation_prompt=False)
-    text, t, error, took = w.ask(messages=head + [{"role": "user", "content": c["user"]}], max_tokens=160, grammar=c["grammar"])
+    w.ask(messages=head_for(c) + [{"role": "user", "content": c["ahead"]}], max_tokens=0, add_generation_prompt=False)
+    text, t, error, took = w.ask(messages=head_for(c) + [{"role": "user", "content": c["user"]}], max_tokens=160, grammar=c["grammar"])
     reply = normal(c, text); ok = bool(re.match(c["want"], reply)) and not error; g = c["group"]
     count[g] = count.get(g, 0) + 1; good[g] = good.get(g, 0) + ok; secs += took; left += t.get("prompt_n", 0)
     wrote += t.get("predicted_n", 0); ms += t.get("predicted_ms", 0)
