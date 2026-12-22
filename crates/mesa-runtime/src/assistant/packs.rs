@@ -53,9 +53,9 @@ pub fn installed(data: &Path, npu: bool) -> bool {
     is_ready(&directory(data, npu))
 }
 
-/// Whether the NPU has the model that hands over words sooner.
+/// Whether the NPU uses the model that hands over words sooner.
 pub fn newest_npu(data: &Path) -> bool {
-    is_ready(&pack(data, NPU_NEW))
+    installed(data, true) && directory(data, true) == pack(data, NPU_NEW)
 }
 
 /// Whether the model before that is still there. The user may go back to it.
@@ -308,6 +308,8 @@ pub async fn change(
         return Ok("Removed".into());
     }
     if is_ready(&final_dir) {
+        // Asked for again, it gets another chance.
+        let _ = tokio::fs::remove_file(final_dir.join("failures")).await;
         return Ok("Already installed".into());
     }
     if npu && !installed(&data, false) {

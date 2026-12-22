@@ -565,12 +565,112 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
             }
             if cpu {
                 p { "Optional Qualcomm acceleration. Mesa uses the CPU if the NPU cannot start." }
+                if npu && !state.speech_newest {
+                    p { "There is a faster version. It hands over words twice as often and is just as accurate. Your current one stays until you delete it." }
+                    button {
+                        class: "btn primary",
+                        disabled: locked,
+                        onclick: move |_| bridge::send_body(ClientBody::AssistantSpeechPack { npu: true, remove: false }),
+                        "Get the faster version · 422 MB"
+                    }
+                }
+                if npu && state.speech_newest && state.speech_older {
+                    p { "You use the faster version now." }
+                    button {
+                        class: "btn",
+                        disabled: locked,
+                        onclick: move |_| bridge::send_body(ClientBody::RemoveOlderSpeech),
+                        "Delete the older version · 473 MB"
+                    }
+                }
                 button {
                     class: "btn",
                     disabled: locked,
                     onclick: move |_| bridge::send_body(ClientBody::AssistantSpeechPack { npu: true, remove: npu }),
                     if npu { "Remove NPU acceleration" } else { "Download NPU pack · 473 MB" }
                 }
+            }
+        }
+    }
+}
+
+/// The sentence to read aloud now, while Mesa learns a voice.
+#[component]
+fn VoiceLesson(app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let state = &model.assistant;
+    rsx! {
+        section { class: "assistant-hearing",
+            strong { "Read this aloud · {state.lesson} of {state.lessons}" }
+            p { class: "assistant-lesson", "“{state.lesson_sentence}”" }
+            span { role: "status", "{state.lesson_note}" }
+            button {
+                r#type: "button",
+                class: "btn",
+                onclick: move |_| bridge::send_body(ClientBody::TeachVoice { cancel: true }),
+                "Cancel"
+            }
+        }
+    }
+}
+
+/// Listening to nobody but the owner, once Mesa knows how that sounds.
+#[component]
+fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let state = &model.assistant;
+    let locked = state.speech_busy || state.speech_testing || state.saving;
+    let teach = move |()| bridge::send_body(ClientBody::TeachVoice { cancel: false });
+    rsx! {
+        if state.voice_known {
+            SwitchRow {
+                label: "Only my voice".to_owned(),
+                sub: "Other people, TV and music are ignored. “Stop” works for everyone.".to_owned(),
+                on: state.settings.only_my_voice,
+                on_toggle: move |_| {
+                    update_settings(app, |s| s.only_my_voice = !s.only_my_voice);
+                },
+            }
+            ActionRow {
+                label: "My voice",
+                sub: "Learned on this phone, and stays on it.",
+                action: "Teach again",
+                disabled: locked,
+                on_tap: teach,
+            }
+        } else {
+            ActionRow {
+                label: "Only my voice",
+                sub: "Ignore everyone else. Mesa has to learn your voice first.",
+                action: "Teach",
+                disabled: locked,
+                on_tap: teach,
+            }
+        }
+    }
+}
+
+/// A row with a small button at its end.
+#[component]
+fn ActionRow(
+    label: &'static str,
+    sub: &'static str,
+    action: &'static str,
+    disabled: bool,
+    on_tap: EventHandler<()>,
+) -> Element {
+    rsx! {
+        div { class: "kit-row static",
+            div { class: "kit-row-text",
+                span { class: "kit-row-label", "{label}" }
+                span { class: "kit-row-sub", "{sub}" }
+            }
+            button {
+                r#type: "button",
+                class: "btn ghost",
+                disabled,
+                onclick: move |_| on_tap.call(()),
+                "{action}"
             }
         }
     }
@@ -597,7 +697,7 @@ fn PhoneControl(app: Signal<AppModel>) -> Element {
             if control != "Shizuku" {
                 button {
                     r#type: "button",
-                    class: "assistant-btn assistant-btn-ghost",
+                    class: "btn ghost",
                     onclick: move |_| bridge::send_body(ClientBody::OpenAccessibilitySettings),
                     "Settings"
                 }
@@ -612,11 +712,18 @@ fn Preferences(app: Signal<AppModel>) -> Element {
     let state = &model.assistant;
     let settings = &state.settings;
     let providers = settings.disclosed_providers.join(", ");
+    // The live voices of a provider bring their own ears.
+    let hears = settings.backend == AssistantBackendKind::Planner;
     rsx! {
-        if settings.backend == AssistantBackendKind::Planner {
+        if state.lesson > 0 {
+            VoiceLesson { app }
+        } else if hears {
             EnglishSpeech { app }
         }
         Group {
+            if hears && state.speech_installed && state.lesson == 0 {
+                OnlyMyVoice { app }
+            }
             PhoneControl { app }
             VoiceSwitch { app }
             SwitchRow {
@@ -657,7 +764,7 @@ fn Preferences(app: Signal<AppModel>) -> Element {
                     }
                     button {
                         r#type: "button",
-                        class: "assistant-btn assistant-btn-ghost",
+                        class: "btn ghost",
                         onclick: move |_| {
                             bridge::send_body(ClientBody::ClearAssistantActionMemory);
                         },
