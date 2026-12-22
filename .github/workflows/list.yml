@@ -1,14 +1,19 @@
-name: List speech files
+name: Speech chunk sizes
 on: { push: { branches: ["lab/speech-list"] } }
 permissions: { contents: read }
 jobs:
-  list:
+  wer:
     runs-on: ubuntu-24.04
-    env: { GH_TOKEN: "${{ github.token }}" }
+    strategy:
+      fail-fast: false
+      matrix: { chunk: [80, 160, 560, 1120] }
+    name: ${{ matrix.chunk }} ms
     steps:
+      - uses: actions/checkout@v4
       - run: |
-          for tag in asr-models asr-models-qnn asr-models-qnn-2 asr-models-qnn-binary; do
-            echo "== $tag"
-            id=$(gh api "repos/k2-fsa/sherpa-onnx/releases/tags/$tag" --jq '.id') || continue
-            gh api --paginate "repos/k2-fsa/sherpa-onnx/releases/$id/assets?per_page=100" --jq '.[]|select(.name|test("nemotron";"i"))|[.name,.size,.digest,.updated_at]|@tsv'
-          done
+          pip install -q sherpa-onnx soundfile numpy
+          base=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
+          curl -fLsS --retry 4 $base/sherpa-onnx-nemotron-speech-streaming-en-0.6b-${{ matrix.chunk }}ms-int8-2026-04-25.tar.bz2 | tar -xj
+          mv sherpa-onnx-nemotron* model; ls model
+          curl -fLsS --retry 4 https://www.openslr.org/resources/31/dev-clean-2.tar.gz | tar -xz
+          python3 wer.py ${{ matrix.chunk }}
