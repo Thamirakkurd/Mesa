@@ -67,12 +67,20 @@ impl CompactScreen {
     pub fn find(&self, name: &str) -> Option<&Named> {
         let wanted = name.trim().to_lowercase();
         let exact = |item: &&Named| item.name.to_lowercase() == wanted;
-        if let Some(found) = self.items.iter().find(exact) {
-            return Some(found);
-        }
-        match self.starting_with(&wanted)[..] {
-            [only] => Some(only),
-            _ => None,
+        let starting = self.starting_with(&wanted);
+        let titled: Vec<&Named> = starting
+            .iter()
+            .copied()
+            .filter(|item| !item.input && title(item).to_lowercase() == wanted)
+            .collect();
+        match self.items.iter().find(exact) {
+            // A search box holds the words of the search. The result is meant.
+            Some(typed) if typed.input => titled.first().copied().or(Some(typed)),
+            Some(found) => Some(found),
+            None => match (&titled[..], &starting[..]) {
+                ([only], _) | ([], [only]) => Some(*only),
+                _ => None,
+            },
         }
     }
 
@@ -776,8 +784,16 @@ pub fn was_everything(task: &str, step: &str) -> bool {
         Some(OneStep::Home) => step.eq_ignore_ascii_case("key home"),
         Some(OneStep::Scroll) => first == "scroll",
         Some(OneStep::Open) => {
-            let more = |word: &String| ["and", "then", "to", "in"].contains(&word.as_str());
-            first == "open" && words.len() < 6 && !task.contains(',') && !words.iter().any(more)
+            // "open settings" is only half of "open bluetooth settings".
+            let opened = squeeze(step);
+            let covered = |word: &String| {
+                [
+                    "open", "launch", "the", "my", "app", "website", "page", "please", "now",
+                ]
+                .contains(&word.as_str())
+                    || opened.contains(&squeeze(word))
+            };
+            first == "open" && !task.contains(',') && words.iter().all(covered)
         }
         None => false,
     }
@@ -1042,6 +1058,7 @@ fn destination(wish: &str) -> Option<String> {
     let rest = match *rest {
         ["chat" | "conversation", "with", ref name @ ..] => name,
         [ref name @ .., "tab" | "page" | "section" | "screen" | "menu" | "button"] => name,
+        [ref name @ .., "settings"] if !name.is_empty() => name,
         _ => rest,
     };
     let place: String = rest.concat();

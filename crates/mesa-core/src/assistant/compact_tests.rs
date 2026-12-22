@@ -337,6 +337,11 @@ fn the_page_can_show_that_the_task_is_finished() {
         ),
         ("go to the home screen", Some("Home"), None),
         (
+            "open Bluetooth settings",
+            Some("Bluetooth"),
+            Some("Bluetooth is open."),
+        ),
+        (
             "tap on Bluetooth",
             Some("Bluetooth"),
             Some("Bluetooth is open."),
@@ -348,6 +353,20 @@ fn the_page_can_show_that_the_task_is_finished() {
             "{task}"
         );
     }
+}
+
+#[test]
+fn a_search_result_is_meant_and_not_the_search_box() {
+    let nodes = [
+        node(1, "EditText", "Android version", 500, 100),
+        node(2, "Button", "Android version, About this phone", 500, 200),
+        node(3, "Button", "Android security update, About", 500, 300),
+    ];
+    let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
+    let found = |name: &str| screen.find(name).map(|item| item.index);
+    assert_eq!(found("Android version"), Some(2));
+    assert_eq!(found("Android security"), Some(3));
+    assert_eq!(found("Android"), None);
 }
 
 #[test]
@@ -400,6 +419,8 @@ fn one_step_can_be_the_whole_task() {
         ("open clock and go to the timer", "open clock", false),
         ("open settings, dark theme", "open settings", false),
         ("open the chat with Omar", "tap 540 300", false),
+        ("open bluetooth settings", "open settings", false),
+        ("open youtube music", "open youtube music", true),
         (
             "scroll until you see the price",
             "scroll 540 1680 0 1080",
