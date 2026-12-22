@@ -78,6 +78,7 @@ impl super::Session {
                 covered.store(open, std::sync::atomic::Ordering::Relaxed);
                 if open {
                     self.prepare_phone_control();
+                    self.prepare_assistant_model().await;
                 }
                 let transport = &self.shared.transport;
                 let open = if open { "1" } else { "0" };

@@ -85,8 +85,7 @@ static bool optional(int call) { return call == call_clCreateBufferWithPropertie
 __attribute__((constructor(101))) static void load() {
     void * driver = nullptr;
     if (!std::getenv("MESA_CPU_ONLY")) {
-        driver = dlopen("libOpenCL.so", RTLD_NOW | RTLD_LOCAL);
-        if (!driver) driver = dlopen("/vendor/lib64/libOpenCL.so", RTLD_NOW | RTLD_LOCAL);
+        driver = dlopen("libOpenCL.so", RTLD_NOW | RTLD_LOCAL); // see drivers.cpp
     }
     bool complete = driver != nullptr;
     for (int call = 0; call < call_count; call++) {

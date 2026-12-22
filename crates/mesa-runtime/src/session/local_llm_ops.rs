@@ -21,7 +21,7 @@ const DISPLAY_NAME: &str = "Local GGUF (llama.cpp)";
 
 /// A model that is being loaded before anyone asked it something.
 pub(super) struct Preparation {
-    model: String,
+    request: EnsureRequest,
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
@@ -82,14 +82,19 @@ impl Session {
         let Some(file) = self.resolve_local_model(model_id) else {
             return;
         };
-        let loading = |work: &Preparation| work.model == file && !work.task.is_finished();
+        if let Some(engine) = self.local_llm_ensure(file) {
+            self.prepare_engine(engine);
+        }
+    }
+
+    /// Load the model of `engine` in the background, unless that is happening already.
+    pub(super) fn prepare_engine(&mut self, engine: LocalLlmEnsure) {
+        self.drop_other_preparation(&engine.request);
+        let loading = |work: &Preparation| !work.task.is_finished();
         if self.local_prepare.as_ref().is_some_and(loading) {
             return;
         }
-        self.drop_other_preparation("");
-        let Some(engine) = self.local_llm_ensure(file.clone()) else {
-            return;
-        };
+        let request = engine.request.clone();
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
         let tx = self.aux_tx.clone();
@@ -102,15 +107,15 @@ impl Session {
             }
         });
         self.local_prepare = Some(Preparation {
-            model: file,
+            request,
             cancel,
             task,
         });
     }
 
     /// Stop loading a model that is no longer the one the user wants.
-    pub(super) fn drop_other_preparation(&mut self, wanted: &str) {
-        if let Some(work) = self.local_prepare.take_if(|work| work.model != wanted) {
+    pub(super) fn drop_other_preparation(&mut self, wanted: &EnsureRequest) {
+        if let Some(work) = self.local_prepare.take_if(|work| work.request != *wanted) {
             work.cancel.cancel();
         }
     }
@@ -237,8 +242,13 @@ impl Session {
         let settings = self.local_llm_settings.clone().normalized();
         let plan = settings.plan(&model_file, &installed);
         let tuning = settings.tuning;
+        let service = self.shared.local_llm();
+        let measured = |speed: &&LocalSpeed| speed.model == model_file && speed.works();
+        for speed in settings.speeds.iter().filter(measured) {
+            service.remember_check(&model_file, speed.processor, true);
+        }
         Some(LocalLlmEnsure {
-            service: self.shared.local_llm(),
+            service,
             preempt: false,
             request: EnsureRequest {
                 path: folder.join(&model_file),
@@ -306,7 +316,7 @@ impl Session {
         });
     }
 
-    fn is_local_llm_busy(&self) -> bool {
+    pub(super) fn is_local_llm_busy(&self) -> bool {
         self.assistant.is_running()
             || self
                 .gens

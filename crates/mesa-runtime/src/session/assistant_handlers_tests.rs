@@ -863,10 +863,7 @@ async fn a_finished_turn_resets_the_dock_to_listening() {
 async fn vision_routes_are_explicit_and_keep_text_models_image_free() {
     let mut rig = AssistantRig::new();
     let session = &mut rig.session;
-    let cancel = CancellationToken::new();
-    let text = session
-        .screen_input("local-gguf", "text.gguf", cancel.clone(), false)
-        .unwrap();
+    let text = session.screen_input("local-gguf", "text.gguf").unwrap();
     assert!(!text.direct && text.reader.is_none());
 
     for name in ["reader.gguf", "mmproj.gguf"] {
@@ -876,21 +873,15 @@ async fn vision_routes_are_explicit_and_keep_text_models_image_free() {
     }
     session.assistant.settings.screen_model = "reader.gguf".into();
     session.assistant.settings.screen_projector = "mmproj.gguf".into();
-    let vision = session
-        .screen_input("local-gguf", "reader.gguf", cancel.clone(), false)
-        .unwrap();
+    let vision = session.screen_input("local-gguf", "reader.gguf").unwrap();
     assert!(vision.direct && vision.local && vision.reader.is_none());
     for provider in ["local-llm", "cli-claude", "cli-agy", "cli-deepseek"] {
-        let route = session
-            .screen_input(provider, "text.gguf", cancel.clone(), false)
-            .unwrap();
+        let route = session.screen_input(provider, "text.gguf").unwrap();
         assert!(!route.direct && route.reader.is_none(), "{provider}");
     }
     for describe_only in [true, false] {
         session.assistant.settings.describe_only = describe_only;
-        let route = session
-            .screen_input("openai", "model", cancel.clone(), false)
-            .unwrap();
+        let route = session.screen_input("openai", "model").unwrap();
         assert_eq!(route.direct, !describe_only);
         assert!(route.reader.is_none());
     }

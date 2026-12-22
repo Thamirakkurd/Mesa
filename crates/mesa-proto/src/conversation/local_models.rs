@@ -242,7 +242,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LocalProcessor {
-    /// The fastest one that was measured, otherwise the GPU.
+    /// The fastest one that was measured, otherwise the first one that works.
     #[default]
     Auto,
     Npu,

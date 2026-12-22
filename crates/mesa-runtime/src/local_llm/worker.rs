@@ -75,8 +75,15 @@ fn arguments(request: &EnsureRequest, processor: LocalProcessor, draft: bool) ->
     if request.cache_reuse > 0 {
         add("--cache-reuse", request.cache_reuse.to_string());
     }
-    if processor == LocalProcessor::Npu {
-        add("--device", "HTP0".to_owned());
+    // Named, so that a missing chip is an error. Otherwise the engine would quietly run
+    // on the CPU with settings made for another chip.
+    let device = match processor {
+        LocalProcessor::Npu => Some("HTP0"),
+        LocalProcessor::Gpu => Some("GPUOpenCL"),
+        LocalProcessor::Auto | LocalProcessor::Cpu => None,
+    };
+    if let Some(device) = device {
+        add("--device", device.to_owned());
     }
     if let Some(projector) = &request.projector {
         add("--mmproj", projector.to_string_lossy().into_owned());
@@ -93,8 +100,8 @@ fn arguments(request: &EnsureRequest, processor: LocalProcessor, draft: bool) ->
     if let Some(draft) = draft {
         add("--model-draft", draft.path.to_string_lossy().into_owned());
         add("-ngld", layers.to_owned());
-        if processor == LocalProcessor::Npu {
-            add("--device-draft", "HTP0".to_owned());
+        if let Some(device) = device {
+            add("--device-draft", device.to_owned());
         }
         if draft.booster {
             // `draft-dflash` runs every booster of this family. The engine limits the
@@ -184,7 +191,12 @@ impl Worker {
                 let _ = process.start_kill();
                 let status = process.wait().await.map_err(|err| err.to_string())?;
                 let tail = log.await.unwrap_or_default();
-                return Err(format!("Native engine exited ({status})\n{}", tail.trim()));
+                let label = processor.label();
+                log::warn!(
+                    "the engine on the {label} ended ({status}):\n{}",
+                    tail.trim()
+                );
+                return Err(reason(&tail));
             }
         };
         // Receiving from a channel can be cancelled at any moment. Reading a message
@@ -247,6 +259,23 @@ async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, St
     Ok(data)
 }
 
+/// The line in the engine's messages that says best why it ended.
+fn reason(messages: &str) -> String {
+    const SIGNS: [&str; 5] = ["cannot", "failed", "error", "invalid", "unable"];
+    let is_sign = |line: &&str| SIGNS.iter().any(|sign| line.to_lowercase().contains(sign));
+    let mut lines = messages
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    // Mesa's own messages know the cause. After that, what went wrong first.
+    let own = lines.clone().find_map(|line| line.strip_prefix("mesa: "));
+    let line = own
+        .or_else(|| lines.clone().find(is_sign))
+        .or_else(|| lines.next_back())
+        .unwrap_or("The engine ended without a reason");
+    line.chars().take(200).collect()
+}
+
 /// Read everything, and keep the end of it.
 async fn read_tail(mut reader: impl AsyncRead + Unpin) -> String {
     let mut tail = Vec::new();
@@ -303,6 +332,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_cause_is_shown_and_not_the_last_line() {
+        let usage = "error while handling argument \"--device\": invalid device: HTP0\n\n\
+            usage:\n--device <dev1>\n\nto show complete usage, run with -h\n";
+        assert!(reason(usage).ends_with("invalid device: HTP0"));
+        let cause = "mesa: libcdsprpc.so cannot be opened: not found";
+        assert_eq!(
+            reason(&format!("I starting\n{cause}\n{usage}")),
+            "libcdsprpc.so cannot be opened: not found"
+        );
+        assert_eq!(reason("one\ntwo\n\n"), "two");
+        assert_eq!(reason(""), "The engine ended without a reason");
+    }
+
+    #[test]
     fn each_processor_gets_its_own_arguments() {
         let request = request();
         let cpu = arguments(&request, LocalProcessor::Cpu, true);
@@ -312,9 +355,8 @@ pub(super) mod tests {
 
         let gpu = arguments(&request, LocalProcessor::Gpu, true);
         assert!(has(&gpu, "-ngl", "99") && has(&gpu, "-ctk", "q8_0"));
-        assert!(!gpu
-            .iter()
-            .any(|arg| arg == "--no-warmup" || arg == "--device"));
+        assert!(has(&gpu, "--device", "GPUOpenCL"));
+        assert!(!gpu.iter().any(|arg| arg == "--no-warmup"));
 
         let npu = arguments(&request, LocalProcessor::Npu, true);
         assert!(has(&npu, "--device", "HTP0") && has(&npu, "-fa", "on"));

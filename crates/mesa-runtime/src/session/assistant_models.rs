@@ -145,7 +145,7 @@ impl super::Session {
         self.assistant_provider_label = provider_id.clone();
         self.assistant_model_label = model_id.clone();
 
-        let screen = self.screen_input(&provider_id, &model_id, cancel.clone(), warm)?;
+        let screen = self.screen_input(&provider_id, &model_id)?;
         // CLI harnesses authenticate inside the signed-in PRoot CLI, so they
         // are planned by the harness launcher and never need an HTTP key.
         if let Some(harness) = crate::assistant::model::harness_for_provider(&provider_id) {
@@ -166,28 +166,16 @@ impl super::Session {
             });
         }
 
-        // Local commands (Back, scroll, open app) must not wait for weights
-        // to load. Only turns that actually need inference acquire the worker.
-        let mut local_ensure = if screen.local && screen.direct {
-            self.vision_engine()?
-        } else if screen.local {
-            self.resolve_local_model(&model_id)
-                .and_then(|name| self.local_llm_ensure(name))
-        } else {
-            None
-        };
+        let mut local_ensure = self.assistant_engine(&screen, &model_id)?;
         if let Some(engine) = local_ensure.as_mut() {
             // Someone is waiting with the phone in their hand. A chat reply can wait.
             engine.preempt = true;
         }
 
         let (adapter, routed) = self.routed_chat_request().await?;
-        // An empty Start can load weights while the user is speaking. A
-        // typed instant action still runs without touching the model.
-        if warm {
-            if let Some(engine) = local_ensure.as_ref() {
-                engine.prewarm(cancel.clone());
-            }
+        // The model loads while the user is still speaking.
+        if let Some(engine) = local_ensure.as_ref().filter(|_| warm) {
+            self.prepare_engine(engine.clone());
         }
         Ok(PreparedPlanner {
             model: Box::new(
@@ -291,13 +279,7 @@ impl super::Session {
         ))
     }
 
-    pub(super) fn screen_input(
-        &self,
-        provider: &str,
-        model: &str,
-        _cancel: CancellationToken,
-        _warm: bool,
-    ) -> Result<ScreenInput, String> {
+    pub(super) fn screen_input(&self, provider: &str, model: &str) -> Result<ScreenInput, String> {
         let local = crate::provider::is_local_provider(provider);
         let cli = crate::assistant::model::harness_for_provider(provider).is_some();
         let mut screen = ScreenInput {
@@ -315,6 +297,39 @@ impl super::Session {
         // direct vision models receive Set-of-Mark screenshots directly, and
         // text-only / CLI models use the 13 ms spatial UI tree without a 15 s stall.
         Ok(screen)
+    }
+
+    /// The on-phone engine for the assistant, or `None` when its model runs elsewhere.
+    fn assistant_engine(
+        &self,
+        screen: &ScreenInput,
+        model: &str,
+    ) -> Result<Option<crate::local_llm::LocalLlmEnsure>, String> {
+        if !screen.local {
+            return Ok(None);
+        }
+        if screen.direct {
+            return self.vision_engine();
+        }
+        let file = self.resolve_local_model(model);
+        Ok(file.and_then(|file| self.local_llm_ensure(file)))
+    }
+
+    /// Load the assistant's own model as soon as its sheet opens. A spoken command is
+    /// over long before a model is loaded.
+    pub(super) async fn prepare_assistant_model(&mut self) {
+        if self.local_speed_test.is_some() || self.is_local_llm_busy() {
+            return;
+        }
+        let Ok((provider, model)) = self.resolve_assistant_model().await else {
+            return;
+        };
+        let engine = self
+            .screen_input(&provider, &model)
+            .and_then(|screen| self.assistant_engine(&screen, &model));
+        if let Ok(Some(engine)) = engine {
+            self.prepare_engine(engine);
+        }
     }
 
     /// Pair two explicitly chosen, installed GGUF files. Never fall back to a

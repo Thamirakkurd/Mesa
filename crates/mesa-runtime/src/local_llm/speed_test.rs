@@ -15,6 +15,10 @@ use super::{EnsureRequest, LocalLlmService};
 
 /// Longest wait for one answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(90);
+/// The same for the short check before a chip is used for the first time.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+/// A question whose answer is easy to check.
+const COUNT: &str = "Write the numbers from one to twelve as English words, separated by commas.";
 
 /// Every way to run `request`: each processor, with and without its booster.
 fn ways(request: &EnsureRequest) -> Vec<(LocalProcessor, bool)> {
@@ -76,7 +80,7 @@ async fn one_way(request: &EnsureRequest, processor: LocalProcessor, boosted: bo
     };
     if let Err(err) = try_one_way(request, &mut speed).await {
         log::info!("speed test, {} boosted={boosted}: {err}", processor.label());
-        speed.error = short(&err);
+        speed.error = err.chars().take(120).collect();
     }
     speed
 }
@@ -85,22 +89,12 @@ async fn try_one_way(request: &EnsureRequest, speed: &mut LocalSpeed) -> Result<
     let started = Instant::now();
     let mut worker = Worker::start(request, speed.processor, speed.boosted).await?;
     speed.load = started.elapsed().as_secs().max(1) as u32;
-    if worker.backend != speed.processor.label() {
-        return Err("Not available on this phone".to_owned());
-    }
     // A long list to read, and an answer that is easy to check.
     let list: String = (1..=60)
         .map(|n| format!("{n} Button \"Item number {n}\"\n"))
         .collect();
-    let question = "Write the numbers from one to twelve as English words, separated by commas.";
-    let (answer, reading) = ask(&mut worker, &format!("{list}\n{question}"), 48).await?;
-    let answer = answer.to_lowercase();
-    if !["five", "six", "seven"]
-        .iter()
-        .all(|word| answer.contains(word))
-    {
-        return Err("Gave a wrong answer".to_owned());
-    }
+    let (answer, reading) = ask(&mut worker, &format!("{list}\n{COUNT}"), 48).await?;
+    judge(&answer)?;
     // Ordinary text shows what a booster really brings.
     let question = "Explain in four short sentences why the sea is salty.";
     let (_, writing) = ask(&mut worker, question, 96).await?;
@@ -108,6 +102,23 @@ async fn try_one_way(request: &EnsureRequest, speed: &mut LocalSpeed) -> Result<
     speed.write = rate(&writing, "predicted_n", "predicted_ms")?;
     let _ = worker.process.kill().await;
     Ok(())
+}
+
+/// Whether the engine calculates correctly where it runs now. Some drivers do not.
+pub(super) async fn check(worker: &mut Worker) -> Result<(), String> {
+    let asked = tokio::time::timeout(CHECK_TIMEOUT, ask(worker, COUNT, 32));
+    let (answer, _) = asked.await.map_err(|_| "Too slow".to_owned())??;
+    judge(&answer)
+}
+
+fn judge(answer: &str) -> Result<(), String> {
+    let answer = answer.to_lowercase();
+    let known = ["five", "six", "seven"];
+    if known.iter().all(|word| answer.contains(word)) {
+        Ok(())
+    } else {
+        Err("Gave a wrong answer".to_owned())
+    }
 }
 
 /// Ask one question and return the answer with the engine's own timing.
@@ -166,16 +177,6 @@ fn rate(timings: &Value, count: &str, time: &str) -> Result<u32, String> {
         }
         _ => Err("The engine gave no timing".to_owned()),
     }
-}
-
-/// The useful end of an engine message, for one line on a small screen.
-fn short(message: &str) -> String {
-    let line = message
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("Failed");
-    line.chars().take(120).collect()
 }
 
 #[cfg(test)]

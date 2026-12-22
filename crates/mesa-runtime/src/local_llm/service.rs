@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use mesa_core::now_ms;
+use mesa_proto::LocalProcessor;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard as Lease};
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +20,7 @@ use crate::provider::ChunkSource;
 /// can only stop between batches, and killing it costs a full model reload.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[derive(Clone)]
 pub struct LocalLlmEnsure {
     pub service: Arc<LocalLlmService>,
     pub request: EnsureRequest,
@@ -48,6 +50,8 @@ pub struct LocalLlmService {
     pub(super) worker: Arc<AsyncMutex<Option<Worker>>>,
     pub(crate) download: Arc<AsyncMutex<()>>,
     status: Mutex<Status>,
+    /// Whether a model answered sensibly on a chip. Asked once.
+    checks: Mutex<Vec<(String, LocalProcessor, bool)>>,
 }
 
 impl LocalLlmService {
@@ -74,6 +78,20 @@ impl LocalLlmService {
             error: error.to_owned(),
             ..Status::default()
         };
+    }
+
+    pub fn remember_check(&self, model: &str, processor: LocalProcessor, sound: bool) {
+        let mut checks = self.checks.lock().unwrap_or_else(PoisonError::into_inner);
+        checks.retain(|(name, chip, _)| (name.as_str(), *chip) != (model, processor));
+        checks.push((model.to_owned(), processor, sound));
+    }
+
+    fn check_result(&self, model: &str, processor: LocalProcessor) -> Option<bool> {
+        let checks = self.checks.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = |(name, chip, _): &&(String, LocalProcessor, bool)| {
+            (name.as_str(), *chip) == (model, processor)
+        };
+        checks.iter().find(known).map(|(.., sound)| *sound)
     }
 
     pub fn running_model(&self) -> String {
@@ -261,7 +279,7 @@ impl LocalLlmEnsure {
                 if with_draft && !has_draft {
                     continue;
                 }
-                match Worker::start(request, processor, with_draft).await {
+                match self.start_on(processor, with_draft).await {
                     Ok(worker) => return Ok((worker, problems)),
                     Err(err) => {
                         let extra = if with_draft { " with booster" } else { "" };
@@ -274,26 +292,32 @@ impl LocalLlmEnsure {
         Err(problems.join("\n"))
     }
 
-    pub fn prewarm(&self, cancel: CancellationToken) {
-        let engine = Self {
-            service: self.service.clone(),
-            request: self.request.clone(),
-            preempt: false,
+    /// Start on one processor. A chip that Mesa does not know yet for this model has to
+    /// answer a simple question first: some drivers calculate wrongly.
+    async fn start_on(
+        &self,
+        processor: LocalProcessor,
+        with_draft: bool,
+    ) -> Result<Worker, String> {
+        let model = &self.request.model_file;
+        let known = match processor {
+            LocalProcessor::Cpu => Some(true),
+            _ => self.service.check_result(model, processor),
         };
-        tokio::spawn(async move {
-            // Do not evict another chat's warm model or queue behind a busy turn.
-            let Ok(guard) = engine.service.worker.clone().try_lock_owned() else {
-                return;
-            };
-            if guard.is_some() {
-                return;
+        if known == Some(false) {
+            return Err("Gave a wrong answer before".to_owned());
+        }
+        let mut worker = Worker::start(&self.request, processor, with_draft).await?;
+        if known.is_none() {
+            let result = super::speed_test::check(&mut worker).await;
+            self.service
+                .remember_check(model, processor, result.is_ok());
+            if let Err(err) = result {
+                let _ = worker.process.kill().await;
+                return Err(err);
             }
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => {}
-                _ = engine.load(guard) => {}
-            }
-        });
+        }
+        Ok(worker)
     }
 
     /// Load this model because the user is about to need it, in place of an idle one.

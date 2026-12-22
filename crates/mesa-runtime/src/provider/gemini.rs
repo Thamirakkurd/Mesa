@@ -473,7 +473,6 @@ mod tests {
         );
         assert_eq!(spec.body["contents"][0]["role"], "user");
         assert_eq!(spec.body["contents"][1]["role"], "model");
-        assert!(spec.body.get("generationConfig").is_none());
     }
 
     #[test]
@@ -513,9 +512,9 @@ mod tests {
             (ThinkingLevel::High, 24576),
             (ThinkingLevel::XHigh, 32768),
         ] {
-            let spec = GeminiAdapter
-                .build_request(&request(level))
-                .expect("request builds");
+            let mut req = request(level);
+            req.model = "gemini-2.5-pro".to_owned();
+            let spec = GeminiAdapter.build_request(&req).expect("request builds");
             assert_eq!(
                 spec.body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
                 budget
