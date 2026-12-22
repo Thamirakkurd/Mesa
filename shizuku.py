@@ -46,7 +46,7 @@ def run(tasks, tag, where=(400, 1020)):
         if i == 0: sh(f"input tap {where[0]} {where[1]}"); time.sleep(2)
         sh("input keyevent 123"); sh("input keyevent " + " ".join(["67"] * 60)); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"{tag}_typed{i}")
         before = finished(); began = time.time(); sh("input keyevent 66"); mid = False
-        while time.time() - began < 150 and finished() == before:
+        while time.time() - began < 440 and finished() == before:
             if time.time() - began > 40 and not mid: mid = True; shot(f"{tag}_mid{i}")
             time.sleep(1)
         top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip()[-60:]
