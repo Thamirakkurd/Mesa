@@ -229,6 +229,7 @@ fn plain_tasks_can_only_begin_one_way() {
         ("scroll down", "scroll"),
         ("open telegram", "open"),
         ("open my calendar", "open"),
+        ("turn on wifi", "\"open wifi settings\""),
         (
             "open instagram",
             r#"open | "tap " ( "\"" "Instagram" "\"" )"#,
@@ -236,11 +237,7 @@ fn plain_tasks_can_only_begin_one_way() {
     ] {
         assert_eq!(start(task).as_deref(), Some(rule), "{task}");
     }
-    for task in [
-        "open the first video",
-        "turn on wifi",
-        "find a home for sale near me now",
-    ] {
+    for task in ["open the first video", "find a home for sale near me now"] {
         assert_eq!(start(task), None, "{task}");
     }
     assert!(plan_grammar(&screen, true, "go back", "Done: x.").contains("first ::= tap |"));
@@ -551,11 +548,9 @@ fn a_task_about_the_phone_names_its_settings_page() {
         ),
         ("Do Not Disturb", "turn on do not disturb", None),
         ("YouTube", "share my location with Omar", None),
-        (
-            "YouTube",
-            "where is the nearest battery shop",
-            Some("battery"),
-        ),
+        ("YouTube", "how much battery is left", Some("battery")),
+        ("YouTube", "where is the nearest battery shop", None),
+        ("YouTube", "turn on dark mode in YouTube", None),
         ("YouTube", "find bluetooth speakers", None),
     ] {
         assert_eq!(own_page(&screen(shown), task), page, "{task}");
@@ -566,6 +561,19 @@ fn a_task_about_the_phone_names_its_settings_page() {
                 "{name}"
             );
         }
+    }
+}
+
+#[test]
+fn a_name_is_found_with_what_stands_behind_it() {
+    let video = node(1, "Button", "Solo oud, 4 minutes - play video", 1, 1);
+    let switch = node(2, "Switch", "Bluetooth", 1, 900);
+    let screen = compact_screen("com.x/.A", &[video, switch], 1080, 2400);
+    let lines: Vec<&str> = screen.text.lines().skip(1).collect();
+    assert!(lines[0].ends_with("[video]") && lines[1].ends_with("[off]"));
+    for (line, index) in lines.iter().zip([1, 2]) {
+        let found = screen.find(line.trim_start_matches("- "));
+        assert_eq!(found.map(|item| item.index), Some(index), "{line}");
     }
 }
 
@@ -639,7 +647,7 @@ fn the_open_tab_is_marked_and_plain_hyphens_are_used() {
 fn an_empty_screen_can_only_be_left() {
     let starts = |activity: &str, expected: &str| {
         let screen = compact_screen(activity, &[], 1080, 2400);
-        let grammar = plan_grammar(&screen, true, "turn on airplane mode", "");
+        let grammar = plan_grammar(&screen, true, "play some music", "");
         let first = grammar.lines().find(|line| line.starts_with("first ::="));
         assert_eq!(first, Some(expected));
         screen.text
