@@ -106,7 +106,8 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
     fun sizeIn(most: Int): Pair<Int, Int> {
         if (kind == Pill.REST) return (button + 2 * edge) to (button + 2 * edge)
         val room = roomIn(most)
-        val full = kind == Pill.HEAR || kind == Pill.TELL || kind == Pill.ASK
+        // From hearing to working only the words change. The glass stands still.
+        val full = kind != Pill.DONE
         val words = if (full) room else max(head.widthIn(room), note.widthIn(room))
         val width = most - room + words
         return width to (2 * edge + rowHeight(words) + if (kind == Pill.ASK) askHeight + ctx.dpi(8f) else 0)

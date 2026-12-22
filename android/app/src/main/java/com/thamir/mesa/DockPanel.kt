@@ -159,6 +159,11 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         return min(measuredHeight, most)
     }
 
+    /** Whether the words under a finger at [y] still have lines to scroll to. */
+    fun scrollsAt(y: Float, dy: Float): Boolean =
+        scroll.visibility == VISIBLE && y > scroll.top && y < scroll.bottom &&
+            scroll.canScrollVertically(if (dy < 0) 1 else -1)
+
     /** Let the parts rise one after the other while the glass opens. */
     fun arrive() {
         if (MesaLook.still) return

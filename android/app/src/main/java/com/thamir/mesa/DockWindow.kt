@@ -14,6 +14,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
@@ -26,6 +28,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -34,10 +37,12 @@ import kotlin.math.roundToInt
 /**
  * The glass over other apps that holds [DockPill] or [DockPanel].
  *
- * Moving a window every frame stutters. So before a movement the window takes all the room
- * the movement needs, the glass then moves inside it on the graphics chip, and at the end
- * the window closes in on the glass again: outside of it every touch belongs to the app
- * below. Blur follows the window's edge and not the glass, so it rests during a movement.
+ * It has two windows. While the glass stands still it sits in the *seat*, a window of
+ * exactly its size: every touch beside it belongs to the app below, and Android can blur
+ * what is behind it. A window that changes its size every frame stutters, so for a movement
+ * the glass goes over to the *stage*, a larger window with room for the whole way, and moves
+ * inside it on the graphics chip. A window lets go of the glass only when the other one has
+ * it on the screen, so nothing flickers in between.
  */
 internal class DockWindow(private val ctx: Context, private val host: Host) {
     /** What the window tells. */
@@ -47,23 +52,40 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         fun touched()
     }
 
+    /** Where the glass is, or on its way to. */
+    private enum class Stand { SEATED, TO_STAGE, MOVING, SEAT_READY, TO_SEAT }
+
+    /** What the finger is doing. */
+    private enum class Pull { NONE, OPENING, PILL, PANEL }
+
     val pill = DockPill(ctx, host)
     val panel = DockPanel(ctx, host)
+    private val main = Handler(Looper.getMainLooper())
+    private val manager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val glass = Glass()
+    private val seat = Holder(isSeat = true)
+    private val stage = Holder(isSeat = false)
     private var dialog: Dialog? = null
+    private var stand = Stand.SEATED
+
+    /** Counts the changes between the windows: what an older one still had to do is void. */
+    private var turn = 0
     private val screen = Rect()
     private val bars = Rect()
+    private val seatPlace = Rect()
+    private val stagePlace = Rect()
 
     /** The side it lives on, and how far its lower edge is from the bottom of the screen. */
     private var atRight = true
     private var above = 0f
 
-    /** Kept free at the bottom: the bar of Mesa's own page. */
-    var lift = 0f
-
     /** Whether it grows downwards: it stands in the upper half. */
     private var down = false
     private var leaving = false
+    private var visible = true
+
+    /** Kept free at the bottom: the bar of Mesa's own page. */
+    var lift = 0f
 
     /** Small and out of the way while Mesa presses something under it. */
     private var tucked: RectF? = null
@@ -79,6 +101,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         above = saved.getFloat("above", HOME_ABOVE)
     }
 
+    // ---- what the assistant asks for ----
+
     /** Put it on the screen. False: Android does not allow it. */
     fun show(): Boolean {
         if (dialog != null) {
@@ -89,65 +113,76 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             }
             return true
         }
+        measureScreen()
+        val place = RectF()
+        pillPlace(place)
+        place.roundOut(seatPlace)
         val made = Dialog(ContextThemeWrapper(ctx, R.style.Theme_Mesa_Dock))
         val window = made.window ?: return false
-        window.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-        window.addFlags(
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-        )
+        window.addFlags(FLAGS or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) window.setDecorFitsSystemWindows(false)
         window.setBackgroundDrawable(Edge(0f))
         made.setCanceledOnTouchOutside(false)
         made.setCancelable(false)
-        (glass.parent as? ViewGroup)?.removeView(glass)
-        made.setContentView(glass, ViewGroup.LayoutParams(MATCH, MATCH))
-        measureScreen()
-        val place = RectF()
-        pillPlace(place)
-        glass.begin(place)
-        val whole = Rect()
-        place.roundOut(whole)
-        held.set(whole)
-        window.attributes = window.attributes.also { at(it, whole) }
+        seat.leaveParent()
+        made.setContentView(seat, ViewGroup.LayoutParams(MATCH, MATCH))
+        window.attributes = window.attributes.also { put(it, seatPlace) }
+        stage.leaveParent()
+        stage.visibility = View.GONE
         try {
             made.show()
+            manager.addView(stage, WindowManager.LayoutParams().also {
+                it.flags = FLAGS
+                put(it, seatPlace)
+            })
         } catch (err: RuntimeException) {
             Log.w(TAG, "assistant refused: ${err.javaClass.simpleName}")
+            if (made.isShowing) made.dismiss()
             return false
         }
         dialog = made
+        visible = true
+        seat.frozen = false
+        stage.frozen = false
+        stand = Stand.SEATED
+        glass.begin(place)
         look()
         glass.arrive()
         return true
     }
 
     fun hide() {
-        val gone = dialog ?: return
-        if (leaving) return
+        if (!showing) return
         leaving = true
+        setBlur(null)
         host.covers(null)
-        glass.leave {
-            leaving = false
-            dialog = null
-            open = false
-            tucked = null
-            try {
-                gone.dismiss()
-            } catch (err: RuntimeException) {
-                Log.w(TAG, "assistant already gone: ${err.javaClass.simpleName}")
-            }
+        glass.leave(::remove)
+    }
+
+    private fun remove() {
+        turn++
+        leaving = false
+        open = false
+        tucked = null
+        main.removeCallbacks(untuck)
+        glass.leaveParent()
+        try {
+            manager.removeViewImmediate(stage)
+            dialog?.dismiss()
+        } catch (err: RuntimeException) {
+            Log.w(TAG, "assistant already gone: ${err.javaClass.simpleName}")
         }
+        dialog = null
+        stand = Stand.SEATED
     }
 
     /** Mesa's own page shows the assistant itself. */
-    fun setVisible(visible: Boolean) {
-        val decor = dialog?.window?.decorView ?: return
-        decor.visibility = if (visible) View.VISIBLE else View.GONE
+    fun setVisible(show: Boolean) {
+        if (dialog == null || visible == show) return
+        visible = show
+        if (!show) sitAtOnce(glass.goal())
+        dialog?.window?.decorView?.visibility = if (show) View.VISIBLE else View.GONE
         report()
     }
 
@@ -165,11 +200,11 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val place = RectF()
         if (open) panelPlace(place) else pillPlace(place)
         tucked?.let { if (!open) place.set(it) }
-        glass.moveTo(place)
+        if (visible) glass.moveTo(place) else sitAtOnce(place)
     }
 
     fun openPanel() {
-        if (open || !showing) return
+        if (open || !showing || !visible) return
         open = true
         tucked = null
         val place = RectF()
@@ -188,15 +223,12 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
     /** Free the point [x], [y] at once: Mesa is about to press what lies there. */
     fun makeWay(x: Int, y: Int) {
-        if (!showing) return
-        if (open) {
-            open = false
-            glass.showPill()
-        }
+        if (!showing || !visible) return
+        open = false
         val side = ctx.dp(68f)
         val rest = RectF()
         pillPlace(rest)
-        val low = rest.bottom - side
+        val low = if (down) rest.top else rest.bottom - side
         val left = ctx.dp(MARGIN) + bars.left
         val far = screen.right - bars.right - ctx.dp(MARGIN) - side
         val near = if (atRight) far else left
@@ -207,16 +239,21 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             x < sx - room || x > sx + side + room || y < sy - room || y > sy + side + room
         } ?: spots.last()
         val spot = RectF(sx, sy, sx + side, sy + side)
+        val same = tucked == spot && stand == Stand.SEATED
         tucked = spot
-        glass.removeCallbacks(untuck)
-        glass.postDelayed(untuck, TUCK_MS)
-        glass.jump(spot)
+        main.removeCallbacks(untuck)
+        main.postDelayed(untuck, TUCK_MS)
+        if (same) return
+        sitAtOnce(spot)
+        glass.appear()
     }
 
     private val untuck = Runnable {
         tucked = null
         refit()
     }
+
+    // ---- places ----
 
     private fun pillPlace(into: RectF) {
         val margin = ctx.dp(MARGIN)
@@ -234,6 +271,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         var top = if (down) bottom - rest else bottom - height
         top = top.coerceIn(highest, max(highest, lowest - height))
         if (atRight) into.set(end - width, top, end, top + height) else into.set(left, top, left + width, top + height)
+        into.roundOff()
     }
 
     private fun panelPlace(into: RectF) {
@@ -244,10 +282,18 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val middle = bars.left + margin + room / 2f
         val bottom = screen.bottom - bars.bottom - max(margin, ctx.dp(lift))
         into.set(middle - width / 2f, bottom - height, middle + width / 2f, bottom)
+        into.roundOff()
     }
 
+    /** Whole pixels: the seat has no others. */
+    private fun RectF.roundOff() = set(
+        left.roundToInt().toFloat(),
+        top.roundToInt().toFloat(),
+        right.roundToInt().toFloat(),
+        bottom.roundToInt().toFloat(),
+    )
+
     private fun measureScreen() {
-        val manager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val metrics = manager.maximumWindowMetrics
             screen.set(metrics.bounds)
@@ -263,7 +309,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
     }
 
-    private fun at(attributes: WindowManager.LayoutParams, place: Rect) {
+    // ---- the two windows ----
+
+    private fun put(attributes: WindowManager.LayoutParams, place: Rect) {
+        attributes.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         attributes.gravity = Gravity.TOP or Gravity.LEFT
         attributes.x = place.left
         attributes.y = place.top
@@ -271,7 +320,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         attributes.height = place.height()
         attributes.format = PixelFormat.TRANSLUCENT
         attributes.windowAnimations = 0
-        withoutSliding(attributes)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            attributes.setCanPlayMoveAnimation(false)
+        }
         attributes.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             attributes.fitInsetsTypes = 0
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -280,54 +331,176 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
     }
 
-    /** Android would let the window slide to its new place, on top of the glass's own movement. */
-    private fun withoutSliding(attributes: WindowManager.LayoutParams) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            attributes.setCanPlayMoveAnimation(false)
-            return
-        }
-        try {
-            val flags = WindowManager.LayoutParams::class.java.getField("privateFlags")
-            flags.setInt(attributes, flags.getInt(attributes) or NO_MOVE_ANIMATION)
-        } catch (_: ReflectiveOperationException) {
-            // Only less smooth.
+    private fun placeSeat(place: Rect) {
+        val window = dialog?.window ?: return
+        if (place == seatPlace) return
+        seatPlace.set(place)
+        attempt { window.attributes = window.attributes.also { put(it, place) } }
+    }
+
+    private fun placeStage(place: Rect) {
+        if (place == stagePlace) return
+        stagePlace.set(place)
+        attempt {
+            val attributes = stage.layoutParams as WindowManager.LayoutParams
+            put(attributes, place)
+            manager.updateViewLayout(stage, attributes)
         }
     }
 
-    private val held = Rect()
-
-    /** Give the window exactly this place. */
-    private fun hold(place: Rect) {
-        val window = dialog?.window ?: return
-        if (place == held && window.attributes.width == place.width()) return
-        held.set(place)
+    private inline fun attempt(change: () -> Unit) {
         try {
-            window.attributes = window.attributes.also { at(it, place) }
+            change()
         } catch (err: RuntimeException) {
             Log.w(TAG, "assistant could not move: ${err.javaClass.simpleName}")
+        }
+    }
+
+    /** The glass is about to move through [area]. */
+    private fun toStage(area: Rect) {
+        when (stand) {
+            Stand.SEATED -> {
+                stand = Stand.TO_STAGE
+                placeStage(area)
+                seat.frozen = true
+                stage.frozen = false
+                stage.visibility = View.VISIBLE
+                stage.take()
+                afterFrame(stage) {
+                    // The seat may forget the glass now.
+                    seat.frozen = false
+                    seat.invalidate()
+                    setBlur(null)
+                    if (stand == Stand.TO_STAGE) stand = Stand.MOVING
+                }
+            }
+            Stand.TO_STAGE, Stand.MOVING -> if (!stagePlace.contains(area)) {
+                placeStage(Rect(area).apply { union(stagePlace) })
+            }
+            Stand.SEAT_READY -> {
+                turn++
+                stand = Stand.MOVING
+                toStage(area)
+                return
+            }
+            // It goes on as soon as the glass has arrived in the seat.
+            Stand.TO_SEAT -> return
         }
         report()
     }
 
-    /** Tell where touches are taken, once the window is really there. */
+    /** The glass stands still at [place]. */
+    private fun toSeat(place: Rect) {
+        stand = Stand.SEAT_READY
+        placeSeat(place)
+        val mine = ++turn
+        var tries = 0
+        // The seat is empty. Only once Android has it in its new place does it get the glass.
+        fun look() {
+            if (mine != turn) return
+            if (!seat.isAt(place) && tries++ < MOST_TRIES) {
+                seat.postOnAnimation(::look)
+                return
+            }
+            stand = Stand.TO_SEAT
+            stage.frozen = true
+            seat.take()
+            afterFrame(seat) {
+                stage.visibility = View.GONE
+                stand = Stand.SEATED
+                report()
+                glass.seated()
+            }
+        }
+        look()
+    }
+
+    /** Without a movement: the glass is in its seat at [place]. */
+    private fun sitAtOnce(place: RectF) {
+        turn++
+        glass.sit(place)
+        val whole = Rect()
+        place.roundOut(whole)
+        placeSeat(whole)
+        seat.frozen = false
+        seat.take()
+        stage.visibility = View.GONE
+        setBlur(null)
+        stand = Stand.SEATED
+        report()
+    }
+
+    /** Do something once what [view] draws next is on the screen. */
+    private fun afterFrame(view: View, then: () -> Unit) {
+        val mine = ++turn
+        var done = false
+        val once = Runnable {
+            if (!done) {
+                done = true
+                if (mine == turn) then()
+            }
+        }
+        view.viewTreeObserver.registerFrameCommitCallback { view.postOnAnimation(once) }
+        view.invalidate()
+        // A frame that never comes must not leave the glass between two windows.
+        main.postDelayed(once, FRAME_LIMIT_MS)
+    }
+
+    /** One window's side of it: it holds the glass or nothing, and passes on every finger. */
+    @SuppressLint("ViewConstructor")
+    private inner class Holder(private val isSeat: Boolean) : FrameLayout(ctx) {
+        /** Keep the picture that is on the screen, whatever happens to the contents. */
+        var frozen = false
+        private val at = IntArray(2)
+
+        init {
+            clipChildren = false
+        }
+
+        fun take() {
+            if (glass.parent === this) return
+            glass.leaveParent()
+            addView(glass, LayoutParams(MATCH, MATCH))
+        }
+
+        fun isAt(place: Rect): Boolean {
+            getLocationOnScreen(at)
+            return at[0] == place.left && at[1] == place.top &&
+                width == place.width() && height == place.height() && !isLayoutRequested
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            viewTreeObserver.addOnPreDrawListener { !frozen }
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                if (isSeat && open && stand == Stand.SEATED) host.makeSmall()
+                return false
+            }
+            glass.finger(event)
+            return true
+        }
+    }
+
+    /** Tell where touches are taken, once the windows are really there. */
     private fun report() {
-        val decor = dialog?.window?.decorView
-        if (!showing || decor == null || decor.visibility != View.VISIBLE) {
+        if (!showing || !visible) {
             host.covers(null)
             return
         }
-        glass.postOnAnimation {
-            glass.post {
-                if (showing && dialog?.window?.decorView?.visibility == View.VISIBLE) host.covers(Rect(held))
+        val mine = turn
+        seat.postOnAnimation {
+            seat.post {
+                if (!showing || !visible || mine != turn) return@post
+                host.covers(Rect(if (stand == Stand.SEATED) seatPlace else stagePlace))
             }
         }
     }
 
-    private fun canBlur(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !MesaLook.blur) return false
-        val manager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        return manager.isCrossWindowBlurEnabled
-    }
+    private fun canBlur(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && MesaLook.blur && manager.isCrossWindowBlurEnabled
 
     private fun setBlur(radius: Float?) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
@@ -347,7 +520,11 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
-    /** The glass itself, with the pill and the panel on it. */
+    private fun View.leaveParent() {
+        (parent as? ViewGroup)?.removeView(this)
+    }
+
+    /** The glass itself, with the pill and the panel on it. All its places are on the screen. */
     private inner class Glass : ViewGroup(ctx) {
         private val sides = List(4) { Spring() }
         private val corner = Spring()
@@ -358,14 +535,13 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         private val clear = Spring(FADE, 1f)
         private val all = sides + listOf(corner, panelShare, there, clear)
 
-        /** Where the pill's contents stand while the panel folds into it. */
+        /** Where the contents of each stand while one folds into the other. */
         private val pillSpot = RectF()
         private val panelSpot = RectF()
         private var pillWidth = 0
         private var pillHeight = 0
         private var folding = false
         private var moving = false
-        private var blurred = false
         private var last = 0L
         private var afterwards: (() -> Unit)? = null
 
@@ -379,13 +555,13 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
         private var pull = Pull.NONE
+        private var touching = false
         private var downX = 0f
         private var downY = 0f
         private val from = RectF()
         private var speeds: VelocityTracker? = null
 
         init {
-            setWillNotDraw(false)
             clipChildren = false
             addView(pill)
             addView(panel)
@@ -397,18 +573,14 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             frosted = palette.glassOverBlur
             line.color = palette.line
             line.strokeWidth = ctx.dp(1f)
-            if (blurred && !canBlur()) thicken()
+            if (clear.goal > 0f && !canBlur()) {
+                clear.goal = 0f
+                setBlur(null)
+            }
             invalidate()
         }
 
-        fun begin(place: RectF) {
-            set(place)
-            corner.jump(ctx.dp(PILL_CORNER))
-            panelShare.jump(0f)
-            folding = false
-            panel.visibility = INVISIBLE
-            pill.visibility = VISIBLE
-        }
+        fun goal() = RectF(sides[0].goal, sides[1].goal, sides[2].goal, sides[3].goal)
 
         private fun set(place: RectF) {
             sides[0].jump(place.left)
@@ -417,7 +589,23 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             sides[3].jump(place.bottom)
         }
 
-        private fun goal() = RectF(sides[0].goal, sides[1].goal, sides[2].goal, sides[3].goal)
+        private fun now(into: RectF) {
+            into.set(sides[0].at, sides[1].at, sides[2].at, sides[3].at)
+        }
+
+        fun begin(place: RectF) {
+            set(place)
+            showOne()
+        }
+
+        /** Only the pill or only the panel, whichever it is now. */
+        private fun showOne() {
+            folding = false
+            panelShare.jump(if (open) 100f else 0f)
+            corner.jump(ctx.dp(if (open) PANEL_CORNER else PILL_CORNER))
+            panel.visibility = if (open) VISIBLE else INVISIBLE
+            pill.visibility = if (open) INVISIBLE else VISIBLE
+        }
 
         /** It grows out of its lower corner when it first appears. */
         fun arrive() {
@@ -430,17 +618,21 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             small.top += place.height() * 0.3f
             small.offset(0f, ctx.dp(40f))
             set(small)
-            moveTo(place)
+            aim(place)
+        }
+
+        fun appear() {
+            there.jump(0f)
+            there.goal = 100f
+            start()
         }
 
         fun leave(then: () -> Unit) {
             there.goal = 0f
-            val small = goal()
-            small.offset(0f, ctx.dp(24f))
-            aim(small)
             afterwards = then
-            // Whatever happens to the frames, the window must go.
-            postDelayed(gone, LEAVE_MS)
+            invalidate()
+            // Whatever happens to the frames, the windows must go.
+            main.postDelayed(gone, LEAVE_MS)
         }
 
         private val gone = Runnable {
@@ -452,9 +644,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         /** It is wanted again before it was gone. */
         fun stay() {
-            removeCallbacks(gone)
+            main.removeCallbacks(gone)
             afterwards = null
             there.goal = 100f
+            invalidate()
         }
 
         fun pillSize(width: Int, height: Int) {
@@ -465,30 +658,19 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         fun moveTo(place: RectF) {
-            pillSpot.set(place)
-            if (open) panelSpot.set(place)
+            if (open) panelSpot.set(place) else pillSpot.set(place)
             requestLayout()
-            if (place == goal() && !moving) return
-            aim(place)
+            if (place != goal()) aim(place)
         }
 
-        fun jump(place: RectF) {
+        /** Be at [place] without a movement. */
+        fun sit(place: RectF) {
             set(place)
-            corner.jump(ctx.dp(PILL_CORNER))
-            pillSpot.set(place)
-            thicken()
+            clear.jump(0f)
+            if (open) panelSpot.set(place) else pillSpot.set(place)
+            showOne()
             requestLayout()
-            there.jump(50f)
-            there.goal = 100f
-            settleWindow()
             start()
-        }
-
-        fun showPill() {
-            panelShare.jump(0f)
-            folding = false
-            panel.visibility = INVISIBLE
-            pill.visibility = VISIBLE
         }
 
         fun unfold(place: RectF) {
@@ -513,9 +695,13 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             aim(place)
         }
 
-        /** Start towards [place], in a window that has room for the whole way. */
+        /** Start towards [place], on a stage that has room for the whole way. */
         private fun aim(place: RectF) {
-            thicken()
+            now(box)
+            val way = RectF(box).apply { union(place) }
+            // A spring passes its goal a little.
+            val far = max(abs(place.width() - box.width()), abs(place.height() - box.height()))
+            way.inset(-ctx.dp(4f) - far * 0.05f, -ctx.dp(4f) - far * 0.05f)
             sides[0].goal = place.left
             sides[1].goal = place.top
             sides[2].goal = place.right
@@ -524,14 +710,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 set(place)
                 corner.jump(corner.goal)
             }
-            now(box)
-            val way = RectF(box).apply { union(place) }
-            // A spring passes its goal a little.
-            val more = ctx.dp(3f) + max(abs(place.width() - box.width()), abs(place.height() - box.height())) * 0.06f
-            way.inset(-more, -more)
-            val whole = Rect()
-            way.roundOut(whole)
-            hold(whole)
+            clear.goal = 0f
+            val area = Rect()
+            way.roundOut(area)
+            toStage(area)
             start()
         }
 
@@ -541,49 +723,48 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             postInvalidateOnAnimation()
         }
 
-        private fun now(into: RectF) {
-            into.set(sides[0].at, sides[1].at, sides[2].at, sides[3].at)
-        }
-
-        private fun settleWindow() {
-            val whole = Rect()
-            goal().roundOut(whole)
-            hold(whole)
-        }
-
-        /** Blur ends at once. The glass becomes dense in the same moment. */
-        private fun thicken() {
-            clear.goal = 0f
-            if (!blurred) return
-            blurred = false
-            setBlur(null)
+        /** The glass is in its seat and still. */
+        fun seated() {
+            now(box)
+            if (box != goal() || !corner.resting) {
+                // It was sent somewhere else on its way here.
+                aim(goal())
+                return
+            }
+            if (!canBlur()) return
+            setBlur(corner.at)
+            clear.goal = 100f
+            postInvalidateOnAnimation()
         }
 
         private fun step() {
             val time = SystemClock.uptimeMillis()
             val seconds = if (last == 0L) 0.008f else (time - last) / 1000f
             last = time
+            // While the windows change over, the glass is a still picture.
+            if (stand == Stand.TO_SEAT) return
             all.forEach { it.step(seconds) }
             if (afterwards != null) {
                 if (there.at < 8f) {
-                    removeCallbacks(gone)
-                    post(gone)
+                    main.removeCallbacks(gone)
+                    main.post(gone)
                 } else {
                     postInvalidateOnAnimation()
                 }
                 return
             }
             val arrived = sides.all { it.resting } && corner.resting && panelShare.resting
-            if (arrived && moving && pull == Pull.NONE) {
-                moving = false
-                folding = false
-                panel.visibility = if (panelShare.at > 50f) VISIBLE else INVISIBLE
-                pill.visibility = if (panelShare.at > 50f) INVISIBLE else VISIBLE
-                settleWindow()
-                if (canBlur()) {
-                    blurred = true
-                    setBlur(corner.at)
-                    clear.goal = 100f
+            if (arrived && moving && pull == Pull.NONE && !touching) {
+                if (stand == Stand.MOVING) {
+                    moving = false
+                    showOne()
+                    val whole = Rect()
+                    goal().roundOut(whole)
+                    // Not in the middle of drawing.
+                    main.post { if (!moving && stand == Stand.MOVING) toSeat(whole) }
+                } else if (stand == Stand.SEATED) {
+                    moving = false
+                    main.post(::seated)
                 }
             }
             if (moving || all.any { !it.resting }) postInvalidateOnAnimation()
@@ -601,7 +782,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
         }
 
-        /** Where the contents of the pill are on the screen: they ride on the glass's left edge. */
+        /** Where the contents of the pill are: they ride on the glass's left edge. */
         private fun pillLeft() = if (folding) pillSpot.left else box.left
 
         private fun pillTop(): Float {
@@ -618,13 +799,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             step()
             now(box)
             getLocationOnScreen(at)
-            val dx = -at[0].toFloat()
-            val dy = -at[1].toFloat()
             val share = panelShare.at / 100f
-            val shown = there.at / 100f
-            alpha = shown.coerceIn(0f, 1f)
+            alpha = (there.at / 100f).coerceIn(0f, 1f)
             canvas.save()
-            canvas.translate(dx, dy)
+            canvas.translate(-at[0].toFloat(), -at[1].toFloat())
             val round = min(corner.at, min(box.width(), box.height()) / 2f)
             fill.color = blend(solid, frosted, clear.at / 100f)
             canvas.drawRoundRect(box, round, round, fill)
@@ -635,7 +813,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             val time = drawingTime
             if (pill.visibility == VISIBLE && share < 0.98f) {
                 pill.alpha = (1f - share * 2.2f).coerceIn(0f, 1f)
-                pill.follow(if (folding) pill.width.toFloat() else box.width())
+                pill.follow(if (folding || tucked != null) pill.width.toFloat() else box.width())
                 canvas.save()
                 canvas.translate(pillLeft(), pillTop())
                 drawChild(canvas, pill, time)
@@ -666,30 +844,28 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         // ---- fingers ----
 
-        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                if (open) host.makeSmall()
-                return false
-            }
+        /** One touch, from whichever window it came. */
+        fun finger(event: MotionEvent) {
             host.touched()
-            // Contents are laid out at 0, 0 and drawn where the glass is.
-            getLocationOnScreen(at)
-            now(box)
-            val x = at[0] - if (open) panelLeft() else pillLeft()
-            val y = at[1] - if (open) panelTop() else pillTop()
+            val action = event.actionMasked
+            if (action == MotionEvent.ACTION_DOWN) touching = true
+            val before = pull
+            val dragged = before != Pull.NONE || follow(event)
+            if (dragged && before != Pull.NONE) follow(event)
             val moved = MotionEvent.obtain(event)
-            moved.offsetLocation(x, y)
-            val taken = super.dispatchTouchEvent(moved)
+            // It is the glass's from now on, and no longer a tap.
+            if (dragged) moved.action = MotionEvent.ACTION_CANCEL
+            if (!dragged || before == Pull.NONE) {
+                now(box)
+                val (left, top) = if (open) panelLeft() to panelTop() else pillLeft() to pillTop()
+                moved.setLocation(event.rawX - left, event.rawY - top)
+                (if (open) panel else pill).dispatchTouchEvent(moved)
+            }
             moved.recycle()
-            return taken
-        }
-
-        override fun onInterceptTouchEvent(event: MotionEvent): Boolean = follow(event)
-
-        @SuppressLint("ClickableViewAccessibility")
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            follow(event)
-            return true
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                touching = false
+                if (moving) postInvalidateOnAnimation()
+            }
         }
 
         /** Whether the finger moves the glass. */
@@ -708,26 +884,33 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     track(event)
-                    if (pull == Pull.NONE && max(abs(dx), abs(dy)) > slop) {
-                        pull = when {
-                            open -> if (abs(dy) > abs(dx)) Pull.PANEL else return false
-                            // A quick flick up opens it. Anything slower carries it along.
-                            dy < -abs(dx) * 1.2f && event.eventTime - event.downTime < FLICK_MS -> Pull.OPENING
-                            else -> Pull.PILL
-                        }
-                        if (pull != Pull.OPENING) grab()
-                    }
+                    if (pull == Pull.NONE && max(abs(dx), abs(dy)) > slop) pull = meant(event, dx, dy)
                     drag(dx, dy)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     track(event)
-                    if (pull != Pull.NONE) release(dx, dy, event.actionMasked == MotionEvent.ACTION_UP)
+                    val was = pull
                     pull = Pull.NONE
+                    if (was != Pull.NONE) release(was, dy, event.actionMasked == MotionEvent.ACTION_UP)
                     speeds?.recycle()
                     speeds = null
                 }
             }
             return pull != Pull.NONE
+        }
+
+        private fun meant(event: MotionEvent, dx: Float, dy: Float): Pull {
+            val steep = abs(dy) > abs(dx)
+            if (open) {
+                val reads = panel.scrollsAt(downY - panelTop(), dy)
+                if (!steep || reads) return Pull.NONE
+                grab(Pull.PANEL)
+                return Pull.PANEL
+            }
+            // A quick flick up opens it. Anything slower carries it along.
+            if (dy < 0 && steep && event.eventTime - event.downTime < FLICK_MS) return Pull.OPENING
+            grab(Pull.PILL)
+            return Pull.PILL
         }
 
         private fun track(event: MotionEvent) {
@@ -737,53 +920,49 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             raw.recycle()
         }
 
-        /** The window gets the whole screen's height or width that the finger may need. */
-        private fun grab() {
+        /** The finger may go anywhere: the stage takes the room for it. */
+        private fun grab(how: Pull) {
             folding = false
-            thicken()
-            val whole = Rect(screen)
-            if (pull == Pull.PANEL) whole.top = (from.top - ctx.dp(40f)).toInt().coerceAtLeast(screen.top)
-            hold(whole)
+            clear.goal = 0f
+            val area = Rect(screen)
+            if (how == Pull.PANEL) area.top = (from.top - ctx.dp(60f)).toInt().coerceAtLeast(screen.top)
+            toStage(area)
             start()
         }
 
         private fun drag(dx: Float, dy: Float) {
             when (pull) {
-                Pull.PANEL -> {
-                    // Down it comes along. Up it only gives a little.
-                    val way = if (dy > 0) dy else dy * 0.18f
-                    set(RectF(from).apply { offset(0f, way) })
-                }
+                // Down it comes along. Up it only gives a little.
+                Pull.PANEL -> set(RectF(from).apply { offset(0f, if (dy > 0) dy else dy * 0.18f) })
                 Pull.PILL -> set(RectF(from).apply { offset(dx, dy) })
                 Pull.OPENING, Pull.NONE -> return
             }
             postInvalidateOnAnimation()
         }
 
-        private fun release(dx: Float, dy: Float, up: Boolean) {
+        private fun release(was: Pull, dy: Float, up: Boolean) {
             speeds?.computeCurrentVelocity(1000)
             val vx = speeds?.xVelocity ?: 0f
             val vy = speeds?.yVelocity ?: 0f
-            val was = pull
-            pull = Pull.NONE
             when (was) {
                 Pull.OPENING -> if (up && dy < -ctx.dp(22f)) host.openPanel(listen = false)
                 Pull.PANEL -> {
-                    sides.forEachIndexed { i, side -> if (i % 2 == 1) side.speed = vy }
+                    sides[1].speed = vy
+                    sides[3].speed = vy
                     if (up && (dy > ctx.dp(90f) || vy > ctx.dp(900f))) host.makeSmall() else refit()
                 }
                 Pull.PILL -> {
                     now(box)
                     // Where a throw would take it decides the side.
-                    val to = box.centerX() + vx * 0.12f
-                    atRight = to > screen.exactCenterX()
+                    atRight = box.centerX() + vx * 0.12f > screen.exactCenterX()
                     val low = if (down) box.top + ctx.dp(68f) else box.bottom
-                    above = (screen.bottom - bars.bottom - low - vy * 0.06f) / resources.displayMetrics.density
-                    above = above.coerceIn(8f, screen.height() / resources.displayMetrics.density)
+                    val density = resources.displayMetrics.density
+                    above = (screen.bottom - bars.bottom - low - vy * 0.06f) / density
+                    above = above.coerceIn(8f, screen.height() / density)
                     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                         .putBoolean("right", atRight).putFloat("above", above).apply()
-                    sides.forEachIndexed { i, side -> side.speed = if (i % 2 == 0) vx else vy }
                     refit()
+                    sides.forEachIndexed { i, side -> side.speed = if (i % 2 == 0) vx else vy }
                 }
                 Pull.NONE -> return
             }
@@ -791,7 +970,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         override fun onConfigurationChanged(newConfig: Configuration) {
             super.onConfigurationChanged(newConfig)
-            post {
+            main.post {
                 if (!showing) return@post
                 measureScreen()
                 this@DockWindow.look()
@@ -799,13 +978,14 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
     }
 
-    /** What the finger is doing. */
-    private enum class Pull { NONE, OPENING, PILL, PANEL }
-
     private companion object {
         const val TAG = "AssistantDock"
         const val PREFS = "mesa_dock"
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        const val FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         const val MARGIN = 12f
 
         /** Above the row of buttons that most apps have at the bottom. */
@@ -820,7 +1000,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         const val TUCK_MS = 1100L
         const val LEAVE_MS = 420L
 
-        /** `PRIVATE_FLAG_NO_MOVE_ANIMATION`, public since Android 14 by another name. */
-        const val NO_MOVE_ANIMATION = 0x40
+        /** Frames to wait for Android to put the empty seat into its place. */
+        const val MOST_TRIES = 12
+        const val FRAME_LIMIT_MS = 200L
     }
 }
