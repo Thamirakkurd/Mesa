@@ -76,7 +76,7 @@ try:
     shot("bg_started")
     run(["open the clock app", "open settings and turn off dark theme"], "bg")
     print("DISPLAYS", sh("dumpsys display | grep -oE 'mesa-bg|displayId [0-9]+' | sort | uniq -c | head")); print("STACKS", sh("am stack list | grep -E 'RootTask|taskId' | cut -c1-140 | head -12"))
-    front(); time.sleep(2); shot("bg_sheet"); sh("input tap 540 900"); time.sleep(1) print("STACKS", sh("am stack list | grep -E 'RootTask|taskId' | cut -c1-140 | head -12"))
+    front(); time.sleep(2); shot("bg_sheet"); sh("input tap 540 900"); time.sleep(4); shot("bg_taken"); print("STACKS", sh("am stack list | grep -E 'RootTask|taskId' | cut -c1-140 | head -12"))
 except Exception as e: print("!! stopped:", repr(e))
 print("DRIVER", sh("ps -A -o USER,PID,ARGS | grep -i 'driver.Main' | grep -v grep"), sh("cat /data/local/tmp/mesa-driver.log"))
 print("=== anr"); print("\n\n".join(b[:2500] for b in sh("su 0 sh -c 'cat /data/anr/*'").split("\n\n") if b.startswith('"main"'))[:6000])
