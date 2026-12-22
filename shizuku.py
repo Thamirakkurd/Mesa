@@ -67,6 +67,7 @@ try:
     sh("cmd connectivity airplane-mode disable"); time.sleep(8)
     print("ARG LIMIT", sh("x=$(head -c 200000 /dev/zero | tr '\\0' a); printf %s $x | wc -c; type printf")[-300:])
     settings["background_display"] = True
+    sh("cmd uimode night yes"); time.sleep(3)
     open("set.sql", "w").write(f"INSERT OR REPLACE INTO app_meta(key,value) VALUES('assistant_settings','{json.dumps(settings)}');\n")
     sh(f"am force-stop {P}"); time.sleep(2); adb("push", "set.sql", "/data/local/tmp/set.sql"); sh(f"su 0 sh -c 'sqlite3 {FILES}/mesa.db < /data/local/tmp/set.sql; chown {own} {FILES}/mesa.db*'")
     for _ in range(6):
