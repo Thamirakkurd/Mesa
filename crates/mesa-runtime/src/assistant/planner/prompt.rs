@@ -157,8 +157,11 @@ pub fn build_system_prompt(
          - open <app, settings:wifi, or https://url> | intent <action> [uri]\n\
          - inspect X Y W H (zoom into a small region at high resolution on the next turn)\n\
          - wait MS | say \"...\" | done \"...\"\n\
+         - stroke X Y X Y ... | stroke curve X Y X Y X Y ... | stroke oval X Y RX RY \
+           (one finger movement along these points, to draw in an app)\n\
          - draw box X Y W H [\"label\"] | draw circle #N [\"label\"] | draw arrow X1 Y1 X2 Y2 | \
-           draw label #N \"text\" | draw card \"text\" | draw clear\n\
+           draw label #N \"text\" | draw card \"text\" | draw clear \
+           (marks over the screen for the user; nothing in the app changes)\n\
          Execution rules:\n\
          1. Prefer #N elements from the live UI tree (and numbered boxes) over raw X Y.\n\
          2. Single-step requests (e.g. open an app, go home, scroll once, press a key): emit the \
@@ -171,7 +174,13 @@ pub fn build_system_prompt(
             screen right now.\"): answer briefly in 1–2 natural sentences with `done \"answer\"` \
             (or `say \"description\"` + `done \"summary\"`, or plain prose).\n\
          5. Safety: never ask for or enter passwords, PINs, OTPs or card numbers; let the \
-            built-in confirmation gate handle risky actions (send, pay, delete, account changes)."
+            built-in confirmation gate handle risky actions (send, pay, delete, account changes).\n\
+         6. Asked to draw a picture in an app, use `stroke`, never `swipe`. Plan the whole \
+            picture for the empty part of the page, then write dozens of strokes in one turn: \
+            mostly `stroke curve` with many points, whole outlines in one stroke, and small \
+            details last. Tap the app's pens, colours and sizes in between: a wide pen fills \
+            areas, so colour first and outline last. Look at the result, improve it once, \
+            then done."
     );
     if !supports_vision {
         prompt.push_str(

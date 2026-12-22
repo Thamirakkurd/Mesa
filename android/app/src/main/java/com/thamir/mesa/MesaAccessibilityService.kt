@@ -152,6 +152,13 @@ class MesaAccessibilityService : AccessibilityService() {
             }
             touch(path, parts[5].toLong().coerceIn(20, 10_000))
         }
+        "TRACE" -> {
+            val path = point(parts, 3)
+            for (at in 5 until parts.size - 1 step 2) {
+                path.lineTo(parts[at].toFloat(), parts[at + 1].toFloat())
+            }
+            touch(path, parts[1].toLong().coerceIn(20, 10_000))
+        }
         "KEY" -> key(parts[1].toInt())
         "SET_TEXT" -> {
             val text = String(Base64.decode(parts[1], Base64.DEFAULT), Charsets.UTF_8)

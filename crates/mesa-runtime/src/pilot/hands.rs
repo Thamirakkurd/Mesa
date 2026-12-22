@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use mesa_core::assistant::stroke::Stroke;
 use serde::Deserialize;
 
 use super::a11y;
@@ -189,6 +190,16 @@ impl Hands<'_> {
             display.unwrap_or(0)
         ))
         .await
+    }
+
+    /// Go along a path with the finger down.
+    pub async fn trace(&self, path: &[(i32, i32)], display: Option<u32>) -> Result<(), HandsError> {
+        let ms = Stroke::duration_ms(path);
+        let mut line = format!("TRACE {ms} {}", display.unwrap_or(0));
+        for (x, y) in path {
+            line.push_str(&format!(" {x} {y}"));
+        }
+        self.act(line).await
     }
 
     /// Press one Android key code.

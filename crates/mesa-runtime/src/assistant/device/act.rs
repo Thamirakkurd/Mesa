@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use mesa_core::assistant::commands::AssistantCmd;
+use mesa_core::assistant::stroke::Stroke;
 
 use super::open::launch_output_failed;
 use super::PilotPlannerDevice;
@@ -67,6 +68,7 @@ impl PilotPlannerDevice {
     fn first_touch(&self, cmd: &AssistantCmd) -> Option<(i32, i32)> {
         match cmd {
             AssistantCmd::Tap { x, y } | AssistantCmd::DoubleTap { x, y } => Some((*x, *y)),
+            AssistantCmd::Stroke(stroke) => self.path(stroke).first().copied(),
             _ => self.drag(cmd).map(|drag| drag.from),
         }
     }
@@ -77,6 +79,7 @@ impl PilotPlannerDevice {
         Some(match cmd {
             AssistantCmd::Tap { x, y } => hands.tap(*x, *y, display).await,
             AssistantCmd::DoubleTap { x, y } => hands.double_tap(*x, *y, display).await,
+            AssistantCmd::Stroke(stroke) => hands.trace(&self.path(stroke), display).await,
             AssistantCmd::TypeText { text } => hands.set_text(text, display).await,
             AssistantCmd::PressKey { key } => {
                 hands.key(input::key_code_for_name(key)?, display).await
@@ -96,6 +99,12 @@ impl PilotPlannerDevice {
             AssistantCmd::DoubleTap { x, y } => {
                 let tap = input::tap_command(*x, *y, display);
                 Ok(vec![format!("{tap}; {tap}")])
+            }
+            AssistantCmd::Stroke(stroke) => {
+                let command = input::draw_stroke_command(&self.path(stroke), display);
+                command
+                    .map(|command| vec![command])
+                    .ok_or_else(|| "a stroke needs points".to_owned())
             }
             AssistantCmd::TypeText { text } => {
                 input::type_text_commands(text, None, None, display, &[])
@@ -137,6 +146,20 @@ impl PilotPlannerDevice {
         Ok(())
     }
 
+    /// Where the finger goes for a stroke, inside the screen.
+    fn path(&self, stroke: &Stroke) -> Vec<(i32, i32)> {
+        let size = self.size();
+        let path = stroke.path().into_iter();
+        path.map(|point| inside(point, size, 0.0)).collect()
+    }
+
+    fn size(&self) -> Option<(i32, i32)> {
+        *self
+            .size
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Every command that moves a finger, as one drag inside the screen.
     fn drag(&self, cmd: &AssistantCmd) -> Option<Drag> {
         // A scroll that starts at the edge would be taken as "back", "home" or "open
@@ -158,10 +181,7 @@ impl PilotPlannerDevice {
             AssistantCmd::Scroll { x, y, dx, dy } => ((x, y), (x - dx, y - dy), SCROLL_MS),
             _ => return None,
         };
-        let size = *self
-            .size
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let size = self.size();
         Some(Drag {
             from: inside(from, size, margin),
             to: inside(to, size, margin),

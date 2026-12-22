@@ -11,6 +11,7 @@ pub mod intents;
 pub mod memory;
 pub mod safety;
 pub mod som;
+pub mod stroke;
 pub mod workflow;
 
 pub use commands::{parse_command_line, AssistantCmd, CoordSpace};

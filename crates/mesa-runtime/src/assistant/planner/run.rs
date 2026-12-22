@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use super::ahead::on_phone_prompt;
 use super::annotate::som_overlay_items;
-use super::batch::{Batch, TurnResult};
+use super::batch::{Batch, TurnResult, DREW};
 use super::prompt::{
     asks_for_visual, build_structured_prompt, describe_screen, looks_like_image_rejection,
 };
@@ -21,6 +21,8 @@ use super::{
 use crate::assistant::frame_ring::ScreenFrame;
 use crate::assistant::screen::Observation;
 
+/// The same as [`WALL_CAP`] for a drawing, which nobody expects at once.
+const DRAWING_CAP: Duration = Duration::from_secs(420);
 /// How long an app that lists nothing yet may take.
 const CONTENT_TIMEOUT: Duration = Duration::from_millis(2500);
 /// Pause between two looks while waiting for it.
@@ -226,7 +228,8 @@ impl Run {
             if ctx.cancel.is_cancelled() {
                 return End::Paused;
             }
-            if self.started.elapsed() > WALL_CAP {
+            let drawing = self.actions.iter().any(|step| step == DREW);
+            if self.started.elapsed() > if drawing { DRAWING_CAP } else { WALL_CAP } {
                 return End::Stopped("wall-clock limit reached".to_owned());
             }
             if let Turn::End(end) = self.turn(turn, ctx, state, on_event).await {

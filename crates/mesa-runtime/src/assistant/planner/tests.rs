@@ -1287,6 +1287,32 @@ async fn another_app_is_not_told_to_listen() {
     assert!(prompts[2].contains("makes the app listen"));
 }
 
+/// The same model drew a far better cat through Pilot, which had curves.
+#[tokio::test]
+async fn a_drawing_is_many_strokes_and_one_note() {
+    let page = || {
+        (
+            "com.notes/.Draw",
+            vec![node(1, "Button", "Pen"), node(2, "Button", "Red")],
+        )
+    };
+    let phone = ScriptedPhone::new([page()]);
+    let model = MockModel::new([
+        "stroke oval 500 900 200 180\nstroke curve 350 780 330 600 430 730\n\
+         tap #2\nstroke 400 950 200 930",
+        "done \"Here is your cat.\"",
+    ]);
+    let task = "draw a cat";
+    let (outcome, events) = run_on(&phone, &model, &mut PlannerState::new(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(phone.executed.lock().unwrap().len(), 4);
+    let shown = commands(&events);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    let prompts = model.prompts.lock().unwrap();
+    let noted = "Ran strokes. Ran tap \"Red\". Ran strokes.";
+    assert!(prompts[1].contains(noted), "{}", prompts[1]);
+}
+
 /// Someone who returns to Mesa in the middle of a task wants the phone back.
 #[tokio::test]
 async fn coming_back_to_mesa_ends_the_task() {

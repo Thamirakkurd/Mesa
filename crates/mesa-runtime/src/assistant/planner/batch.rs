@@ -40,6 +40,9 @@ const MAX_GLIDE_READS: usize = 25;
 /// An `open` target longer than this is a sentence, not an app name.
 const MAX_OPEN_WORDS: usize = 6;
 
+/// What is noted for any number of strokes in a row.
+pub(super) const DREW: &str = "Ran strokes.";
+
 /// What one reply's steps produced.
 pub(super) enum TurnResult {
     Done(String),
@@ -126,9 +129,10 @@ enum Way {
     Up,
 }
 
-/// Steps whose effect never shows in the control list.
+/// Steps whose effect never shows in the control list. The next stroke of a drawing need
+/// not wait for the last one either.
 fn is_silent(cmd: &AssistantCmd) -> bool {
-    matches!(cmd, AssistantCmd::Wait { .. })
+    matches!(cmd, AssistantCmd::Wait { .. } | AssistantCmd::Stroke(_))
         || matches!(cmd, AssistantCmd::PressKey { key }
             if key.starts_with("VOLUME_") || key == "MEDIA_PLAY_PAUSE")
 }
@@ -251,8 +255,13 @@ impl Batch {
         }
         let canonical = cmd.to_canonical();
         if !matches!(cmd, AssistantCmd::Done { .. }) {
+            // A drawing takes dozens of strokes. The user sees them on the page.
+            let drawing = |line: &String| line.starts_with("stroke");
+            let shown = !drawing(&canonical) || !self.lines.last().is_some_and(drawing);
             self.lines.push(canonical.clone());
-            on_event(PlannerEvent::Command(canonical));
+            if shown {
+                on_event(PlannerEvent::Command(canonical));
+            }
         }
         self.submitted &= matches!(cmd, AssistantCmd::PressKey { .. });
         if needs_a_page(&cmd) {
@@ -729,8 +738,10 @@ impl Batch {
                 self.settle(ctx, state, &cmd, target.as_ref(), &before, seq)
                     .await;
                 // Name what really happened, so a summary is never a bare "Done".
-                self.done
-                    .push(format!("Ran {}.", describe(&cmd, target.as_ref())));
+                let step = format!("Ran {}.", describe(&cmd, target.as_ref()));
+                if step != DREW || self.done.last().is_none_or(|last| last != DREW) {
+                    self.done.push(step);
+                }
                 None
             }
             ExecOutcome::Planned => None,
@@ -1155,6 +1166,7 @@ fn describe(cmd: &AssistantCmd, target: Option<&ElementNode>) -> String {
     let label = target.map(label).unwrap_or_default();
     match cmd {
         AssistantCmd::PressKey { key } => format!("key {}", key.to_lowercase()),
+        AssistantCmd::Stroke(_) => "strokes".to_owned(),
         AssistantCmd::Scroll { dx: 0, dy, .. } => {
             format!("scroll {}", if *dy > 0 { "down" } else { "up" })
         }

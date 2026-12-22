@@ -5,6 +5,7 @@
 //! planner can feed it back to the model instead of silently mis-tapping.
 
 use super::draw::{parse_draw_line, DrawCmd};
+use super::stroke::Stroke;
 
 /// Coordinate space a model emitted its numbers in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,8 @@ pub enum AssistantCmd {
         dx: i32,
         dy: i32,
     },
+    /// Draw a line in the app. [`Self::Draw`] only marks something over the screen.
+    Stroke(Stroke),
     TypeText {
         text: String,
     },
@@ -135,6 +138,7 @@ impl AssistantCmd {
                 format!("swipe {x1} {y1} {x2} {y2} {duration_ms}")
             }
             Self::Scroll { x, y, dx, dy } => format!("scroll {x} {y} {dx} {dy}"),
+            Self::Stroke(stroke) => stroke.to_canonical(),
             Self::TypeText { text } => format!("type \"{text}\""),
             Self::TypeElement { index, text } => format!("type #{index} \"{text}\""),
             Self::Search { text } => format!("search \"{text}\""),
@@ -388,6 +392,7 @@ pub fn parse_command_line(
                 .map_err(|_| "invalid dy".to_owned())?
                 .unwrap_or(0),
         },
+        "stroke" => AssistantCmd::Stroke(Stroke::parse(args, width, height, space)?),
         "type" | "input" => match arg(0).filter(|_| !first_quoted && args.len() > 1) {
             Some(first) if element_index(first).is_some() => AssistantCmd::TypeElement {
                 index: element_index(first).unwrap_or_default(),
