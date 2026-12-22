@@ -72,17 +72,6 @@ impl PilotServer {
         }
     }
 
-    /// Server with an explicit tool list (host tests and future sections).
-    pub fn with_tools(service: Arc<PilotService>, tools: Vec<ToolSpec>) -> Self {
-        Self {
-            service,
-            tools,
-            guest_workspace: None,
-            gen_tag: None,
-            scope: CallScope::Direct,
-        }
-    }
-
     /// Attach the active guest workspace used for burst `ffmpeg` extraction.
     pub fn with_guest_workspace(mut self, workspace: Option<ToolWorkspace>) -> Self {
         self.guest_workspace = workspace;
@@ -110,14 +99,6 @@ impl PilotServer {
     pub fn with_bridge_lease(mut self, lease: BridgeLease) -> Self {
         self.scope = CallScope::Bridge(lease);
         self
-    }
-
-    /// Register one additional tool.
-    pub fn register_tool(&mut self, spec: ToolSpec) {
-        if self.tools.iter().any(|tool| tool.name == spec.name) {
-            return;
-        }
-        self.tools.push(spec);
     }
 
     /// Registered tool contracts.
@@ -362,6 +343,8 @@ impl PilotServer {
         let raw_path = required_str(args, "path")?;
         let guest_path = apps::validate_apk_path(&raw_path)?;
         let host_path = paths::guest_to_host(self.service.data_dir(), guest_path)?;
+        // An agent could plant a link here that leads to Mesa's own private files.
+        paths::verify_confined(self.service.data_dir(), &host_path)?;
         let metadata = tokio::fs::metadata(&host_path)
             .await
             .map_err(|err| format!("cannot read APK {}: {err}", host_path.display()))?;

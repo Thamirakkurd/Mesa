@@ -25,12 +25,10 @@ use crate::pilot::status::PilotStatusUpdate;
 pub(crate) struct PendingPermission {
     pub(crate) prompt: PermissionPrompt,
     /// Exact original `input` for the `updatedInput` echo.
-    #[allow(dead_code)]
     pub(crate) pending_tool: PendingTool,
     /// Chat session that owns the allowlist entry for this prompt.
     pub(crate) chat_session_id: String,
     /// Set when routed from an Orchestrator/Table stage (kept for labels).
-    #[allow(dead_code)]
     pub(crate) stage_label: Option<String>,
     reply: oneshot::Sender<PermissionReply>,
 }

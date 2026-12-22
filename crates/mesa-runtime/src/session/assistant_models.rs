@@ -189,10 +189,6 @@ impl super::Session {
                 engine.prewarm(cancel.clone());
             }
         }
-        // Clear any earlier provider when switching to a local model.
-        self.assistant
-            .grounder
-            .set_grounding(Self::grounding_client(&routed));
         Ok(PreparedPlanner {
             model: Box::new(
                 ProviderPlannerModel::new(adapter, routed)
@@ -293,20 +289,6 @@ impl super::Session {
         Err(format!(
             "No model selected for {provider_id}. Pick a specific model in the Assistant sheet."
         ))
-    }
-
-    /// Tier 2/3 grounding for a routed request, if the provider is usable.
-    pub(super) fn grounding_client(
-        request: &crate::provider::GenerationRequest,
-    ) -> Option<std::sync::Arc<dyn crate::assistant::grounding::GroundingClient>> {
-        // The fallback client posts screenshots over HTTP. Local turns use
-        // the on-device element tree and native inference exclusively.
-        if crate::provider::is_local_provider(&request.provider_id) {
-            return None;
-        }
-        let client =
-            crate::assistant::grounding::ProviderGroundingClient::from_request(request.clone())?;
-        Some(std::sync::Arc::new(client))
     }
 
     pub(super) fn screen_input(

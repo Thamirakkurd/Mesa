@@ -440,16 +440,6 @@ impl Default for AppSnapshot {
     }
 }
 
-/// Human-readable billing label for a persisted billing class value.
-pub fn billing_label(billing: &str) -> &'static str {
-    match billing {
-        "free" => "Free",
-        "local" => "Local",
-        "subscription" => "Subscription",
-        _ => "Metered",
-    }
-}
-
 /// One installed GGUF model file in the guest models directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModelInfo {

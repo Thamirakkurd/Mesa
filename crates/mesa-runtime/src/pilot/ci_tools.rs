@@ -296,11 +296,6 @@ pub fn rank_artifact_ids(artifacts_json: &Value, asset_pattern: Option<&str>) ->
     ranked.into_iter().map(|(_, _, id)| id).collect()
 }
 
-/// Best artifact id of a run (see [`rank_artifact_ids`] with no pattern).
-pub fn pick_artifact_id(artifacts_json: &Value) -> Option<u64> {
-    rank_artifact_ids(artifacts_json, None).into_iter().next()
-}
-
 /// Keep the last `max_lines` lines of `text`, head+tail bounded to
 /// `max_bytes` with a truncation marker when the tail still overflows.
 pub fn bounded_log_tail(text: &str, max_lines: usize, max_bytes: usize) -> String {

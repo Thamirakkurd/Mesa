@@ -191,21 +191,6 @@ pub fn merge_disclosed_providers(existing: &[String], incoming: &[String]) -> Ve
     merged
 }
 
-/// The vendor id the consent button must send for the current pick.
-///
-/// Both the sheet's "New provider" button and the start gate go through this
-/// helper, so the id the user accepted is exactly the id checked in
-/// `check_disclosure`. Local vendors need no consent and yield `""`.
-pub fn assistant_provider_disclosure_id(
-    settings: &AssistantSettings,
-    fallback_provider_id: &str,
-) -> String {
-    required_disclosed_providers(settings, fallback_provider_id)
-        .into_iter()
-        .next()
-        .unwrap_or_default()
-}
-
 /// Vendors that must be disclosed before an Assistant run may start.
 ///
 /// The live backend's vendor always comes first; a Planner run adds the

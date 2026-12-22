@@ -11,7 +11,6 @@ pub mod control;
 pub mod device;
 pub mod frame_ring;
 pub mod grounder;
-pub mod grounding;
 pub mod live;
 pub mod model;
 pub mod packs;
@@ -28,7 +27,6 @@ pub use background::take_over;
 pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop};
 pub use device::PilotPlannerDevice;
 pub use frame_ring::{FrameRing, ScreenFrame};
-pub use grounder::{match_fuzzy, ui_element_to_node, Grounder};
 pub use planner::{
     run_planner, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL,
     LISTENING_FALLBACK, SETTLE_TIMEOUT, WALL_CAP,
@@ -666,24 +664,4 @@ pub async fn wait_for_task(
             }
         }
     }
-}
-
-/// Push a MediaProjection frame into a run-owned ring.
-///
-/// The thumbnail is computed synchronously here because this runs off the
-/// session event loop's critical path (or bounded media path).
-pub fn push_projection_frame(
-    ring: &FrameRing,
-    jpeg: Vec<u8>,
-    width: u32,
-    height: u32,
-    activity: String,
-) -> bool {
-    capture::note_external_frame();
-    let Ok(thumb) = FrameRing::compute_thumb_96x60(&jpeg) else {
-        log::error!("cannot decode MediaProjection frame");
-        return false;
-    };
-    ring.push_with_thumb(jpeg, width, height, thumb, activity)
-        .is_some()
 }

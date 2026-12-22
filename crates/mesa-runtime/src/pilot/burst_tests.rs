@@ -11,7 +11,7 @@ use super::{
     burst_fetch_command, burst_params, burst_script, clamp_duration, clamp_fps, contact_sheets,
     dedup_frames, fallback_trigger, fallback_trigger_index, ffmpeg_command, format_ts, frame_jpegs,
     frame_timestamps, is_record_exit_ok, parse_display_size, record_command, trigger_commands,
-    BurstFrame, BurstParams, HOST_BURST_PATH, SIGINT_COMMAND,
+    BurstFrame, BurstParams,
 };
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
 use crate::pilot::ui_tree::parse_ui_xml;
@@ -193,12 +193,10 @@ fn params_default_clamp_and_reject_bad_layout() {
 
 #[test]
 fn record_and_ffmpeg_commands_match_the_spec() {
-    let record = record_command(2, 720, 1600, HOST_BURST_PATH);
+    let record = record_command(2, 720, 1600, "/data/local/tmp/mesa_burst.mp4");
     assert!(record.starts_with("screenrecord --time-limit 2 --bit-rate 4000000"));
     assert!(record.contains("--size 720x1600"));
     assert!(record.contains("/data/local/tmp/mesa_burst.mp4"));
-    assert!(SIGINT_COMMAND.contains("kill -INT"));
-    assert!(!SIGINT_COMMAND.contains("-KILL"));
 
     let ffmpeg = ffmpeg_command(4.0, 720);
     assert!(ffmpeg.contains("ffmpeg -v error -i /tmp/mesa_burst.mp4"));

@@ -342,15 +342,6 @@ pub fn harness_for_provider(provider_id: &str) -> Option<HarnessId> {
     }
 }
 
-/// Provider id for a harness, e.g. `HarnessId::Agy` -> `"cli-agy"`.
-pub fn provider_for_harness(id: HarnessId) -> &'static str {
-    match id {
-        HarnessId::Agy => "cli-agy",
-        HarnessId::Claude => "cli-claude",
-        HarnessId::Deepseek => "cli-deepseek",
-    }
-}
-
 /// Model id to report when a harness picker names no model: the harness picks
 /// its own signed-in default, so the id is only a label.
 pub fn default_harness_model(id: HarnessId) -> String {
@@ -979,8 +970,7 @@ impl ChunkSource for ReqwestByteStream {
 #[cfg(test)]
 mod tests {
     use super::{
-        claude_assistant_args, default_harness_model, harness_for_provider, provider_for_harness,
-        CliPlannerModel,
+        claude_assistant_args, default_harness_model, harness_for_provider, CliPlannerModel,
     };
     use crate::assistant::planner::{PlannerModel, PlannerPrompt};
     use crate::provider::is_local_provider;
@@ -1001,9 +991,8 @@ mod tests {
     }
 
     #[test]
-    fn harness_ids_round_trip_to_provider_ids() {
+    fn every_harness_has_a_default_model() {
         for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
-            assert_eq!(harness_for_provider(provider_for_harness(id)), Some(id));
             assert!(!default_harness_model(id).is_empty());
         }
     }

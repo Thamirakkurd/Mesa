@@ -27,11 +27,6 @@ fn model_digest(url: &str) -> Option<&'static str> {
         .map(|preset| preset.sha256)
 }
 
-/// Guest directory holding every imported/downloaded `.gguf` file.
-pub fn guest_model_path(file_name: &str) -> String {
-    format!("{MODELS_GUEST_DIR}/{file_name}")
-}
-
 /// Host directory mirroring guest [`MODELS_GUEST_DIR`] inside the rootfs.
 ///
 /// PRoot maps the rootfs root onto guest `/`, so guest `/root/.mesa/models`
@@ -82,16 +77,6 @@ pub fn sanitize_model_name(name: &str) -> Option<String> {
 /// `https://huggingface.co/<repo>/resolve/<rev>/<file>.gguf`.
 pub fn valid_hf_model_url(url: &str) -> bool {
     hf_model_file(url).is_some()
-}
-
-/// Alias kept for call-site readability (`validate_*` reads as an action).
-pub fn validate_hf_model_url(url: &str) -> bool {
-    valid_hf_model_url(url)
-}
-
-/// Alias: true when `url` passes the strict Hugging Face model-URL rule.
-pub fn is_hf_model_url(url: &str) -> bool {
-    valid_hf_model_url(url)
 }
 
 /// Extract the `.gguf` file name from a valid HF resolve URL, else `None`.
@@ -324,10 +309,6 @@ mod tests {
     #[test]
     fn guest_model_paths_live_under_the_models_dir() {
         assert_eq!(MODELS_GUEST_DIR, "/root/.mesa/models");
-        assert_eq!(
-            super::guest_model_path("a.gguf"),
-            "/root/.mesa/models/a.gguf"
-        );
         assert_eq!(
             super::models_host_dir(Path::new("/data/ubuntu")),
             Path::new("/data/ubuntu/root/.mesa/models")

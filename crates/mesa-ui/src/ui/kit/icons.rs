@@ -13,7 +13,6 @@ use dioxus::prelude::*;
 
 /// Every icon the shell uses. Variants land across the redesign phases, so
 /// the ones a phase does not use yet are intentionally allowed to be dead.
-#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IconName {
     Menu,

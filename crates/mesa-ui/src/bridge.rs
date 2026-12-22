@@ -258,7 +258,6 @@ pub fn chat_after_render(id: &str) {
 }
 
 /// Pin a chat scroller and jump it to the newest message.
-#[allow(dead_code)]
 pub fn scroll_chat_to_bottom(id: &str) {
     js_scroll_chat_to_bottom(id);
 }
@@ -270,25 +269,21 @@ pub fn scroll_to_message(element_id: &str) -> bool {
 }
 
 /// Send one accessory-key sequence into the shell PTY.
-#[allow(dead_code)]
 pub fn term_key(name: &str) {
     js_term_key(name);
 }
 
 /// Arm or disarm the Ctrl modifier; returns the new armed state.
-#[allow(dead_code)]
 pub fn toggle_ctrl() -> bool {
     js_toggle_ctrl()
 }
 
 /// Give xterm.js keyboard focus after using a mobile accessory key.
-#[allow(dead_code)]
 pub fn focus_terminal() {
     js_focus_terminal();
 }
 
 /// Grow a composer textarea to fit its content, capped by the bridge.
-#[allow(dead_code)]
 pub fn autosize_textarea(id: &str) {
     js_autosize_textarea(id);
 }

@@ -1131,6 +1131,3 @@ impl Session {
         self.spawn_agy_models_if_needed();
     }
 }
-
-/// Kept public so the daemon can construct the command channel symmetrically.
-pub type SessionCmdSender = UnboundedSender<SessionCmd>;

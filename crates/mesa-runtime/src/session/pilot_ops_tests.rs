@@ -163,7 +163,7 @@ async fn finalize_auto_returns_exactly_once_and_clears_the_pilot_host_state() {
     assert_eq!(pilot_clears(&transport), 2);
 
     // The harness/bridge path: only the untagged service slot marked.
-    session.shared.pilot().mark_left_mesa();
+    session.shared.pilot().mark_left_mesa_for(None);
     let _token = session.insert_live_gen("msg-3", "ses-1", "cli-agy", "default");
     session
         .finalize_gen("msg-3", MessageStatus::Error, None)
@@ -204,7 +204,7 @@ async fn api_turn_finishing_leaves_the_untagged_slot_for_a_live_harness_turn() {
     // slot) alongside an API chat turn.
     let _token = session.insert_live_gen("msg-harness", "ses-1", "cli-agy", "default");
     let _token = session.insert_live_gen("msg-api", "ses-1", "anthropic", "claude-test");
-    session.shared.pilot().mark_left_mesa();
+    session.shared.pilot().mark_left_mesa_for(None);
 
     // The API turn finishes first: it must not steal the harness
     // turn's untagged left-Mesa record.

@@ -35,8 +35,7 @@ pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Timeout applied to one host command before its process group is killed.
 pub const RISH_TIMEOUT: Duration = CAPTURE_TIMEOUT;
-/// Grace period between SIGINT and SIGKILL in [`run_until_interrupt`].
-pub const INTERRUPT_GRACE: Duration = Duration::from_secs(3);
+
 /// Latest official Shizuku release; its APK carries `assets/rish_shizuku.dex`.
 pub const SHIZUKU_RELEASE_API: &str =
     "https://api.github.com/repos/RikkaApps/Shizuku/releases/latest";
@@ -283,12 +282,6 @@ impl HostRishRunner {
         }
     }
 
-    /// Override the per-command timeout (host tests).
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
     /// Path of the script this runner executes.
     pub fn rish_path(&self) -> &Path {
         &self.rish_path
@@ -406,40 +399,6 @@ pub fn kill_group_signal(pid: Option<u32>, sig: i32) {
 /// Kill the whole `rish` process group (the shell plus every guest child).
 fn kill_group(pid: Option<u32>) {
     kill_group_signal(pid, libc::SIGKILL);
-}
-
-/// Run `work` until it finishes or `cancel` fires.
-///
-/// On cancellation the child's process group first receives SIGINT (so a
-/// recording such as `screenrecord` can finalize its file instead of being
-/// destroyed by SIGKILL); `work` then gets [`INTERRUPT_GRACE`] to return its
-/// real result. Only a child that ignores SIGINT is SIGKILLed, and the call
-/// then reports [`CANCELLED`]. Burst capture stops its recorder device-side
-/// (`kill -INT $p` in the burst script); this helper remains the host-side
-/// backstop for per-call runners.
-pub async fn run_until_interrupt<F, T>(
-    work: F,
-    pid: Option<u32>,
-    cancel: &CancellationToken,
-) -> Result<T, String>
-where
-    F: Future<Output = Result<T, String>>,
-{
-    tokio::pin!(work);
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            kill_group_signal(pid, libc::SIGINT);
-            match tokio::time::timeout(INTERRUPT_GRACE, &mut work).await {
-                Ok(result) => result,
-                Err(_) => {
-                    kill_group_signal(pid, libc::SIGKILL);
-                    Err(CANCELLED.to_owned())
-                }
-            }
-        }
-        result = &mut work => result,
-    }
 }
 
 /// Parse the first `uid=<digits>` in `rish id` output.

@@ -202,23 +202,6 @@ fn package_segments(package: &str) -> impl Iterator<Item = &str> {
     package.split('.').filter(|segment| !segment.is_empty())
 }
 
-/// `am start -a android.intent.action.VIEW -d <url>` for a web link.
-pub fn view_url_command(url: &str) -> Result<String, String> {
-    if !looks_like_url(url) {
-        return Err(format!("not a web URL: {url}"));
-    }
-    Ok(format!(
-        "am start -a android.intent.action.VIEW -d {}",
-        shell_quote(url.trim())
-    ))
-}
-
-/// `am start -a <action> [-d <data>]` for an intent already validated by
-/// `mesa_core::assistant::intents`.
-pub fn intent_command(action: &str, data: Option<&str>) -> String {
-    intent_command_on_display(action, data, None)
-}
-
 /// As [`intent_command`], optionally targeting an off-screen VirtualDisplay.
 pub fn intent_command_on_display(
     action: &str,
@@ -522,8 +505,7 @@ pub fn launch_app_command(
 /// `settings get system accelerometer_rotation; settings get system user_rotation`.
 pub const ROTATION_GET_COMMAND: &str =
     "settings get system accelerometer_rotation; settings get system user_rotation";
-/// `settings put system accelerometer_rotation N; settings put system user_rotation N` (value from a `<0|1>:<rotation>` snapshot).
-pub const ROTATION_PUT_PREFIX: &str = "settings put system accelerometer_rotation ";
+
 /// Parse `<accel>\n<rotation>` lines (`0|1` then `0..3`) from [`ROTATION_GET_COMMAND`].
 pub fn parse_rotation_snapshot(output: &str) -> Option<(u8, u8)> {
     let mut values = output

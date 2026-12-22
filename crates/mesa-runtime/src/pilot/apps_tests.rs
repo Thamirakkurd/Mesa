@@ -6,7 +6,7 @@ use super::{
     parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
     parse_pids, parse_resumed_activity, pidof_command, resolve_open_target, return_to_mesa_command,
     return_to_mesa_component, uninstall_command, valid_package, validate_apk_path,
-    view_url_command, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
+    watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
 };
 use crate::pilot::rish::RishOutput;
 use crate::util::shell::shell_quote;
@@ -422,18 +422,6 @@ fn best_package_match_prefers_the_shortest_hit() {
         Some("com.android.settings")
     );
     assert_eq!(best_package_match(&installed, "Nope"), None);
-}
-
-#[test]
-fn view_url_command_quotes_the_url() {
-    assert_eq!(
-        view_url_command("https://example.com/a b").expect("url"),
-        format!(
-            "am start -a android.intent.action.VIEW -d {}",
-            shell_quote("https://example.com/a b")
-        )
-    );
-    assert!(view_url_command("YouTube").is_err());
 }
 
 #[test]

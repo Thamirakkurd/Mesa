@@ -91,11 +91,6 @@ impl PilotOwner {
     pub fn tag(&self) -> &str {
         &self.tag
     }
-
-    /// Whether the owning request was cancelled (Stop, replaced or finished).
-    pub fn is_stopped(&self) -> bool {
-        self.token.is_cancelled()
-    }
 }
 
 impl fmt::Debug for PilotOwner {

@@ -47,16 +47,14 @@ pub const DEFAULT_DURATION_SEC: f32 = 1.0;
 pub const DEFAULT_DEDUP_THRESHOLD: f32 = 2.0;
 /// `screenrecord` video bit rate (4 Mbit/s).
 pub const BURST_BITRATE: u32 = 4_000_000;
-/// Shell-owned host staging path for the recorded MP4.
-pub const HOST_BURST_PATH: &str = "/data/local/tmp/mesa_burst.mp4";
+
 /// Guest file name of the MP4 inside the PRoot `/tmp`.
 pub const GUEST_BURST_MP4: &str = "mesa_burst.mp4";
 /// Guest frame pattern written by ffmpeg (`%03d` is the 1-based index).
 pub const GUEST_BURST_FRAMES: &str = "mesa_burst_%03d.png";
 /// Delay before `trigger_action` fires after recording starts.
 pub const TRIGGER_DELAY: Duration = Duration::from_millis(150);
-/// Host command that SIGINTs the running `screenrecord` (never SIGKILL).
-pub const SIGINT_COMMAND: &str = "kill -INT $(pidof screenrecord) 2>/dev/null; true";
+
 /// Height of the black timestamp strip above each contact-sheet cell.
 const LABEL_HEIGHT: u32 = 28;
 /// Scale of the built-in 5×7 label font.

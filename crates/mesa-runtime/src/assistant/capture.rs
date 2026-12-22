@@ -4,7 +4,7 @@
 //! loopback port. Fallback: the existing Shizuku screenshot path. External
 //! MediaProjection frames can also be pushed in directly.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,29 +40,6 @@ const EXTERNAL_FRESH: Duration = Duration::from_secs(3);
 /// The Shizuku loop reads it to stand down while MediaProjection is flowing;
 /// `0` means "nothing has ever arrived".
 static LAST_EXTERNAL_MS: AtomicU64 = AtomicU64::new(0);
-
-/// Active planner turn count: pauses background capture polling so it never
-/// fights `PilotService::rish_lock` during a live observe/act turn.
-static ACTIVE_TURNS: AtomicUsize = AtomicUsize::new(0);
-
-/// RAII guard that pauses `spawn_shizuku_capture_loop` while held.
-pub struct TurnCaptureGuard;
-
-impl Drop for TurnCaptureGuard {
-    fn drop(&mut self) {
-        ACTIVE_TURNS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Pause background Shizuku capture polling until the returned guard drops.
-pub fn pause_background_capture() -> TurnCaptureGuard {
-    ACTIVE_TURNS.fetch_add(1, Ordering::AcqRel);
-    TurnCaptureGuard
-}
-
-fn capture_paused() -> bool {
-    ACTIVE_TURNS.load(Ordering::Acquire) > 0
-}
 
 /// Record that an external (MediaProjection) frame just arrived.
 pub fn note_external_frame() {
@@ -127,14 +104,6 @@ pub fn png_to_jpeg_with_thumb(png: &[u8]) -> Result<(Vec<u8>, u32, u32, Vec<u8>)
         .encode_image(&rgb)
         .map_err(|err| format!("cannot encode frame JPEG: {err}"))?;
     Ok((jpeg, out_w, out_h, thumb))
-}
-
-/// Decode a PNG screencap and re-encode it as a model-sized JPEG.
-///
-/// Pure CPU work: run it inside `spawn_blocking`.
-pub fn png_to_jpeg(png: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
-    let (jpeg, w, h, _) = png_to_jpeg_with_thumb(png)?;
-    Ok((jpeg, w, h))
 }
 
 /// Pull one raw screencap over an authenticated loopback socket.
@@ -321,12 +290,6 @@ pub fn spawn_shizuku_capture_loop(
                 }
                 continue;
             }
-            if capture_paused() {
-                if !sleep_unless_cancelled(Duration::from_millis(120), &cancel).await {
-                    break;
-                }
-                continue;
-            }
             let external_recent = external_frame_age()
                 .map(|age| age < EXTERNAL_FRESH)
                 .unwrap_or(false);
@@ -418,25 +381,6 @@ mod tests {
             .write_image(image.as_raw(), width, height, ExtendedColorType::Rgb8)
             .expect("encode png");
         out
-    }
-
-    #[test]
-    fn large_screencaps_are_downscaled_to_max_edge() {
-        let (jpeg, width, height) = png_to_jpeg(&png(2560, 1440)).expect("jpeg");
-        assert_eq!(width.max(height), MAX_EDGE);
-        assert!(width > height);
-        assert!(jpeg.starts_with(&[0xFF, 0xD8]), "JPEG magic");
-    }
-
-    #[test]
-    fn small_screencaps_keep_their_size() {
-        let (_, width, height) = png_to_jpeg(&png(100, 50)).expect("jpeg");
-        assert_eq!((width, height), (100, 50));
-    }
-
-    #[test]
-    fn non_png_input_is_rejected() {
-        assert!(png_to_jpeg(b"nope").is_err());
     }
 
     /// Connect to `addr` with `line`, a newline, then `payload`.

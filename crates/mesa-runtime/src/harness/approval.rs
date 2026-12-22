@@ -47,19 +47,16 @@ impl SessionAllowlist {
     }
 
     /// Drop every rule (chat-header "Reset session approvals").
-    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.rules.clear();
     }
 
     /// Rule count, for tests.
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.rules.len()
     }
 
     /// Whether no rule is stored yet.
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }

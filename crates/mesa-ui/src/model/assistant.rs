@@ -208,36 +208,6 @@ impl AssistantUiState {
         }
     }
 
-    /// Cycle the mode Guide -> DryRun -> Act -> Guide.
-    pub fn cycle_mode(&mut self) -> AssistantMode {
-        self.settings.mode = match self.settings.mode {
-            AssistantMode::Guide => AssistantMode::DryRun,
-            AssistantMode::DryRun => AssistantMode::Act,
-            AssistantMode::Act => AssistantMode::Guide,
-        };
-        self.settings.mode
-    }
-
-    /// Cycle the backend.
-    pub fn cycle_backend(&mut self) -> AssistantBackendKind {
-        self.settings.backend = match self.settings.backend {
-            AssistantBackendKind::Planner => AssistantBackendKind::GeminiLive1,
-            AssistantBackendKind::GeminiLive1 => AssistantBackendKind::GeminiLiveDuplex1,
-            AssistantBackendKind::GeminiLiveDuplex1 => AssistantBackendKind::OpenAiRealtime,
-            AssistantBackendKind::OpenAiRealtime => AssistantBackendKind::Planner,
-        };
-        self.settings.backend
-    }
-
-    /// Toggle the capture source.
-    pub fn toggle_capture(&mut self) -> AssistantCaptureSource {
-        self.settings.capture_source = match self.settings.capture_source {
-            AssistantCaptureSource::Shizuku => AssistantCaptureSource::MediaProjection,
-            AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
-        };
-        self.settings.capture_source
-    }
-
     /// Whether a model ID is eligible for Assistant chat/planning.
     ///
     /// Excludes non-chat endpoints (embeddings, reranking, moderation, speech
@@ -444,20 +414,6 @@ mod tests {
         assert_eq!(state.status_line(), "No key for Gemini");
         state.clear_error();
         assert_eq!(state.status_line(), "Listening");
-    }
-
-    #[test]
-    fn toggles_cycle_in_a_fixed_order() {
-        let mut state = AssistantUiState::default();
-        assert_eq!(state.cycle_mode(), AssistantMode::DryRun);
-        assert_eq!(state.cycle_mode(), AssistantMode::Act);
-        assert_eq!(state.cycle_mode(), AssistantMode::Guide);
-        assert_eq!(state.cycle_backend(), AssistantBackendKind::GeminiLive1);
-        assert_eq!(
-            state.toggle_capture(),
-            AssistantCaptureSource::MediaProjection
-        );
-        assert_eq!(state.toggle_capture(), AssistantCaptureSource::Shizuku);
     }
 
     #[test]

@@ -900,18 +900,6 @@ async fn vision_routes_are_explicit_and_keep_text_models_image_free() {
 }
 
 #[tokio::test]
-async fn local_planner_never_uses_http_screen_grounding() {
-    let mut rig = AssistantRig::new();
-    for provider in ["local-gguf", "local-llm"] {
-        rig.session.assistant.settings.provider_id = provider.to_owned();
-        rig.session.assistant.settings.model_id = "selected.gguf".to_owned();
-        let (_, routed) = rig.session.routed_chat_request().await.unwrap();
-        assert!(crate::session::Session::grounding_client(&routed).is_none());
-    }
-    rig.shutdown();
-}
-
-#[tokio::test]
 async fn local_planner_is_ready_for_commands_before_inference_loads() {
     use mesa_proto::{AssistantBackendKind, AssistantMode};
 

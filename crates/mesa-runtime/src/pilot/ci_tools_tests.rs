@@ -11,10 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     bounded_log_tail, extract_apk_from_zip, failed_job_id, glob_match, head_sha_from_git_dir,
-    is_commit_sha, is_run_id, origin_from_git_config, pick_artifact_id, pick_asset,
-    rank_artifact_ids, redact_token, release_action, resolve_repo, runs_url, watch_loop,
-    watch_target_from_args, ReleaseAction, WatchTarget, DEFAULT_ASSET_PATTERN, LOG_TAIL_BYTES,
-    PILOT_CONTRACT,
+    is_commit_sha, is_run_id, origin_from_git_config, pick_asset, rank_artifact_ids, redact_token,
+    release_action, resolve_repo, runs_url, watch_loop, watch_target_from_args, ReleaseAction,
+    WatchTarget, DEFAULT_ASSET_PATTERN, LOG_TAIL_BYTES, PILOT_CONTRACT,
 };
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
 use crate::pilot::PilotService;
@@ -126,15 +125,6 @@ fn failed_job_and_artifact_pickers_skip_the_wrong_entries() {
     assert_eq!(failed_job_id(&jobs), Some(12));
     let ok_jobs = json!({"jobs": [{"id": 1, "conclusion": "success"}]});
     assert_eq!(failed_job_id(&ok_jobs), None);
-
-    let artifacts = json!({
-        "artifacts": [
-            {"id": 5, "expired": true},
-            {"id": 6, "expired": false},
-        ]
-    });
-    assert_eq!(pick_artifact_id(&artifacts), Some(6));
-    assert_eq!(pick_artifact_id(&json!({"artifacts": []})), None);
 }
 
 #[test]
@@ -147,7 +137,6 @@ fn artifact_ranking_picks_the_apk_zip_over_non_apk_artifacts() {
         ]
     });
     assert_eq!(rank_artifact_ids(&run, Some("*arm64*.apk")), vec![3]);
-    assert_eq!(pick_artifact_id(&run), Some(3));
 
     // Glob tier beats a plain `apk` name, which beats a plain `arm64`
     // name; unranked names keep API order at the tail.
@@ -185,7 +174,6 @@ fn artifact_ranking_returns_empty_when_every_artifact_expired() {
         ]
     });
     assert!(rank_artifact_ids(&run, Some("*arm64*.apk")).is_empty());
-    assert_eq!(pick_artifact_id(&run), None);
     assert!(rank_artifact_ids(&json!({}), Some("*arm64*.apk")).is_empty());
 }
 

@@ -683,11 +683,6 @@ impl PilotService {
         }
     }
 
-    /// Record that a dispatched tool left Mesa for another app.
-    pub fn mark_left_mesa(&self) {
-        self.mark_left_mesa_for(None);
-    }
-
     /// Record a left-Mesa dispatch for `tag` (the owning generation);
     /// `None` takes the shared untagged slot used by the bridge path.
     pub fn mark_left_mesa_for(&self, tag: Option<&str>) {
@@ -703,14 +698,6 @@ impl PilotService {
             }
             None => state.untagged = true,
         }
-    }
-
-    /// Forget the left-Mesa records without running the return command.
-    pub fn clear_left_mesa(&self) {
-        *self
-            .left_mesa
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = LeftMesaState::default();
     }
 
     /// Forget only `tag`'s record (a successful `return_to_mesa` tool
@@ -761,17 +748,6 @@ impl PilotService {
             }
             None => std::mem::take(&mut state.untagged),
         }
-    }
-
-    /// Read and clear every left-Mesa record in one step.
-    pub fn take_left_mesa(&self) -> bool {
-        let mut state = self
-            .left_mesa
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let any = state.untagged || !state.tagged.is_empty();
-        *state = LeftMesaState::default();
-        any
     }
 
     /// Priority `return_to_mesa`: bring Mesa back even when a stuck call
@@ -1014,21 +990,6 @@ impl PilotService {
         }
     }
 
-    /// Consume the left-Mesa record and run the return command exactly
-    /// once for it. Returns whether a record was consumed. When Shizuku is
-    /// not connected the record is still consumed (the session clears the
-    /// host notification either way) but no command runs; the failure is
-    /// logged, never surfaced as a turn error.
-    pub async fn auto_return_to_mesa(self: &Arc<Self>, timeout: Duration) -> bool {
-        if !self.take_left_mesa() {
-            return false;
-        }
-        if let Err(err) = self.return_to_mesa(timeout).await {
-            log::warn!("auto return_to_mesa failed: {err}");
-        }
-        true
-    }
-
     /// Snapshot the system's auto-rotate values before Pilot leaves Mesa,
     /// bound to `call`'s cancellation token.
     pub async fn capture_rotation_for(self: &Arc<Self>, call: &PilotCall) -> Result<(), String> {
@@ -1052,23 +1013,6 @@ impl PilotService {
             *self.rotation_saved.lock().unwrap() = true;
         }
         Ok(())
-    }
-
-    /// Snapshot the system's auto-rotate values before Pilot leaves Mesa.
-    ///
-    /// Best-effort: only a clean `0|1` / `0..3` pair is kept, and only once
-    /// until restored — a later capture never overwrites the user's
-    /// pre-Pilot setting with whatever a launched app left behind.
-    pub async fn capture_rotation(self: &std::sync::Arc<Self>) {
-        let call = self.begin_call();
-        let _ = self.capture_rotation_for(&call).await;
-    }
-
-    /// Restore the captured auto-rotate values verbatim after the user is
-    /// back in Mesa. Clears the snapshot either way so a failed restore
-    /// never loops on the next return.
-    pub async fn restore_rotation(self: &std::sync::Arc<Self>) {
-        self.restore_rotation_with_cancel(None, None).await;
     }
 
     /// `change` is the foreground change this restore belongs to (the end of

@@ -132,7 +132,6 @@ impl PendingConfirm {
 }
 
 /// All mutable state belonging to one active Assistant run.
-#[allow(dead_code)]
 pub struct AssistantRun {
     pub run_id: u64,
     pub task_id: u64,
@@ -198,8 +197,6 @@ pub struct AssistantActor {
     pub settings: AssistantSettings,
     pub status: AssistantStatus,
     pub state: AssistantLifecycleState,
-    /// Resolves targets: fuzzy first, then the model when one is configured.
-    pub grounder: crate::assistant::grounder::Grounder,
     /// Monotonic run id counter; 0 is reserved for "no active run".
     next_run_id: u64,
     /// Currently active run, if any.
@@ -255,7 +252,6 @@ impl Default for AssistantActor {
             settings: AssistantSettings::default(),
             status: AssistantStatus::default(),
             state: AssistantLifecycleState::default(),
-            grounder: crate::assistant::grounder::Grounder::default(),
             next_run_id: 0,
             active_run: None,
             recent: VecDeque::new(),

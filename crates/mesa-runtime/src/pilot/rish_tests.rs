@@ -328,20 +328,3 @@ async fn host_runner_never_spawns_for_an_already_cancelled_call() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!marker.exists(), "no process may be spawned");
 }
-
-#[tokio::test]
-async fn run_until_interrupt_returns_the_work_result_after_sigint() {
-    super::kill_group_signal(None, libc::SIGINT);
-    let cancel = CancellationToken::new();
-    cancel.cancel();
-    let result = super::run_until_interrupt(
-        async {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            Ok::<u32, String>(7)
-        },
-        None,
-        &cancel,
-    )
-    .await;
-    assert_eq!(result, Ok(7));
-}

@@ -1,6 +1,5 @@
 //! Turns streamed text into whole lines and hands each one over at once.
 
-use mesa_core::assistant::stream_guard::StreamGuard;
 use tokio::sync::mpsc;
 
 /// Most lines accepted from one reply.
@@ -36,7 +35,6 @@ impl LineBuffer {
 pub(super) struct Reader {
     lines: mpsc::UnboundedSender<String>,
     buffer: LineBuffer,
-    guard: StreamGuard,
     text: String,
     count: usize,
     overflowed: bool,
@@ -47,7 +45,6 @@ impl Reader {
         Self {
             lines,
             buffer: LineBuffer::default(),
-            guard: StreamGuard::new(),
             text: String::new(),
             count: 0,
             overflowed: false,
@@ -58,13 +55,12 @@ impl Reader {
         if self.overflowed {
             return;
         }
-        let text = self.guard.feed_plain(chunk);
-        if self.text.len().saturating_add(text.len()) > MAX_CHARS {
+        if self.text.len().saturating_add(chunk.len()) > MAX_CHARS {
             self.overflowed = true;
             return;
         }
-        self.text.push_str(&text);
-        for line in self.buffer.push(&text) {
+        self.text.push_str(chunk);
+        for line in self.buffer.push(chunk) {
             self.send(line);
         }
     }

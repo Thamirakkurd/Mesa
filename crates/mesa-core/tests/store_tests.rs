@@ -765,33 +765,12 @@ fn v14_database_migrates_to_v15_and_keeps_rows() {
 
 #[test]
 fn tool_trace_json_round_trip_and_legacy_message_default() {
-    use mesa_proto::{flatten_tool_trace, ChatMessage, ToolTraceIteration};
+    use mesa_proto::{ChatMessage, ToolTraceIteration};
 
     let (_, iterations) = sample_trace();
     let json = serde_json::to_string(&iterations).unwrap();
     let parsed: Vec<ToolTraceIteration> = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, iterations);
-    // Flattening merges each call with its result by id.
-    let flat = flatten_tool_trace(&parsed);
-    assert_eq!(flat.len(), 1);
-    assert_eq!(flat[0].result.as_deref(), Some("hi from tools"));
-    assert!(!flat[0].failed);
-    // A result without a call still flattens instead of being dropped.
-    let orphan = vec![ToolTraceIteration {
-        text: String::new(),
-        thinking: String::new(),
-        calls: Vec::new(),
-        results: vec![mesa_proto::ToolTraceResult {
-            id: "c9".to_owned(),
-            name: "tap".to_owned(),
-            content: "boom".to_owned(),
-            is_error: true,
-        }],
-    }];
-    let flat = flatten_tool_trace(&orphan);
-    assert_eq!(flat.len(), 1);
-    assert_eq!(flat[0].id, "c9");
-    assert!(flat[0].failed);
     // Wire payloads written before the field existed default to no trace.
     let legacy = r#"{
         "id": "m1", "session_id": "s1", "role": "Assistant",

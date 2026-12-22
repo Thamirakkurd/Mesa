@@ -32,7 +32,7 @@ use mesa_daemon::local_llm::models::{hf_model_file, range_header, resume_offset}
 use mesa_daemon::local_llm::LocalLlmSettings;
 use mesa_daemon::pilot::apps;
 use mesa_daemon::pilot::burst::fallback_trigger_index;
-use mesa_daemon::pilot::ci_tools::{pick_artifact_id, pick_asset, rank_artifact_ids};
+use mesa_daemon::pilot::ci_tools::{pick_asset, rank_artifact_ids};
 use mesa_daemon::pilot::framing::{new_marker, split_stderr, split_stdout, wrap_command};
 use mesa_daemon::pilot::mcp::PilotServer;
 use mesa_daemon::pilot::rish::{RishOutput, DEFAULT_APP_ID};
@@ -3117,7 +3117,6 @@ fn pilot_ci_multi_artifact_ranking() {
         [14, 15],
         "expired + non-APK artifacts skipped, APKs first"
     );
-    assert_eq!(pick_artifact_id(&artifacts), Some(14), "best artifact id");
     let release = json!({
         "assets": [
             { "name": "cargo-lock", "url": "u1" },

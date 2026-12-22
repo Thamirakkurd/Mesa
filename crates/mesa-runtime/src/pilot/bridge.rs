@@ -34,8 +34,6 @@ const BRIDGE_AUTH_KEY: &str = "mesa_bridge_auth";
 /// JSON key of the launch acknowledgement, carried by the same first line.
 const LAUNCH_ACK_KEY: &str = "mesa_launch_ack";
 
-/// Guest path of the generated stdio bridge.
-pub const GUEST_BRIDGE_PATH: &str = "/usr/local/bin/mesa-pilot";
 /// Largest single JSON-RPC line accepted from a guest.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Idle timeout for one bridge connection.

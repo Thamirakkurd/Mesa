@@ -336,6 +336,15 @@ async fn capture_wraps_in_hide_then_show_through_the_host_sink() {
     assert_eq!(requests.lock().expect("requests").len(), 2);
 }
 
+/// What the end of a turn does when a tool had left Mesa.
+async fn auto_return(service: &Arc<PilotService>) -> bool {
+    let left = service.take_left_mesa_for(None);
+    if left {
+        let _ = service.return_to_mesa(Duration::from_secs(5)).await;
+    }
+    left
+}
+
 #[tokio::test]
 async fn auto_return_runs_the_command_exactly_once_per_left_record() {
     let dir = tempdir().expect("tempdir");
@@ -349,22 +358,22 @@ async fn auto_return_runs_the_command_exactly_once_per_left_record() {
     let expected = super::apps::return_to_mesa_command(DEFAULT_APP_ID);
 
     // Nothing left Mesa: no command, nothing consumed.
-    assert!(!service.auto_return_to_mesa(Duration::from_secs(5)).await);
+    assert!(!auto_return(&service).await);
     assert!(runner.calls.lock().expect("calls").is_empty());
 
-    service.mark_left_mesa();
+    service.mark_left_mesa_for(None);
     assert!(service.pilot_left_mesa());
-    assert!(service.auto_return_to_mesa(Duration::from_secs(5)).await);
+    assert!(auto_return(&service).await);
     assert!(!service.pilot_left_mesa());
     // A second finalize (complete + cancelled races) must not re-run it.
-    assert!(!service.auto_return_to_mesa(Duration::from_secs(5)).await);
+    assert!(!auto_return(&service).await);
     let calls = runner.calls.lock().expect("calls").clone();
     assert_eq!(calls, vec![expected]);
 
     // An explicit return (or Stop) clears the record beforehand.
-    service.mark_left_mesa();
-    service.clear_left_mesa();
-    assert!(!service.auto_return_to_mesa(Duration::from_secs(5)).await);
+    service.mark_left_mesa_for(None);
+    service.clear_left_mesa_for(None);
+    assert!(!auto_return(&service).await);
     assert_eq!(runner.calls.lock().expect("calls").len(), 1);
 }
 
@@ -401,8 +410,8 @@ async fn auto_return_without_a_connection_consumes_without_running() {
     ));
     // Fresh tempdir: the probe state is MissingDex, i.e. not connected.
     assert!(!service.status().state.connected());
-    service.mark_left_mesa();
-    assert!(service.auto_return_to_mesa(Duration::from_secs(5)).await);
+    service.mark_left_mesa_for(None);
+    assert!(auto_return(&service).await);
     assert!(!service.pilot_left_mesa());
     assert!(runner.calls.lock().expect("calls").is_empty());
 }
@@ -660,7 +669,7 @@ async fn warm_up_marks_status_connected() {
     assert_eq!(status.uid, 2000);
     // With the cached status connected, the auto-return path runs its
     // command instead of skipping itself on a stale `Unknown`.
-    service.mark_left_mesa();
-    assert!(service.auto_return_to_mesa(Duration::from_secs(5)).await);
+    service.mark_left_mesa_for(None);
+    assert!(auto_return(&service).await);
     assert!(!service.pilot_left_mesa());
 }

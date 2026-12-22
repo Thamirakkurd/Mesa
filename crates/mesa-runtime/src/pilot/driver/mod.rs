@@ -95,11 +95,6 @@ impl DriverClient {
         &self.changes
     }
 
-    /// Try again at once, for example after Shizuku came back.
-    pub fn reset_backoff(&self) {
-        *lock(&self.failed_at) = None;
-    }
-
     /// Start the driver in the background, so that nothing waits for it.
     pub fn prewarm(self: &Arc<Self>) {
         self.wanted.store(true, Ordering::Release);
