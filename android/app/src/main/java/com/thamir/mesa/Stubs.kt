@@ -11,3 +11,5 @@ object MesaNative {
 object PilotOverlay {
     fun suppressForDock(ctx: Context, on: Boolean) = Unit
 }
+
+object LabPace { var by = 1000f }

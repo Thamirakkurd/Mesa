@@ -50,7 +50,23 @@ class LabActivity : Activity() {
 
     override fun onNewIntent(next: Intent) {
         super.onNewIntent(next)
-        if (next.getBooleanExtra("go", false)) play()
+        LabPace.by = if (next.getStringExtra("play") == "moves") 6000f else 1000f
+        if (next.getBooleanExtra("go", false)) if (next.getStringExtra("play") == "moves") moves() else play()
+    }
+
+    private fun moves() {
+        val dock = AssistantDockOverlay.get(this)
+        fun status(label: String) = dock.updateStatus(AssistantDockOverlay.Status(label, "Act", true, true, ownVoice = true, planner = true))
+        var t = 200L
+        fun at(gap: Long, what: () -> Unit) { t += gap; main.postDelayed(what, t) }
+        at(0) { status("Listening") }
+        at(4500) { dock.say("user\t0\tOpen YouTube and search for relaxing oud music") }
+        at(4500) { dock.say("user\t0\t"); dock.say("user\t1\tOpen YouTube"); status("Thinking"); dock.say("step\t0\tOpen YouTube") }
+        at(2000) { dock.openPanel(listen = false) }
+        at(5000) { dock.say("step\t0\tSearch for relaxing oud music") }
+        at(4500) { dock.makeSmall() }
+        at(5000) { dock.say("assistant\t1\tHere you go"); status("Listening") }
+        at(9000) { dock.hide() }
     }
 
     private fun play() {

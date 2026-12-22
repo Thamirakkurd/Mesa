@@ -5,6 +5,7 @@ rm -rf android; mkdir -p android/app/src/main/java/com/thamir/mesa android/app/s
 cp $M/build.gradle.kts $M/gradle.properties $M/settings.gradle.kts android/; cp $M/app/build.gradle.kts android/app/
 sed -i 's/abiFilters += "arm64-v8a"/abiFilters += "x86_64"/' android/app/build.gradle.kts
 for f in MesaLook Spring DockViews DockPill DockPanel DockWindow AssistantDockOverlay; do cp $M/app/src/main/java/com/thamir/mesa/$f.kt android/app/src/main/java/com/thamir/mesa/; done
+sed -i "s#(time - last) / 1000f#(time - last) / LabPace.by#" android/app/src/main/java/com/thamir/mesa/DockWindow.kt
 cp extra/*.kt android/app/src/main/java/com/thamir/mesa/
 cp -r $M/app/src/main/res/{drawable,font,mipmap-anydpi-v26,values,values-v31} android/app/src/main/res/
 cat > android/app/src/main/AndroidManifest.xml <<'X'
