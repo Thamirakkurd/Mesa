@@ -885,11 +885,39 @@ pub fn is_news(task: &str, before: &CompactScreen, after: &CompactScreen) -> boo
 
 /// Whether the task wants something on or off. `None` if it says neither or both.
 fn wanted_state(task: &str) -> Option<bool> {
+    const TURN: [&str; 7] = ["turn", "switch", "put", "set", "keep", "leave", "make"];
     let task = words(task);
     let has = |wanted: &[&str]| task.iter().any(|word| wanted.contains(&word.as_str()));
-    let turn_on = has(&["on", "enable", "activate"]);
-    let turn_off = has(&["off", "disable", "deactivate"]);
+    // "on" alone says little: "write on my way". But "wifi on" is clear.
+    let short = |word: &str| task.len() <= 3 && task.last().is_some_and(|last| last == word);
+    let turn = has(&TURN);
+    let turn_on = has(&["enable", "activate"]) || (turn && has(&["on"])) || short("on");
+    let turn_off = has(&["disable", "deactivate"]) || (turn && has(&["off"])) || short("off");
     (turn_on != turn_off).then_some(turn_on)
+}
+
+/// Whether an answer only says that the page does not have it.
+pub fn says_missing(answer: &str) -> bool {
+    const PHRASES: [&str; 16] = [
+        "not show",
+        "n't show",
+        "not in the",
+        "n't in the",
+        "not listed",
+        "n't listed",
+        "not on the",
+        "n't on the",
+        "not visible",
+        "n't visible",
+        "not mention",
+        "n't mention",
+        "not see",
+        "n't see",
+        "not find",
+        "n't find",
+    ];
+    let answer = answer.to_lowercase().replace('\u{2019}', "'");
+    PHRASES.iter().any(|phrase| answer.contains(phrase))
 }
 
 /// What the switches on a page say about a task that wants one on or off.

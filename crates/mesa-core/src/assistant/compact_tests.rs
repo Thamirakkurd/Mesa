@@ -283,6 +283,8 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
         ("turn on wifi", None),
         ("turn on bluetooth", Some("missing")),
         ("open bluetooth settings", None),
+        ("bluetooth on", Some("missing")),
+        ("write on my way to Omar", None),
         ("turn on airplane mode and turn off wifi", None),
         ("is airplane mode on?", None),
     ] {
@@ -290,6 +292,23 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
     }
     switch.checked = true;
     assert_eq!(wrong("turn on airplane mode", &[switch, other]), None);
+}
+
+#[test]
+fn an_answer_can_say_that_the_page_has_none() {
+    for answer in [
+        "The list does not show the Android version.",
+        "The article doesn’t mention who wrote it.",
+        "The green jacket is not in the list.",
+    ] {
+        assert!(says_missing(answer), "{answer}");
+    }
+    for answer in [
+        "Layla wrote last: Good night.",
+        "It will be delivered on Friday.",
+    ] {
+        assert!(!says_missing(answer), "{answer}");
+    }
 }
 
 #[test]

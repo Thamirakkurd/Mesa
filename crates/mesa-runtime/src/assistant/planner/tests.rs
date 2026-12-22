@@ -1471,6 +1471,23 @@ async fn a_row_below_the_screen_is_scrolled_into_view() {
 }
 
 #[tokio::test]
+async fn an_answer_further_down_the_page_is_found() {
+    let phone = ScriptedPhone::new([
+        list_page(&["Device name, Magic7", "IMEI"]),
+        list_page(&["IMEI", "Android version, 16"]),
+    ]);
+    let model = MockModel::new([
+        "done \"The list does not show the version.\"",
+        "done \"Android 16.\"",
+    ]);
+    let task = "what android version do i have";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(text)) if text == "Android 16."));
+    assert_eq!(phone.executed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn the_search_for_a_row_ends_with_the_list() {
     let phone = ScriptedPhone::new([list_page(&["Network", "Sound"])]);
     let model = MockModel::new(["tap \"Location\"", "say \"There is none.\""]);

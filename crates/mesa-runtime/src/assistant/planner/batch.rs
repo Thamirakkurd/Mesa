@@ -28,6 +28,8 @@ const FIND_TIMEOUT: Duration = Duration::from_millis(2500);
 const FIND_PAUSE: Duration = Duration::from_millis(40);
 /// How far down a list to look for a row that is not visible yet.
 const MAX_FIND_SCROLLS: usize = 8;
+/// How often a page is scrolled for an answer that is not on it yet.
+const MAX_LOOKS_DOWN: u8 = 4;
 /// Slow enough that the list does not fly past rows nobody has read.
 const FIND_SCROLL_MS: u32 = 500;
 /// Readings to wait for a list to come to rest.
@@ -286,12 +288,14 @@ impl Batch {
                 self.refresh_if_moved(ctx, state).await;
                 let cursor = state.grounder.focused();
                 let unfocused = !cursor.is_some_and(|el| el.is_text_input() || el.password);
-                if unfocused && self.acted && state.on_phone() {
-                    // Any box on a page the model has not seen would be a guess.
-                    return Some(self.finish());
-                }
-                let into = named(ctx, state, |screen| screen.text_box().cloned());
+                // On a page the model has not seen, a search field is hardly what it meant.
+                let unseen = self.acted && state.on_phone();
+                let into = named(ctx, state, |screen| {
+                    let place = screen.text_box();
+                    place.filter(|place| !(unseen && place.search)).cloned()
+                });
                 match into.filter(|_| unfocused) {
+                    None if unseen && unfocused => Some(self.finish()),
                     Some(element) => self.type_into(ctx, state, element, text, on_event).await,
                     None => {
                         let cmd = AssistantCmd::TypeText { text };
@@ -431,13 +435,40 @@ impl Batch {
                 _ => {}
             }
         }
-        match state.invented(&summary, &self.task) {
+        let invented = state.invented(&summary, &self.task);
+        if invented.is_some() || compact::says_missing(&summary) {
+            if let Some(result) = self.look_further(ctx, state, on_event).await {
+                return Some(result);
+            }
+        }
+        match invented {
             Some(number) => {
                 let reason = format!("{number} was not on the screen. Look for the answer.");
                 self.doubt(state, reason, summary, on_event)
             }
             None => self.done(summary, on_event),
         }
+    }
+
+    /// The answer may be on the part of the page below the screen: show the model that.
+    /// `None` when there is nothing more to show.
+    async fn look_further(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        if !state.on_phone() || state.looked_down >= MAX_LOOKS_DOWN {
+            return None;
+        }
+        if !self.scroll_list(ctx, state).await {
+            state.looked_down = MAX_LOOKS_DOWN;
+            return None;
+        }
+        state.looked_down += 1;
+        self.done.push("Ran scroll down.".to_owned());
+        let reason = "Here is more of this page. Look again.".to_owned();
+        Some(self.replan(reason, on_event))
     }
 
     /// Ask again about an answer that nothing on the screen supports. If the model
@@ -667,29 +698,10 @@ impl Batch {
         state: &mut PlannerState,
         label: &str,
     ) -> Option<ElementNode> {
-        if ctx.mode != AssistantMode::Act {
-            return None;
-        }
         for _ in 0..MAX_FIND_SCROLLS {
-            let list = longest_list(state.grounder.elements())?;
-            let (x, reach) = (list.cx, list.height / 4);
-            let down = AssistantCmd::Swipe {
-                x1: x,
-                y1: list.cy + reach,
-                x2: x,
-                y2: list.cy - reach,
-                duration_ms: FIND_SCROLL_MS,
-            };
-            let before = places(state.grounder.elements());
-            let seq = ctx.device.frame_seq();
-            if ctx.cancel.is_cancelled()
-                || !matches!(ctx.device.execute(down).await, ExecOutcome::Executed)
-            {
+            if !self.scroll_list(ctx, state).await {
                 return None;
             }
-            self.moved = true;
-            ctx.device.wait_screen_change(seq).await;
-            self.refresh(ctx, state).await;
             if let Some(mut found) = visible(ctx, state, label) {
                 // The list may still be gliding: press the row where it comes to rest.
                 for _ in 0..MAX_GLIDE_READS {
@@ -703,11 +715,36 @@ impl Batch {
                 }
                 return Some(found);
             }
-            if places(state.grounder.elements()) == before {
-                return None; // The end of the list.
-            }
         }
         None
+    }
+
+    /// Move the list that fills the page down by about half its height. `false` if there
+    /// is none, or if this is its end.
+    async fn scroll_list(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) -> bool {
+        if ctx.mode != AssistantMode::Act || ctx.cancel.is_cancelled() {
+            return false;
+        }
+        let Some(list) = longest_list(state.grounder.elements()) else {
+            return false;
+        };
+        let (x, reach) = (list.cx, list.height / 4);
+        let down = AssistantCmd::Swipe {
+            x1: x,
+            y1: list.cy + reach,
+            x2: x,
+            y2: list.cy - reach,
+            duration_ms: FIND_SCROLL_MS,
+        };
+        let before = places(state.grounder.elements());
+        let seq = ctx.device.frame_seq();
+        if !matches!(ctx.device.execute(down).await, ExecOutcome::Executed) {
+            return false;
+        }
+        self.moved = true;
+        ctx.device.wait_screen_change(seq).await;
+        self.refresh(ctx, state).await;
+        places(state.grounder.elements()) != before
     }
 
     async fn refresh_if_moved(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {

@@ -387,6 +387,8 @@ pub struct PlannerState {
     doubted: bool,
     /// How often the page changed while the model was thinking about it.
     reread: u8,
+    /// How often this task was answered by looking further down a page.
+    looked_down: u8,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
 }
@@ -425,6 +427,7 @@ impl PlannerState {
         self.pictured = false;
         self.doubted = false;
         self.reread = 0;
+        self.looked_down = 0;
         self.budget.new_turn();
     }
 
