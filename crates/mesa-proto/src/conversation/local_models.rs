@@ -118,7 +118,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "lfm3-1.7b-booster",
         label: "Booster",
-        note: "Writes several words per step. The answers stay the same.",
+        note: "Guesses words ahead. It can also be slower: run the speed test first.",
         repo: "LiquidAI/LFM3-1.7B-DFlash2-GGUF",
         revision: "d061c25fbbc1c516a1e0ff077e0195bf860d2277",
         file: "LFM3-1.7B-DFlash2-Q4_0.gguf",
@@ -151,7 +151,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "lfm3-vl-2b-booster",
         label: "Booster",
-        note: "Writes several words per step. The answers stay the same.",
+        note: "Guesses words ahead. It can also be slower: run the speed test first.",
         repo: "LiquidAI/LFM3-VL-2B-DFlash2-GGUF",
         revision: "029d22bdaef815fd6ec44e9a6b01521b947a1729",
         file: "LFM3-VL-2B-DFlash2-Q4_0.gguf",
@@ -162,7 +162,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "nemotron35-e2b",
         label: "Nemotron 3.5 Bolt E2B Q4_K_M (best assistant)",
-        note: "Assistant test: 104 of 115 tasks. Large: needs about 5 GB of free memory.",
+        note: "Assistant test: 104 of 115 tasks. The largest file here.",
         repo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
         revision: "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
         file: "Nemotron-3.5-Bolt-E2B-Q4_K_M.gguf",
@@ -173,7 +173,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     LocalModelPreset {
         id: "qwen35-4b",
         label: "Qwen3.5 4B Q4_K_M (careful assistant)",
-        note: "Assistant test: 100 of 115 tasks. Slower than the others.",
+        note: "Assistant test: 100 of 115 tasks. Slow in that test.",
         repo: "unsloth/Qwen3.5-4B-GGUF",
         revision: "e87f176479d0855a907a41277aca2f8ee7a09523",
         file: "Qwen3.5-4B-Q4_K_M.gguf",

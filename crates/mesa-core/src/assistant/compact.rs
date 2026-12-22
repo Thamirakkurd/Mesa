@@ -12,9 +12,10 @@
 //! * [`plan_grammar`] only lets the model write valid commands, for items that
 //!   are really on the screen, and lets it plan several steps in one reply.
 //!
-//! Items are chosen by name, not by number. Measured on 75 everyday tasks, models
-//! small enough for a phone pick the right item two to seven times as often this
-//! way, because copying a name is easier for them than looking up its number.
+//! Items are chosen by name, not by number, and the examples show how. Together this
+//! raised every small model that was tried on a set of 75 made-up tasks, from 8 to 52
+//! right answers at best and from 56 to 66 at least. Names without examples did not
+//! help reliably.
 
 use std::collections::HashMap;
 

@@ -581,7 +581,7 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
 fn PhoneControl(app: Signal<AppModel>) -> Element {
     let control = app.read().assistant.status.control.clone();
     let about = match control.as_str() {
-        "Shizuku" => "On, through Shizuku. This is the fastest way.",
+        "Shizuku" => "On, through Shizuku.",
         "Accessibility" => "On, through Android's accessibility service.",
         _ => "Off. Start Shizuku, or turn on Mesa in Android's accessibility settings.",
     };

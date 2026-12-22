@@ -265,6 +265,9 @@ fn Downloads(status: LocalLlmStatus) -> Element {
             }
         }
         p { class: "menu-note", "Downloads can resume after an interruption." }
+        p { class: "menu-note",
+            "Assistant test: 115 practice tasks made for Mesa, run on a computer. Your phone may differ."
+        }
     }
 }
 
