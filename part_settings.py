@@ -1,0 +1,12 @@
+
+ask("what android version do i have", lambda: "16" in said())
+ask("how much storage is free on this phone", lambda: re.search(r"\d", said()) and "did not see" not in said())
+ask("set the screen timeout to 5 minutes", lambda: get("system", "screen_off_timeout") == "300000")
+ask("make the text on my phone bigger", lambda: float(get("system", "font_scale") or 1) > 1)
+ask("turn on do not disturb", lambda: get("global", "zen_mode") not in ("0", "null"))
+ask("turn it off again", lambda: get("global", "zen_mode") == "0")
+ask("turn on dark theme", lambda: "yes" in sh("cmd uimode night"))
+ask("turn on airplane mode", lambda: get("global", "airplane_mode_on") == "1")
+ask("now turn it off", lambda: get("global", "airplane_mode_on") == "0")
+ask("go back", lambda: True, show_page=True)
+ask("go to the home screen", lambda: "Launcher" in top())

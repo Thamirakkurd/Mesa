@@ -1,0 +1,12 @@
+
+ask("set an alarm for 7 30 in the morning", lambda: "07:30" in alarm(), show_page=True)
+print("ALARM", alarm())
+ask("delete that alarm", lambda: "07:30" not in alarm())
+ask("start a 5 minute timer", lambda: "TIMER" in sh("dumpsys alarm | grep -i timer").upper(), show_page=True)
+ask("create a contact named Sara with the phone number 07501234567", lambda: "0750" in phones().replace(" ", ""), keep=False)
+ask("what is the phone number of Sara", lambda: "0750" in said().replace(" ", ""), keep=False)
+ask("change her number to 07709876543", lambda: "0770" in phones().replace(" ", ""))
+ask("open the clock and show me the stopwatch", lambda: "deskclock" in top() and "topwatch" in page())
+ask("start it", lambda: "Pause" in page() or "Lap" in page(), show_page=True)
+ask("stop it", lambda: "Start" in page() or "Reset" in page(), show_page=True)
+print("CONTACTS", phones())

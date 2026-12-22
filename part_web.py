@@ -1,0 +1,10 @@
+
+ask("open chrome and search for the weather in Erbil", lambda: "chrome" in top() and "rbil" in page() and "[focused]" not in page(), show_page=True)
+ask("open wikipedia.org", lambda: "ikipedia" in page(), show_page=True)
+ask("search for Kurdistan here", lambda: "urdistan" in page() and "[focused]" not in page(), show_page=True)
+ask("scroll down", lambda: "chrome" in top(), show_page=True)
+before = volume(); ask("turn the volume up", lambda: volume() > before, show_page=True); print("VOLUME", before, volume())
+ask("open maps and search for Erbil citadel", lambda: "maps" in top() and "itadel" in page() and "[focused]" not in page(), keep=False, show_page=True)
+ask("open the camera", lambda: "amera" in top(), keep=False)
+ask("open the app store", lambda: True, keep=False, show_page=True)
+ask("open facebook", lambda: "facebook" not in top(), keep=False)

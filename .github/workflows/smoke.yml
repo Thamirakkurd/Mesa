@@ -1,9 +1,14 @@
 name: Smoke test
-on: { push: { branches: ["lab/smoke*"] } }
+on: { push: { branches: ["lab/behave*"] } }
 permissions: { contents: read, actions: read }
 jobs:
   smoke:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { part: [settings, clock, youtube, web] }
+    name: ${{ matrix.part }}
+    env: { PART: "${{ matrix.part }}" }
     timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
