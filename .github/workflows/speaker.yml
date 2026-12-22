@@ -1,0 +1,20 @@
+name: Whose voice is it
+on: { push: { branches: ["lab/speaker"] } }
+permissions: { contents: read }
+jobs:
+  speaker:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ["wespeaker_en_voxceleb_CAM++.onnx", "wespeaker_en_voxceleb_resnet34_LM.onnx", "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx", "nemo_en_titanet_small.onnx"]
+    name: ${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@v4
+      - env: { M: "${{ matrix.model }}" }
+        run: |
+          pip install -q sherpa-onnx soundfile numpy
+          curl -fLsS --retry 4 "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/${M//+/%2B}" -o speaker.onnx
+          ls -l speaker.onnx; sha256sum speaker.onnx
+          curl -fLsS --retry 4 https://www.openslr.org/resources/31/dev-clean-2.tar.gz | tar -xz
+          python3 eval.py "$M"
