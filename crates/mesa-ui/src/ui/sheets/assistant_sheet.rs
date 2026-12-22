@@ -593,10 +593,10 @@ fn PhoneControl(app: Signal<AppModel>) -> Element {
         _ => "Off. Start Shizuku, or turn on Mesa in Android's accessibility settings.",
     };
     rsx! {
-        div { class: "assistant-row",
-            div { class: "assistant-row-text",
-                span { class: "assistant-row-label", "Phone control" }
-                span { class: "assistant-row-sub", "{about}" }
+        div { class: "kit-row static",
+            div { class: "kit-row-text",
+                span { class: "kit-row-label", "Phone control" }
+                span { class: "kit-row-sub", "{about}" }
             }
             if control != "Shizuku" {
                 button {
@@ -652,10 +652,10 @@ fn Preferences(app: Signal<AppModel>) -> Element {
                 },
             }
             if settings.action_memory_enabled {
-                div { class: "assistant-row",
-                    div { class: "assistant-row-text",
-                        span { class: "assistant-row-label", "Learned actions" }
-                        span { class: "assistant-row-sub",
+                div { class: "kit-row static",
+                    div { class: "kit-row-text",
+                        span { class: "kit-row-label", "Learned actions" }
+                        span { class: "kit-row-sub",
                             "Forget all locally learned screen shortcuts."
                         }
                     }

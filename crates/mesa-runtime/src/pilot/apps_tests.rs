@@ -1,5 +1,5 @@
 use super::{
-    best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
+    app_and_rest, best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
     force_stop_command, install_apk_stdin_command, install_apk_stdin_command_at,
     install_staged_command, install_staging_path, is_update_incompatible, known_app_package,
     launch_app_command, log_output, looks_like_package, looks_like_site, looks_like_url,
@@ -422,6 +422,42 @@ fn best_package_match_prefers_the_shortest_hit() {
         Some("com.android.settings")
     );
     assert_eq!(best_package_match(&installed, "Nope"), None);
+}
+
+#[test]
+fn one_word_of_a_name_never_opens_another_app() {
+    let installed: Vec<String> = [
+        "com.facebook.orca",
+        "com.facebook.katana",
+        "com.android.settings",
+        "com.google.android.play.games",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for name in ["Facebook Marketplace", "x settings", "x"] {
+        assert_eq!(best_package_match(&installed, name), None, "{name}");
+    }
+    assert_eq!(
+        best_package_match(&installed, "Play Games").as_deref(),
+        Some("com.google.android.play.games")
+    );
+}
+
+#[test]
+fn a_place_in_an_app_is_told_apart_from_the_app() {
+    let pair = |app: &str, rest: &str| (app.to_owned(), rest.to_owned());
+    assert_eq!(
+        app_and_rest("facebook marketplace"),
+        [
+            pair("facebook", "marketplace"),
+            pair("marketplace", "facebook")
+        ]
+    );
+    assert_eq!(
+        app_and_rest("settings of the x app")[0],
+        pair("x", "settings")
+    );
+    assert!(app_and_rest("maps").is_empty());
 }
 
 #[test]

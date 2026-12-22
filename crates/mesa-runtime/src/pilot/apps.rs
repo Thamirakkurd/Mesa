@@ -159,42 +159,61 @@ pub fn looks_like_site(target: &str) -> bool {
 
 /// Best installed package matching a friendly app name.
 ///
-/// Tries the whole name, then each word of it, as a case-insensitive
-/// substring of the package id, preferring whole-segment matches (a needle
-/// surrounded by `.` or the ends of the id) over loose substrings. Ties prefer
-/// the shortest package id, so the app itself wins over a plugin of it
-/// (`com.spotify.music` over `com.spotify.music.widget`).
+/// The whole name counts, never one word of it: "Facebook Marketplace" must not open
+/// some other app of Facebook. A package fits when a segment of it is the name, when
+/// every word is a segment, or when it contains a longer name. Ties prefer the shortest
+/// id, so the app itself wins over a plugin of it (`com.spotify.music` over
+/// `com.spotify.music.widget`).
 pub fn best_package_match(packages: &[String], name: &str) -> Option<String> {
     let name = name.trim().to_ascii_lowercase();
-    if name.is_empty() {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let joined = words.concat();
+    if joined.is_empty() {
         return None;
     }
-    let mut needles: Vec<String> = vec![name.clone()];
-    needles.extend(
-        name.split_whitespace()
-            .filter(|word| word.len() >= 2 && *word != name)
-            .map(str::to_owned),
-    );
-    for needle in needles {
-        // Whole-word hits first, then any substring hit.
-        for whole_word in [true, false] {
-            let hit = packages
-                .iter()
-                .filter(|package| {
-                    let package = package.to_ascii_lowercase();
-                    if whole_word {
-                        package_segments(&package).any(|segment| segment == needle)
-                    } else {
-                        package.contains(&needle)
-                    }
-                })
-                .min_by_key(|package| package.len());
-            if let Some(package) = hit {
-                return Some(package.clone());
-            }
-        }
-    }
-    None
+    let has = |package: &str, word: &str| package_segments(package).any(|part| part == word);
+    let fits: [&dyn Fn(&str) -> bool; 3] = [
+        &|package| has(package, &joined),
+        &|package| words.iter().all(|word| has(package, word)),
+        &|package| joined.len() >= 4 && package.contains(&joined),
+    ];
+    fits.iter().find_map(|fits| {
+        packages
+            .iter()
+            .filter(|package| fits(&package.to_ascii_lowercase()))
+            .min_by_key(|package| package.len())
+            .cloned()
+    })
+}
+
+/// How a name like "facebook marketplace" may split into an app and something in it:
+/// every shorter name with the words that are left, the likeliest first.
+pub fn app_and_rest(name: &str) -> Vec<(String, String)> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let small = |word: &&&str| matches!(**word, "in" | "on" | "of" | "the" | "from" | "app");
+    let join = |words: &[&str]| {
+        let words: Vec<&str> = words.iter().filter(|word| !small(word)).copied().collect();
+        words.join(" ")
+    };
+    let cuts = 1..words.len();
+    let heads = cuts.clone().rev().map(|cut| words.split_at(cut));
+    let tails = cuts
+        .map(|cut| words.split_at(cut))
+        .map(|(rest, app)| (app, rest));
+    // "settings of x" names the app last.
+    let turned = words
+        .iter()
+        .any(|word| matches!(*word, "in" | "on" | "of" | "from"));
+    let pairs: Vec<_> = if turned {
+        tails.chain(heads).collect()
+    } else {
+        heads.chain(tails).collect()
+    };
+    pairs
+        .into_iter()
+        .map(|(app, rest)| (join(app), join(rest)))
+        .filter(|(app, rest)| !app.is_empty() && !rest.is_empty())
+        .collect()
 }
 
 /// The `.`-separated segments of a package id.

@@ -57,11 +57,20 @@ impl PilotPlannerDevice {
                     .start_and_wait("android.intent.action.VIEW", Some(&address))
                     .await;
             }
-            None if direct.is_some() => apps::known_app_package(target)
-                .or_else(|| apps::looks_like_package(target).then_some(target))
-                .ok_or_else(|| format!("App '{target}' is not installed."))?
-                .to_owned(),
-            None => apps::resolve_open_target(target, &self.installed_packages().await)?,
+            None => {
+                let found = if direct.is_some() {
+                    apps::known_app_package(target)
+                        .or_else(|| apps::looks_like_package(target).then_some(target))
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("App '{target}' is not installed."))
+                } else {
+                    apps::resolve_open_target(target, &self.installed_packages().await)
+                };
+                match found {
+                    Ok(package) => package,
+                    Err(missing) => return Err(self.advice(target).await.unwrap_or(missing)),
+                }
+            }
         };
         if package == SETTINGS && !target.contains('.') {
             return self.start_and_wait("android.settings.SETTINGS", None).await;
@@ -195,6 +204,18 @@ impl PilotPlannerDevice {
             *known = Some((Instant::now(), packages.clone()));
         }
         packages
+    }
+
+    /// "facebook marketplace" is no app, but a place in one. Say so to the model.
+    async fn advice(&self, target: &str) -> Option<String> {
+        for (app, rest) in apps::app_and_rest(target) {
+            if self.resolve_app_on_host(&app).await.is_some() {
+                return Some(format!(
+                    "There is no app '{target}'. Open '{app}' and look for '{rest}' there."
+                ));
+            }
+        }
+        None
     }
 
     /// Ask Android which app carries this name. The name is never put into a shell
