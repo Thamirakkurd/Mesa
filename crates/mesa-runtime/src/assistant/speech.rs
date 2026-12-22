@@ -177,6 +177,8 @@ pub struct SpeechPool {
     state: Arc<Mutex<PoolState>>,
     open_lock: Arc<tokio::sync::Mutex<()>>,
     idle_timeout: Duration,
+    /// Whom every microphone listens to.
+    pub ears: Ears,
 }
 
 impl Default for SpeechPool {
@@ -214,6 +216,7 @@ impl SpeechPool {
             })),
             open_lock: Arc::new(tokio::sync::Mutex::new(())),
             idle_timeout,
+            ears: Ears::default(),
         }
     }
 
@@ -441,7 +444,6 @@ impl Microphone {
         output: mpsc::Sender<Event>,
         run: &CancellationToken,
         try_npu: bool,
-        ears: Ears,
     ) -> Self {
         let queue = FrameQueue::new();
         let frames = Arc::clone(&queue);
@@ -454,7 +456,7 @@ impl Microphone {
                 run_id,
                 output,
                 cancel: cancel.clone(),
-                ears,
+                ears: pool.ears.clone(),
             };
             if try_npu && packs::installed(&data, true) {
                 let acquired = acquire_engine(&data, true, &transport, &pool, &cancel).await;

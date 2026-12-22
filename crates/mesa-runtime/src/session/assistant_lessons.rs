@@ -114,16 +114,15 @@ impl super::Session {
     pub(super) fn set_ears(&self) {
         let data = self.shared.data_dir();
         let owner = || Voice::load(data).filter(|_| packs::speaker_installed(data));
-        self.assistant
-            .ears
-            .set(if self.assistant.lessons.is_some() {
-                Listen::Lesson
-            } else if self.assistant.settings.only_my_voice {
-                // Without a voice to compare with, it would listen to nobody at all.
-                owner().map_or(Listen::Everyone, Listen::Only)
-            } else {
-                Listen::Everyone
-            });
+        let listen = if self.assistant.lessons.is_some() {
+            Listen::Lesson
+        } else if self.assistant.settings.only_my_voice {
+            // Without a voice to compare with, it would listen to nobody at all.
+            owner().map_or(Listen::Everyone, Listen::Only)
+        } else {
+            Listen::Everyone
+        };
+        self.assistant.speech_pool.ears.set(listen);
     }
 
     pub(super) async fn emit_owner_voice(&self) {

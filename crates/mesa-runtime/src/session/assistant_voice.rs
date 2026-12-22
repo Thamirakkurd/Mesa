@@ -45,7 +45,6 @@ impl super::Session {
                                 self.assistant_worker_tx.clone(),
                                 &run.cancel,
                                 !self.assistant.npu_paused,
-                                self.assistant.ears.clone(),
                             );
                             self.assistant.mic = true;
                             self.assistant.speech = Some(mic);

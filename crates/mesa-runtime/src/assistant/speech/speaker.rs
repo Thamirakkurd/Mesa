@@ -346,7 +346,7 @@ mod tests {
     fn a_lesson_needs_the_right_words_and_one_person() {
         let dir = folder();
         let mut lessons = Lessons::default();
-        let mut hear = |lessons: &mut Lessons, text: &str, sample| {
+        let hear = |lessons: &mut Lessons, text: &str, sample| {
             assert!(!lessons.hear(dir.path(), text, Some(sample)));
             lessons.number()
         };
