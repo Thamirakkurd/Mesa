@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Lets Mesa Assistant see the screen, tap, type and open apps for you when Shizuku is not running. It works only while you use the assistant. Mesa still asks before it sends, pays or deletes anything.</string>
+</resources>
