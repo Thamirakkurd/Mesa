@@ -28,17 +28,17 @@ def sheet():
         sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3)
     print("!! the sheet does not open"); show(); shot("nosheet"); return False
 if sheet():
-    tap("Start", exact=True, wait=40); shot("started"); show()
-for i, task in enumerate(["open the clock app", "open settings and turn on airplane mode", "open contacts"]):
+    tap("Start", exact=True, wait=70); shot("started"); show()
+for i, task in enumerate(["open the clock app", "open settings and turn on airplane mode", "open contacts", "/key home"]):
     if not sheet(): break
     box = [n for n in nodes() if n["c"] == "EditText"]
     print("boxes", [(n["t"][:30], n["b"]) for n in box])
     if not box: show(); shot(f"nobox{i}"); continue
     b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}"); show(40)
     began = time.time()
-    if not tap("Send", wait=0.2): sh("input keyevent 66")
-    for _ in range(12):
-        time.sleep(3); top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip(); print(f"  {time.time()-began:.0f}s {top[-70:]}")
+    sh("input keyevent 66")
+    for _ in range(18):
+        time.sleep(4); top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip(); print(f"  {time.time()-began:.0f}s {top[-70:]}")
     shot(f"after{i}"); print("AFTER", task); show(40)
     print("airplane", sh("settings get global airplane_mode_on").strip())
 print("STACKS", sh("am stack list")[:1200])
