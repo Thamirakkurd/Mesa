@@ -374,6 +374,12 @@ fn handle_connection(
     let Some(request) = read_request(&mut stream) else {
         return;
     };
+    // Mesa asks for the model list by itself. Tests count and script only the rest.
+    let is_routed = |held: &MockState| held.routes.contains_key(&request.path);
+    if request.path.ends_with("/models") && !is_routed(&state.lock().expect("mock state")) {
+        MockResponse::text(200, r#"{"data":[]}"#).write_to(&mut stream);
+        return;
+    }
     let response = {
         let mut held = state.lock().expect("mock state");
         held.requests.push(request.clone());
