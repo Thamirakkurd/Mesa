@@ -14,7 +14,7 @@ use mesa_core::assistant::compact::SwitchCheck;
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::intents::settings_page;
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
-use mesa_core::assistant::{compact, memory, som, ActionEdge, ElementNode};
+use mesa_core::assistant::{aim, compact, memory, som, ActionEdge, ElementNode};
 use mesa_proto::AssistantMode;
 use tokio::sync::mpsc;
 
@@ -72,6 +72,8 @@ pub(super) struct Batch {
     /// Lines that did not parse, held back until the reply proves not to be prose.
     rejected: Vec<(String, String)>,
     note: String,
+    /// What earlier replies did for this task.
+    pub before: Vec<String>,
     done: Vec<String>,
     last_say: String,
     acted: bool,
@@ -507,6 +509,12 @@ impl Batch {
                         return end;
                     }
                 }
+                _ if (!self.moved || given_up) && !opened && steps_back(ctx, state) => {
+                    if let Some(end) = self.step_back(ctx, state, on_event).await {
+                        return Some(end);
+                    }
+                    still_since = Instant::now();
+                }
                 _ if !self.moved || given_up || ctx.cancel.is_cancelled() => {
                     let reason = "There is no search field on this screen".to_owned();
                     return Some(self.replan(reason, on_event));
@@ -514,6 +522,28 @@ impl Batch {
                 _ => tokio::time::sleep(FIND_PAUSE).await,
             }
         }
+    }
+
+    /// A video or an article has no search field, but the page before it does.
+    async fn step_back(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        state.stepped = true;
+        let app = compact::app_name(state.grounder.last_activity());
+        let key = "BACK".to_owned();
+        let back = AssistantCmd::PressKey { key };
+        let end = self.act(ctx, state, back, None, on_event).await;
+        if end.is_some() {
+            return end;
+        }
+        self.refresh(ctx, state).await;
+        (compact::app_name(state.grounder.last_activity()) != app).then(|| {
+            let reason = format!("{app} has no search field here, and it is closed now.");
+            self.replan(reason, on_event)
+        })
     }
 
     async fn type_into(
@@ -598,6 +628,11 @@ impl Batch {
                 }
                 _ => {}
             }
+        }
+        let steps = self.before.iter().chain(&self.done);
+        if state.on_phone() && compact::changed_nothing(&self.task, steps) {
+            let reason = "Nothing was changed yet. Do it first.".to_owned();
+            return self.doubt(state, reason, summary, on_event);
         }
         let invented = state.invented(&summary, &self.task);
         if invented.is_some() || compact::says_missing(&summary) {
@@ -776,7 +811,7 @@ impl Batch {
             return None;
         }
         let canonical = cmd.to_canonical();
-        let steps = concrete(&cmd, target.as_ref());
+        let steps = concrete(&cmd, target.as_ref(), state.grounder.elements());
         self.acted = true;
         let before = state.grounder.elements().to_vec();
         // Taken before the step, so a very fast reaction still counts.
@@ -1125,6 +1160,13 @@ impl Batch {
     }
 }
 
+/// Whether going back once may lead to a search field. Not from a page on which something
+/// can be written: that would be lost.
+fn steps_back(ctx: &PlannerContext<'_>, state: &PlannerState) -> bool {
+    let writes = named(ctx, state, |screen| screen.text_box().cloned()).is_some();
+    state.on_phone() && !state.stepped && !writes && !ctx.cancel.is_cancelled()
+}
+
 /// Whether typed text has a place to go.
 fn has_cursor(state: &PlannerState) -> bool {
     let cursor = state.grounder.focused();
@@ -1221,30 +1263,32 @@ fn taps(cmd: &AssistantCmd) -> bool {
 }
 
 /// Turn item references into coordinates that were just checked.
-fn concrete(cmd: &AssistantCmd, target: Option<&ElementNode>) -> Vec<AssistantCmd> {
-    match (cmd, target) {
-        (AssistantCmd::TapElement { .. } | AssistantCmd::TapTarget { .. }, Some(el)) => {
-            vec![AssistantCmd::Tap { x: el.cx, y: el.cy }]
+fn concrete(
+    cmd: &AssistantCmd,
+    target: Option<&ElementNode>,
+    page: &[ElementNode],
+) -> Vec<AssistantCmd> {
+    let Some(el) = target else {
+        return vec![cmd.clone()];
+    };
+    let (x, y) = aim(el, page);
+    match cmd {
+        AssistantCmd::TapElement { .. } | AssistantCmd::TapTarget { .. } => {
+            vec![AssistantCmd::Tap { x, y }]
         }
-        (
-            AssistantCmd::LongPressElement { duration_ms, .. }
-            | AssistantCmd::LongPressTarget { duration_ms, .. },
-            Some(el),
-        ) => {
-            vec![AssistantCmd::LongPress {
-                x: el.cx,
-                y: el.cy,
-                duration_ms: *duration_ms,
-            }]
+        AssistantCmd::LongPressElement { duration_ms, .. }
+        | AssistantCmd::LongPressTarget { duration_ms, .. } => {
+            let duration_ms = *duration_ms;
+            vec![AssistantCmd::LongPress { x, y, duration_ms }]
         }
-        (AssistantCmd::TypeElement { text, .. }, Some(el)) => {
+        AssistantCmd::TypeElement { text, .. } => {
             let typed = AssistantCmd::TypeText { text: text.clone() };
             if el.focused {
                 return vec![typed];
             }
-            vec![AssistantCmd::Tap { x: el.cx, y: el.cy }, typed]
+            vec![AssistantCmd::Tap { x, y }, typed]
         }
-        (other, _) => vec![other.clone()],
+        other => vec![other.clone()],
     }
 }
 
@@ -1271,6 +1315,9 @@ fn describe(cmd: &AssistantCmd, target: Option<&ElementNode>) -> String {
         }
         _ if label.is_empty() => cmd.to_canonical(),
         AssistantCmd::TypeElement { text, .. } => format!("type \"{text}\" into \"{label}\""),
+        _ if taps(cmd) && target.is_some_and(compact::is_video) => {
+            format!("play video \"{label}\"")
+        }
         _ if taps(cmd) => format!("tap \"{label}\""),
         _ => cmd.to_canonical(),
     }

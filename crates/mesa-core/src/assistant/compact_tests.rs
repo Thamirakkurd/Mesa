@@ -934,3 +934,142 @@ fn a_task_mentions_what_it_is_about() {
     assert!(!mentions("turn on dark theme", "Airplane mode"));
     assert!(!mentions("turn on dark theme", ""));
 }
+
+#[test]
+fn a_button_is_found_under_a_word_that_means_the_same() {
+    let page = [
+        node(1, "Button", "Create contact", 500, 100),
+        node(2, "Button", "Contacts", 500, 300),
+        node(3, "Button", "Delete", 500, 500),
+    ];
+    let screen = compact_screen("a.contacts/.C", &page, 1080, 2400);
+    let find = |name: &str| screen.find(name).map(|item| item.index);
+    assert_eq!(find("Add contact"), Some(1));
+    assert_eq!(find("New contact"), Some(1));
+    assert_eq!(find("Delete alarm"), Some(3));
+    assert_eq!(find("Delete contact"), Some(3));
+    assert_eq!(find("Add label"), None, "that is something else");
+    let two = [
+        node(1, "Button", "Create contact", 500, 100),
+        node(2, "Button", "New contact", 500, 300),
+    ];
+    let screen = compact_screen("a.contacts/.C", &two, 1080, 2400);
+    assert!(
+        screen.find("Add contact").is_none(),
+        "either could be meant"
+    );
+}
+
+#[test]
+fn a_name_that_was_not_found_is_not_made_up_again() {
+    let mut list = node(1, "RecyclerView", "", 540, 1200);
+    (list.width, list.height, list.scrollable) = (1080, 1800, true);
+    let page = [list, node(2, "Button", "Create contact", 500, 100)];
+    let screen = compact_screen("a.contacts/.C", &page, 1080, 2400);
+    assert!(screen.scrolls);
+    let free = |progress: &str| {
+        plan_grammar(&screen, true, "add a contact", progress)
+            .lines()
+            .find(|line| line.starts_with("tap ::="))
+            .is_some_and(|line| line.contains("| text"))
+    };
+    assert!(free(""));
+    assert!(!free("Could not find \"Plus\" on screen"));
+}
+
+#[test]
+fn pressing_start_is_all_that_start_it_asks_for() {
+    let page = |names: &[&str]| {
+        let nodes: Vec<ElementNode> = names
+            .iter()
+            .zip(1..)
+            .map(|(name, at)| node(at, "Button", name, 500, 100 * at as i32))
+            .collect();
+        compact_screen("a.clock/.C", &nodes, 1080, 2400)
+    };
+    let done = |step: &str| vec![format!("Ran tap \"{step}\".")];
+    let said = |task: &str, names: &[&str], step: &str| {
+        reached(task, &page(names), Some(step), &done(step))
+    };
+    let running = ["Stopwatch", "Pause", "Lap"];
+    assert_eq!(
+        said("start it", &running, "Start").as_deref(),
+        Some("Pressed Start.")
+    );
+    assert!(said("start the stopwatch", &running, "Start").is_some());
+    assert!(said("stop it", &["Stopwatch", "Start", "Reset"], "Pause").is_some());
+    assert_eq!(said("start it", &running, "Stopwatch"), None);
+    assert_eq!(
+        said("delete it", &["Delete this?", "Cancel", "Delete"], "Delete"),
+        None,
+        "it only asked"
+    );
+    assert_eq!(
+        said("start a video call with Sara", &["Sara"], "Start"),
+        None
+    );
+    let mut tab = node(1, "Button", "Stopwatch", 500, 2300);
+    tab.selected = true;
+    let clock = compact_screen("a.clock/.C", &[tab], 1080, 2400);
+    let task = "open the clock and show me the stopwatch";
+    assert_eq!(
+        reached(task, &clock, Some("Stopwatch"), &done("Stopwatch")).as_deref(),
+        Some("Stopwatch is open.")
+    );
+}
+
+#[test]
+fn looking_for_something_changes_nothing() {
+    let nothing = |task: &str, steps: &[&str]| {
+        let steps: Vec<String> = steps.iter().map(|step| (*step).to_owned()).collect();
+        changed_nothing(task, steps.iter())
+    };
+    let looked = [
+        "Ran type \"07709876543\" into \"Search contacts\".",
+        "Ran key enter.",
+    ];
+    assert!(nothing("change her number to 07709876543", &looked));
+    assert!(nothing("please delete that alarm", &["Ran open clock."]));
+    assert!(!nothing("what is her number", &looked));
+    assert!(!nothing("search for 07709876543", &looked));
+    let wrote = [
+        "Ran type \"I am on my way\" into \"Message\".",
+        "Ran key enter.",
+    ];
+    assert!(!nothing("send him that i am on my way", &wrote));
+    assert!(!nothing("delete that alarm", &["Ran tap \"Delete\"."]));
+}
+
+#[test]
+fn a_video_that_was_started_ends_the_task() {
+    let player = compact_screen(
+        "com.google.android.youtube/.W",
+        &[node(1, "Button", "Video player", 500, 100)],
+        1080,
+        2400,
+    );
+    let label = "Michael Jackson - Earth Song (Official Video) - 6 minutes, 45 seconds - Michael";
+    let step = format!("Ran play video \"{label}\".");
+    let said = |task: &str, before: &[&str]| {
+        let mut done: Vec<String> = before.iter().map(|step| (*step).to_owned()).collect();
+        done.push(step.clone());
+        reached(task, &player, Some(label), &done)
+    };
+    let opened = "Opened Michael Jackson - Earth Song (Official Video).";
+    let search = [
+        "Ran type \"michael jackson\" into \"Search YouTube\".",
+        "Ran key enter.",
+    ];
+    assert_eq!(said("play earth song", &[]).as_deref(), Some(opened));
+    assert_eq!(said("play the first video", &[]).as_deref(), Some(opened));
+    let task = "open youtube, search for michael jackson and play the first one";
+    assert_eq!(said(task, &search).as_deref(), Some(opened));
+    assert_eq!(said(task, &[]), None, "it has not searched yet");
+    assert_eq!(said("play thriller", &[]), None, "that is another one");
+    assert_eq!(said("play earth song and like it", &[]), None);
+    let tapped = vec![format!("Ran tap \"{label}\".")];
+    assert_eq!(
+        reached("open earth song", &player, Some("Earth"), &tapped),
+        None
+    );
+}

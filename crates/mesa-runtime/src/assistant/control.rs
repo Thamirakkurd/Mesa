@@ -49,6 +49,14 @@ pub fn parse(text: &str) -> Option<Control> {
     }
 }
 
+/// Whether such words are about the app on the screen when Mesa itself is doing nothing:
+/// "pause" means the music then, and "stop it" the stopwatch. A plain "stop" is always
+/// meant for Mesa.
+pub fn means_the_app(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['!', '.', '?']).to_lowercase();
+    ["stop it", "stop that", "pause", "resume", "continue"].contains(&text.as_str())
+}
+
 /// Tasks accepted before a correction share a cancellation boundary, including
 /// tasks still waiting in the FIFO. The session and its microphone survive it.
 #[derive(Clone)]
@@ -160,6 +168,15 @@ mod tests {
         assert_eq!(parse("type stop"), None);
         assert_eq!(parse("continue reading this"), None);
         assert_eq!(parse("wait for a bus"), None);
+    }
+
+    #[test]
+    fn a_plain_stop_is_always_meant_for_mesa() {
+        assert!(means_the_app("Stop it."));
+        assert!(means_the_app("pause"));
+        for text in ["stop", "Cancel", "wait", "abort", "توقف"] {
+            assert!(!means_the_app(text), "{text}");
+        }
     }
 
     #[tokio::test]

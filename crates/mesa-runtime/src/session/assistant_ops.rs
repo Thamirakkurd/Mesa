@@ -335,6 +335,18 @@ impl AssistantActor {
         Some(rx)
     }
 
+    /// Whether a run waits for its next task, with none in hand and none in line.
+    pub fn is_idle(&self) -> bool {
+        use AssistantLifecycleState::{Listening, Ready};
+        let waits = |run: &AssistantRun| {
+            let queued = |tx: &mpsc::Sender<Task>| tx.capacity() < tx.max_capacity();
+            !*run.playback.paused.borrow() && !run.task_tx.as_ref().is_some_and(queued)
+        };
+        matches!(self.state, Ready | Listening)
+            && self.pending_confirm.is_none()
+            && self.active_run.as_ref().is_some_and(waits)
+    }
+
     /// Whether the run has nobody left to do its tasks.
     pub fn is_deserted(&self) -> bool {
         let run = self.active_run.as_ref();

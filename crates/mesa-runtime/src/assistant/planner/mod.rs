@@ -396,6 +396,8 @@ pub struct PlannerState {
     looked_down: u8,
     /// This task already went straight to a settings page.
     jumped: bool,
+    /// It went back once to a page that has a search field.
+    stepped: bool,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
     /// This task was in another app already. Mesa's own sheet means the user came back.
@@ -446,6 +448,7 @@ impl PlannerState {
         self.reread = 0;
         self.looked_down = 0;
         self.jumped = false;
+        self.stepped = false;
         self.blank_app = None;
         self.left = false;
         self.typed = None;

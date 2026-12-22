@@ -502,7 +502,9 @@ impl super::Session {
                 self.emit_assistant_draw(items).await;
             }
             AssistantWorkerEvent::VoiceTranscribed { text, .. } => {
-                if mesa_core::assistant::safety::is_spoken_stop(&text) {
+                let about_app =
+                    crate::assistant::control::means_the_app(&text) && self.assistant.is_idle();
+                if mesa_core::assistant::safety::is_spoken_stop(&text) && !about_app {
                     self.apply_user_stop().await;
                 } else {
                     self.send_assistant_text(text).await;
@@ -942,6 +944,9 @@ impl super::Session {
         let Some(command) = parse(text) else {
             return false;
         };
+        if crate::assistant::control::means_the_app(text) && self.assistant.is_idle() {
+            return false;
+        }
         if command == Control::Stop {
             self.apply_user_stop().await;
             return true;

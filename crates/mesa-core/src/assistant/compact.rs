@@ -105,7 +105,7 @@ impl CompactScreen {
             Some(found) => Some(found),
             None => match (&titled[..], &starting[..]) {
                 ([only], _) | ([], [only]) => Some(*only),
-                ([], []) => self.titled_like(name),
+                ([], []) => self.titled_like(name).or_else(|| self.meaning(name)),
                 _ => None,
             },
         }
@@ -121,6 +121,36 @@ impl CompactScreen {
             .iter()
             .filter(|item| !wanted.is_empty() && !item.input && squeeze(title(item)) == wanted);
         same.next().filter(|_| same.next().is_none())
+    }
+
+    /// The only button that does the same under another word: "Create contact" for
+    /// "Add contact", or just "Delete" for "Delete alarm".
+    fn meaning(&self, name: &str) -> Option<&Named> {
+        const SAME: [&[&str]; 4] = [
+            &["add", "create", "new", "make", "compose"],
+            &["delete", "remove", "erase", "discard"],
+            &["save", "done", "ok", "confirm"],
+            &["edit", "change", "modify"],
+        ];
+        let parts = |label: &str| {
+            let mut words = words(label);
+            let first = (!words.is_empty()).then(|| words.remove(0))?;
+            let kind = SAME
+                .iter()
+                .position(|same| same.contains(&first.as_str()))?;
+            Some((kind, words))
+        };
+        let wanted = parts(name)?;
+        let same = |item: &&Named, bare: bool| {
+            !item.input
+                && parts(title(item)).is_some_and(|(kind, rest)| {
+                    kind == wanted.0 && (rest == wanted.1 || bare && rest.is_empty())
+                })
+        };
+        [false, true].into_iter().find_map(|bare| {
+            let mut found = self.items.iter().filter(|item| same(item, bare));
+            found.next().filter(|_| found.next().is_none())
+        })
     }
 
     /// Where text goes when no box was chosen: never into a search field if
@@ -333,6 +363,11 @@ fn kind(label: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether pressing this plays a video.
+pub fn is_video(element: &ElementNode) -> bool {
+    kind(&spoken_label(element)) == Some(" [video]")
 }
 
 /// Rough place on the screen for an icon with no name at all.
@@ -652,6 +687,10 @@ const ACT_EXAMPLES: &[Example] = &[
     Example {
         user: "Screen: home screen\n- 10:12\n- Phone\n- Clock\n- Netflix\n- Notes\n- Chrome\nTask: how much storage is free on my phone",
         reply: "open storage settings",
+    },
+    Example {
+        user: "Screen: netflix\n- Back\n- Search [box]\n- Dark, 3 seasons, 2017\n- The Crown, 6 seasons, 2016\n- Home\nTask: delete my 6:00 alarm",
+        reply: "open clock",
     },
     Example {
         user: "Screen: contacts\n- Add contact\n- Adam\n- Bilal\n- Dana\nTask: show peter's number",
@@ -1147,8 +1186,14 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
     let mut tap = String::new();
     if !names.is_empty() {
         first.insert(0, "tap");
-        // On a long page, the row it needs may be further down. Mesa scrolls to it.
-        let below = if screen.scrolls { " | text" } else { "" };
+        // On a long page, the row it needs may be further down. Mesa scrolls to it. A name
+        // that was not there either must not be tried again.
+        let looked = progress.contains("Could not find");
+        let below = if screen.scrolls && !looked {
+            " | text"
+        } else {
+            ""
+        };
         tap = format!("tap ::= \"tap \" ( {}{below} )\n", names.join(" | "));
     }
     // For "take a photo", a small model took a screenshot.
@@ -1570,6 +1615,9 @@ pub fn reached(
     if went_home(task, done) {
         return Some("Done. This is the home screen.".to_owned());
     }
+    if let Some(title) = tapped.and_then(|label| was_played(task, label, done)) {
+        return Some(format!("Opened {title}."));
+    }
     let wish = last_wish(task)?;
     if let Some(query) = was_searched(&wish, screen, done) {
         return Some(format!("Here are the results for {query}."));
@@ -1594,10 +1642,105 @@ pub fn reached(
     if place.eq_ignore_ascii_case("save") && was_saved(&wish, screen, done) {
         return Some("Saved.".to_owned());
     }
+    if was_pressed(&wish, screen, place) {
+        return Some(format!("Pressed {place}."));
+    }
     if was_chosen(&wish, screen, place) {
         return Some(format!("{place} is selected."));
     }
+    if let Some(tab) = wish.strip_prefix("show me ") {
+        // "Show me the android version" wants to know what is behind it.
+        let tab = tab.strip_prefix("the ").unwrap_or(tab);
+        let open = format!("- {place}");
+        let selected = |line: &str| line.starts_with(&open) && line.ends_with(" [selected]");
+        let here = squeeze(tab) == squeeze(place) && screen.text.lines().any(selected);
+        return here.then(|| format!("{place} is open."));
+    }
     (destination(&wish)? == squeeze(place)).then(|| format!("{place} is open."))
+}
+
+/// What a video is called, if starting it was the last thing to do: "play Earth Song", or
+/// "search for oud music and play the first one". Small models do not notice that a video
+/// has started, and go on pressing.
+fn was_played(task: &str, label: &str, done: &[String]) -> Option<String> {
+    const PLAYS: [&str; 6] = ["play", "watch", "open", "start", "show", "see"];
+    const ANY: [&str; 22] = [
+        "the", "a", "an", "me", "it", "this", "that", "one", "video", "clip", "song", "first",
+        "second", "third", "last", "next", "top", "by", "from", "on", "youtube", "of",
+    ];
+    if !done.last()?.starts_with("Ran play video") {
+        return None;
+    }
+    let parts = wishes(task);
+    let (last, before) = parts.split_last()?;
+    let wish = without_politeness(last);
+    let (verb, rest) = wish.split_first()?;
+    let shown = words(label);
+    let mut named = rest.iter().filter(|word| !ANY.contains(&word.as_str()));
+    let leads = before.is_empty()
+        || last_wish(task).is_some()
+        || done.iter().any(|step| step == "Ran key enter.");
+    let fits = leads
+        && PLAYS.contains(&verb.as_str())
+        && !rest.is_empty()
+        && named.all(|word| shown.contains(word));
+    // "Earth Song (Official Video) - 6 minutes, 45 seconds - Michael Jackson - ..."
+    let length = |part: &&str| {
+        part.starts_with(|c: char| c.is_ascii_digit())
+            && ["second", "minute", "hour"]
+                .iter()
+                .any(|unit| part.contains(unit))
+    };
+    let title: Vec<&str> = label
+        .split(" - ")
+        .take_while(|part| !length(part))
+        .collect();
+    (fits && !title.is_empty()).then(|| title.join(" - "))
+}
+
+/// Whether "start it" or "stop the timer" just pressed the button that does so. The button
+/// has to be gone, or else "Delete" may only have asked "Delete this?".
+fn was_pressed(wish: &str, screen: &CompactScreen, place: &str) -> bool {
+    const SAME: [&[&str]; 2] = [
+        &["start", "begin", "play", "resume", "continue"],
+        &["stop", "pause", "end", "finish"],
+    ];
+    const ASKS: [&str; 5] = ["cancel", "no", "ok", "yes", "keep"];
+    let wish = without_politeness(wish);
+    let [verb, rest @ ..] = &wish[..] else {
+        return false;
+    };
+    let button = words(place);
+    let [button] = &button[..] else {
+        return false;
+    };
+    let means = |same: &&[&str]| same.contains(&verb.as_str()) && same.contains(&button.as_str());
+    let same = verb == button || SAME.iter().any(means);
+    let left = |item: &Named| {
+        let name = item.name.to_lowercase();
+        item.enabled && (name == *button || ASKS.contains(&name.as_str()))
+    };
+    same && rest.len() < 3 && !screen.items.iter().any(left)
+}
+
+/// Whether a task that is about changing something was only looked at so far. After it had
+/// typed a new phone number into a search box, a model said that the number was changed.
+pub fn changed_nothing<'a>(task: &str, steps: impl Iterator<Item = &'a String>) -> bool {
+    const CHANGES: [&str; 12] = [
+        "add", "change", "create", "delete", "edit", "post", "remove", "rename", "reply", "save",
+        "send", "update",
+    ];
+    let changes = without_politeness(task)
+        .first()
+        .is_some_and(|first| CHANGES.contains(&first.as_str()));
+    let did = |step: &String| {
+        let wrote = step
+            .strip_prefix("Ran type ")
+            .and_then(|step| step.rsplit_once("\" into \""))
+            .is_some_and(|(_, into)| !is_search_label(into));
+        wrote || step.starts_with("Ran tap") || step.starts_with("Ran long_press")
+    };
+    changes && !is_question(task) && !steps.into_iter().any(did)
 }
 
 /// Whether this was one choice of several, is selected now, and is where the wish ends:

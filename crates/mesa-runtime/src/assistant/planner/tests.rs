@@ -1426,7 +1426,8 @@ async fn another_app_is_not_told_to_listen() {
         "say \"I cannot search here.\"",
     ]);
     run_on(&phone, &model, &mut on_phone(), "play smooth criminal").await;
-    assert!(phone.executed.lock().unwrap().is_empty());
+    // It only went back to look for a search field.
+    assert_eq!(*phone.executed.lock().unwrap(), ["key BACK"]);
     let prompts = model.prompts.lock().unwrap();
     assert!(prompts[1].contains("There is no search field"));
     assert!(prompts[2].contains("makes the app listen"));
@@ -2354,4 +2355,90 @@ async fn an_app_opens_while_the_user_is_still_speaking() {
     state.think_ahead(&idle, "Open phone").await;
     state.open_early(&idle, "Open phone").await;
     assert!(phone.executed.lock().unwrap().is_empty());
+}
+
+/// The middle of an alarm that is folded out belongs to a row inside it.
+#[tokio::test]
+async fn a_card_is_pressed_where_nothing_else_is() {
+    let mut card = node(1, "Button", "7:30 AM Alarm");
+    (card.cx, card.cy, card.width, card.height) = (540, 750, 1000, 700);
+    let mut inside = node(2, "Button", "Google Assistant Routine");
+    (inside.cx, inside.cy, inside.width, inside.height) = (540, 760, 1000, 120);
+    let phone = ScriptedPhone::new([("com.clock/.Alarms", vec![card, inside])]);
+    let model = MockModel::new(["tap @\"7:30 AM Alarm\""]);
+    run_on(&phone, &model, &mut on_phone(), "show the 7:30 alarm").await;
+    let executed = phone.executed.lock().unwrap().clone();
+    let mut numbers = executed[0]
+        .split(' ')
+        .filter_map(|part| part.parse::<i32>().ok());
+    let (x, y) = (numbers.next().unwrap(), numbers.next().unwrap());
+    assert!((40..=1040).contains(&x) && (400..=1100).contains(&y));
+    assert!((y - 760).abs() > 60, "pressed the row inside: {executed:?}");
+}
+
+#[tokio::test]
+async fn a_change_that_never_happened_is_not_claimed() {
+    let mut search = node(1, "EditText", "Search contacts");
+    search.focused = true;
+    let phone = ScriptedPhone::new([(
+        "com.android.contacts/.People",
+        vec![
+            search,
+            node(2, "Button", "Labels"),
+            node(3, "Button", "Sara"),
+        ],
+    )]);
+    let model = MockModel::new([
+        "search \"07709876543\"",
+        "done \"The number has been changed.\"",
+        "done \"The number has been changed.\"",
+    ]);
+    let task = "change her number to 07709876543";
+    let (_, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    let done: Vec<&String> = events
+        .iter()
+        .filter_map(|event| match event {
+            PlannerEvent::Done(summary) => Some(summary),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        done.iter().all(|summary| summary.contains("did not see")),
+        "{events:?}"
+    );
+    assert!(model.prompts.lock().unwrap().len() > 2, "it is asked again");
+}
+
+/// A video has no search field. The results behind it do.
+#[tokio::test]
+async fn a_search_goes_back_to_the_page_that_has_one() {
+    let app = "com.google.android.youtube/.Home";
+    let mut field = node(1, "EditText", "Search YouTube");
+    field.focused = true;
+    let phone = ScriptedPhone::new([
+        (
+            app,
+            vec![
+                node(1, "Button", "Video player"),
+                node(2, "Button", "Like"),
+                node(3, "Button", "Share"),
+            ],
+        ),
+        (
+            app,
+            vec![
+                node(1, "Button", "Cast"),
+                node(2, "Button", "Search"),
+                node(3, "Button", "Home"),
+            ],
+        ),
+        (app, vec![field]),
+    ]);
+    let model = MockModel::new(["search \"cats\"", "done \"Here are cats.\""]);
+    let (_, events) = run_on(&phone, &model, &mut on_phone(), "find cats").await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["key BACK", "tap 100 200", "type \"cats\"", "key ENTER"],
+        "{events:?}"
+    );
 }

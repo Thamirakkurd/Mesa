@@ -508,7 +508,10 @@ impl Run {
             return None;
         }
         let pressed = self.actions.last().and_then(|step| {
-            let label = step.strip_prefix("Ran tap \"")?.strip_suffix("\".")?;
+            let label = step
+                .strip_prefix("Ran tap \"")
+                .or_else(|| step.strip_prefix("Ran play video \""))?
+                .strip_suffix("\".")?;
             (!self.feedback.contains("did not change")).then_some(label)
         });
         let page = state.compact(ctx);
@@ -673,6 +676,7 @@ impl Run {
     ) -> Answer {
         let (tx, mut lines) = mpsc::unbounded_channel();
         let mut batch = Batch::for_task(&self.task);
+        batch.before.clone_from(&self.actions);
         let read = async move {
             let mut reader = Reader::new(tx);
             let result = {
