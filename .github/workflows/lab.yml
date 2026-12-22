@@ -40,8 +40,6 @@ jobs:
       matrix:
         include:
           - { name: Gemma-4-E4B, repo: "unsloth/gemma-4-E4B-it-GGUF", file: "Q4_K_M.gguf$" }
-          - { name: Nemotron-3.5-E4B, repo: "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF", file: "Q4_K_M.gguf$" }
-          - { name: Qwen3.5-9B, repo: "unsloth/Qwen3.5-9B-GGUF", file: "/?Qwen3.5-9B-Q4_K_M.gguf$" }
           - { name: Nemotron-3.5-E2B, repo: "?Nemotron-3.5-Bolt-E2B", file: "Q4_K_M.gguf$" }
     name: ${{ matrix.name }}
     steps:
@@ -51,4 +49,4 @@ jobs:
       - run: |
           chmod +x worker/mesa-smoke
           python3 fetch.py "${{ matrix.repo }}" "${{ matrix.file }}" model.gguf
-          python3 think.py worker/mesa-smoke model.gguf "${{ matrix.name }}" -fa off
+          CASES=app_keys.jsonl python3 run4.py worker/mesa-smoke model.gguf "${{ matrix.name }} more keys" -fa off
