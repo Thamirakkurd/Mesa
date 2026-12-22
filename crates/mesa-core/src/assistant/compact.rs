@@ -891,10 +891,32 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
     )
 }
 
-/// Whether pressing this switch would undo what was asked: it already is the
-/// way the user wants it. Small models often press it anyway.
-pub fn already_set(task: &str, element: &ElementNode) -> bool {
-    is_switch(&element.role) && is_set(task, &spoken_label(element), element.checked)
+/// Whether pressing this would undo what was asked: a switch that already is the way
+/// the user wants it, or a button that says the opposite. Small models often press it
+/// anyway.
+pub fn would_undo(task: &str, element: &ElementNode) -> bool {
+    let label = spoken_label(element);
+    if is_switch(&element.role) {
+        return is_set(task, &label, element.checked);
+    }
+    let offered = offer(&label, task).map(|(_, on)| on);
+    offered.is_some() && offered == wanted_state(task).map(|on| !on)
+}
+
+/// What a label such as "Turn on location" offers to turn on or off, if the task is
+/// about the same thing.
+fn offer(label: &str, task: &str) -> Option<(String, bool)> {
+    let label = words(label);
+    let label: Vec<&str> = label.iter().map(String::as_str).collect();
+    let (on, name) = match label[..] {
+        ["turn" | "switch", "on", ref name @ ..] => (true, name),
+        ["turn" | "switch", "off", ref name @ ..] => (false, name),
+        ["enable" | "activate", ref name @ ..] => (true, name),
+        ["disable" | "deactivate", ref name @ ..] => (false, name),
+        _ => return None,
+    };
+    let known = squeeze(&name.concat());
+    (known.len() > 3 && squeeze(task).contains(&known)).then(|| (name.join(" "), on))
 }
 
 /// The numbers in a text: "7:19 AM" has 7 and 19.
@@ -959,8 +981,24 @@ pub fn says_missing(answer: &str) -> bool {
         "not find",
         "n't find",
     ];
+    // "You do not have any messages" is an answer. "I do not have the version" is not.
+    const LACKS: [&str; 6] = [
+        "the ",
+        "that ",
+        "this ",
+        "access",
+        "enough",
+        "any information",
+    ];
     let answer = answer.to_lowercase().replace('\u{2019}', "'");
+    let mut after_have = answer
+        .match_indices("have ")
+        .filter(|(at, _)| {
+            answer[..*at].trim_end().ends_with("not") || answer[..*at].trim_end().ends_with("n't")
+        })
+        .map(|(at, have)| &answer[at + have.len()..]);
     PHRASES.iter().any(|phrase| answer.contains(phrase))
+        || after_have.any(|rest| LACKS.iter().any(|lack| rest.starts_with(lack)))
 }
 
 /// What the switches on a page say about a task that wants one on or off.
@@ -1066,24 +1104,66 @@ fn destination(wish: &str) -> Option<String> {
     (!place.is_empty() && !["home", "back"].contains(&place.as_str())).then(|| squeeze(&place))
 }
 
+/// Whether pressing "Save" was the last thing to do for "create a contact named Omar".
+/// Everything the wish spells out must have been typed.
+fn was_saved(wish: &str, screen: &CompactScreen, done: &[String]) -> bool {
+    let words = without_politeness(wish);
+    let makes = ["create", "add", "save", "make", "write", "new"];
+    if !words
+        .first()
+        .is_some_and(|first| makes.contains(&first.as_str()))
+    {
+        return false;
+    }
+    let typed: String = done
+        .iter()
+        .filter(|step| step.contains("type "))
+        .map(|step| squeeze(step))
+        .collect();
+    let mut named = words
+        .iter()
+        .skip_while(|word| !["named", "called"].contains(&word.as_str()))
+        .skip(1);
+    let unsaved = |item: &Named| item.enabled && item.name.eq_ignore_ascii_case("save");
+    !typed.is_empty()
+        && named.all(|word| typed.contains(&squeeze(word)))
+        && numbers(wish).all(|number| typed.contains(number))
+        && !screen.items.iter().any(unsaved)
+}
+
 /// Whether the page itself shows that the task is finished, and how to say so. Small
 /// models often do not notice, and wander off again. `tapped` is what was just pressed,
-/// if that had an effect.
-pub fn reached(task: &str, screen: &CompactScreen, tapped: Option<&str>) -> Option<String> {
+/// if that had an effect, and `done` is every step so far.
+pub fn reached(
+    task: &str,
+    screen: &CompactScreen,
+    tapped: Option<&str>,
+    done: &[String],
+) -> Option<String> {
     if is_question(task) {
         return None;
     }
     let wish = last_wish(task)?;
     if let Some(on) = wanted_state(&wish) {
-        return match named_switches(&wish, screen)[..] {
-            [only] if only.on == Some(on) => {
-                let state = if on { "on" } else { "off" };
-                Some(format!("{} is {state}.", title(only)))
-            }
-            _ => None,
+        let name = match named_switches(&wish, screen)[..] {
+            [only] if only.on == Some(on) => title(only).to_owned(),
+            // "Turn on location" is only offered while it is off.
+            [] => screen
+                .items
+                .iter()
+                .filter_map(|item| offer(&item.name, &wish))
+                .find_map(|(name, offered)| (offered != on).then_some(name))?,
+            _ => return None,
         };
+        let state = if on { "on" } else { "off" };
+        let mut letters = name.chars();
+        let first = letters.next()?.to_uppercase();
+        return Some(format!("{first}{} is {state}.", letters.as_str()));
     }
     let place = tapped?.split(',').next()?.trim();
+    if place.eq_ignore_ascii_case("save") && was_saved(&wish, screen, done) {
+        return Some("Saved.".to_owned());
+    }
     (destination(&wish)? == squeeze(place)).then(|| format!("{place} is open."))
 }
 

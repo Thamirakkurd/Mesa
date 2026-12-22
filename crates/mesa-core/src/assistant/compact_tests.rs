@@ -175,14 +175,14 @@ fn the_grammar_only_allows_items_on_this_screen() {
 fn a_switch_that_is_already_right_is_left_alone() {
     let mut switch = node(1, "Switch", "Auto brightness", 100, 100);
     switch.checked = true;
-    assert!(already_set("turn on auto brightness", &switch));
-    assert!(!already_set("turn off auto brightness", &switch));
-    assert!(!already_set("turn on wifi", &switch), "another switch");
-    assert!(!already_set("turn brightness on and wifi off", &switch));
+    assert!(would_undo("turn on auto brightness", &switch));
+    assert!(!would_undo("turn off auto brightness", &switch));
+    assert!(!would_undo("turn on wifi", &switch), "another switch");
+    assert!(!would_undo("turn brightness on and wifi off", &switch));
     switch.checked = false;
-    assert!(!already_set("turn on auto brightness", &switch));
+    assert!(!would_undo("turn on auto brightness", &switch));
     let button = node(1, "Button", "Auto brightness", 100, 100);
-    assert!(!already_set("turn on auto brightness", &button));
+    assert!(!would_undo("turn on auto brightness", &button));
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn the_page_can_show_that_the_task_is_finished() {
         ),
     ] {
         assert_eq!(
-            reached(task, &screen, tapped).as_deref(),
+            reached(task, &screen, tapped, &[]).as_deref(),
             expected,
             "{task}"
         );
@@ -375,12 +375,15 @@ fn an_answer_can_say_that_the_page_has_none() {
         "The list does not show the Android version.",
         "The article doesn’t mention who wrote it.",
         "The green jacket is not in the list.",
+        "I do not have the android version listed.",
+        "I don't have access to that.",
     ] {
         assert!(says_missing(answer), "{answer}");
     }
     for answer in [
         "Layla wrote last: Good night.",
         "It will be delivered on Friday.",
+        "You do not have any new messages.",
     ] {
         assert!(!says_missing(answer), "{answer}");
     }
@@ -495,4 +498,65 @@ fn only_what_the_task_mentions_is_news() {
     assert!(is_news("turn on airplane mode", &early, &late));
     assert!(!is_news("turn on airplane mode", &late, &late));
     assert!(!is_news("turn on bluetooth", &early, &late));
+}
+
+#[test]
+fn a_button_can_say_that_a_switch_was_turned() {
+    let page = [
+        node(1, "TextView", "No location access", 540, 300),
+        node(2, "Button", "Close", 540, 500),
+        node(3, "Button", "Turn on location", 540, 700),
+    ];
+    let screen = compact_screen("com.google.android.gms/.Warning", &page, 1080, 2400);
+    let ends = |task: &str| reached(task, &screen, None, &[]);
+    assert_eq!(
+        ends("turn off location").as_deref(),
+        Some("Location is off.")
+    );
+    assert_eq!(ends("turn on location"), None);
+    assert_eq!(ends("turn off bluetooth"), None);
+    assert!(would_undo("turn off location", &page[2]));
+    assert!(!would_undo("turn on location", &page[2]));
+    assert!(!would_undo("turn off bluetooth", &page[2]));
+    assert!(!would_undo("tap turn on location", &page[2]));
+}
+
+#[test]
+fn saving_ends_a_task_that_makes_something() {
+    let screen = |names: &[&str]| {
+        let nodes: Vec<ElementNode> = (1..)
+            .zip(names)
+            .map(|(index, name)| node(index, "Button", name, 540, 200 * index as i32))
+            .collect();
+        compact_screen("com.android.contacts/.Main", &nodes, 1080, 2400)
+    };
+    let saved = screen(&["Navigate up", "Edit contact", "Omar"]);
+    let open = screen(&["Omar", "Save"]);
+    let done = [
+        "Ran tap \"Create contact\".".to_owned(),
+        "Ran type \"Omar\" into \"First name\".".to_owned(),
+        "Ran tap \"Save\".".to_owned(),
+    ];
+    for (task, page, expected) in [
+        (
+            "open contacts and create a contact named Omar",
+            &saved,
+            true,
+        ),
+        ("Create a contact called Omar.", &saved, true),
+        ("create a contact named Omar", &open, false),
+        ("create a contact named Layla", &saved, false),
+        (
+            "create a contact named Omar with number 0750",
+            &saved,
+            false,
+        ),
+        ("add 0750 to Omar", &saved, false),
+        ("open contacts and call Omar", &saved, false),
+    ] {
+        let ended = reached(task, page, Some("Save"), &done).is_some();
+        assert_eq!(ended, expected, "{task}");
+    }
+    assert_eq!(reached("add Omar", &saved, Some("Cancel"), &done), None);
+    assert_eq!(reached("add Omar", &saved, Some("Save"), &[]), None);
 }

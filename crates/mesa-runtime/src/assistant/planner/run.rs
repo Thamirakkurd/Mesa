@@ -1,6 +1,6 @@
 //! One task from start to finish: read the screen, ask the model, run its steps.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use mesa_core::assistant::{compact, memory, ActionEdge, ElementNode};
@@ -16,7 +16,7 @@ use super::prompt::{
 use super::reply::Reader;
 use super::{
     max_turns, PlannerContext, PlannerEvent, PlannerPrompt, PlannerState, RunOutcome,
-    FAST_FRAME_FRESH, OWN_SHEET, STREAK_STOP, STREAK_WARN, WALL_CAP,
+    FAST_FRAME_FRESH, OPEN_TIMEOUT, OWN_SHEET, STREAK_STOP, STREAK_WARN, WALL_CAP,
 };
 use crate::assistant::frame_ring::ScreenFrame;
 use crate::assistant::screen::Observation;
@@ -54,7 +54,8 @@ pub async fn run_planner(
         replayed: HashSet::new(),
         questions: 0,
         looking: Duration::ZERO,
-        pages: Default::default(),
+        page: String::new(),
+        replies: HashMap::new(),
     };
     state.current_goal.clone_from(&run.goal);
     let mut first_step = None;
@@ -106,11 +107,18 @@ async fn wait_for_content(
     ctx: &PlannerContext<'_>,
     state: &mut PlannerState,
     mut activity: String,
+    opened: bool,
 ) -> (String, Vec<ElementNode>) {
     let began = Instant::now();
-    while activity != OWN_SHEET
+    let timeout = if opened {
+        OPEN_TIMEOUT
+    } else {
+        CONTENT_TIMEOUT
+    };
+    // Without anything open there is nothing to wait for.
+    while (opened || activity != OWN_SHEET)
         && state.blank_app.as_ref() != Some(&activity)
-        && began.elapsed() < CONTENT_TIMEOUT
+        && began.elapsed() < timeout
         && !ctx.cancel.is_cancelled()
     {
         tokio::time::sleep(CONTENT_PAUSE).await;
@@ -120,7 +128,7 @@ async fn wait_for_content(
             return (activity, elements);
         }
     }
-    if activity != OWN_SHEET {
+    if opened || activity != OWN_SHEET {
         state.blank_app = Some(activity.clone());
     }
     (activity, Vec::new())
@@ -179,8 +187,10 @@ struct Run {
     questions: u32,
     /// Time spent reading the screen.
     looking: Duration,
-    /// The page of the newest question, and of the one before.
-    pages: [String; 2],
+    /// The page of the newest question.
+    page: String,
+    /// How often each reply was given to the same page.
+    replies: HashMap<(String, String), u32>,
 }
 
 impl Run {
@@ -262,7 +272,11 @@ impl Run {
         };
         let ((activity, elements), mut frame) = tokio::join!(controls, picture);
         let (activity, elements) = if elements.is_empty() && !image_only && state.on_phone() {
-            wait_for_content(ctx, state, activity).await
+            let opened = self
+                .actions
+                .last()
+                .is_some_and(|step| step.starts_with("Ran open"));
+            wait_for_content(ctx, state, activity, opened).await
         } else {
             (activity, elements)
         };
@@ -348,8 +362,7 @@ impl Run {
         let asked = Instant::now();
         self.questions += 1;
         state.pictured |= had_picture;
-        self.pages.swap(0, 1);
-        self.pages[0] = state.compact(ctx).text;
+        self.page = state.compact(ctx).text;
         let retry = picture.clone();
         let early = match &picture {
             None => state.ahead.take_reply(&prompt.user),
@@ -437,7 +450,8 @@ impl Run {
             let label = step.strip_prefix("Ran tap \"")?.strip_suffix("\".")?;
             (!self.feedback.contains("did not change")).then_some(label)
         });
-        let summary = compact::reached(&self.task, &state.compact(ctx), pressed)?;
+        let page = state.compact(ctx);
+        let summary = compact::reached(&self.task, &page, pressed, &self.actions)?;
         on_event(PlannerEvent::Done(summary.clone()));
         state.record_exchange(&self.task, &summary);
         Some(End::Done)
@@ -716,12 +730,10 @@ impl Run {
         if key.is_empty() {
             return None;
         }
-        // The same step on a page that moved on, such as scrolling, is progress.
-        state.streak = if key == state.last_turn && self.pages[0] == self.pages[1] {
-            state.streak + 1
-        } else {
-            0
-        };
+        // The same step on a page that moved on, such as scrolling, is progress. Going
+        // back and forth between two steps is not.
+        let given = self.replies.entry((self.page.clone(), key.clone()));
+        state.streak = *given.and_modify(|times| *times += 1).or_insert(0);
         state.last_turn = key;
         // `streak` counts repeats of an earlier turn, so add the first one.
         let identical = state.streak + 1;

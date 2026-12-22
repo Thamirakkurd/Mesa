@@ -55,7 +55,9 @@ pub const WALL_CAP: Duration = Duration::from_secs(120);
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long to wait for the screen to react to an action.
 pub const SETTLE_TIMEOUT: Duration = Duration::from_millis(800);
-/// Identical turns in a row before we warn, then stop.
+/// How long an app that was just opened may take to show something.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+/// How often a page may get the same reply before the model is warned, then stopped.
 const STREAK_WARN: u32 = 2;
 const STREAK_STOP: u32 = 3;
 /// Maximum remembered user/assistant turns kept across tasks in one run.
@@ -386,6 +388,8 @@ pub struct PlannerState {
     reread: u8,
     /// How often this task was answered by looking further down a page.
     looked_down: u8,
+    /// How often this task searched the settings for something not on the page.
+    lookups: u8,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
 }
@@ -425,6 +429,8 @@ impl PlannerState {
         self.doubted = false;
         self.reread = 0;
         self.looked_down = 0;
+        self.lookups = 0;
+        self.blank_app = None;
         self.budget.new_turn();
     }
 

@@ -17,8 +17,8 @@ use tokio::sync::mpsc;
 
 use super::annotate::draw_cmd_to_item;
 use super::{
-    ExecOutcome, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL, OWN_SHEET,
-    STREAK_WARN,
+    ExecOutcome, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL, OPEN_TIMEOUT,
+    OWN_SHEET, STREAK_WARN,
 };
 use crate::assistant::grounder::match_confident;
 
@@ -113,6 +113,12 @@ pub async fn run_commands(
             report
         }
     }
+}
+
+/// Which way to move along a list.
+enum Way {
+    Down,
+    Up,
 }
 
 /// Steps whose effect never shows in the control list.
@@ -246,7 +252,7 @@ impl Batch {
         if needs_a_page(&cmd) {
             self.refresh_if_moved(ctx, state).await;
             // An app that was just opened shows nothing yet, for a moment.
-            let deadline = Instant::now() + FIND_TIMEOUT;
+            let deadline = Instant::now() + OPEN_TIMEOUT;
             while self.moved
                 && state.grounder.last_activity() == OWN_SHEET
                 && Instant::now() < deadline
@@ -293,10 +299,18 @@ impl Batch {
                     .done
                     .last()
                     .is_some_and(|step| step.starts_with("Ran tap"));
-                let deadline = Instant::now() + FOCUS_TIMEOUT;
-                while tapped && !has_cursor(state) && Instant::now() < deadline {
+                let began = Instant::now();
+                let mut still = false;
+                // While a form slides in, its first boxes may not be listed yet.
+                while tapped
+                    && !has_cursor(state)
+                    && !(still && began.elapsed() >= FOCUS_TIMEOUT)
+                    && began.elapsed() < FIND_TIMEOUT
+                {
+                    let before = places(state.grounder.elements());
                     tokio::time::sleep(FIND_PAUSE).await;
                     self.refresh(ctx, state).await;
+                    still = places(state.grounder.elements()) == before;
                 }
                 let unfocused = !has_cursor(state);
                 // On a page the model has not seen, a search field is hardly what it meant.
@@ -364,6 +378,51 @@ impl Batch {
                 _ => tokio::time::sleep(FIND_PAUSE).await,
             }
         }
+    }
+
+    /// Whether the open app is one whose own search finds every page of it. Only the
+    /// settings are, and searching there changes nothing.
+    async fn can_look_up(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) -> bool {
+        const MAX_LOOKUPS: u8 = 2;
+        if ctx.mode != AssistantMode::Act
+            || state.lookups >= MAX_LOOKUPS
+            || compact::app_name(state.grounder.last_activity()) != "settings"
+        {
+            return false;
+        }
+        state.lookups += 1;
+        // The search may have scrolled away at the top of the list.
+        for _ in 0..MAX_FIND_SCROLLS {
+            if state.compact(ctx).search().is_some() {
+                return true;
+            }
+            if !self.scroll_list(ctx, state, Way::Up).await {
+                break;
+            }
+        }
+        state.compact(ctx).search().is_some()
+    }
+
+    /// Settings keep most switches a few pages deep. Search for one that is not here.
+    async fn look_up(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        label: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        if let Some(end) = self.search(ctx, state, label.clone(), on_event).await {
+            return Some(end);
+        }
+        let found = match self.find(ctx, state, &label).await {
+            Ok(found) => found,
+            Err(reason) => return Some(self.replan(reason, on_event)),
+        };
+        let index = found.index;
+        let tap = AssistantCmd::TapElement { index };
+        let end = self.act(ctx, state, tap, Some(found), on_event).await;
+        // The model has not seen the page this leads to.
+        Some(end.unwrap_or_else(|| self.finish()))
     }
 
     async fn type_into(
@@ -476,7 +535,7 @@ impl Batch {
         if !state.on_phone() || state.looked_down >= MAX_LOOKS_DOWN {
             return None;
         }
-        if !self.scroll_list(ctx, state).await {
+        if !self.scroll_list(ctx, state, Way::Down).await {
             state.looked_down = MAX_LOOKS_DOWN;
             return None;
         }
@@ -541,12 +600,22 @@ impl Batch {
             Some(element) => Some(element),
             None => match self.target(ctx, state, &cmd).await {
                 Ok(target) => target,
-                Err(reason) => return Some(self.replan(reason, on_event)),
+                Err(reason) => {
+                    if let AssistantCmd::TapTarget { target } = cmd {
+                        if self.can_look_up(ctx, state).await {
+                            return Box::pin(self.look_up(ctx, state, target, on_event)).await;
+                        }
+                    }
+                    return Some(self.replan(reason, on_event));
+                }
             },
         };
-        if let Some(switch) = &target {
-            if taps(&cmd) && compact::already_set(&self.task, switch) {
-                self.done.push(format!("{} is already set.", label(switch)));
+        if let Some(control) = &target {
+            if taps(&cmd) && compact::would_undo(&self.task, control) {
+                self.done.push(match compact::is_switch(&control.role) {
+                    true => format!("{} is already set.", label(control)),
+                    false => format!("{:?} would undo it.", label(control)),
+                });
                 return None;
             }
         }
@@ -738,7 +807,7 @@ impl Batch {
         label: &str,
     ) -> Option<ElementNode> {
         for _ in 0..MAX_FIND_SCROLLS {
-            if !self.scroll_list(ctx, state).await {
+            if !self.scroll_list(ctx, state, Way::Down).await {
                 return None;
             }
             if let Some(mut found) = visible(ctx, state, label) {
@@ -758,17 +827,27 @@ impl Batch {
         None
     }
 
-    /// Move the list that fills the page down by about half its height. `false` if there
-    /// is none, or if this is its end.
-    async fn scroll_list(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) -> bool {
+    /// Move along the list that fills the page by about half its height. `false` if
+    /// there is none, or if this is its end.
+    async fn scroll_list(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        way: Way,
+    ) -> bool {
         if ctx.mode != AssistantMode::Act || ctx.cancel.is_cancelled() {
             return false;
         }
         let Some(list) = longest_list(state.grounder.elements()) else {
             return false;
         };
-        let (x, reach) = (list.cx, list.height / 4);
-        let down = AssistantCmd::Swipe {
+        let x = list.cx;
+        // The finger goes the other way.
+        let reach = match way {
+            Way::Down => list.height / 4,
+            Way::Up => -list.height / 4,
+        };
+        let swipe = AssistantCmd::Swipe {
             x1: x,
             y1: list.cy + reach,
             x2: x,
@@ -777,7 +856,7 @@ impl Batch {
         };
         let before = places(state.grounder.elements());
         let seq = ctx.device.frame_seq();
-        if !matches!(ctx.device.execute(down).await, ExecOutcome::Executed) {
+        if !matches!(ctx.device.execute(swipe).await, ExecOutcome::Executed) {
             return false;
         }
         self.moved = true;

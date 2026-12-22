@@ -71,10 +71,20 @@ fn tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words on a control. Its id counts without the app it belongs to: everything in
+/// an app called "contacts" would match "contact" otherwise.
+fn element_tokens(element: &ElementNode) -> Vec<String> {
+    let id = &element.resource_id;
+    let short = id.rsplit('/').next().unwrap_or_default();
+    let labels = element.labels().into_iter();
+    labels
+        .flat_map(|label| tokens(if label == id { short } else { label }))
+        .collect()
+}
+
 /// Score how well `element` matches `target` (0.0..=1.0).
 fn score(target_tokens: &[String], role_hint: Option<&str>, element: &ElementNode) -> f32 {
-    let labels = element.labels();
-    let element_tokens: Vec<String> = labels.iter().flat_map(|label| tokens(label)).collect();
+    let element_tokens = element_tokens(element);
     if target_tokens.is_empty() || element_tokens.is_empty() {
         return 0.0;
     }
@@ -126,7 +136,7 @@ pub fn match_confident(target: &str, elements: &[ElementNode]) -> Option<Element
         .iter()
         .filter_map(|el| {
             let labels = el.labels();
-            let el_tokens: Vec<String> = labels.iter().flat_map(|label| tokens(label)).collect();
+            let el_tokens = element_tokens(el);
             let all_hit = target_tokens.iter().all(|tok| {
                 el_tokens
                     .iter()
@@ -276,6 +286,11 @@ mod tests {
         assert!(match_confident("create video", &elements).is_none());
         assert!(match_confident("video", &elements).is_none());
         assert!(match_confident("second button", &elements).is_none());
+
+        let mut star = node(1, "Button", "Add to Favorites", 100, 100);
+        star.resource_id = "com.google.android.contacts:id/menu_star".to_owned();
+        assert!(match_confident("add contact", &[star.clone()]).is_none());
+        assert!(match_confident("star", &[star]).is_some());
     }
 
     #[test]

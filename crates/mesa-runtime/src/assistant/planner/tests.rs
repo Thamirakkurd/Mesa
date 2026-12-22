@@ -1599,6 +1599,143 @@ async fn a_switch_that_is_nowhere_in_sight_was_not_turned() {
     assert!(model.prompts.lock().unwrap()[1].contains("no such switch"));
 }
 
+/// Turning location off brings up a page that offers to turn it on again. A real model
+/// pressed that.
+#[tokio::test]
+async fn an_offer_to_undo_the_task_ends_it() {
+    let mut switch = node(1, "Switch", "Use location");
+    switch.checked = true;
+    let warning = vec![
+        node(1, "Button", "Close"),
+        node(2, "Button", "Turn on location"),
+    ];
+    let phone = ScriptedPhone::new([
+        ("com.android.settings/.Location", vec![switch]),
+        ("com.google.android.gms/.Warning", warning),
+    ]);
+    let model = MockModel::new(["tap \"Location\"", "tap \"Turn on location\""]);
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "turn off location").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(text)) if text == "Location is off."));
+    assert_eq!(*phone.executed.lock().unwrap(), ["tap 100 100"]);
+}
+
+/// The settings hide most switches a few pages deep, but their search finds them.
+#[tokio::test]
+async fn a_setting_that_is_not_on_the_page_is_searched_for() {
+    let app = "com.android.settings/.Settings";
+    let start = vec![
+        node(1, "Button", "Search Settings"),
+        node(2, "Button", "System"),
+    ];
+    let mut results = vec![node(1, "EditText", "Search")];
+    let empty = results.clone();
+    results[0].text = "Airplane mode".to_owned();
+    results.push(node(2, "Button", "Airplane mode, Network & internet"));
+    let page = |on| {
+        let mut switch = node(3, "Switch", "Airplane mode");
+        switch.checked = on;
+        (app, vec![switch])
+    };
+    let phone = ScriptedPhone::new([
+        (app, start),
+        (app, empty.clone()),
+        (app, empty),
+        (app, results.clone()),
+        (app, results),
+        page(false),
+        page(true),
+    ]);
+    let model = MockModel::new(["tap \"Airplane mode\"", "tap \"Airplane mode\""]);
+    let task = "turn on airplane mode";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        [
+            "tap 100 100",
+            "tap 100 100",
+            "type \"Airplane mode\"",
+            "key ENTER",
+            "tap 100 200",
+            "tap 100 300"
+        ]
+    );
+}
+
+/// Two wrong steps in turn are a loop as well.
+#[tokio::test]
+async fn going_back_and_forth_is_stopped() {
+    let phone = ScriptedPhone::new([("a/.One", vec![node(1, "Button", "Next")])]);
+    let model = MockModel::new(["tap \"Inbox\"", "tap \"Outbox\""].repeat(5));
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "open the inbox").await;
+    assert_eq!(outcome.status().label, "Stopped");
+    assert_eq!(model.prompts.lock().unwrap().len(), 5);
+}
+
+/// A phone on which an app shows nothing for a while after it was opened.
+struct SlowStart(ScriptedPhone, AtomicU64);
+
+impl PlannerDevice for SlowStart {
+    fn activity(&self) -> BoxFuture<'_, String> {
+        match self.1.load(Ordering::SeqCst) {
+            0 => self.0.activity(),
+            _ => Box::pin(async { OWN_SHEET.to_owned() }),
+        }
+    }
+    fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+        let left = self.1.load(Ordering::SeqCst);
+        if left == 0 {
+            return self.0.elements();
+        }
+        self.1.store(left - 1, Ordering::SeqCst);
+        Box::pin(async { Vec::new() })
+    }
+    fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+        self.1.store(8, Ordering::SeqCst);
+        self.0.execute(cmd)
+    }
+    fn confirm(&self, a: String, b: String, c: String) -> BoxFuture<'_, bool> {
+        self.0.confirm(a, b, c)
+    }
+    fn frame_seq(&self) -> u64 {
+        1
+    }
+    fn wait_screen_change(&self, _: u64) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+}
+
+/// On a background display, a real model was shown "no app is open" three times while
+/// the settings were still opening, and opened them again each time.
+#[tokio::test]
+async fn an_app_that_opens_slowly_is_waited_for() {
+    let phone = SlowStart(
+        ScriptedPhone::new([
+            (OWN_SHEET, Vec::new()),
+            (
+                "com.android.settings/.Settings",
+                vec![node(1, "Button", "Sound")],
+            ),
+        ]),
+        AtomicU64::new(0),
+    );
+    let model = MockModel::new(["open settings", "done \"Here is Sound.\""]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("open settings and find sound"),
+    };
+    run_planner(ctx, &mut on_phone(), &mut |_| {}).await;
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("- Sound"), "{}", prompts[1]);
+}
+
 #[tokio::test]
 async fn pressing_the_open_tab_is_enough() {
     let mut tab = node(1, "Button", "Timer");
