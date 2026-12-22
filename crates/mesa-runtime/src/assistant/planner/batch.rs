@@ -584,7 +584,380 @@ impl Batch {
         let app = compact::app_name(state.grounder.last_activity());
         let key = "BACK".to_owned();
         let back = AssistantCmd::PressKey { key };
-        let stopped = Box::pin(self.act(ctx, state, back, None, on_event)).await;
+        let end = self.act(ctx, state, back, None, on_event).await;
+        if end.is_some() {
+            return end;
+        }
+        self.refresh(ctx, state).await;
+        (compact::app_name(state.grounder.last_activity()) != app).then(|| {
+            let reason = format!("{app} has no search field here, and it is closed now.");
+            self.replan(reason, on_event)
+        })
+    }
+
+    async fn type_into(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        element: ElementNode,
+        text: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        let index = element.index;
+        let cmd = AssistantCmd::TypeElement { index, text };
+        self.act(ctx, state, cmd, Some(element), on_event).await
+    }
+
+    fn reject(&mut self, line: &str, err: String, on_event: Sink<'_>) {
+        if self.commands == 0 {
+            self.rejected.push((line.to_owned(), err));
+            return;
+        }
+        self.note
+            .push_str(&format!("Rejected line {line:?}: {err}\n"));
+        on_event(PlannerEvent::Notice(format!("{line:?}: {err}")));
+    }
+
+    /// Pages fill in while a slow model thinks. If what the user asked for has only
+    /// just appeared, the reply was a guess and the model gets another look.
+    async fn is_outdated(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: &AssistantCmd,
+    ) -> bool {
+        const MAX_REREADS: u8 = 2;
+        let leaves = matches!(
+            cmd,
+            AssistantCmd::Open { .. }
+                | AssistantCmd::Intent { .. }
+                | AssistantCmd::Clock(_)
+                | AssistantCmd::PressKey { .. }
+        );
+        if self.compared || leaves || !state.on_phone() || state.reread >= MAX_REREADS {
+            return false;
+        }
+        self.compared = true;
+        if self.page.text.is_empty() || !self.refresh(ctx, state).await {
+            return false;
+        }
+        let news = compact::is_news(&self.task, &self.page, &state.compact(ctx));
+        state.reread += u8::from(news);
+        news
+    }
+
+    /// The model says that the task is finished. Small models say so too easily, so
+    /// whatever can be checked is checked.
+    async fn claim(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        summary: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        if self.acted {
+            let fresh = !self.moved || self.refresh(ctx, state).await;
+            let page = state.compact(ctx);
+            if state.on_phone() && !(fresh && compact::same_page(&self.page, &page)) {
+                // Written before the model saw this page, so it was a guess.
+                return Some(self.finish());
+            }
+        }
+        if ctx.mode == AssistantMode::Act {
+            let page = state.compact(ctx);
+            match compact::check_switch(&self.task, &page) {
+                SwitchCheck::Wrong(switch) => {
+                    let now = if switch.on == Some(true) { "on" } else { "off" };
+                    let reason = format!("Not done yet: {} is still {now}.", switch.name);
+                    return Some(self.replan(reason, on_event));
+                }
+                SwitchCheck::Offered { page, button } => {
+                    let reason = format!("{} was not changed yet. Tap {}.", page.name, button.name);
+                    return Some(self.replan(reason, on_event));
+                }
+                SwitchCheck::Missing if state.on_phone() && !state.pictured => {
+                    let known = compact::turned(&self.task)
+                        .filter(|name| settings_page(name).is_some() && !self.opened(name));
+                    let way = match known {
+                        Some(name) => format!("Write: open {name} settings"),
+                        None => "Go to the page that has it.".to_owned(),
+                    };
+                    let reason = format!("This page has no such switch. {way}");
+                    return self.doubt(state, reason, summary, on_event);
+                }
+                _ => {}
+            }
+        }
+        let steps = self.before.iter().chain(&self.done);
+        if state.on_phone() && compact::changed_nothing(&self.task, steps) {
+            let reason = "Nothing was changed yet. Do it first.".to_owned();
+            return self.doubt(state, reason, summary, on_event);
+        }
+        if state.on_phone() && still_typed(state).is_some() {
+            let reason = "The search has not started yet. Tap one of the suggestions.".to_owned();
+            return self.doubt(state, reason, summary, on_event);
+        }
+        let invented = state.invented(&summary, &self.task);
+        if invented.is_some() || compact::says_missing(&summary) {
+            if let Some(result) = self.look_further(ctx, state, on_event).await {
+                return Some(result);
+            }
+        }
+        if compact::says_missing(&summary) && state.grounder.last_activity() == OWN_SHEET {
+            let reason = "No app is open. Open the app or page that shows it.".to_owned();
+            return self.doubt(state, reason, summary, on_event);
+        }
+        match invented {
+            Some(number) => {
+                let reason = format!("{number} was not on the screen. Look for the answer.");
+                self.doubt(state, reason, summary, on_event)
+            }
+            None => self.done(summary, on_event),
+        }
+    }
+
+    /// Whether the settings page with this name was opened for the task before.
+    fn opened(&self, name: &str) -> bool {
+        let step = format!("Ran open {name} settings.");
+        self.before
+            .iter()
+            .chain(&self.done)
+            .any(|done| *done == step)
+    }
+
+    /// The answer may be on the part of the page below the screen: show the model that.
+    /// `None` when there is nothing more to show.
+    async fn look_further(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        if !state.on_phone() || state.looked_down >= MAX_LOOKS_DOWN {
+            return None;
+        }
+        if !self.scroll_list(ctx, state, Way::Down).await {
+            state.looked_down = MAX_LOOKS_DOWN;
+            return None;
+        }
+        state.looked_down += 1;
+        self.done.push("Ran scroll down.".to_owned());
+        let reason = "Here is more of this page. Look again.".to_owned();
+        Some(self.replan(reason, on_event))
+    }
+
+    /// Ask again about an answer that nothing on the screen supports. If the model
+    /// insists, the user gets it with a warning.
+    fn doubt(
+        &mut self,
+        state: &mut PlannerState,
+        reason: String,
+        summary: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        if state.doubted {
+            let warned = if compact::says_missing(&summary) {
+                summary
+            } else if compact::repeats_example(&summary) {
+                "I could not find it on the screen.".to_owned()
+            } else {
+                format!("{summary} (I did not see this on the screen.)")
+            };
+            return self.done(warned, on_event);
+        }
+        state.doubted = true;
+        Some(self.replan(reason, on_event))
+    }
+
+    fn done(&mut self, summary: String, on_event: Sink<'_>) -> Option<TurnResult> {
+        if self.acted && self.no_change {
+            // A `done` right after an action that changed nothing is a lie.
+            return Some(self.replan("done rejected: no visible change".to_owned(), on_event));
+        }
+        on_event(PlannerEvent::Done(summary.clone()));
+        let remembered = if !self.last_say.is_empty() {
+            std::mem::take(&mut self.last_say)
+        } else if !summary.trim().is_empty() {
+            summary
+        } else {
+            self.done.join(" ")
+        };
+        Some(TurnResult::Done(remembered))
+    }
+
+    /// Match, check, confirm and run one step on the phone. `known` is its control,
+    /// when that was just looked up.
+    async fn act(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: AssistantCmd,
+        known: Option<ElementNode>,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        // Never carry out the same reply a third time.
+        if state.streak + 1 >= STREAK_WARN && self.lines.join("\n") == state.last_turn {
+            return Some(self.finish());
+        }
+        let mut target = match known {
+            Some(element) => Some(element),
+            None => match self.target(ctx, state, &cmd).await {
+                Ok(target) => target,
+                Err(reason) => {
+                    if let Some(found) = self.turn_back(ctx, state, &cmd, on_event).await {
+                        return Box::pin(self.act(ctx, state, cmd, Some(found), on_event)).await;
+                    }
+                    let Some(page) = self.page_of(state, &cmd) else {
+                        return Some(self.replan(reason, on_event));
+                    };
+                    let end = Box::pin(self.act(ctx, state, page, None, on_event)).await;
+                    // The model has not seen the page this leads to.
+                    return Some(end.unwrap_or_else(|| self.finish()));
+                }
+            },
+        };
+        if let Some(control) = target.as_ref().filter(|_| taps(&cmd)) {
+            if state.on_phone() && compact::strays_to_account(&self.task, control) {
+                let reason = "The task does not ask for an account. Do not sign in.".to_owned();
+                return Some(self.replan(reason, on_event));
+            }
+            if state.on_phone() && compact::strays_to_voice(&self.task, control) {
+                let reason = "That button makes the app listen. Write search \"text\" instead.";
+                return Some(self.replan(reason.to_owned(), on_event));
+            }
+            if compact::would_undo(&self.task, control) {
+                self.done.push(match compact::is_switch(&control.role) {
+                    true => format!("{} is already set.", label(control)),
+                    false => format!("{:?} would undo it.", label(control)),
+                });
+                return None;
+            }
+        }
+        if ctx.cancel.is_cancelled() {
+            return Some(self.finish());
+        }
+        let mut focused = state.grounder.focused().cloned();
+        if let (true, Some(field)) = (self.searching, &mut focused) {
+            // Its label is gone once it holds text.
+            field.hint = "search".to_owned();
+        }
+        let verdict = assess_command(
+            &cmd,
+            target.as_ref(),
+            focused.as_ref(),
+            state.confirmations_enabled,
+        );
+        match verdict.action {
+            SafetyAction::Allow => {}
+            SafetyAction::Deny => {
+                // Whatever was planned after it relied on this step.
+                let reason = format!("Not allowed: {}", verdict.reason);
+                return Some(self.replan(reason, on_event));
+            }
+            SafetyAction::Confirm => {
+                state.confirm_count += 1;
+                let confirm_id = format!("c-{}", state.confirm_count);
+                let summary = describe(&cmd, target.as_ref());
+                on_event(PlannerEvent::Confirm {
+                    confirm_id: confirm_id.clone(),
+                    summary: summary.clone(),
+                    reason: verdict.reason.clone(),
+                });
+                if !ctx
+                    .device
+                    .confirm(confirm_id, summary, verdict.reason)
+                    .await
+                {
+                    return Some(TurnResult::Denied);
+                }
+                if let Some(planned) = target.take() {
+                    // The user may take a while. Never press what replaced it.
+                    self.refresh(ctx, state).await;
+                    let elements = state.grounder.elements();
+                    target = elements.iter().find(|el| same_item(el, &planned)).cloned();
+                    if target.is_none() {
+                        let reason = "The screen changed while waiting for approval".to_owned();
+                        return Some(self.replan(reason, on_event));
+                    }
+                }
+            }
+        }
+        if ctx.mode == AssistantMode::DryRun {
+            return None;
+        }
+        let canonical = cmd.to_canonical();
+        let steps = concrete(&cmd, target.as_ref(), state.grounder.elements());
+        self.acted = true;
+        let before = state.grounder.elements().to_vec();
+        // Taken before the step, so a very fast reaction still counts.
+        let seq = ctx.device.frame_seq();
+        let mut outcome = ExecOutcome::Executed;
+        for step in steps {
+            outcome = ctx.device.execute(step).await;
+            if !matches!(outcome, ExecOutcome::Executed) {
+                break;
+            }
+        }
+        match outcome {
+            ExecOutcome::Executed => {
+                state.last_action_seq = seq;
+                self.moved = true;
+                state.typed = match &cmd {
+                    AssistantCmd::TypeText { text } | AssistantCmd::TypeElement { text, .. } => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                };
+                self.settle(ctx, state, &cmd, target.as_ref(), &before, seq)
+                    .await;
+                // Name what really happened, so a summary is never a bare "Done".
+                let step = format!("Ran {}.", describe(&cmd, target.as_ref()));
+                if step != DREW || self.done.last().is_none_or(|last| last != DREW) {
+                    self.done.push(step);
+                }
+                None
+            }
+            ExecOutcome::Planned => None,
+            ExecOutcome::Denied => Some(TurnResult::Denied),
+            ExecOutcome::Failed(err) => {
+                // "Open shorts" may mean a tab of the app that is open.
+                if let AssistantCmd::Open { target } = &cmd {
+                    let tab = named(ctx, state, |screen| screen.find(target).cloned());
+                    if let Some(tab) = tab.filter(|_| state.on_phone()) {
+                        let tap = AssistantCmd::TapElement { index: tab.index };
+                        let end = Box::pin(self.act(ctx, state, tap, Some(tab), on_event)).await;
+                        return Some(end.unwrap_or_else(|| self.finish()));
+                    }
+                }
+                Some(self.replan(format!("{canonical:?} failed: {err}"), on_event))
+            }
+        }
+    }
+
+    /// "Tap 7:30, tap Delete" on a page that had "Delete" all along: the first tap opened
+    /// something that nobody needed. Leave that again and press what was wanted.
+    async fn turn_back(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: &AssistantCmd,
+        on_event: Sink<'_>,
+    ) -> Option<ElementNode> {
+        let AssistantCmd::TapTarget { target } = cmd else {
+            return None;
+        };
+        let tapped = self
+            .done
+            .last()
+            .is_some_and(|step| step.starts_with("Ran tap"));
+        let had = self.page.find(target).is_some_and(|item| !item.input);
+        if !state.on_phone() || self.turned_back || self.done.len() != 1 || !tapped || !had {
+            return None;
+        }
+        self.turned_back = true;
+        let key = "BACK".to_owned();
+        let leave = AssistantCmd::PressKey { key };
+        let stopped = Box::pin(self.act(ctx, state, leave, None, on_event)).await;
         if stopped.is_some() {
             return None;
         }
