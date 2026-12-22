@@ -1630,7 +1630,7 @@ async fn a_setting_that_is_not_on_the_page_is_searched_for() {
     ];
     let mut results = vec![node(1, "EditText", "Search")];
     let empty = results.clone();
-    results[0].text = "Airplane mode".to_owned();
+    (results[0].text, results[0].focused) = ("Airplane mode".to_owned(), true);
     results.push(node(2, "Button", "Airplane mode, Network & internet"));
     let page = |on| {
         let mut switch = node(3, "Switch", "Airplane mode");

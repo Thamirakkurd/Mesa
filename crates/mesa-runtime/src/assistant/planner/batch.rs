@@ -76,6 +76,8 @@ pub(super) struct Batch {
     page: compact::CompactScreen,
     /// The page was compared with the one the model saw.
     compared: bool,
+    /// It is typing into a field that is certainly for searching, so Enter sends nothing.
+    searching: bool,
 }
 
 /// Run commands that a live model wrote, and report what happened in words.
@@ -354,13 +356,18 @@ impl Batch {
             });
             match place {
                 Some(element) if element.is_text_input() => {
+                    let index = element.index;
+                    let field = named(ctx, state, |screen| screen.search().cloned());
+                    self.searching = field.is_some_and(|field| field.index == index);
                     let end = self.type_into(ctx, state, element, text, on_event).await;
                     if end.is_some() {
                         return end;
                     }
                     let key = "ENTER".to_owned();
                     let enter = AssistantCmd::PressKey { key };
-                    return self.act(ctx, state, enter, None, on_event).await;
+                    let end = self.act(ctx, state, enter, None, on_event).await;
+                    self.searching = false;
+                    return end;
                 }
                 Some(button) if !opened => {
                     opened = true;
@@ -384,7 +391,9 @@ impl Batch {
     /// settings are, and searching there changes nothing.
     async fn can_look_up(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) -> bool {
         const MAX_LOOKUPS: u8 = 2;
+        // Where the page never had a search, scrolling back up will not show one.
         if ctx.mode != AssistantMode::Act
+            || self.page.search().is_none()
             || state.lookups >= MAX_LOOKUPS
             || compact::app_name(state.grounder.last_activity()) != "settings"
         {
@@ -622,7 +631,11 @@ impl Batch {
         if ctx.cancel.is_cancelled() {
             return Some(self.finish());
         }
-        let focused = state.grounder.focused().cloned();
+        let mut focused = state.grounder.focused().cloned();
+        if let (true, Some(field)) = (self.searching, &mut focused) {
+            // Its label is gone once it holds text.
+            field.hint = "search".to_owned();
+        }
         let verdict = assess_command(
             &cmd,
             target.as_ref(),
