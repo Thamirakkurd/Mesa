@@ -1,7 +1,7 @@
 //! One task from start to finish: read the screen, ask the model, run its steps.
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mesa_core::assistant::{compact, memory, ActionEdge};
 use mesa_proto::{AssistantMode, AssistantStatus};
@@ -47,9 +47,23 @@ pub async fn run_planner(
         actions: Vec::new(),
         feedback: String::new(),
         replayed: HashSet::new(),
+        turns: 0,
+        looking: Duration::ZERO,
     };
     state.current_goal.clone_from(&run.goal);
-    let end = run.turns(&ctx, state, on_event).await;
+    let mut first_step = None;
+    let end = {
+        let started = run.started;
+        let mut watch = |event: PlannerEvent| {
+            if matches!(event, PlannerEvent::Command(_) | PlannerEvent::Done(_)) {
+                first_step.get_or_insert_with(|| started.elapsed());
+            }
+            on_event(event);
+        };
+        run.turns(&ctx, state, &mut watch).await
+    };
+    state.timing = run.timing(first_step);
+    log::info!("assistant: task took {}", state.timing);
     if matches!(end, End::Done) {
         run.remember(state).await;
     }
@@ -80,6 +94,27 @@ fn finish(mut status: AssistantStatus, label: &str) -> AssistantStatus {
     status
 }
 
+/// The number in "tap 7", "number seven" or just "7".
+fn spoken_number(task: &str) -> Option<u32> {
+    const NAMES: [&str; 13] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve",
+    ];
+    let task = task.to_lowercase();
+    let mut words = task
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .skip_while(|word| {
+            ["tap", "press", "click", "open", "on", "number", "item"].contains(word)
+        });
+    let word = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    let named = NAMES.iter().position(|name| *name == word);
+    word.parse().ok().or(named.map(|index| index as u32))
+}
+
 /// Why a task ended.
 enum End {
     Done,
@@ -108,9 +143,31 @@ struct Run {
     feedback: String,
     /// Learned steps already used, so none runs twice in a task.
     replayed: HashSet<String>,
+    turns: u32,
+    /// Time spent reading the screen.
+    looking: Duration,
 }
 
 impl Run {
+    /// Where the time went, in words the user can read or send.
+    fn timing(&self, first_step: Option<Duration>) -> String {
+        let seconds = |time: Duration| format!("{:.1} s", time.as_secs_f32());
+        let mut parts = Vec::new();
+        if let Some(time) = first_step {
+            parts.push(format!("first step after {}", seconds(time)));
+        }
+        parts.push(format!("finished in {}", seconds(self.started.elapsed())));
+        parts.push(match self.turns {
+            1 => "1 question to the model".to_owned(),
+            turns => format!("{turns} questions to the model"),
+        });
+        parts.push(format!(
+            "reading the screen {} ms",
+            self.looking.as_millis()
+        ));
+        parts.join(" · ")
+    }
+
     async fn turns(
         &mut self,
         ctx: &PlannerContext<'_>,
@@ -168,11 +225,16 @@ impl Run {
             }
         };
         let ((activity, elements), mut frame) = tokio::join!(controls, picture);
+        self.turns = turn;
+        self.looking += began.elapsed();
         if ctx.cancel.is_cancelled() {
             return Turn::End(End::Paused);
         }
         state.see(&activity, elements);
         let (width, height) = ctx.size();
+        if let Some(end) = self.direct(turn, ctx, state, on_event).await {
+            return end;
+        }
         if let Some(turn) = self.replay(ctx, state, on_event).await {
             return turn;
         }
@@ -276,6 +338,33 @@ impl Run {
             asked.elapsed().as_millis()
         );
         self.conclude(turn, ctx, state, answer, on_event)
+    }
+
+    /// Buttons send a step such as `/key back`, and with numbers on the screen
+    /// "tap 7" is one too. Neither needs a model.
+    async fn direct(
+        &mut self,
+        turn: u32,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+    ) -> Option<Turn> {
+        if turn > 1 || ctx.mode != AssistantMode::Act {
+            return None;
+        }
+        let line = match self.task.strip_prefix('/') {
+            Some(step) => step.to_owned(),
+            None => {
+                let number = spoken_number(&self.task).filter(|_| state.show_numbers)?;
+                state.grounder.by_index(number)?;
+                format!("tap #{number}")
+            }
+        };
+        match Batch::single(ctx, state, &line, on_event).await {
+            TurnResult::Denied => Some(Turn::End(denied(state, on_event))),
+            TurnResult::Continue { issues, .. } if !issues.is_empty() => None,
+            _ => Some(Turn::End(End::Done)),
+        }
     }
 
     /// Before spending a model turn, use a step learned from an earlier success

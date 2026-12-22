@@ -465,7 +465,7 @@ impl AssistantActor {
             label: AssistantLifecycleState::Starting.label().to_owned(),
             mode,
             backend,
-            error: String::new(),
+            ..AssistantStatus::default()
         };
         self.state = AssistantLifecycleState::Starting;
         self.last_result.clear();

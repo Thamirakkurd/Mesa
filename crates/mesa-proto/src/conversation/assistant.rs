@@ -246,6 +246,10 @@ pub struct AssistantStatus {
     pub mode: AssistantMode,
     pub backend: AssistantBackendKind,
     pub error: String,
+    /// Where the time of the newest task went, in words.
+    pub timing: String,
+    /// How Mesa touches the screen right now. Empty: it cannot.
+    pub control: String,
 }
 
 /// A risky action waiting for the user's yes/no.

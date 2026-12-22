@@ -77,6 +77,17 @@ pub struct Hands<'p> {
 }
 
 impl PilotService {
+    /// How Mesa can touch the screen now, for the user. Empty when it cannot.
+    pub fn control_name(&self) -> &'static str {
+        if self.status().state == super::ShizukuState::Connected {
+            "Shizuku"
+        } else if a11y::is_enabled() {
+            "Accessibility"
+        } else {
+            ""
+        }
+    }
+
     /// The fastest way to control the phone right now, if there is a direct one.
     pub fn hands(&self) -> Option<Hands<'_>> {
         let driver = self.driver();

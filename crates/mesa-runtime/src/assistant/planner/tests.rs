@@ -1247,6 +1247,28 @@ async fn a_switch_is_never_undone() {
     assert!(phone.executed.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn buttons_and_spoken_numbers_need_no_model() {
+    let phone = ScriptedPhone::new([(
+        "a/.One",
+        vec![node(1, "Button", "Next"), node(2, "Button", "Help")],
+    )]);
+    let model = MockModel::new([]);
+    let mut state = on_phone();
+    state.show_numbers = true;
+    for task in ["/key back", "tap number two"] {
+        let (outcome, events) = run_on(&phone, &model, &mut state, task).await;
+        assert_eq!(outcome.status().label, "Done", "{task}: {events:?}");
+    }
+    assert_eq!(*phone.executed.lock().unwrap(), ["key BACK", "tap 100 200"]);
+    assert!(model.prompts.lock().unwrap().is_empty());
+    assert!(
+        state.timing.contains("first step after"),
+        "{}",
+        state.timing
+    );
+}
+
 /// Item numbers belong to the screen the model saw.
 #[tokio::test]
 async fn numbers_from_an_old_screen_are_never_tapped() {

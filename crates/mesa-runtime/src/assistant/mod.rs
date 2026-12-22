@@ -134,6 +134,7 @@ pub enum AssistantWorkerEvent {
         label: String,
         error: String,
         keeps_ready: bool,
+        timing: String,
     },
     /// A risky action needs explicit user approval via the session actor.
     ConfirmRequested {
@@ -554,6 +555,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                     label: status.label,
                     error: status.error,
                     keeps_ready,
+                    timing: state.timing.clone(),
                 }
                 .scoped(&epoch),
             )

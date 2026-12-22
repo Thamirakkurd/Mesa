@@ -720,6 +720,8 @@ pub enum ClientBody {
         id: String,
     },
     /// Clear all self-learned Assistant action memory edges.
+    /// Open Android's list of accessibility services.
+    OpenAccessibilitySettings,
     ClearAssistantActionMemory,
     /// Measure the selected on-phone model on every processor, or stop doing so.
     TestLocalSpeed {

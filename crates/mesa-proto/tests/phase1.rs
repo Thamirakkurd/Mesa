@@ -201,7 +201,7 @@ fn sample_snapshot() -> AppSnapshot {
             label: "Watching the screen".to_owned(),
             mode: AssistantMode::Act,
             backend: AssistantBackendKind::GeminiLiveDuplex1,
-            error: String::new(),
+            ..AssistantStatus::default()
         },
         assistant_settings: AssistantSettings {
             mode: AssistantMode::Act,

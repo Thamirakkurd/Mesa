@@ -170,8 +170,14 @@ impl super::Session {
         self.emit_assistant_status().await;
     }
 
-    /// An unanswered approval card expires on both screens, even if nobody touches it.
-    pub(super) async fn retire_expired_confirm(&mut self) {
+    /// Things nobody reports: an approval card that expired, and a change in Android's
+    /// settings to how Mesa may touch the screen.
+    pub(super) async fn on_assistant_tick(&mut self) {
+        let control = self.shared.pilot().control_name();
+        if self.assistant.status.control != control {
+            self.assistant.status.control = control.to_owned();
+            self.emit_assistant_status().await;
+        }
         let expired = self.assistant.pending_confirm.as_ref();
         if let Some(card) = expired.filter(|card| card.expired()) {
             let id = card.confirm_id.clone();

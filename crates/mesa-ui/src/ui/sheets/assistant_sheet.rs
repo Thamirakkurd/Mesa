@@ -379,15 +379,15 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 }
                 if state.status.mode == AssistantMode::Act && state.status.backend == AssistantBackendKind::Planner && state.status.label != "Paused" {
                     div { class: "assistant-quick", role: "group", aria_label: "Quick actions",
-                        for (label, icon) in [
-                            ("Back", IconName::Back),
-                            ("Scroll down", IconName::ArrowDown),
-                            ("Scroll up", IconName::ArrowUp),
+                        for (label, icon, step) in [
+                            ("Back", IconName::Back, "/key back"),
+                            ("Scroll down", IconName::ArrowDown, "/scroll down"),
+                            ("Scroll up", IconName::ArrowUp, "/scroll up"),
                         ] {
                             button {
                                 key: "{label}",
                                 r#type: "button",
-                                onclick: move |_| bridge::send_body(ClientBody::AssistantSendText { text: label.to_owned() }),
+                                onclick: move |_| bridge::send_body(ClientBody::AssistantSendText { text: step.to_owned() }),
                                 Icon { name: icon, size: 16 }
                                 "{label}"
                             }
@@ -396,6 +396,9 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 }
             } else if state.status.error.is_empty() {
                 p { class: "assistant-caption", "Waiting for the assistant to be ready." }
+            }
+            if !state.status.timing.is_empty() {
+                p { class: "assistant-caption", "Last task: {state.status.timing}" }
             }
             if history_count > 0 {
                 Transcript { app, compact: true, home_page: move |_| page.set(Page::Home) }
@@ -558,6 +561,33 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
     }
 }
 
+/// How Mesa may touch the screen, and the way to change it.
+#[component]
+fn PhoneControl(app: Signal<AppModel>) -> Element {
+    let control = app.read().assistant.status.control.clone();
+    let about = match control.as_str() {
+        "Shizuku" => "On, through Shizuku. This is the fastest way.",
+        "Accessibility" => "On, through Android's accessibility service.",
+        _ => "Off. Start Shizuku, or turn on Mesa in Android's accessibility settings.",
+    };
+    rsx! {
+        div { class: "assistant-row",
+            div { class: "assistant-row-text",
+                span { class: "assistant-row-label", "Phone control" }
+                span { class: "assistant-row-sub", "{about}" }
+            }
+            if control != "Shizuku" {
+                button {
+                    r#type: "button",
+                    class: "assistant-btn assistant-btn-ghost",
+                    onclick: move |_| bridge::send_body(ClientBody::OpenAccessibilitySettings),
+                    "Settings"
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn Preferences(app: Signal<AppModel>) -> Element {
     let model = app.read();
@@ -569,6 +599,7 @@ fn Preferences(app: Signal<AppModel>) -> Element {
             EnglishSpeech { app }
         }
         Group {
+            PhoneControl { app }
             VoiceSwitch { app }
             SwitchRow {
                 label: "Show element numbers".to_owned(),

@@ -375,6 +375,8 @@ pub struct PlannerState {
     history: VecDeque<PlannerHistoryTurn>,
     /// What was prepared before the task was known.
     ahead: ahead::Ahead,
+    /// Where the time of the last task went, in words.
+    pub timing: String,
 }
 
 impl PlannerState {

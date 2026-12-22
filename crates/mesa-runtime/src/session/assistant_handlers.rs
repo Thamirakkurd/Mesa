@@ -81,6 +81,10 @@ impl super::Session {
             ClientBody::DeleteAssistantWorkflow { id } => {
                 self.delete_assistant_workflow(id).await;
             }
+            ClientBody::OpenAccessibilitySettings => {
+                let transport = &self.shared.transport;
+                let _ = transport.host_request("open_a11y_settings", "");
+            }
             ClientBody::ClearAssistantActionMemory => {
                 self.conv(ConvCmd::ClearActionEdges);
                 self.emit_assistant_transcript(
@@ -218,13 +222,14 @@ impl super::Session {
     /// Emit the current assistant state through the normal Session frame path
     /// plus a structured, versioned `assistant_status` host request.
     pub(super) async fn emit_assistant_status(&self) {
-        let status = &self.assistant.status;
+        let mut status = self.assistant.status.clone();
+        status.control = self.shared.pilot().control_name().to_owned();
         let payload = self.assistant.status_host_payload();
         let _ = self
             .shared
             .transport
             .host_request("assistant_status", &payload);
-        self.emit(DaemonBody::AssistantStatus(status.clone())).await;
+        self.emit(DaemonBody::AssistantStatus(status)).await;
         self.emit(self.assistant.controls()).await;
     }
 
@@ -263,9 +268,7 @@ impl super::Session {
         if let Some(prompt) = self.assistant.pending_confirm_prompt() {
             self.emit(DaemonBody::AssistantConfirmRequest(prompt)).await;
         }
-        self.emit(DaemonBody::AssistantStatus(self.assistant.status.clone()))
-            .await;
-        self.emit(self.assistant.controls()).await;
+        self.emit_assistant_status().await;
     }
 
     /// Handle one typed event from an Assistant worker task.
@@ -460,8 +463,10 @@ impl super::Session {
                 label,
                 error,
                 keeps_ready,
+                timing,
                 ..
             } => {
+                self.assistant.status.timing = timing;
                 if let Some(run) = self.assistant.active_run.as_mut() {
                     if *run.playback.paused.borrow() {
                         run.resume_thinking = false;
@@ -1492,6 +1497,13 @@ impl super::Session {
             .await;
             return;
         }
+        // One step from a button. It is not something the user said.
+        if planner && text.starts_with('/') {
+            if let Err(err) = self.assistant.enqueue_task(text) {
+                log::warn!("assistant: step dropped: {err}");
+            }
+            return;
+        }
         // 2. Match saved procedural workflows before hitting any LLM.
         if let Some(wf) =
             mesa_core::assistant::match_workflow(&text, &self.assistant.workflows).cloned()
@@ -1522,9 +1534,8 @@ impl super::Session {
         let redirect_text = replacement.unwrap_or(&text);
         let task = if (replacement.is_some() || barge_in) && !self.assistant.last_task.is_empty() {
             let earlier: String = self.assistant.last_task.chars().take(400).collect();
-            format!(
-                "Previous request (context only): {earlier}\nReplacement: {redirect_text}\nUse the current screen. Do not repeat completed actions."
-            )
+            // The new wish comes first: small models follow what they read first.
+            format!("{redirect_text}\nThis replaces the earlier wish: {earlier}")
         } else {
             text.clone()
         };
@@ -1680,7 +1691,7 @@ impl super::Session {
                 if let Some(live) = self.assistant.live.as_ref() {
                     live.type_text(line);
                 } else {
-                    let _ = self.assistant.enqueue_task(line);
+                    let _ = self.assistant.enqueue_task(format!("/{line}"));
                 }
             }
         } else {
@@ -3055,7 +3066,7 @@ mod tests {
             )
             .expect("install");
         drop(rx);
-        session.retire_expired_confirm().await;
+        session.on_assistant_tick().await;
         assert!(session.assistant.pending_confirm.is_none());
         assert!(session.assistant.denial_latch);
         let bodies = drain_bodies(&mut outbound);
@@ -3248,6 +3259,8 @@ mod tests {
                 label: "Ready".to_owned(),
                 error: String::new(),
                 keeps_ready: true,
+                timing: String::new(),
+                timing: String::new(),
             })
             .await;
         assert_eq!(
@@ -3276,6 +3289,8 @@ mod tests {
                 label: "Ready".to_owned(),
                 error: String::new(),
                 keeps_ready: true,
+                timing: String::new(),
+                timing: String::new(),
             })
             .await;
         assert_eq!(session.assistant.status.label, "Speaking");

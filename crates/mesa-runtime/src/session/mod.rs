@@ -1050,7 +1050,7 @@ impl Session {
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;
                     self.flush_generations().await;
-                    self.retire_expired_confirm().await;
+                    self.on_assistant_tick().await;
                 }
                 _ = pty_tick.tick() => self.on_pty_tick().await,
                 _ = stats_tick.tick() => {
