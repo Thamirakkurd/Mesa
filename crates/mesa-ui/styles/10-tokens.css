@@ -1,0 +1,135 @@
+/* Mesa: the wallpaper's colours, frosted panels, and movement like a spring.
+
+   Every colour comes from one hue. `--h` is the hue of the phone's wallpaper (or of the
+   landscape chosen in Appearance) and `--c` how colourful it is; mesa-scene.js sets both.
+   Never write a colour in a component: use a token below.
+
+   Fonts: Roboto Flex for words, Roboto Mono for code. Both are Latin subsets; Kurdish and
+   Arabic script fall through to the phone's own faces. Licences: FONT_LICENSES.txt. */
+
+@font-face {
+  font-family: "Mesa Flex";
+  font-weight: 100 1000;
+  font-display: block;
+  src: url("roboto-flex.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Mesa Mono";
+  font-weight: 100 700;
+  font-display: block;
+  src: url("roboto-mono.woff2") format("woff2");
+}
+
+@property --h {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 345;
+}
+
+:root {
+  --h: 345;
+  --c: 1;
+  --h2: calc(var(--h) + 75);
+
+  /* Set by mesa-bridge.js: system bars, keyboard, and the height of the floating dock. */
+  --sat: 0px;
+  --sab: 0px;
+  --ime: 0px;
+  --ime-committed: 0px;
+  --dock: 150px;
+  --head: calc(var(--sat) + 68px);
+
+  /* Dark. */
+  --bg: oklch(0.17 calc(0.022 * var(--c)) var(--h));
+  --s1: oklch(0.24 calc(0.03 * var(--c)) var(--h));
+  --s2: oklch(0.31 calc(0.04 * var(--c)) var(--h));
+  --s3: oklch(0.38 calc(0.045 * var(--c)) var(--h));
+  --on: oklch(0.95 calc(0.015 * var(--c)) var(--h));
+  --soft: oklch(0.81 calc(0.035 * var(--c)) var(--h));
+  --faint: oklch(0.68 calc(0.035 * var(--c)) var(--h));
+  --line: oklch(0.95 calc(0.04 * var(--c)) var(--h) / 0.14);
+  --p: oklch(0.84 calc(0.11 * var(--c)) var(--h));
+  --on-p: oklch(0.27 calc(0.09 * var(--c)) var(--h));
+  --pc: oklch(0.42 calc(0.11 * var(--c)) var(--h));
+  --on-pc: oklch(0.95 calc(0.045 * var(--c)) var(--h));
+  --tc: oklch(0.41 calc(0.075 * var(--c)) var(--h2));
+  --on-tc: oklch(0.94 calc(0.04 * var(--c)) var(--h2));
+  --t: oklch(0.84 calc(0.09 * var(--c)) var(--h2));
+  --glass: oklch(0.27 calc(0.06 * var(--c)) var(--h) / 0.62);
+  --glass-in: oklch(0.95 calc(0.04 * var(--c)) var(--h) / 0.13);
+  --glass-line: oklch(0.95 calc(0.04 * var(--c)) var(--h) / 0.2);
+  --solid: oklch(0.255 calc(0.05 * var(--c)) var(--h) / 0.96);
+  --bad: oklch(0.8 0.12 25);
+  --bad-c: oklch(0.36 0.1 25);
+  --on-bad-c: oklch(0.94 0.04 25);
+  --good: oklch(0.83 0.13 150);
+  --scrim: oklch(0.1 0.02 var(--h) / 0.5);
+  --shade: 0 10px 30px oklch(0.08 0.02 var(--h) / 0.32);
+  --veil: 0.945;
+
+  /* Code. */
+  --code-key: oklch(0.8 0.12 var(--h));
+  --code-str: oklch(0.85 0.1 var(--h2));
+  --code-num: oklch(0.83 0.11 calc(var(--h) - 70));
+
+  /* Movement. `--spring` passes its end a little and comes back; `--glide` does not. */
+  --spring: linear(0, 0.033 2.5%, 0.115 5%, 0.226 7.5%, 0.471 12.5%, 0.586 15%, 0.689 17.5%, 0.778 20%, 0.852 22.5%, 0.911 25%, 0.956 27.5%, 0.989 30%, 1.012 32.5%, 1.026 35%, 1.038 40%, 1.032 47.5%, 1.004 65%, 0.999 85%, 1);
+  --glide: linear(0, 0.032 2.5%, 0.107 5%, 0.204 7.5%, 0.411 12.5%, 0.506 15%, 0.591 17.5%, 0.666 20%, 0.729 22.5%, 0.783 25%, 0.828 27.5%, 0.864 30%, 0.894 32.5%, 0.936 37.5%, 0.963 42.5%, 0.985 50%, 0.997 62.5%, 1);
+  --leave: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --quick: 0.22s;
+
+  /* Shape. */
+  --r-xl: 40px;
+  --r-l: 28px;
+  --r-m: 18px;
+  --r-s: 9px;
+
+  /* Type: weight size/line family. */
+  --sans: "Mesa Flex", Roboto, system-ui, "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif;
+  --mono: "Mesa Mono", "Roboto Mono", ui-monospace, monospace;
+  --t-huge: 800 clamp(52px, 16.5vw, 70px) / 0.95 var(--sans);
+  --t-page: 800 34px / 1.1 var(--sans);
+  --t-head: 800 24px / 1.15 var(--sans);
+  --t-title: 700 17px / 1.3 var(--sans);
+  --t-row: 600 16px / 1.3 var(--sans);
+  --t-body: 400 16px / 1.5 var(--sans);
+  --t-sub: 400 14px / 1.4 var(--sans);
+  --t-small: 500 13px / 1.35 var(--sans);
+  --t-code: 400 13.5px / 1.65 var(--mono);
+
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: oklch(0.975 calc(0.012 * var(--c)) var(--h));
+  --s1: oklch(0.94 calc(0.02 * var(--c)) var(--h));
+  --s2: oklch(0.9 calc(0.03 * var(--c)) var(--h));
+  --s3: oklch(0.85 calc(0.035 * var(--c)) var(--h));
+  --on: oklch(0.22 calc(0.03 * var(--c)) var(--h));
+  --soft: oklch(0.42 calc(0.04 * var(--c)) var(--h));
+  --faint: oklch(0.5 calc(0.04 * var(--c)) var(--h));
+  --line: oklch(0.3 calc(0.04 * var(--c)) var(--h) / 0.14);
+  --p: oklch(0.47 calc(0.14 * var(--c)) var(--h));
+  --on-p: oklch(1 0 0);
+  --pc: oklch(0.88 calc(0.075 * var(--c)) var(--h));
+  --on-pc: oklch(0.27 calc(0.09 * var(--c)) var(--h));
+  --tc: oklch(0.9 calc(0.06 * var(--c)) var(--h2));
+  --on-tc: oklch(0.27 calc(0.06 * var(--c)) var(--h2));
+  --t: oklch(0.45 calc(0.1 * var(--c)) var(--h2));
+  --glass: oklch(0.96 calc(0.035 * var(--c)) var(--h) / 0.66);
+  --glass-in: oklch(1 0 0 / 0.5);
+  --glass-line: oklch(1 0 0 / 0.7);
+  --solid: oklch(0.965 calc(0.022 * var(--c)) var(--h) / 0.97);
+  --bad: oklch(0.5 0.17 25);
+  --bad-c: oklch(0.91 0.05 25);
+  --on-bad-c: oklch(0.35 0.12 25);
+  --good: oklch(0.46 0.12 150);
+  --scrim: oklch(0.2 0.03 var(--h) / 0.34);
+  --shade: 0 10px 28px oklch(0.3 0.05 var(--h) / 0.16);
+  --veil: 0.95;
+  --code-key: oklch(0.47 0.15 var(--h));
+  --code-str: oklch(0.44 0.11 var(--h2));
+  --code-num: oklch(0.47 0.13 calc(var(--h) - 70));
+  color-scheme: light;
+}

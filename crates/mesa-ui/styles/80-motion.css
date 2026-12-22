@@ -1,0 +1,224 @@
+/* ---- movement ---- */
+/* Only `translate`, `scale`, `rotate` and `opacity` move, so the phone's graphics chip does
+   the work and a busy page cannot make it stutter. */
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 26px;
+    scale: 0.97;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+@keyframes grow {
+  from {
+    opacity: 0;
+    scale: 0.55;
+  }
+  35% {
+    opacity: 1;
+  }
+}
+
+@keyframes lift {
+  from {
+    translate: 0 calc(100% + 30px);
+  }
+}
+
+@keyframes sink {
+  from {
+    translate: 0 var(--release-y, 0px);
+  }
+  to {
+    translate: 0 calc(100% + 30px);
+  }
+}
+
+@keyframes shrink {
+  to {
+    opacity: 0;
+    scale: 0.7;
+  }
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Closing: mesa-motion.js keeps a copy for as long as this takes. */
+.leaving:is(.sheet, .action-sheet) {
+  animation: sink 0.26s var(--leave) both;
+}
+
+.leaving.popover {
+  animation: shrink 0.16s var(--leave) both;
+}
+
+.leaving:is(.scrim, .pop-scrim) {
+  animation: fade-out 0.24s both;
+}
+
+/* ---- tabs ---- */
+@keyframes tab-in-right {
+  from {
+    opacity: 0;
+    translate: 34px 0;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+@keyframes tab-in-left {
+  from {
+    opacity: 0;
+    translate: -34px 0;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+@keyframes tab-out {
+  from {
+    translate: var(--swipe-origin, 0px) 0;
+  }
+  to {
+    opacity: 0;
+    translate: calc(var(--swipe-origin, 0px) + var(--to, -24px)) 0;
+  }
+}
+
+.moving > .enter-right {
+  animation: tab-in-right 0.5s var(--glide) both;
+}
+
+.moving > .enter-left {
+  animation: tab-in-left 0.5s var(--glide) both;
+}
+
+.leave-left,
+.leave-right {
+  pointer-events: none;
+  animation: tab-out 0.14s ease-out both;
+}
+
+.leave-right {
+  --to: 24px;
+}
+
+/* The first rows of a page arrive one after the other. */
+.moving > :is(.enter-right, .enter-left) .stack-front .page > *,
+.moving > :is(.enter-right, .enter-left) .file-list > :nth-child(-n + 10),
+.moving > :is(.enter-right, .enter-left) .choose-cards > *,
+.moving > :is(.enter-right, .enter-left) .home-rise {
+  animation: rise 0.6s var(--spring) both;
+  animation-delay: calc(var(--n, 0) * 34ms);
+}
+
+:is(.page, .file-list, .choose-cards) > :nth-child(2) {
+  --n: 1;
+}
+
+:is(.page, .file-list, .choose-cards) > :nth-child(3) {
+  --n: 2;
+}
+
+:is(.page, .file-list, .choose-cards) > :nth-child(4) {
+  --n: 3;
+}
+
+:is(.page, .file-list, .choose-cards) > :nth-child(5) {
+  --n: 4;
+}
+
+:is(.page, .file-list, .choose-cards) > :nth-child(6) {
+  --n: 5;
+}
+
+:is(.page, .file-list, .choose-cards) > :nth-child(7) {
+  --n: 6;
+}
+
+:is(.page, .file-list, .choose-cards) > :nth-child(n + 8) {
+  --n: 7;
+}
+
+/* ---- pages of a stack ---- */
+@keyframes page-open {
+  from {
+    opacity: 0;
+    translate: 56px 0;
+  }
+  45% {
+    opacity: 1;
+  }
+}
+
+@keyframes page-exit {
+  to {
+    opacity: 0;
+    translate: 56px 0;
+  }
+}
+
+@keyframes page-return {
+  from {
+    opacity: 0;
+    translate: -28px 0;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes page-recede {
+  to {
+    opacity: 0;
+    translate: -28px 0;
+  }
+}
+
+.stack-open {
+  animation: page-open 0.46s var(--glide) both;
+}
+
+.stack-return {
+  animation: page-return 0.42s var(--glide) both;
+}
+
+.stack-exit {
+  pointer-events: none;
+  animation: page-exit 0.18s ease-in both;
+}
+
+.stack-recede {
+  pointer-events: none;
+  animation: page-recede 0.16s ease-out both;
+}
+
+.stack-hidden {
+  visibility: hidden;
+}
+
+/* ---- less movement ---- */
+/* Mesa's own switch in Appearance. Things still appear and go, without travelling. */
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  transition-duration: 0.01s !important;
+  animation-duration: 0.01s !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+}
