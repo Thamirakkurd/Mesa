@@ -3,7 +3,10 @@
 mod app_ops;
 mod assistant_handlers;
 mod assistant_live;
+mod assistant_models;
 mod assistant_ops;
+mod assistant_voice;
+mod assistant_workflows;
 mod attach_ops;
 mod backup_ops;
 mod checkpoint_ops;

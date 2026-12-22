@@ -1,0 +1,260 @@
+use super::*;
+
+fn node(index: u32, role: &str, text: &str, cx: i32, cy: i32) -> ElementNode {
+    ElementNode {
+        index,
+        role: role.to_owned(),
+        text: text.to_owned(),
+        clickable: true,
+        enabled: true,
+        cx,
+        cy,
+        width: 200,
+        height: 80,
+        ..ElementNode::default()
+    }
+}
+
+fn indexes(screen: &CompactScreen) -> Vec<u32> {
+    screen.items.iter().map(|item| item.index).collect()
+}
+
+#[test]
+fn app_names_are_readable() {
+    assert_eq!(app_name("com.google.android.youtube/.Home"), "youtube");
+    assert_eq!(app_name("com.instagram.android/.Main"), "instagram");
+    assert_eq!(app_name("com.hihonor.android.launcher/.X"), "home screen");
+    assert_eq!(app_name("com.whatsapp"), "whatsapp");
+    assert_eq!(app_name(""), "unknown");
+}
+
+#[test]
+fn a_screen_is_listed_without_coordinates_duplicates_or_containers() {
+    let mut container = node(1, "FrameLayout", "", 540, 1200);
+    container.width = 1080;
+    container.height = 2400;
+    let mut icon = node(2, "ImageView", "", 1000, 120);
+    icon.resource_id = "com.app:id/search_button".to_owned();
+    let row = node(3, "LinearLayout", "Wi-Fi", 540, 400);
+    let mut inner = node(4, "TextView", "Wi-Fi", 500, 400);
+    inner.clickable = false;
+    let mut toggle = node(5, "Switch", "Bluetooth", 540, 600);
+    toggle.checked = true;
+    let mut secret = node(6, "EditText", "hunter2", 540, 800);
+    secret.password = true;
+    let mut field = node(7, "EditText", "Say \"hi\"\n  there", 540, 1000);
+    field.focused = true;
+    let nameless = node(8, "ImageButton", "", 1000, 2300);
+    let screen = compact_screen(
+        "com.android.settings/.Main",
+        &[container, icon, row, inner, toggle, secret, field, nameless],
+        1080,
+        2400,
+    );
+    assert_eq!(
+        screen.text,
+        "Screen: settings\n\
+         - search button\n\
+         - Wi-Fi\n\
+         - Bluetooth [on]\n\
+         - password field\n\
+         - Say 'hi' there [box] [focused]\n\
+         - icon, bottom right\n"
+    );
+    assert!(!screen.text.contains("hunter2"));
+    assert_eq!(indexes(&screen), [2, 3, 5, 6, 7, 8]);
+    assert_eq!(screen.text_box().map(|item| item.index), Some(7));
+    assert_eq!(screen.search().map(|item| item.index), Some(2));
+}
+
+#[test]
+fn a_card_is_listed_once() {
+    let mut card = node(1, "ViewGroup", "", 540, 600);
+    card.content_desc = format!("Drone film {} play video", "- views ".repeat(12));
+    card.width = 1000;
+    card.height = 400;
+    let mut title = node(2, "TextView", "Drone film", 400, 700);
+    title.clickable = false;
+    let menu = node(3, "ImageView", "Action menu", 1000, 700);
+    let screen = compact_screen("a.b/.C", &[card, title, menu], 1080, 2400);
+    assert_eq!(indexes(&screen), [1, 3]);
+    assert!(screen.text.lines().all(|line| line.chars().count() < 70));
+}
+
+#[test]
+fn long_screens_drop_plain_text_before_controls() {
+    let mut elements = Vec::new();
+    for index in 1..=80 {
+        let mut item = node(
+            index,
+            "TextView",
+            &format!("Row {index}"),
+            540,
+            index as i32,
+        );
+        item.cy = index as i32 * 100;
+        item.clickable = index % 2 == 0;
+        elements.push(item);
+    }
+    let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
+    let listed = indexes(&screen);
+    assert_eq!(listed.len(), MAX_ITEMS);
+    assert!(elements
+        .iter()
+        .filter(|item| item.clickable)
+        .all(|item| listed.contains(&item.index)));
+}
+
+#[test]
+fn the_task_is_last_so_the_screen_can_be_read_ahead() {
+    let screen = compact_screen("a.b/.C", &[node(1, "Button", "Go", 1, 1)], 1080, 2400);
+    let ahead = screen_prefix(&screen, "opened maps");
+    let full = user_prompt(&screen, "opened maps", "go", "Done: tap Go.");
+    assert!(full.starts_with(&ahead));
+    assert!(ahead.ends_with("Task:"));
+    assert!(full.ends_with("Write only the remaining steps."));
+}
+
+#[test]
+fn items_are_found_by_name() {
+    let menus = [
+        node(4, "Button", "Oud solo, 2 hours", 500, 100),
+        node(5, "ImageView", "Action menu", 1000, 100),
+        node(6, "Button", "Oud lesson, 9 minutes", 500, 600),
+        node(7, "ImageView", "Action menu", 1000, 600),
+    ];
+    let screen = compact_screen("a.b/.C", &menus, 1080, 2400);
+    let find = |name: &str| screen.find(name).map(|item| item.index);
+    assert_eq!(find("oud solo, 2 hours"), Some(4));
+    assert_eq!(find("Oud less"), Some(6));
+    assert_eq!(find("Oud"), None, "two items start like that");
+    assert_eq!(find("Action menu"), Some(5));
+    assert_eq!(find("Action menu (2)"), Some(7));
+    assert_eq!(find(""), None);
+}
+
+#[test]
+fn text_goes_into_a_real_box_before_a_search_field() {
+    let mut elements = vec![
+        node(1, "EditText", "Search contacts", 500, 100),
+        node(2, "EditText", "Message", 500, 2300),
+    ];
+    let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
+    assert_eq!(screen.text_box().map(|item| item.index), Some(2));
+    assert_eq!(screen.search().map(|item| item.index), Some(1));
+    assert!(plan_grammar(&screen, true, "", "").contains("first ::= tap | write |"));
+    elements.pop();
+    let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
+    assert!(plan_grammar(&screen, true, "", "").contains("first ::= tap | search |"));
+}
+
+#[test]
+fn the_grammar_only_allows_items_on_this_screen() {
+    let nodes = [
+        node(3, "Button", "Go, now", 100, 100),
+        node(9, "EditText", "Go home", 100, 900),
+    ];
+    let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
+    let grammar = plan_grammar(&screen, true, "", "");
+    // "Go" alone fits both, so the model has to go on.
+    assert!(
+        grammar.contains(r#"tap ::= "tap " ( "\"" "Go" ", now" "\"" | "\"" "Go" " home" "\"" )"#),
+        "{grammar}"
+    );
+    assert!(grammar.contains("{0,5}"));
+    assert!(!plan_grammar(&CompactScreen::default(), true, "", "").contains("tap ::="));
+    assert!(!plan_grammar(&screen, false, "", "").contains("tap"));
+}
+
+#[test]
+fn a_switch_that_is_already_right_is_left_alone() {
+    let mut switch = node(1, "Switch", "Auto brightness", 100, 100);
+    switch.checked = true;
+    assert!(already_set("turn on auto brightness", &switch));
+    assert!(!already_set("turn off auto brightness", &switch));
+    assert!(!already_set("turn on wifi", &switch), "another switch");
+    assert!(!already_set("turn brightness on and wifi off", &switch));
+    switch.checked = false;
+    assert!(!already_set("turn on auto brightness", &switch));
+    let button = node(1, "Button", "Auto brightness", 100, 100);
+    assert!(!already_set("turn on auto brightness", &button));
+}
+
+#[test]
+fn nothing_is_done_before_it_was_started() {
+    for (task, question, command) in [
+        ("open youtube", false, true),
+        ("please turn on the wifi", false, true),
+        ("can you call mom", false, true),
+        ("do not allow it", false, true),
+        ("tell sara i will call", false, true),
+        ("tell me the time", false, false),
+        ("i want to take a photo", false, true),
+        ("do i need an umbrella", true, false),
+        ("what did ahmed write last", true, false),
+        ("is it on?", true, false),
+        ("thank you", false, false),
+        ("my eyes hurt", false, false),
+    ] {
+        assert_eq!(is_question(task), question, "{task}");
+        assert_eq!(is_command(task), command, "{task}");
+    }
+    let mut switch = node(1, "Switch", "Bluetooth", 100, 100);
+    switch.checked = true;
+    let screen = compact_screen("a.b/.C", &[switch], 1080, 2400);
+    assert!(may_be_done(&screen, "turn on bluetooth", ""));
+    assert!(!may_be_done(&screen, "turn off bluetooth", ""));
+    assert!(may_be_done(&screen, "turn off bluetooth", "Done: tap."));
+    let grammar = plan_grammar(&screen, true, "turn off bluetooth", "");
+    assert!(grammar.starts_with("root ::= first "), "{grammar}");
+    assert!(user_prompt(&screen, "", "is it on?", "").ends_with("if the list shows it."));
+}
+
+#[test]
+fn plain_tasks_can_only_begin_one_way() {
+    let nodes = [
+        node(1, "Button", "Instagram", 100, 100),
+        node(2, "Button", "My Netflix", 100, 300),
+    ];
+    let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
+    let start = |task: &str| plain_start(&screen, task);
+    for (task, rule) in [
+        ("go back", "\"key back\""),
+        ("please take me home", "\"key home\""),
+        ("scroll down", "scroll"),
+        ("open telegram", "open"),
+        ("open my calendar", "open"),
+        (
+            "open instagram",
+            r#"open | "tap " ( "\"" "Instagram" "\"" )"#,
+        ),
+    ] {
+        assert_eq!(start(task).as_deref(), Some(rule), "{task}");
+    }
+    for task in [
+        "open the first video",
+        "turn on wifi",
+        "find a home for sale near me now",
+    ] {
+        assert_eq!(start(task), None, "{task}");
+    }
+    assert!(plan_grammar(&screen, true, "go back", "Done: x.").contains("first ::= tap |"));
+}
+
+#[test]
+fn the_examples_follow_their_own_rules() {
+    for example in examples(true) {
+        assert!(example.user.starts_with("Screen: "), "{}", example.user);
+        assert!(example.user.contains("\nTask: "), "{}", example.user);
+        for line in example.reply.lines() {
+            let parsed = crate::assistant::commands::parse_command_line(
+                line,
+                1080,
+                2400,
+                crate::assistant::commands::CoordSpace::Pixels,
+            );
+            assert!(matches!(parsed, Ok(Some(_))), "{line}");
+        }
+    }
+    assert!(examples(false).is_empty());
+}
