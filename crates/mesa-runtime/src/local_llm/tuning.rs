@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use super::models::sanitize_model_name;
 use crate::procmon::online_cpus;
 
+/// Raised when a change to the engine makes older speed measurements meaningless.
+/// Version 1 could not reach the NPU and the GPU of real phones.
+const ENGINE: u32 = 2;
+
 /// Context sizes offered by the UI (`-c` values).
 const CONTEXT_SIZES: [u32; 3] = [4096, 8192, 16384];
 
@@ -19,6 +23,8 @@ pub struct LocalLlmSettings {
     pub tuning: LocalTuning,
     /// What the speed test measured, newest per model and way of running it.
     pub speeds: Vec<LocalSpeed>,
+    /// The [`ENGINE`] that `speeds` were measured with.
+    pub engine: u32,
 }
 
 /// How one model is going to run.
@@ -39,6 +45,9 @@ impl LocalLlmSettings {
         if old["cpu_only"] == true {
             settings.tuning.processor = LocalProcessor::Cpu;
         }
+        if settings.engine != ENGINE {
+            settings.speeds.clear();
+        }
         settings.normalized()
     }
 
@@ -48,6 +57,7 @@ impl LocalLlmSettings {
 
     /// Bring every value into the range the engine accepts.
     pub fn normalized(mut self) -> Self {
+        self.engine = ENGINE;
         let tuning = &mut self.tuning;
         tuning.ctx = CONTEXT_SIZES
             .into_iter()
@@ -105,8 +115,9 @@ impl LocalLlmSettings {
     /// Decide how to run `model`, given the names of the installed files.
     pub fn plan(&self, model: &str, installed: &[String]) -> Plan {
         let best = fastest(&self.speeds, model);
+        // Without a measurement, the one that is usually fastest where it exists.
         let first = match self.tuning.processor {
-            LocalProcessor::Auto => best.map_or(LocalProcessor::Gpu, |best| best.processor),
+            LocalProcessor::Auto => best.map_or(LocalProcessor::Npu, |best| best.processor),
             chosen => chosen,
         };
         // Every phone can fall back to the CPU, and most to the GPU.
@@ -195,6 +206,18 @@ mod tests {
     }
 
     #[test]
+    fn measurements_of_an_older_engine_do_not_count() {
+        let mut settings = LocalLlmSettings::default().normalized();
+        settings.remember(speed(LocalProcessor::Cpu, false, 20));
+        let kept = LocalLlmSettings::decode(&settings.encode());
+        assert_eq!(kept.speeds.len(), 1);
+        settings.engine = 1;
+        assert!(LocalLlmSettings::decode(&settings.encode())
+            .speeds
+            .is_empty());
+    }
+
+    #[test]
     fn settings_of_older_versions_are_understood() {
         let raw = r#"{"model":"m.gguf","ctx":8192,"threads":4,"threads_batch":6,
             "flash_attn":false,"cpu_only":true,"cache_reuse":128,"idle_minutes":30,
@@ -238,7 +261,8 @@ mod tests {
         let mut settings = LocalLlmSettings::default();
         let plan = settings.plan(MODEL, &installed);
         assert_eq!(plan.draft.as_deref(), Some(BOOSTER));
-        assert_eq!(plan.processors, [LocalProcessor::Gpu, LocalProcessor::Cpu]);
+        assert_eq!(plan.processors[0], LocalProcessor::Npu);
+        assert_eq!(plan.processors.last(), Some(&LocalProcessor::Cpu));
         assert_eq!(settings.plan("other.gguf", &installed).draft, None);
         settings.tuning.boost = false;
         assert_eq!(settings.plan(MODEL, &installed).draft, None);

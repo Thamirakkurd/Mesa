@@ -220,6 +220,7 @@ fn sample_snapshot() -> AppSnapshot {
             show_numbers: false,
             background_display: false,
             action_memory_enabled: true,
+            only_my_voice: true,
         },
         is_dev_flavor: false,
         mcp_servers: sample_mcp_servers(),

@@ -507,7 +507,9 @@ impl Session {
             .unwrap_or_else(|| request.model.clone());
         request.model = model_file.clone();
         self.touch_local_llm();
-        self.local_llm_ensure(model_file)
+        let engine = self.local_llm_ensure(model_file)?;
+        self.drop_other_preparation(&engine.request);
+        Some(engine)
     }
 
     /// Insert live state and spawn the cancellable HTTP task.

@@ -7,12 +7,14 @@
 //! Chat, Orchestrator role pickers and Table seats exactly when a model is
 //! installed. Generations are reported as "Local" (no metered cost).
 
+mod memory;
 pub mod models;
 mod service;
 mod speed_test;
 mod tuning;
 mod worker;
 
+pub use memory::{fits_beside_other_apps, has_room};
 pub use service::{LocalLlmEnsure, LocalLlmService, NativeStream, ProviderStream};
 pub use speed_test::measure;
 pub use tuning::{booster_for, should_idle_stop, LocalLlmSettings, Plan};
@@ -24,6 +26,8 @@ use mesa_proto::LocalLlmStatus;
 
 use crate::shell::ShellLauncher;
 
+/// Why a reply ends early when the engine is gone, mostly because Android needed its memory.
+pub const STOPPED: &str = "Local engine stopped";
 /// `app_meta` key holding the JSON-encoded [`LocalLlmSettings`].
 pub const SETTINGS_META_KEY: &str = "local_llm_settings";
 
@@ -95,7 +99,10 @@ pub fn build_status(
         models,
         downloading: service.download.try_lock().is_err(),
         progress: progress.min(100),
-        message: message.to_owned(),
+        message: match message {
+            "" => service.load_note(),
+            message => message.to_owned(),
+        },
         last_error: service.last_error(),
     }
 }

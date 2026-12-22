@@ -562,6 +562,20 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             input_enabled,
             confirm_id.as_deref(),
         ),
+        DaemonBody::AssistantVoice {
+            known,
+            lesson,
+            lessons,
+            sentence,
+            note,
+        } => {
+            let mut app = stores.app.write();
+            app.assistant.voice_known = known;
+            app.assistant.lesson = lesson;
+            app.assistant.lessons = lessons;
+            app.assistant.lesson_sentence = sentence;
+            app.assistant.lesson_note = note;
+        }
         DaemonBody::AssistantSpeechTest {
             testing,
             paused,
@@ -575,11 +589,15 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::AssistantSpeech {
             installed,
             accelerated,
+            newest,
+            older,
             busy,
             note,
         } => {
             let mut app = stores.app.write();
             app.assistant.speech_installed = installed;
+            app.assistant.speech_newest = newest;
+            app.assistant.speech_older = older;
             app.assistant.speech_npu = accelerated;
             app.assistant.speech_busy = busy;
             app.assistant.speech_note = note;

@@ -26,11 +26,22 @@ pub struct AssistantUiState {
     reply_open: bool,
     pub speech_installed: bool,
     pub speech_npu: bool,
+    /// The NPU has the model that hands over words sooner.
+    pub speech_newest: bool,
+    /// The one before it is still on the phone.
+    pub speech_older: bool,
     pub speech_busy: bool,
     pub speech_testing: bool,
     pub npu_paused: bool,
     pub speech_report: String,
     pub speech_note: String,
+    /// Mesa has learned the voice of its owner.
+    pub voice_known: bool,
+    /// The sentence that is being read aloud to teach it, counted from 1.
+    pub lesson: u8,
+    pub lessons: u8,
+    pub lesson_sentence: String,
+    pub lesson_note: String,
     pub confirm: Option<AssistantConfirmPrompt>,
     /// Active overlay annotations synced from the daemon.
     pub draws: Vec<AssistantDrawItem>,

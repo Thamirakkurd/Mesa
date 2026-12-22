@@ -2,6 +2,7 @@
 
 mod app_ops;
 mod assistant_handlers;
+mod assistant_lessons;
 mod assistant_live;
 mod assistant_models;
 mod assistant_ops;
@@ -178,7 +179,7 @@ pub struct Session {
     /// "Allow for session" rules per chat session (never persisted).
     pub(super) session_allowlists: permission_ops::AllowlistMap,
     /// Freshest model ids fetched from a provider's `/models` endpoint.
-    remote_models: HashMap<String, Vec<String>>,
+    remote_models: HashMap<String, models_ops::RemoteModels>,
     /// Latest non-secret Ubuntu bootstrap progress.
     rootfs: RootfsProgress,
     /// Non-secret APK updater state replayed to the UI.
@@ -271,6 +272,8 @@ pub struct Session {
     local_download_progress: u8,
     /// Stops the running speed test, if there is one.
     local_speed_test: Option<CancellationToken>,
+    /// The on-phone model that is loaded ahead of the first message.
+    local_prepare: Option<local_llm_ops::Preparation>,
     /// What the speed test is doing right now.
     local_speed_note: String,
     /// Lazily built HTTP client, cheap to clone for each turn.
@@ -517,6 +520,8 @@ pub(crate) enum AuxEvent {
     ModelsRefreshed {
         provider_id: String,
         result: Result<Vec<String>, String>,
+        /// Nobody asked for it, so only the list itself is shown.
+        quiet: bool,
     },
     RootfsProgress(RootfsProgress),
     ToolchainDone {
@@ -864,6 +869,7 @@ impl Session {
             local_llm_stopping: false,
             local_download_progress: 0,
             local_speed_test: None,
+            local_prepare: None,
             local_speed_note: String::new(),
             http: None,
             last_run_id: 0,
@@ -957,8 +963,9 @@ impl Session {
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
                     Some(SessionCmd::PublishApp) => {
                         self.shared.local_llm().advise_resident();
-                        self.prewarm_assistant_speech();
+                        self.prewarm_assistant_speech(true);
                         self.send_app_snapshot().await;
+                        self.refresh_stale_models().await;
                     }
                     Some(SessionCmd::SyncMcp) => self.sync_mcp_configs().await,
                     Some(SessionCmd::EnsureUbuntu { force }) => self.ensure_ubuntu(force),
@@ -1112,6 +1119,7 @@ impl Session {
         // the picker populated before the first quiet `agy models` probe
         // returns) and is reused verbatim by backup restore.
         self.reload_persisted_settings().await;
+        self.assistant.npu_paused = !crate::assistant::packs::npu_wanted(self.shared.data_dir());
         // Reconcile harness configs with the authoritative registry before the
         // first CLI turn, dropping any stale Mesa-managed entries.
         self.sync_mcp_configs().await;

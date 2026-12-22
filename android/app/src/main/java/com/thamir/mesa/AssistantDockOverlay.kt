@@ -137,6 +137,44 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
 
     private fun stepAside() {
         view?.visibility = if (sheetOpen && mesaInFront) View.GONE else View.VISIBLE
+        reportBounds()
+    }
+
+    /** Move to the other side: Mesa is about to touch what lies under the orb. */
+    fun moveAside() {
+        main.post {
+            val orb = view ?: return@post
+            val layout = params ?: return@post
+            val screen = ctx.resources.displayMetrics.widthPixels
+            val onTheRight = layout.x + layout.width / 2 > screen / 2
+            layout.x = if (onTheRight) dp(8f) else screen - layout.width - dp(8f)
+            clampToScreen(layout)
+            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            try {
+                wm?.updateViewLayout(orb, layout)
+            } catch (_: IllegalArgumentException) {
+            }
+            reportBounds()
+        }
+    }
+
+    /** Tell Rust where the orb takes touches, once it is really there. */
+    private fun reportBounds() {
+        val orb = view
+        if (orb == null || orb.visibility != View.VISIBLE) {
+            action("dock_bounds\t")
+            return
+        }
+        orb.postOnAnimation {
+            orb.post {
+                val at = IntArray(2)
+                orb.getLocationOnScreen(at)
+                val (left, top) = at
+                if (orb === view && orb.visibility == View.VISIBLE) {
+                    action("dock_bounds\t$left\t$top\t${left + orb.width}\t${top + orb.height}")
+                }
+            }
+        }
     }
 
     fun isMesaInFront(): Boolean = mesaInFront
@@ -158,6 +196,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             view = null
             params = null
             showing = false
+            reportBounds()
             PilotOverlay.suppressForDock(ctx, false)
         }
     }
@@ -241,6 +280,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             wm.updateViewLayout(orb, layout)
         } catch (_: IllegalArgumentException) {
         }
+        reportBounds()
     }
 
     private fun answer(card: ConfirmCard, approved: Boolean) {
@@ -531,6 +571,7 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     main.removeCallbacks(longPressRunnable)
+                    if (dragging) reportBounds()
                     if (!dragging && !longPressed && event.action == MotionEvent.ACTION_UP) {
                         val card = confirm
                         // A card appearing, expiring or changing under a finger

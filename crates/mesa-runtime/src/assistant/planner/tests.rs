@@ -562,6 +562,10 @@ async fn a_failed_action_surfaces_reason_and_continues() {
         )),
         "the failure reason must reach notices: {events:?}"
     );
+    // Small models then searched for the name, pressed a suggestion and called it open.
+    assert_eq!(model.prompts.lock().unwrap().len(), 1);
+    let said = PlannerEvent::Done("App 'YouTube' is not installed.".to_owned());
+    assert!(events.contains(&said), "{events:?}");
 }
 
 /// A false "Plan mode is still on" refusal in Act mode triggers one corrective retry.
@@ -598,7 +602,7 @@ async fn act_mode_retries_once_on_false_plan_mode_refusal() {
 fn turn_limits_follow_the_mode() {
     assert_eq!(max_turns(AssistantMode::Guide), 3);
     assert_eq!(max_turns(AssistantMode::DryRun), 6);
-    assert_eq!(max_turns(AssistantMode::Act), 10);
+    assert_eq!(max_turns(AssistantMode::Act), 20);
 }
 
 /// Starting Planner with nothing to do must cost zero model calls.
@@ -776,7 +780,7 @@ async fn multi_turn_task_feeds_completed_turn_one_actions_into_turn_two() {
     let prompts = model.prompts.lock().unwrap();
     assert_eq!(prompts.len(), 2);
     assert!(
-        prompts[1].contains("Completed in previous turn: Ran tap \"Search\"."),
+        prompts[1].contains("already did for this task: tap \"Search\"."),
         "turn 2 must see turn 1 completed actions: {}",
         prompts[1]
     );
@@ -1137,6 +1141,10 @@ impl PlannerDevice for ScriptedPhone {
         self.pictures.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { None })
     }
+
+    fn shows_tip(&self) -> bool {
+        matches!(&self.front().1[..], [only] if only.text.starts_with("Tip:"))
+    }
 }
 
 async fn run_on(
@@ -1235,6 +1243,267 @@ async fn text_without_a_cursor_goes_into_the_message_box() {
     assert_eq!(
         *phone.executed.lock().unwrap(),
         ["tap 100 200", "type \"on my way\""]
+    );
+}
+
+/// In Chrome a model only wrote the words and then waited for results, again and again.
+#[tokio::test]
+async fn text_in_a_search_field_is_searched_for() {
+    let mut field = node(1, "EditText", "Search or type URL");
+    field.resource_id = "com.android.chrome:id/url_bar".to_owned();
+    field.focused = true;
+    let page = || vec![node(1, "TextView", "Sunny, 18 degrees")];
+    let steps = |reply: &'static str, task: &'static str| {
+        let field = field.clone();
+        async move {
+            let phone = ScriptedPhone::new([
+                ("com.android.chrome/.Main", vec![field.clone()]),
+                ("com.android.chrome/.Main", vec![field]),
+                ("com.android.chrome/.Main", page()),
+            ]);
+            let model = MockModel::new([reply, "done \"It is sunny.\""]);
+            run_on(&phone, &model, &mut on_phone(), task).await;
+            let steps = phone.executed.lock().unwrap().clone();
+            steps
+        }
+    };
+    let searched = ["type \"weather\"", "key ENTER"];
+    let task = "search for the weather";
+    assert_eq!(steps("type \"weather\"", task).await, searched);
+    // Enter is pressed once, whether or not the model thinks of it.
+    assert_eq!(steps("type \"weather\"\nkey enter", task).await, searched);
+    let only = steps("type \"weather\"", "type weather").await;
+    assert_eq!(only, searched[..1]);
+}
+
+/// On a phone the results took a while, and the model pressed Enter once more. That opened
+/// the button that happened to be marked, and the results were gone.
+#[tokio::test]
+async fn enter_is_only_pressed_in_a_text_box() {
+    let home = || {
+        let mut home = node(1, "Button", "Home");
+        home.focused = true;
+        vec![home, node(2, "Button", "Shorts"), node(3, "Button", "You")]
+    };
+    let mut empty = node(1, "EditText", "");
+    empty.hint = "Search".to_owned();
+    empty.focused = true;
+    for page in [home(), vec![empty]] {
+        let phone = ScriptedPhone::new([("com.tube/.Main", page)]);
+        let model = MockModel::new(["key enter", "done \"Nothing is playing.\""]);
+        run_on(&phone, &model, &mut on_phone(), "is anything playing").await;
+        assert!(phone.executed.lock().unwrap().is_empty());
+        assert!(phone.confirms.lock().unwrap().is_empty());
+        let prompts = model.prompts.lock().unwrap();
+        assert!(prompts[1].contains("box"), "{}", prompts[1]);
+    }
+}
+
+/// Most apps show a button first, and the box only after it is pressed.
+#[tokio::test]
+async fn text_for_a_page_with_only_a_search_button_is_searched_for() {
+    let mut field = node(1, "EditText", "Search YouTube");
+    field.focused = true;
+    let phone = ScriptedPhone::new([
+        (
+            "com.google.android.youtube/.Home",
+            vec![node(1, "Button", "Cast"), node(2, "Button", "Search")],
+        ),
+        ("com.google.android.youtube/.Search", vec![field]),
+    ]);
+    let model = MockModel::new(["type \"earth song\"\nkey enter", "done \"Found it.\""]);
+    run_on(&phone, &model, &mut on_phone(), "play earth song").await;
+    let steps = phone.executed.lock().unwrap();
+    let wanted = ["tap 100 200", "type \"earth song\"", "key ENTER"];
+    assert_eq!(*steps, wanted);
+}
+
+/// "Open shorts" is about a tab when no app is called that.
+#[tokio::test]
+async fn a_tab_is_opened_when_no_app_has_its_name() {
+    let mut tab = node(2, "Button", "Shorts");
+    tab.clickable = true;
+    let page = vec![node(1, "Button", "Home"), tab];
+    let device = MockDevice::new(page);
+    device.fail_on("open", "App 'shorts' is not installed.");
+    let model = MockModel::new(["open shorts", "done \"Shorts is open.\""]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("open shorts"),
+    };
+    run_planner(ctx, &mut on_phone(), &mut |_| {}).await;
+    assert_eq!(device.executed(), ["open shorts", "tap 100 200"]);
+}
+
+/// "Font size added to Quick Settings": until such a hint is closed, nothing else can be
+/// read or pressed, and every later task failed.
+#[tokio::test]
+async fn a_hint_that_covers_the_page_is_closed() {
+    let phone = ScriptedPhone::new([
+        (
+            "com.android.settings/.Settings",
+            vec![node(
+                1,
+                "TextView",
+                "Tip: swipe down to change the font size",
+            )],
+        ),
+        (
+            "com.android.settings/.Settings",
+            vec![node(1, "Button", "Sound"), node(2, "Button", "Display")],
+        ),
+    ]);
+    let model = MockModel::new(["done \"The page has Sound and Display.\""]);
+    run_on(&phone, &model, &mut on_phone(), "what is on this page").await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["key BACK"]);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[0].contains("- Display"), "{}", prompts[0]);
+}
+
+/// Pressing play or making it louder is done after one step.
+#[tokio::test]
+async fn sound_keys_need_one_question() {
+    for (task, step, key) in [
+        ("pause it", "key pause", "key MEDIA_PAUSE"),
+        ("make it louder", "key volume up", "key VOLUME_UP"),
+    ] {
+        let phone = ScriptedPhone::new([("com.tube/.Watch", vec![node(1, "Button", "Like")])]);
+        let model = MockModel::new([step]);
+        let (outcome, _) = run_on(&phone, &model, &mut on_phone(), task).await;
+        assert_eq!(outcome.status().label, "Done");
+        assert_eq!(*phone.executed.lock().unwrap(), [key]);
+        assert_eq!(model.prompts.lock().unwrap().len(), 1, "{task}");
+    }
+}
+
+/// The user hears that the timer runs, although no page shows it.
+#[tokio::test]
+async fn a_timer_is_one_step_and_is_reported() {
+    let phone = ScriptedPhone::new([("com.launcher/.Home", vec![node(1, "Button", "Clock")])]);
+    let model = MockModel::new(["timer 5 minutes"]);
+    let task = "start a 5 minute timer";
+    let (_, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["timer 5 minutes"]);
+    let said = PlannerEvent::Done("Timer started: 5 minutes.".to_owned());
+    assert!(events.contains(&said), "{events:?}");
+}
+
+/// A dialer calls its box "Add contact". Behind a search button it still only searches, so
+/// nobody has to approve it.
+#[tokio::test]
+async fn a_box_behind_a_search_button_needs_no_approval() {
+    let mut field = node(1, "EditText", "Names and numbers");
+    field.focused = true;
+    let phone = ScriptedPhone::new([
+        (
+            "com.dialer/.Main",
+            vec![node(1, "Button", "Keypad"), node(2, "Button", "Search")],
+        ),
+        ("com.dialer/.Search", vec![field]),
+    ]);
+    let model = MockModel::new(["search \"Sara\"", "done \"There is no Sara.\""]);
+    run_on(&phone, &model, &mut on_phone(), "look up Sara").await;
+    assert!(phone.confirms.lock().unwrap().is_empty());
+    assert_eq!(phone.executed.lock().unwrap().last().unwrap(), "key ENTER");
+}
+
+/// The app would take the microphone and hear what is said to Mesa.
+#[tokio::test]
+async fn another_app_is_not_told_to_listen() {
+    let mut voice = node(2, "Button", "Search with your voice");
+    voice.resource_id = "com.google.android.youtube:id/voice_search".to_owned();
+    let page = vec![node(1, "Button", "Earth Song"), voice];
+    let phone = ScriptedPhone::new([("com.google.android.youtube/.Results", page)]);
+    let model = MockModel::new([
+        "search \"smooth criminal\"",
+        "tap \"Search with your voice\"",
+        "say \"I cannot search here.\"",
+    ]);
+    run_on(&phone, &model, &mut on_phone(), "play smooth criminal").await;
+    // It only went back to look for a search field.
+    assert_eq!(*phone.executed.lock().unwrap(), ["key BACK"]);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("There is no search field"));
+    assert!(prompts[2].contains("makes the app listen"));
+}
+
+/// The same model drew a far better cat through Pilot, which had curves.
+#[tokio::test]
+async fn a_drawing_is_many_strokes_and_one_note() {
+    let page = || {
+        (
+            "com.notes/.Draw",
+            vec![node(1, "Button", "Pen"), node(2, "Button", "Red")],
+        )
+    };
+    let phone = ScriptedPhone::new([page()]);
+    let model = MockModel::new([
+        "stroke oval 500 900 200 180\nstroke curve 350 780 330 600 430 730\n\
+         tap #2\nstroke 400 950 200 930",
+        "done \"Here is your cat.\"",
+    ]);
+    let task = "draw a cat";
+    let (outcome, events) = run_on(&phone, &model, &mut PlannerState::new(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(phone.executed.lock().unwrap().len(), 4);
+    let shown = commands(&events);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    let prompts = model.prompts.lock().unwrap();
+    let noted = "already did for this task: strokes, tap \"Red\", strokes.";
+    assert!(prompts[1].contains(noted), "{}", prompts[1]);
+}
+
+/// Someone who returns to Mesa in the middle of a task wants the phone back.
+#[tokio::test]
+async fn coming_back_to_mesa_ends_the_task() {
+    let phone = ScriptedPhone::new([
+        ("com.launcher/.Home", vec![node(1, "Button", "Clock")]),
+        ("com.shop/.Main", vec![node(1, "Button", "Offers")]),
+        (OWN_SHEET, Vec::new()),
+    ]);
+    let model = MockModel::new(["open shop", "tap \"Offers\"", "tap \"Offers\""]);
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "find a cheap phone").await;
+    assert_eq!(
+        outcome.status().error,
+        "You came back to Mesa, so I stopped.",
+        "{events:?}"
+    );
+    assert_eq!(model.prompts.lock().unwrap().len(), 2);
+}
+
+/// The cursor stays where the name was typed. The number belongs somewhere else.
+#[tokio::test]
+async fn a_second_text_never_replaces_the_first() {
+    let mut empty = node(1, "EditText", "First name");
+    empty.focused = true;
+    let mut filled = node(1, "EditText", "Sara");
+    filled.focused = true;
+    let form = |first: ElementNode| vec![first, node(2, "EditText", "Phone")];
+    let page = "com.android.contacts/.Editor";
+    let phone = ScriptedPhone::new([(page, form(empty)), (page, form(filled))]);
+    let model = MockModel::new([
+        "type \"Sara\"\ntype \"0750\"",
+        "done \"Sara is ready.\"",
+        "done \"Sara is ready.\"",
+    ]);
+    let (_, events) = run_on(
+        &phone,
+        &model,
+        &mut on_phone(),
+        "new contact sara with the number 0750",
+    )
+    .await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["type \"Sara\""]);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[1].contains("Tap the box for \"0750\" first: Phone."),
+        "{prompts:?} {events:?}"
     );
 }
 
@@ -1468,6 +1737,40 @@ async fn a_row_below_the_screen_is_scrolled_into_view() {
     assert_eq!(outcome.status().label, "Done");
     let down = "swipe 540 1700 540 700 500";
     assert_eq!(*phone.executed.lock().unwrap(), [down, down, "tap 100 300"]);
+}
+
+/// The box for the number was below the screen, so a real model wrote it into "Last name".
+#[tokio::test]
+async fn a_phone_number_finds_its_box_further_down() {
+    let form = |boxes: &[(&str, bool)]| {
+        let (app, mut nodes) = list_page(&[]);
+        let boxes = boxes.iter().zip(2..);
+        nodes.extend(boxes.map(|((text, focused), index)| ElementNode {
+            focused: *focused,
+            ..node(index, "EditText", text)
+        }));
+        (app, nodes)
+    };
+    let phone = ScriptedPhone::new([
+        form(&[("First name", true), ("Last name", false)]),
+        form(&[("Sara", true), ("Last name", false)]),
+        form(&[("Last name", false), ("Phone", false)]),
+        form(&[("Last name", false), ("Phone", true)]),
+    ]);
+    let model = MockModel::new([
+        "type \"Sara\"\ntype \"07501234567\"",
+        "done \"Sara is ready.\"",
+        "done \"Sara is ready.\"",
+    ]);
+    let task = "new contact sara with the number 07501234567";
+    run_on(&phone, &model, &mut on_phone(), task).await;
+    let steps = [
+        "type \"Sara\"",
+        "swipe 540 1700 540 700 500",
+        "tap 100 300",
+        "type \"07501234567\"",
+    ];
+    assert_eq!(*phone.executed.lock().unwrap(), steps);
 }
 
 #[tokio::test]
@@ -1868,6 +2171,36 @@ impl PlannerModel for StreamingFailure {
     }
 }
 
+/// The engine is gone the first time, and answers from then on.
+struct Restarting(AtomicU64);
+
+impl PlannerModel for Restarting {
+    fn stream<'a>(
+        &'a self,
+        _: String,
+        write: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                let gone = crate::local_llm::STOPPED;
+                return Err(format!("planner stream failed: {gone}"));
+            }
+            write("done \"One button.\"");
+            Ok(())
+        })
+    }
+}
+
+/// While a video plays, Android may stop the engine to get its memory.
+#[tokio::test]
+async fn an_engine_that_was_stopped_is_asked_again() {
+    let phone = ScriptedPhone::new([("a/.One", vec![node(1, "Button", "Next")])]);
+    let model = Restarting(AtomicU64::new(0));
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "what is here").await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(model.0.load(Ordering::SeqCst), 2);
+}
+
 /// Records what an on-phone model is asked to read, and when.
 #[derive(Default)]
 struct PhoneModel {
@@ -1961,4 +2294,306 @@ async fn a_prepared_reply_saves_the_first_model_call() {
     let asked = model.asked.lock().unwrap();
     assert_eq!(asked.len(), 3);
     assert!(asked[2].user.ends_with("press next and then go back"));
+}
+
+/// "Open YouTube and search for ...": the app opens while the user goes on speaking, and
+/// not a second time when the sentence is over.
+#[tokio::test]
+async fn an_app_opens_while_the_user_is_still_speaking() {
+    let mut field = node(1, "EditText", "Search");
+    field.focused = true;
+    let screens = || {
+        [
+            ("com.launcher/.Home", vec![node(1, "Button", "Phone")]),
+            ("com.shop/.Main", vec![field.clone()]),
+        ]
+    };
+    for (task, questions, steps) in [
+        ("Open shop.", 0, 1),
+        ("Open shop and search for shoes", 1, 3),
+        ("Open shop manager", 1, 2),
+    ] {
+        let phone = ScriptedPhone::new(screens());
+        let replies = [
+            "open shop",
+            match steps {
+                3 => "search \"shoes\"",
+                _ => "open shop manager",
+            },
+        ];
+        let model = MockModel::new(replies);
+        let mut state = on_phone();
+        let idle = Idle {
+            mode: AssistantMode::Act,
+            device: &phone,
+            model: &model,
+            size: (1080, 2400),
+        };
+        state.think_ahead(&idle, "Open shop").await;
+        state.open_early(&idle, "Open shop").await;
+        assert_eq!(*phone.executed.lock().unwrap(), ["open shop"]);
+        run_on(&phone, &model, &mut state, task).await;
+        let executed = phone.executed.lock().unwrap().clone();
+        assert!(executed.len() >= steps, "{task}: {executed:?}");
+        assert!(!executed[1..].contains(&"open shop".to_owned()), "{task}");
+        assert!(model.prompts.lock().unwrap().len() > questions, "{task}");
+        if questions == 0 {
+            assert_eq!(model.prompts.lock().unwrap().len(), 1, "nothing to ask");
+        }
+    }
+
+    // Only an app may open early. A press waits for the whole sentence.
+    let phone = ScriptedPhone::new(screens());
+    let model = MockModel::new(["tap \"Phone\""]);
+    let mut state = on_phone();
+    let idle = Idle {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        size: (1080, 2400),
+    };
+    state.think_ahead(&idle, "Open phone").await;
+    state.open_early(&idle, "Open phone").await;
+    assert!(phone.executed.lock().unwrap().is_empty());
+}
+
+/// The middle of an alarm that is folded out belongs to a row inside it.
+#[tokio::test]
+async fn a_card_is_pressed_where_nothing_else_is() {
+    let mut card = node(1, "Button", "7:30 AM Alarm");
+    (card.cx, card.cy, card.width, card.height) = (540, 750, 1000, 700);
+    let mut inside = node(2, "Button", "Google Assistant Routine");
+    (inside.cx, inside.cy, inside.width, inside.height) = (540, 760, 1000, 120);
+    let phone = ScriptedPhone::new([("com.clock/.Alarms", vec![card, inside])]);
+    let model = MockModel::new(["tap @\"7:30 AM Alarm\""]);
+    run_on(&phone, &model, &mut on_phone(), "show the 7:30 alarm").await;
+    let executed = phone.executed.lock().unwrap().clone();
+    let mut numbers = executed[0]
+        .split(' ')
+        .filter_map(|part| part.parse::<i32>().ok());
+    let (x, y) = (numbers.next().unwrap(), numbers.next().unwrap());
+    assert!((40..=1040).contains(&x) && (400..=1100).contains(&y));
+    assert!((y - 760).abs() > 60, "pressed the row inside: {executed:?}");
+}
+
+#[tokio::test]
+async fn a_change_that_never_happened_is_not_claimed() {
+    let mut search = node(1, "EditText", "Search contacts");
+    search.focused = true;
+    let phone = ScriptedPhone::new([(
+        "com.android.contacts/.People",
+        vec![
+            search,
+            node(2, "Button", "Labels"),
+            node(3, "Button", "Sara"),
+        ],
+    )]);
+    let model = MockModel::new([
+        "search \"07709876543\"",
+        "done \"The number has been changed.\"",
+        "done \"The number has been changed.\"",
+    ]);
+    let task = "change her number to 07709876543";
+    let (_, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    let done: Vec<&String> = events
+        .iter()
+        .filter_map(|event| match event {
+            PlannerEvent::Done(summary) => Some(summary),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        done.iter().all(|summary| summary.contains("did not see")),
+        "{events:?}"
+    );
+    assert!(model.prompts.lock().unwrap().len() > 2, "it is asked again");
+}
+
+/// A video has no search field. The results behind it do.
+#[tokio::test]
+async fn a_search_goes_back_to_the_page_that_has_one() {
+    let app = "com.google.android.youtube/.Home";
+    let mut field = node(1, "EditText", "Search YouTube");
+    field.focused = true;
+    let phone = ScriptedPhone::new([
+        (
+            app,
+            vec![
+                node(1, "Button", "Video player"),
+                node(2, "Button", "Like"),
+                node(3, "Button", "Share"),
+            ],
+        ),
+        (
+            app,
+            vec![
+                node(1, "Button", "Cast"),
+                node(2, "Button", "Search"),
+                node(3, "Button", "Home"),
+            ],
+        ),
+        (app, vec![field]),
+    ]);
+    let model = MockModel::new(["search \"cats\"", "done \"Here are cats.\""]);
+    let (_, events) = run_on(&phone, &model, &mut on_phone(), "find cats").await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["key BACK", "tap 100 200", "type \"cats\"", "key ENTER"],
+        "{events:?}"
+    );
+}
+
+/// Chrome sometimes takes no notice of Enter and only offers the words as a suggestion.
+#[tokio::test]
+async fn a_browser_that_only_suggests_is_helped_along() {
+    let browser = "com.android.chrome/.Main";
+    let mut bar = node(1, "EditText", "weather in Erbil");
+    bar.focused = true;
+    bar.resource_id = "com.android.chrome:id/url_bar".to_owned();
+    let mut empty = bar.clone();
+    empty.text = "Search or type web address".to_owned();
+    let waiting = vec![
+        bar,
+        node(2, "Button", "weather in erbil"),
+        node(3, "Button", "weather in erbil tomorrow"),
+    ];
+    let phone = ScriptedPhone::new([
+        (browser, vec![empty, node(2, "Button", "Tabs")]),
+        (browser, waiting.clone()),
+        (browser, waiting),
+        (
+            browser,
+            vec![node(1, "Button", "Results"), node(2, "Button", "Sunny")],
+        ),
+    ]);
+    let model = MockModel::new(["search \"weather in Erbil\"", "done \"It is sunny.\""]);
+    let (_, events) = run_on(
+        &phone,
+        &model,
+        &mut on_phone(),
+        "how is the weather in Erbil",
+    )
+    .await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["type \"weather in Erbil\"", "key ENTER", "tap 100 200"],
+        "{events:?}"
+    );
+}
+
+/// Asked to delete an alarm, a model tapped its time first. That opened a clock to change
+/// it, and "Delete" had been on the page before.
+#[tokio::test]
+async fn a_needless_step_is_taken_back() {
+    let clock = "com.android.deskclock/.Main";
+    let alarm = || {
+        vec![
+            node(1, "Button", "7:30 AM"),
+            node(2, "Button", "Snooze"),
+            node(3, "Button", "Add alarm"),
+        ]
+    };
+    let phone = ScriptedPhone::new([
+        (clock, alarm()),
+        (
+            clock,
+            vec![node(1, "Button", "Cancel"), node(2, "Button", "OK")],
+        ),
+        (clock, alarm()),
+        (clock, vec![node(1, "Button", "Add alarm")]),
+    ]);
+    let model = MockModel::new(["tap \"7:30 AM\"\ntap \"Snooze\"", "done \"Snoozed.\""]);
+    run_on(&phone, &model, &mut on_phone(), "snooze that alarm").await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["tap 100 100", "key BACK", "tap 100 200"]
+    );
+}
+
+/// A model that was asked to change Sara's number wrote it over her name.
+#[tokio::test]
+async fn a_phone_number_goes_into_its_box() {
+    let mut name = node(1, "EditText", "Sara");
+    name.focused = true;
+    let form = vec![
+        name,
+        node(2, "EditText", "+1"),
+        node(3, "TextView", "Phone (Mobile)"),
+        node(4, "Button", "Share"),
+    ];
+    let phone = ScriptedPhone::new([("com.google.android.contacts/.Editor", form)]);
+    let model = MockModel::new(["type \"07501234567\"", "say \"Written.\""]);
+    run_on(&phone, &model, &mut on_phone(), "write her number").await;
+    assert_eq!(phone.executed.lock().unwrap()[0], "tap 100 200");
+}
+
+/// "Turn it off again" says nothing about which switch is meant, so nothing could tell
+/// that it was done.
+#[tokio::test]
+async fn it_is_what_the_last_task_was_about() {
+    let page = |button: &'static str| {
+        let title = node(1, "TextView", "Do Not Disturb");
+        (
+            "com.android.settings/.Modes",
+            vec![title, node(2, "Button", button)],
+        )
+    };
+    let phone = ScriptedPhone::new([page("Turn off"), page("Turn on now")]);
+    let model = MockModel::new(["tap \"Do Not Disturb\""]);
+    let mut state = on_phone();
+    state.record_exchange("turn on do not disturb", "Not finished.");
+    let (_, events) = run_on(&phone, &model, &mut state, "turn it off again").await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["tap 100 200"]);
+    let done = PlannerEvent::Done("Do Not Disturb is off.".to_owned());
+    assert_eq!(events.last(), Some(&done), "{events:?}");
+    assert!(model.prompts.lock().unwrap()[0].contains("Task: turn off do not disturb"));
+}
+
+#[tokio::test]
+async fn a_new_wish_is_not_mixed_with_the_one_it_interrupts() {
+    let phone = ScriptedPhone::new([("com.launcher/.Home", vec![node(1, "Button", "Clock")])]);
+    let model = MockModel::new(["timer 5 minutes"]);
+    let task = format!("start a 5 minute timer{REPLACES}delete that alarm");
+    run_on(&phone, &model, &mut on_phone(), &task).await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["timer 5 minutes"]);
+    assert!(!model.prompts.lock().unwrap()[0].contains("delete that alarm"));
+}
+
+#[tokio::test]
+async fn a_number_is_typed_on_the_keys_of_a_dial_pad() {
+    let mut pad: Vec<ElementNode> = (0..10u32)
+        .map(|digit| node(digit + 1, "Button", &digit.to_string()))
+        .collect();
+    pad.push(node(11, "Button", "Call"));
+    let phone = ScriptedPhone::new([("com.dialer/.Pad", pad)]);
+    let model = MockModel::new(["type \"104\"\nsay \"Ready.\""]);
+    run_on(&phone, &model, &mut on_phone(), "write 104").await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["tap 100 200", "tap 100 100", "tap 100 500"]
+    );
+}
+
+/// YouTube was still opening its keyboard when Enter came, and only offered suggestions.
+#[tokio::test]
+async fn a_missed_enter_is_pressed_again() {
+    let app = "com.google.android.youtube/.Search";
+    let mut field = node(1, "EditText", "oud music");
+    field.focused = true;
+    field.resource_id = "com.google.android.youtube:id/search_edit_text".to_owned();
+    let mut empty = field.clone();
+    empty.text = "Search YouTube".to_owned();
+    let waiting = vec![field, node(2, "Button", "oud music")];
+    let phone = ScriptedPhone::new([
+        (app, vec![empty]),
+        (app, waiting.clone()),
+        (app, waiting),
+        (app, vec![node(1, "Button", "Oud by the river")]),
+    ]);
+    let model = MockModel::new(["search \"oud music\"", "done \"Here it is.\""]);
+    run_on(&phone, &model, &mut on_phone(), "look for oud music").await;
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["type \"oud music\"", "key ENTER", "key ENTER"]
+    );
 }

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use mesa_core::assistant::commands::AssistantCmd;
+use mesa_core::assistant::stroke::Stroke;
 
 use super::open::launch_output_failed;
 use super::PilotPlannerDevice;
@@ -19,6 +20,12 @@ impl PilotPlannerDevice {
             AssistantCmd::Open { target } => return self.open(target).await,
             AssistantCmd::Intent { action, data } => {
                 return self.intent(action, data.as_deref()).await;
+            }
+            AssistantCmd::Clock(clock) => {
+                return match self.start(clock.action(), Some(&clock.address())).await {
+                    Ok(()) => ExecOutcome::Executed,
+                    Err(err) => ExecOutcome::Failed(err),
+                };
             }
             AssistantCmd::Wait { ms } => {
                 let time = Duration::from_millis(u64::from((*ms).min(10_000)));
@@ -45,6 +52,11 @@ impl PilotPlannerDevice {
             }
             _ => {}
         }
+        if self.display.is_none() {
+            if let Some((x, y)) = self.first_touch(&cmd) {
+                self.pilot.uncover(x, y).await;
+            }
+        }
         if let Some(hands) = self.pilot.hands_on(self.display) {
             match self.touch(&hands, &cmd).await {
                 Some(Ok(())) => return ExecOutcome::Executed,
@@ -58,12 +70,22 @@ impl PilotPlannerDevice {
         self.touch_through_shell(&cmd).await
     }
 
+    /// Where a finger comes down first, if this command has one.
+    fn first_touch(&self, cmd: &AssistantCmd) -> Option<(i32, i32)> {
+        match cmd {
+            AssistantCmd::Tap { x, y } | AssistantCmd::DoubleTap { x, y } => Some((*x, *y)),
+            AssistantCmd::Stroke(stroke) => self.path(stroke).first().copied(),
+            _ => self.drag(cmd).map(|drag| drag.from),
+        }
+    }
+
     /// Do it directly. `None` when these hands do not know the command.
     async fn touch(&self, hands: &Hands<'_>, cmd: &AssistantCmd) -> Option<Result<(), HandsError>> {
         let display = self.display;
         Some(match cmd {
             AssistantCmd::Tap { x, y } => hands.tap(*x, *y, display).await,
             AssistantCmd::DoubleTap { x, y } => hands.double_tap(*x, *y, display).await,
+            AssistantCmd::Stroke(stroke) => hands.trace(&self.path(stroke), display).await,
             AssistantCmd::TypeText { text } => hands.set_text(text, display).await,
             AssistantCmd::PressKey { key } => {
                 hands.key(input::key_code_for_name(key)?, display).await
@@ -83,6 +105,12 @@ impl PilotPlannerDevice {
             AssistantCmd::DoubleTap { x, y } => {
                 let tap = input::tap_command(*x, *y, display);
                 Ok(vec![format!("{tap}; {tap}")])
+            }
+            AssistantCmd::Stroke(stroke) => {
+                let command = input::draw_stroke_command(&self.path(stroke), display);
+                command
+                    .map(|command| vec![command])
+                    .ok_or_else(|| "a stroke needs points".to_owned())
             }
             AssistantCmd::TypeText { text } => {
                 input::type_text_commands(text, None, None, display, &[])
@@ -124,6 +152,20 @@ impl PilotPlannerDevice {
         Ok(())
     }
 
+    /// Where the finger goes for a stroke, inside the screen.
+    fn path(&self, stroke: &Stroke) -> Vec<(i32, i32)> {
+        let size = self.size();
+        let path = stroke.path().into_iter();
+        path.map(|point| inside(point, size, 0.0)).collect()
+    }
+
+    fn size(&self) -> Option<(i32, i32)> {
+        *self
+            .size
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Every command that moves a finger, as one drag inside the screen.
     fn drag(&self, cmd: &AssistantCmd) -> Option<Drag> {
         // A scroll that starts at the edge would be taken as "back", "home" or "open
@@ -145,10 +187,7 @@ impl PilotPlannerDevice {
             AssistantCmd::Scroll { x, y, dx, dy } => ((x, y), (x - dx, y - dy), SCROLL_MS),
             _ => return None,
         };
-        let size = *self
-            .size
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let size = self.size();
         Some(Drag {
             from: inside(from, size, margin),
             to: inside(to, size, margin),

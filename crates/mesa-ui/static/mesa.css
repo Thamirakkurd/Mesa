@@ -7320,6 +7320,16 @@ button:not(.kit-row):not(.tab):active {
   color: var(--emphasis);
 }
 
+.assistant-lesson {
+  font: 600 21px/1.4 var(--font-serif);
+  color: var(--emphasis);
+}
+
+.kit-row > .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
 .assistant-hearing .btn {
   min-height: 48px;
   white-space: normal;

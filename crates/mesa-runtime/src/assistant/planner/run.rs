@@ -3,15 +3,17 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use mesa_core::assistant::{compact, memory, ActionEdge, ElementNode};
+use mesa_core::assistant::commands::AssistantCmd;
+use mesa_core::assistant::{clock, compact, memory, ActionEdge, ElementNode};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 
 use super::ahead::on_phone_prompt;
 use super::annotate::som_overlay_items;
-use super::batch::{Batch, TurnResult};
+use super::batch::{Batch, TurnResult, DREW};
 use super::prompt::{
-    asks_for_visual, build_structured_prompt, describe_screen, looks_like_image_rejection,
+    asks_for_visual, asks_to_draw, build_structured_prompt, describe_screen,
+    looks_like_image_rejection,
 };
 use super::reply::Reader;
 use super::{
@@ -21,10 +23,21 @@ use super::{
 use crate::assistant::frame_ring::ScreenFrame;
 use crate::assistant::screen::Observation;
 
+/// After this many replies that did not work out, the model may think longer.
+const TROUBLES: u32 = 2;
+/// Most earlier steps told to the model.
+const MAX_STEPS_TOLD: usize = 30;
+/// The same as [`WALL_CAP`] for a drawing, which nobody expects at once.
+const DRAWING_CAP: Duration = Duration::from_secs(420);
 /// How long an app that lists nothing yet may take.
 const CONTENT_TIMEOUT: Duration = Duration::from_millis(2500);
 /// Pause between two looks while waiting for it.
 const CONTENT_PAUSE: Duration = Duration::from_millis(100);
+
+/// What the session puts between a new wish and the one it interrupts.
+pub const REPLACES: &str = "\nThis replaces the earlier wish: ";
+/// What is remembered about a task that did not get to its end.
+const NOT_FINISHED: &str = "Not finished.";
 
 /// Run one task: one or more model turns, until it is done or needs the user.
 ///
@@ -45,6 +58,17 @@ pub async fn run_planner(
     let Some(task) = ctx.task.map(str::trim).filter(|task| !task.is_empty()) else {
         return RunOutcome::Listening(finish(status, "Listening"));
     };
+    // What it interrupts is over. Mixed into the new wish, "delete that alarm" kept a timer
+    // from being set at once.
+    let (task, replaced) = match task.split_once(REPLACES) {
+        Some((task, earlier)) if state.on_phone() => (task.trim(), Some(earlier.trim())),
+        _ => (task, None),
+    };
+    if let Some(earlier) = replaced {
+        state.record_exchange(earlier, NOT_FINISHED);
+    }
+    let meant = state.spelled_out(task);
+    let task = meant.as_deref().unwrap_or(task);
     let mut run = Run {
         task: task.to_owned(),
         goal: memory::normalize_goal_template(task),
@@ -52,7 +76,10 @@ pub async fn run_planner(
         actions: Vec::new(),
         feedback: String::new(),
         replayed: HashSet::new(),
+        problem: String::new(),
+        restarted: false,
         questions: 0,
+        troubles: 0,
         looking: Duration::ZERO,
         page: String::new(),
         replies: HashMap::new(),
@@ -73,6 +100,10 @@ pub async fn run_planner(
     log::info!("assistant: task took {}", state.timing);
     if matches!(end, End::Done) {
         run.remember(state).await;
+    }
+    if matches!(end, End::Stopped(_) | End::Error(_)) {
+        // "Now turn it off" is about this task, however it ended.
+        state.record_exchange(&run.task, NOT_FINISHED);
     }
     match end {
         End::Done => RunOutcome::Listening(finish(status, "Done")),
@@ -116,7 +147,9 @@ async fn wait_for_content(
         CONTENT_TIMEOUT
     };
     // Without anything open there is nothing to wait for.
-    while (opened || activity != OWN_SHEET)
+    // Mesa's sheet stays on top while an app opens, unless the user brought it back.
+    let opening = opened && !state.left;
+    while (opening || activity != OWN_SHEET)
         && state.blank_app.as_ref() != Some(&activity)
         && began.elapsed() < timeout
         && !ctx.cancel.is_cancelled()
@@ -132,6 +165,29 @@ async fn wait_for_content(
         state.blank_app = Some(activity.clone());
     }
     (activity, Vec::new())
+}
+
+/// Apps show hints such as "New: swipe down to change the font size" in a bubble, and
+/// until it is gone nothing else can be read or pressed. Nobody asked for it: close it.
+async fn close_tip(
+    ctx: &PlannerContext<'_>,
+    activity: String,
+    elements: Vec<ElementNode>,
+) -> (String, Vec<ElementNode>) {
+    if ctx.mode != AssistantMode::Act || !ctx.device.shows_tip() {
+        return (activity, elements);
+    }
+    log::info!("assistant: closing a hint that covers the page");
+    let seq = ctx.device.frame_seq();
+    let key = "BACK".to_owned();
+    ctx.device.execute(AssistantCmd::PressKey { key }).await;
+    ctx.device.wait_screen_change(seq).await;
+    let (now, page) = ctx.device.read_activity_and_elements().await;
+    if page.is_empty() {
+        (activity, elements)
+    } else {
+        (now, page)
+    }
 }
 
 /// The number in "tap 7", "number seven" or just "7".
@@ -183,8 +239,14 @@ struct Run {
     feedback: String,
     /// Learned steps already used, so none runs twice in a task.
     replayed: HashSet<String>,
+    /// What went wrong last.
+    problem: String,
+    /// The model had to start again.
+    restarted: bool,
     /// How often the model was asked.
     questions: u32,
+    /// How many of its replies did not work out.
+    troubles: u32,
     /// Time spent reading the screen.
     looking: Duration,
     /// The page of the newest question.
@@ -220,11 +282,19 @@ impl Run {
         state: &mut PlannerState,
         on_event: &mut (dyn FnMut(PlannerEvent) + Send),
     ) -> End {
+        if let Some(step) = state.take_early(&self.task) {
+            self.actions.push(format!("Ran {step}."));
+            if compact::was_everything(&self.task, &step) {
+                state.record_exchange(&self.task, &step);
+                return End::Done;
+            }
+        }
         for turn in 1..=max_turns(ctx.mode) {
             if ctx.cancel.is_cancelled() {
                 return End::Paused;
             }
-            if self.started.elapsed() > WALL_CAP {
+            let drawing = self.actions.iter().any(|step| step == DREW);
+            if self.started.elapsed() > if drawing { DRAWING_CAP } else { WALL_CAP } {
                 return End::Stopped("wall-clock limit reached".to_owned());
             }
             if let Turn::End(end) = self.turn(turn, ctx, state, on_event).await {
@@ -251,11 +321,12 @@ impl Run {
         // Questions about the screen can start from a ready picture alone.
         let image_only = route.direct
             && !route.local
+            && !route.sparing
             && ctx.mode == AssistantMode::Guide
             && !state.show_numbers
             && ready.is_some();
         // A cloud vision model always gets a picture, so fetch it alongside.
-        let eager = route.direct && !route.local;
+        let eager = route.direct && !route.local && !route.sparing;
         let controls = async {
             if image_only {
                 (String::new(), Vec::new())
@@ -278,13 +349,23 @@ impl Run {
                 .is_some_and(|step| step.starts_with("Ran open"));
             wait_for_content(ctx, state, activity, opened).await
         } else {
-            (activity, elements)
+            close_tip(ctx, activity, elements).await
         };
         self.looking += began.elapsed();
         if ctx.cancel.is_cancelled() {
             return Turn::End(End::Paused);
         }
         let own_sheet = activity == OWN_SHEET;
+        // "Back" and "home" may lead here too.
+        let by_key = self
+            .actions
+            .last()
+            .is_some_and(|step| step.starts_with("Ran key"));
+        if own_sheet && state.left && !by_key {
+            let reason = "You came back to Mesa, so I stopped.".to_owned();
+            return Turn::End(End::Stopped(reason));
+        }
+        state.left |= !own_sheet && !activity.is_empty();
         state.see(&activity, elements);
         let (width, height) = ctx.size();
         if let Some(end) = self.direct(turn, ctx, state, on_event).await {
@@ -447,7 +528,10 @@ impl Run {
             return None;
         }
         let pressed = self.actions.last().and_then(|step| {
-            let label = step.strip_prefix("Ran tap \"")?.strip_suffix("\".")?;
+            let label = step
+                .strip_prefix("Ran tap \"")
+                .or_else(|| step.strip_prefix("Ran play video \""))?
+                .strip_suffix("\".")?;
             (!self.feedback.contains("did not change")).then_some(label)
         });
         let page = state.compact(ctx);
@@ -562,15 +646,27 @@ impl Run {
             screen.push_str(description);
             screen.push('\n');
         }
-        build_structured_prompt(
-            ctx,
-            turn,
-            &screen,
-            vision,
-            &self.feedback,
-            std::slice::from_ref(&self.task),
-            state.history(),
-        )
+        // Without its own earlier steps, a model starts over again and again.
+        let feedback = match self.done_so_far().as_str() {
+            "" => self.feedback.clone(),
+            done => format!(
+                "Steps you already did for this task: {}\n{}",
+                done.trim_start_matches("Done: "),
+                self.feedback
+            ),
+        };
+        PlannerPrompt {
+            careful: self.troubles >= TROUBLES || asks_to_draw(&self.task),
+            ..build_structured_prompt(
+                ctx,
+                turn,
+                &screen,
+                vision,
+                &feedback,
+                std::slice::from_ref(&self.task),
+                state.history(),
+            )
+        }
     }
 
     fn done_so_far(&self) -> String {
@@ -582,6 +678,8 @@ impl Run {
             .iter()
             .map(|step| step.trim_start_matches("Ran ").trim_end_matches('.'))
             .collect();
+        // The newest steps say most about a long task.
+        let steps = &steps[steps.len().saturating_sub(MAX_STEPS_TOLD)..];
         format!("Done: {}.", steps.join(", "))
     }
 
@@ -598,6 +696,7 @@ impl Run {
     ) -> Answer {
         let (tx, mut lines) = mpsc::unbounded_channel();
         let mut batch = Batch::for_task(&self.task);
+        batch.before.clone_from(&self.actions);
         let read = async move {
             let mut reader = Reader::new(tx);
             let result = {
@@ -663,6 +762,13 @@ impl Run {
                     "Reply interrupted after an action. Check the screen before retrying. ({err})"
                 )));
             }
+            // Android stops the engine when other apps need its memory. Nothing was done
+            // yet, so it can start again and be asked once more.
+            Err(err) if err.contains(crate::local_llm::STOPPED) && !self.restarted => {
+                log::warn!("assistant: the model was stopped, asking it again");
+                self.restarted = true;
+                return Turn::Next;
+            }
             Err(err) => return Turn::End(End::Error(format!("model error: {err}"))),
         };
         // No command at all means a plain answer: show it and stop here instead
@@ -702,22 +808,31 @@ impl Run {
             TurnResult::Continue { completed, issues } => {
                 if let ([step], [_]) = (&batch.lines[..], &completed[..]) {
                     if self.questions == 1 && compact::was_everything(&self.task, step) {
+                        // Nothing on the screen shows that it is set.
+                        if let Some(clock) = clock::of_step(step) {
+                            on_event(PlannerEvent::Done(clock.done()));
+                        }
                         state.record_exchange(&self.task, &completed[0]);
                         return Turn::End(End::Done);
                     }
                 }
+                if let ([step], Some(problem)) = (&batch.lines[..], not_installed(&issues)) {
+                    // Nothing else can open it, and looking for its name would only lead
+                    // somewhere else.
+                    if self.actions.is_empty() && compact::was_everything(&self.task, step) {
+                        on_event(PlannerEvent::Done(problem.to_owned()));
+                        state.record_exchange(&self.task, problem);
+                        return Turn::End(End::Done);
+                    }
+                }
+                if !issues.trim().is_empty() {
+                    issues.trim().clone_into(&mut self.problem);
+                }
                 if let Some(stuck) = self.repeated(state, &batch.lines) {
                     return Turn::End(stuck);
                 }
-                if !completed.is_empty() {
-                    if !state.on_phone() {
-                        self.feedback.push_str(&format!(
-                            "Completed in previous turn: {}\n",
-                            completed.join(" ")
-                        ));
-                    }
-                    self.actions.extend(completed);
-                }
+                self.actions.extend(completed);
+                self.troubles += u32::from(!issues.trim().is_empty());
                 self.feedback.push_str(&issues);
                 Turn::Next
             }
@@ -739,12 +854,14 @@ impl Run {
         let identical = state.streak + 1;
         if identical >= STREAK_STOP {
             let reason = match self.done_so_far().as_str() {
-                "" => "Stuck repeating the same action.".to_owned(),
+                "" if self.problem.is_empty() => "Stuck repeating the same action.".to_owned(),
+                "" => format!("It did not work. {}", self.problem),
                 done => format!("Stuck, not finished. {done}"),
             };
             return Some(End::Stopped(reason));
         }
         if identical >= STREAK_WARN {
+            self.troubles += 1;
             self.feedback
                 .push_str("You repeated the same action; try a different approach.\n");
         }
@@ -768,6 +885,12 @@ struct Answer {
     result: TurnResult,
     /// The reply as plain words, or why it broke off.
     reply: Result<String, String>,
+}
+
+/// "App 'Facebook' is not installed.", if that is what went wrong.
+fn not_installed(issues: &str) -> Option<&str> {
+    let (_, reason) = issues.trim().split_once(" failed: ")?;
+    (reason.starts_with("App '") && reason.ends_with("is not installed.")).then_some(reason)
 }
 
 fn denied() -> End {

@@ -47,6 +47,8 @@ fn test_report_prefers_cpu_when_cpu_is_faster_than_npu() {
 fn a_pause_inside_a_sentence_gets_more_time_than_an_explicit_control() {
     assert!(trailing_ms("Go back.") < trailing_ms("Go back to"));
     assert!(trailing_ms("Search for") > trailing_ms("Search for cats"));
+    // "Draw a picture of", a breath, "a cat" was cut in two.
+    assert!(trailing_ms("Draw a picture of") > 1000);
     assert_eq!(trailing_ms("Stop!"), 220);
 }
 
@@ -57,6 +59,7 @@ async fn frames_round_trip_for_all_protocol_kinds_over_unix_stream() {
     let cases = [
         (b'H', "12345"),
         (b'R', "qnn"),
+        (b'V', "1 200 160"),
         (b'P', "open you"),
         (b'F', "open youtube"),
         (b'B', "3650 142"),
@@ -122,6 +125,7 @@ async fn in_progress_utterance_is_flushed_and_discarded_before_reuse() {
         // Expect end marker (count = 0), then emit a partial and final.
         let count = peer.read_u32_le().await.expect("end marker");
         assert_eq!(count, 0);
+        write_frame(&mut peer, b'V', "1 400 300").await;
         write_frame(&mut peer, b'P', "partial").await;
         write_frame(&mut peer, b'F', "discard me").await;
         peer
@@ -216,9 +220,9 @@ async fn endpoint_captures_quiet_speech_and_endpoints_cleanly() {
         .unwrap();
     assert!(!ended);
     assert!(!sink.is_empty());
-    // 520 ms (26 frames of 20 ms) of silence finishes the utterance.
+    // 600 ms (30 frames of 20 ms) of silence finish the utterance.
     let mut ended = false;
-    for _ in 0..26 {
+    for _ in 0..30 {
         ended = endpoint
             .push(
                 &mut sink,
@@ -232,4 +236,197 @@ async fn endpoint_captures_quiet_speech_and_endpoints_cleanly() {
             .unwrap();
     }
     assert!(ended);
+}
+
+/// 20 ms of a tone, as loud as a television in the room.
+fn loud() -> Frame {
+    let sample = |i: usize| (((i as f32) * 0.4).sin() * 3000.0) as i16;
+    Frame {
+        pcm: (0..320).flat_map(|i| sample(i).to_le_bytes()).collect(),
+        protected: false,
+    }
+}
+
+#[tokio::test]
+async fn loud_noise_is_forgotten_and_a_voice_after_it_is_not_cut() {
+    let mut endpoint = Endpoint::default();
+    let mut sink = Vec::new();
+    for _ in 0..20 {
+        assert!(!endpoint.push(&mut sink, loud(), "").await.unwrap());
+    }
+    endpoint.heard = Heard::parse("0 820 0").unwrap();
+    assert!(endpoint.push(&mut sink, loud(), "").await.unwrap());
+    assert!(sink.ends_with(&FORGET.to_le_bytes()));
+    assert_eq!(endpoint.sent, 0);
+
+    // The first sounds of the next utterance are sent again.
+    sink.clear();
+    assert!(!endpoint.push(&mut sink, loud(), "").await.unwrap());
+    assert_eq!(sink.len(), PRE_ROLL_FRAMES * (4 + 640));
+}
+
+/// With music in the room, loudness alone never ended an utterance.
+#[tokio::test]
+async fn an_utterance_ends_when_the_voice_does_even_in_noise() {
+    let mut endpoint = Endpoint::default();
+    let mut sink = Vec::new();
+    assert!(!endpoint.push(&mut sink, loud(), "").await.unwrap());
+    let mut frames = 0;
+    loop {
+        frames += 1;
+        assert!(frames < 100, "it has to end");
+        let total = endpoint.sent / BYTES_PER_MS;
+        endpoint.heard = Heard {
+            voice: frames <= 30,
+            total,
+            spoken: total.min(600),
+        };
+        if endpoint.push(&mut sink, loud(), "").await.unwrap() {
+            break;
+        }
+    }
+    assert_eq!(frames, 30 + 30, "600 ms after the last word");
+    assert!(sink.ends_with(&[0; 4]));
+}
+
+/// While the engine starts, its detector knows nothing yet. Then only loudness counts.
+#[tokio::test]
+async fn words_from_before_the_engine_was_ready_are_kept() {
+    let mut endpoint = Endpoint::default();
+    let mut sink = Vec::new();
+    for _ in 0..150 {
+        assert!(!endpoint.push(&mut sink, loud(), "").await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn only_a_voice_becomes_text() {
+    let (mut engine, mut peer, _err) = pair_engine();
+    let frames = FrameQueue::new();
+    frames.mark_ready();
+    let (output, mut events) = mpsc::channel(16);
+    let cancel = CancellationToken::new();
+    let tx = Reporter {
+        run_id: 1,
+        output,
+        cancel: cancel.clone(),
+        ears: speaker::Ears::default(),
+    };
+    let silent = || Frame {
+        pcm: vec![0; 640],
+        protected: false,
+    };
+    let queue = Arc::clone(&frames);
+    let server = tokio::spawn(async move {
+        for (spoken, text) in [(40, "the the"), (900, "open youtube")] {
+            for frame in (0..10).map(|_| loud()).chain((0..34).map(|_| silent())) {
+                queue.push(frame);
+            }
+            while peer.read_u32_le().await.expect("a length") != 0 {
+                let mut pcm = [0; 640];
+                peer.read_exact(&mut pcm).await.expect("a frame");
+            }
+            write_frame(&mut peer, b'V', &format!("0 1000 {spoken}")).await;
+            write_frame(&mut peer, b'F', text).await;
+        }
+        peer
+    });
+    let mut texts = Vec::new();
+    let listen = live(&mut engine, &frames, &tx, &cancel);
+    let collect = async {
+        while texts.len() < 2 {
+            let Some(Event::Scoped { event, .. }) = events.recv().await else {
+                break;
+            };
+            if let Event::SpeechText { text, done, .. } = *event {
+                assert!(done);
+                texts.push(text);
+            }
+        }
+    };
+    tokio::select! {
+        ended = listen => panic!("it stopped: {:?}", ended.err()),
+        () = collect => {}
+    }
+    assert_eq!(texts, ["", "open youtube"]);
+    server.await.expect("the engine's side");
+}
+
+/// One row of the engine about who is speaking. Everybody has a direction.
+fn row(ms: usize, person: usize) -> String {
+    let numbers = (0..192).map(|i| if i % 5 == person { " 1.0" } else { " 0.05" });
+    format!("{ms}{}", numbers.collect::<String>())
+}
+
+/// "Only my voice": a stranger's words are neither shown nor acted on, the owner's are,
+/// and everybody may say stop.
+#[tokio::test]
+async fn a_stranger_is_not_heard() {
+    let dir = tempfile::tempdir().expect("a folder");
+    std::fs::create_dir_all(packs::speaker_directory(dir.path())).expect("a folder");
+    let mut lessons = speaker::Lessons::default();
+    for text in speaker::LESSONS {
+        lessons.hear(dir.path(), text, Sample::parse(&row(3000, 1)));
+    }
+    let owner = speaker::Voice::load(dir.path()).expect("taught");
+    let ears = Ears::default();
+    ears.set(speaker::Listen::Only(owner));
+
+    let (mut engine, mut peer, _err) = pair_engine();
+    let frames = FrameQueue::new();
+    frames.mark_ready();
+    let (output, mut events) = mpsc::channel(16);
+    let cancel = CancellationToken::new();
+    let tx = Reporter {
+        run_id: 1,
+        output,
+        cancel: cancel.clone(),
+        ears,
+    };
+    let silent = || Frame {
+        pcm: vec![0; 640],
+        protected: false,
+    };
+    let queue = Arc::clone(&frames);
+    let server = tokio::spawn(async move {
+        for (person, words) in [(3, "open maps"), (1, "open youtube"), (3, "stop")] {
+            for frame in (0..10).map(|_| loud()).chain((0..34).map(|_| silent())) {
+                queue.push(frame);
+            }
+            // Words may arrive before the engine knows who says them.
+            let mut pcm = [0; 640];
+            assert_ne!(peer.read_u32_le().await.expect("a length"), 0);
+            peer.read_exact(&mut pcm).await.expect("a frame");
+            write_frame(&mut peer, b'V', "1 1000 900").await;
+            write_frame(&mut peer, b'P', words).await;
+            write_frame(&mut peer, b'S', &row(1000, person)).await;
+            while peer.read_u32_le().await.expect("a length") != 0 {
+                peer.read_exact(&mut pcm).await.expect("a frame");
+            }
+            write_frame(&mut peer, b'V', "0 1600 1500").await;
+            write_frame(&mut peer, b'F', words).await;
+        }
+        peer
+    });
+    let mut texts = Vec::new();
+    let listen = live(&mut engine, &frames, &tx, &cancel);
+    let collect = async {
+        while texts.iter().filter(|(_, done)| *done).count() < 3 {
+            let Some(Event::Scoped { event, .. }) = events.recv().await else {
+                break;
+            };
+            if let Event::SpeechText { text, done, .. } = *event {
+                texts.push((text, done));
+            }
+        }
+    };
+    tokio::select! {
+        ended = listen => panic!("it stopped: {:?}", ended.err()),
+        () = collect => {}
+    }
+    let whole = texts.iter().filter(|(_, done)| *done);
+    let whole: Vec<&str> = whole.map(|(text, _)| text.as_str()).collect();
+    assert_eq!(whole, ["", "open youtube", "stop"]);
+    assert!(!texts.iter().any(|(text, _)| text == "open maps"));
+    server.await.expect("the engine's side");
 }

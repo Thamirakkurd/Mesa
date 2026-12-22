@@ -373,6 +373,8 @@ impl Session {
             | ClientBody::AssistantSendText { .. }
             | ClientBody::AssistantToggleMic
             | ClientBody::TestAssistantNpu { .. }
+            | ClientBody::TeachVoice { .. }
+            | ClientBody::RemoveOlderSpeech
             | ClientBody::AssistantSpeechPack { .. }
             | ClientBody::AssistantConfirmReply { .. }
             | ClientBody::SetAssistantSettings(_)
@@ -488,6 +490,7 @@ impl Session {
             | ClientBody::LocalLlmDelete { .. }
             | ClientBody::LocalLlmRefresh
             | ClientBody::TestLocalSpeed { .. }
+            | ClientBody::PrepareModel { .. }
             | ClientBody::SetLocalTuning(_)) => {
                 self.on_local_llm_command(command).await;
                 Ok(())
@@ -785,8 +788,8 @@ impl Session {
         let models = self
             .remote_models
             .get(&id)
-            .filter(|models| !models.is_empty())
-            .cloned()
+            .filter(|models| !models.ids.is_empty())
+            .map(|models| models.ids.clone())
             .unwrap_or_else(|| catalog_models(&id));
         ProviderInfo {
             catalog_models: models,
@@ -940,7 +943,8 @@ impl Session {
         if let Err(err) = host.persist_provider_key(&provider_id, &key) {
             log::error!("provider key persistence failed: {err}");
         }
-        if provider_id == "opencode" && !key.is_empty() {
+        if !key.is_empty() {
+            // This also tells the user right away when the key is wrong.
             self.refresh_models(provider_id).await;
         }
     }

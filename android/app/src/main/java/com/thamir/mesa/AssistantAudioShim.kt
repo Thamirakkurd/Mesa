@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -27,6 +28,8 @@ object AssistantAudioShim {
     private const val SAMPLE_RATE = 16000
     private const val OUT_RATE = 24000
     private const val CHUNK_MS = 20
+    /** How often to look whether this phone plays something: twice a second. */
+    private const val ECHO_CHECK_CHUNKS = 25
     /** Services send a whole answer at once, far faster than it plays. */
     private const val MAX_PLAYBACK_QUEUE = 4096
 
@@ -78,6 +81,11 @@ object AssistantAudioShim {
             }
         }
         return null
+    }
+
+    /** Without this, a video or a song on this phone is heard as if somebody spoke. */
+    private fun cancelEcho(on: Boolean) = synchronized(recordLock) {
+        echoCanceler?.let { if (it.enabled != on) it.enabled = on }
     }
 
     private fun releaseRecorder() {
@@ -132,11 +140,11 @@ object AssistantAudioShim {
         }
         synchronized(recordLock) {
             record = recorder
-            // Echo cancellation only for full-duplex live sessions; enabling AEC
-            // on non-duplex ASR attenuates normal room speech on several OEMs.
-            if (duplex && AcousticEchoCanceler.isAvailable()) {
+            // It weakens a normal voice on some phones. Outside of a live conversation
+            // it is therefore only on while the phone itself plays something.
+            if (AcousticEchoCanceler.isAvailable()) {
                 echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
-                    enabled = true
+                    enabled = duplex
                 }
             }
         }
@@ -155,15 +163,20 @@ object AssistantAudioShim {
             return false
         }
         startPlayback()
+        val audio = ctx.getSystemService(AudioManager::class.java)
         val thread = Thread {
             val buffer = ByteArray(chunkBytes)
             var zeroReads = 0
+            var chunks = 0
             try {
                 while (capturing.get()) {
                     val read = recorder.read(buffer, 0, buffer.size)
                     when {
                         read > 0 -> {
                             zeroReads = 0
+                            if (!duplex && chunks++ % ECHO_CHECK_CHUNKS == 0) {
+                                cancelEcho(audio.isMusicActive)
+                            }
                             // Drive the floating orb's live grow/glow animation
                             // directly from the 20 ms PCM16 RMS level (zero JNI cost).
                             appCtx?.let { safeCtx ->

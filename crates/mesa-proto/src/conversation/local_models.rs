@@ -102,8 +102,41 @@ impl LocalModelPreset {
     }
 }
 
-/// Curated lightweight (1-4B) chat models, and the extras for some of them.
+/// Curated chat models of up to about 6 GB, and the extras for some of them.
 pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
+    LocalModelPreset {
+        id: "gemma4-e4b",
+        label: "Gemma 4 E4B Q4_K_M (smart assistant)",
+        note: "Assistant test: 106 of 115 tasks. Large, so it needs plenty of free memory.",
+        repo: "unsloth/gemma-4-E4B-it-GGUF",
+        revision: "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
+        file: "gemma-4-E4B-it-Q4_K_M.gguf",
+        sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
+        approx_size_mb: 4977,
+        extra_for: "",
+    },
+    LocalModelPreset {
+        id: "nemotron35-e4b",
+        label: "Nemotron 3.5 Bolt E4B Q4_K_M (smart assistant)",
+        note: "Assistant test: 107 of 115 tasks. The largest file here, best with 16 GB of memory.",
+        repo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB",
+        revision: "f42033d1f1cbbb6c01610ee05d33644e7a611f49",
+        file: "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
+        sha256: "813360d24b7a366bd376f6ad479d4064d33c00568a9ca69eee514832f31f6514",
+        approx_size_mb: 6180,
+        extra_for: "",
+    },
+    LocalModelPreset {
+        id: "qwen35-9b",
+        label: "Qwen3.5 9B Q4_K_M (best thinker)",
+        note: "Assistant test: 106 of 115 tasks. Slower, and best with 16 GB of memory.",
+        repo: "unsloth/Qwen3.5-9B-GGUF",
+        revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
+        file: "Qwen3.5-9B-Q4_K_M.gguf",
+        sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        approx_size_mb: 5680,
+        extra_for: "",
+    },
     LocalModelPreset {
         id: "lfm3-1.7b",
         label: "LFM3 1.7B Q4_0 (newest, fast)",
@@ -161,8 +194,8 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
     },
     LocalModelPreset {
         id: "nemotron35-e2b",
-        label: "Nemotron 3.5 Bolt E2B Q4_K_M (best assistant)",
-        note: "Assistant test: 104 of 115 tasks. The largest file here.",
+        label: "Nemotron 3.5 Bolt E2B Q4_K_M (fast assistant)",
+        note: "Assistant test: 104 of 115 tasks.",
         repo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
         revision: "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
         file: "Nemotron-3.5-Bolt-E2B-Q4_K_M.gguf",
@@ -242,7 +275,7 @@ pub const LOCAL_MODEL_PRESETS: &[LocalModelPreset] = &[
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LocalProcessor {
-    /// The fastest one that was measured, otherwise the GPU.
+    /// The fastest one that was measured, otherwise the first one that works.
     #[default]
     Auto,
     Npu,

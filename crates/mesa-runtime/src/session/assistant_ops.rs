@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::assistant::control::{Playback, Task};
+use crate::assistant::control::{Part, Playback, Sentence, Task};
 use crate::assistant::frame_ring::FrameRing;
 use crate::assistant::voice::VoiceCapture;
 use crate::assistant::{ASSISTANT_TASK_CAPACITY, MAX_RECENT_TRANSCRIPT};
@@ -206,6 +206,8 @@ pub struct AssistantActor {
     pub voice_continuous: bool,
     pub speech: Option<crate::assistant::speech::Microphone>,
     pub speech_pool: crate::assistant::speech::SpeechPool,
+    /// The owner is teaching Mesa a voice.
+    pub lessons: Option<crate::assistant::speech::speaker::Lessons>,
     pub speech_test: Option<crate::assistant::speech::SpeechTest>,
     pub speech_report: String,
     /// Defaults to `true` (CPU Nemotron) so startup never stalls on QNN HTP;
@@ -213,6 +215,10 @@ pub struct AssistantActor {
     pub npu_paused: bool,
     pub speech_busy: bool,
     pub speech_note: String,
+    /// Which commands of the sentence that is being spoken are already on their way.
+    pub flow: mesa_core::assistant::flow::Flow,
+    /// That sentence, once its first command is on its way.
+    pub sentence: Option<Sentence>,
     /// Android TTS is currently speaking a Planner reply; continuous listening
     /// waits for `tts_done` (or timeout) so the mic never hears itself.
     pub tts_speaking: bool,
@@ -246,11 +252,14 @@ impl Default for AssistantActor {
             voice_continuous: false,
             speech: None,
             speech_pool: crate::assistant::speech::SpeechPool::default(),
+            lessons: None,
             speech_test: None,
             speech_report: String::new(),
             npu_paused: true,
             speech_busy: false,
             speech_note: String::new(),
+            flow: mesa_core::assistant::flow::Flow::default(),
+            sentence: None,
             tts_speaking: false,
             capture: None,
             workflows: Vec::new(),
@@ -326,8 +335,32 @@ impl AssistantActor {
         Some(rx)
     }
 
+    /// Whether a run waits for its next task, with none in hand and none in line.
+    pub fn is_idle(&self) -> bool {
+        use AssistantLifecycleState::{Listening, Ready};
+        let waits = |run: &AssistantRun| {
+            let queued = |tx: &mpsc::Sender<Task>| tx.capacity() < tx.max_capacity();
+            !*run.playback.paused.borrow() && !run.task_tx.as_ref().is_some_and(queued)
+        };
+        matches!(self.state, Ready | Listening)
+            && self.pending_confirm.is_none()
+            && self.active_run.as_ref().is_some_and(waits)
+    }
+
+    /// Whether the run has nobody left to do its tasks.
+    pub fn is_deserted(&self) -> bool {
+        let run = self.active_run.as_ref();
+        run.and_then(|run| run.task_tx.as_ref())
+            .is_some_and(mpsc::Sender::is_closed)
+    }
+
     /// Queue one task onto the active run's bounded task channel.
     pub fn enqueue_task(&self, text: String) -> Result<(), &'static str> {
+        self.enqueue(text, None)
+    }
+
+    /// Queue one task, or one command out of a longer sentence.
+    pub fn enqueue(&self, text: String, part: Option<Part>) -> Result<(), &'static str> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err("Task text is empty");
@@ -338,15 +371,17 @@ impl AssistantActor {
         let Some(tx) = run.task_tx.as_ref() else {
             return Err("Assistant task queue is unavailable");
         };
-        tx.try_send(run.playback.queued(trimmed.to_owned()))
-            .map_err(|err| match err {
-                mpsc::error::TrySendError::Full(_) => {
-                    "Task queue is full; wait for the current task to finish"
-                }
-                mpsc::error::TrySendError::Closed(_) => {
-                    "Assistant worker is no longer accepting tasks"
-                }
-            })
+        let text = trimmed.to_owned();
+        let task = match part {
+            Some(part) => run.playback.part(text, part),
+            None => run.playback.queued(text),
+        };
+        tx.try_send(task).map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => {
+                "Task queue is full; wait for the current task to finish"
+            }
+            mpsc::error::TrySendError::Closed(_) => "Assistant worker is no longer accepting tasks",
+        })
     }
 
     /// Authoritative state transition updating both lifecycle enum and wire status.

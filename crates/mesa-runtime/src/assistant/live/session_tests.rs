@@ -225,11 +225,22 @@ async fn a_service_that_is_gone_ends_with_its_reason() {
         next(&mut server).await;
         say(
             &mut server,
-            json!({"event_type": "error", "error": {"code": "x", "message": "out of quota"}}),
+            json!({"event_type": "error", "error": {"code": "unavailable", "message": "busy"}}),
         )
         .await;
         server.close(None).await.unwrap();
     }
-    let ended = LiveUpdate::Ended(Some("out of quota".to_owned()));
+    let ended = LiveUpdate::Ended(Some("busy".to_owned()));
+    host.until(|update| *update == ended).await;
+}
+
+#[tokio::test]
+async fn a_refused_key_ends_at_the_first_connection() {
+    let (listener, host, _session) = start(None).await;
+    let mut server = accept(&listener).await;
+    next(&mut server).await;
+    let error = json!({"code": "invalid_request", "message": "API key not valid."});
+    say(&mut server, json!({"event_type": "error", "error": error})).await;
+    let ended = LiveUpdate::Ended(Some("Gemini: API key not valid.".to_owned()));
     host.until(|update| *update == ended).await;
 }

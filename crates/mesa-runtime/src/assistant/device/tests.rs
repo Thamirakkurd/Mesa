@@ -27,13 +27,15 @@ impl RishRunner for RecordingRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
             self.calls.lock().expect("calls").push(cmd.to_owned());
-            let stdout: Vec<u8> = if cmd == "pm list packages" {
-                b"package:com.google.android.youtube\n\
-                  package:com.spotify.music\n\
-                  package:com.facebook.katana\n\
-                  package:com.facebook.orca\n\
-                  package:com.twitter.android\n\
-                  package:com.zhiliaoapp.musically\n"
+            let stdout: Vec<u8> = if cmd == apps::LIST_APPS_COMMAND {
+                b"6 activities found:\n\
+                  priority=0 preferredOrder=0 match=0x108000 isDefault=true\n\
+                  com.google.android.youtube/.app.honeycomb.Shell$HomeActivity\n\
+                  com.spotify.music/.MainActivity\n\
+                  com.facebook.katana/.LoginActivity\n\
+                  com.facebook.orca/.auth.StartScreenActivity\n\
+                  com.twitter.android/.StartActivity\n\
+                  com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity\n"
                     .to_vec()
             } else if cmd.contains("am start") {
                 for pkg in [
@@ -80,6 +82,34 @@ fn rig() -> (PilotPlannerDevice, Arc<RecordingRunner>, TempDir) {
     (PilotPlannerDevice::new(pilot), runner, dir)
 }
 
+/// The floating button caught a tap on "AM", and the alarm rang in the evening.
+#[tokio::test]
+async fn mesas_own_button_moves_away_before_a_touch() {
+    let (device, runner, _dir) = rig();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (seen, pilot) = (asked.clone(), Arc::downgrade(&device.pilot));
+    let sink = move |kind: &str, _: &str| {
+        if kind == "assistant_dock_aside" {
+            seen.lock().expect("seen").push(runner.calls().len());
+            if let Some(pilot) = pilot.upgrade() {
+                pilot.dock_moved("0\t200\t100\t300");
+            }
+        }
+    };
+    device.pilot.set_host_request_sink(Some(Arc::new(sink)));
+    device.pilot.dock_moved("600\t200\t700\t300");
+    let tap = |x| AssistantCmd::Tap { x, y: 250 };
+    device.execute(tap(500)).await;
+    assert!(
+        asked.lock().expect("asked").is_empty(),
+        "nothing in the way"
+    );
+    device.execute(tap(650)).await;
+    assert_eq!(asked.lock().expect("asked").len(), 1);
+    device.execute(tap(650)).await;
+    assert_eq!(asked.lock().expect("asked").len(), 1, "it is gone");
+}
+
 #[tokio::test]
 async fn act_mode_resolves_youtube_and_launches_it() {
     let (device, runner, _dir) = rig();
@@ -108,7 +138,7 @@ async fn act_mode_resolves_youtube_and_launches_it() {
 #[tokio::test]
 async fn unknown_app_lists_packages_and_reports_when_missing() {
     let (device, runner, _dir) = rig();
-    // Installed: matched through `pm list packages`.
+    // Installed: matched by its package.
     device
         .execute(AssistantCmd::Open {
             target: "Spotify".to_owned(),
@@ -218,6 +248,7 @@ fn element(class_name: &str, text: &str) -> UiElement {
         selected: false,
         focused: false,
         password: false,
+        shows_hint: false,
         bounds: (0, 0, 100, 100),
     }
 }

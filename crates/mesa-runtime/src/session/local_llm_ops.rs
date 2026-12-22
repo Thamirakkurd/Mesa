@@ -18,6 +18,15 @@ use crate::local_llm::{
 };
 
 const DISPLAY_NAME: &str = "Local GGUF (llama.cpp)";
+/// How long an unused model stays loaded once the user has left Mesa.
+const IDLE_MINUTES_AWAY: u64 = 2;
+
+/// A model that is being loaded before anyone asked it something.
+pub(super) struct Preparation {
+    request: EnsureRequest,
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
 
 /// News from a running speed test.
 pub(crate) enum SpeedTestEvent {
@@ -61,7 +70,61 @@ impl Session {
             ClientBody::LocalLlmDelete { name } => self.delete_local_model(&name).await,
             ClientBody::SetLocalTuning(tuning) => self.set_local_tuning(tuning).await,
             ClientBody::TestLocalSpeed { cancel } => self.test_local_speed(cancel).await,
+            ClientBody::PrepareModel { model_id, maybe } => {
+                self.prepare_local_model(&model_id, maybe);
+            }
             _ => {}
+        }
+    }
+
+    /// Load a model before the first message needs it. Someone who is waiting for an
+    /// answer or a measurement goes first.
+    fn prepare_local_model(&mut self, model_id: &str, maybe: bool) {
+        if self.local_speed_test.is_some() || self.is_local_llm_busy() {
+            return;
+        }
+        let Some(file) = self.resolve_local_model(model_id) else {
+            return;
+        };
+        let Some(engine) = self.local_llm_ensure(file) else {
+            return;
+        };
+        if maybe && !local_llm::fits_beside_other_apps(&engine.request.path) {
+            return;
+        }
+        self.prepare_engine(engine);
+    }
+
+    /// Load the model of `engine` in the background, unless that is happening already.
+    pub(super) fn prepare_engine(&mut self, engine: LocalLlmEnsure) {
+        self.drop_other_preparation(&engine.request);
+        let loading = |work: &Preparation| !work.task.is_finished();
+        if self.local_prepare.as_ref().is_some_and(loading) {
+            return;
+        }
+        let request = engine.request.clone();
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let tx = self.aux_tx.clone();
+        let task = tokio::spawn(async move {
+            if engine.prepare(&stop).await {
+                let _ = tx.send(AuxEvent::LocalLlmUpdated {
+                    progress: 100,
+                    message: engine.service.load_note(),
+                });
+            }
+        });
+        self.local_prepare = Some(Preparation {
+            request,
+            cancel,
+            task,
+        });
+    }
+
+    /// Stop loading a model that is no longer the one the user wants.
+    pub(super) fn drop_other_preparation(&mut self, wanted: &EnsureRequest) {
+        if let Some(work) = self.local_prepare.take_if(|work| work.request != *wanted) {
+            work.cancel.cancel();
         }
     }
 
@@ -187,8 +250,13 @@ impl Session {
         let settings = self.local_llm_settings.clone().normalized();
         let plan = settings.plan(&model_file, &installed);
         let tuning = settings.tuning;
+        let service = self.shared.local_llm();
+        let measured = |speed: &&LocalSpeed| speed.model == model_file && speed.works();
+        for speed in settings.speeds.iter().filter(measured) {
+            service.remember_check(&model_file, speed.processor, true);
+        }
         Some(LocalLlmEnsure {
-            service: self.shared.local_llm(),
+            service,
             preempt: false,
             request: EnsureRequest {
                 path: folder.join(&model_file),
@@ -241,7 +309,14 @@ impl Session {
             service.touch();
             return;
         }
-        let idle_minutes = u64::from(self.local_llm_settings.tuning.idle_minutes);
+        let chosen = u64::from(self.local_llm_settings.tuning.idle_minutes);
+        // Behind other apps, a model that nobody uses only takes their memory.
+        let away = !self.shared.host_status().ui_foreground;
+        let idle_minutes = if away {
+            chosen.min(IDLE_MINUTES_AWAY)
+        } else {
+            chosen
+        };
         if !local_llm::should_idle_stop(service.last_used_ms(), now_ms(), idle_minutes) {
             return;
         }
@@ -256,7 +331,7 @@ impl Session {
         });
     }
 
-    fn is_local_llm_busy(&self) -> bool {
+    pub(super) fn is_local_llm_busy(&self) -> bool {
         self.assistant.is_running()
             || self
                 .gens

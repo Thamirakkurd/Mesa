@@ -4,15 +4,20 @@
 //! bindings, so it can be unit-tested on the host and shared by the daemon,
 //! the UI and the live voice backends.
 
+pub mod aim;
+pub mod clock;
 pub mod commands;
 pub mod compact;
 pub mod draw;
+pub mod flow;
 pub mod intents;
 pub mod memory;
 pub mod safety;
 pub mod som;
+pub mod stroke;
 pub mod workflow;
 
+pub use aim::aim;
 pub use commands::{parse_command_line, AssistantCmd, CoordSpace};
 pub use draw::{DrawAnchor, DrawBudget, DrawCmd, DrawKind};
 pub use intents::{resolve_open_intent, validate_intent, ResolvedIntent};

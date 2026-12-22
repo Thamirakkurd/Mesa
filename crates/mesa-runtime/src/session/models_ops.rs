@@ -3,21 +3,92 @@
 //! Network work runs in a spawned task; only the parsed, non-secret id list is
 //! returned to the actor through [`AuxEvent`].
 
+use std::collections::HashMap;
+
+use mesa_core::now_ms;
 use mesa_proto::DaemonBody;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
-use crate::config::MAX_CUSTOM_MODELS;
 use crate::conv_writer::ConvCmd;
 use crate::generation::build_client;
-use crate::provider::{opencode_base, opencode_session_uuid};
+use crate::provider::{current_model, opencode_base, opencode_session_uuid};
 
 /// Upper bound on model ids kept from one refresh response.
 const MAX_MODELS: usize = 200;
+/// Providers add and end models all the time, so look once a day.
+const FRESH_MS: u64 = 24 * 60 * 60 * 1000;
+/// Pause after a failed look, for example without a network.
+const RETRY_MS: u64 = 60 * 60 * 1000;
+/// Where the lists are kept between starts.
+const MODELS_META_KEY: &str = "provider_models";
+
+/// What a provider offered when it was asked last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct RemoteModels {
+    pub ids: Vec<String>,
+    /// When it answered.
+    at_ms: u64,
+    /// When it was asked last, answered or not.
+    #[serde(skip)]
+    asked_ms: u64,
+}
+
+impl RemoteModels {
+    fn is_due(&self, now: u64) -> bool {
+        now.saturating_sub(self.at_ms) >= FRESH_MS && now.saturating_sub(self.asked_ms) >= RETRY_MS
+    }
+}
 
 impl Session {
-    /// Fetch a provider's model list off the actor thread.
+    /// Load the lists of the last start, and leave models that no longer exist.
+    pub(super) async fn load_provider_models(&mut self) {
+        let (reply, receiver) = oneshot::channel();
+        let key = MODELS_META_KEY.to_owned();
+        self.conv(ConvCmd::GetMeta { key, reply });
+        if let Ok(Ok(Some(raw))) = receiver.await {
+            self.remote_models = serde_json::from_str(&raw).unwrap_or_default();
+        }
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        for mut config in data.providers {
+            let current = current_model(&config.provider_id, &config.default_model).to_owned();
+            if current != config.default_model {
+                log::info!("{} is gone; using {current}", config.default_model);
+                config.default_model = current;
+                self.conv(ConvCmd::SaveProviderConfig(config));
+            }
+        }
+    }
+
+    /// Ask every provider in use for its models, at most once a day.
+    pub(super) async fn refresh_stale_models(&mut self) {
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        let now = now_ms();
+        for config in data.providers {
+            let id = config.provider_id;
+            let reachable = id == "custom" || self.shared.has_provider_key(&id);
+            let ready = config.enabled && reachable && !config.base_url.trim().is_empty();
+            let known = self.remote_models.entry(id.clone()).or_default();
+            if ready && known.is_due(now) {
+                known.asked_ms = now;
+                self.fetch_provider_models(id, true).await;
+            }
+        }
+    }
+
+    /// Fetch a provider's model list because the user asked for it.
     pub(super) async fn refresh_models(&self, provider_id: String) {
+        self.fetch_provider_models(provider_id, false).await;
+    }
+
+    /// Fetch a provider's model list off the actor thread. A `quiet` one says nothing.
+    async fn fetch_provider_models(&self, provider_id: String, quiet: bool) {
         if !mesa_proto::is_known_provider(&provider_id) {
             return;
         }
@@ -46,6 +117,7 @@ impl Session {
             let _ = tx.send(AuxEvent::ModelsRefreshed {
                 provider_id: provider,
                 result,
+                quiet,
             });
         });
     }
@@ -57,7 +129,8 @@ impl Session {
             AuxEvent::ModelsRefreshed {
                 provider_id,
                 result,
-            } => self.on_models_refreshed(provider_id, result).await,
+                quiet,
+            } => self.on_models_refreshed(provider_id, result, quiet).await,
             AuxEvent::RootfsProgress(progress) => {
                 self.on_rootfs_progress(progress).await;
             }
@@ -210,27 +283,30 @@ impl Session {
         &mut self,
         provider_id: String,
         result: Result<Vec<String>, String>,
+        quiet: bool,
     ) {
         match result {
-            Ok(models) => {
-                let text = format!("{} models available", models.len());
-                // Persist the refreshed catalog into `custom_models` so the
-                // full list survives a restart instead of falling back to
-                // the curated catalog until the next manual refresh.
-                // Merge (refreshed order first, then any manually added
-                // models not in the refresh), deduped and bounded.
-                if let Some(mut config) = self.load_app_data().await.and_then(|data| {
-                    data.providers
-                        .into_iter()
-                        .find(|config| config.provider_id == provider_id)
-                }) {
-                    config.custom_models = merge_refreshed_models(&models, &config.custom_models);
-                    self.conv(ConvCmd::SaveProviderConfig(config));
+            // An empty list would leave nothing to choose.
+            Ok(ids) if ids.is_empty() => log::warn!("{provider_id} lists no models"),
+            Ok(ids) => {
+                let text = format!("{} models available", ids.len());
+                let now = now_ms();
+                let list = RemoteModels {
+                    ids,
+                    at_ms: now,
+                    asked_ms: now,
+                };
+                self.remote_models.insert(provider_id.clone(), list);
+                self.conv(ConvCmd::SetMeta {
+                    key: MODELS_META_KEY.to_owned(),
+                    value: serde_json::to_string(&self.remote_models).ok(),
+                });
+                if !quiet {
+                    self.emit_notice("models", true, text).await;
                 }
-                self.remote_models.insert(provider_id.clone(), models);
-                self.emit_notice("models", true, text).await;
                 self.emit_provider_patch(&provider_id).await;
             }
+            Err(err) if quiet => log::info!("models of {provider_id}: {err}"),
             Err(err) => {
                 let text = format!("Model refresh failed: {err}");
                 self.emit_notice("models", false, text).await;
@@ -281,18 +357,107 @@ async fn fetch_models(
         .send()
         .await
         .map_err(|err| err.without_url().to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status().as_u16()));
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        let reason = crate::provider::extract_error_message(&body).map(|reason| {
+            if key.is_empty() {
+                reason
+            } else {
+                reason.replace(key, "***")
+            }
+        });
+        return Err(reason.unwrap_or_else(|| format!("HTTP {}", status.as_u16())));
     }
     let value: Value = response
         .json()
         .await
         .map_err(|err| err.without_url().to_string())?;
     let mut models = parse_model_ids(&value);
-    models.sort();
-    models.dedup();
+    match provider_id {
+        // Anthropic lists the newest first.
+        "anthropic" => {}
+        "openai" => sort_by_age(&mut models, &value),
+        "gemini" => models.sort_by(|a, b| b.cmp(a)),
+        _ => models.sort(),
+    }
+    let all: Vec<String> = models.clone();
+    models.retain(|id| can_chat(provider_id, id) && !is_dated_copy(id, &all));
+    let mut seen = std::collections::HashSet::new();
+    models.retain(|id| seen.insert(id.clone()));
     models.truncate(MAX_MODELS);
     Ok(models)
+}
+
+/// Newest first, by the time each entry was made.
+fn sort_by_age(models: &mut [String], value: &Value) {
+    let made: HashMap<&str, i64> = value["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["id"].as_str()?, entry["created"].as_i64()?)))
+        .collect();
+    let age = |id: &String| std::cmp::Reverse(made.get(id.as_str()).copied().unwrap_or(0));
+    models.sort_by_key(age);
+}
+
+/// Whether this is a model to chat with. OpenAI and Google list everything they have,
+/// from picture makers to voices.
+fn can_chat(provider_id: &str, id: &str) -> bool {
+    const OTHER: [&str; 23] = [
+        "image",
+        "audio",
+        "realtime",
+        "live",
+        "transcribe",
+        "translate",
+        "tts",
+        "whisper",
+        "embed",
+        "moderation",
+        "dall-e",
+        "sora",
+        "instruct",
+        "search",
+        "cyber",
+        "rosalind",
+        "babbage",
+        "davinci",
+        "omni",
+        "robotics",
+        "banana",
+        "veo",
+        "lyria",
+    ];
+    if !matches!(provider_id, "openai" | "gemini") {
+        return true;
+    }
+    let made_for_chat = match provider_id {
+        "openai" => ["gpt-", "o1", "o3", "o4", "chatgpt-"].as_slice(),
+        _ => ["gemini-", "gemma-"].as_slice(),
+    };
+    made_for_chat.iter().any(|start| id.starts_with(start))
+        && !OTHER.iter().any(|word| id.contains(word))
+        && current_model(provider_id, id) == id
+}
+
+/// Whether `id` is `gpt-x-2026-05-07` while the list also has `gpt-x`.
+fn is_dated_copy(id: &str, all: &[String]) -> bool {
+    let Some((name, date)) = id
+        .len()
+        .checked_sub(11)
+        .and_then(|at| id.split_at_checked(at))
+    else {
+        return false;
+    };
+    let is_date = date.bytes().enumerate().all(|(at, b)| {
+        if matches!(at, 0 | 5 | 8) {
+            b == b'-'
+        } else {
+            b.is_ascii_digit()
+        }
+    });
+    is_date && all.iter().any(|other| other == name)
 }
 
 /// Whether a Gemini model entry supports `generateContent` (or omits the list).
@@ -329,35 +494,9 @@ fn parse_model_ids(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Merge a refreshed provider catalog with previously persisted custom
-/// models: refreshed order first, manual extras appended, deduped and
-/// bounded so a refresh never drops a hand-added model.
-fn merge_refreshed_models(refreshed: &[String], existing: &[String]) -> Vec<String> {
-    let mut merged: Vec<String> = Vec::with_capacity(refreshed.len());
-    for model in refreshed {
-        if !merged.contains(model) {
-            merged.push(model.clone());
-        }
-    }
-    let mut extras: Vec<String> = Vec::new();
-    for model in existing {
-        if !merged.contains(model) && !extras.contains(model) {
-            extras.push(model.clone());
-        }
-    }
-    // The bound trims the refreshed catalog first; hand-added models only
-    // give way when they alone exceed it.
-    extras.truncate(MAX_CUSTOM_MODELS);
-    merged.truncate(MAX_CUSTOM_MODELS - extras.len());
-    merged.extend(extras);
-    merged
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        merge_refreshed_models, models_url, opencode_base, parse_model_ids, MAX_CUSTOM_MODELS,
-    };
+    use super::*;
 
     #[test]
     fn native_providers_use_their_own_catalog_paths_and_shapes() {
@@ -399,23 +538,51 @@ mod tests {
     }
 
     #[test]
-    fn refreshed_merge_keeps_manual_models_dedupes_and_bounds() {
+    fn only_models_to_chat_with_are_listed_newest_first() {
+        let entry = |id: &str, created: i64| serde_json::json!({"id": id, "created": created});
+        let value = serde_json::json!({"data": [
+            entry("gpt-6-luna", 10), entry("gpt-6-luna-2026-09-01", 10),
+            entry("gpt-6.3-astra", 30), entry("gpt-realtime-2.1", 20),
+            entry("text-embedding-3-small", 1), entry("gpt-image-2.6-flare", 25),
+            entry("gpt-5", 5), entry("gpt-6-only-dated-2026-09-01", 9),
+        ]});
+        let mut models = parse_model_ids(&value);
+        sort_by_age(&mut models, &value);
+        let all = models.clone();
+        models.retain(|id| can_chat("openai", id) && !is_dated_copy(id, &all));
         assert_eq!(
-            merge_refreshed_models(&["a".into(), "b".into()], &["b".into(), "manual".into()]),
-            vec!["a".to_owned(), "b".to_owned(), "manual".to_owned()]
+            models,
+            ["gpt-6.3-astra", "gpt-6-luna", "gpt-6-only-dated-2026-09-01"]
         );
-        let many: Vec<String> = (0..MAX_CUSTOM_MODELS + 10)
-            .map(|i| format!("m{i}"))
-            .collect();
-        assert_eq!(merge_refreshed_models(&many, &[]).len(), MAX_CUSTOM_MODELS);
-        // A large refresh never evicts hand-added models.
-        let merged = merge_refreshed_models(&many, &["mine-1".into(), "mine-2".into()]);
-        assert_eq!(merged.len(), MAX_CUSTOM_MODELS);
-        assert!(merged.ends_with(&["mine-1".to_owned(), "mine-2".to_owned()]));
-        // A full-size (200 id) refresh fits alongside custom models untruncated.
-        let full: Vec<String> = (0..200).map(|i| format!("r{i}")).collect();
-        let merged = merge_refreshed_models(&full, &["mine".into()]);
-        assert_eq!(merged.len(), 201);
-        assert_eq!(merged[0], "r0");
+        for id in ["gemini-4-neon", "gemini-helium"] {
+            assert!(can_chat("gemini", id), "{id}");
+        }
+        for id in [
+            "gemini-live-1",
+            "gemini-nano-banana-3",
+            "gemini-2.5-pro",
+            "veo-3",
+        ] {
+            assert!(!can_chat("gemini", id), "{id}");
+        }
+        assert!(
+            can_chat("custom", "whatever-image"),
+            "another service knows best"
+        );
+        assert!(!is_dated_copy("", &[]));
+        assert!(!is_dated_copy("ێێێێێێ", &[]));
+    }
+
+    #[test]
+    fn a_list_is_asked_for_once_a_day_and_not_again_right_after_a_failure() {
+        let day = FRESH_MS;
+        let mut list = RemoteModels::default();
+        assert!(list.is_due(day));
+        list.asked_ms = day;
+        assert!(!list.is_due(day + RETRY_MS - 1));
+        assert!(list.is_due(day + RETRY_MS));
+        list.at_ms = day;
+        assert!(!list.is_due(day + RETRY_MS));
+        assert!(list.is_due(2 * day));
     }
 }

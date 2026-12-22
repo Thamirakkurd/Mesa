@@ -78,7 +78,7 @@ fn a_card_is_listed_once() {
     let menu = node(3, "ImageView", "Action menu", 1000, 700);
     let screen = compact_screen("a.b/.C", &[card, title, menu], 1080, 2400);
     assert_eq!(indexes(&screen), [1, 3]);
-    assert!(screen.text.lines().all(|line| line.chars().count() < 70));
+    assert!(screen.text.lines().all(|line| line.chars().count() <= 70));
 }
 
 #[test]
@@ -228,7 +228,8 @@ fn plain_tasks_can_only_begin_one_way() {
         ("please take me home", "\"key home\""),
         ("scroll down", "scroll"),
         ("open telegram", "open"),
-        ("open my calendar", "open"),
+        ("open my calendar", "\"open calendar\""),
+        ("turn on wifi", "\"open wifi settings\""),
         (
             "open instagram",
             r#"open | "tap " ( "\"" "Instagram" "\"" )"#,
@@ -236,11 +237,7 @@ fn plain_tasks_can_only_begin_one_way() {
     ] {
         assert_eq!(start(task).as_deref(), Some(rule), "{task}");
     }
-    for task in [
-        "open the first video",
-        "turn on wifi",
-        "find a home for sale near me now",
-    ] {
+    for task in ["open the first video", "find a home for sale near me now"] {
         assert_eq!(start(task), None, "{task}");
     }
     assert!(plan_grammar(&screen, true, "go back", "Done: x.").contains("first ::= tap |"));
@@ -273,6 +270,7 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
         let screen = compact_screen("com.android.settings/.Network", nodes, 1080, 2400);
         match check_switch(task, &screen) {
             SwitchCheck::Wrong(item) => Some(item.name.clone()),
+            SwitchCheck::Offered { .. } => Some("offered".to_owned()),
             SwitchCheck::Missing => Some("missing".to_owned()),
             SwitchCheck::Fine => None,
         }
@@ -430,9 +428,186 @@ fn one_step_can_be_the_whole_task() {
             false,
         ),
         ("find a recipe", "open youtube", false),
+        ("Next one.", "scroll 540 1680 0 1080", true),
+        ("skip this video", "scroll 540 1680 0 1080", true),
+        ("the next page", "tap 540 300", true),
+        ("next one and like it", "scroll 540 1680 0 1080", false),
+        ("pause it", "key MEDIA_PAUSE", true),
+        ("make it louder", "key VOLUME_UP", true),
+        ("turn the volume all the way up", "key VOLUME_UP", false),
+        ("pause it and go home", "key MEDIA_PAUSE", false),
+        ("lock my phone", "key SLEEP", true),
+        ("go to wikipedia.org", "open wikipedia.org", true),
+        (
+            "open wikipedia.org and search for Erbil",
+            "open wikipedia.org",
+            false,
+        ),
     ] {
         assert_eq!(was_everything(task, step), expected, "{task}");
     }
+}
+
+#[test]
+fn a_search_is_finished_when_its_results_are_there() {
+    let page = |focused: bool| {
+        let mut elements = vec![node(1, "EditText", "oud music", 500, 100)];
+        elements[0].focused = focused;
+        elements.push(node(2, "Button", "Relaxing oud music", 500, 400));
+        compact_screen("com.x.tube/.Main", &elements, 1080, 2400)
+    };
+    let done = |steps: &[&str]| {
+        steps
+            .iter()
+            .map(|step| (*step).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let searched = done(&[
+        "Ran open tube.",
+        "Ran type \"oud music\" into \"Search\".",
+        "Ran key enter.",
+    ]);
+    for (task, focused, expected) in [
+        ("open tube and search for oud music", false, true),
+        ("search for oud music", false, true),
+        ("search for oud music", true, false),
+        ("search for oud music and play the first one", false, false),
+        ("search for the weather in Erbil", false, false),
+        ("play oud music", false, false),
+    ] {
+        let end = reached(task, &page(focused), None, &searched);
+        assert_eq!(end.is_some(), expected, "{task}: {end:?}");
+    }
+    assert_eq!(
+        reached("search for oud music", &page(false), None, &searched[..2]),
+        None
+    );
+}
+
+#[test]
+fn on_and_off_are_only_meant_when_something_is_turned() {
+    for (task, expected) in [
+        ("turn on the wifi", Some(true)),
+        ("turn the wifi off", Some(false)),
+        ("turn it off again", Some(false)),
+        ("wifi on", Some(true)),
+        ("switch off dark theme in settings", Some(false)),
+        ("make the text on my phone bigger", None),
+        ("set the alarm on my phone to 7", None),
+        ("write on my way", None),
+    ] {
+        assert_eq!(wanted_state(task), expected, "{task}");
+    }
+}
+
+#[test]
+fn a_search_box_without_a_name_is_known_by_its_microphone() {
+    let mut mic = node(3, "Button", "Voice search", 900, 100);
+    mic.height = 100;
+    let elements = [
+        node(1, "Button", "Labs", 100, 40),
+        node(2, "View", "android version 14", 500, 100),
+        mic,
+        node(
+            4,
+            "Button",
+            "Android 14 is the 14th major release",
+            500,
+            500,
+        ),
+    ];
+    let screen = compact_screen(
+        "com.google.android.googlequicksearchbox/.A",
+        &elements,
+        1080,
+        2400,
+    );
+    assert!(
+        screen.text.contains("- Search: android version 14\n"),
+        "{}",
+        screen.text
+    );
+    assert_eq!(screen.search().map(|item| item.index), Some(2));
+}
+
+#[test]
+fn a_task_about_the_phone_names_its_settings_page() {
+    let screen = |name| compact_screen("com.x/.A", &[node(1, "Button", name, 1, 1)], 1080, 2400);
+    for (shown, task, page) in [
+        ("YouTube", "turn on do not disturb", Some("do not disturb")),
+        ("YouTube", "turn the Wi-Fi off", Some("wifi")),
+        (
+            "YouTube",
+            "what android version do i have",
+            Some("android version"),
+        ),
+        ("YouTube", "how much storage is free?", Some("storage")),
+        (
+            "YouTube",
+            "set the screen timeout to 5 minutes",
+            Some("screen timeout"),
+        ),
+        ("Do Not Disturb", "turn on do not disturb", None),
+        ("YouTube", "share my location with Omar", None),
+        ("YouTube", "how much battery is left", Some("battery")),
+        ("YouTube", "where is the nearest battery shop", None),
+        ("YouTube", "turn on dark mode in YouTube", None),
+        ("YouTube", "find bluetooth speakers", None),
+    ] {
+        assert_eq!(own_page(&screen(shown), task), page, "{task}");
+        if let Some(page) = page {
+            let name = format!("{page} settings");
+            assert!(
+                super::super::intents::settings_page(&name).is_some(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_name_is_found_with_what_stands_behind_it() {
+    let video = node(1, "Button", "Solo oud, 4 minutes - play video", 1, 1);
+    let switch = node(2, "Switch", "Bluetooth", 1, 900);
+    let screen = compact_screen("com.x/.A", &[video, switch], 1080, 2400);
+    let lines: Vec<&str> = screen.text.lines().skip(1).collect();
+    assert!(lines[0].ends_with("[video]") && lines[1].ends_with("[off]"));
+    for (line, index) in lines.iter().zip([1, 2]) {
+        let found = screen.find(line.trim_start_matches("- "));
+        assert_eq!(found.map(|item| item.index), Some(index), "{line}");
+    }
+}
+
+#[test]
+fn an_address_is_opened_at_once() {
+    let screen = compact_screen("com.x/.A", &[node(1, "Button", "Chrome", 1, 1)], 1080, 2400);
+    for (task, address) in [
+        ("open the website liquid.ai", Some("liquid.ai")),
+        ("Go to Wikipedia.org.", Some("wikipedia.org")),
+        ("open chrome", None),
+        ("send omar the link bbc.com", None),
+        ("open version 2.5", None),
+        ("open report.pdf", None),
+    ] {
+        let grammar = plan_grammar(&screen, true, task, "");
+        let first = grammar.lines().nth(1).unwrap_or_default();
+        match address {
+            Some(address) => assert_eq!(first, format!("first ::= \"open {address}\"")),
+            None => assert!(!first.contains("\"open "), "{task}: {first}"),
+        }
+    }
+}
+
+#[test]
+fn locking_and_screenshots_have_to_be_asked_for() {
+    let screen = compact_screen("com.x/.A", &[node(1, "Button", "Photo", 1, 1)], 1080, 2400);
+    let offers = |task: &str, key: &str| {
+        plan_grammar(&screen, true, task, "").contains(&format!("\"{key}\""))
+    };
+    assert!(offers("take a screenshot", "screenshot"));
+    assert!(offers("lock my phone", "lock"));
+    assert!(!offers("take a photo", "screenshot") && !offers("take a photo", "lock"));
+    assert!(offers("take a photo", "pause"));
 }
 
 #[test]
@@ -473,7 +648,7 @@ fn the_open_tab_is_marked_and_plain_hyphens_are_used() {
 fn an_empty_screen_can_only_be_left() {
     let starts = |activity: &str, expected: &str| {
         let screen = compact_screen(activity, &[], 1080, 2400);
-        let grammar = plan_grammar(&screen, true, "turn on airplane mode", "");
+        let grammar = plan_grammar(&screen, true, "play some music", "");
         let first = grammar.lines().find(|line| line.starts_with("first ::="));
         assert_eq!(first, Some(expected));
         screen.text
@@ -557,8 +732,47 @@ fn saving_ends_a_task_that_makes_something() {
         let ended = reached(task, page, Some("Save"), &done).is_some();
         assert_eq!(ended, expected, "{task}");
     }
+    let mut full = done.to_vec();
+    full.insert(0, "Ran type \"0750\" into \"Phone\".".to_owned());
+    let task = "create a contact named Omar with the phone number 0750";
+    assert!(reached(task, &saved, Some("Save"), &full).is_some());
     assert_eq!(reached("add Omar", &saved, Some("Cancel"), &done), None);
     assert_eq!(reached("add Omar", &saved, Some("Save"), &[]), None);
+}
+
+#[test]
+fn a_choice_that_was_made_ends_the_task() {
+    let page = |confirm: bool| {
+        let times = ["1 minute", "5 minutes", "10 minutes"];
+        let mut nodes: Vec<ElementNode> = (1..)
+            .zip(times)
+            .map(|(index, time)| {
+                let mut option = node(index, "RadioButton", time, 540, 200 * index as i32);
+                option.checked = time == "5 minutes";
+                option
+            })
+            .collect();
+        if confirm {
+            nodes.push(node(9, "Button", "OK", 900, 2000));
+        }
+        compact_screen("com.android.settings/.SubSettings", &nodes, 1080, 2400)
+    };
+    let task = "set the screen timeout to 5 minutes";
+    let chosen = |task: &str, tapped: &str, confirm: bool| {
+        reached(task, &page(confirm), Some(tapped), &[]).is_some()
+    };
+    assert!(chosen(task, "5 minutes", false));
+    assert!(chosen(
+        "open settings and choose 5 minutes",
+        "5 minutes",
+        false
+    ));
+    assert!(!chosen(task, "5 minutes", true), "OK has to be pressed");
+    assert!(!chosen(task, "Screen timeout", false));
+    let other = "set the screen timeout to 10 minutes";
+    assert!(!chosen(other, "10 minutes", false), "it was not selected");
+    let more = "choose 5 minutes and lock the phone";
+    assert!(!chosen(more, "5 minutes", false));
 }
 
 #[test]
@@ -575,10 +789,501 @@ fn signing_in_has_to_be_asked_for() {
     }
 }
 
+/// On YouTube's results page Mesa pressed the microphone, and then the settings of the
+/// voice search, because both have "search" in their name.
+#[test]
+fn a_microphone_is_not_a_search_field() {
+    let button = |index: u32, label: &str, id: &str| {
+        let mut button = node(index, "ImageView", label, 540, 100 * index as i32);
+        button.resource_id = format!("com.google.android.youtube:id/{id}");
+        button
+    };
+    let mut query = button(2, "", "search_query");
+    query.text = "latest song michael jackson".to_owned();
+    let page = [
+        button(1, "Navigate up", ""),
+        button(3, "Clear search", "search_clear"),
+        button(4, "Search with your voice", "voice_search"),
+        query,
+        button(5, "Voice search settings", ""),
+    ];
+    let screen = compact_screen("com.google.android.youtube/.Results", &page, 1080, 2400);
+    assert_eq!(screen.search().map(|item| item.index), Some(2));
+    let screen = compact_screen("com.google.android.youtube/.Voice", &page[..3], 1080, 2400);
+    assert_eq!(screen.search(), None);
+
+    let voice = &page[2];
+    assert!(strays_to_voice("play the latest song", voice));
+    assert!(!strays_to_voice("tap voice search", voice));
+    assert!(!strays_to_voice("play the latest song", &page[3]));
+    let record = button(1, "Voice message, double tap to record", "voice_note_btn");
+    assert!(!strays_to_voice("tell Omar I am late", &record));
+}
+
+/// What YouTube really shows after a search.
+#[test]
+fn results_are_told_from_ads_and_from_the_words_searched_for() {
+    let mut query = node(1, "TextView", "latest song michael jackson", 540, 190);
+    query.resource_id = "com.google.android.youtube:id/search_query".to_owned();
+    let row = |index: u32, text: &str| {
+        let mut row = node(index, "ViewGroup", "", 540, 400 * index as i32);
+        row.content_desc = text.to_owned();
+        row
+    };
+    let ad = row(2, "Sponsored - Get Wonderful Videos with Just A Tap");
+    let song = "Michael Jackson - Earth Song (Official Video) - 6 minutes, 45 seconds -  - \
+                Michael Jackson - 596 million views - 17 years ago - play video";
+    let page = [query, ad, row(3, song)];
+    let screen = compact_screen("com.google.android.youtube/.Results", &page, 1080, 2400);
+    assert_eq!(
+        screen.text,
+        "Screen: youtube\n\
+         - Search: latest song michael jackson\n\
+         - Sponsored - Get Wonderful Videos with Just A Tap [ad]\n\
+         - Michael Jackson - Earth Song (Official Video) - 6 minutes, 4 [video]\n"
+    );
+    assert_eq!(screen.find("latest song michael jackson"), None);
+    assert!(echoes_search(&page[0], "latest song michael jackson"));
+    assert!(!echoes_search(&page[0], "Search: latest song"));
+    assert!(!echoes_search(&page[2], "Earth Song"));
+}
+
+#[test]
+fn the_last_app_is_known_while_only_the_assistant_is_open() {
+    let idle = || compact_screen(OWN_SHEET, &[], 1080, 2400);
+    let text = "Screen: home screen\n(no app is open, the last one was youtube)\n";
+    assert_eq!(idle().after("youtube").text, text);
+    assert_eq!(idle().after(""), idle());
+    let open = compact_screen("com.shop/.Main", &[], 1080, 2400);
+    assert_eq!(open.clone().after("youtube"), open);
+}
+
+/// A search box loses its label once something is written in it.
+#[test]
+fn a_filled_search_box_is_still_one() {
+    for (id, search) in [
+        ("com.android.chrome:id/url_bar", true),
+        ("com.app:id/search_src_text", true),
+        ("com.app:id/searchInput", true),
+        ("com.app:id/message_input", false),
+        ("com.app:id/search_result_title", false),
+        ("com.app:id/research_text", false),
+        ("", false),
+    ] {
+        let mut field = node(1, "EditText", "weather in Erbil", 540, 100);
+        field.resource_id = id.to_owned();
+        let screen = compact_screen("com.app/.Main", &[field], 1080, 2400);
+        assert_eq!(screen.items[0].search, search, "{id}");
+    }
+}
+
+#[test]
+fn a_phone_number_has_its_own_box() {
+    let mut field = node(1, "EditText", "", 540, 300);
+    let fits = |text: &str, field: &ElementNode| {
+        box_names(text).is_some_and(|names| is_box_called(names, field))
+    };
+    field.hint = "Phone (Mobile)".to_owned();
+    assert!(fits("0750 123 4567", &field) && !fits("omar@mail.com", &field));
+    field.hint = "Last name".to_owned();
+    assert!(!fits("07501234567", &field));
+    field.hint = String::new();
+    field.resource_id = "com.app:id/email_input".to_owned();
+    assert!(fits("omar@mail.com", &field) && !fits("07501234567", &field));
+    for text in ["Sara", "7 30", "meet me @ home"] {
+        assert_eq!(box_names(text), None, "{text}");
+    }
+}
+
+/// With no storage in sight, a real model answered with the storage of an example.
+#[test]
+fn an_answer_out_of_the_examples_is_recognised() {
+    assert!(repeats_example("81% used"));
+    assert!(repeats_example("Your storage is 81 percent full."));
+    assert!(!repeats_example("9 times 9 is 81."));
+    assert!(!repeats_example("4.45 GB is free."));
+    let items = [node(1, "Button", "Storage, 12 GB used", 540, 300)];
+    let screen = compact_screen("com.android.settings/.Main", &items, 1080, 2400);
+    assert!(screen.find("Storage, 81% used").is_some());
+    assert!(screen.find("Location, On").is_none());
+}
+
+#[test]
+fn a_task_can_end_on_the_home_screen() {
+    let home = compact_screen("com.launcher/.Home", &[], 1080, 2400);
+    let steps = |steps: &[&str]| {
+        steps
+            .iter()
+            .map(|&step| step.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let tapped = steps(&["Ran open settings.", "Ran tap \"Sound\".", "Ran key home."]);
+    let task = "turn the sound off and then go to the home screen";
+    assert!(reached(task, &home, None, &tapped).is_some());
+    assert!(reached(task, &home, None, &tapped[..2]).is_none());
+    assert!(
+        reached(task, &home, None, &tapped[2..]).is_none(),
+        "too early"
+    );
+    assert!(reached("turn the sound off", &home, None, &tapped).is_none());
+}
+
 #[test]
 fn a_task_mentions_what_it_is_about() {
     assert!(mentions("Turn on airplane mode", "Airplane mode"));
     assert!(mentions("turn on wi-fi", "WiFi, On"));
     assert!(!mentions("turn on dark theme", "Airplane mode"));
     assert!(!mentions("turn on dark theme", ""));
+}
+
+#[test]
+fn a_button_is_found_under_a_word_that_means_the_same() {
+    let page = [
+        node(1, "Button", "Create contact", 500, 100),
+        node(2, "Button", "Contacts", 500, 300),
+        node(3, "Button", "Delete", 500, 500),
+    ];
+    let screen = compact_screen("a.contacts/.C", &page, 1080, 2400);
+    let find = |name: &str| screen.find(name).map(|item| item.index);
+    assert_eq!(find("Add contact"), Some(1));
+    assert_eq!(find("New contact"), Some(1));
+    assert_eq!(find("Delete alarm"), Some(3));
+    assert_eq!(find("Delete contact"), Some(3));
+    assert_eq!(find("Add label"), None, "that is something else");
+    let two = [
+        node(1, "Button", "Create contact", 500, 100),
+        node(2, "Button", "New contact", 500, 300),
+    ];
+    let screen = compact_screen("a.contacts/.C", &two, 1080, 2400);
+    assert!(
+        screen.find("Add contact").is_none(),
+        "either could be meant"
+    );
+}
+
+#[test]
+fn a_name_that_was_not_found_is_not_made_up_again() {
+    let mut list = node(1, "RecyclerView", "", 540, 1200);
+    (list.width, list.height, list.scrollable) = (1080, 1800, true);
+    let page = [list, node(2, "Button", "Create contact", 500, 100)];
+    let screen = compact_screen("a.contacts/.C", &page, 1080, 2400);
+    assert!(screen.scrolls);
+    let free = |progress: &str| {
+        plan_grammar(&screen, true, "add a contact", progress)
+            .lines()
+            .find(|line| line.starts_with("tap ::="))
+            .is_some_and(|line| line.contains("| text"))
+    };
+    assert!(free(""));
+    assert!(!free("Could not find \"Plus\" on screen"));
+}
+
+#[test]
+fn pressing_start_is_all_that_start_it_asks_for() {
+    let page = |names: &[&str]| {
+        let nodes: Vec<ElementNode> = names
+            .iter()
+            .zip(1..)
+            .map(|(name, at)| node(at, "Button", name, 500, 100 * at as i32))
+            .collect();
+        compact_screen("a.clock/.C", &nodes, 1080, 2400)
+    };
+    let done = |step: &str| vec![format!("Ran tap \"{step}\".")];
+    let said = |task: &str, names: &[&str], step: &str| {
+        reached(task, &page(names), Some(step), &done(step))
+    };
+    let running = ["Stopwatch", "Pause", "Lap"];
+    assert_eq!(
+        said("start it", &running, "Start").as_deref(),
+        Some("Pressed Start.")
+    );
+    assert!(said("start the stopwatch", &running, "Start").is_some());
+    assert!(said("stop it", &["Stopwatch", "Start", "Reset"], "Pause").is_some());
+    assert_eq!(said("start it", &running, "Stopwatch"), None);
+    assert_eq!(
+        said("delete it", &["Delete this?", "Cancel", "Delete"], "Delete"),
+        None,
+        "it only asked"
+    );
+    assert_eq!(
+        said("start a video call with Sara", &["Sara"], "Start"),
+        None
+    );
+    let mut tab = node(1, "Button", "Stopwatch", 500, 2300);
+    tab.selected = true;
+    let clock = compact_screen("a.clock/.C", &[tab], 1080, 2400);
+    let task = "open the clock and show me the stopwatch";
+    assert_eq!(
+        reached(task, &clock, Some("Stopwatch"), &done("Stopwatch")).as_deref(),
+        Some("Stopwatch is open.")
+    );
+}
+
+#[test]
+fn looking_for_something_changes_nothing() {
+    let nothing = |task: &str, steps: &[&str]| {
+        let steps: Vec<String> = steps.iter().map(|step| (*step).to_owned()).collect();
+        changed_nothing(task, steps.iter())
+    };
+    let looked = [
+        "Ran type \"07709876543\" into \"Search contacts\".",
+        "Ran key enter.",
+    ];
+    assert!(nothing("change her number to 07709876543", &looked));
+    assert!(nothing("please delete that alarm", &["Ran open clock."]));
+    assert!(!nothing("what is her number", &looked));
+    assert!(!nothing("search for 07709876543", &looked));
+    let wrote = [
+        "Ran type \"I am on my way\" into \"Message\".",
+        "Ran key enter.",
+    ];
+    assert!(!nothing("send him that i am on my way", &wrote));
+    assert!(!nothing("delete that alarm", &["Ran tap \"Delete\"."]));
+    assert!(nothing("delete that alarm", &["Ran tap \"Clock\"."]));
+    assert!(!nothing("change the font", &["Ran tap \"Serif\"."]));
+}
+
+#[test]
+fn a_video_that_was_started_ends_the_task() {
+    let player = compact_screen(
+        "com.google.android.youtube/.W",
+        &[node(1, "Button", "Video player", 500, 100)],
+        1080,
+        2400,
+    );
+    let label = "Michael Jackson - Earth Song (Official Video) - 6 minutes, 45 seconds - Michael";
+    let step = format!("Ran play video \"{label}\".");
+    let said = |task: &str, before: &[&str]| {
+        let mut done: Vec<String> = before.iter().map(|step| (*step).to_owned()).collect();
+        done.push(step.clone());
+        reached(task, &player, Some(label), &done)
+    };
+    let opened = "Opened Michael Jackson - Earth Song (Official Video).";
+    let search = [
+        "Ran type \"michael jackson\" into \"Search YouTube\".",
+        "Ran key enter.",
+    ];
+    assert_eq!(said("play earth song", &[]).as_deref(), Some(opened));
+    assert_eq!(said("play the first video", &[]).as_deref(), Some(opened));
+    let task = "open youtube, search for michael jackson and play the first one";
+    assert_eq!(said(task, &search).as_deref(), Some(opened));
+    assert_eq!(said(task, &[]), None, "it has not searched yet");
+    assert_eq!(said("play thriller", &[]), None, "that is another one");
+    assert_eq!(said("play earth song and like it", &[]), None);
+    let tapped = vec![format!("Ran tap \"{label}\".")];
+    assert_eq!(
+        reached("open earth song", &player, Some("Earth"), &tapped),
+        None
+    );
+}
+
+#[test]
+fn a_task_starts_in_the_app_that_holds_it() {
+    let video = [
+        node(1, "Button", "Earth Song", 500, 100),
+        node(2, "Button", "Share", 500, 300),
+    ];
+    let start = |app: &str, nodes: &[ElementNode], task: &str| {
+        let screen = compact_screen(app, nodes, 1080, 2400);
+        let grammar = plan_grammar(&screen, true, task, "");
+        let first = grammar.lines().find(|line| line.starts_with("first ::="));
+        let done = grammar.contains("root ::= done |");
+        (first.unwrap_or_default().to_owned(), done)
+    };
+    let youtube = "com.google.android.youtube/.W";
+    for (task, app) in [
+        ("delete that alarm", "clock"),
+        ("what alarms do i have", "clock"),
+        (
+            "create a contact named Sara with the phone number 0750",
+            "contacts",
+        ),
+        ("what is the phone number of Sara", "contacts"),
+        ("take a selfie", "camera"),
+        ("what is on my calendar tomorrow", "calendar"),
+    ] {
+        let expected = format!("first ::= \"open {app}\"");
+        assert_eq!(start(youtube, &video, task), (expected, false), "{task}");
+    }
+    let clock = "com.google.android.deskclock/.DeskClock";
+    let (first, _) = start(clock, &video, "delete that alarm");
+    assert!(!first.contains("open clock\""));
+    let sara = [node(1, "Button", "Sara, 0750 123", 500, 100)];
+    let (first, done) = start("com.whatsapp/.I", &sara, "what is the phone number of Sara");
+    assert!(
+        done && !first.contains("open contacts\""),
+        "it is right here"
+    );
+    let (first, _) = start(youtube, &video, "set an alarm for 7:30");
+    assert_eq!(first, "first ::= alarm");
+}
+
+#[test]
+fn videos_are_counted_without_ads_and_players() {
+    let page = [
+        node(1, "Button", "Video player", 500, 100),
+        node(2, "Button", "Play video", 500, 200),
+        node(
+            3,
+            "Button",
+            "Sponsored - Get the app - play video",
+            500,
+            300,
+        ),
+        node(
+            4,
+            "Button",
+            "1 hour of oud - 890K views - play video",
+            500,
+            600,
+        ),
+        node(
+            5,
+            "Button",
+            "3 hours of oud - 12K views - play video",
+            500,
+            900,
+        ),
+        node(6, "Button", "Home", 500, 2300),
+    ];
+    let screen = compact_screen("com.google.android.youtube/.W", &page, 1080, 2400);
+    let start = |task: &str| plain_start(&screen, task);
+    let second = start("open the second video").unwrap();
+    assert!(second.contains("12K"), "{second}");
+    assert!(start("play the first one").unwrap().contains("890K"));
+    assert_eq!(start("open the third video"), None);
+    assert!(!screen.text.contains("Play video [video]"));
+}
+
+#[test]
+fn an_empty_search_box_shows_no_results() {
+    let done = [
+        "Ran type \"Erbil citadel\" into \"Search here\".".to_owned(),
+        "Ran key enter.".to_owned(),
+    ];
+    let task = "open maps and search for Erbil citadel";
+    let said = |nodes: &[ElementNode]| {
+        let screen = compact_screen("com.google.android.apps.maps/.M", nodes, 1080, 2400);
+        reached(task, &screen, None, &done)
+    };
+    let empty = [
+        node(1, "EditText", "Search here", 500, 100),
+        node(2, "Button", "Voice search", 900, 100),
+    ];
+    assert_eq!(said(&empty), None);
+    let found = [
+        node(1, "EditText", "Search here", 500, 100),
+        node(2, "Button", "Erbil Citadel, 4.6 stars", 500, 900),
+    ];
+    assert!(said(&found).is_some());
+}
+
+#[test]
+fn it_is_spelled_out_for_switches() {
+    let said = |task, earlier| spelled_out(task, earlier);
+    assert_eq!(
+        said("turn it off again", "turn on do not disturb").as_deref(),
+        Some("turn off do not disturb")
+    );
+    assert_eq!(
+        said("now turn it off", "please turn on airplane mode").as_deref(),
+        Some("turn off airplane mode")
+    );
+    assert_eq!(
+        said("turn that on", "switch the wifi off").as_deref(),
+        Some("turn on wifi")
+    );
+    assert_eq!(said("turn it off again", "open youtube"), None);
+    assert_eq!(
+        said("turn off the wifi", "turn on bluetooth"),
+        None,
+        "it says what"
+    );
+    assert_eq!(said("open it again", "turn on bluetooth"), None);
+    // What it becomes still means the same.
+    assert_eq!(wanted_state("turn off do not disturb"), Some(false));
+    assert!(!is_question("turn off do not disturb"));
+}
+
+#[test]
+fn a_page_with_a_button_instead_of_a_switch() {
+    let page = |button: &str| {
+        let nodes = [
+            node(1, "TextView", "Do Not Disturb", 400, 200),
+            node(2, "ImageButton", "Navigate up", 80, 200),
+            node(3, "Button", button, 500, 600),
+            node(4, "TextView", "Notification filters", 500, 800),
+        ];
+        compact_screen("com.android.settings/.Modes", &nodes, 1080, 2400)
+    };
+    let (off, on) = (page("Turn on now"), page("Turn off"));
+    let turn_on = "turn on do not disturb";
+    let turn_off = "turn off do not disturb";
+    let press = ["Ran tap \"Turn on now\".".to_owned()];
+    assert_eq!(
+        reached(turn_on, &on, Some("Turn on now"), &press).as_deref(),
+        Some("Do Not Disturb is on.")
+    );
+    assert_eq!(
+        reached(turn_off, &off, Some("Do Not Disturb"), &press).as_deref(),
+        Some("Do Not Disturb is off.")
+    );
+    assert_eq!(reached(turn_on, &off, Some("Do Not Disturb"), &press), None);
+    assert!(matches!(
+        check_switch(turn_on, &off),
+        SwitchCheck::Offered { button, .. } if button.index == 3
+    ));
+    assert_eq!(check_switch(turn_on, &on), SwitchCheck::Fine);
+    assert_eq!(
+        check_switch("turn on bluetooth", &off),
+        SwitchCheck::Missing
+    );
+    let button = node(3, "Button", "Turn off", 500, 600);
+    assert!(would_undo(turn_on, &button));
+    assert!(!would_undo(turn_off, &button));
+    assert!(!would_undo("make it louder", &button));
+}
+
+#[test]
+fn a_choice_that_only_shares_small_words_is_not_the_answer() {
+    assert!(!is_set("turn on dark theme", "Until you turn off", true));
+    assert!(is_set("turn on dark theme", "Dark theme", true));
+}
+
+#[test]
+fn a_phone_number_finds_its_box() {
+    let names = box_names("07501234567").unwrap();
+    let mut code = node(4, "EditText", "+1", 500, 800);
+    code.resource_id = "com.google.contacts:id/value".to_owned();
+    let form = [
+        node(1, "EditText", "Sara", 500, 300),
+        node(2, "EditText", "Last name", 500, 450),
+        node(3, "EditText", "Company", 500, 600),
+        code,
+        node(5, "TextView", "Phone (Mobile)", 500, 900),
+        node(6, "EditText", "Notes", 500, 1100),
+    ];
+    assert_eq!(box_called(names, &form).map(|el| el.index), Some(4));
+    assert_eq!(box_called(names, &form[..3]).map(|el| el.index), None);
+    // A box without any words of its own, with its name below.
+    let mut bare = form.clone();
+    bare[3].text.clear();
+    bare[3].resource_id.clear();
+    assert_eq!(box_called(names, &bare).map(|el| el.index), Some(4));
+}
+
+#[test]
+fn numbers_are_pressed_on_a_pad() {
+    let mut pad: Vec<ElementNode> = (0..10u32)
+        .map(|digit| node(digit + 1, "Button", &digit.to_string(), 100, 100))
+        .collect();
+    pad[2].text = "2, ABC".to_owned();
+    let keys = |text: &str, pad: &[ElementNode]| {
+        keys_for(text, pad).map(|keys| keys.iter().map(|key| key.index).collect::<Vec<_>>())
+    };
+    assert_eq!(keys("0 20", &pad), Some(vec![1, 3, 1]));
+    assert_eq!(keys("5 minutes", &pad), None);
+    assert_eq!(keys("5", &pad[..9]), None, "a list of hours is not a pad");
+    pad[0].password = true;
+    assert_eq!(keys("5", &pad), None, "never a secret");
 }

@@ -5,13 +5,31 @@
 //! the user pauses, the reply to what was said so far is worked out too. If the words
 //! turn out to be the whole task, the first steps are ready the moment they stop.
 //!
-//! Nothing here touches the phone. A reply that was prepared goes through the same
-//! checks as any other.
+//! Only an app may already open. Everything else that was prepared waits for the end of
+//! the sentence, and then goes through the same checks as any other reply.
 
+use std::time::{Duration, Instant};
+
+use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::compact::{self, CompactScreen};
+use mesa_core::assistant::flow;
 use mesa_proto::AssistantMode;
 
-use super::{PlannerDevice, PlannerHistoryTurn, PlannerModel, PlannerPrompt, PlannerState};
+use super::{
+    ExecOutcome, PlannerDevice, PlannerHistoryTurn, PlannerModel, PlannerPrompt, PlannerState,
+};
+
+/// After this long, an app that was opened early has nothing to do with a new task.
+const EARLY_FRESH: Duration = Duration::from_secs(30);
+
+/// A step that was done while the user was still speaking.
+#[derive(Debug, Clone)]
+pub(super) struct Early {
+    /// What the user had said by then.
+    words: String,
+    step: String,
+    at: Instant,
+}
 
 /// What an idle assistant has at hand.
 pub struct Idle<'a> {
@@ -67,7 +85,7 @@ impl PlannerState {
             return None;
         }
         let (width, height) = idle.device.screen_size().unwrap_or(idle.size);
-        Some(compact::compact_screen(&activity, &elements, width, height))
+        Some(compact::compact_screen(&activity, &elements, width, height).after(&self.last_app))
     }
 
     /// Let the model read the current screen. An unchanged screen costs nothing.
@@ -77,6 +95,7 @@ impl PlannerState {
             // The long part that never changes can be read without knowing the screen.
             None if self.on_phone() && self.ahead.read.is_empty() => {
                 compact::compact_screen(super::OWN_SHEET, &[], idle.size.0, idle.size.1)
+                    .after(&self.last_app)
             }
             None => return,
         };
@@ -94,6 +113,33 @@ impl PlannerState {
         self.ahead.read = user;
     }
 
+    /// "Open YouTube" need not wait for the end of a long sentence. The model has just
+    /// answered to what was said so far; if that only opens an app, do it now.
+    pub async fn open_early(&mut self, idle: &Idle<'_>, words: &str) {
+        let reply = self.ahead.reply.as_ref().map(|reply| reply.text.as_str());
+        let app = reply.and_then(|reply| flow::opens_now(words, reply));
+        let Some(target) = app.filter(|_| idle.mode == AssistantMode::Act) else {
+            return;
+        };
+        let step = format!("open {target}");
+        let open = AssistantCmd::Open { target };
+        if matches!(idle.device.execute(open).await, ExecOutcome::Executed) {
+            log::info!("assistant: did {step:?} while the user was still speaking");
+            self.early = Some(Early {
+                words: words.to_owned(),
+                step,
+                at: Instant::now(),
+            });
+        }
+    }
+
+    /// The step that was already done for the beginning of this task.
+    pub(super) fn take_early(&mut self, task: &str) -> Option<String> {
+        let early = self.early.take()?;
+        let fits = early.at.elapsed() < EARLY_FRESH && flow::begins_with(task, &early.words);
+        fits.then_some(early.step)
+    }
+
     /// Work out the reply to what the user has said so far.
     pub async fn think_ahead(&mut self, idle: &Idle<'_>, words: &str) {
         self.ahead.reply = None;
@@ -101,6 +147,8 @@ impl PlannerState {
             return;
         };
         let can_act = idle.mode != AssistantMode::Guide;
+        let meant = self.spelled_out(words);
+        let words = meant.as_deref().unwrap_or(words);
         let earlier = self.earlier_for(words);
         let prefix = compact::screen_prefix(&screen, &earlier);
         let prompt = on_phone_prompt(can_act, &screen, &earlier, words, "");
@@ -146,6 +194,7 @@ pub(super) fn on_phone_prompt(
             .collect(),
         user: compact::user_prompt(screen, earlier, task, progress),
         grammar: Some(compact::plan_grammar(screen, can_act, task, progress)),
+        careful: false,
     }
 }
 

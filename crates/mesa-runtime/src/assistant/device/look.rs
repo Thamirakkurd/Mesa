@@ -49,6 +49,7 @@ impl PilotPlannerDevice {
             screen.activity = OWN_SHEET.to_owned();
             screen.elements.clear();
         }
+        self.tip.store(screen.tip, Ordering::Relaxed);
         screen
     }
 
@@ -94,6 +95,7 @@ impl PilotPlannerDevice {
             activity: apps::parse_resumed_activity(activity).unwrap_or_default(),
             width,
             height,
+            tip: false,
             elements: ui_tree::parse_ui_xml(xml),
         }
     }

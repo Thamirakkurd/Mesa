@@ -128,7 +128,7 @@ fn where_it_runs(status: &LocalLlmStatus) -> String {
     match status.tuning.processor {
         LocalProcessor::Auto => match fastest(&status.speeds, &status.model) {
             Some(best) => format!("Auto · {}, measured as the fastest", best.processor.label()),
-            None => "Auto · GPU when available".to_owned(),
+            None => "Auto · NPU or GPU when they work".to_owned(),
         },
         chosen => format!("{} only when it works, otherwise the CPU", chosen.label()),
     }

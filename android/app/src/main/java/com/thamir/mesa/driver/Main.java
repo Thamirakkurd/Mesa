@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.VirtualDisplay;
+import android.media.AudioManager;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
@@ -26,10 +27,13 @@ import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -64,6 +68,8 @@ public final class Main {
     private static final long CONNECT_TIMEOUT_MS = 5_000;
     /** Longest wait for a text box to take focus after a tap. */
     private static final long FOCUS_TIMEOUT_MS = 700;
+    /** Distance between two touches of a drawn line, in pixels. */
+    private static final double PATH_STEP_PX = 12;
     /** Least time between two change notices. */
     private static final long NOTICE_GAP_MS = 12;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
@@ -366,10 +372,23 @@ public final class Main {
                 writeLine(out, "OK");
                 break;
             }
+            case "TRACE": {
+                int durationMs = Math.max(20, Math.min(Integer.parseInt(parts[1]), 10_000));
+                int displayId = Integer.parseInt(parts[2]);
+                float[] points = new float[parts.length - 3];
+                for (int i = 0; i < points.length; i++) {
+                    points[i] = Float.parseFloat(parts[i + 3]);
+                }
+                injectPath(points, durationMs, displayId);
+                writeLine(out, "OK");
+                break;
+            }
             case "KEY": {
                 int keyCode = Integer.parseInt(parts[1]);
                 int displayId = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
-                injectKey(keyCode, displayId);
+                if (!mediaVolume(keyCode)) {
+                    injectKey(keyCode, displayId);
+                }
                 writeLine(out, "OK");
                 break;
             }
@@ -413,27 +432,53 @@ public final class Main {
         }
     }
 
+    /** One moment of a touch that began at {@code downTime}. */
+    private void touch(int action, long downTime, float x, float y, int displayId) {
+        MotionEvent event = MotionEvent.obtain(
+                downTime, SystemClock.uptimeMillis(), action, x, y, 0);
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        injectEvent(event, displayId);
+        event.recycle();
+    }
+
     private void injectTap(float x, float y, int displayId) {
         long downTime = SystemClock.uptimeMillis();
-        MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
-        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        injectEvent(down, displayId);
-        down.recycle();
+        touch(MotionEvent.ACTION_DOWN, downTime, x, y, displayId);
         SystemClock.sleep(16);
-        long upTime = SystemClock.uptimeMillis();
-        MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0);
-        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        injectEvent(up, displayId);
-        up.recycle();
+        touch(MotionEvent.ACTION_UP, downTime, x, y, displayId);
+    }
+
+    /** Draw through these points (x, y, x, y, ...) at an even speed. */
+    private void injectPath(float[] points, int durationMs, int displayId) {
+        double length = 0;
+        for (int i = 2; i + 1 < points.length; i += 2) {
+            length += Math.hypot(points[i] - points[i - 2], points[i + 1] - points[i - 1]);
+        }
+        long downTime = SystemClock.uptimeMillis();
+        touch(MotionEvent.ACTION_DOWN, downTime, points[0], points[1], displayId);
+        double gone = 0;
+        for (int i = 2; i + 1 < points.length; i += 2) {
+            float dx = points[i] - points[i - 2];
+            float dy = points[i + 1] - points[i - 1];
+            double part = Math.hypot(dx, dy);
+            int steps = (int) Math.max(1, Math.round(part / PATH_STEP_PX));
+            for (int step = 1; step <= steps; step++) {
+                float t = (float) step / steps;
+                // Late steps are not waited for, so many short ones do not add up.
+                long due = downTime + Math.round((gone + part * t) / Math.max(1, length) * durationMs);
+                SystemClock.sleep(Math.max(0, due - SystemClock.uptimeMillis()));
+                touch(MotionEvent.ACTION_MOVE, downTime, points[i - 2] + dx * t, points[i - 1] + dy * t, displayId);
+            }
+            gone += part;
+        }
+        SystemClock.sleep(8);
+        int last = points.length - 2;
+        touch(MotionEvent.ACTION_UP, downTime, points[last], points[last + 1], displayId);
     }
 
     private void injectSwipe(float x1, float y1, float x2, float y2, int durationMs, int displayId) {
         long downTime = SystemClock.uptimeMillis();
-        MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x1, y1, 0);
-        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        injectEvent(down, displayId);
-        down.recycle();
-
+        touch(MotionEvent.ACTION_DOWN, downTime, x1, y1, displayId);
         int steps = Math.max(2, Math.min(60, durationMs / 12));
         long stepMs = Math.max(5L, durationMs / steps);
         for (int i = 1; i < steps; i++) {
@@ -441,18 +486,36 @@ public final class Main {
             float t = (float) i / (float) steps;
             float cx = x1 + (x2 - x1) * t;
             float cy = y1 + (y2 - y1) * t;
-            MotionEvent move = MotionEvent.obtain(
-                    downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, cx, cy, 0);
-            move.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            injectEvent(move, displayId);
-            move.recycle();
+            touch(MotionEvent.ACTION_MOVE, downTime, cx, cy, displayId);
         }
         SystemClock.sleep(stepMs);
-        MotionEvent up = MotionEvent.obtain(
-                downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x2, y2, 0);
-        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        injectEvent(up, displayId);
-        up.recycle();
+        touch(MotionEvent.ACTION_UP, downTime, x2, y2, displayId);
+    }
+
+    /**
+     * Turn the sound of music and videos up or down. While nothing plays, Android answers the
+     * first press of such a key with the slider alone, and the volume stays as it was.
+     */
+    private static boolean mediaVolume(int keyCode) {
+        String way = keyCode == KeyEvent.KEYCODE_VOLUME_UP ? "raise"
+                : keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ? "lower" : null;
+        if (way == null) {
+            return false;
+        }
+        try {
+            Process process = new ProcessBuilder("cmd", "media_session", "volume", "--show",
+                    "--stream", String.valueOf(AudioManager.STREAM_MUSIC), "--adj", way)
+                    .redirectErrorStream(true).start();
+            BufferedReader said = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+            boolean refused = false;
+            for (String line = said.readLine(); line != null; line = said.readLine()) {
+                refused |= line.contains("rror") || line.contains("nknown");
+            }
+            return process.waitFor() == 0 && !refused;
+        } catch (IOException | InterruptedException e) {
+            return false;
+        }
     }
 
     private void injectKey(int keyCode, int displayId) {

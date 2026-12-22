@@ -8,9 +8,11 @@ import android.graphics.Path
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.provider.AlarmClock
 import android.util.Base64
 import android.view.Display
 import android.view.KeyEvent
@@ -152,6 +154,13 @@ class MesaAccessibilityService : AccessibilityService() {
             }
             touch(path, parts[5].toLong().coerceIn(20, 10_000))
         }
+        "TRACE" -> {
+            val path = point(parts, 3)
+            for (at in 5 until parts.size - 1 step 2) {
+                path.lineTo(parts[at].toFloat(), parts[at + 1].toFloat())
+            }
+            touch(path, parts[1].toLong().coerceIn(20, 10_000))
+        }
         "KEY" -> key(parts[1].toInt())
         "SET_TEXT" -> {
             val text = String(Base64.decode(parts[1], Base64.DEFAULT), Charsets.UTF_8)
@@ -163,7 +172,15 @@ class MesaAccessibilityService : AccessibilityService() {
         }
         "INTENT" -> {
             val data = String(Base64.decode(parts.getOrElse(2) { "" }, Base64.DEFAULT), Charsets.UTF_8)
-            open(Intent(parts[1]).apply { if (data.isNotEmpty()) this.data = Uri.parse(data) })
+            when {
+                // Only Mesa writes these, to give the clock app its numbers.
+                parts[1] in CLOCK_ACTIONS -> {
+                    val extras = Intent.parseUri(data, Intent.URI_INTENT_SCHEME).extras
+                    open(Intent(parts[1]).putExtras(extras ?: Bundle()))
+                }
+                data.isEmpty() -> open(Intent(parts[1]))
+                else -> open(Intent(parts[1], Uri.parse(data)))
+            }
         }
         "FRAME" -> frame(parts[1].toInt(), parts[2].toInt())
         else -> "ERR ${parts[0]} needs Shizuku"
@@ -222,9 +239,10 @@ class MesaAccessibilityService : AccessibilityService() {
         }
         return when {
             volume != null -> {
-                audio.adjustSuggestedStreamVolume(
+                // Left to choose, Android only shows the slider while nothing plays.
+                audio.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
                     volume,
-                    AudioManager.USE_DEFAULT_STREAM_TYPE,
                     AudioManager.FLAG_SHOW_UI,
                 )
                 "OK"
@@ -327,6 +345,8 @@ class MesaAccessibilityService : AccessibilityService() {
 
     companion object {
         /** `KeyEvent.isMediaSessionKey` needs Android 12. */
+        private val CLOCK_ACTIONS =
+            setOf(AlarmClock.ACTION_SET_ALARM, AlarmClock.ACTION_SET_TIMER)
         private val MEDIA_KEYS = setOf(
             KeyEvent.KEYCODE_MEDIA_PLAY,
             KeyEvent.KEYCODE_MEDIA_PAUSE,

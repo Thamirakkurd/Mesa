@@ -62,7 +62,7 @@ impl Channel {
         let limit = if command.starts_with("TREE") {
             TREE_TIMEOUT
         } else {
-            ANSWER_TIMEOUT + swipe_time(command)
+            ANSWER_TIMEOUT + touch_time(command)
         };
         match timeout(limit, self.line()).await {
             Ok(Ok(Some(line))) => Ok(line),
@@ -185,14 +185,16 @@ impl Channel {
     }
 }
 
-/// How long the finger is down: `SWIPE x1 y1 x2 y2 <ms> <display>`.
-fn swipe_time(command: &str) -> Duration {
-    let ms = command
-        .strip_prefix("SWIPE ")
-        .and_then(|rest| rest.split(' ').nth(4))
-        .and_then(|ms| ms.parse().ok())
-        .unwrap_or(0);
-    Duration::from_millis(ms)
+/// How long the finger is down: `SWIPE x1 y1 x2 y2 <ms> <display>` or
+/// `TRACE <ms> <display> x y x y ...`.
+fn touch_time(command: &str) -> Duration {
+    let mut parts = command.split(' ');
+    let ms = match parts.next() {
+        Some("SWIPE") => parts.nth(4),
+        Some("TRACE") => parts.next(),
+        _ => None,
+    };
+    Duration::from_millis(ms.and_then(|ms| ms.parse().ok()).unwrap_or(0))
 }
 
 /// The driver's connections.

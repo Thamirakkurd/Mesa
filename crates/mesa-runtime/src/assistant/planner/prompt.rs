@@ -73,9 +73,21 @@ pub(super) fn asks_for_visual(task: &str) -> bool {
         "describe", "color", "colour", "colors", "look", "looks", "picture", "image", "photo",
         "icon", "see",
     ];
+    asks_to_draw(task) || has_word(task, &WORDS)
+}
+
+/// Whether the task is to draw something in an app.
+pub(super) fn asks_to_draw(task: &str) -> bool {
+    has_word(
+        task,
+        &["draw", "drawing", "sketch", "paint", "doodle", "redraw"],
+    )
+}
+
+fn has_word(task: &str, words: &[&str]) -> bool {
     task.to_ascii_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .any(|word| WORDS.contains(&word))
+        .any(|word| words.contains(&word))
 }
 
 /// Cap one remembered history string cleanly on a char boundary.
@@ -127,7 +139,10 @@ pub fn build_system_prompt(
              Output plain command lines only (no markdown fences):\n\
              tap #N | tap @\"label\" | long_press #N | type #N \"text\" | type \"text\" | \
              swipe X1 Y1 X2 Y2 | scroll X Y DX DY | key BACK|HOME|RECENTS|ENTER|DEL | \
-             open <app, settings:wifi, or url> | intent <action> [uri] | wait MS | \
+             key PLAY|PAUSE|NEXT SONG|VOLUME UP|VOLUME DOWN|MUTE|LOCK|SCREENSHOT | \
+             stroke curve X Y X Y X Y ... or stroke oval X Y RX RY (to draw in an app) | \
+             open <app, settings:wifi, or url> | intent <action> [uri] | alarm 19:30 | \
+             timer 5 minutes | wait MS | \
              done \"short reply\"\n\
              Rules:\n\
              1. Prefer #N elements from the UI list over coordinates.\n\
@@ -153,12 +168,17 @@ pub fn build_system_prompt(
          - swipe X1 Y1 X2 Y2 [MS] | scroll X Y DX DY \
            (positive DY scrolls down, negative scrolls up)\n\
          - type #N \"text\" | type \"text\"\n\
-         - key BACK | HOME | RECENTS | ENTER | DEL | VOLUME_UP | VOLUME_DOWN | MEDIA_PLAY_PAUSE\n\
-         - open <app, settings:wifi, or https://url> | intent <action> [uri]\n\
+         - key BACK | HOME | RECENTS | ENTER | DEL | PLAY | PAUSE | NEXT SONG | PREVIOUS SONG | \
+         VOLUME UP | VOLUME DOWN | MUTE | LOCK | SCREENSHOT | NOTIFICATIONS\n\
+         - open <app, settings:wifi, or https://url> | intent <action> [uri] | \
+           alarm 19:30 | timer 5 minutes\n\
          - inspect X Y W H (zoom into a small region at high resolution on the next turn)\n\
          - wait MS | say \"...\" | done \"...\"\n\
+         - stroke X Y X Y ... | stroke curve X Y X Y X Y ... | stroke oval X Y RX RY \
+           (one finger movement along these points, to draw in an app)\n\
          - draw box X Y W H [\"label\"] | draw circle #N [\"label\"] | draw arrow X1 Y1 X2 Y2 | \
-           draw label #N \"text\" | draw card \"text\" | draw clear\n\
+           draw label #N \"text\" | draw card \"text\" | draw clear \
+           (marks over the screen for the user; nothing in the app changes)\n\
          Execution rules:\n\
          1. Prefer #N elements from the live UI tree (and numbered boxes) over raw X Y.\n\
          2. Single-step requests (e.g. open an app, go home, scroll once, press a key): emit the \
@@ -171,7 +191,13 @@ pub fn build_system_prompt(
             screen right now.\"): answer briefly in 1–2 natural sentences with `done \"answer\"` \
             (or `say \"description\"` + `done \"summary\"`, or plain prose).\n\
          5. Safety: never ask for or enter passwords, PINs, OTPs or card numbers; let the \
-            built-in confirmation gate handle risky actions (send, pay, delete, account changes)."
+            built-in confirmation gate handle risky actions (send, pay, delete, account changes).\n\
+         6. Asked to draw a picture in an app, use `stroke`, never `swipe`. Plan the whole \
+            picture for the empty part of the page, then write dozens of strokes in one turn: \
+            mostly `stroke curve` with many points, whole outlines in one stroke, and small \
+            details last. Tap the app's pens, colours and sizes in between: a wide pen fills \
+            areas, so colour first and outline last. Look at the result, improve it once, \
+            then done."
     );
     if !supports_vision {
         prompt.push_str(
@@ -218,6 +244,6 @@ pub fn build_structured_prompt(
         system: build_system_prompt(ctx.mode, width, height, supports_vision),
         history,
         user: build_turn_prompt(turn, screen, feedback, user_text),
-        grammar: None,
+        ..PlannerPrompt::default()
     }
 }

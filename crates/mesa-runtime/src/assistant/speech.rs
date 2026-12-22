@@ -13,16 +13,20 @@ use tokio_util::sync::CancellationToken;
 
 mod diagnostics;
 mod engine;
+pub mod speaker;
 
 use super::{packs, voice, AssistantWorkerEvent as Event};
 use crate::transport::Transport;
 use engine::Engine;
+use speaker::{Ears, Gate, Sample, Verdict};
 
 /// Keep an idle warm CPU speech engine alive for this long between mic sessions.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Shorter idle timeout for QNN because `htp_perf_mode` pins HTP clocks.
 pub const QNN_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// Shown while voice runs on the NPU.
+pub const ON_NPU: &str = "English · NPU";
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(4);
 const QUEUE_CAPACITY: usize = 1600;
 const MIN_ONSET_RMS: f32 = 0.007;
@@ -30,6 +34,16 @@ const MIN_HOLD_RMS: f32 = 0.0045;
 const MAX_NOISE_FLOOR: f32 = 0.020;
 const INITIAL_NOISE_FLOOR: f32 = 0.0025;
 const PRE_ROLL_FRAMES: usize = 15;
+/// 16 kHz with two bytes for each sample.
+const BYTES_PER_MS: usize = 32;
+/// Less of a voice than this is a click or a cough, not a word.
+const MIN_SPOKEN_MS: usize = 160;
+/// After so much sound without a voice, nobody is speaking.
+const NOBODY_MS: usize = 800;
+/// How far the voice detector may be behind before only loudness counts.
+const MAX_LAG_MS: usize = 400;
+/// In place of a length: the engine forgets this utterance.
+const FORGET: u32 = u32::MAX;
 
 struct Frame {
     pcm: Vec<u8>,
@@ -163,6 +177,8 @@ pub struct SpeechPool {
     state: Arc<Mutex<PoolState>>,
     open_lock: Arc<tokio::sync::Mutex<()>>,
     idle_timeout: Duration,
+    /// Whom every microphone listens to.
+    pub ears: Ears,
 }
 
 impl Default for SpeechPool {
@@ -200,6 +216,7 @@ impl SpeechPool {
             })),
             open_lock: Arc::new(tokio::sync::Mutex::new(())),
             idle_timeout,
+            ears: Ears::default(),
         }
     }
 
@@ -331,15 +348,15 @@ impl SpeechPool {
         }
     }
 
-    /// Best-effort background warmup when the Assistant starts in Planner mode.
+    /// Start the recognizer before anybody speaks. `report` hears about an NPU that does
+    /// not start; the CPU then takes over.
     pub fn prewarm(
         &self,
         data: PathBuf,
         transport: Arc<dyn Transport>,
-        run_id: u64,
-        output: mpsc::Sender<Event>,
+        npu: bool,
         run: &CancellationToken,
-        try_npu: bool,
+        report: Option<(u64, mpsc::Sender<Event>)>,
     ) {
         if self.is_warm() || !packs::installed(&data, false) {
             return;
@@ -367,77 +384,32 @@ impl SpeechPool {
                 pool: pool.clone(),
                 id: cancel_id,
             };
-            if try_npu && packs::installed(&data, true) {
+            let backends: &[bool] = if npu && packs::installed(&data, true) {
+                &[true, false]
+            } else {
+                &[false]
+            };
+            for &npu in backends {
                 let opened = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return,
-                    res = Engine::open(&data, true, false, transport.clone()) => res,
+                    res = Engine::open(&data, npu, false, transport.clone()) => res,
                 };
-                match opened {
-                    Ok(engine) => {
-                        pool.put("qnn", engine, generation);
+                match (opened, &report) {
+                    (Ok(engine), _) => {
+                        pool.put(if npu { "qnn" } else { "cpu" }, engine, generation);
                         return;
                     }
-                    Err(reason) => {
-                        let _ = output
-                            .send(
-                                Event::NpuFailed {
-                                    run_id,
-                                    reason,
-                                    started: false,
-                                }
-                                .scoped(&run),
-                            )
-                            .await;
+                    (Err(reason), Some((run_id, output))) if npu => {
+                        let failed = Event::NpuFailed {
+                            run_id: *run_id,
+                            reason,
+                            started: false,
+                        };
+                        let _ = output.send(failed.scoped(&run)).await;
                     }
+                    (Err(reason), _) => log::warn!("speech: not started ahead: {reason}"),
                 }
-            }
-            let opened = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                res = Engine::open(&data, false, false, transport) => res,
-            };
-            if let Ok(engine) = opened {
-                pool.put("cpu", engine, generation);
-            }
-        });
-    }
-
-    /// Silent background CPU warmup triggered when Mesa starts or enters the
-    /// foreground, so Nemotron 0.6B CPU is already hot before the first tap.
-    pub fn prewarm_cpu(&self, data: PathBuf, transport: Arc<dyn Transport>) {
-        if self.is_warm() || !packs::installed(&data, false) {
-            return;
-        }
-        let pool = self.clone();
-        tokio::spawn(async move {
-            let Ok(_open_guard) = pool.open_lock.clone().try_lock_owned() else {
-                return;
-            };
-            let cancel = CancellationToken::new();
-            let (generation, cancel_id) = {
-                let mut state = pool.lock();
-                if state.warm.is_some() {
-                    return;
-                }
-                let cancel_id = state.next_id;
-                state.next_id = state.next_id.wrapping_add(1).max(1);
-                if let Some((_, prev)) = state.warm_cancel.replace((cancel_id, cancel.clone())) {
-                    prev.cancel();
-                }
-                (state.generation, cancel_id)
-            };
-            let _cancel_guard = WarmCancelGuard {
-                pool: pool.clone(),
-                id: cancel_id,
-            };
-            let opened = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                res = Engine::open(&data, false, false, transport) => res,
-            };
-            if let Ok(engine) = opened {
-                pool.put("cpu", engine, generation);
             }
         });
     }
@@ -484,6 +456,7 @@ impl Microphone {
                 run_id,
                 output,
                 cancel: cancel.clone(),
+                ears: pool.ears.clone(),
             };
             if try_npu && packs::installed(&data, true) {
                 let acquired = acquire_engine(&data, true, &transport, &pool, &cancel).await;
@@ -494,7 +467,7 @@ impl Microphone {
                         generation,
                     } => {
                         frames.mark_ready();
-                        tx.status("English · NPU").await;
+                        tx.status(ON_NPU).await;
                         match live(&mut engine, &frames, &tx, &cancel).await {
                             Ok(flush) => {
                                 finish_clean(engine, "qnn", flush, &pool, generation, &run_cancel)
@@ -629,7 +602,7 @@ async fn flush_and_return(
         let next = timeout(FLUSH_TIMEOUT, read(&mut engine.output, &mut engine.reader)).await;
         match next {
             Ok(Ok((b'F', _))) => pending_finals -= 1,
-            Ok(Ok((b'P', _))) => {}
+            Ok(Ok((b'P' | b'V' | b'S', _))) => {}
             _ => {
                 engine.shutdown_quiet().await;
                 return false;
@@ -709,11 +682,18 @@ struct Reporter {
     run_id: u64,
     output: mpsc::Sender<Event>,
     cancel: CancellationToken,
+    /// Whom Mesa listens to.
+    ears: Ears,
 }
 
 impl Reporter {
     async fn send(&self, event: Event) {
         let _ = self.output.send(event.scoped(&self.cancel)).await;
+    }
+
+    async fn words(&self, text: String, done: bool) {
+        let run_id = self.run_id;
+        self.send(Event::SpeechText { run_id, text, done }).await;
     }
 
     async fn status(&self, text: &str) {
@@ -788,120 +768,195 @@ pub(super) async fn read(
     Ok((kind, text))
 }
 
+/// An utterance that is over, and waits for its text.
+struct Closing {
+    by: tokio::time::Instant,
+    protected: bool,
+}
+
 async fn live(
     engine: &mut Engine,
     frames: &FrameQueue,
     tx: &Reporter,
     cancel: &CancellationToken,
 ) -> Result<FlushState, String> {
+    const LIMIT: Duration = Duration::from_secs(6);
     let mut voice = Endpoint::default();
-    let mut deadlines: VecDeque<(tokio::time::Instant, bool)> = VecDeque::new();
+    let mut closing: VecDeque<Closing> = VecDeque::new();
+    // How much of the utterance that is closing was a voice.
+    let mut spoken = 0;
     let mut partial = String::new();
-    let mut utterance_open = false;
+    let mut gate = Gate::new(tx.ears.clone());
     loop {
+        let over = |voice: &Endpoint, closing: &VecDeque<Closing>| FlushState {
+            utterance_open: voice.sent > 0,
+            pending_finals: closing.len(),
+        };
         let (kind, text) = loop {
-            let deadline = deadlines
+            let deadline = closing
                 .front()
-                .map(|d| d.0)
+                .map(|next| next.by)
                 .unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
                 biased;
-                () = cancel.cancelled() => {
-                    return Ok(FlushState {
-                        utterance_open,
-                        pending_finals: deadlines.len(),
-                    });
-                }
-                () = tokio::time::sleep_until(deadline), if !deadlines.is_empty() => {
+                () = cancel.cancelled() => return Ok(over(&voice, &closing)),
+                () = tokio::time::sleep_until(deadline), if !closing.is_empty() => {
                     return Err("Speech engine timed out".into());
                 }
                 message = read(&mut engine.output, &mut engine.reader) => break message?,
                 pcm = frames.recv() => {
                     let Some(frame) = pcm else {
-                        return Ok(FlushState {
-                            utterance_open,
-                            pending_finals: deadlines.len(),
-                        });
+                        return Ok(over(&voice, &closing));
                     };
-                    let limit = Duration::from_secs(6);
                     let push = voice.push(&mut engine.input, frame, &partial);
-                    if timeout(limit, push).await.map_err(|_| "Speech input stalled")?? {
-                        utterance_open = false;
-                        let protected = std::mem::take(&mut voice.protected);
-                        deadlines.push_back((tokio::time::Instant::now() + limit, protected));
+                    let ended = timeout(LIMIT, push).await.map_err(|_| "Speech input stalled")??;
+                    if ended {
+                        closing.push_back(Closing {
+                            by: tokio::time::Instant::now() + LIMIT,
+                            protected: std::mem::take(&mut voice.protected),
+                        });
                         partial.clear();
-                    } else if voice.active > 0 {
-                        utterance_open = true;
                     }
                 }
             }
         };
-        if kind == b'F' {
-            // Check capture time too. Playback may have ended by the time
-            // the engine finalizes an echo or a confirmation dialog closes.
-            let (_, protected) = deadlines
-                .pop_front()
-                .ok_or("Unexpected final speech result")?;
-            let text = if protected && !voice::is_spoken_stop(&text) {
-                String::new()
-            } else {
-                text
-            };
-            partial.clear();
-            tx.send(Event::SpeechText {
-                run_id: tx.run_id,
-                text,
-                done: true,
-            })
-            .await;
-        } else if kind == b'P' && deadlines.is_empty() && !voice.protected {
-            partial.clone_from(&text);
-            tx.send(Event::SpeechText {
-                run_id: tx.run_id,
-                text,
-                done: false,
-            })
-            .await;
+        match kind {
+            // The engine works in order, so this is about the oldest utterance.
+            b'V' => {
+                let heard = Heard::parse(&text).ok_or("Invalid speech result")?;
+                match closing.is_empty() {
+                    true => voice.heard = heard,
+                    false => spoken = heard.spoken,
+                }
+            }
+            b'F' => {
+                // Check capture time too. Playback may have ended by the time
+                // the engine finalizes an echo or a confirmation dialog closes.
+                let ended = closing
+                    .pop_front()
+                    .ok_or("Unexpected final speech result")?;
+                let spoken = std::mem::take(&mut spoken);
+                let noise = spoken < MIN_SPOKEN_MS;
+                partial.clear();
+                let lesson = gate.is_lesson();
+                let (counts, sample) = gate.finish(spoken);
+                if lesson {
+                    let text = if noise { String::new() } else { text };
+                    let run_id = tx.run_id;
+                    tx.send(Event::Lesson {
+                        run_id,
+                        text,
+                        sample,
+                    })
+                    .await;
+                    continue;
+                }
+                // Everybody may stop Mesa, whoever it listens to.
+                let unwanted = (ended.protected || !counts) && !voice::is_spoken_stop(&text);
+                let text = if noise || unwanted {
+                    String::new()
+                } else {
+                    text
+                };
+                tx.words(text, true).await;
+            }
+            b'S' => {
+                let sample = Sample::parse(&text).ok_or("Invalid speech result")?;
+                match gate.sample(sample) {
+                    Verdict::Go(Some(text)) if closing.is_empty() && !voice.protected => {
+                        tx.words(text, false).await;
+                    }
+                    Verdict::Stranger if closing.is_empty() => {
+                        voice.forget(&mut engine.input).await?;
+                        closing.push_back(Closing {
+                            by: tokio::time::Instant::now() + LIMIT,
+                            protected: std::mem::take(&mut voice.protected),
+                        });
+                        partial.clear();
+                    }
+                    _ => {}
+                }
+            }
+            b'P' if closing.is_empty()
+                && !voice.protected
+                && voice.heard.spoken >= MIN_SPOKEN_MS =>
+            {
+                partial.clone_from(&text);
+                if gate.may_begin(&text) || voice::is_spoken_stop(&text) {
+                    tx.words(text, false).await;
+                }
+            }
+            _ => {}
         }
     }
 }
 
+/// What the engine's voice detector says about the utterance so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Heard {
+    /// There is a voice now.
+    voice: bool,
+    /// Milliseconds it has listened to.
+    total: usize,
+    /// How much of that was a voice.
+    spoken: usize,
+}
+
+impl Heard {
+    fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(' ');
+        Some(Self {
+            voice: parts.next()? == "1",
+            total: parts.next()?.parse().ok()?,
+            spoken: parts.next()?.parse().ok()?,
+        })
+    }
+}
+
+/// Decides when somebody begins and stops to speak. Loudness opens an utterance at once,
+/// so that no word is lost. Only a voice keeps it open.
 struct Endpoint {
+    /// The newest frames. The first consonants are too quiet to be noticed in time.
     lead: VecDeque<Vec<u8>>,
-    active: usize,
+    /// Bytes given to the engine for this utterance.
+    sent: usize,
     silence: usize,
     protected: bool,
     noise_floor: f32,
+    heard: Heard,
 }
 
 impl Default for Endpoint {
     fn default() -> Self {
         Self {
             lead: VecDeque::new(),
-            active: 0,
+            sent: 0,
             silence: 0,
             protected: false,
             noise_floor: INITIAL_NOISE_FLOOR,
+            heard: Heard::default(),
         }
     }
 }
 
+/// How long a silence ends an utterance. The recognizer is up to a second behind, so the
+/// newest words may be missing in `partial`.
 fn trailing_ms(partial: &str) -> usize {
+    /// Nobody ends a sentence with one of these.
+    const UNFINISHED: [&str; 32] = [
+        "a", "actually", "an", "and", "at", "by", "call", "draw", "find", "for", "from", "her",
+        "his", "is", "my", "of", "open", "or", "picture", "play", "search", "send", "show", "some",
+        "tell", "the", "then", "to", "type", "with", "write", "your",
+    ];
     let trimmed = partial
         .trim_end_matches(['.', '!', '?', ','])
         .to_ascii_lowercase();
-    if matches!(
-        trimmed.as_str(),
-        "stop" | "pause" | "wait" | "go back" | "scroll down" | "scroll up" | "faster" | "continue"
-    ) {
-        220
-    } else if matches!(
-        trimmed.split_whitespace().next_back(),
-        Some("and" | "for" | "to" | "the" | "actually" | "open" | "search")
-    ) {
-        820
-    } else {
-        520
+    let last = trimmed.split_whitespace().next_back().unwrap_or_default();
+    match trimmed.as_str() {
+        "stop" | "pause" | "wait" | "go back" | "scroll down" | "scroll up" | "faster"
+        | "continue" => 220,
+        _ if UNFINISHED.contains(&last) => 1300,
+        _ => 600,
     }
 }
 
@@ -914,6 +969,7 @@ async fn write_pcm(writer: &mut (impl AsyncWrite + Unpin), pcm: &[u8]) -> Result
 }
 
 impl Endpoint {
+    /// Take one frame of the microphone. `true` when the utterance is over.
     async fn push(
         &mut self,
         writer: &mut (impl AsyncWrite + Unpin),
@@ -927,42 +983,73 @@ impl Endpoint {
         let rms = voice::pcm16_rms(&pcm);
         let onset = (self.noise_floor * 2.4).clamp(MIN_ONSET_RMS, 0.045);
         let hold = (self.noise_floor * 1.6).clamp(MIN_HOLD_RMS, 0.030);
-        let threshold = if self.active == 0 { onset } else { hold };
-        let voiced = rms >= threshold;
+        let loud = rms >= if self.sent == 0 { onset } else { hold };
+        // The detector may lag behind, for example while the engine still starts.
+        let behind = (self.sent / BYTES_PER_MS).saturating_sub(self.heard.total);
+        let nobody = self.sent > 0 && behind < MAX_LAG_MS && !self.heard.voice;
         if rms < self.noise_floor {
             self.noise_floor = self.noise_floor * 0.90 + rms * 0.10;
-        } else if !voiced {
+        } else if !loud {
             self.noise_floor = (self.noise_floor * 0.97 + rms * 0.03).min(MAX_NOISE_FLOOR);
-        } else if rms < hold * 1.5 {
-            // Very slow drift so steady fan/AC noise cannot hold an utterance open forever.
+        } else if nobody || rms < hold * 1.5 {
+            // Slowly, so that a fan or a street does not open one utterance after another.
             self.noise_floor = (self.noise_floor * 0.995 + rms * 0.005).min(MAX_NOISE_FLOOR);
         }
-        if !voiced && self.active == 0 {
-            // Pre-roll keeps initial quiet consonants without waking the recognizer on idle audio.
-            self.lead.push_back(pcm);
-            if self.lead.len() > PRE_ROLL_FRAMES {
-                self.lead.pop_front();
+        let length = pcm.len();
+        if self.sent == 0 {
+            self.remember(pcm);
+            if !loud {
+                return Ok(false);
             }
-            return Ok(false);
+            for frame in &self.lead {
+                write_pcm(writer, frame).await?;
+                self.sent += frame.len();
+            }
+        } else {
+            write_pcm(writer, &pcm).await?;
+            self.sent += length;
+            self.remember(pcm);
         }
-        self.protected |= protected && voiced;
-        while let Some(lead) = self.lead.pop_front() {
-            write_pcm(writer, &lead).await?;
-        }
-        write_pcm(writer, &pcm).await?;
-        self.active += pcm.len();
-        self.silence = if voiced { 0 } else { self.silence + pcm.len() };
+        let voiced = loud && !nobody;
+        self.protected |= protected && loud;
+        self.silence = if voiced { 0 } else { self.silence + length };
         // The cap fails closed. Never run a truncated command.
-        if self.active > 60 * 32000 {
+        if self.sent > 60 * 1000 * BYTES_PER_MS {
             return Err("Long recording. Try a shorter command.".into());
         }
-        if self.silence >= trailing_ms(partial) * 32 {
+        if self.heard.spoken < MIN_SPOKEN_MS && self.heard.total >= NOBODY_MS {
+            // Only noise.
+            self.forget(writer).await?;
+            return Ok(true);
+        }
+        if self.silence >= trailing_ms(partial) * BYTES_PER_MS {
             write_pcm(writer, &[]).await?;
-            self.active = 0;
-            self.silence = 0;
+            self.begin_again();
+            self.lead.clear();
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Nothing of this utterance counts. The newest frames stay, in case somebody else
+    /// begins to speak now.
+    async fn forget(&mut self, writer: &mut (impl AsyncWrite + Unpin)) -> Result<(), String> {
+        writer.write_u32_le(FORGET).await.map_err(failure)?;
+        self.begin_again();
+        Ok(())
+    }
+
+    fn remember(&mut self, pcm: Vec<u8>) {
+        self.lead.push_back(pcm);
+        if self.lead.len() > PRE_ROLL_FRAMES {
+            self.lead.pop_front();
+        }
+    }
+
+    fn begin_again(&mut self) {
+        self.sent = 0;
+        self.silence = 0;
+        self.heard = Heard::default();
     }
 }
 

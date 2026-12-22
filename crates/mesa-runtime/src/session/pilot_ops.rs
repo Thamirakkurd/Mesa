@@ -85,6 +85,10 @@ impl Session {
                     }
                 }
             }
+            action if action.starts_with("dock_bounds\t") => {
+                let bounds = action.split_once('\t').map_or("", |(_, bounds)| bounds);
+                self.shared.pilot().dock_moved(bounds);
+            }
             // The host resolved a spoken app name against its real launcher
             // labels (`resolve_app`): hand the package to the waiting lookup.
             action if action.starts_with("resolve_app_reply\t") => {
@@ -133,7 +137,7 @@ impl Session {
     /// Nothing is claimed before the host confirms it can record: a missing
     /// `RECORD_AUDIO` permission surfaces as a notice plus `Mic permission
     /// needed` on the dock, never as a false `Listening`.
-    async fn start_planner_voice(&mut self) {
+    pub(super) async fn start_planner_voice(&mut self) {
         if self.assistant.speech_busy {
             self.report_voice_error("English speech is installing. Retry when ready.")
                 .await;
@@ -162,6 +166,7 @@ impl Session {
 
     /// Mute continuous voice listening and close the microphone.
     pub(super) async fn stop_planner_voice(&mut self) {
+        self.drop_lessons().await;
         self.assistant.speech = None;
         self.assistant.voice_continuous = false;
         self.assistant.tts_speaking = false;

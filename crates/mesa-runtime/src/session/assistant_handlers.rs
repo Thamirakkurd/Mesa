@@ -5,9 +5,11 @@
 //! confirmation channel.
 
 use super::assistant_models::PreparedPlanner;
-use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels};
+use crate::assistant::control::{Part, Sentence};
+use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels, REPLACES};
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, AssistantLifecycleState, SETTINGS_KEY};
+use mesa_core::assistant::flow;
 use mesa_proto::ShizukuState;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -41,6 +43,11 @@ impl super::Session {
             }
             ClientBody::TestAssistantNpu { cancel } => {
                 self.test_assistant_npu(cancel).await;
+            }
+            ClientBody::TeachVoice { cancel } => self.teach_voice(cancel).await,
+            ClientBody::RemoveOlderSpeech => {
+                crate::assistant::packs::remove_older_npu(self.shared.data_dir()).await;
+                self.emit_speech_pack().await;
             }
             ClientBody::AssistantSpeechPack { npu, remove } => {
                 self.change_speech_pack(npu, remove).await;
@@ -78,6 +85,8 @@ impl super::Session {
                 covered.store(open, std::sync::atomic::Ordering::Relaxed);
                 if open {
                     self.prepare_phone_control();
+                    self.prepare_assistant_model().await;
+                    self.prewarm_assistant_speech(false);
                 }
                 let transport = &self.shared.transport;
                 let open = if open { "1" } else { "0" };
@@ -186,6 +195,7 @@ impl super::Session {
             };
             if let Some(results) = results.filter(|_| !test.cancelled()) {
                 let (passed, report) = crate::assistant::speech::test_report(results);
+                crate::assistant::packs::npu_result(self.shared.data_dir(), passed);
                 self.assistant.npu_paused = !passed;
                 self.assistant.speech_report = report;
                 self.assistant.speech_note = "Speech test complete".into();
@@ -196,12 +206,16 @@ impl super::Session {
             return;
         }
         if let AssistantWorkerEvent::Pack { busy, note } = event {
-            if !busy && !crate::assistant::packs::installed(self.shared.data_dir(), true) {
-                self.assistant.npu_paused = true;
+            if !busy {
+                self.assistant.npu_paused =
+                    !crate::assistant::packs::npu_wanted(self.shared.data_dir());
                 self.assistant.speech_report.clear();
             }
             self.assistant.speech_busy = busy;
             self.assistant.speech_note = note;
+            if !busy && self.assistant.lessons.is_some() {
+                self.begin_lessons().await;
+            }
             self.emit_speech_pack().await;
             return;
         }
@@ -224,6 +238,7 @@ impl super::Session {
                 reason, started, ..
             } => {
                 self.assistant.npu_paused = true;
+                crate::assistant::packs::npu_failed(self.shared.data_dir());
                 self.assistant.speech_report = format!("NPU failed · {reason}");
                 self.assistant.speech_note = if started {
                     "Switching to CPU. Please repeat."
@@ -234,8 +249,14 @@ impl super::Session {
                 self.emit_speech_pack().await;
             }
             AssistantWorkerEvent::SpeechStatus { text, .. } => {
+                if text == crate::assistant::speech::ON_NPU {
+                    crate::assistant::packs::npu_result(self.shared.data_dir(), true);
+                }
                 self.assistant.speech_note = text;
                 self.emit_speech_pack().await;
+            }
+            AssistantWorkerEvent::Lesson { text, sample, .. } => {
+                self.hear_lesson(&text, sample).await;
             }
             AssistantWorkerEvent::SpeechText { text, done, .. } => {
                 if !self.assistant.voice_continuous {
@@ -256,8 +277,9 @@ impl super::Session {
                     {
                         self.precapture_for_partial_speech();
                         if let Some(run) = self.assistant.active_run.as_ref() {
-                            run.playback.speech.send_replace(text);
+                            run.playback.speech.send_replace(text.clone());
                         }
+                        self.do_what_was_said(&text).await;
                     }
                     return;
                 }
@@ -265,7 +287,12 @@ impl super::Session {
                     run.speech_precapture_done = false;
                     run.playback.speech.send_replace(String::new());
                 }
-                if !text.is_empty() {
+                let rest = self.assistant.flow.rest(&text);
+                if let Some(sentence) = self.assistant.sentence.take() {
+                    self.finish_sentence(sentence, text, rest).await;
+                    return;
+                }
+                if !crate::assistant::voice::is_filler(&text) {
                     let steering = crate::assistant::control::parse(&text);
                     if self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking {
                         // No voice approvals and no commands from our own speaker.
@@ -475,7 +502,9 @@ impl super::Session {
                 self.emit_assistant_draw(items).await;
             }
             AssistantWorkerEvent::VoiceTranscribed { text, .. } => {
-                if mesa_core::assistant::safety::is_spoken_stop(&text) {
+                let about_app =
+                    crate::assistant::control::means_the_app(&text) && self.assistant.is_idle();
+                if mesa_core::assistant::safety::is_spoken_stop(&text) && !about_app {
                     self.apply_user_stop().await;
                 } else {
                     self.send_assistant_text(text).await;
@@ -774,10 +803,9 @@ impl super::Session {
                         self.assistant.speech_pool.prewarm(
                             self.shared.data_dir().to_path_buf(),
                             self.shared.transport.clone(),
-                            run.run_id,
-                            self.assistant_worker_tx.clone(),
-                            &run.cancel,
                             !self.assistant.npu_paused,
+                            &run.cancel,
+                            Some((run.run_id, self.assistant_worker_tx.clone())),
                         );
                     }
                 }
@@ -866,6 +894,7 @@ impl super::Session {
     ) {
         self.shared.set_assistant_run_id(0);
         self.shared.pilot().stop_driver();
+        self.drop_lessons().await;
         let (was_running, handles) = self.assistant.stop_with_handles(final_state, error.clone());
         // Always flush playback, stop TTS, stop mic, stop capture, hide dock.
         let _ = self
@@ -915,6 +944,9 @@ impl super::Session {
         let Some(command) = parse(text) else {
             return false;
         };
+        if crate::assistant::control::means_the_app(text) && self.assistant.is_idle() {
+            return false;
+        }
         if command == Control::Stop {
             self.apply_user_stop().await;
             return true;
@@ -1036,10 +1068,14 @@ impl super::Session {
         // Live barge-in (#11): if a Planner task is actively executing/thinking
         // (and not paused or awaiting confirmation), any new spoken/typed task
         // interrupts the in-flight turn immediately and pivots to the new goal.
+        // "And search for cats", after a pause, goes on with what was asked before it.
+        let follows = flow::continues(&text).map(str::to_owned);
+        let text = follows.clone().unwrap_or(text);
         let mut barge_in = false;
         let replacement = crate::assistant::control::correction(&text).filter(|_| planner);
         if planner
             && replacement.is_none()
+            && follows.is_none()
             && self.assistant.state == AssistantLifecycleState::Thinking
             && self.assistant.pending_confirm.is_none()
         {
@@ -1054,7 +1090,7 @@ impl super::Session {
         let task = if (replacement.is_some() || barge_in) && !self.assistant.last_task.is_empty() {
             let earlier: String = self.assistant.last_task.chars().take(400).collect();
             // The new wish comes first: small models follow what they read first.
-            format!("{redirect_text}\nThis replaces the earlier wish: {earlier}")
+            format!("{redirect_text}{REPLACES}{earlier}")
         } else {
             text.clone()
         };
@@ -1077,6 +1113,17 @@ impl super::Session {
             self.emit_assistant_transcript("user", text, true).await;
             return;
         }
+        if self.assistant.is_deserted() {
+            // Its worker is gone. A new one does the task, instead of nobody.
+            log::warn!("assistant: the worker is gone, starting again");
+            self.stop_assistant().await;
+            let (mode, backend) = (
+                self.assistant.settings.mode,
+                self.assistant.settings.backend,
+            );
+            self.start_assistant(mode, backend, text).await;
+            return;
+        }
         if let Err(err) = self.assistant.enqueue_task(task) {
             self.assistant.status.error = err.to_owned();
             self.emit_assistant_status().await;
@@ -1089,6 +1136,67 @@ impl super::Session {
             return;
         }
         self.emit_assistant_transcript("user", text, true).await;
+        self.assistant
+            .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
+        self.emit_assistant_status().await;
+    }
+
+    /// The user is still speaking. Every command that is complete already can begin.
+    async fn do_what_was_said(&mut self, heard: &str) {
+        let paused = self
+            .assistant
+            .active_run
+            .as_ref()
+            .is_none_or(|run| *run.playback.paused.borrow());
+        if paused
+            || self.assistant.settings.backend != AssistantBackendKind::Planner
+            || self.assistant.settings.mode != AssistantMode::Act
+        {
+            return;
+        }
+        for command in self.assistant.flow.complete(heard) {
+            let sentence = match self.assistant.sentence.clone() {
+                Some(sentence) => sentence,
+                None => self.begin_sentence(heard),
+            };
+            let next = flow::continues(&command).unwrap_or(&command).to_owned();
+            self.do_part(next, sentence, false).await;
+        }
+    }
+
+    /// A new wish replaces the task that is running, unless it goes on with it.
+    fn begin_sentence(&mut self, heard: &str) -> Sentence {
+        let busy = self.assistant.state == AssistantLifecycleState::Thinking;
+        if busy && flow::continues(heard).is_none() {
+            if let Some(run) = self.assistant.active_run.as_mut() {
+                run.playback.replace(&run.cancel);
+            }
+        }
+        let sentence = Sentence::default();
+        self.assistant.sentence = Some(sentence.clone());
+        sentence
+    }
+
+    /// The sentence is over: do what is left of it.
+    async fn finish_sentence(&mut self, sentence: Sentence, text: String, rest: String) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.assistant.last_task = text.clone();
+        self.emit_assistant_transcript("user", text, true).await;
+        if !rest.is_empty() {
+            self.do_part(rest, sentence, true).await;
+        }
+    }
+
+    async fn do_part(&mut self, command: String, sentence: Sentence, last: bool) {
+        if let Err(err) = self
+            .assistant
+            .enqueue(command, Some(Part { sentence, last }))
+        {
+            log::warn!("assistant: command dropped: {err}");
+            return;
+        }
         self.assistant
             .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
         self.emit_assistant_status().await;
@@ -1141,9 +1249,10 @@ impl super::Session {
         settings.disclosure_accepted = prev.disclosure_accepted;
         settings.disclosed_providers = prev.disclosed_providers.clone();
         if was_running {
-            // Only `spoken_replies` may change while a run is active.
+            // Only what concerns the voice may change while a run is active.
             let mut locked = prev.clone();
             locked.spoken_replies = settings.spoken_replies;
+            locked.only_my_voice = settings.only_my_voice;
             self.assistant.settings = locked;
             if !self.assistant.settings.spoken_replies {
                 self.assistant.tts_speaking = false;
@@ -1171,6 +1280,7 @@ impl super::Session {
             self.assistant.status.backend = self.assistant.settings.backend;
             self.assistant.status.error.clear();
         }
+        self.set_ears();
         let json = self.assistant.settings_json();
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::SetMetaAck {

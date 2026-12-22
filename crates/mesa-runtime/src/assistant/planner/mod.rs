@@ -38,19 +38,19 @@ pub use annotate::draw_cmd_to_item;
 pub use batch::run_commands;
 pub use mesa_core::assistant::compact::OWN_SHEET;
 use prompt::truncate_history;
-pub use run::run_planner;
+pub use run::{run_planner, REPLACES};
 
 /// Model turns per run, by mode.
 pub fn max_turns(mode: AssistantMode) -> u32 {
     match mode {
         AssistantMode::Guide => 3,
         AssistantMode::DryRun => 6,
-        AssistantMode::Act => 10,
+        AssistantMode::Act => 20,
     }
 }
 
 /// Wall-clock cap for one run.
-pub const WALL_CAP: Duration = Duration::from_secs(120);
+pub const WALL_CAP: Duration = Duration::from_secs(180);
 /// How long a risky action waits for the user before failing closed.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long to wait for the screen to react to an action.
@@ -84,6 +84,8 @@ pub struct PlannerPrompt {
     pub user: String,
     /// GBNF the reply must follow. Only on-phone models can enforce it.
     pub grammar: Option<String>,
+    /// Think before answering. Most steps are too simple for that, and the user waits.
+    pub careful: bool,
 }
 
 impl PlannerPrompt {
@@ -166,6 +168,10 @@ pub trait PlannerDevice: Send + Sync {
     /// Size of the screen that was read last, when the device knows it.
     fn screen_size(&self) -> Option<(i32, i32)> {
         None
+    }
+    /// Whether the screen that was read last is a hint in a bubble that covers the page.
+    fn shows_tip(&self) -> bool {
+        false
     }
     /// Whether the model can accept a screenshot this turn.
     ///
@@ -390,8 +396,20 @@ pub struct PlannerState {
     looked_down: u8,
     /// This task already went straight to a settings page.
     jumped: bool,
+    /// It went back once to a page that has a search field.
+    stepped: bool,
     /// An app that never lists anything, such as a game. Waiting for it is pointless.
     blank_app: Option<String>,
+    /// This task was in another app already. Mesa's own sheet means the user came back.
+    left: bool,
+    /// What the last step typed. The cursor is still in that box.
+    typed: Option<String>,
+    /// What was looked for last in an app.
+    searched: Option<String>,
+    /// What was done while the user was still speaking.
+    early: Option<ahead::Early>,
+    /// The app that was open last. "Play it" from Mesa's own sheet is about that one.
+    last_app: String,
 }
 
 impl PlannerState {
@@ -430,7 +448,10 @@ impl PlannerState {
         self.reread = 0;
         self.looked_down = 0;
         self.jumped = false;
+        self.stepped = false;
         self.blank_app = None;
+        self.left = false;
+        self.typed = None;
         self.budget.new_turn();
     }
 
@@ -482,6 +503,7 @@ impl PlannerState {
         let (width, height) = ctx.size();
         let elements = self.grounder.elements();
         compact::compact_screen(self.grounder.last_activity(), elements, width, height)
+            .after(&self.last_app)
     }
 
     /// Take in a fresh reading of the screen.
@@ -492,6 +514,10 @@ impl PlannerState {
             self.numbers.extend(numbers.map(str::to_owned));
         }
         self.grounder.update(activity, elements);
+        let app = compact::app_name(activity);
+        if activity != OWN_SHEET && !["home screen", "unknown", "mesa"].contains(&app.as_str()) {
+            self.last_app = app;
+        }
         let package = memory::extract_package(activity);
         let signature = memory::screen_signature(&package, self.grounder.elements());
         self.current_screen = (package, signature);
@@ -510,6 +536,12 @@ impl PlannerState {
                 !self.numbers.contains(*number) && !known(task) && !known(&earlier)
             })
             .map(str::to_owned)
+    }
+
+    /// "Turn it off again" with the name of what the last task turned on.
+    fn spelled_out(&self, task: &str) -> Option<String> {
+        let last = self.history.iter().rev().find(|turn| turn.is_user)?;
+        compact::spelled_out(task, &last.text).filter(|_| self.on_phone())
     }
 
     /// The last exchange in one line, for follow-ups such as "the next one".

@@ -12,37 +12,133 @@ use super::AssistantWorkerEvent;
 const ROOT: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 const CPU: &str =
     "asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25.tar.bz2";
-const QNN: &str = "asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-1120s-android-aarch64.tar.bz2";
+/// The same model, but it hands over words every 560 ms and not every 1120 ms. On 200 spoken
+/// sentences it got 2.35 % of the words wrong, against 2.56 %.
+const QNN: &str = "asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-560s-android-aarch64.tar.bz2";
 const LIBS: &str = "asr-models-qnn/qnn-libs-2.40.0.251030.tar.bz2";
 const CPU_HASH: &str = "840c48deed02d4a5975716e7b12dc0a8b1ba620776c6366f7e5677d8907edd73";
-const QNN_HASH: &str = "2f8c9cd051a97547b17f9b151d1e986365b60a31f8ca62ad40e2c5d579f2ab3a";
+const QNN_HASH: &str = "2741bde1618acaaae6de58896ab6aace94cd57d741e8558982de87d2640d054f";
 const LIBS_HASH: &str = "1078c0833b1e948518ff433e081eda511475c7fd9a82c7798a862f59b95a7ce5";
+/// Tells voices apart (NVIDIA TitaNet, CC BY 4.0). Of five such models, it was wrong least
+/// often in our test: with 1.5 s of speech in 0.3 %, and with a noise behind it in 2.3 %.
+const SPEAKER: &str = "speaker-recongition-models/nemo_en_titanet_small.onnx";
+const SPEAKER_HASH: &str = "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e";
 
+const NPU_NEW: &str = "nemotron-560-htp";
+const NPU_OLD: &str = "nemotron-1120-htp-v2";
+
+fn pack(data: &Path, name: &str) -> PathBuf {
+    data.join("assistant-speech").join(name)
+}
+
+fn is_ready(directory: &Path) -> bool {
+    directory.join("ready").is_file()
+}
+
+/// The files that are in use, or where they will be.
 pub fn directory(data: &Path, npu: bool) -> PathBuf {
-    data.join("assistant-speech").join(if npu {
-        "nemotron-1120-htp-v2"
-    } else {
-        "nemotron-1120-cpu-v2"
-    })
+    if !npu {
+        return pack(data, "nemotron-1120-cpu-v2");
+    }
+    let new = pack(data, NPU_NEW);
+    // Should the newer one not work on this phone, the older one goes on.
+    let use_old = !is_ready(&new) || failures(&new) >= NPU_FAILURES;
+    match use_old && older_npu(data) {
+        true => pack(data, NPU_OLD),
+        false => new,
+    }
 }
 
 pub fn installed(data: &Path, npu: bool) -> bool {
-    directory(data, npu).join("ready").is_file()
+    is_ready(&directory(data, npu))
+}
+
+/// Whether the NPU uses the model that hands over words sooner.
+pub fn newest_npu(data: &Path) -> bool {
+    installed(data, true) && directory(data, true) == pack(data, NPU_NEW)
+}
+
+/// Whether the model before that is still there. The user may go back to it.
+pub fn older_npu(data: &Path) -> bool {
+    is_ready(&pack(data, NPU_OLD))
+}
+
+pub async fn remove_older_npu(data: &Path) {
+    if newest_npu(data) {
+        let _ = tokio::fs::remove_dir_all(pack(data, NPU_OLD)).await;
+    }
+}
+
+/// Where the speech engine looks for what it needs to tell voices apart.
+pub fn speaker_directory(data: &Path) -> PathBuf {
+    data.join("assistant-speech").join("speaker")
+}
+
+pub fn speaker_installed(data: &Path) -> bool {
+    speaker_directory(data).join("model.onnx").is_file()
+}
+
+pub async fn install_speaker(
+    data: PathBuf,
+    tx: Sender<AssistantWorkerEvent>,
+) -> Result<(), String> {
+    let dir = speaker_directory(&data);
+    tokio::fs::create_dir_all(&dir).await.map_err(io_error)?;
+    let part = fetch(&dir, SPEAKER, SPEAKER_HASH, "Voice recognition", &tx).await?;
+    // Only a complete, checked file ever gets this name.
+    tokio::fs::rename(part, dir.join("model.onnx"))
+        .await
+        .map_err(io_error)
+}
+
+/// How often in a row the NPU may fail before voice stays on the CPU.
+const NPU_FAILURES: u32 = 2;
+
+/// Written next to the NPU files: how often it has failed since it last worked, or that
+/// the CPU won the test. Without it, the NPU was not tried yet.
+fn failures(directory: &Path) -> u32 {
+    std::fs::read_to_string(directory.join("failures"))
+        .map_or(0, |text| text.trim().parse().unwrap_or(NPU_FAILURES))
+}
+
+/// Whether voice should run on the NPU. Whoever downloads its files wants that.
+pub fn npu_wanted(data: &Path) -> bool {
+    installed(data, true) && failures(&directory(data, true)) < NPU_FAILURES
+}
+
+/// Remember that the NPU worked, or that the CPU does better.
+pub fn npu_result(data: &Path, works: bool) {
+    note_failures(data, if works { 0 } else { NPU_FAILURES });
+}
+
+/// Remember that the NPU failed once.
+pub fn npu_failed(data: &Path) {
+    note_failures(data, failures(&directory(data, true)).saturating_add(1));
+}
+
+fn note_failures(data: &Path, count: u32) {
+    if !installed(data, true) {
+        return;
+    }
+    let record = directory(data, true).join("failures");
+    if let Err(err) = std::fs::write(record, count.to_string()) {
+        log::warn!("speech: the NPU result was not saved: {err}");
+    }
 }
 
 fn progress(tx: &Sender<AssistantWorkerEvent>, note: String) {
     let _ = tx.try_send(AssistantWorkerEvent::Pack { busy: true, note });
 }
 
-/// Hash the existing prefix again before resuming a partial transfer. A host
-/// ignoring Range restarts from byte zero. Never unpack an unverified file.
-async fn download(
+/// Download one file next to `dir` and check it. A partial transfer is resumed, unless the
+/// host ignores Range: then it restarts from byte zero.
+async fn fetch(
     dir: &Path,
     source: &str,
     hash: &str,
     label: &str,
     tx: &Sender<AssistantWorkerEvent>,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let part = dir.with_file_name(format!("{hash}.part"));
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
@@ -106,6 +202,18 @@ async fn download(
         let _ = tokio::fs::remove_file(&part).await;
         return Err("Speech file failed verification. Please retry.".into());
     }
+    Ok(part)
+}
+
+/// Never unpack an unverified file.
+async fn download(
+    dir: &Path,
+    source: &str,
+    hash: &str,
+    label: &str,
+    tx: &Sender<AssistantWorkerEvent>,
+) -> Result<(), String> {
+    let part = fetch(dir, source, hash, label, tx).await?;
     progress(tx, format!("Installing {label}…"));
     let dest = dir.to_owned();
     let result = tokio::task::spawn_blocking(move || {
@@ -151,13 +259,33 @@ fn extract(path: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Take Qualcomm's own libraries from the older pack instead of loading them again.
+/// `false` when they are not all there.
+fn copy_runtime(from: &Path, to: &Path) -> std::io::Result<bool> {
+    if !is_ready(from) {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("libQnn") {
+            std::fs::copy(entry.path(), to.join(&name))?;
+        }
+    }
+    let there = |name: &str| to.join(name).is_file();
+    Ok(there("libQnnHtp.so") && there("libQnnSystem.so"))
+}
+
 pub async fn change(
     data: PathBuf,
     npu: bool,
     remove: bool,
     tx: Sender<AssistantWorkerEvent>,
 ) -> Result<String, String> {
-    let final_dir = directory(&data, npu);
+    let final_dir = match npu && !remove {
+        true => pack(&data, NPU_NEW),
+        false => directory(&data, npu),
+    };
     let stage = final_dir.with_extension("installing");
     let _ = tokio::fs::remove_dir_all(&stage).await;
     if remove {
@@ -179,7 +307,9 @@ pub async fn change(
         }
         return Ok("Removed".into());
     }
-    if installed(&data, npu) {
+    if is_ready(&final_dir) {
+        // Asked for again, it gets another chance.
+        let _ = tokio::fs::remove_file(final_dir.join("failures")).await;
         return Ok("Already installed".into());
     }
     if npu && !installed(&data, false) {
@@ -188,7 +318,12 @@ pub async fn change(
     tokio::fs::create_dir_all(&stage).await.map_err(io_error)?;
     if npu {
         download(&stage, QNN, QNN_HASH, "Qualcomm model", &tx).await?;
-        download(&stage, LIBS, LIBS_HASH, "Qualcomm runtime", &tx).await?;
+        let runtime = pack(&data, NPU_OLD);
+        let copied = stage.clone();
+        let copy = move || copy_runtime(&runtime, &copied);
+        if !matches!(tokio::task::spawn_blocking(copy).await, Ok(Ok(true))) {
+            download(&stage, LIBS, LIBS_HASH, "Qualcomm runtime", &tx).await?;
+        }
     } else {
         download(&stage, CPU, CPU_HASH, "English speech", &tx).await?;
     }
@@ -206,11 +341,67 @@ pub async fn change(
     if !stage.join("tokens.txt").is_file() || files.iter().any(|f| !stage.join(f).is_file()) {
         return Err("Incomplete speech download. Please retry.".into());
     }
-    tokio::fs::write(stage.join("ready"), b"1120ms")
+    // The engine reads from it how much silence completes the last word.
+    let step = if npu { "560ms" } else { "1120ms" };
+    tokio::fs::write(stage.join("ready"), step)
         .await
         .map_err(io_error)?;
     tokio::fs::rename(stage, final_dir)
         .await
         .map_err(io_error)?;
     Ok("English speech ready. Turn on the Assistant microphone.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_npu_is_used_again_after_a_restart_until_it_fails_twice() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let data = dir.path();
+        assert!(!npu_wanted(data), "nothing is installed");
+        npu_result(data, true);
+        assert!(!npu_wanted(data));
+        std::fs::create_dir_all(directory(data, true)).expect("a folder");
+        std::fs::write(directory(data, true).join("ready"), b"1120ms").expect("a file");
+        assert!(npu_wanted(data), "downloaded, and not tried yet");
+        npu_failed(data);
+        assert!(npu_wanted(data), "once can be bad luck");
+        npu_failed(data);
+        assert!(!npu_wanted(data));
+        npu_result(data, true);
+        assert!(npu_wanted(data));
+        npu_result(data, false);
+        assert!(!npu_wanted(data), "the CPU was faster");
+    }
+
+    #[test]
+    fn the_older_model_stays_until_it_is_removed() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let data = dir.path();
+        let old = pack(data, NPU_OLD);
+        std::fs::create_dir_all(&old).expect("a folder");
+        for file in ["ready", "libQnnHtp.so", "libQnnSystem.so", "libencoder.so"] {
+            std::fs::write(old.join(file), b"x").expect("a file");
+        }
+        assert!(installed(data, true) && older_npu(data) && !newest_npu(data));
+        assert_eq!(directory(data, true), old);
+        npu_result(data, false);
+
+        let new = pack(data, NPU_NEW);
+        std::fs::create_dir_all(&new).expect("a folder");
+        assert!(copy_runtime(&old, &new).expect("copied"));
+        assert!(!new.join("libencoder.so").exists(), "that is the model");
+        std::fs::write(new.join("ready"), b"560ms").expect("a file");
+        assert_eq!(directory(data, true), new);
+        assert!(npu_wanted(data), "the new one gets its own chance");
+        assert!(older_npu(data));
+        npu_failed(data);
+        npu_failed(data);
+        assert_eq!(directory(data, true), old, "the new one does not work here");
+
+        std::fs::remove_dir_all(&new).expect("removed");
+        assert_eq!(directory(data, true), old, "back to the older one");
+    }
 }

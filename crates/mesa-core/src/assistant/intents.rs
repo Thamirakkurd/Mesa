@@ -54,6 +54,7 @@ const SETTINGS_SHORTCUTS: &[(&str, &str)] = &[
     ("settings:date", "android.settings.DATE_SETTINGS"),
     ("settings:about", "android.settings.DEVICE_INFO_SETTINGS"),
     ("settings:alarms", "android.intent.action.SHOW_ALARMS"),
+    ("settings:silence", "android.settings.ZEN_MODE_SETTINGS"),
 ];
 
 /// What people call the things on those pages.
@@ -72,7 +73,15 @@ const SETTINGS_NAMES: &[(&str, &[&str])] = &[
     ),
     (
         "settings:display",
-        &["display", "darkmode", "darktheme", "brightness", "fontsize"],
+        &[
+            "display",
+            "darkmode",
+            "darktheme",
+            "brightness",
+            "fontsize",
+            "textsize",
+            "screentimeout",
+        ],
     ),
     ("settings:sound", &["sound", "ringtone", "vibration"]),
     (
@@ -81,7 +90,8 @@ const SETTINGS_NAMES: &[(&str, &[&str])] = &[
     ),
     ("settings:location", &["location", "gps"]),
     ("settings:notifications", &["notifications"]),
-    ("settings:storage", &["storage"]),
+    ("settings:storage", &["storage", "freestorage"]),
+    ("settings:silence", &["donotdisturb", "dnd"]),
     ("settings:accessibility", &["accessibility"]),
     ("settings:language", &["language"]),
     ("settings:security", &["security"]),

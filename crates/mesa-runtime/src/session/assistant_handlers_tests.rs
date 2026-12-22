@@ -564,6 +564,64 @@ async fn voice_controls_do_not_replay_or_submit_unfinished_speech() {
     assert!(tasks.try_recv().is_err());
 }
 
+/// "Open YouTube and search for cats and share the first one": every command starts as
+/// soon as it is complete, not when the sentence is.
+#[tokio::test]
+async fn commands_start_while_the_sentence_is_still_spoken() {
+    use crate::assistant::AssistantWorkerEvent;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, _outbound, _dir) = live_rig_with_outbound();
+    session
+        .assistant
+        .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+    let mut tasks = session.assistant.attach_task_channel().unwrap();
+    session.assistant.settings.backend = AssistantBackendKind::Planner;
+    session.assistant.settings.mode = AssistantMode::Act;
+    session.assistant.voice_continuous = true;
+    let run_id = session.assistant.active_run_id();
+    let heard = |text: &str, done| AssistantWorkerEvent::SpeechText {
+        run_id,
+        text: text.into(),
+        done,
+    };
+    for text in ["Open YouTube", "Open YouTube and search"] {
+        session.on_assistant_worker_event(heard(text, false)).await;
+        assert!(tasks.try_recv().is_err(), "{text}");
+    }
+    let text = "Open YouTube and search for cats";
+    session.on_assistant_worker_event(heard(text, false)).await;
+    let first = tasks.try_recv().expect("the app opens now");
+    assert_eq!(&*first, "Open YouTube");
+    let part = first.2.expect("it is part of a sentence");
+    assert!(!part.last);
+    let text = "Open YouTube and search for cats and share the first";
+    session.on_assistant_worker_event(heard(text, false)).await;
+    let second = tasks.try_recv().expect("the search starts now");
+    assert_eq!(&*second, "search for cats");
+    assert!(!first.1.is_cancelled(), "one does not replace the other");
+    let text = "Open YouTube and search for cats and share the first one.";
+    session.on_assistant_worker_event(heard(text, true)).await;
+    let third = tasks.try_recv().expect("the rest");
+    assert_eq!(&*third, "share the first one");
+    let last = third.2.expect("the same sentence");
+    assert!(last.last && !last.sentence.failed());
+    part.sentence.fail();
+    assert!(last.sentence.failed(), "they stand and fall together");
+
+    // After a pause, "and" goes on with it. A new wish replaces it.
+    session
+        .on_assistant_worker_event(heard("And like it.", true))
+        .await;
+    assert_eq!(&*tasks.try_recv().expect("it goes on"), "like it.");
+    assert!(!third.1.is_cancelled());
+    session
+        .on_assistant_worker_event(heard("Open Maps.", true))
+        .await;
+    assert!(third.1.is_cancelled());
+    assert!(tasks.try_recv().is_ok());
+}
+
 #[tokio::test]
 async fn cpu_is_default_on_cold_start_without_npu_stall() {
     let (session, _outbound, _dir) = live_rig_with_outbound();
@@ -863,10 +921,7 @@ async fn a_finished_turn_resets_the_dock_to_listening() {
 async fn vision_routes_are_explicit_and_keep_text_models_image_free() {
     let mut rig = AssistantRig::new();
     let session = &mut rig.session;
-    let cancel = CancellationToken::new();
-    let text = session
-        .screen_input("local-gguf", "text.gguf", cancel.clone(), false)
-        .unwrap();
+    let text = session.screen_input("local-gguf", "text.gguf").unwrap();
     assert!(!text.direct && text.reader.is_none());
 
     for name in ["reader.gguf", "mmproj.gguf"] {
@@ -876,21 +931,19 @@ async fn vision_routes_are_explicit_and_keep_text_models_image_free() {
     }
     session.assistant.settings.screen_model = "reader.gguf".into();
     session.assistant.settings.screen_projector = "mmproj.gguf".into();
-    let vision = session
-        .screen_input("local-gguf", "reader.gguf", cancel.clone(), false)
-        .unwrap();
+    let vision = session.screen_input("local-gguf", "reader.gguf").unwrap();
     assert!(vision.direct && vision.local && vision.reader.is_none());
-    for provider in ["local-llm", "cli-claude", "cli-agy", "cli-deepseek"] {
-        let route = session
-            .screen_input(provider, "text.gguf", cancel.clone(), false)
-            .unwrap();
+    for provider in ["local-llm", "cli-deepseek"] {
+        let route = session.screen_input(provider, "text.gguf").unwrap();
         assert!(!route.direct && route.reader.is_none(), "{provider}");
+    }
+    for provider in ["cli-claude", "cli-agy"] {
+        let route = session.screen_input(provider, "model").unwrap();
+        assert!(route.direct && route.sparing && !route.local, "{provider}");
     }
     for describe_only in [true, false] {
         session.assistant.settings.describe_only = describe_only;
-        let route = session
-            .screen_input("openai", "model", cancel.clone(), false)
-            .unwrap();
+        let route = session.screen_input("openai", "model").unwrap();
         assert_eq!(route.direct, !describe_only);
         assert!(route.reader.is_none());
     }

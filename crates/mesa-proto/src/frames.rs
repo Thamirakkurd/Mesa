@@ -736,9 +736,22 @@ pub enum ClientBody {
         npu: bool,
         remove: bool,
     },
+    /// Delete the older NPU speech model, once the newer one is there.
+    RemoveOlderSpeech,
+    /// Teach Mesa the voice of its owner with a few sentences, or stop doing so.
+    TeachVoice {
+        cancel: bool,
+    },
     /// Run or cancel an offline speech benchmark with the assistant stopped.
     TestAssistantNpu {
         cancel: bool,
+    },
+    /// The user is about to use this on-phone model. Load it now instead of making the
+    /// first message wait for it.
+    PrepareModel {
+        model_id: String,
+        /// Mesa was only opened. Other apps should not be closed for that.
+        maybe: bool,
     },
 }
 
@@ -951,6 +964,10 @@ pub enum DaemonBody {
     AssistantSpeech {
         installed: bool,
         accelerated: bool,
+        /// The NPU has the model that hands over words sooner.
+        newest: bool,
+        /// The one before it is still on the phone.
+        older: bool,
         busy: bool,
         note: String,
     },
@@ -958,6 +975,15 @@ pub enum DaemonBody {
         testing: bool,
         paused: bool,
         report: String,
+    },
+    /// Whether Mesa knows its owner's voice, and the sentence to read aloud now.
+    AssistantVoice {
+        known: bool,
+        /// 0 while nothing is being taught. The first sentence is 1.
+        lesson: u8,
+        lessons: u8,
+        sentence: String,
+        note: String,
     },
 }
 

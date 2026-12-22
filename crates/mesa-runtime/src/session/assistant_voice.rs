@@ -34,6 +34,7 @@ impl super::Session {
                 if self.assistant.settings.backend == AssistantBackendKind::Planner {
                     self.assistant.voice_continuous = true;
                     let data = self.shared.data_dir().to_path_buf();
+                    self.set_ears();
                     if crate::assistant::packs::installed(&data, false) {
                         if let Some(run) = self.assistant.active_run.as_ref() {
                             let mic = crate::assistant::speech::Microphone::open(
@@ -83,6 +84,7 @@ impl super::Session {
                 }
             }
             "stopped" => {
+                self.drop_lessons().await;
                 self.assistant.mic = false;
                 self.assistant.speech = None;
                 self.assistant.voice_continuous = false;
@@ -97,6 +99,7 @@ impl super::Session {
                 self.emit_assistant_status().await;
             }
             "permission_denied" | "promotion_failed" | "init_failed" | "read_failed" => {
+                self.drop_lessons().await;
                 self.assistant.speech = None;
                 self.assistant.voice_continuous = false;
                 self.assistant.tts_speaking = false;
@@ -238,6 +241,8 @@ impl super::Session {
         self.emit(DaemonBody::AssistantSpeech {
             installed: crate::assistant::packs::installed(data, false),
             accelerated: crate::assistant::packs::installed(data, true),
+            newest: crate::assistant::packs::newest_npu(data),
+            older: crate::assistant::packs::older_npu(data),
             busy: self.assistant.speech_busy,
             note: self.assistant.speech_note.clone(),
         })
@@ -248,24 +253,31 @@ impl super::Session {
             report: self.assistant.speech_report.clone(),
         })
         .await;
+        self.emit_owner_voice().await;
     }
 
-    /// Silently pre-warm CPU Nemotron in the background when Mesa starts or
-    /// resumes, so the first voice tap starts listening immediately.
-    pub(super) fn prewarm_assistant_speech(&self) {
+    /// Start the recognizer before the first word. When Mesa was only `opened`, that must
+    /// not cost much: the NPU would keep its clock up, and other apps may need the memory.
+    pub(super) fn prewarm_assistant_speech(&self, opened: bool) {
+        /// What the recognizer takes on the CPU.
+        const SPEECH_MB: u64 = 700;
         if self.assistant.speech_busy
             || self.assistant.speech_test.is_some()
             || self.assistant.speech.is_some()
-            || self.assistant.speech_pool.is_warm()
         {
             return;
         }
-        let data = self.shared.data_dir().to_path_buf();
-        if crate::assistant::packs::installed(&data, false) {
-            self.assistant
-                .speech_pool
-                .prewarm_cpu(data, self.shared.transport.clone());
+        let npu = !self.assistant.npu_paused;
+        if opened && (npu || !crate::local_llm::has_room(SPEECH_MB)) {
+            return;
         }
+        self.assistant.speech_pool.prewarm(
+            self.shared.data_dir().to_path_buf(),
+            self.shared.transport.clone(),
+            npu,
+            &tokio_util::sync::CancellationToken::new(),
+            None,
+        );
     }
 
     pub(super) fn rearm_legacy_voice(&mut self) {

@@ -10,14 +10,18 @@ use crate::pilot::ui_tree::UiElement;
 /// by the caller when the element sits inside a dialog.
 pub fn ui_element_to_node(element: &UiElement, index: u32, dialog_text: &str) -> ElementNode {
     let (left, top, right, bottom) = element.bounds;
+    let (text, hint) = match element.shows_hint {
+        true => (String::new(), element.text.clone()),
+        false => (element.text.clone(), String::new()),
+    };
     ElementNode {
         ref_id: element.ref_id.clone(),
         index,
         role: short_role(&element.class_name),
-        text: element.text.clone(),
+        text,
         content_desc: element.content_desc.clone(),
         resource_id: element.resource_id.clone(),
-        hint: String::new(),
+        hint,
         dialog_text: dialog_text.to_owned(),
         clickable: element.clickable,
         enabled: element.enabled,
@@ -252,6 +256,7 @@ mod tests {
             selected: false,
             focused: false,
             password: true,
+            shows_hint: false,
             bounds: (10, 20, 110, 60),
         };
         let node = ui_element_to_node(&element, 2, "Delete draft?");
@@ -263,6 +268,13 @@ mod tests {
         assert_eq!(node.dialog_text, "Delete draft?");
         // text, content_desc, resource_id and dialog_text; hint is empty.
         assert_eq!(node.labels().len(), 4);
+        let empty = UiElement {
+            text: "Search".to_owned(),
+            shows_hint: true,
+            ..element
+        };
+        let node = ui_element_to_node(&empty, 2, "");
+        assert_eq!((node.text.as_str(), node.hint.as_str()), ("", "Search"));
     }
 
     #[test]

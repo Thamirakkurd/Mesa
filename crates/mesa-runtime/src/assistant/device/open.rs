@@ -14,6 +14,8 @@ const PACKAGES_FRESH: Duration = Duration::from_secs(60);
 const SETTINGS: &str = "com.android.settings";
 /// Longest wait for an app to come to the front. A cold start can take seconds.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+/// After this long without a change, something covers the app.
+const COVERED: Duration = Duration::from_secs(3);
 /// How long something else may be in front before it counts as part of the start, such
 /// as a question for permission.
 const DETOUR: Duration = Duration::from_millis(1200);
@@ -57,11 +59,20 @@ impl PilotPlannerDevice {
                     .start_and_wait("android.intent.action.VIEW", Some(&address))
                     .await;
             }
-            None if direct.is_some() => apps::known_app_package(target)
-                .or_else(|| apps::looks_like_package(target).then_some(target))
-                .ok_or_else(|| format!("App '{target}' is not installed."))?
-                .to_owned(),
-            None => apps::resolve_open_target(target, &self.installed_packages().await)?,
+            None => {
+                let found = if direct.is_some() {
+                    apps::known_app_package(target)
+                        .or_else(|| apps::looks_like_package(target).then_some(target))
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("App '{target}' is not installed."))
+                } else {
+                    apps::resolve_open_target(target, &self.installed_packages().await)
+                };
+                match found {
+                    Ok(package) => package,
+                    Err(missing) => return Err(self.advice(target).await.unwrap_or(missing)),
+                }
+            }
         };
         if package == SETTINGS && !target.contains('.') {
             return self.start_and_wait("android.settings.SETTINGS", None).await;
@@ -90,9 +101,18 @@ impl PilotPlannerDevice {
                     command = command.replace("am start -W", "am start");
                 }
                 self.run_checked(&command).await?;
+                if !before.is_empty() && !before.contains("launcher") {
+                    // A page of another app, such as a link in the browser, may lie on top
+                    // of the app that is meant, and comes back with it. Take that away.
+                    if self.wait_for_app(&package, &before, COVERED).await.is_ok() {
+                        return Ok(());
+                    }
+                    let command = command.replace("am start", "am start --activity-clear-top");
+                    self.run_checked(&command).await?;
+                }
             }
         }
-        self.wait_for_app(&package, &before).await
+        self.wait_for_app(&package, &before, OPEN_TIMEOUT).await
     }
 
     async fn open_intent(
@@ -116,7 +136,7 @@ impl PilotPlannerDevice {
     }
 
     /// Start an intent that has already been checked.
-    async fn start(&self, action: &str, data: Option<&str>) -> Result<(), String> {
+    pub(super) async fn start(&self, action: &str, data: Option<&str>) -> Result<(), String> {
         if let Some(hands) = self.pilot.hands_on(self.display) {
             if let Some(started) = hands.start(action, data).await {
                 return started.map_err(|err| err.to_string());
@@ -152,9 +172,14 @@ impl PilotPlannerDevice {
         activity.split('/').next().unwrap_or_default().to_owned()
     }
 
-    async fn wait_for_app(&self, package: &str, before: &str) -> Result<(), String> {
+    async fn wait_for_app(
+        &self,
+        package: &str,
+        before: &str,
+        limit: Duration,
+    ) -> Result<(), String> {
         let mut before = before.to_owned();
-        let deadline = Instant::now() + OPEN_TIMEOUT;
+        let deadline = Instant::now() + limit;
         // Reading through the shell is slow, and must not slow the start down.
         let gap = if self.reads_quickly() { 60 } else { 250 };
         let mut detour: Option<Instant> = None;
@@ -178,7 +203,7 @@ impl PilotPlannerDevice {
         }
     }
 
-    /// Every installed package, remembered for a minute.
+    /// Every app that can be opened, remembered for a minute.
     async fn installed_packages(&self) -> Vec<String> {
         let mut known = self.packages.lock().await;
         if let Some((at, packages)) = known.as_ref() {
@@ -187,14 +212,26 @@ impl PilotPlannerDevice {
             }
         }
         let listing = self
-            .shell(apps::LIST_PACKAGES_COMMAND)
+            .shell(apps::LIST_APPS_COMMAND)
             .await
             .unwrap_or_default();
-        let packages = apps::parse_packages(&listing, None);
+        let packages = apps::parse_apps(&listing);
         if !packages.is_empty() {
             *known = Some((Instant::now(), packages.clone()));
         }
         packages
+    }
+
+    /// "facebook marketplace" is no app, but a place in one. Say so to the model.
+    async fn advice(&self, target: &str) -> Option<String> {
+        for (app, rest) in apps::app_and_rest(target) {
+            if self.resolve_app_on_host(&app).await.is_some() {
+                return Some(format!(
+                    "There is no app '{target}'. Open '{app}' and look for '{rest}' there."
+                ));
+            }
+        }
+        None
     }
 
     /// Ask Android which app carries this name. The name is never put into a shell

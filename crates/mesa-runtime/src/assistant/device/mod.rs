@@ -46,6 +46,8 @@ pub struct PilotPlannerDevice {
     mark: AtomicU64,
     /// Size of the screen that was read last. It changes when the phone is turned.
     size: Mutex<Option<(i32, i32)>>,
+    /// The screen that was read last showed only a hint in a bubble.
+    tip: AtomicBool,
     packages: tokio::sync::Mutex<Option<(Instant, Vec<String>)>>,
 }
 
@@ -61,6 +63,7 @@ impl PilotPlannerDevice {
             display: None,
             mark: AtomicU64::new(0),
             size: Mutex::new(None),
+            tip: AtomicBool::new(false),
             packages: tokio::sync::Mutex::new(None),
         }
     }
@@ -174,6 +177,10 @@ impl PlannerDevice for PilotPlannerDevice {
 
     fn screen_size(&self) -> Option<(i32, i32)> {
         *self.size.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shows_tip(&self) -> bool {
+        self.tip.load(Ordering::Relaxed)
     }
 
     fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {

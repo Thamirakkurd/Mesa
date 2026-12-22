@@ -36,11 +36,15 @@ If you did not understand, or it was not meant for you, say nothing or ask one s
 const COMMANDS: &str = "Commands, one per line, run in order:
 tap \"name\" - press something from the list of the screen
 long_press \"name\" | double_tap X Y | swipe X1 Y1 X2 Y2 - only when nothing simpler works
+stroke curve X Y X Y X Y ... | stroke oval X Y RX RY - one finger movement, to draw in an app
 type \"text\" - write into the text box
 search \"text\" - look for something inside the open app
 open name - open an app, a web address or a settings page such as settings:wifi
+alarm 19:30 | timer 5 minutes - set an alarm or start a timer
 scroll down | scroll up | scroll left | scroll right
-key back | key home | key enter | key recents | key volume_up | key volume_down
+key back | key home | key enter | key recents
+key pause | key play | key next song | key previous song
+key volume up | key volume down | key mute | key lock | key screenshot
 wait 1000 - only when something is loading
 card \"text\" - show the user a short note on the screen";
 

@@ -556,7 +556,10 @@ impl AppModel {
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
-        self.ready = true;
+        if !std::mem::replace(&mut self.ready, true) {
+            // The app was just opened, most likely to write to this model.
+            self.prepare_model(true);
+        }
     }
 
     /// Apply one targeted daemon patch (no full snapshot replay).

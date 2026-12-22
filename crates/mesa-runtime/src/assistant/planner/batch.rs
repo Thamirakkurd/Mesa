@@ -7,12 +7,14 @@
 
 use std::time::{Duration, Instant};
 
-use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
+use mesa_core::assistant::commands::{
+    is_device_key, key_name, parse_command_line, AssistantCmd, CoordSpace,
+};
 use mesa_core::assistant::compact::SwitchCheck;
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::intents::settings_page;
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
-use mesa_core::assistant::{compact, memory, som, ActionEdge, ElementNode};
+use mesa_core::assistant::{aim, compact, memory, som, ActionEdge, ElementNode};
 use mesa_proto::AssistantMode;
 use tokio::sync::mpsc;
 
@@ -25,6 +27,8 @@ use crate::assistant::grounder::match_confident;
 
 /// How long a planned label may take to appear on the next screen.
 const FIND_TIMEOUT: Duration = Duration::from_millis(2500);
+/// A page on which nothing has moved for so long is complete.
+const STILL: Duration = Duration::from_millis(900);
 /// Pause between readings while waiting for it.
 const FIND_PAUSE: Duration = Duration::from_millis(40);
 /// How long a text box that was just tapped may take to be ready for typing.
@@ -39,6 +43,9 @@ const FIND_SCROLL_MS: u32 = 500;
 const MAX_GLIDE_READS: usize = 25;
 /// An `open` target longer than this is a sentence, not an app name.
 const MAX_OPEN_WORDS: usize = 6;
+
+/// What is noted for any number of strokes in a row.
+pub(super) const DREW: &str = "Ran strokes.";
 
 /// What one reply's steps produced.
 pub(super) enum TurnResult {
@@ -65,6 +72,8 @@ pub(super) struct Batch {
     /// Lines that did not parse, held back until the reply proves not to be prose.
     rejected: Vec<(String, String)>,
     note: String,
+    /// What earlier replies did for this task.
+    pub before: Vec<String>,
     done: Vec<String>,
     last_say: String,
     acted: bool,
@@ -79,6 +88,10 @@ pub(super) struct Batch {
     compared: bool,
     /// It is typing into a field that is certainly for searching, so Enter sends nothing.
     searching: bool,
+    /// Enter was just pressed for it.
+    submitted: bool,
+    /// It left a page that a needless step had opened.
+    turned_back: bool,
 }
 
 /// Run commands that a live model wrote, and report what happened in words.
@@ -124,11 +137,13 @@ enum Way {
     Up,
 }
 
-/// Steps whose effect never shows in the control list.
+/// Steps whose effect never shows in the control list. The next stroke of a drawing need
+/// not wait for the last one either.
 fn is_silent(cmd: &AssistantCmd) -> bool {
-    matches!(cmd, AssistantCmd::Wait { .. })
-        || matches!(cmd, AssistantCmd::PressKey { key }
-            if key.starts_with("VOLUME_") || key == "MEDIA_PLAY_PAUSE")
+    matches!(
+        cmd,
+        AssistantCmd::Wait { .. } | AssistantCmd::Stroke(_) | AssistantCmd::Clock(_)
+    ) || matches!(cmd, AssistantCmd::PressKey { key } if is_device_key(key))
 }
 
 /// Steps that make no sense while only Mesa's own sheet is in front.
@@ -249,9 +264,15 @@ impl Batch {
         }
         let canonical = cmd.to_canonical();
         if !matches!(cmd, AssistantCmd::Done { .. }) {
+            // A drawing takes dozens of strokes. The user sees them on the page.
+            let drawing = |line: &String| line.starts_with("stroke");
+            let shown = !drawing(&canonical) || !self.lines.last().is_some_and(drawing);
             self.lines.push(canonical.clone());
-            on_event(PlannerEvent::Command(canonical));
+            if shown {
+                on_event(PlannerEvent::Command(canonical));
+            }
         }
+        self.submitted &= matches!(cmd, AssistantCmd::PressKey { .. });
         if needs_a_page(&cmd) {
             self.refresh_if_moved(ctx, state).await;
             // An app that was just opened shows nothing yet, for a moment.
@@ -315,6 +336,15 @@ impl Batch {
                     self.refresh(ctx, state).await;
                     still = places(state.grounder.elements()) == before;
                 }
+                if let Some(field) = better_box(state, &text) {
+                    return self.type_into(ctx, state, field, text, on_event).await;
+                }
+                if let Some(reason) = already_filled(state, &text) {
+                    return match self.find_box(ctx, state, &text).await {
+                        Some(field) => self.type_into(ctx, state, field, text, on_event).await,
+                        None => Some(self.replan(reason, on_event)),
+                    };
+                }
                 let unfocused = !has_cursor(state);
                 // On a page the model has not seen, a search field is hardly what it meant.
                 let unseen = self.acted && state.on_phone();
@@ -322,8 +352,28 @@ impl Batch {
                     let place = screen.text_box();
                     place.filter(|place| !(unseen && place.search)).cloned()
                 });
-                match into.filter(|_| unfocused) {
+                let into = into.filter(|_| unfocused);
+                if let Some(field) = self.search_field(ctx, state, into.as_ref()) {
+                    return self.submit(ctx, state, field, text, false, on_event).await;
+                }
+                if into.is_none() && unfocused && state.on_phone() {
+                    let keys = compact::keys_for(&text, state.grounder.elements());
+                    let keys = keys.map(|keys| keys.into_iter().cloned().collect::<Vec<_>>());
+                    if let Some(keys) = keys {
+                        return self.press_keys(ctx, state, keys, &text, on_event).await;
+                    }
+                }
+                let searches = || named(ctx, state, |screen| screen.search().cloned()).is_some();
+                match into {
                     None if unseen && unfocused => Some(self.finish()),
+                    // Many apps have only a button that leads to their search box.
+                    None if unfocused && state.on_phone() && searches() => {
+                        self.search(ctx, state, text, on_event).await
+                    }
+                    None if unfocused && state.on_phone() && lists_controls(state) => {
+                        let reason = "There is no text box on this screen. Go to it first.";
+                        Some(self.replan(reason.to_owned(), on_event))
+                    }
                     Some(element) => self.type_into(ctx, state, element, text, on_event).await,
                     None => {
                         let cmd = AssistantCmd::TypeText { text };
@@ -331,7 +381,144 @@ impl Batch {
                     }
                 }
             }
+            AssistantCmd::PressKey { key } if key == "ENTER" && self.submitted => {
+                self.submitted = false;
+                None
+            }
+            AssistantCmd::PressKey { key } if key == "ENTER" && state.on_phone() => {
+                // The results may have come while the model was thinking.
+                self.refresh(ctx, state).await;
+                if let Some(reason) = enters_nothing(state) {
+                    return Some(self.replan(reason, on_event));
+                }
+                let cmd = AssistantCmd::PressKey { key };
+                self.act(ctx, state, cmd, None, on_event).await
+            }
             cmd => self.act(ctx, state, cmd, None, on_event).await,
+        }
+    }
+
+    /// Write a number on a page that has keys for it instead of a text box.
+    async fn press_keys(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        keys: Vec<ElementNode>,
+        text: &str,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        let steps = self.done.len();
+        for key in keys {
+            let index = key.index;
+            let tap = AssistantCmd::TapElement { index };
+            let end = Box::pin(self.act(ctx, state, tap, Some(key), on_event)).await;
+            if end.is_some() {
+                return end;
+            }
+        }
+        if self.done.len() > steps {
+            self.done.truncate(steps);
+            self.done.push(format!("Ran type {text:?} on the keys."));
+        }
+        None
+    }
+
+    /// The box that typed text goes into, if it only looks things up. An on-phone model
+    /// often leaves out Enter there, and waits for results that never come.
+    fn search_field(
+        &self,
+        ctx: &PlannerContext<'_>,
+        state: &PlannerState,
+        into: Option<&ElementNode>,
+    ) -> Option<ElementNode> {
+        let place = into.or(state.grounder.focused())?.index;
+        let only_types = matches!(
+            self.task
+                .split_whitespace()
+                .next()
+                .map(str::to_lowercase)
+                .as_deref(),
+            Some("type" | "write")
+        );
+        if !state.on_phone() || only_types {
+            return None;
+        }
+        named(ctx, state, |screen| {
+            let search = |item: &&compact::Named| item.input && item.search && item.index == place;
+            screen.items.iter().find(search).cloned()
+        })
+    }
+
+    /// Write into a search field and start the search. A box that appeared after "Search"
+    /// was pressed is one, whatever it is called.
+    async fn submit(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        field: ElementNode,
+        text: String,
+        behind_search: bool,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        let index = field.index;
+        let search = named(ctx, state, |screen| screen.search().cloned());
+        self.searching = behind_search || search.is_some_and(|search| search.index == index);
+        state.searched = Some(text.clone());
+        let end = self.type_into(ctx, state, field, text, on_event).await;
+        if end.is_some() {
+            return end;
+        }
+        let enter = || AssistantCmd::PressKey {
+            key: "ENTER".to_owned(),
+        };
+        let mut end = self.act(ctx, state, enter(), None, on_event).await;
+        if end.is_none() {
+            self.await_results(ctx, state).await;
+            // A busy phone can miss the key while its keyboard is still coming up.
+            if only_typed(state) {
+                let steps = self.done.len();
+                end = self.act(ctx, state, enter(), None, on_event).await;
+                self.done.truncate(steps);
+                self.await_results(ctx, state).await;
+            }
+        }
+        self.searching = false;
+        self.submitted = true;
+        if end.is_some() {
+            return end;
+        }
+        // Browsers sometimes only offer the words as the first suggestion.
+        match suggestion(state) {
+            Some(same) => {
+                let index = same.index;
+                let tap = AssistantCmd::TapElement { index };
+                let end = self.act(ctx, state, tap, Some(same), on_event).await;
+                // How it was started does not matter afterwards.
+                self.done.pop();
+                end
+            }
+            None => None,
+        }
+    }
+
+    /// Suggestions change while results are loading, and a model that sees those presses
+    /// Enter once more. Wait until the box has let go of the cursor, or until nothing
+    /// moves: some apps show their results right below the box.
+    async fn await_results(&mut self, ctx: &PlannerContext<'_>, state: &mut PlannerState) {
+        let deadline = Instant::now() + FIND_TIMEOUT;
+        let mut still_since = Instant::now();
+        let mut shown = places(state.grounder.elements());
+        while Instant::now() < deadline && !ctx.cancel.is_cancelled() {
+            self.refresh(ctx, state).await;
+            if !has_cursor(state) || still_since.elapsed() >= STILL {
+                return;
+            }
+            let now = places(state.grounder.elements());
+            if now != shown {
+                shown = now;
+                still_since = Instant::now();
+            }
+            tokio::time::sleep(FIND_PAUSE).await;
         }
     }
 
@@ -343,32 +530,34 @@ impl Batch {
         text: String,
         on_event: Sink<'_>,
     ) -> Option<TurnResult> {
-        let deadline = Instant::now() + FIND_TIMEOUT;
+        let deadline = Instant::now() + OPEN_TIMEOUT;
+        // The first page of an app that was just opened may take a while to fill in. Once
+        // it stands still, nothing more is coming.
+        let mut still_since = Instant::now();
+        let mut shown = places(state.grounder.elements());
         let mut opened = false;
         loop {
             self.refresh_if_moved(ctx, state).await;
+            let now = places(state.grounder.elements());
+            if now != shown || !lists_controls(state) {
+                shown = now;
+                still_since = Instant::now();
+            }
+            let given_up = still_since.elapsed() >= FIND_TIMEOUT || Instant::now() >= deadline;
             let place = named(ctx, state, |screen| {
                 let field = screen.search().filter(|item| item.input || !opened);
                 // Any box will do only once the search page is open. Elsewhere it may
                 // be a message to somebody.
                 field
                     .or_else(|| screen.text_box().filter(|_| opened))
+                    // Above its results, an app shows what was looked for last.
+                    .or_else(|| screen.find(state.searched.as_deref()?).filter(|_| !opened))
                     .cloned()
             });
             match place {
                 Some(element) if element.is_text_input() => {
-                    let index = element.index;
-                    let field = named(ctx, state, |screen| screen.search().cloned());
-                    self.searching = field.is_some_and(|field| field.index == index);
-                    let end = self.type_into(ctx, state, element, text, on_event).await;
-                    if end.is_some() {
-                        return end;
-                    }
-                    let key = "ENTER".to_owned();
-                    let enter = AssistantCmd::PressKey { key };
-                    let end = self.act(ctx, state, enter, None, on_event).await;
-                    self.searching = false;
-                    return end;
+                    let end = self.submit(ctx, state, element, text, opened, on_event);
+                    return end.await;
                 }
                 Some(button) if !opened => {
                     opened = true;
@@ -379,13 +568,41 @@ impl Batch {
                         return end;
                     }
                 }
-                _ if !self.moved || Instant::now() >= deadline || ctx.cancel.is_cancelled() => {
+                _ if (!self.moved || given_up) && !opened && steps_back(ctx, state) => {
+                    if let Some(end) = self.step_back(ctx, state, on_event).await {
+                        return Some(end);
+                    }
+                    still_since = Instant::now();
+                }
+                _ if !self.moved || given_up || ctx.cancel.is_cancelled() => {
                     let reason = "There is no search field on this screen".to_owned();
                     return Some(self.replan(reason, on_event));
                 }
                 _ => tokio::time::sleep(FIND_PAUSE).await,
             }
         }
+    }
+
+    /// A video or an article has no search field, but the page before it does.
+    async fn step_back(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        state.stepped = true;
+        let app = compact::app_name(state.grounder.last_activity());
+        let key = "BACK".to_owned();
+        let back = AssistantCmd::PressKey { key };
+        let end = self.act(ctx, state, back, None, on_event).await;
+        if end.is_some() {
+            return end;
+        }
+        self.refresh(ctx, state).await;
+        (compact::app_name(state.grounder.last_activity()) != app).then(|| {
+            let reason = format!("{app} has no search field here, and it is closed now.");
+            self.replan(reason, on_event)
+        })
     }
 
     async fn type_into(
@@ -422,7 +639,10 @@ impl Batch {
         const MAX_REREADS: u8 = 2;
         let leaves = matches!(
             cmd,
-            AssistantCmd::Open { .. } | AssistantCmd::Intent { .. } | AssistantCmd::PressKey { .. }
+            AssistantCmd::Open { .. }
+                | AssistantCmd::Intent { .. }
+                | AssistantCmd::Clock(_)
+                | AssistantCmd::PressKey { .. }
         );
         if self.compared || leaves || !state.on_phone() || state.reread >= MAX_REREADS {
             return false;
@@ -461,12 +681,31 @@ impl Batch {
                     let reason = format!("Not done yet: {} is still {now}.", switch.name);
                     return Some(self.replan(reason, on_event));
                 }
+                SwitchCheck::Offered { page, button } => {
+                    let reason = format!("{} was not changed yet. Tap {}.", page.name, button.name);
+                    return Some(self.replan(reason, on_event));
+                }
                 SwitchCheck::Missing if state.on_phone() && !state.pictured => {
-                    let reason = "This page has no such switch. Go to the page that has it.";
-                    return self.doubt(state, reason.to_owned(), summary, on_event);
+                    let known = compact::turned(&self.task)
+                        .filter(|name| settings_page(name).is_some() && !self.opened(name));
+                    let way = match known {
+                        Some(name) => format!("Write: open {name} settings"),
+                        None => "Go to the page that has it.".to_owned(),
+                    };
+                    let reason = format!("This page has no such switch. {way}");
+                    return self.doubt(state, reason, summary, on_event);
                 }
                 _ => {}
             }
+        }
+        let steps = self.before.iter().chain(&self.done);
+        if state.on_phone() && compact::changed_nothing(&self.task, steps) {
+            let reason = "Nothing was changed yet. Do it first.".to_owned();
+            return self.doubt(state, reason, summary, on_event);
+        }
+        if state.on_phone() && still_typed(state).is_some() {
+            let reason = "The search has not started yet. Tap one of the suggestions.".to_owned();
+            return self.doubt(state, reason, summary, on_event);
         }
         let invented = state.invented(&summary, &self.task);
         if invented.is_some() || compact::says_missing(&summary) {
@@ -485,6 +724,15 @@ impl Batch {
             }
             None => self.done(summary, on_event),
         }
+    }
+
+    /// Whether the settings page with this name was opened for the task before.
+    fn opened(&self, name: &str) -> bool {
+        let step = format!("Ran open {name} settings.");
+        self.before
+            .iter()
+            .chain(&self.done)
+            .any(|done| *done == step)
     }
 
     /// The answer may be on the part of the page below the screen: show the model that.
@@ -520,6 +768,8 @@ impl Batch {
         if state.doubted {
             let warned = if compact::says_missing(&summary) {
                 summary
+            } else if compact::repeats_example(&summary) {
+                "I could not find it on the screen.".to_owned()
             } else {
                 format!("{summary} (I did not see this on the screen.)")
             };
@@ -564,6 +814,9 @@ impl Batch {
             None => match self.target(ctx, state, &cmd).await {
                 Ok(target) => target,
                 Err(reason) => {
+                    if let Some(found) = self.turn_back(ctx, state, &cmd, on_event).await {
+                        return Box::pin(self.act(ctx, state, cmd, Some(found), on_event)).await;
+                    }
                     let Some(page) = self.page_of(state, &cmd) else {
                         return Some(self.replan(reason, on_event));
                     };
@@ -577,6 +830,10 @@ impl Batch {
             if state.on_phone() && compact::strays_to_account(&self.task, control) {
                 let reason = "The task does not ask for an account. Do not sign in.".to_owned();
                 return Some(self.replan(reason, on_event));
+            }
+            if state.on_phone() && compact::strays_to_voice(&self.task, control) {
+                let reason = "That button makes the app listen. Write search \"text\" instead.";
+                return Some(self.replan(reason.to_owned(), on_event));
             }
             if compact::would_undo(&self.task, control) {
                 self.done.push(match compact::is_switch(&control.role) {
@@ -639,7 +896,7 @@ impl Batch {
             return None;
         }
         let canonical = cmd.to_canonical();
-        let steps = concrete(&cmd, target.as_ref());
+        let steps = concrete(&cmd, target.as_ref(), state.grounder.elements());
         self.acted = true;
         let before = state.grounder.elements().to_vec();
         // Taken before the step, so a very fast reaction still counts.
@@ -655,19 +912,67 @@ impl Batch {
             ExecOutcome::Executed => {
                 state.last_action_seq = seq;
                 self.moved = true;
+                state.typed = match &cmd {
+                    AssistantCmd::TypeText { text } | AssistantCmd::TypeElement { text, .. } => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                };
                 self.settle(ctx, state, &cmd, target.as_ref(), &before, seq)
                     .await;
                 // Name what really happened, so a summary is never a bare "Done".
-                self.done
-                    .push(format!("Ran {}.", describe(&cmd, target.as_ref())));
+                let step = format!("Ran {}.", describe(&cmd, target.as_ref()));
+                if step != DREW || self.done.last().is_none_or(|last| last != DREW) {
+                    self.done.push(step);
+                }
                 None
             }
             ExecOutcome::Planned => None,
             ExecOutcome::Denied => Some(TurnResult::Denied),
             ExecOutcome::Failed(err) => {
+                // "Open shorts" may mean a tab of the app that is open.
+                if let AssistantCmd::Open { target } = &cmd {
+                    let tab = named(ctx, state, |screen| screen.find(target).cloned());
+                    if let Some(tab) = tab.filter(|_| state.on_phone()) {
+                        let tap = AssistantCmd::TapElement { index: tab.index };
+                        let end = Box::pin(self.act(ctx, state, tap, Some(tab), on_event)).await;
+                        return Some(end.unwrap_or_else(|| self.finish()));
+                    }
+                }
                 Some(self.replan(format!("{canonical:?} failed: {err}"), on_event))
             }
         }
+    }
+
+    /// "Tap 7:30, tap Delete" on a page that had "Delete" all along: the first tap opened
+    /// something that nobody needed. Leave that again and press what was wanted.
+    async fn turn_back(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: &AssistantCmd,
+        on_event: Sink<'_>,
+    ) -> Option<ElementNode> {
+        let AssistantCmd::TapTarget { target } = cmd else {
+            return None;
+        };
+        let tapped = self
+            .done
+            .last()
+            .is_some_and(|step| step.starts_with("Ran tap"));
+        let had = self.page.find(target).is_some_and(|item| !item.input);
+        if !state.on_phone() || self.turned_back || self.done.len() != 1 || !tapped || !had {
+            return None;
+        }
+        self.turned_back = true;
+        let key = "BACK".to_owned();
+        let leave = AssistantCmd::PressKey { key };
+        let stopped = Box::pin(self.act(ctx, state, leave, None, on_event)).await;
+        if stopped.is_some() {
+            return None;
+        }
+        self.refresh(ctx, state).await;
+        visible(ctx, state, target)
     }
 
     /// Settings keep most switches a few pages deep. When the model names one that the
@@ -768,6 +1073,12 @@ impl Batch {
             }
             tokio::time::sleep(FIND_PAUSE).await;
         }
+        let searched = state.searched.as_deref();
+        if searched.is_some_and(|words| words.eq_ignore_ascii_case(label.trim())) {
+            return Err(format!(
+                "{label:?} is what you searched for. Choose a result."
+            ));
+        }
         if let Some(found) = self.find_below(ctx, state, label).await {
             return Ok(found);
         }
@@ -788,6 +1099,10 @@ impl Batch {
             SwitchCheck::Wrong(switch) if compact::is_called(switch, label) => {
                 state.grounder.by_index(switch.index).cloned()
             }
+            // The page "Do Not Disturb" has a button "Turn on now".
+            SwitchCheck::Offered { page, button } if compact::is_called(page, label) => {
+                state.grounder.by_index(button.index).cloned()
+            }
             _ => None,
         }
     }
@@ -803,18 +1118,9 @@ impl Batch {
         let mut scrolled = 0;
         while scrolled < MAX_FIND_SCROLLS && self.scroll_list(ctx, state, Way::Down).await {
             scrolled += 1;
-            if let Some(mut found) = visible(ctx, state, label) {
-                // The list may still be gliding: press the row where it comes to rest.
-                for _ in 0..MAX_GLIDE_READS {
-                    tokio::time::sleep(FIND_PAUSE).await;
-                    self.refresh(ctx, state).await;
-                    let now = visible(ctx, state, label)?;
-                    if now.cy == found.cy {
-                        break;
-                    }
-                    found = now;
-                }
-                return Some(found);
+            let look = |state: &PlannerState| visible(ctx, state, label);
+            if look(state).is_some() {
+                return self.at_rest(ctx, state, look).await;
             }
         }
         // Leave the page as the model knows it.
@@ -822,6 +1128,51 @@ impl Batch {
             scrolled -= 1;
         }
         None
+    }
+
+    /// The box in a form that a phone number or an e-mail address belongs into. It may be
+    /// further down.
+    async fn find_box(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        text: &str,
+    ) -> Option<ElementNode> {
+        let names = compact::box_names(text)?;
+        let look =
+            |state: &PlannerState| compact::box_called(names, state.grounder.elements()).cloned();
+        for _ in 0..MAX_LOOKS_DOWN {
+            if look(state).is_some() {
+                break;
+            }
+            if !self.scroll_list(ctx, state, Way::Down).await {
+                break;
+            }
+        }
+        match look(state) {
+            Some(_) if self.moved => self.at_rest(ctx, state, look).await,
+            found => found,
+        }
+    }
+
+    /// The list may still be gliding: find something where it comes to rest.
+    async fn at_rest(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        look: impl Fn(&PlannerState) -> Option<ElementNode>,
+    ) -> Option<ElementNode> {
+        let mut found = look(state)?;
+        for _ in 0..MAX_GLIDE_READS {
+            tokio::time::sleep(FIND_PAUSE).await;
+            self.refresh(ctx, state).await;
+            let now = look(state)?;
+            if now.cy == found.cy {
+                break;
+            }
+            found = now;
+        }
+        Some(found)
     }
 
     /// Move along the list that fills the page by about half its height. `false` if
@@ -927,10 +1278,102 @@ impl Batch {
     }
 }
 
+/// Whether going back once may lead to a search field. Not from a page on which something
+/// can be written: that would be lost.
+fn steps_back(ctx: &PlannerContext<'_>, state: &PlannerState) -> bool {
+    let writes = named(ctx, state, |screen| screen.text_box().cloned()).is_some();
+    state.on_phone() && !state.stepped && !writes && !ctx.cancel.is_cancelled()
+}
+
+/// The words that were searched for, while they still stand in the address bar of a browser
+/// with the cursor. Below it are suggestions then, and no results.
+fn still_typed(state: &PlannerState) -> Option<&str> {
+    let words = state.searched.as_deref()?.trim();
+    let field = state.grounder.focused()?;
+    let same = field.text.trim().eq_ignore_ascii_case(words);
+    (same && compact::is_address_bar(field)).then_some(words)
+}
+
+/// Whether an app still shows the words in its search box and offers them as a suggestion.
+fn only_typed(state: &PlannerState) -> bool {
+    let Some(words) = state.searched.as_deref().map(str::trim) else {
+        return false;
+    };
+    let field = state.grounder.focused().filter(|el| el.is_text_input());
+    let written = field.is_some_and(|field| {
+        field.text.trim().eq_ignore_ascii_case(words) && !compact::is_address_bar(field)
+    });
+    let same = |el: &ElementNode| !el.is_text_input() && label(el).eq_ignore_ascii_case(words);
+    written && state.grounder.elements().iter().any(same)
+}
+
+/// The suggestion that says exactly what was searched for.
+fn suggestion(state: &PlannerState) -> Option<ElementNode> {
+    let words = still_typed(state)?;
+    let same = |el: &&ElementNode| {
+        !el.is_text_input() && el.enabled && label(el).eq_ignore_ascii_case(words)
+    };
+    state.grounder.elements().iter().find(same).cloned()
+}
+
 /// Whether typed text has a place to go.
 fn has_cursor(state: &PlannerState) -> bool {
     let cursor = state.grounder.focused();
     cursor.is_some_and(|el| el.is_text_input() || el.password)
+}
+
+/// Whether the screen says what is on it. A game or a drawing says nothing, and may
+/// still take typing.
+fn lists_controls(state: &PlannerState) -> bool {
+    state.grounder.elements().len() > 2
+}
+
+/// Why Enter would do nothing good now. It would press whatever button is marked, or
+/// send an empty box. Small models press it again when results are slow to appear.
+fn enters_nothing(state: &PlannerState) -> Option<String> {
+    match state.grounder.focused() {
+        Some(field) if field.password => None,
+        Some(field) if field.is_text_input() => {
+            let written = field.text.trim();
+            let empty = written.is_empty() || written == field.hint.trim();
+            empty.then(|| "That box is empty. Write search \"text\" to fill it in.".to_owned())
+        }
+        _ if !lists_controls(state) => None,
+        _ => Some("No text box is open, so Enter does nothing. Use what the list shows.".into()),
+    }
+}
+
+/// Where a phone number or an e-mail address belongs, when the cursor is in another box. A
+/// model that was asked to change Sara's number wrote it over her name.
+fn better_box(state: &PlannerState, text: &str) -> Option<ElementNode> {
+    let names = compact::box_names(text).filter(|_| state.on_phone())?;
+    let here = state.grounder.focused().filter(|el| el.is_text_input())?;
+    let there = compact::box_called(names, state.grounder.elements())?;
+    (there.index != here.index && !compact::is_box_called(names, here)).then(|| there.clone())
+}
+
+/// Why `text` must not go where the cursor is: the last step already filled that box, and
+/// the form has others. Typing there again would replace the name with the phone number.
+fn already_filled(state: &PlannerState, text: &str) -> Option<String> {
+    let typed = state.typed.as_ref().filter(|typed| *typed != text)?;
+    let filled = state.grounder.focused().filter(|el| el.text == *typed)?;
+    let others: Vec<String> = state
+        .grounder
+        .elements()
+        .iter()
+        .filter(|el| el.is_text_input() && el.index != filled.index)
+        .map(label)
+        .filter(|label| !label.is_empty())
+        .take(6)
+        .collect();
+    (!others.is_empty()).then(|| {
+        let others = others.join(", ");
+        let more = match longest_list(state.grounder.elements()) {
+            Some(_) => ", or one further down",
+            None => "",
+        };
+        format!("This box holds {typed:?} now. Tap the box for {text:?} first: {others}{more}.")
+    })
 }
 
 /// The control with this label, if it is certain which one is meant.
@@ -938,7 +1381,7 @@ fn visible(ctx: &PlannerContext<'_>, state: &PlannerState, label: &str) -> Optio
     // Models are shown names, so an exact one always wins.
     named(ctx, state, |screen| screen.find(label).cloned())
         .or_else(|| match_confident(label, state.grounder.elements()))
-        .filter(|found| !is_typed(found, label))
+        .filter(|found| !is_typed(found, label) && !compact::echoes_search(found, label))
 }
 
 /// Whether this is the box in which the label was just typed. A result is meant.
@@ -978,30 +1421,32 @@ fn taps(cmd: &AssistantCmd) -> bool {
 }
 
 /// Turn item references into coordinates that were just checked.
-fn concrete(cmd: &AssistantCmd, target: Option<&ElementNode>) -> Vec<AssistantCmd> {
-    match (cmd, target) {
-        (AssistantCmd::TapElement { .. } | AssistantCmd::TapTarget { .. }, Some(el)) => {
-            vec![AssistantCmd::Tap { x: el.cx, y: el.cy }]
+fn concrete(
+    cmd: &AssistantCmd,
+    target: Option<&ElementNode>,
+    page: &[ElementNode],
+) -> Vec<AssistantCmd> {
+    let Some(el) = target else {
+        return vec![cmd.clone()];
+    };
+    let (x, y) = aim(el, page);
+    match cmd {
+        AssistantCmd::TapElement { .. } | AssistantCmd::TapTarget { .. } => {
+            vec![AssistantCmd::Tap { x, y }]
         }
-        (
-            AssistantCmd::LongPressElement { duration_ms, .. }
-            | AssistantCmd::LongPressTarget { duration_ms, .. },
-            Some(el),
-        ) => {
-            vec![AssistantCmd::LongPress {
-                x: el.cx,
-                y: el.cy,
-                duration_ms: *duration_ms,
-            }]
+        AssistantCmd::LongPressElement { duration_ms, .. }
+        | AssistantCmd::LongPressTarget { duration_ms, .. } => {
+            let duration_ms = *duration_ms;
+            vec![AssistantCmd::LongPress { x, y, duration_ms }]
         }
-        (AssistantCmd::TypeElement { text, .. }, Some(el)) => {
+        AssistantCmd::TypeElement { text, .. } => {
             let typed = AssistantCmd::TypeText { text: text.clone() };
             if el.focused {
                 return vec![typed];
             }
-            vec![AssistantCmd::Tap { x: el.cx, y: el.cy }, typed]
+            vec![AssistantCmd::Tap { x, y }, typed]
         }
-        (other, _) => vec![other.clone()],
+        other => vec![other.clone()],
     }
 }
 
@@ -1021,12 +1466,16 @@ fn label(element: &ElementNode) -> String {
 fn describe(cmd: &AssistantCmd, target: Option<&ElementNode>) -> String {
     let label = target.map(label).unwrap_or_default();
     match cmd {
-        AssistantCmd::PressKey { key } => format!("key {}", key.to_lowercase()),
+        AssistantCmd::PressKey { key } => format!("key {}", key_name(key)),
+        AssistantCmd::Stroke(_) => "strokes".to_owned(),
         AssistantCmd::Scroll { dx: 0, dy, .. } => {
             format!("scroll {}", if *dy > 0 { "down" } else { "up" })
         }
         _ if label.is_empty() => cmd.to_canonical(),
         AssistantCmd::TypeElement { text, .. } => format!("type \"{text}\" into \"{label}\""),
+        _ if taps(cmd) && target.is_some_and(compact::is_video) => {
+            format!("play video \"{label}\"")
+        }
         _ if taps(cmd) => format!("tap \"{label}\""),
         _ => cmd.to_canonical(),
     }

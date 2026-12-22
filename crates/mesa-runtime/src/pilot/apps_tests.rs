@@ -1,12 +1,12 @@
 use super::{
-    best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
+    app_and_rest, best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
     force_stop_command, install_apk_stdin_command, install_apk_stdin_command_at,
     install_staged_command, install_staging_path, is_update_incompatible, known_app_package,
     launch_app_command, log_output, looks_like_package, looks_like_site, looks_like_url,
-    parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
-    parse_pids, parse_resumed_activity, pidof_command, resolve_open_target, return_to_mesa_command,
-    return_to_mesa_component, uninstall_command, valid_package, validate_apk_path,
-    watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
+    parse_apps, parse_dumpsys_version, parse_incompatible_package, parse_installed_package,
+    parse_packages, parse_pids, parse_resumed_activity, pidof_command, resolve_open_target,
+    return_to_mesa_command, return_to_mesa_component, uninstall_command, valid_package,
+    validate_apk_path, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
 };
 use crate::pilot::rish::RishOutput;
 use crate::util::shell::shell_quote;
@@ -425,6 +425,42 @@ fn best_package_match_prefers_the_shortest_hit() {
 }
 
 #[test]
+fn one_word_of_a_name_never_opens_another_app() {
+    let installed: Vec<String> = [
+        "com.facebook.orca",
+        "com.facebook.katana",
+        "com.android.settings",
+        "com.google.android.play.games",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for name in ["Facebook Marketplace", "x settings", "x"] {
+        assert_eq!(best_package_match(&installed, name), None, "{name}");
+    }
+    assert_eq!(
+        best_package_match(&installed, "Play Games").as_deref(),
+        Some("com.google.android.play.games")
+    );
+}
+
+#[test]
+fn a_place_in_an_app_is_told_apart_from_the_app() {
+    let pair = |app: &str, rest: &str| (app.to_owned(), rest.to_owned());
+    assert_eq!(
+        app_and_rest("facebook marketplace"),
+        [
+            pair("facebook", "marketplace"),
+            pair("marketplace", "facebook")
+        ]
+    );
+    assert_eq!(
+        app_and_rest("settings of the x app")[0],
+        pair("x", "settings")
+    );
+    assert!(app_and_rest("maps").is_empty());
+}
+
+#[test]
 fn display_targeted_launch_and_intent_commands_include_display_flag() {
     let launch = super::launch_app_on_display_command("com.android.settings", 7).expect("launch");
     assert!(launch.contains("am start --display 7"));
@@ -439,4 +475,23 @@ fn display_targeted_launch_and_intent_commands_include_display_flag() {
         super::intent_command_on_display("android.settings.WIFI_SETTINGS", None, Some(0)),
         "am start --activity-clear-task -a android.settings.WIFI_SETTINGS"
     );
+}
+
+/// "Open notes" once started `com.android.role.notes.enabled`, a part of Android.
+#[test]
+fn only_apps_with_an_icon_can_be_opened() {
+    let output = "2 activities found:\n  priority=0 match=0x108000 isDefault=true\n  \
+                  com.android.settings/.Settings\n  priority=0 match=0x108000\n  \
+                  com.android.chrome/com.google.android.apps.chrome.Main\n";
+    let apps = ["com.android.chrome", "com.android.settings"];
+    assert_eq!(parse_apps(output), apps);
+    assert!(parse_apps("Error: unknown command\n").is_empty());
+}
+
+#[test]
+fn the_camera_of_any_maker_is_the_camera() {
+    let packages = ["com.hihonor.camera", "com.facebook.orca"].map(str::to_owned);
+    let opened = resolve_open_target("Camera", &packages);
+    assert_eq!(opened.as_deref(), Ok("com.hihonor.camera"));
+    assert!(resolve_open_target("facebook", &packages).is_err());
 }

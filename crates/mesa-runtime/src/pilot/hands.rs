@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use mesa_core::assistant::stroke::Stroke;
 use serde::Deserialize;
 
 use super::a11y;
@@ -54,6 +55,8 @@ pub struct Screen {
     pub activity: String,
     pub width: i32,
     pub height: i32,
+    /// Only a hint in a bubble can be read, because it covers the page.
+    pub tip: bool,
     pub elements: Vec<UiElement>,
 }
 
@@ -191,6 +194,16 @@ impl Hands<'_> {
         .await
     }
 
+    /// Go along a path with the finger down.
+    pub async fn trace(&self, path: &[(i32, i32)], display: Option<u32>) -> Result<(), HandsError> {
+        let ms = Stroke::duration_ms(path);
+        let mut line = format!("TRACE {ms} {}", display.unwrap_or(0));
+        for (x, y) in path {
+            line.push_str(&format!(" {x} {y}"));
+        }
+        self.act(line).await
+    }
+
     /// Press one Android key code.
     pub async fn key(&self, code: u32, display: Option<u32>) -> Result<(), HandsError> {
         self.act(format!("KEY {code} {}", display.unwrap_or(0)))
@@ -262,6 +275,8 @@ struct RawScreen {
     #[serde(default)]
     h: i32,
     #[serde(default)]
+    tip: bool,
+    #[serde(default)]
     nodes: Vec<RawNode>,
 }
 
@@ -297,6 +312,8 @@ struct RawNode {
     fc: bool,
     #[serde(default)]
     pw: bool,
+    #[serde(default)]
+    hi: bool,
 }
 
 fn enabled() -> bool {
@@ -325,6 +342,7 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
             selected: node.se,
             focused: node.fc,
             password: node.pw,
+            shows_hint: node.hi,
             bounds: (node.b[0], node.b[1], node.b[2], node.b[3]),
         })
         .collect();
@@ -337,6 +355,7 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
         activity,
         width: raw.w,
         height: raw.h,
+        tip: raw.tip,
         elements: ui_tree::filter_and_number_elements(elements, raw.w, raw.h),
     })
 }
