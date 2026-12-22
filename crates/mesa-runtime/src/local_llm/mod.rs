@@ -7,12 +7,14 @@
 //! Chat, Orchestrator role pickers and Table seats exactly when a model is
 //! installed. Generations are reported as "Local" (no metered cost).
 
+mod memory;
 pub mod models;
 mod service;
 mod speed_test;
 mod tuning;
 mod worker;
 
+pub use memory::fits_beside_other_apps;
 pub use service::{LocalLlmEnsure, LocalLlmService, NativeStream, ProviderStream};
 pub use speed_test::measure;
 pub use tuning::{booster_for, should_idle_stop, LocalLlmSettings, Plan};

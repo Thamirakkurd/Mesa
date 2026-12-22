@@ -198,7 +198,7 @@ impl AppModel {
             model_id: model_id.to_owned(),
         };
         bridge::set_pref(MODEL_PREF_KEY, &format!("{provider_id}/{model_id}"));
-        self.prepare_model();
+        self.prepare_model(false);
         if let Some(session_id) = self.active_session_id.clone() {
             bridge::send_body(ClientBody::SetSessionModel {
                 session_id,
@@ -210,10 +210,12 @@ impl AppModel {
     }
 
     /// Have the chosen model loaded before the first message, if it runs on this phone.
-    pub fn prepare_model(&self) {
+    /// `maybe`: it is not certain yet that there will be a message.
+    pub fn prepare_model(&self, maybe: bool) {
         if self.selection.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
             bridge::send_body(ClientBody::PrepareModel {
                 model_id: self.selection.model_id.clone(),
+                maybe,
             });
         }
     }

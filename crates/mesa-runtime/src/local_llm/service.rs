@@ -143,10 +143,14 @@ impl LocalLlmService {
     }
 
     /// Ask Android to bring the model back into memory. It quietly drops the pages of
-    /// an app in the background, and the next answer would wait for all of them.
+    /// an app in the background, and the next answer would wait for all of them. The NPU
+    /// and the GPU have their own copy: a second one would only push out other apps.
     pub fn advise_resident(&self) {
-        let files = self.status().files.clone();
-        if !files.is_empty() {
+        let (files, backend) = {
+            let status = self.status();
+            (status.files.clone(), status.backend.clone())
+        };
+        if !files.is_empty() && backend == "CPU" {
             tokio::task::spawn_blocking(move || files.iter().for_each(|file| will_need(file)));
         }
     }

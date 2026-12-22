@@ -558,7 +558,7 @@ impl AppModel {
         self.ensure_selection();
         if !std::mem::replace(&mut self.ready, true) {
             // The app was just opened, most likely to write to this model.
-            self.prepare_model();
+            self.prepare_model(true);
         }
     }
 

@@ -744,6 +744,8 @@ pub enum ClientBody {
     /// first message wait for it.
     PrepareModel {
         model_id: String,
+        /// Mesa was only opened. Other apps should not be closed for that.
+        maybe: bool,
     },
 }
 

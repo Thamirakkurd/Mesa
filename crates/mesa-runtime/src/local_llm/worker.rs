@@ -84,6 +84,9 @@ fn arguments(request: &EnsureRequest, processor: LocalProcessor, draft: bool) ->
     };
     if let Some(device) = device {
         add("--device", device.to_owned());
+        // The chip needs its own copy of the model, in memory that Android cannot take
+        // back. Gemma's large word table stays in the file and is read where needed.
+        add("--lazy-mode", "on".to_owned());
     }
     if let Some(projector) = &request.projector {
         add("--mmproj", projector.to_string_lossy().into_owned());
@@ -355,7 +358,7 @@ pub(super) mod tests {
 
         let gpu = arguments(&request, LocalProcessor::Gpu, true);
         assert!(has(&gpu, "-ngl", "99") && has(&gpu, "-ctk", "q8_0"));
-        assert!(has(&gpu, "--device", "GPUOpenCL"));
+        assert!(has(&gpu, "--device", "GPUOpenCL") && has(&gpu, "--lazy-mode", "on"));
         assert!(!gpu.iter().any(|arg| arg == "--no-warmup"));
 
         let npu = arguments(&request, LocalProcessor::Npu, true);

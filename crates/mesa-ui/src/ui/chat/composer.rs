@@ -129,7 +129,7 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 onfocus: move |_| {
                     let mut open = attach_open;
                     open.set(false);
-                    app.read().prepare_model();
+                    app.read().prepare_model(false);
                 },
                 oninput: move |event| {
                     app.write().draft = event.value();

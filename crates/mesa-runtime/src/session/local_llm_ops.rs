@@ -18,6 +18,8 @@ use crate::local_llm::{
 };
 
 const DISPLAY_NAME: &str = "Local GGUF (llama.cpp)";
+/// How long an unused model stays loaded once the user has left Mesa.
+const IDLE_MINUTES_AWAY: u64 = 2;
 
 /// A model that is being loaded before anyone asked it something.
 pub(super) struct Preparation {
@@ -68,23 +70,29 @@ impl Session {
             ClientBody::LocalLlmDelete { name } => self.delete_local_model(&name).await,
             ClientBody::SetLocalTuning(tuning) => self.set_local_tuning(tuning).await,
             ClientBody::TestLocalSpeed { cancel } => self.test_local_speed(cancel).await,
-            ClientBody::PrepareModel { model_id } => self.prepare_local_model(&model_id),
+            ClientBody::PrepareModel { model_id, maybe } => {
+                self.prepare_local_model(&model_id, maybe);
+            }
             _ => {}
         }
     }
 
     /// Load a model before the first message needs it. Someone who is waiting for an
     /// answer or a measurement goes first.
-    fn prepare_local_model(&mut self, model_id: &str) {
+    fn prepare_local_model(&mut self, model_id: &str, maybe: bool) {
         if self.local_speed_test.is_some() || self.is_local_llm_busy() {
             return;
         }
         let Some(file) = self.resolve_local_model(model_id) else {
             return;
         };
-        if let Some(engine) = self.local_llm_ensure(file) {
-            self.prepare_engine(engine);
+        let Some(engine) = self.local_llm_ensure(file) else {
+            return;
+        };
+        if maybe && !local_llm::fits_beside_other_apps(&engine.request.path) {
+            return;
         }
+        self.prepare_engine(engine);
     }
 
     /// Load the model of `engine` in the background, unless that is happening already.
@@ -301,7 +309,14 @@ impl Session {
             service.touch();
             return;
         }
-        let idle_minutes = u64::from(self.local_llm_settings.tuning.idle_minutes);
+        let chosen = u64::from(self.local_llm_settings.tuning.idle_minutes);
+        // Behind other apps, a model that nobody uses only takes their memory.
+        let away = !self.shared.host_status().ui_foreground;
+        let idle_minutes = if away {
+            chosen.min(IDLE_MINUTES_AWAY)
+        } else {
+            chosen
+        };
         if !local_llm::should_idle_stop(service.last_used_ms(), now_ms(), idle_minutes) {
             return;
         }
