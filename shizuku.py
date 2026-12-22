@@ -59,6 +59,7 @@ SCORE = []
 def ask(task, check, wait=260, keep=True, show_page=False):
     """Says one thing while the app stays in front, as with the floating button."""
     if not keep: sh("input keyevent 3"); time.sleep(2)
+    adb("reverse", "tcp:9000", "tcp:9000")
     before = finished(); heard = said(); began = time.time()
     adb("shell", f"su 0 am startservice -n {P}/.MesaService --es lab_task '{task}'")
     while time.time() - began < wait and finished() == before: time.sleep(1)

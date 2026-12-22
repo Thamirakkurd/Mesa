@@ -22,7 +22,7 @@ for tree in ("ubuntu", "rootfs"):
     d = f"{FILES}/{tree}/root/.mesa"
     print(sh(f"mkdir -p {d}/models; cp /data/local/tmp/stub.gguf {d}/models/{MODEL}; chown -R {own} {d}; restorecon -R {d} {FILES}/mesa.db; ls -la {d}/models"))
 lib = sh(f"ls -d /data/app/*/{P}*/lib/arm64").strip()
-open("bridge", "w").write("#!/system/bin/sh\nexec /system/bin/toybox nc 127.0.0.1 9000\n"); adb("push", "bridge", "/data/local/tmp/bridge")
+open("bridge", "w").write("#!/system/bin/sh\n/system/bin/toybox nc -z 127.0.0.1 9000 2>/dev/null && exec /system/bin/toybox nc 127.0.0.1 9000\nexec /system/bin/toybox nc 10.0.2.2 9000\n"); adb("push", "bridge", "/data/local/tmp/bridge")
 print("reverse", adb("reverse", "tcp:9000", "tcp:9000"))
 print(sh(f"cat /data/local/tmp/bridge > {lib}/libmesa_compute.so; ls -laZ {lib}/libmesa_compute.so"))
 sh(f"settings put secure enabled_accessibility_services {P}/{P}.MesaAccessibilityService; settings put secure accessibility_enabled 1"); time.sleep(3)
