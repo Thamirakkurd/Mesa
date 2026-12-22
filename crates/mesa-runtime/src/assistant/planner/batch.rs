@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
+use mesa_core::assistant::compact::SwitchCheck;
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
 use mesa_core::assistant::{compact, memory, som, ActionEdge, ElementNode};
@@ -285,6 +286,10 @@ impl Batch {
                 self.refresh_if_moved(ctx, state).await;
                 let cursor = state.grounder.focused();
                 let unfocused = !cursor.is_some_and(|el| el.is_text_input() || el.password);
+                if unfocused && self.acted && state.on_phone() {
+                    // Any box on a page the model has not seen would be a guess.
+                    return Some(self.finish());
+                }
                 let into = named(ctx, state, |screen| screen.text_box().cloned());
                 match into.filter(|_| unfocused) {
                     Some(element) => self.type_into(ctx, state, element, text, on_event).await,
@@ -413,24 +418,43 @@ impl Batch {
         }
         if ctx.mode == AssistantMode::Act {
             let page = state.compact(ctx);
-            if let Some(switch) = compact::still_wrong(&self.task, &page) {
-                let now = if switch.on == Some(true) { "on" } else { "off" };
-                let reason = format!("Not done yet: {} is still {now}.", switch.name);
-                return Some(self.replan(reason, on_event));
+            match compact::check_switch(&self.task, &page) {
+                SwitchCheck::Wrong(switch) => {
+                    let now = if switch.on == Some(true) { "on" } else { "off" };
+                    let reason = format!("Not done yet: {} is still {now}.", switch.name);
+                    return Some(self.replan(reason, on_event));
+                }
+                SwitchCheck::Missing if state.on_phone() && !state.pictured => {
+                    let reason = "This page has no such switch. Go to the page that has it.";
+                    return self.doubt(state, reason.to_owned(), summary, on_event);
+                }
+                _ => {}
             }
         }
         match state.invented(&summary, &self.task) {
-            Some(number) if !state.doubted => {
-                state.doubted = true;
+            Some(number) => {
                 let reason = format!("{number} was not on the screen. Look for the answer.");
-                Some(self.replan(reason, on_event))
+                self.doubt(state, reason, summary, on_event)
             }
-            Some(_) => self.done(
-                format!("{summary} (I did not see this on the screen.)"),
-                on_event,
-            ),
             None => self.done(summary, on_event),
         }
+    }
+
+    /// Ask again about an answer that nothing on the screen supports. If the model
+    /// insists, the user gets it with a warning.
+    fn doubt(
+        &mut self,
+        state: &mut PlannerState,
+        reason: String,
+        summary: String,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        if state.doubted {
+            let warned = format!("{summary} (I did not see this on the screen.)");
+            return self.done(warned, on_event);
+        }
+        state.doubted = true;
+        Some(self.replan(reason, on_event))
     }
 
     fn done(&mut self, summary: String, on_event: Sink<'_>) -> Option<TurnResult> {

@@ -518,6 +518,15 @@ impl PlannerState {
         }
     }
 
+    /// The same, if this task needs it.
+    fn earlier_for(&self, task: &str) -> String {
+        if compact::refers_back(task) {
+            self.earlier()
+        } else {
+            String::new()
+        }
+    }
+
     /// Remember that the model cannot take images for the rest of the run.
     pub fn disable_vision(&mut self) {
         self.screen.direct = false;

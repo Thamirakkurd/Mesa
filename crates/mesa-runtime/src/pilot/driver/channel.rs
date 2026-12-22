@@ -15,6 +15,9 @@ use crate::pilot::rish::RishOutput;
 
 /// Longest wait for an answer. A long swipe takes its own duration on top.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
+/// Android itself waits up to 5 s for an app that is busy starting, for each question
+/// about its window. Giving up earlier would only cost a new driver.
+const TREE_TIMEOUT: Duration = Duration::from_secs(12);
 /// A driver that connects must introduce itself at once.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 /// Time the driver gets to report a command it had to end.
@@ -56,7 +59,11 @@ impl Channel {
             .write_all(format!("{command}\n").as_bytes())
             .await
             .map_err(|err| HandsError::NotSent(format!("driver connection lost: {err}")))?;
-        let limit = ANSWER_TIMEOUT + swipe_time(command);
+        let limit = if command.starts_with("TREE") {
+            TREE_TIMEOUT
+        } else {
+            ANSWER_TIMEOUT + swipe_time(command)
+        };
         match timeout(limit, self.line()).await {
             Ok(Ok(Some(line))) => Ok(line),
             Ok(Ok(None)) => Err(HandsError::Unanswered("the driver stopped".to_owned())),

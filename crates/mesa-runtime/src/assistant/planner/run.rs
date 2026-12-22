@@ -507,7 +507,8 @@ impl Run {
                     progress.push('\n');
                 }
             }
-            return on_phone_prompt(can_act, &screen, &state.earlier(), &self.task, &progress);
+            let earlier = state.earlier_for(&self.task);
+            return on_phone_prompt(can_act, &screen, &earlier, &self.task, &progress);
         }
         let activity = state.grounder.last_activity();
         let mut screen = describe_screen(&state.grounder, activity, picture);

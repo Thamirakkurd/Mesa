@@ -72,10 +72,15 @@ impl PlannerState {
 
     /// Let the model read the current screen. An unchanged screen costs nothing.
     pub async fn read_ahead(&mut self, idle: &Idle<'_>) {
-        let Some(screen) = self.screen_now(idle).await else {
-            return;
+        let screen = match self.screen_now(idle).await {
+            Some(screen) => screen,
+            // The long part that never changes can be read without knowing the screen.
+            None if self.on_phone() && self.ahead.read.is_empty() => {
+                compact::compact_screen(super::OWN_SHEET, &[], idle.size.0, idle.size.1)
+            }
+            None => return,
         };
-        let user = compact::screen_prefix(&screen, &self.earlier());
+        let user = compact::screen_prefix(&screen, "");
         if user == self.ahead.read {
             return;
         }
@@ -83,13 +88,7 @@ impl PlannerState {
             .read_ahead(PlannerPrompt {
                 user: user.clone(),
                 grammar: None,
-                ..on_phone_prompt(
-                    idle.mode != AssistantMode::Guide,
-                    &screen,
-                    &self.earlier(),
-                    "",
-                    "",
-                )
+                ..on_phone_prompt(idle.mode != AssistantMode::Guide, &screen, "", "", "")
             })
             .await;
         self.ahead.read = user;
@@ -102,8 +101,9 @@ impl PlannerState {
             return;
         };
         let can_act = idle.mode != AssistantMode::Guide;
-        let prefix = compact::screen_prefix(&screen, &self.earlier());
-        let prompt = on_phone_prompt(can_act, &screen, &self.earlier(), words, "");
+        let earlier = self.earlier_for(words);
+        let prefix = compact::screen_prefix(&screen, &earlier);
+        let prompt = on_phone_prompt(can_act, &screen, &earlier, words, "");
         // The question as the model sees it, so that the real one can be compared.
         let words = spoken_words(prompt.user.strip_prefix(&prefix).unwrap_or(words));
         let mut text = String::new();

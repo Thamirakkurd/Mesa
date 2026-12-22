@@ -541,6 +541,24 @@ fn is_question(task: &str) -> bool {
     }
 }
 
+/// Whether the task only makes sense together with the one before it, as in "turn it
+/// off again". Small models follow whatever they are shown, so an earlier task they do
+/// not need only leads them astray.
+pub fn refers_back(task: &str) -> bool {
+    const BACK: [&str; 20] = [
+        "it", "its", "that", "them", "those", "there", "he", "she", "him", "her", "they", "again",
+        "also", "too", "same", "another", "other", "one", "instead", "else",
+    ];
+    const FOLLOWS: [&str; 5] = ["and", "then", "now", "so", "but"];
+    let words = words(task);
+    let starts = |with: &[&str]| words.first().is_some_and(|w| with.contains(&w.as_str()));
+    starts(&FOLLOWS)
+        || words.iter().any(|word| BACK.contains(&word.as_str()))
+        || (words.len() > 2 && starts(&["what", "how"]) && words[1] == "about")
+        // Only English words are known here.
+        || !task.is_ascii()
+}
+
 /// Words that say nothing about what to do.
 const POLITE: [&str; 22] = [
     "please", "can", "could", "would", "will", "you", "i", "want", "need", "like", "to", "i'd",
@@ -874,9 +892,19 @@ fn wanted_state(task: &str) -> Option<bool> {
     (turn_on != turn_off).then_some(turn_on)
 }
 
-/// The switch that shows a finished task is not finished: the user named it, and it is
-/// still the wrong way round. `None` when there is any doubt.
-pub fn still_wrong<'a>(task: &str, screen: &'a CompactScreen) -> Option<&'a Named> {
+/// What the switches on a page say about a task that wants one on or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchCheck<'a> {
+    /// The task is about something else, or the switch is as wanted.
+    Fine,
+    /// The user named this switch, and it is still the wrong way round.
+    Wrong(&'a Named),
+    /// No switch on this page has the name the user gave.
+    Missing,
+}
+
+/// Whether the page proves that a switch was not turned yet.
+pub fn check_switch<'a>(task: &str, screen: &'a CompactScreen) -> SwitchCheck<'a> {
     // "Wi-Fi" and "wifi" are the same word.
     let squeeze = |text: &str| -> String {
         text.chars()
@@ -884,17 +912,20 @@ pub fn still_wrong<'a>(task: &str, screen: &'a CompactScreen) -> Option<&'a Name
             .flat_map(char::to_lowercase)
             .collect()
     };
-    let wanted = wanted_state(task).filter(|_| is_command(task))?;
+    let Some(wanted) = wanted_state(task).filter(|_| is_command(task)) else {
+        return SwitchCheck::Fine;
+    };
     let task = squeeze(task);
     let named = |item: &&Named| {
         let title = item.name.split(',').next().unwrap_or_default();
         let title = squeeze(title.strip_prefix("Use ").unwrap_or(title));
-        item.on.is_some() && item.enabled && title.len() > 3 && task.contains(&title)
+        item.on.is_some() && title.len() > 3 && task.contains(&title)
     };
     let mut switches = screen.items.iter().filter(named);
     match (switches.next(), switches.next()) {
-        (Some(only), None) if only.on == Some(!wanted) => Some(only),
-        _ => None,
+        (None, _) => SwitchCheck::Missing,
+        (Some(only), None) if only.enabled && only.on == Some(!wanted) => SwitchCheck::Wrong(only),
+        _ => SwitchCheck::Fine,
     }
 }
 

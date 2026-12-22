@@ -266,7 +266,11 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
     other.checked = true;
     let wrong = |task: &str, nodes: &[ElementNode]| {
         let screen = compact_screen("com.android.settings/.Network", nodes, 1080, 2400);
-        still_wrong(task, &screen).map(|item| item.name.clone())
+        match check_switch(task, &screen) {
+            SwitchCheck::Wrong(item) => Some(item.name.clone()),
+            SwitchCheck::Missing => Some("missing".to_owned()),
+            SwitchCheck::Fine => None,
+        }
     };
     let page = [switch.clone(), other.clone()];
     for (task, expected) in [
@@ -277,7 +281,8 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
         ("turn off airplane mode", None),
         ("turn off the wifi", Some("Use Wi-Fi")),
         ("turn on wifi", None),
-        ("turn on bluetooth", None),
+        ("turn on bluetooth", Some("missing")),
+        ("open bluetooth settings", None),
         ("turn on airplane mode and turn off wifi", None),
         ("is airplane mode on?", None),
     ] {
@@ -285,6 +290,29 @@ fn a_switch_can_show_that_a_task_is_not_finished() {
     }
     switch.checked = true;
     assert_eq!(wrong("turn on airplane mode", &[switch, other]), None);
+}
+
+#[test]
+fn only_a_follow_up_needs_the_task_before_it() {
+    for task in [
+        "turn it off again",
+        "and the weather tomorrow?",
+        "what about Omar",
+        "open the other one",
+        "دوبارە بیکەرەوە",
+    ] {
+        assert!(refers_back(task), "{task}");
+    }
+    for task in [
+        "",
+        "turn off location",
+        "open settings and turn on dark theme",
+        "what is the weather",
+        "scroll down",
+        "message Layla: I am late",
+    ] {
+        assert!(!refers_back(task), "{task}");
+    }
 }
 
 #[test]

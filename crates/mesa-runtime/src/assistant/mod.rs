@@ -595,7 +595,13 @@ async fn get_ahead(
     loop {
         state.read_ahead(&idle).await;
         // Without a fast reader, looking around costs seconds of shell work.
-        let resting = looks >= READ_AHEAD_LOOKS || !device.reads_quickly();
+        let slow = !device.reads_quickly();
+        let resting = slow || looks >= READ_AHEAD_LOOKS;
+        let quick_again = async {
+            while !device.reads_quickly() {
+                tokio::time::sleep(READ_AHEAD_EVERY).await;
+            }
+        };
         let next_look = async {
             tokio::time::sleep(READ_AHEAD_EVERY).await;
             // A screen that stays the same does not have to be read again.
@@ -612,6 +618,7 @@ async fn get_ahead(
                 answered = words;
             }
             () = next_look, if !resting => looks += 1,
+            () = quick_again, if slow => {}
         }
     }
 }

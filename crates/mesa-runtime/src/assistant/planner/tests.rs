@@ -1480,6 +1480,34 @@ async fn the_search_for_a_row_ends_with_the_list() {
     assert!(prompts[1].contains("Could not find \"Location\""));
 }
 
+/// "Location is off" is worth nothing on a page without a location switch.
+#[tokio::test]
+async fn a_switch_that_is_nowhere_in_sight_was_not_turned() {
+    let page = |rows: Vec<ElementNode>| ("com.android.settings/.Settings", rows);
+    let switch = |on| ElementNode {
+        checked: on,
+        ..node(1, "Switch", "Use location")
+    };
+    let phone = ScriptedPhone::new([
+        page(vec![
+            node(1, "Button", "Sound"),
+            node(2, "Button", "Location"),
+        ]),
+        page(vec![switch(true)]),
+        page(vec![switch(false)]),
+    ]);
+    let model = MockModel::new([
+        "done \"Location is off.\"",
+        "tap \"Location\"",
+        "tap \"Use location\"",
+        "done \"Location is off.\"",
+    ]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "turn off location").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(phone.executed.lock().unwrap().len(), 2);
+    assert!(model.prompts.lock().unwrap()[1].contains("no such switch"));
+}
+
 #[tokio::test]
 async fn pressing_the_open_tab_is_enough() {
     let mut tab = node(1, "Button", "Timer");
