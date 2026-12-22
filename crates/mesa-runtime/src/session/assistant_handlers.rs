@@ -5,9 +5,11 @@
 //! confirmation channel.
 
 use super::assistant_models::PreparedPlanner;
+use crate::assistant::control::{Part, Sentence};
 use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels};
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, AssistantLifecycleState, SETTINGS_KEY};
+use mesa_core::assistant::flow;
 use mesa_proto::ShizukuState;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -264,14 +266,20 @@ impl super::Session {
                     {
                         self.precapture_for_partial_speech();
                         if let Some(run) = self.assistant.active_run.as_ref() {
-                            run.playback.speech.send_replace(text);
+                            run.playback.speech.send_replace(text.clone());
                         }
+                        self.do_what_was_said(&text).await;
                     }
                     return;
                 }
                 if let Some(run) = self.assistant.active_run.as_mut() {
                     run.speech_precapture_done = false;
                     run.playback.speech.send_replace(String::new());
+                }
+                let rest = self.assistant.flow.rest(&text);
+                if let Some(sentence) = self.assistant.sentence.take() {
+                    self.finish_sentence(sentence, text, rest).await;
+                    return;
                 }
                 if !crate::assistant::voice::is_filler(&text) {
                     let steering = crate::assistant::control::parse(&text);
@@ -1043,10 +1051,14 @@ impl super::Session {
         // Live barge-in (#11): if a Planner task is actively executing/thinking
         // (and not paused or awaiting confirmation), any new spoken/typed task
         // interrupts the in-flight turn immediately and pivots to the new goal.
+        // "And search for cats", after a pause, goes on with what was asked before it.
+        let follows = flow::continues(&text).map(str::to_owned);
+        let text = follows.clone().unwrap_or(text);
         let mut barge_in = false;
         let replacement = crate::assistant::control::correction(&text).filter(|_| planner);
         if planner
             && replacement.is_none()
+            && follows.is_none()
             && self.assistant.state == AssistantLifecycleState::Thinking
             && self.assistant.pending_confirm.is_none()
         {
@@ -1096,6 +1108,67 @@ impl super::Session {
             return;
         }
         self.emit_assistant_transcript("user", text, true).await;
+        self.assistant
+            .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
+        self.emit_assistant_status().await;
+    }
+
+    /// The user is still speaking. Every command that is complete already can begin.
+    async fn do_what_was_said(&mut self, heard: &str) {
+        let paused = self
+            .assistant
+            .active_run
+            .as_ref()
+            .is_none_or(|run| *run.playback.paused.borrow());
+        if paused
+            || self.assistant.settings.backend != AssistantBackendKind::Planner
+            || self.assistant.settings.mode != AssistantMode::Act
+        {
+            return;
+        }
+        for command in self.assistant.flow.complete(heard) {
+            let sentence = match self.assistant.sentence.clone() {
+                Some(sentence) => sentence,
+                None => self.begin_sentence(heard),
+            };
+            let next = flow::continues(&command).unwrap_or(&command).to_owned();
+            self.do_part(next, sentence, false).await;
+        }
+    }
+
+    /// A new wish replaces the task that is running, unless it goes on with it.
+    fn begin_sentence(&mut self, heard: &str) -> Sentence {
+        let busy = self.assistant.state == AssistantLifecycleState::Thinking;
+        if busy && flow::continues(heard).is_none() {
+            if let Some(run) = self.assistant.active_run.as_mut() {
+                run.playback.replace(&run.cancel);
+            }
+        }
+        let sentence = Sentence::default();
+        self.assistant.sentence = Some(sentence.clone());
+        sentence
+    }
+
+    /// The sentence is over: do what is left of it.
+    async fn finish_sentence(&mut self, sentence: Sentence, text: String, rest: String) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.assistant.last_task = text.clone();
+        self.emit_assistant_transcript("user", text, true).await;
+        if !rest.is_empty() {
+            self.do_part(rest, sentence, true).await;
+        }
+    }
+
+    async fn do_part(&mut self, command: String, sentence: Sentence, last: bool) {
+        if let Err(err) = self
+            .assistant
+            .enqueue(command, Some(Part { sentence, last }))
+        {
+            log::warn!("assistant: command dropped: {err}");
+            return;
+        }
         self.assistant
             .transition(AssistantLifecycleState::Thinking, Some(String::new()), None);
         self.emit_assistant_status().await;

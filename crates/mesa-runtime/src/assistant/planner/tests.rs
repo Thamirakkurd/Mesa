@@ -2119,3 +2119,62 @@ async fn a_prepared_reply_saves_the_first_model_call() {
     assert_eq!(asked.len(), 3);
     assert!(asked[2].user.ends_with("press next and then go back"));
 }
+
+/// "Open YouTube and search for ...": the app opens while the user goes on speaking, and
+/// not a second time when the sentence is over.
+#[tokio::test]
+async fn an_app_opens_while_the_user_is_still_speaking() {
+    let screens = || {
+        [
+            ("com.launcher/.Home", vec![node(1, "Button", "Phone")]),
+            ("com.shop/.Main", vec![node(1, "EditText", "Search")]),
+        ]
+    };
+    for (task, questions, steps) in [
+        ("Open shop.", 0, 1),
+        ("Open shop and search for shoes", 1, 4),
+        ("Open shop manager", 1, 2),
+    ] {
+        let phone = ScriptedPhone::new(screens());
+        let replies = [
+            "open shop",
+            match steps {
+                4 => "search \"shoes\"",
+                _ => "open shop manager",
+            },
+        ];
+        let model = MockModel::new(replies);
+        let mut state = on_phone();
+        let idle = Idle {
+            mode: AssistantMode::Act,
+            device: &phone,
+            model: &model,
+            size: (1080, 2400),
+        };
+        state.think_ahead(&idle, "Open shop").await;
+        state.open_early(&idle, "Open shop").await;
+        assert_eq!(*phone.executed.lock().unwrap(), ["open shop"]);
+        run_on(&phone, &model, &mut state, task).await;
+        let executed = phone.executed.lock().unwrap().clone();
+        assert!(executed.len() >= steps, "{task}: {executed:?}");
+        assert!(!executed[1..].contains(&"open shop".to_owned()), "{task}");
+        assert!(model.prompts.lock().unwrap().len() > questions, "{task}");
+        if questions == 0 {
+            assert_eq!(model.prompts.lock().unwrap().len(), 1, "nothing to ask");
+        }
+    }
+
+    // Only an app may open early. A press waits for the whole sentence.
+    let phone = ScriptedPhone::new(screens());
+    let model = MockModel::new(["tap \"Phone\""]);
+    let mut state = on_phone();
+    let idle = Idle {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        size: (1080, 2400),
+    };
+    state.think_ahead(&idle, "Open phone").await;
+    state.open_early(&idle, "Open phone").await;
+    assert!(phone.executed.lock().unwrap().is_empty());
+}

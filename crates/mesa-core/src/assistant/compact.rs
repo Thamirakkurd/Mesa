@@ -660,7 +660,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// Whether the user wants to know something rather than have something done.
-fn is_question(task: &str) -> bool {
+pub fn is_question(task: &str) -> bool {
     const ASKS: [&str; 25] = [
         "who", "what", "when", "where", "which", "why", "how", "is", "are", "am", "was", "were",
         "does", "did", "will", "has", "have", "who's", "what's", "when's", "where's", "how's",

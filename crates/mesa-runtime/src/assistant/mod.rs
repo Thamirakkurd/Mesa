@@ -28,7 +28,7 @@ pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop
 pub use device::PilotPlannerDevice;
 pub use frame_ring::{FrameRing, ScreenFrame};
 pub use planner::{
-    run_planner, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL,
+    run_planner, PlannerContext, PlannerEvent, PlannerState, RunOutcome, GUIDE_MODE_REFUSAL,
     LISTENING_FALLBACK, SETTLE_TIMEOUT, WALL_CAP,
 };
 #[cfg(test)]
@@ -416,7 +416,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                     &playback,
                 ) => continue,
             };
-            let Some(control::Task(text, epoch)) = next else {
+            let Some(control::Task(text, epoch, part)) = next else {
                 break;
             };
             if epoch.is_cancelled() {
@@ -444,6 +444,9 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 height,
                 task: Some(text.as_str()),
             };
+            // While the user goes on talking, answers would only interrupt.
+            let quiet = part.as_ref().is_some_and(|part| !part.last)
+                && !mesa_core::assistant::compact::is_question(&text);
             let mut last_emitted = String::new();
             let mut said_reply = false;
             let mut overflow: Vec<AssistantWorkerEvent> = Vec::new();
@@ -463,6 +466,16 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 log::debug!("assistant event run={run_id} task={task_id}: {event:?}");
                 use PlannerEvent as E;
                 match event {
+                    E::Say(text) | E::Done(text) if quiet => {
+                        let text = text.trim().to_owned();
+                        if !text.is_empty() {
+                            emit_now(AssistantWorkerEvent::Notice {
+                                run_id,
+                                task_id,
+                                text,
+                            });
+                        }
+                    }
                     E::Say(ref text) => {
                         let cleaned = text.trim().to_owned();
                         if !cleaned.is_empty() && cleaned != last_emitted {
@@ -521,7 +534,13 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                     _ => {}
                 }
             };
-            let work = run_planner(ctx, &mut state, &mut sink);
+            let skipped = part.as_ref().is_some_and(|part| part.sentence.failed());
+            let work = async {
+                if skipped {
+                    return RunOutcome::Listening(mesa_proto::AssistantStatus::default());
+                }
+                run_planner(ctx, &mut state, &mut sink).await
+            };
             let Some(outcome) = control::drive(work, &epoch, &playback.paused).await else {
                 if cancel.is_cancelled() {
                     break;
@@ -536,6 +555,9 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 break;
             }
             let (status, summary) = outcome.end_status();
+            if let Some(part) = part.filter(|_| !status.error.is_empty()) {
+                part.sentence.fail();
+            }
             let keeps_ready = outcome.keeps_listening();
             let summary = if summary.trim().is_empty() {
                 last_emitted
@@ -611,9 +633,12 @@ async fn get_ahead(
             () = playback.heard.notified() => looks = 0,
             words = pause_in(&mut speech, &answered) => {
                 // More speech makes this reply useless, so stop at the next word.
-                tokio::select! {
-                    () = state.think_ahead(&idle, &words) => {}
-                    _ = speech.changed() => {}
+                let thought = tokio::select! {
+                    () = state.think_ahead(&idle, &words) => true,
+                    _ = speech.changed() => false,
+                };
+                if thought {
+                    state.open_early(&idle, &words).await;
                 }
                 answered = words;
             }
@@ -653,7 +678,7 @@ pub async fn wait_for_task(
     if let Some(task) = initial {
         let trimmed = task.trim().to_owned();
         if !trimmed.is_empty() {
-            return Some(control::Task(trimmed, task.1));
+            return Some(control::Task(trimmed, task.1, task.2));
         }
     }
     loop {
@@ -664,7 +689,7 @@ pub async fn wait_for_task(
                 Some(text) => {
                     let trimmed = text.trim().to_owned();
                     if !trimmed.is_empty() {
-                        return Some(control::Task(trimmed, text.1));
+                        return Some(control::Task(trimmed, text.1, text.2));
                     }
                 }
                 None => return None,

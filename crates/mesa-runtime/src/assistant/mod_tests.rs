@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 fn queued(text: &str) -> Task {
-    Task(text.to_owned(), CancellationToken::new())
+    Task(text.to_owned(), CancellationToken::new(), None)
 }
 
 /// An empty start has no task: the loop waits instead of running a turn.

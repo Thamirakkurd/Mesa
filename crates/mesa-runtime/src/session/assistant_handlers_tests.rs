@@ -564,6 +564,64 @@ async fn voice_controls_do_not_replay_or_submit_unfinished_speech() {
     assert!(tasks.try_recv().is_err());
 }
 
+/// "Open YouTube and search for cats and share the first one": every command starts as
+/// soon as it is complete, not when the sentence is.
+#[tokio::test]
+async fn commands_start_while_the_sentence_is_still_spoken() {
+    use crate::assistant::AssistantWorkerEvent;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, _outbound, _dir) = live_rig_with_outbound();
+    session
+        .assistant
+        .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+    let mut tasks = session.assistant.attach_task_channel().unwrap();
+    session.assistant.settings.backend = AssistantBackendKind::Planner;
+    session.assistant.settings.mode = AssistantMode::Act;
+    session.assistant.voice_continuous = true;
+    let run_id = session.assistant.active_run_id();
+    let heard = |text: &str, done| AssistantWorkerEvent::SpeechText {
+        run_id,
+        text: text.into(),
+        done,
+    };
+    for text in ["Open YouTube", "Open YouTube and search"] {
+        session.on_assistant_worker_event(heard(text, false)).await;
+        assert!(tasks.try_recv().is_err(), "{text}");
+    }
+    let text = "Open YouTube and search for cats";
+    session.on_assistant_worker_event(heard(text, false)).await;
+    let first = tasks.try_recv().expect("the app opens now");
+    assert_eq!(&*first, "Open YouTube");
+    let part = first.2.expect("it is part of a sentence");
+    assert!(!part.last);
+    let text = "Open YouTube and search for cats and share the first";
+    session.on_assistant_worker_event(heard(text, false)).await;
+    let second = tasks.try_recv().expect("the search starts now");
+    assert_eq!(&*second, "search for cats");
+    assert!(!first.1.is_cancelled(), "one does not replace the other");
+    let text = "Open YouTube and search for cats and share the first one.";
+    session.on_assistant_worker_event(heard(text, true)).await;
+    let third = tasks.try_recv().expect("the rest");
+    assert_eq!(&*third, "share the first one");
+    let last = third.2.expect("the same sentence");
+    assert!(last.last && !last.sentence.failed());
+    part.sentence.fail();
+    assert!(last.sentence.failed(), "they stand and fall together");
+
+    // After a pause, "and" goes on with it. A new wish replaces it.
+    session
+        .on_assistant_worker_event(heard("And like it.", true))
+        .await;
+    assert_eq!(&*tasks.try_recv().expect("it goes on"), "like it.");
+    assert!(!third.1.is_cancelled());
+    session
+        .on_assistant_worker_event(heard("Open Maps.", true))
+        .await;
+    assert!(third.1.is_cancelled());
+    assert!(tasks.try_recv().is_ok());
+}
+
 #[tokio::test]
 async fn cpu_is_default_on_cold_start_without_npu_stall() {
     let (session, _outbound, _dir) = live_rig_with_outbound();

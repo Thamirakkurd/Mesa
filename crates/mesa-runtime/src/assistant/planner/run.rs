@@ -232,6 +232,13 @@ impl Run {
         state: &mut PlannerState,
         on_event: &mut (dyn FnMut(PlannerEvent) + Send),
     ) -> End {
+        if let Some(step) = state.take_early(&self.task) {
+            self.actions.push(format!("Ran {step}."));
+            if compact::was_everything(&self.task, &step) {
+                state.record_exchange(&self.task, &step);
+                return End::Done;
+            }
+        }
         for turn in 1..=max_turns(ctx.mode) {
             if ctx.cancel.is_cancelled() {
                 return End::Paused;

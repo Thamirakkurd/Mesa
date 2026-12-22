@@ -400,6 +400,8 @@ pub struct PlannerState {
     typed: Option<String>,
     /// What was looked for last in an app.
     searched: Option<String>,
+    /// What was done while the user was still speaking.
+    early: Option<ahead::Early>,
     /// The app that was open last. "Play it" from Mesa's own sheet is about that one.
     last_app: String,
 }

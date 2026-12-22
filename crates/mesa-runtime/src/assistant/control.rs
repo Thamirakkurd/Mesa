@@ -84,11 +84,39 @@ impl Playback {
     }
 
     pub fn queued(&self, text: String) -> Task {
-        Task(text, self.epoch.clone())
+        Task(text, self.epoch.clone(), None)
+    }
+
+    /// One command out of a longer sentence.
+    pub fn part(&self, text: String, part: Part) -> Task {
+        Task(text, self.epoch.clone(), Some(part))
     }
 }
 
-pub struct Task(pub String, pub CancellationToken);
+/// One spoken sentence whose commands are done one by one. Once one of them has failed,
+/// the ones after it make no sense.
+#[derive(Clone, Default)]
+pub struct Sentence(Arc<AtomicBool>);
+
+impl Sentence {
+    pub fn fail(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn failed(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Where a task stands in its sentence.
+#[derive(Clone)]
+pub struct Part {
+    pub sentence: Sentence,
+    /// Nothing comes after it, so Mesa may say how it went.
+    pub last: bool,
+}
+
+pub struct Task(pub String, pub CancellationToken, pub Option<Part>);
 
 impl std::ops::Deref for Task {
     type Target = str;
