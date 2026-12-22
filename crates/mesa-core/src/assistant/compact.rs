@@ -934,6 +934,9 @@ pub fn was_everything(task: &str, step: &str) -> bool {
         Some(OneStep::Scroll) => first == "scroll",
         Some(OneStep::Next) => ["scroll", "tap", "key"].contains(&first),
         // Such a key is pressed for a wish like "pause it", which has no second step.
+        None if site(task).is_some_and(|site| step == format!("open {site}")) => {
+            wishes(task).len() == 1
+        }
         None if clock::of_step(step).is_some() => clock::asked_for(task).is_some(),
         None => is_sound_or_lock(step) && wishes(task).len() == 1 && !wants_all(&words),
         Some(OneStep::Open) => {
@@ -965,9 +968,38 @@ fn wants_all(words: &[String]) -> bool {
         .any(|word| much.contains(&word.as_str()) || word.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// The address in "go to wikipedia.org", if opening it is the first thing to do.
+fn site(task: &str) -> Option<String> {
+    const FILES: [&str; 12] = [
+        "pdf", "doc", "docx", "xls", "xlsx", "txt", "csv", "jpg", "png", "gif", "zip", "apk",
+    ];
+    let words = without_politeness(task);
+    let first = words.first()?;
+    if !["open", "launch", "go", "visit", "show"].contains(&first.as_str()) {
+        return None;
+    }
+    let address = |word: &&str| {
+        let (name, end) = word.rsplit_once('.').unwrap_or_default();
+        let letters = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
+        !name.is_empty()
+            && name.chars().all(letters)
+            && (2..7).contains(&end.len())
+            && !FILES.contains(&end.to_lowercase().as_str())
+            && end.chars().all(|c| c.is_ascii_alphabetic())
+    };
+    task.split_whitespace()
+        .map(|word| word.trim_end_matches(['.', ',', '!', '?']))
+        .find(address)
+        .map(str::to_lowercase)
+}
+
 /// How such a task has to begin, as a grammar rule. Small models get even these wrong
 /// now and then, and there is nothing to decide about them.
 fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
+    if let Some(site) = site(task) {
+        // The browser opens it from any page, without anybody typing.
+        return Some(quoted(&format!("open {site}")));
+    }
     let words = without_politeness(task);
     match OneStep::of(&words)? {
         OneStep::Back => return Some("\"key back\"".to_owned()),

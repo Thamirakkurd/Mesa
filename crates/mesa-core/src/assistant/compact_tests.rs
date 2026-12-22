@@ -439,6 +439,12 @@ fn one_step_can_be_the_whole_task() {
         ("turn the volume all the way up", "key VOLUME_UP", false),
         ("pause it and go home", "key MEDIA_PAUSE", false),
         ("lock my phone", "key SLEEP", true),
+        ("go to wikipedia.org", "open wikipedia.org", true),
+        (
+            "open wikipedia.org and search for Erbil",
+            "open wikipedia.org",
+            false,
+        ),
     ] {
         assert_eq!(was_everything(task, step), expected, "{task}");
     }
@@ -524,6 +530,26 @@ fn a_search_box_without_a_name_is_known_by_its_microphone() {
         screen.text
     );
     assert_eq!(screen.search().map(|item| item.index), Some(2));
+}
+
+#[test]
+fn an_address_is_opened_at_once() {
+    let screen = compact_screen("com.x/.A", &[node(1, "Button", "Chrome", 1, 1)], 1080, 2400);
+    for (task, address) in [
+        ("open the website liquid.ai", Some("liquid.ai")),
+        ("Go to Wikipedia.org.", Some("wikipedia.org")),
+        ("open chrome", None),
+        ("send omar the link bbc.com", None),
+        ("open version 2.5", None),
+        ("open report.pdf", None),
+    ] {
+        let grammar = plan_grammar(&screen, true, task, "");
+        let first = grammar.lines().nth(1).unwrap_or_default();
+        match address {
+            Some(address) => assert_eq!(first, format!("first ::= \"open {address}\"")),
+            None => assert!(!first.contains("\"open "), "{task}: {first}"),
+        }
+    }
 }
 
 #[test]
