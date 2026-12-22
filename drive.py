@@ -35,18 +35,20 @@ def sheet():
     print("!! the sheet does not open"); show(); shot("nosheet"); return False
 if sheet():
     tap("Start", exact=True, wait=70); shot("started"); show()
-for i, task in enumerate(["open the clock app", "open settings and turn on airplane mode", "open contacts", "/key home"]):
+def finished(): return adb("logcat", "-d", "-s", "mesa").count("assistant: task took")
+TASKS = ["open the clock app", "open clock and go to the timer", "turn on airplane mode", "open settings and turn on dark theme", "open settings and show me the android version",
+         "open contacts and create a contact named Omar", "how many contacts do i have", "open example.com", "/key home"]
+for i, task in enumerate(TASKS):
     if not sheet(): break
     box = [n for n in nodes() if n["c"] == "EditText"]
-    print("boxes", [(n["t"][:30], n["b"]) for n in box])
     if not box: show(); shot(f"nobox{i}"); continue
-    b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}"); show(40)
-    began = time.time(); last = ''
+    b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}")
+    before = finished(); began = time.time(); last = ''
     sh("input keyevent 66")
-    for _ in range(18):
-        time.sleep(4); top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip(); print(f"  {time.time()-began:.0f}s {top[-60:]}") if top != last else None; last = top
-    shot(f"after{i}"); print("AFTER", task); show(40)
-    print("airplane", sh("settings get global airplane_mode_on").strip())
+    while time.time() - began < 150 and finished() == before:
+        time.sleep(1.5); top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip(); print(f"  {time.time()-began:.0f}s {top[-60:]}") if top != last else None; last = top
+    print("AFTER", repr(task), f"{time.time()-began:.0f}s", "ended" if finished() > before else "STILL RUNNING", "| airplane", sh("settings get global airplane_mode_on").strip(), "| night", sh("cmd uimode night").strip())
+    time.sleep(1); shot(f"after{i}"); show(26)
 print("STACKS", sh("am stack list")[:1200])
 sh(f"am start -W -n {P}/.MainActivity --ez mesa.openAssistant true"); time.sleep(3); shot("end"); show()
 print("=== app log"); log(r"[IWE]/mesa    \(|MesaA11y|AndroidRuntime: |FATAL EXC", 160, 330)

@@ -19,7 +19,7 @@ def serve(c):
                 if len(buf) < 4 + n: break
                 try:
                     b = json.loads(buf[4:4+n]); u = b["messages"][-1]["content"]
-                    note.write(f"{time.time():.2f} ASK max={b.get('max_tokens')} msgs={len(b['messages'])} chars={sum(len(m['content']) for m in b['messages'])} last={u[-160:]!r}\n")
+                    note.write(f"{time.time():.2f} ASK max={b.get('max_tokens')} msgs={len(b['messages'])} chars={sum(len(m['content']) for m in b['messages'])} last={u[-1500:]!r}\n")
                 except Exception as e: note.write(f"? {e}\n")
                 buf = buf[4+n:]; note.flush()
         p.kill()
