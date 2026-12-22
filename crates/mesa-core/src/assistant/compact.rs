@@ -46,6 +46,10 @@ pub struct Named {
     pub on: Option<bool>,
 }
 
+/// Reported as the open app while the user talks to the assistant and nothing else is
+/// in front.
+pub const OWN_SHEET: &str = "com.thamir.mesa/.Assistant";
+
 /// What the model sees of one screen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompactScreen {
@@ -54,6 +58,8 @@ pub struct CompactScreen {
     pub items: Vec<Named>,
     /// The page may go on below the screen.
     pub scrolls: bool,
+    /// Only the assistant itself is open.
+    pub idle: bool,
 }
 
 impl CompactScreen {
@@ -326,9 +332,17 @@ pub fn compact_screen(
             items.remove(last);
         }
     }
+    let idle = activity == OWN_SHEET;
+    // Told that the app is "mesa", small models try to open Mesa.
+    let name = if idle {
+        "home screen".to_owned()
+    } else {
+        app_name(activity)
+    };
     let mut out = CompactScreen {
+        idle,
         scrolls: elements.iter().any(ElementNode::is_long_list),
-        text: format!("Screen: {}\n", app_name(activity)),
+        text: format!("Screen: {name}\n"),
         items: Vec::with_capacity(items.len()),
     };
     let mut used: HashMap<String, u32> = HashMap::new();
@@ -371,7 +385,11 @@ pub fn compact_screen(
         });
     }
     if items.is_empty() {
-        out.text.push_str("(nothing readable)\n");
+        out.text.push_str(if idle {
+            "(no app is open)\n"
+        } else {
+            "(nothing readable)\n"
+        });
     }
     out
 }
@@ -818,7 +836,9 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
     let mut first = vec!["search", "scroll", "key", "open"];
     // Typing into a field that only searches is a search.
     let mut boxes = screen.items.iter().filter(|item| item.input).peekable();
-    if screen.items.is_empty() {
+    if screen.idle {
+        first = vec!["open"];
+    } else if screen.items.is_empty() {
         // There is nothing here to press, fill in or search. Leave first.
         first = vec!["open", "\"key back\"", "\"key home\""];
     } else if boxes.peek().is_none() || boxes.any(|item| !item.search) {

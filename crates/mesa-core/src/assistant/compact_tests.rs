@@ -447,13 +447,17 @@ fn the_open_tab_is_marked_and_plain_hyphens_are_used() {
 
 #[test]
 fn an_empty_screen_can_only_be_left() {
-    let screen = compact_screen("com.thamir.mesa/.Assistant", &[], 1080, 2400);
-    let grammar = plan_grammar(&screen, true, "turn on airplane mode", "");
-    let first = grammar
-        .lines()
-        .find(|line| line.starts_with("first ::="))
-        .unwrap();
-    assert_eq!(first, "first ::= open | \"key back\" | \"key home\"");
+    let starts = |activity: &str, expected: &str| {
+        let screen = compact_screen(activity, &[], 1080, 2400);
+        let grammar = plan_grammar(&screen, true, "turn on airplane mode", "");
+        let first = grammar.lines().find(|line| line.starts_with("first ::="));
+        assert_eq!(first, Some(expected));
+        screen.text
+    };
+    let game = r#"first ::= open | "key back" | "key home""#;
+    starts("com.game/.Main", game);
+    let text = starts(OWN_SHEET, "first ::= open");
+    assert_eq!(text, "Screen: home screen\n(no app is open)\n");
 }
 
 #[test]

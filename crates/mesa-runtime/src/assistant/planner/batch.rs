@@ -441,6 +441,10 @@ impl Batch {
                 return Some(result);
             }
         }
+        if compact::says_missing(&summary) && state.grounder.last_activity() == OWN_SHEET {
+            let reason = "No app is open. Open the app or page that shows it.".to_owned();
+            return self.doubt(state, reason, summary, on_event);
+        }
         match invented {
             Some(number) => {
                 let reason = format!("{number} was not on the screen. Look for the answer.");
@@ -481,7 +485,11 @@ impl Batch {
         on_event: Sink<'_>,
     ) -> Option<TurnResult> {
         if state.doubted {
-            let warned = format!("{summary} (I did not see this on the screen.)");
+            let warned = if compact::says_missing(&summary) {
+                summary
+            } else {
+                format!("{summary} (I did not see this on the screen.)")
+            };
             return self.done(warned, on_event);
         }
         state.doubted = true;

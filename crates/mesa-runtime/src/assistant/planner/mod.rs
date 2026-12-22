@@ -36,6 +36,7 @@ use crate::assistant::screen::ScreenInput;
 pub use ahead::Idle;
 pub use annotate::draw_cmd_to_item;
 pub use batch::run_commands;
+pub use mesa_core::assistant::compact::OWN_SHEET;
 use prompt::truncate_history;
 pub use run::run_planner;
 
@@ -71,10 +72,6 @@ pub struct PlannerHistoryTurn {
     pub is_user: bool,
     pub text: String,
 }
-
-/// The activity a device reports while Mesa's own assistant sheet is in front. There is
-/// nothing on it for a model, so such a screen has no items.
-pub const OWN_SHEET: &str = "com.thamir.mesa/.Assistant";
 
 /// Structured planner prompt split into a cacheable system prefix, rolling
 /// conversation history, and the current turn's live screen + task.

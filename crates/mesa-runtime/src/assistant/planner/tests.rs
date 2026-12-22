@@ -1532,6 +1532,27 @@ async fn a_switch_that_is_right_already_ends_the_task() {
     assert!(model.prompts.lock().unwrap().is_empty());
 }
 
+/// With no app open, the answer is somewhere else.
+#[tokio::test]
+async fn an_answer_that_needs_an_app_opens_one() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        (
+            "com.weather/.Main",
+            vec![node(1, "TextView", "Tomorrow, 21 degrees")],
+        ),
+    ]);
+    let model = MockModel::new([
+        "done \"The list does not show the weather.\"",
+        "open weather",
+        "done \"21 degrees tomorrow.\"",
+    ]);
+    let task = "what is the weather tomorrow";
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(*phone.executed.lock().unwrap(), ["open weather"]);
+}
+
 /// "Location is off" is worth nothing on a page without a location switch.
 #[tokio::test]
 async fn a_switch_that_is_nowhere_in_sight_was_not_turned() {
