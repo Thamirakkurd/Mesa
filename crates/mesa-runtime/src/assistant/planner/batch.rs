@@ -377,9 +377,10 @@ impl Batch {
         match verdict.action {
             SafetyAction::Allow => {}
             SafetyAction::Deny => {
-                on_event(PlannerEvent::Notice(format!("denied: {}", verdict.reason)));
+                // Whatever was planned after it relied on this step.
                 state.safety.record_denial();
-                return None;
+                let reason = format!("Not allowed: {}", verdict.reason);
+                return Some(self.replan(reason, on_event));
             }
             SafetyAction::Confirm => {
                 state.confirm_count += 1;

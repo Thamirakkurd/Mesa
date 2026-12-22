@@ -364,7 +364,14 @@ impl Run {
         };
         match Batch::single(ctx, state, &line, on_event).await {
             TurnResult::Denied => Some(Turn::End(denied(state, on_event))),
-            TurnResult::Continue { issues, .. } if !issues.is_empty() => None,
+            TurnResult::Continue { completed, issues } if completed.is_empty() => {
+                let reason = match issues.trim() {
+                    "" => format!("Mesa cannot run {line:?}"),
+                    issues => issues.to_owned(),
+                };
+                Some(Turn::End(End::Stopped(reason)))
+            }
+            // Going back may well change nothing. The button was still pressed.
             _ => Some(Turn::End(End::Done)),
         }
     }

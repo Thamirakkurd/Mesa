@@ -1259,14 +1259,14 @@ async fn buttons_and_spoken_numbers_need_no_model() {
     for task in ["/key back", "tap number two"] {
         let (outcome, events) = run_on(&phone, &model, &mut state, task).await;
         assert_eq!(outcome.status().label, "Done", "{task}: {events:?}");
+        assert!(state.timing.contains("no model needed"), "{}", state.timing);
     }
     assert_eq!(*phone.executed.lock().unwrap(), ["key BACK", "tap 100 200"]);
+    // A refused step is neither "Done" nor a question for the model.
+    let (outcome, _) = run_on(&phone, &model, &mut state, "/open file:///secret").await;
+    assert_eq!(outcome.status().label, "Stopped");
+    assert!(!outcome.status().error.is_empty());
     assert!(model.prompts.lock().unwrap().is_empty());
-    assert!(
-        state.timing.contains("first step after"),
-        "{}",
-        state.timing
-    );
 }
 
 /// Item numbers belong to the screen the model saw.
