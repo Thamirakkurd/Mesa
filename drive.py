@@ -4,7 +4,11 @@ FILES = f"/data/data/{P}/files"; MODELS = f"{FILES}/rootfs/root/.mesa/models"; M
 ENGINE = subprocess.Popen([sys.executable, "engine.py", "model.gguf"], stdout=subprocess.DEVNULL, stderr=open("engine.err", "w"), stdin=subprocess.DEVNULL, start_new_session=True)
 adb("root"); time.sleep(3); adb("wait-for-device"); sh("settings put global hide_error_dialogs 1"); time.sleep(75)
 print(adb("install", "-g", *__import__("glob").glob("apk/*.apk"), t=180)); adb("logcat", "-G", "16M"); adb("logcat", "-c")
-sh(f"am start -W -n {P}/.MainActivity"); time.sleep(20)
+sh(f"am start -W -n {P}/.MainActivity")
+for _ in range(40):
+    time.sleep(3)
+    if "ls" in sh(f"ls {FILES}/ubuntu/usr/bin/ls 2>/dev/null"): break
+time.sleep(6); print("ubuntu", sh(f"ls -d {FILES}/ubuntu {FILES}/rootfs").split())
 sh(f"am force-stop {P}"); time.sleep(1)
 sh(f"appops set {P} SYSTEM_ALERT_WINDOW allow")
 own = sh(f"stat -c %u:%g {FILES}/mesa.db").strip()
@@ -14,7 +18,9 @@ local = {"model": MODEL}
 open("set.sql", "w").write(f"INSERT OR REPLACE INTO app_meta(key,value) VALUES('assistant_settings','{json.dumps(settings)}');\nINSERT OR REPLACE INTO app_meta(key,value) VALUES('local_llm_settings','{json.dumps(local)}');\nSELECT key,substr(value,1,80) FROM app_meta;\n")
 adb("push", "set.sql", "/data/local/tmp/set.sql"); print(sh(f"sqlite3 {FILES}/mesa.db < /data/local/tmp/set.sql; chown {own} {FILES}/mesa.db*; ls -laZ {FILES}/mesa.db"))
 open("stub.gguf", "wb").write(b"GGUF" + b"\0" * 4096); adb("push", "stub.gguf", "/data/local/tmp/stub.gguf")
-sh(f"mkdir -p {MODELS}; cp /data/local/tmp/stub.gguf {MODELS}/{MODEL}; chown -R {own} {FILES}/rootfs/root/.mesa; restorecon -R {FILES}/rootfs/root/.mesa {FILES}/mesa.db")
+for tree in ("ubuntu", "rootfs"):
+    d = f"{FILES}/{tree}/root/.mesa"
+    print(sh(f"mkdir -p {d}/models; cp /data/local/tmp/stub.gguf {d}/models/{MODEL}; chown -R {own} {d}; restorecon -R {d} {FILES}/mesa.db; ls -la {d}/models"))
 lib = sh(f"ls -d /data/app/*/{P}*/lib/arm64").strip()
 open("bridge", "w").write("#!/system/bin/sh\nexec /system/bin/toybox nc 10.0.2.2 9000\n"); adb("push", "bridge", "/data/local/tmp/bridge")
 print(sh(f"cat /data/local/tmp/bridge > {lib}/libmesa_compute.so; ls -laZ {lib}/libmesa_compute.so"))
@@ -35,10 +41,10 @@ for i, task in enumerate(["open the clock app", "open settings and turn on airpl
     print("boxes", [(n["t"][:30], n["b"]) for n in box])
     if not box: show(); shot(f"nobox{i}"); continue
     b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(1.5); sh("input text '" + task.replace(" ", "%s") + "'"); time.sleep(1); shot(f"typed{i}"); show(40)
-    began = time.time()
+    began = time.time(); last = ''
     sh("input keyevent 66")
     for _ in range(18):
-        time.sleep(4); top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip(); print(f"  {time.time()-began:.0f}s {top[-70:]}")
+        time.sleep(4); top = sh("dumpsys activity activities | grep -m1 topResumedActivity").strip(); print(f"  {time.time()-began:.0f}s {top[-60:]}") if top != last else None; last = top
     shot(f"after{i}"); print("AFTER", task); show(40)
     print("airplane", sh("settings get global airplane_mode_on").strip())
 print("STACKS", sh("am stack list")[:1200])
