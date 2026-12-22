@@ -141,7 +141,8 @@ pub fn build_system_prompt(
              swipe X1 Y1 X2 Y2 | scroll X Y DX DY | key BACK|HOME|RECENTS|ENTER|DEL | \
              key PLAY|PAUSE|NEXT SONG|VOLUME UP|VOLUME DOWN|MUTE|LOCK|SCREENSHOT | \
              stroke curve X Y X Y X Y ... or stroke oval X Y RX RY (to draw in an app) | \
-             open <app, settings:wifi, or url> | intent <action> [uri] | wait MS | \
+             open <app, settings:wifi, or url> | intent <action> [uri] | alarm 19:30 | \
+             timer 5 minutes | wait MS | \
              done \"short reply\"\n\
              Rules:\n\
              1. Prefer #N elements from the UI list over coordinates.\n\
@@ -169,7 +170,8 @@ pub fn build_system_prompt(
          - type #N \"text\" | type \"text\"\n\
          - key BACK | HOME | RECENTS | ENTER | DEL | PLAY | PAUSE | NEXT SONG | PREVIOUS SONG | \
          VOLUME UP | VOLUME DOWN | MUTE | LOCK | SCREENSHOT | NOTIFICATIONS\n\
-         - open <app, settings:wifi, or https://url> | intent <action> [uri]\n\
+         - open <app, settings:wifi, or https://url> | intent <action> [uri] | \
+           alarm 19:30 | timer 5 minutes\n\
          - inspect X Y W H (zoom into a small region at high resolution on the next turn)\n\
          - wait MS | say \"...\" | done \"...\"\n\
          - stroke X Y X Y ... | stroke curve X Y X Y X Y ... | stroke oval X Y RX RY \

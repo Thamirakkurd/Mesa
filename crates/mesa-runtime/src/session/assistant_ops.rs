@@ -335,6 +335,13 @@ impl AssistantActor {
         Some(rx)
     }
 
+    /// Whether the run has nobody left to do its tasks.
+    pub fn is_deserted(&self) -> bool {
+        let run = self.active_run.as_ref();
+        run.and_then(|run| run.task_tx.as_ref())
+            .is_some_and(mpsc::Sender::is_closed)
+    }
+
     /// Queue one task onto the active run's bounded task channel.
     pub fn enqueue_task(&self, text: String) -> Result<(), &'static str> {
         self.enqueue(text, None)

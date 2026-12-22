@@ -21,6 +21,12 @@ impl PilotPlannerDevice {
             AssistantCmd::Intent { action, data } => {
                 return self.intent(action, data.as_deref()).await;
             }
+            AssistantCmd::Clock(clock) => {
+                return match self.start(clock.action(), Some(&clock.address())).await {
+                    Ok(()) => ExecOutcome::Executed,
+                    Err(err) => ExecOutcome::Failed(err),
+                };
+            }
             AssistantCmd::Wait { ms } => {
                 let time = Duration::from_millis(u64::from((*ms).min(10_000)));
                 return if self.pause(time).await {

@@ -134,8 +134,10 @@ enum Way {
 /// Steps whose effect never shows in the control list. The next stroke of a drawing need
 /// not wait for the last one either.
 fn is_silent(cmd: &AssistantCmd) -> bool {
-    matches!(cmd, AssistantCmd::Wait { .. } | AssistantCmd::Stroke(_))
-        || matches!(cmd, AssistantCmd::PressKey { key } if is_device_key(key))
+    matches!(
+        cmd,
+        AssistantCmd::Wait { .. } | AssistantCmd::Stroke(_) | AssistantCmd::Clock(_)
+    ) || matches!(cmd, AssistantCmd::PressKey { key } if is_device_key(key))
 }
 
 /// Steps that make no sense while only Mesa's own sheet is in front.
@@ -343,7 +345,7 @@ impl Batch {
                 });
                 let into = into.filter(|_| unfocused);
                 if let Some(field) = self.search_field(ctx, state, into.as_ref()) {
-                    return self.submit(ctx, state, field, text, on_event).await;
+                    return self.submit(ctx, state, field, text, false, on_event).await;
                 }
                 let searches = || named(ctx, state, |screen| screen.search().cloned()).is_some();
                 match into {
@@ -405,18 +407,20 @@ impl Batch {
         })
     }
 
-    /// Write into a search field and start the search.
+    /// Write into a search field and start the search. A box that appeared after "Search"
+    /// was pressed is one, whatever it is called.
     async fn submit(
         &mut self,
         ctx: &PlannerContext<'_>,
         state: &mut PlannerState,
         field: ElementNode,
         text: String,
+        behind_search: bool,
         on_event: Sink<'_>,
     ) -> Option<TurnResult> {
         let index = field.index;
         let search = named(ctx, state, |screen| screen.search().cloned());
-        self.searching = search.is_some_and(|search| search.index == index);
+        self.searching = behind_search || search.is_some_and(|search| search.index == index);
         state.searched = Some(text.clone());
         let end = self.type_into(ctx, state, field, text, on_event).await;
         if end.is_some() {
@@ -464,7 +468,8 @@ impl Batch {
             });
             match place {
                 Some(element) if element.is_text_input() => {
-                    return self.submit(ctx, state, element, text, on_event).await;
+                    let end = self.submit(ctx, state, element, text, opened, on_event);
+                    return end.await;
                 }
                 Some(button) if !opened => {
                     opened = true;
@@ -518,7 +523,10 @@ impl Batch {
         const MAX_REREADS: u8 = 2;
         let leaves = matches!(
             cmd,
-            AssistantCmd::Open { .. } | AssistantCmd::Intent { .. } | AssistantCmd::PressKey { .. }
+            AssistantCmd::Open { .. }
+                | AssistantCmd::Intent { .. }
+                | AssistantCmd::Clock(_)
+                | AssistantCmd::PressKey { .. }
         );
         if self.compared || leaves || !state.on_phone() || state.reread >= MAX_REREADS {
             return false;

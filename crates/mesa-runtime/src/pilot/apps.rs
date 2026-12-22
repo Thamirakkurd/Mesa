@@ -247,6 +247,10 @@ pub fn intent_command_on_display(
         ""
     };
     match data.map(str::trim).filter(|s| !s.is_empty()) {
+        // It names its action itself, and holds extra values.
+        Some(uri) if uri.starts_with("intent:") => {
+            format!("am start{display} {}", shell_quote(uri))
+        }
         Some(uri) => format!(
             "am start{display}{fresh} -a {action} -d {}",
             shell_quote(uri)

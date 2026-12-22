@@ -561,6 +561,11 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             if cancel.is_cancelled() {
                 break;
             }
+            if epoch.is_cancelled() {
+                // The user said no, or something else, in the very moment the task ended.
+                // That ends the task and not the assistant.
+                continue;
+            }
             let (status, summary) = outcome.end_status();
             if let Some(part) = part.filter(|_| !status.error.is_empty()) {
                 part.sentence.fail();

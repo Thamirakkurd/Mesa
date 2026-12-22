@@ -1359,6 +1359,37 @@ async fn sound_keys_need_one_question() {
     }
 }
 
+/// The user hears that the timer runs, although no page shows it.
+#[tokio::test]
+async fn a_timer_is_one_step_and_is_reported() {
+    let phone = ScriptedPhone::new([("com.launcher/.Home", vec![node(1, "Button", "Clock")])]);
+    let model = MockModel::new(["timer 5 minutes"]);
+    let task = "start a 5 minute timer";
+    let (_, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(*phone.executed.lock().unwrap(), ["timer 5 minutes"]);
+    let said = PlannerEvent::Done("Timer started: 5 minutes.".to_owned());
+    assert!(events.contains(&said), "{events:?}");
+}
+
+/// A dialer calls its box "Add contact". Behind a search button it still only searches, so
+/// nobody has to approve it.
+#[tokio::test]
+async fn a_box_behind_a_search_button_needs_no_approval() {
+    let mut field = node(1, "EditText", "Names and numbers");
+    field.focused = true;
+    let phone = ScriptedPhone::new([
+        (
+            "com.dialer/.Main",
+            vec![node(1, "Button", "Keypad"), node(2, "Button", "Search")],
+        ),
+        ("com.dialer/.Search", vec![field]),
+    ]);
+    let model = MockModel::new(["search \"Sara\"", "done \"There is no Sara.\""]);
+    run_on(&phone, &model, &mut on_phone(), "look up Sara").await;
+    assert!(phone.confirms.lock().unwrap().is_empty());
+    assert_eq!(phone.executed.lock().unwrap().last().unwrap(), "key ENTER");
+}
+
 /// The app would take the microphone and hear what is said to Mesa.
 #[tokio::test]
 async fn another_app_is_not_told_to_listen() {

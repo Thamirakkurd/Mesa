@@ -4,6 +4,7 @@
 //! comment, or blank. Parsing is strict: anything malformed is an error so the
 //! planner can feed it back to the model instead of silently mis-tapping.
 
+use super::clock::Clock;
 use super::draw::{parse_draw_line, DrawCmd};
 use super::stroke::Stroke;
 
@@ -82,6 +83,8 @@ pub enum AssistantCmd {
         action: String,
         data: Option<String>,
     },
+    /// Set an alarm or start a timer.
+    Clock(Clock),
     Wait {
         ms: u32,
     },
@@ -148,6 +151,7 @@ impl AssistantCmd {
                 Some(uri) => format!("intent {action} {uri}"),
                 None => format!("intent {action}"),
             },
+            Self::Clock(clock) => clock.to_canonical(),
             Self::Wait { ms } => format!("wait {ms}"),
             Self::Inspect { x, y, w, h } => format!("inspect {x} {y} {w} {h}"),
             Self::Say { text } => format!("say \"{text}\""),
@@ -456,6 +460,8 @@ pub fn parse_command_line(
                 data: resolved.data,
             }
         }
+        "alarm" => Clock::alarm(args)?.into(),
+        "timer" => Clock::timer(args)?.into(),
         "wait" | "sleep" => AssistantCmd::Wait {
             ms: number(arg(0), 500, 0, 10_000, "wait")?,
         },

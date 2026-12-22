@@ -4,6 +4,7 @@
 //! bindings, so it can be unit-tested on the host and shared by the daemon,
 //! the UI and the live voice backends.
 
+pub mod clock;
 pub mod commands;
 pub mod compact;
 pub mod draw;

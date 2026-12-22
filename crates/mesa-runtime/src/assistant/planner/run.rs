@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use mesa_core::assistant::commands::AssistantCmd;
-use mesa_core::assistant::{compact, memory, ActionEdge, ElementNode};
+use mesa_core::assistant::{clock, compact, memory, ActionEdge, ElementNode};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 
@@ -774,6 +774,10 @@ impl Run {
             TurnResult::Continue { completed, issues } => {
                 if let ([step], [_]) = (&batch.lines[..], &completed[..]) {
                     if self.questions == 1 && compact::was_everything(&self.task, step) {
+                        // Nothing on the screen shows that it is set.
+                        if let Some(clock) = clock::of_step(step) {
+                            on_event(PlannerEvent::Done(clock.done()));
+                        }
                         state.record_exchange(&self.task, &completed[0]);
                         return Turn::End(End::Done);
                     }

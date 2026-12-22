@@ -1108,6 +1108,17 @@ impl super::Session {
             self.emit_assistant_transcript("user", text, true).await;
             return;
         }
+        if self.assistant.is_deserted() {
+            // Its worker is gone. A new one does the task, instead of nobody.
+            log::warn!("assistant: the worker is gone, starting again");
+            self.stop_assistant().await;
+            let (mode, backend) = (
+                self.assistant.settings.mode,
+                self.assistant.settings.backend,
+            );
+            self.start_assistant(mode, backend, text).await;
+            return;
+        }
         if let Err(err) = self.assistant.enqueue_task(task) {
             self.assistant.status.error = err.to_owned();
             self.emit_assistant_status().await;

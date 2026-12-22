@@ -19,9 +19,9 @@
 
 use std::collections::HashMap;
 
-use super::commands;
 use super::safety::ACCOUNT_TERMS;
 use super::ElementNode;
+use super::{clock, commands};
 
 /// Most items listed for one screen.
 pub const MAX_ITEMS: usize = 48;
@@ -550,6 +550,7 @@ pub fn system_prompt(can_act: bool) -> &'static str {
      type \"text\" - write into a text box\n\
      search \"text\" - look for something that is not in the list\n\
      open name - open an app or a website\n\
+     alarm 19:30 | timer 5 minutes - set one\n\
      scroll down | scroll up\n\
      key back | key home | key enter\n\
      key pause | key play | key next song | key previous song\n\
@@ -933,6 +934,7 @@ pub fn was_everything(task: &str, step: &str) -> bool {
         Some(OneStep::Scroll) => first == "scroll",
         Some(OneStep::Next) => ["scroll", "tap", "key"].contains(&first),
         // Such a key is pressed for a wish like "pause it", which has no second step.
+        None if clock::of_step(step).is_some() => clock::asked_for(task).is_some(),
         None => is_sound_or_lock(step) && wishes(task).len() == 1 && !wants_all(&words),
         Some(OneStep::Open) => {
             // "open settings" is only half of "open bluetooth settings".
@@ -1045,6 +1047,10 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
             phone.push_str(&format!(" | \"{key}\""));
         }
     }
+    let clock = clock::asked_for(task);
+    if let Some(kind) = clock.filter(|_| progress.trim().is_empty()) {
+        first.push(kind);
+    }
     let start = if may_be_done(screen, task, progress) {
         "done | "
     } else {
@@ -1063,6 +1069,9 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
          \"next song\" | \"previous song\" | \"volume up\" | \"volume down\" | \"mute\"{phone} )\n\
          scroll ::= \"scroll \" ( \"down\" | \"up\" )\n\
          open ::= \"open \" [^ \"\\n] [^\"\\n]*\n\
+         alarm ::= \"alarm \" number \":\" [0-5] [0-9]\n\
+         timer ::= \"timer \" number \" \" ( \"seconds\" | \"minutes\" | \"hours\" )\n\
+         number ::= [0-9] [0-9]?\n\
          done ::= \"done \" text\n\
          {TEXT}",
         MAX_STEPS - 1,

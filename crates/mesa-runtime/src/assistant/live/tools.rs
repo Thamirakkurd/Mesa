@@ -40,6 +40,7 @@ stroke curve X Y X Y X Y ... | stroke oval X Y RX RY - one finger movement, to d
 type \"text\" - write into the text box
 search \"text\" - look for something inside the open app
 open name - open an app, a web address or a settings page such as settings:wifi
+alarm 19:30 | timer 5 minutes - set an alarm or start a timer
 scroll down | scroll up | scroll left | scroll right
 key back | key home | key enter | key recents
 key pause | key play | key next song | key previous song

@@ -8,9 +8,11 @@ import android.graphics.Path
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.provider.AlarmClock
 import android.util.Base64
 import android.view.Display
 import android.view.KeyEvent
@@ -170,7 +172,15 @@ class MesaAccessibilityService : AccessibilityService() {
         }
         "INTENT" -> {
             val data = String(Base64.decode(parts.getOrElse(2) { "" }, Base64.DEFAULT), Charsets.UTF_8)
-            open(Intent(parts[1]).apply { if (data.isNotEmpty()) this.data = Uri.parse(data) })
+            when {
+                // Only Mesa writes these, to give the clock app its numbers.
+                parts[1] in CLOCK_ACTIONS -> {
+                    val extras = Intent.parseUri(data, Intent.URI_INTENT_SCHEME).extras
+                    open(Intent(parts[1]).putExtras(extras ?: Bundle()))
+                }
+                data.isEmpty() -> open(Intent(parts[1]))
+                else -> open(Intent(parts[1], Uri.parse(data)))
+            }
         }
         "FRAME" -> frame(parts[1].toInt(), parts[2].toInt())
         else -> "ERR ${parts[0]} needs Shizuku"
@@ -334,6 +344,8 @@ class MesaAccessibilityService : AccessibilityService() {
 
     companion object {
         /** `KeyEvent.isMediaSessionKey` needs Android 12. */
+        private val CLOCK_ACTIONS =
+            setOf(AlarmClock.ACTION_SET_ALARM, AlarmClock.ACTION_SET_TIMER)
         private val MEDIA_KEYS = setOf(
             KeyEvent.KEYCODE_MEDIA_PLAY,
             KeyEvent.KEYCODE_MEDIA_PAUSE,
