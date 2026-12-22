@@ -135,7 +135,7 @@ impl From<Clock> for AssistantCmd {
     }
 }
 
-/// Which of the two a task asks to be set, once. Anything else about alarms, such as
+/// Which of the two a task asks to be set, once, and at a time that it names. Anything else about alarms, such as
 /// deleting one or an alarm for every day, needs the clock app.
 pub fn asked_for(task: &str) -> Option<&'static str> {
     const NOT_ONCE: [&str; 25] = [
@@ -165,6 +165,11 @@ pub fn asked_for(task: &str) -> Option<&'static str> {
         "sunday",
         "pause",
     ];
+    const TIMES: [&str; 26] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve", "fifteen", "twenty", "thirty", "forty", "fifty", "sixty", "ninety", "half",
+        "quarter", "noon", "midnight", "midday", "hour", "minute",
+    ];
     let task = task.to_lowercase();
     let words: Vec<&str> = task
         .split(|c: char| !c.is_alphanumeric())
@@ -173,7 +178,8 @@ pub fn asked_for(task: &str) -> Option<&'static str> {
     let has = |wanted: &[&str]| words.iter().any(|word| wanted.contains(word));
     // "Wake me up in 20 minutes" is easier to count than to add up.
     let from_now = has(&["in"]) && has(&["minute", "minutes", "hour", "hours"]);
-    if has(&NOT_ONCE) {
+    let timed = has(&TIMES) || task.contains(|c: char| c.is_ascii_digit());
+    if has(&NOT_ONCE) || !timed {
         None
     } else if has(&["alarm", "wake"]) && !from_now {
         Some("alarm")
@@ -239,6 +245,8 @@ mod tests {
             ("wake me up at 6 tomorrow", Some("alarm")),
             ("wake me up in 20 minutes", Some("timer")),
             ("start a 5 minute timer", Some("timer")),
+            ("wake me up at half past six", Some("alarm")),
+            ("set an alarm", None),
             ("delete that alarm", None),
             ("set an alarm for 7 every day", None),
             ("open the clock and show me the stopwatch", None),

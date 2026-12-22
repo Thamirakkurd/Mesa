@@ -125,7 +125,7 @@ impl PilotPlannerDevice {
     }
 
     /// Start an intent that has already been checked.
-    async fn start(&self, action: &str, data: Option<&str>) -> Result<(), String> {
+    pub(super) async fn start(&self, action: &str, data: Option<&str>) -> Result<(), String> {
         if let Some(hands) = self.pilot.hands_on(self.display) {
             if let Some(started) = hands.start(action, data).await {
                 return started.map_err(|err| err.to_string());

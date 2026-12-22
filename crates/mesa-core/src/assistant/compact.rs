@@ -1047,16 +1047,16 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
             phone.push_str(&format!(" | \"{key}\""));
         }
     }
-    let clock = clock::asked_for(task);
-    if let Some(kind) = clock.filter(|_| progress.trim().is_empty()) {
-        first.push(kind);
-    }
     let start = if may_be_done(screen, task, progress) {
         "done | "
     } else {
         ""
     };
-    let plain = plain_start(screen, task).filter(|_| progress.trim().is_empty());
+    // The clock takes it at once. Should this phone's clock not, there will be progress.
+    let clock = clock::asked_for(task).map(str::to_owned);
+    let plain = clock
+        .or_else(|| plain_start(screen, task))
+        .filter(|_| progress.trim().is_empty());
     let first = plain.unwrap_or_else(|| first.join(" | "));
     format!(
         "root ::= {start}first ( \"\\n\" next ){{0,{}}} ( \"\\n\" done )?\n\
