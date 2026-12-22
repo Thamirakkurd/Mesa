@@ -909,7 +909,7 @@
   // While the keyboard slides, only the panels that ride on it move, and an answer that is
   // read at its end moves with them. The page is laid out once, when the keyboard has
   // arrived: laying it out on every frame made it stutter.
-  var RIDERS = '.dock, .sheet, .popover.above-dock, .action-sheet';
+  var RIDERS = '.dock, .sheet';
   var riding = [];
   var slide = null;
 

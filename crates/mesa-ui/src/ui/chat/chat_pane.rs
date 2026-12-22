@@ -267,6 +267,7 @@ fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
     const RECENT: usize = 3;
     let nav = use_context::<Nav>();
     let hello = greeting(Date::new_0().get_hours());
+    let (hello, name) = hello.split_once(", ").unwrap_or((hello, ""));
     let project = app.read().active_project_name();
     let mut recent = app.read().visible_sessions();
     recent.sort_by_key(|session| std::cmp::Reverse(session.updated_at_ms));
@@ -274,7 +275,14 @@ fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
     let now = Date::now() as u64;
     rsx! {
         div { class: "empty-state",
-            h1 { class: "empty-greeting home-rise", "{hello}" }
+            h1 { class: "empty-greeting home-rise",
+                "{hello}"
+                if !name.is_empty() {
+                    ","
+                    br {}
+                    "{name}"
+                }
+            }
             button {
                 class: "chip glass project-chip home-rise",
                 style: "--n: 1",

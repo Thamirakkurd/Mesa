@@ -11,7 +11,7 @@ const W: u32 = 160;
 const H: u32 = 64;
 
 /// How far a drawing may turn away from the page's hue, in degrees.
-const TURNS: [i32; 6] = [0, 40, -45, 80, -90, 130];
+const TURNS: [i32; 6] = [0, 30, -40, 60, -75, -110];
 
 /// FNV-1a over the seed's bytes.
 fn hash(seed: &str) -> u64 {
@@ -99,8 +99,8 @@ fn markup(spec: Layout) -> String {
     ];
     format!(
         r#"<svg viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMax slice" aria-hidden="true" style="background:linear-gradient({},{})">{}</svg>"#,
-        colour(0.6, 0.14, turn + 12),
-        colour(0.86, 0.1, turn + 60),
+        colour(0.7, 0.13, turn + 12),
+        colour(0.9, 0.08, turn + 50),
         body.concat()
     )
 }

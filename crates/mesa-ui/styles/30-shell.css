@@ -108,6 +108,19 @@
   opacity: 0.94;
 }
 
+/* And what scrolls below the dock. */
+.app:not(.home)::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: calc(var(--sab) + 70px);
+  background: linear-gradient(transparent, var(--bg) 70%);
+  pointer-events: none;
+}
+
 .topbar > * {
   pointer-events: auto;
 }
@@ -141,6 +154,7 @@ button.head-title:active {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  text-align: left;
 }
 
 .head-title-main {
@@ -245,13 +259,15 @@ button.head-title:active {
   border-radius: 36px;
 }
 
-.dock-bar::after {
+/* The glass lies behind the panel's content instead of on the panel: a menu that opens out
+   of it has glass of its own, and glass inside glass shows nothing. */
+.dock-bar::before {
   content: "";
   position: absolute;
   z-index: -1;
   inset: 0;
   border-radius: inherit;
-  box-shadow: var(--shade);
+  box-shadow: var(--edge), var(--shade);
 }
 
 .tabbar {
@@ -430,14 +446,21 @@ button.head-title:active {
   transform-origin: calc(100% - 28px) -20px;
 }
 
+/* This one opens out of the dock, and rides on the keyboard with it. */
 .popover.above-dock {
-  bottom: calc(var(--dock) + 8px + max(0px, var(--ime) - var(--sab) - 62px));
-  left: 14px;
-  transform-origin: 34px calc(100% + 40px);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  transform-origin: 34px calc(100% + 60px);
+}
+
+.dock .pop-scrim {
+  position: absolute;
+  inset: -200vh -100vw;
 }
 
 .popover:has(.media-row) {
-  width: calc(100vw - 28px);
+  width: 100%;
 }
 
 .pop-title {
@@ -600,7 +623,7 @@ button.head-title:active {
 }
 
 .sheet-body {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   padding: 2px 14px 16px;
   overflow: hidden auto;
@@ -622,17 +645,23 @@ button.head-title:active {
   --s1: var(--glass-in);
 }
 
-/* Pages inside a sheet. */
-.sheet-stack {
+/* Pages inside a sheet. The open one gives the sheet its height; mesa-motion.js lets the
+   sheet glide from one height to the next. */
+.sheet-stack,
+.sheet-stack > .stack-page {
   position: relative;
-  flex: 1;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
   min-height: 0;
-  height: 70vh;
 }
 
 .sheet-stack > .stack-page {
-  display: flex;
-  flex-direction: column;
   padding: 0;
   overflow: hidden;
+}
+
+.sheet-stack > :is(.stack-hidden, .stack-recede, .stack-exit) {
+  position: absolute;
+  inset: 0;
 }

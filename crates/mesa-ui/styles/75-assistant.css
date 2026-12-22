@@ -1,8 +1,4 @@
 /* ---- the assistant's panel ---- */
-.assistant-sheet .sheet-stack {
-  height: min(64vh, 620px);
-}
-
 .assistant-page > * + * {
   margin-top: 12px;
 }

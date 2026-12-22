@@ -66,6 +66,7 @@
   --good: oklch(0.83 0.13 150);
   --scrim: oklch(0.1 0.02 var(--h) / 0.5);
   --shade: 0 10px 30px oklch(0.08 0.02 var(--h) / 0.32);
+  --edge: inset 0 0 0 1px var(--glass-line);
   --veil: 0.945;
 
   /* Code. */
@@ -103,9 +104,9 @@
 
 :root[data-theme="light"] {
   --bg: oklch(0.975 calc(0.012 * var(--c)) var(--h));
-  --s1: oklch(0.94 calc(0.02 * var(--c)) var(--h));
-  --s2: oklch(0.9 calc(0.03 * var(--c)) var(--h));
-  --s3: oklch(0.85 calc(0.035 * var(--c)) var(--h));
+  --s1: oklch(0.932 calc(0.024 * var(--c)) var(--h));
+  --s2: oklch(0.888 calc(0.034 * var(--c)) var(--h));
+  --s3: oklch(0.835 calc(0.04 * var(--c)) var(--h));
   --on: oklch(0.22 calc(0.03 * var(--c)) var(--h));
   --soft: oklch(0.42 calc(0.04 * var(--c)) var(--h));
   --faint: oklch(0.5 calc(0.04 * var(--c)) var(--h));
@@ -127,7 +128,8 @@
   --good: oklch(0.46 0.12 150);
   --scrim: oklch(0.2 0.03 var(--h) / 0.34);
   --shade: 0 10px 28px oklch(0.3 0.05 var(--h) / 0.16);
-  --veil: 0.95;
+  --edge: inset 0 0 0 1px var(--glass-line), 0 3px 12px oklch(0.35 0.06 var(--h) / 0.13);
+  --veil: 0.97;
   --code-key: oklch(0.47 0.15 var(--h));
   --code-str: oklch(0.44 0.11 var(--h2));
   --code-num: oklch(0.47 0.13 calc(var(--h) - 70));

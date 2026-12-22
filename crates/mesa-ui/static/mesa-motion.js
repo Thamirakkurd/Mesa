@@ -266,6 +266,37 @@
   if (document.body) { start(); } else { document.addEventListener('DOMContentLoaded', start); }
 }());
 
+// A sheet is as tall as its page. When another page makes it taller or shorter, its upper
+// edge glides there instead of jumping.
+(function sheetHeights() {
+  'use strict';
+  var known = new Map();
+  var glide = new ResizeObserver(function (entries) {
+    entries.forEach(function (entry) {
+      var sheet = entry.target;
+      var now = sheet.offsetHeight;
+      var before = known.get(sheet);
+      if (!sheet.isConnected) { glide.unobserve(sheet); known.delete(sheet); return; }
+      known.set(sheet, now);
+      var typing = document.documentElement.dataset.ime === 'open';
+      if (before === undefined || Math.abs(now - before) < 24 || typing ||
+          document.documentElement.dataset.motion === 'reduced') { return; }
+      var easing = getComputedStyle(document.documentElement).getPropertyValue('--spring').trim();
+      sheet.animate([{ translate: '0 ' + (now - before) + 'px' }, { translate: '0 0' }],
+        { duration: 520, easing: easing || 'ease-out' });
+    });
+  });
+  new MutationObserver(function (records) {
+    for (var i = 0; i < records.length; i++) {
+      var added = records[i].addedNodes;
+      for (var j = 0; j < added.length; j++) {
+        var node = added[j];
+        if (node instanceof Element && node.matches('.sheet:not(.leaving)')) { glide.observe(node); }
+      }
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+}());
+
 // A tapped chat opens out of its own card. Only a plain panel grows, on the graphics chip,
 // so it stays smooth while the page behind it is still being built.
 (function cardOpens() {

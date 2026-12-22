@@ -95,6 +95,9 @@ const SCENES: [(&str, &str); 5] = [
     ("night", "Night"),
 ];
 
+/// The part of a landscape that its small picture shows: sun or moon, and the land.
+const PICTURE: &str = "0 90 400 556";
+
 /// Where the colours come from, light or dark, then blur and movement.
 #[component]
 fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
@@ -121,9 +124,9 @@ fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
                         class: "scene-pick-art",
                         style: bridge::scene_tint(name),
                         dangerous_inner_html: if name == "wallpaper" {
-                            bridge::scene_art(&bridge::scene_nearest(), "")
+                            bridge::scene_art(&bridge::scene_nearest(), PICTURE)
                         } else {
-                            bridge::scene_art(name, "")
+                            bridge::scene_art(name, PICTURE)
                         },
                     }
                     "{label}"

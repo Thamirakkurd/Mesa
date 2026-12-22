@@ -72,7 +72,7 @@ strong {
 .topbar .head-title,
 .topbar .head-actions,
 .topbar > .icon-btn,
-.dock-bar,
+.dock-bar::before,
 .sheet,
 .popover,
 .action-stack,
@@ -83,7 +83,7 @@ strong {
   background: var(--glass);
   -webkit-backdrop-filter: blur(24px) saturate(1.5);
   backdrop-filter: blur(24px) saturate(1.5);
-  box-shadow: inset 0 0 0 1px var(--glass-line);
+  box-shadow: var(--edge);
 }
 
 :root[data-blur="off"]
@@ -92,7 +92,6 @@ strong {
     .topbar .head-title,
     .topbar .head-actions,
     .topbar > .icon-btn,
-    .dock-bar,
     .sheet,
     .popover,
     .action-stack,
@@ -100,7 +99,8 @@ strong {
     .toast,
     .home-card,
     .scroll-pill
-  ) {
+  ),
+:root[data-blur="off"] .dock-bar::before {
   background: var(--solid);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
