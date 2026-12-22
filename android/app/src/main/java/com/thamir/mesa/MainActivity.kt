@@ -808,6 +808,24 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         // An incoming deep link must not reload the WebView or reset client_epoch.
         super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    /** Open the assistant sheet as soon as the page can. A cold start takes a moment. */
+    private fun openAssistant(tries: Int) {
+        val retry = {
+            if (tries > 0 && !isDestroyed) {
+                root.postDelayed({ openAssistant(tries - 1) }, OPEN_ASSISTANT_PAUSE_MS)
+            }
+        }
+        val view = webView
+        if (view == null) {
+            retry()
+            return
+        }
+        view.evaluateJavascript("window.mesaAssistant && window.mesaAssistant()") { opened ->
+            if (opened?.contains("true") != true) retry()
+        }
     }
 
     override fun onStart() {
@@ -823,8 +841,19 @@ class MainActivity : ComponentActivity() {
         reportHost(true)
     }
 
+    override fun onPause() {
+        AssistantDockOverlay.get(this).setMesaInFront(false)
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        AssistantDockOverlay.get(this).setMesaInFront(true)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ASSISTANT, false) == true) {
+            // Once only: turning the phone must not open it again.
+            intent.removeExtra(EXTRA_OPEN_ASSISTANT)
+            openAssistant(OPEN_ASSISTANT_TRIES)
+        }
         // Re-assert after e.g. display sleep / mode switches; cheap no-op
         // when the hint is already applied (see applyHighRefreshRate).
         applyHighRefreshRate()
@@ -916,6 +945,8 @@ class MainActivity : ComponentActivity() {
         private const val REQUEST_NOTIFICATIONS = 1
         /** Launched from the Quick Settings tile: open straight into the assistant. */
         const val EXTRA_OPEN_ASSISTANT = "mesa.openAssistant"
+        private const val OPEN_ASSISTANT_TRIES = 60
+        private const val OPEN_ASSISTANT_PAUSE_MS = 250L
         private const val THEME_DARK = "dark"
         private const val THEME_LIGHT = "light"
         private const val THEME_SYSTEM = "system"

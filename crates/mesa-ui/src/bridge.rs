@@ -90,6 +90,11 @@ extern "C" {
     fn js_perf_end();
 }
 
+thread_local! {
+    /// What was sent before the daemon answered for the first time.
+    static EARLY: RefCell<Vec<ClientBody>> = const { RefCell::new(Vec::new()) };
+}
+
 /// FIFO of decoded control-plane frames received from the daemon.
 pub type Inbox = Rc<RefCell<VecDeque<DaemonFrame>>>;
 
@@ -100,6 +105,9 @@ pub type Inbox = Rc<RefCell<VecDeque<DaemonFrame>>>;
 /// the newly spawned shell's first prompt arrives on the PTY lane.
 pub fn install_inbox(inbox: Inbox) {
     let callback = Closure::wrap(Box::new(move |bytes: Uint8Array| {
+        for body in EARLY.take() {
+            send_body(body);
+        }
         let Ok(frame) = decode_daemon_frame(&bytes.to_vec()) else {
             return;
         };
@@ -125,6 +133,13 @@ pub fn install_inbox(inbox: Inbox) {
 pub fn send_body(body: ClientBody) {
     let client_epoch = epoch() as u64;
     if client_epoch == 0 {
+        // The terminal sends its size again on its own. Anything else must not be lost.
+        if !matches!(
+            body,
+            ClientBody::PtyInput { .. } | ClientBody::PtyResize { .. }
+        ) {
+            EARLY.with_borrow_mut(|early| early.push(body));
+        }
         return;
     }
     let frame = ClientFrame {
@@ -243,7 +258,6 @@ pub fn chat_after_render(id: &str) {
 }
 
 /// Pin a chat scroller and jump it to the newest message.
-#[allow(dead_code)]
 pub fn scroll_chat_to_bottom(id: &str) {
     js_scroll_chat_to_bottom(id);
 }
@@ -255,25 +269,21 @@ pub fn scroll_to_message(element_id: &str) -> bool {
 }
 
 /// Send one accessory-key sequence into the shell PTY.
-#[allow(dead_code)]
 pub fn term_key(name: &str) {
     js_term_key(name);
 }
 
 /// Arm or disarm the Ctrl modifier; returns the new armed state.
-#[allow(dead_code)]
 pub fn toggle_ctrl() -> bool {
     js_toggle_ctrl()
 }
 
 /// Give xterm.js keyboard focus after using a mobile accessory key.
-#[allow(dead_code)]
 pub fn focus_terminal() {
     js_focus_terminal();
 }
 
 /// Grow a composer textarea to fit its content, capped by the bridge.
-#[allow(dead_code)]
 pub fn autosize_textarea(id: &str) {
     js_autosize_textarea(id);
 }

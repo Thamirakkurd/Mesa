@@ -5,27 +5,28 @@
 //! process-global mutable session state or pushes `DaemonBody` frames through
 //! Android host requests.
 
+mod background;
 pub mod capture;
 pub mod control;
 pub mod device;
 pub mod frame_ring;
 pub mod grounder;
-pub mod grounding;
 pub mod live;
 pub mod model;
 pub mod packs;
 pub mod planner;
 pub mod screen;
+pub mod som_render;
 pub mod speech;
 mod speed;
 pub mod voice;
 
 use std::sync::Arc;
 
+pub use background::take_over;
 pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop};
 pub use device::PilotPlannerDevice;
 pub use frame_ring::{FrameRing, ScreenFrame};
-pub use grounder::{match_fuzzy, ui_element_to_node, Grounder};
 pub use planner::{
     run_planner, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL,
     LISTENING_FALLBACK, SETTLE_TIMEOUT, WALL_CAP,
@@ -67,6 +68,17 @@ pub enum AssistantWorkerEvent {
     },
     SpeechTest {
         results: Option<speech::TestResults>,
+    },
+    /// A picture of the background display, for the user.
+    Preview {
+        run_id: u64,
+        display: u32,
+        jpeg: Vec<u8>,
+    },
+    /// News from a live conversation.
+    Live {
+        run_id: u64,
+        update: live::session::LiveUpdate,
     },
     NpuFailed {
         run_id: u64,
@@ -128,6 +140,7 @@ pub enum AssistantWorkerEvent {
         label: String,
         error: String,
         keeps_ready: bool,
+        timing: String,
     },
     /// A risky action needs explicit user approval via the session actor.
     ConfirmRequested {
@@ -176,7 +189,9 @@ impl AssistantWorkerEvent {
         match self {
             Self::Scoped { event, .. } => event.run_id(),
             Self::Pack { .. } | Self::SpeechTest { .. } => 0,
-            Self::NpuFailed { run_id, .. }
+            Self::Preview { run_id, .. }
+            | Self::Live { run_id, .. }
+            | Self::NpuFailed { run_id, .. }
             | Self::SpeechText { run_id, .. }
             | Self::SpeechStatus { run_id, .. }
             | Self::Initialized { run_id }
@@ -197,6 +212,62 @@ impl AssistantWorkerEvent {
     }
 }
 
+/// SQLite-backed [`planner::ActionMemoryStore`] routed through the daemon's
+/// non-blocking conversation writer thread.
+pub struct ConvActionMemory {
+    writer_tx: std::sync::Mutex<std::sync::mpsc::Sender<crate::writer::WriterCmd>>,
+}
+
+impl ConvActionMemory {
+    pub fn new(writer_tx: std::sync::mpsc::Sender<crate::writer::WriterCmd>) -> Self {
+        Self {
+            writer_tx: std::sync::Mutex::new(writer_tx),
+        }
+    }
+
+    fn send(&self, cmd: crate::conv_writer::ConvCmd) {
+        if let Ok(tx) = self.writer_tx.lock() {
+            let _ = tx.send(crate::writer::WriterCmd::Conv(Box::new(cmd)));
+        }
+    }
+}
+
+impl planner::ActionMemoryStore for ConvActionMemory {
+    fn find_edges(
+        &self,
+        package: String,
+        screen_sig: String,
+    ) -> planner::BoxFuture<'_, Vec<mesa_core::assistant::ActionEdge>> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.send(crate::conv_writer::ConvCmd::FindActionEdges {
+            package,
+            screen_sig,
+            reply: reply_tx,
+        });
+        Box::pin(async move {
+            match tokio::time::timeout(std::time::Duration::from_millis(200), reply_rx).await {
+                Ok(Ok(Ok(edges))) => edges,
+                _ => Vec::new(),
+            }
+        })
+    }
+
+    fn record_edge(&self, edge: mesa_core::assistant::ActionEdge) -> planner::BoxFuture<'_, ()> {
+        self.send(crate::conv_writer::ConvCmd::UpsertActionEdge(edge));
+        Box::pin(async {})
+    }
+
+    fn bump_edge(&self, id: String, now_ms: i64) -> planner::BoxFuture<'_, ()> {
+        self.send(crate::conv_writer::ConvCmd::BumpActionEdge { id, now_ms });
+        Box::pin(async {})
+    }
+
+    fn delete_edge(&self, id: String) -> planner::BoxFuture<'_, ()> {
+        self.send(crate::conv_writer::ConvCmd::DeleteActionEdge { id });
+        Box::pin(async {})
+    }
+}
+
 /// Parameters for spawning one per-run planner worker.
 pub struct PlannerSpawnArgs {
     pub run_id: u64,
@@ -213,6 +284,10 @@ pub struct PlannerSpawnArgs {
     pub playback: control::Playback,
     pub worker_tx: tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
     pub confirmations: bool,
+    pub show_numbers: bool,
+    pub background_display: bool,
+    pub action_memory_enabled: bool,
+    pub memory: Option<Arc<dyn planner::ActionMemoryStore>>,
     pub screen: screen::ScreenInput,
 }
 
@@ -250,6 +325,10 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         playback,
         worker_tx,
         confirmations,
+        show_numbers,
+        background_display,
+        action_memory_enabled,
+        memory,
         screen,
     } = args;
     let RunLabels {
@@ -258,6 +337,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         model: model_id,
     } = labels;
     tokio::spawn(async move {
+        let pilot_for_vd = Arc::clone(&pilot);
         let mut device = PilotPlannerDevice::new(pilot).with_run(
             run_id,
             ring.clone(),
@@ -265,8 +345,29 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             cancel.clone(),
         );
         device.fast = playback.fast.clone();
+        let mut background = None;
+        if background_display {
+            let opened = background::Background::open(pilot_for_vd, (width, height)).await;
+            let text = match opened {
+                Ok(opened) => {
+                    device.set_display(opened.display);
+                    opened.show(run_id, worker_tx.clone());
+                    background = Some(opened);
+                    "Working in the background. You can keep using the phone.".to_owned()
+                }
+                Err(err) => format!("No background display, {err}. Using the screen."),
+            };
+            let _ = worker_tx.try_send(AssistantWorkerEvent::Notice {
+                run_id,
+                task_id: 0,
+                text,
+            });
+        }
         let mut state = PlannerState::with_screen(screen);
         state.confirmations_enabled = confirmations;
+        state.show_numbers = show_numbers;
+        state.action_memory_enabled = action_memory_enabled;
+        state.memory = memory;
         let mode_label = mode.label();
         log::info!(
             "assistant: started run={run_id} mode={mode_label} backend={backend} provider={provider} model={model_id}"
@@ -300,7 +401,21 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         });
         let mut next_task_id: u64 = 1;
         loop {
-            let next = wait_for_task(&cancel, &mut task_rx, pending_initial.take()).await;
+            let next = tokio::select! {
+                biased;
+                next = wait_for_task(&cancel, &mut task_rx, pending_initial.take()) => next,
+                () = get_ahead(
+                    &device,
+                    planner::Idle {
+                        mode,
+                        device: &device,
+                        model: &model,
+                        size: (width, height),
+                    },
+                    &mut state,
+                    &playback,
+                ) => continue,
+            };
             let Some(control::Task(text, epoch)) = next else {
                 break;
             };
@@ -311,7 +426,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
             let task_id = next_task_id;
             next_task_id = next_task_id.saturating_add(1);
             // Fresh per-task turn/repeat/drawing budget state; session-wide
-            // safety (denial latch) and vision capability carry over.
+            // vision capability and history carry over.
             state.reset_for_task();
             let _ = send_worker_event(
                 &worker_tx,
@@ -327,7 +442,6 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 cancel: epoch.clone(),
                 width,
                 height,
-                utterance: Some(text.as_str()),
                 task: Some(text.as_str()),
             };
             let mut last_emitted = String::new();
@@ -438,6 +552,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                     label: status.label,
                     error: status.error,
                     keeps_ready,
+                    timing: state.timing.clone(),
                 }
                 .scoped(&epoch),
             )
@@ -446,10 +561,85 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 break;
             }
         }
+        if let Some(background) = background {
+            background.close().await;
+        }
         log::info!("assistant: worker exited run={run_id}");
         // Notify the session without overwriting the published result label.
         let _ = worker_tx.try_send(AssistantWorkerEvent::WorkerExited { run_id });
     })
+}
+
+/// How often an idle assistant looks for a new screen to read ahead.
+const READ_AHEAD_EVERY: std::time::Duration = std::time::Duration::from_millis(1200);
+/// Longest time between two looks at a screen that reports no change.
+const READ_AHEAD_STILL: std::time::Duration = std::time::Duration::from_secs(20);
+/// Looks without a word from the user before it only waits to be spoken to.
+const READ_AHEAD_LOOKS: u32 = 75;
+
+/// A pause this long in the user's speech is worth answering ahead of time.
+const SPEECH_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// While nothing is asked, let an on-phone model get ahead: read the screen, and when
+/// the user pauses, work out what they have said so far. Dropping this future stops the
+/// engine at once, and it keeps whatever it already read.
+async fn get_ahead(
+    device: &PilotPlannerDevice,
+    idle: planner::Idle<'_>,
+    state: &mut PlannerState,
+    playback: &control::Playback,
+) {
+    let mut speech = playback.speech.subscribe();
+    let mut answered = String::new();
+    let mut looks = 0;
+    loop {
+        state.read_ahead(&idle).await;
+        // Without a fast reader, looking around costs seconds of shell work.
+        let slow = !device.reads_quickly();
+        let resting = slow || looks >= READ_AHEAD_LOOKS;
+        let quick_again = async {
+            while !device.reads_quickly() {
+                tokio::time::sleep(READ_AHEAD_EVERY).await;
+            }
+        };
+        let next_look = async {
+            tokio::time::sleep(READ_AHEAD_EVERY).await;
+            // A screen that stays the same does not have to be read again.
+            device.next_change(READ_AHEAD_STILL).await;
+        };
+        tokio::select! {
+            () = playback.heard.notified() => looks = 0,
+            words = pause_in(&mut speech, &answered) => {
+                // More speech makes this reply useless, so stop at the next word.
+                tokio::select! {
+                    () = state.think_ahead(&idle, &words) => {}
+                    _ = speech.changed() => {}
+                }
+                answered = words;
+            }
+            () = next_look, if !resting => looks += 1,
+            () = quick_again, if slow => {}
+        }
+    }
+}
+
+/// Wait until the user pauses after at least two words that were not answered yet.
+async fn pause_in(speech: &mut tokio::sync::watch::Receiver<String>, answered: &str) -> String {
+    loop {
+        let words = speech.borrow_and_update().trim().to_owned();
+        let changed = if words != answered && words.contains(' ') {
+            match tokio::time::timeout(SPEECH_PAUSE, speech.changed()).await {
+                Err(_) => return words,
+                Ok(changed) => changed,
+            }
+        } else {
+            speech.changed().await
+        };
+        if changed.is_err() {
+            // The run is over. Its worker ends by itself.
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 /// Wait until a task exists: the initial prompt, or the next task on `task_rx`.
@@ -481,24 +671,4 @@ pub async fn wait_for_task(
             }
         }
     }
-}
-
-/// Push a MediaProjection frame into a run-owned ring.
-///
-/// The thumbnail is computed synchronously here because this runs off the
-/// session event loop's critical path (or bounded media path).
-pub fn push_projection_frame(
-    ring: &FrameRing,
-    jpeg: Vec<u8>,
-    width: u32,
-    height: u32,
-    activity: String,
-) -> bool {
-    capture::note_external_frame();
-    let Ok(thumb) = FrameRing::compute_thumb_96x60(&jpeg) else {
-        log::error!("cannot decode MediaProjection frame");
-        return false;
-    };
-    ring.push_with_thumb(jpeg, width, height, thumb, activity)
-        .is_some()
 }

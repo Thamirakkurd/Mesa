@@ -74,11 +74,6 @@ impl ReleaseInfo {
         let api = self.apk_api_url_for(dev_flavor);
         !browser.is_empty() || !api.is_empty()
     }
-
-    /// True when a checksum manifest asset carries either URL form.
-    pub fn has_sums(&self) -> bool {
-        !self.sums_url.is_empty() || !self.sums_api_url.is_empty()
-    }
 }
 
 /// Parse the JSON shape returned by the GitHub releases API.
@@ -258,7 +253,6 @@ mod tests {
         assert_eq!(apk_name_for(false), PROD_APK_NAME);
         assert_eq!(apk_name_for(true), DEV_APK_NAME);
         assert_eq!(info.apk_name(true), DEV_APK_NAME);
-        assert!(info.has_sums());
     }
 
     #[test]
@@ -290,7 +284,6 @@ mod tests {
         let mut no_sums = current();
         no_sums.sums_url.clear();
         no_sums.sums_api_url.clear();
-        assert!(!no_sums.has_sums());
         assert!(is_newer(0, &no_sums));
     }
 

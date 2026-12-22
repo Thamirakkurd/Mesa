@@ -232,24 +232,6 @@ impl ComposerMode {
             Self::Table => "Table",
         }
     }
-
-    /// Next mode in the pill cycle (Single → Orchestrator → Table → Single).
-    pub fn next(self) -> Self {
-        match self {
-            Self::Single => Self::Orchestrator,
-            Self::Orchestrator => Self::Table,
-            Self::Table => Self::Single,
-        }
-    }
-
-    /// Compact pill label for the composer.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Single => "Single",
-            Self::Orchestrator => "Orchestrator Mode",
-            Self::Table => "Table · مێزە",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]

@@ -1,0 +1,76 @@
+name: Native engine
+description: >-
+  Provide one compiled native engine under <path>. Uses this branch's cache, then
+  a copy stored by any earlier run, and only compiles it when neither exists.
+inputs:
+  name:
+    description: Engine name (speech, compute, proot or checks)
+    required: true
+  hash:
+    description: Hash of every file that affects the engine
+    required: true
+  path:
+    description: Directory that receives the result
+    required: true
+  build:
+    description: Command that builds into <path>
+    required: true
+  ndk-version:
+    description: Pinned NDK version. Empty when the build does not use it.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Cache ${{ inputs.name }}
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.name }}-${{ inputs.hash }}-ndk-${{ inputs.ndk-version }}
+
+    - name: Look for ${{ inputs.name }} in earlier runs
+      id: store
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: engine-${{ inputs.name }}-${{ inputs.hash }}-ndk-${{ inputs.ndk-version }}
+        DIR: ${{ inputs.path }}
+      run: bash scripts/engine-store.sh fetch "$NAME" "$DIR"
+
+    - name: Android SDK and NDK
+      if: steps.store.outputs.found == 'false' && inputs.ndk-version != ''
+      uses: ./.github/actions/android-sdk
+      with:
+        ndk-version: ${{ inputs.ndk-version }}
+        need-platform: "false"
+        need-build-tools: "false"
+
+    - name: Build ${{ inputs.name }}
+      id: build
+      if: steps.store.outputs.found == 'false'
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build }}
+        DIR: ${{ inputs.path }}
+      run: |
+        bash -euo pipefail -c "$BUILD"
+        rm -rf "$RUNNER_TEMP/engine-out"
+        cp -R "$DIR" "$RUNNER_TEMP/engine-out"
+        cd "$RUNNER_TEMP/engine-out"
+        find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+        test -s SHA256SUMS
+
+    - name: Store ${{ inputs.name }} for every branch and tag
+      if: steps.build.outcome == 'success'
+      # Best-effort: a full artifact quota must never fail a build.
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: engine-${{ inputs.name }}-${{ inputs.hash }}-ndk-${{ inputs.ndk-version }}
+        path: ${{ runner.temp }}/engine-out
+        if-no-files-found: error
+        include-hidden-files: true
+        retention-days: 90
+        overwrite: true

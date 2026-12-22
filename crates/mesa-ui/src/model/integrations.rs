@@ -62,15 +62,6 @@ impl AppModel {
         self.ci = status;
     }
 
-    /// Enabled installed skills, slug order.
-    pub fn enabled_skills(&self) -> Vec<SkillSummary> {
-        self.skills
-            .iter()
-            .filter(|skill| skill.enabled)
-            .cloned()
-            .collect()
-    }
-
     /// Number of enabled MCP servers (the Settings entry row count).
     pub fn enabled_mcp_count(&self) -> usize {
         self.mcp_servers

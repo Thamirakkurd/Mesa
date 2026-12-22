@@ -965,9 +965,9 @@ fn whisper_install_tail(stdout: &[u8], stderr: &[u8]) -> String {
     } else {
         stderr_text.into_owned()
     };
-    let mut tail = source.trim().to_owned();
-    crate::local_llm::server::trim_tail(&mut tail, 512);
-    let tail = tail.trim().to_owned();
+    let tail = mesa_core::tail_on_char_boundary(source.trim(), 512)
+        .trim()
+        .to_owned();
     if tail.is_empty() {
         "no output captured".to_owned()
     } else {

@@ -380,7 +380,11 @@ impl Session {
             | ClientBody::ListAssistantWorkflows
             | ClientBody::SaveLastAssistantWorkflow { .. }
             | ClientBody::RenameAssistantWorkflow { .. }
-            | ClientBody::DeleteAssistantWorkflow { .. }) => {
+            | ClientBody::DeleteAssistantWorkflow { .. }
+            | ClientBody::OpenAccessibilitySettings
+            | ClientBody::TakeOverAssistant
+            | ClientBody::AssistantSheetOpen(_)
+            | ClientBody::ClearAssistantActionMemory) => {
                 self.on_assistant_command(command).await;
             }
             command @ (ClientBody::ProvisionShizuku | ClientBody::ImportShizukuDex) => {
@@ -483,8 +487,8 @@ impl Session {
             | ClientBody::LocalLlmDownload { .. }
             | ClientBody::LocalLlmDelete { .. }
             | ClientBody::LocalLlmRefresh
-            | ClientBody::SetLocalCpuOnly { .. }
-            | ClientBody::SetLocalLlmSettings { .. }) => {
+            | ClientBody::TestLocalSpeed { .. }
+            | ClientBody::SetLocalTuning(_)) => {
                 self.on_local_llm_command(command).await;
                 Ok(())
             }

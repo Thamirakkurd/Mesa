@@ -19,6 +19,8 @@ if ! unzip -q "$APK" 'lib/arm64-v8a/*.so' -d "$TMP"; then
 fi
 
 shopt -s nullglob
+# These run on the NPU, which has its own page size. Android never maps them.
+rm -f "$TMP"/lib/arm64-v8a/libggml-htp-*.so
 libs=("$TMP"/lib/arm64-v8a/*.so)
 shopt -u nullglob
 if (( ${#libs[@]} == 0 )); then

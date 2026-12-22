@@ -5,12 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,7 +33,7 @@ object ScreenCaptureShim {
     private const val TAG = "ScreenCapture"
     private const val MAX_EDGE = 1280
     private const val JPEG_QUALITY = 75
-    private const val MIN_FRAME_MS = 500L // <= 2 FPS
+    private const val MIN_FRAME_MS = 250L // <= 4 FPS
     private const val THREAD_NAME = "mesa-proj"
 
     // A result can outlive the Assistant run that launched the dialog.
@@ -45,7 +47,9 @@ object ScreenCaptureShim {
     @Volatile private var handler: Handler? = null
     @Volatile private var lastFrameAt = 0L
 
-    fun isRunning(): Boolean = running.get()
+    // Only touched on the capture thread.
+    private var newest: Image? = null
+    private var sendPending = false
 
     /** The consent Intent to launch (always a fresh one). */
     @Synchronized
@@ -84,6 +88,8 @@ object ScreenCaptureShim {
         }
         running.set(true)
         lastFrameAt = 0L
+        newest = null
+        sendPending = false
         try {
             start(ctx, code, data, service)
         } catch (err: Exception) {
@@ -119,7 +125,7 @@ object ScreenCaptureShim {
             return
         }
         projection = proj
-        val imageReader = ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2)
+        val imageReader = ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 3)
         reader = imageReader
 
         // Step 3: the callback must exist before the display.
@@ -136,16 +142,19 @@ object ScreenCaptureShim {
             bg,
         )
 
+        // Android sends a picture only when the screen changes. The last one of a burst
+        // shows the final screen, so it is kept and sent a little later, never dropped.
         imageReader.setOnImageAvailableListener({ source ->
             try {
                 if (source !== reader || !running.get()) return@setOnImageAvailableListener
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastFrameAt < MIN_FRAME_MS) {
-                    source.acquireLatestImage()?.close()
-                    return@setOnImageAvailableListener
+                val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+                newest?.close()
+                newest = image
+                if (!sendPending) {
+                    sendPending = true
+                    val since = SystemClock.elapsedRealtime() - lastFrameAt
+                    bg.postDelayed({ sendNewest(source) }, maxOf(0L, MIN_FRAME_MS - since))
                 }
-                lastFrameAt = now
-                forward(source)
             } catch (err: Exception) {
                 Log.w(TAG, "frame failed: ${err.javaClass.simpleName}")
             }
@@ -165,9 +174,21 @@ object ScreenCaptureShim {
         if (display == null) stop(service)
     }
 
-    /** Copy the newest image into a JPEG and hand it to Rust. */
-    private fun forward(source: ImageReader) {
-        val image = source.acquireLatestImage() ?: return
+    private fun sendNewest(source: ImageReader) {
+        sendPending = false
+        val image = newest ?: return
+        newest = null
+        lastFrameAt = SystemClock.elapsedRealtime()
+        try {
+            forward(source, image)
+        } catch (err: Exception) {
+            // The reader was closed meanwhile, and its images with it.
+            Log.w(TAG, "frame failed: ${err.javaClass.simpleName}")
+        }
+    }
+
+    /** Copy an image into a JPEG and hand it to Rust. */
+    private fun forward(source: ImageReader, image: Image) {
         try {
             val plane = image.planes[0]
             val buffer = plane.buffer

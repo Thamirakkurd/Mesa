@@ -5,16 +5,14 @@
 //! foreground, so commands issued after `launch_app` backgrounds Mesa run
 //! over the already-connected `uid=2000` shell: zero new `app_process`
 //! spawns and zero new Binder handshakes on the background path. Each
-//! command is framed with a unique sentinel ([`super::framing`]), and two
-//! background reader tasks drain stdout and stderr concurrently into
-//! unbounded channels, so the pipes are never left undrained and the
-//! child is never `wait()`ed before they are read.
+//! command is packed with a unique marker ([`super::framing`]), and its
+//! result is read from the one pipe that carries all of the shell's output.
 //!
 //! Self-healing: a host-side timeout, a caller cancellation, a pipe EOF,
 //! a dropped `exec`/`warm` future (an outer deadline discarding the
-//! future mid-command leaves the framed output unread in the channels),
+//! future mid-command leaves its output unread in the pipe),
 //! or the wrapper's own device-side `timeout` firing kills the whole
-//! process group, drops the shell, and clears the slot. A sentinel 124
+//! process group, drops the shell, and clears the slot. An exit code 124
 //! arriving *before* that device deadline can only be the command's own
 //! inner `timeout` (e.g. `timeout 6 uiautomator dump` under a 10s host
 //! bound), so it surfaces as a normal non-zero output and the healthy
@@ -31,16 +29,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::pipe;
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::apps;
 use super::framing::{
-    chunk_b64, new_marker, split_stderr, split_stdout, wrap_command, PilotError, PilotPhase,
-    DEFAULT_CHUNK_BYTES,
+    chunk_b64, new_marker, split_output, wrap_command, PilotError, PilotPhase, DEFAULT_CHUNK_BYTES,
 };
 use super::rish::{
     kill_group_signal, parse_uid, HostRishRunner, RishFuture, RishOutput, RishRunner,
@@ -50,6 +46,7 @@ use super::stage_server::{
     parse_stage_verify, sha256_hex, stage_download_command, StageServer, STAGE_ACCEPT_TIMEOUT,
 };
 use super::PilotStatusUpdate;
+use crate::util::process;
 
 /// Budget for the warm-up `id` handshake over a freshly spawned shell.
 #[cfg(not(test))]
@@ -67,10 +64,12 @@ const WARM_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
 const WARM_FAILURE_BACKOFF: Duration = Duration::from_millis(300);
 /// Host-side grace past the caller's timeout before the shell is killed.
 const HOST_GRACE: Duration = Duration::from_secs(2);
-/// Cap on captured stdout/stderr per framed command: a runaway command
+/// Cap on the captured output of one command: a runaway command
 /// must fail the call (and recycle the shell) instead of growing the
 /// buffer until the host OOMs.
 const MAX_CAPTURE_BUF_BYTES: usize = 16 * 1024 * 1024;
+/// How much of the output explains a failure.
+const TAIL_BYTES: usize = 2000;
 /// Sentinel exit code `timeout` reports when it kills its command.
 const DEVICE_TIMEOUT_EXIT: i32 = 124;
 /// Exit code when the wrapper's `timeout -s KILL` actually lands the
@@ -192,29 +191,6 @@ fn ceil_secs(timeout: Duration) -> u32 {
     u32::try_from(secs).unwrap_or(u32::MAX).max(1)
 }
 
-/// Spawn one reader task pushing stdout/stderr chunks into its channel.
-///
-/// The task ends on EOF or read error, which drops the sender and closes
-/// the channel — exactly the signal the framed read loop needs.
-fn spawn_reader<R>(mut reader: R, sender: UnboundedSender<Vec<u8>>) -> JoinHandle<()>
-where
-    R: AsyncRead + Unpin + Send + 'static,
-{
-    tokio::spawn(async move {
-        let mut buf = vec![0_u8; 8192];
-        loop {
-            match reader.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(read) => {
-                    if sender.send(buf[..read].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    })
-}
-
 /// Whether `err` failed before the framed command ever ran (safe to
 /// retry once through the per-call fallback runner).
 fn is_warm_failure(err: &PilotError) -> bool {
@@ -233,9 +209,7 @@ fn staged_command(staging: &str) -> String {
 /// installs and removes the staged file (see [`staged_command`]). The
 /// chunk payload travels base64 inside the command text (decoded once on
 /// device by `base64 -d`); `wrap_command` additionally base64-wraps the
-/// whole framed line for shell safety, which is framing, not a second
-/// payload encoding the fallback can remove. At the raised 512 KiB raw
-/// chunk size a 13 MB APK needs ~26 chunk round-trips instead of ~278.
+/// whole framed line for shell safety.
 /// [`PersistentRishRunner::chunked_stage`] additionally verifies the
 /// staged size with `stat` between the chunks and the install command.
 fn install_chunk_commands(bytes: &[u8], staging: &str) -> Vec<String> {
@@ -262,22 +236,19 @@ fn uploaded_bytes(command_index: usize, total: u64) -> u64 {
         .min(total)
 }
 
-/// One live persistent shell: child process, its stdin, both reader
-/// channels and their tasks, plus the verified `uid` once warmed.
+/// One live persistent shell: child process, its stdin and
+/// output, plus the verified `uid` once warmed.
 struct ShellProc {
     child: Child,
     stdin: ChildStdin,
-    stdout_rx: UnboundedReceiver<Vec<u8>>,
-    stderr_rx: UnboundedReceiver<Vec<u8>>,
-    stdout_task: JoinHandle<()>,
-    stderr_task: JoinHandle<()>,
+    output: pipe::Receiver,
     spawned_at: Instant,
     uid: Option<u32>,
     /// Set for the duration of one framed command and cleared only when
     /// that command's future completes normally. Still set when the
     /// next call acquires the slot means the previous future was
     /// dropped mid-command: its unread output is still queued in the
-    /// channels, so the shell must be recycled before reuse.
+    /// pipe, so the shell must be recycled before reuse.
     in_flight: bool,
 }
 
@@ -312,10 +283,10 @@ impl ShellProc {
         self.child.id()
     }
 
-    /// Run `cmd` framed by a fresh sentinel; see the module docs.
+    /// Run `cmd` framed with a fresh marker; see the module docs.
     ///
     /// On `Err` the caller must recycle this shell via [`clear_slot`].
-    /// A sentinel 124 before the wrapper's device deadline is the
+    /// An exit code 124 before the wrapper's device deadline is the
     /// command's own inner `timeout` (healthy shell, plain output);
     /// at the deadline the wrapper fired, reported as
     /// [`PilotPhase::CommandTimeout`] just like the host deadline.
@@ -328,95 +299,51 @@ impl ShellProc {
         let started = Instant::now();
         let marker = new_marker();
         let device_secs = ceil_secs(timeout);
-        let line = format!("{}\n", wrap_command(cmd, &marker, device_secs));
+        let line = format!("{}\n", wrap_command(cmd, &marker, device_secs, false));
         write_frame(&mut self.stdin, &line, started).await?;
-        let mut stdout_buf: Vec<u8> = Vec::new();
-        let mut stderr_buf: Vec<u8> = Vec::new();
+        let mut printed: Vec<u8> = Vec::new();
         let sleep = tokio::time::sleep(timeout.saturating_add(HOST_GRACE));
         tokio::pin!(sleep);
         loop {
-            if let Some(stderr) = split_stderr(&stderr_buf, &marker) {
-                if let Some((stdout, code)) = split_stdout(&stdout_buf, &marker) {
-                    let wrapper_fired = code == DEVICE_TIMEOUT_EXIT || code == DEVICE_KILL_EXIT;
-                    if wrapper_fired
-                        && (code == DEVICE_KILL_EXIT
-                            || started.elapsed() >= Duration::from_secs(u64::from(device_secs)))
-                    {
-                        return Err(pilot_error(
-                            PilotPhase::CommandTimeout,
-                            started,
-                            "device-side timeout killed the command".to_owned(),
-                            stderr,
-                        ));
-                    }
-                    return Ok(RishOutput {
-                        code,
-                        stdout,
-                        stderr,
-                    });
-                }
-            }
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    return Err(pilot_error(
-                        PilotPhase::Cancelled,
-                        started,
-                        "persistent rish command was cancelled".to_owned(),
-                        String::from_utf8_lossy(&stderr_buf).into_owned(),
-                    ));
-                }
-                _ = &mut sleep => {
+            if let Some(output) = split_output(&printed, &marker) {
+                let wrapper_fired = output.code == DEVICE_KILL_EXIT
+                    || (output.code == DEVICE_TIMEOUT_EXIT
+                        && started.elapsed() >= Duration::from_secs(u64::from(device_secs)));
+                if wrapper_fired {
                     return Err(pilot_error(
                         PilotPhase::CommandTimeout,
                         started,
-                        "persistent rish command timed out".to_owned(),
-                        String::from_utf8_lossy(&stderr_buf).into_owned(),
+                        "device-side timeout killed the command".to_owned(),
+                        output.stderr,
                     ));
                 }
-                chunk = self.stdout_rx.recv() => match chunk {
-                    Some(bytes) => {
-                        if stdout_buf.len().saturating_add(bytes.len()) > MAX_CAPTURE_BUF_BYTES {
-                            return Err(pilot_error(
-                                PilotPhase::ReadEof,
-                                started,
-                                "persistent rish output exceeded 16 MiB buffer cap".to_owned(),
-                                String::new(),
-                            ));
-                        }
-                        stdout_buf.extend_from_slice(&bytes);
-                    }
-                    None => {
-                        return Err(pilot_error(
-                            PilotPhase::ReadEof,
-                            started,
-                            "persistent rish stdout reached EOF before the sentinel".to_owned(),
-                            String::from_utf8_lossy(&stderr_buf).into_owned(),
-                        ));
-                    }
-                },
-                chunk = self.stderr_rx.recv() => match chunk {
-                    Some(bytes) => {
-                        if stderr_buf.len().saturating_add(bytes.len()) > MAX_CAPTURE_BUF_BYTES {
-                            return Err(pilot_error(
-                                PilotPhase::ReadEof,
-                                started,
-                                "persistent rish output exceeded 16 MiB buffer cap".to_owned(),
-                                String::new(),
-                            ));
-                        }
-                        stderr_buf.extend_from_slice(&bytes);
-                    }
-                    None => {
-                        return Err(pilot_error(
-                            PilotPhase::ReadEof,
-                            started,
-                            "persistent rish stderr reached EOF before the sentinel".to_owned(),
-                            String::from_utf8_lossy(&stderr_buf).into_owned(),
-                        ));
-                    }
-                },
+                return Ok(output);
             }
+            let (phase, reason) = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => (
+                    PilotPhase::Cancelled,
+                    "persistent rish command was cancelled",
+                ),
+                _ = &mut sleep => (
+                    PilotPhase::CommandTimeout,
+                    "persistent rish command timed out",
+                ),
+                read = self.output.read_buf(&mut printed) => match read {
+                    Ok(1..) if printed.len() <= MAX_CAPTURE_BUF_BYTES => continue,
+                    Ok(1..) => (
+                        PilotPhase::ReadEof,
+                        "persistent rish output exceeded 16 MiB buffer cap",
+                    ),
+                    Ok(0) | Err(_) => (
+                        PilotPhase::ReadEof,
+                        "persistent rish output ended before the command did",
+                    ),
+                },
+            };
+            let tail = printed.len().saturating_sub(TAIL_BYTES);
+            let tail = String::from_utf8_lossy(&printed[tail..]).into_owned();
+            return Err(pilot_error(phase, started, reason.to_owned(), tail));
         }
     }
 }
@@ -435,8 +362,6 @@ async fn clear_slot(slot: &mut Option<ShellProc>) {
     );
     kill_group_signal(proc.pid(), libc::SIGKILL);
     let _ = tokio::time::timeout(Duration::from_millis(500), proc.child.wait()).await;
-    proc.stdout_task.abort();
-    proc.stderr_task.abort();
 }
 
 /// Recycle a shell whose previous framed command never completed.
@@ -604,44 +529,31 @@ impl PersistentRishRunner {
     }
 
     /// Spawn a fresh persistent shell and hand out its stdio plumbing.
-    fn spawn_proc(&self) -> Result<ShellProc, PilotError> {
+    async fn spawn_proc(&self) -> Result<ShellProc, PilotError> {
         let started = Instant::now();
-        let mut command = Command::new(&self.shell);
-        command
-            .arg(&self.rish_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        command.process_group(0);
-        let mut child = command.spawn().map_err(|err| {
+        let failed = |err: std::io::Error| {
             pilot_error(
                 PilotPhase::Spawn,
                 started,
                 format!("cannot spawn the persistent rish shell: {err}"),
                 String::new(),
             )
-        })?;
-        let pipe_err = |what: &str| {
-            pilot_error(
-                PilotPhase::Spawn,
-                started,
-                format!("persistent rish shell has no {what} pipe"),
-                String::new(),
-            )
         };
-        let stdin = child.stdin.take().ok_or_else(|| pipe_err("stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| pipe_err("stdout"))?;
-        let stderr = child.stderr.take().ok_or_else(|| pipe_err("stderr"))?;
-        let (stdout_tx, stdout_rx) = mpsc::unbounded_channel();
-        let (stderr_tx, stderr_rx) = mpsc::unbounded_channel();
+        let mut command = Command::new(&self.shell);
+        command
+            .arg(&self.rish_path)
+            .stdin(Stdio::piped())
+            .process_group(0);
+        let output = process::merge_output(&mut command).map_err(failed)?;
+        let mut child = process::start(command).await.map_err(failed)?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| failed(std::io::ErrorKind::BrokenPipe.into()))?;
         Ok(ShellProc {
             child,
             stdin,
-            stdout_task: spawn_reader(Box::pin(stdout), stdout_tx),
-            stderr_task: spawn_reader(Box::pin(stderr), stderr_tx),
-            stdout_rx,
-            stderr_rx,
+            output,
             spawned_at: Instant::now(),
             uid: None,
             in_flight: false,
@@ -714,7 +626,7 @@ impl PersistentRishRunner {
             return Err(not_sent_error());
         }
         if slot.is_none() {
-            *slot = Some(self.spawn_proc()?);
+            *slot = Some(self.spawn_proc().await?);
         }
         let started = Instant::now();
         let proc = slot.as_mut().expect("shell just spawned");
@@ -950,7 +862,7 @@ impl PersistentRishRunner {
         }
     }
 
-    /// Fallback: upload in 512 KiB base64 chunks over the persistent
+    /// Fallback: upload in base64 chunks over the persistent
     /// shell, verify the staged size with `stat`, then install.
     ///
     /// A failing chunk stops the upload, removes the partial staging
@@ -1040,6 +952,10 @@ impl RishRunner for PersistentRishRunner {
                 Err(err) => Err(err.render()),
             }
         })
+    }
+
+    fn run_once<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
+        self.fallback.run_shell(cmd, cancel)
     }
 
     fn run_shell_timeout<'a>(
@@ -1137,8 +1053,6 @@ impl RishRunner for PersistentRishRunner {
             if let Some(proc) = slot.take() {
                 self.recycle_pending.store(false, Ordering::SeqCst);
                 kill_group_signal(proc.pid(), libc::SIGKILL);
-                proc.stdout_task.abort();
-                proc.stderr_task.abort();
             }
         }
     }

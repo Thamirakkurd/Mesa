@@ -115,11 +115,6 @@ pub fn flatten_tool_trace_with_thinking(
     (deltas, steps)
 }
 
-/// Merge persisted trace iterations into one finished delta per call.
-pub fn flatten_tool_trace(iterations: &[ToolTraceIteration]) -> Vec<ToolCallDelta> {
-    flatten_tool_trace_with_thinking(iterations).0
-}
-
 /// Coalesced text/thinking delta for an in-flight assistant turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamDelta {

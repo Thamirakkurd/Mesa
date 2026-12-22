@@ -105,7 +105,11 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     let mut page = use_signal(Page::default);
     let mut provider = use_signal(String::new);
     let mut selected = use_signal(String::new);
-    use_effect(move || bridge::send_body(ClientBody::ListAssistantWorkflows));
+    use_effect(move || {
+        bridge::send_body(ClientBody::AssistantSheetOpen(true));
+        bridge::send_body(ClientBody::ListAssistantWorkflows);
+    });
+    use_drop(|| bridge::send_body(ClientBody::AssistantSheetOpen(false)));
     let running = app.read().assistant.status.running;
     let confirm = app.read().assistant.confirm.clone();
     let selected_id = selected();
@@ -341,6 +345,21 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             }
         }
         if running {
+            if !state.preview.is_empty() {
+                div { class: "assistant-preview",
+                    img { src: "data:image/jpeg;base64,{state.preview}", alt: "What the assistant is doing in the background" }
+                    div {
+                        strong { "Working in the background" }
+                        p { class: "assistant-caption", "Take over to continue this app yourself." }
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            onclick: move |_| bridge::send_body(ClientBody::TakeOverAssistant),
+                            "Take over"
+                        }
+                    }
+                }
+            }
             if state.input_enabled {
                 if state.voice_on && state.speech_installed && settings.backend == AssistantBackendKind::Planner {
                     div { class: "assistant-hearing", role: "status",
@@ -351,6 +370,10 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                         if !state.draft_speech.is_empty() {
                             p { "{state.draft_speech}" }
                         }
+                    }
+                } else if !state.draft_speech.is_empty() {
+                    div { class: "assistant-hearing", role: "status",
+                        p { "{state.draft_speech}" }
                     }
                 }
                 TaskInput { app }
@@ -375,15 +398,15 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 }
                 if state.status.mode == AssistantMode::Act && state.status.backend == AssistantBackendKind::Planner && state.status.label != "Paused" {
                     div { class: "assistant-quick", role: "group", aria_label: "Quick actions",
-                        for (label, icon) in [
-                            ("Back", IconName::Back),
-                            ("Scroll down", IconName::ArrowDown),
-                            ("Scroll up", IconName::ArrowUp),
+                        for (label, icon, step) in [
+                            ("Back", IconName::Back, "/key back"),
+                            ("Scroll down", IconName::ArrowDown, "/scroll down"),
+                            ("Scroll up", IconName::ArrowUp, "/scroll up"),
                         ] {
                             button {
                                 key: "{label}",
                                 r#type: "button",
-                                onclick: move |_| bridge::send_body(ClientBody::AssistantSendText { text: label.to_owned() }),
+                                onclick: move |_| bridge::send_body(ClientBody::AssistantSendText { text: step.to_owned() }),
                                 Icon { name: icon, size: 16 }
                                 "{label}"
                             }
@@ -392,6 +415,9 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 }
             } else if state.status.error.is_empty() {
                 p { class: "assistant-caption", "Waiting for the assistant to be ready." }
+            }
+            if !state.status.timing.is_empty() {
+                p { class: "assistant-caption", "Last task: {state.status.timing}" }
             }
             if history_count > 0 {
                 Transcript { app, compact: true, home_page: move |_| page.set(Page::Home) }
@@ -444,8 +470,7 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
 fn PreferencesLink(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let model = app.read();
     let settings = &model.assistant.settings;
-    let spoken =
-        settings.spoken_replies || settings.backend == AssistantBackendKind::GeminiLiveDuplex1;
+    let spoken = settings.spoken_replies || settings.backend != AssistantBackendKind::Planner;
     let voice = if spoken {
         "Spoken replies"
     } else {
@@ -471,8 +496,8 @@ fn VoiceSwitch(app: Signal<AppModel>) -> Element {
     let model = app.read();
     let settings = &model.assistant.settings;
     rsx! {
-        if settings.backend == AssistantBackendKind::GeminiLiveDuplex1 {
-            div { class: "kit-row static", "Spoken replies are always on in duplex mode." }
+        if settings.backend != AssistantBackendKind::Planner {
+            div { class: "kit-row static", "Live voices always speak." }
         } else {
             SwitchRow {
                 label: "Spoken replies".to_owned(),
@@ -513,7 +538,11 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
                     }
                 }
                 if state.npu_paused && !testing {
-                    p { "NPU paused. Mesa will use CPU until a test passes, the pack changes or Mesa restarts." }
+                    if state.speech_report.is_empty() {
+                        p { "Using fast CPU speech by default. Run Test NPU to benchmark Qualcomm NPU." }
+                    } else {
+                        p { "Using CPU speech. Run Test NPU to re-test Qualcomm NPU." }
+                    }
                 }
                 if state.status.running {
                     p { "Stop the Assistant to test speech." }
@@ -551,6 +580,36 @@ fn EnglishSpeech(app: Signal<AppModel>) -> Element {
     }
 }
 
+/// How Mesa may touch the screen, and the way to change it.
+#[component]
+fn PhoneControl(app: Signal<AppModel>) -> Element {
+    let control = app.read().assistant.status.control.clone();
+    let about = match control.as_str() {
+        "Shizuku" => "On, through Shizuku.",
+        "Accessibility" => {
+            "On, through Android's accessibility service. Android hides a few sensitive \
+             switches from it, such as airplane mode; start Shizuku to reach those too."
+        }
+        _ => "Off. Start Shizuku, or turn on Mesa in Android's accessibility settings.",
+    };
+    rsx! {
+        div { class: "assistant-row",
+            div { class: "assistant-row-text",
+                span { class: "assistant-row-label", "Phone control" }
+                span { class: "assistant-row-sub", "{about}" }
+            }
+            if control != "Shizuku" {
+                button {
+                    r#type: "button",
+                    class: "assistant-btn assistant-btn-ghost",
+                    onclick: move |_| bridge::send_body(ClientBody::OpenAccessibilitySettings),
+                    "Settings"
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn Preferences(app: Signal<AppModel>) -> Element {
     let model = app.read();
@@ -562,7 +621,54 @@ fn Preferences(app: Signal<AppModel>) -> Element {
             EnglishSpeech { app }
         }
         Group {
+            PhoneControl { app }
             VoiceSwitch { app }
+            SwitchRow {
+                label: "Show element numbers".to_owned(),
+                sub: "Overlay numbered badges on screen so you can say \"tap 7\".".to_owned(),
+                on: settings.show_numbers,
+                on_toggle: move |_| {
+                    update_settings(app, |s| s.show_numbers = !s.show_numbers);
+                },
+            }
+            SwitchRow {
+                label: "Background display".to_owned(),
+                sub: "Run automation on an off-screen virtual display while Mesa stays in front."
+                    .to_owned(),
+                on: settings.background_display,
+                on_toggle: move |_| {
+                    update_settings(app, |s| s.background_display = !s.background_display);
+                },
+            }
+            SwitchRow {
+                label: "Action memory".to_owned(),
+                sub: "Replay verified recurring steps locally with zero extra model turns."
+                    .to_owned(),
+                on: settings.action_memory_enabled,
+                on_toggle: move |_| {
+                    update_settings(app, |s| {
+                        s.action_memory_enabled = !s.action_memory_enabled;
+                    });
+                },
+            }
+            if settings.action_memory_enabled {
+                div { class: "assistant-row",
+                    div { class: "assistant-row-text",
+                        span { class: "assistant-row-label", "Learned actions" }
+                        span { class: "assistant-row-sub",
+                            "Forget all locally learned screen shortcuts."
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "assistant-btn assistant-btn-ghost",
+                        onclick: move |_| {
+                            bridge::send_body(ClientBody::ClearAssistantActionMemory);
+                        },
+                        "Clear"
+                    }
+                }
+            }
             if !state.status.running {
                 SwitchRow {
                     label: "Ask before risky actions".to_owned(),

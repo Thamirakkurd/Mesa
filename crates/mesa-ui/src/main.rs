@@ -5,7 +5,6 @@ mod bridge;
 mod chat;
 mod format;
 // The data model carries state for features the shell does not read yet.
-#[allow(dead_code)]
 mod model;
 mod state;
 mod ui;

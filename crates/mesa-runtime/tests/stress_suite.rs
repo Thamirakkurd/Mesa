@@ -29,11 +29,11 @@ use mesa_core::{
 use mesa_daemon::files::{read_file as tree_read_file, safe_join, write_file as tree_write_file};
 use mesa_daemon::git::checkpoint::GitContext;
 use mesa_daemon::local_llm::models::{hf_model_file, range_header, resume_offset};
-use mesa_daemon::local_llm::{encode_settings, LocalLlmSettings};
+use mesa_daemon::local_llm::LocalLlmSettings;
 use mesa_daemon::pilot::apps;
 use mesa_daemon::pilot::burst::fallback_trigger_index;
-use mesa_daemon::pilot::ci_tools::{pick_artifact_id, pick_asset, rank_artifact_ids};
-use mesa_daemon::pilot::framing::{new_marker, split_stderr, split_stdout, wrap_command};
+use mesa_daemon::pilot::ci_tools::{pick_asset, rank_artifact_ids};
+use mesa_daemon::pilot::framing::{new_marker, split_output, wrap_command};
 use mesa_daemon::pilot::mcp::PilotServer;
 use mesa_daemon::pilot::rish::{RishOutput, DEFAULT_APP_ID};
 use mesa_daemon::pilot::stage_server::{
@@ -682,15 +682,16 @@ fn seed_backup_db(db_path: &Path) {
     store
         .set_meta("pricing_overrides", Some(pricing))
         .expect("pricing");
-    let settings = LocalLlmSettings {
+    let mut settings = LocalLlmSettings {
         model: "tiny.gguf".to_owned(),
-        ctx: 8192,
-        threads: 4,
-        ..LocalLlmSettings::default().normalized()
+        ..LocalLlmSettings::default()
     };
+    settings.tuning.ctx = 8192;
+    settings.tuning.threads = 4;
+    let settings = settings.normalized();
     let llm_key = mesa_daemon::local_llm::SETTINGS_META_KEY;
     store
-        .set_meta(llm_key, Some(&encode_settings(&settings)))
+        .set_meta(llm_key, Some(&settings.encode()))
         .expect("local llm");
     store
         .upsert_table_run(&seeded_table_run(), 42)
@@ -711,7 +712,7 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
         .table_runs
         .iter()
         .any(|r| r.id == "tbl-seed" && r.status == TableRunStatus::Completed));
-    assert_eq!(seeded.local_llm.ctx, 8192);
+    assert_eq!(seeded.local_llm.tuning.ctx, 8192);
 
     harness.send(ClientBody::ExportBackup);
     assert!(
@@ -770,7 +771,7 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
         .wait_snapshot_where(|s| s.pilot_overlay && !s.usage_footer && s.voice_engine == "whisper")
         .expect("all settings survive restore");
     assert!(restored.table_runs.iter().any(|r| r.id == "tbl-seed"));
-    assert_eq!(restored.local_llm.ctx, 8192);
+    assert_eq!(restored.local_llm.tuning.ctx, 8192);
 
     // Corrupt archive: rejected, no BackupRestored, live DB untouched.
     let backups_dir = harness.data_dir().join("backups");
@@ -2684,14 +2685,13 @@ async fn pilot_100_sentinel_commands_in_order() {
     for _ in 0..100 {
         let marker = new_marker();
         assert!(markers.insert(marker.clone()), "markers unique");
-        let wrapped = wrap_command("echo hi", &marker, 20);
+        let wrapped = wrap_command("echo hi", &marker, 20, false);
         assert!(wrapped.contains(&marker));
-        let stream = format!("payload\n{marker}:0\n").into_bytes();
-        let (stdout, code) = split_stdout(&stream, &marker).expect("splits");
-        assert_eq!(stdout, b"payload");
-        assert_eq!(code, 0);
-        let err_stream = format!("oops\n{marker}\n").into_bytes();
-        assert_eq!(split_stderr(&err_stream, &marker).as_deref(), Some("oops"));
+        let stream = format!("payload\n{marker}:0\noops\n\n{marker}\n").into_bytes();
+        let output = split_output(&stream, &marker).expect("splits");
+        assert_eq!(output.stdout, b"payload");
+        assert_eq!(output.stderr, "oops");
+        assert_eq!(output.code, 0);
     }
 }
 
@@ -2724,10 +2724,10 @@ async fn pilot_1mib_binary_stdout_and_stderr() {
     // Framing layer is binary-safe at the same size.
     let marker = new_marker();
     let mut stream = pattern.clone();
-    stream.extend_from_slice(format!("\n{marker}:7\n").as_bytes());
-    let (stdout, code) = split_stdout(&stream, &marker).expect("splits 1MiB");
-    assert_eq!(stdout, pattern);
-    assert_eq!(code, 7);
+    stream.extend_from_slice(format!("\n{marker}:7\n\n\n{marker}\n").as_bytes());
+    let output = split_output(&stream, &marker).expect("splits 1MiB");
+    assert_eq!(output.stdout, pattern);
+    assert_eq!(output.code, 7);
 }
 
 #[tokio::test]
@@ -3116,7 +3116,6 @@ fn pilot_ci_multi_artifact_ranking() {
         [14, 15],
         "expired + non-APK artifacts skipped, APKs first"
     );
-    assert_eq!(pick_artifact_id(&artifacts), Some(14), "best artifact id");
     let release = json!({
         "assets": [
             { "name": "cargo-lock", "url": "u1" },

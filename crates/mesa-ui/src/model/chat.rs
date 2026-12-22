@@ -15,13 +15,6 @@ impl AppModel {
         self.turn_diff = Some(diff);
     }
 
-    /// Look up the checkpoint of one assistant message.
-    pub fn checkpoint_for(&self, message_id: &str) -> Option<&TurnCheckpointSummary> {
-        self.checkpoints
-            .iter()
-            .find(|row| row.message_id == message_id)
-    }
-
     /// Sessions belonging to the active project, or general chats when none.
     pub fn visible_sessions(&self) -> Vec<SessionSummary> {
         self.sessions

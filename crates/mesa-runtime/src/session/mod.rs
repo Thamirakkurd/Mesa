@@ -2,7 +2,11 @@
 
 mod app_ops;
 mod assistant_handlers;
+mod assistant_live;
+mod assistant_models;
 mod assistant_ops;
+mod assistant_voice;
+mod assistant_workflows;
 mod attach_ops;
 mod backup_ops;
 mod checkpoint_ops;
@@ -240,8 +244,6 @@ pub struct Session {
     assistant_backend_label: String,
     assistant_provider_label: String,
     assistant_model_label: String,
-    /// Overlay items the live agent drew; drained on the session tick.
-    live_draw_rx: Option<mpsc::Receiver<mesa_proto::AssistantDrawItem>>,
     /// Full Device Self-Test run state (see `selftest`): the
     /// single-flight flag, live step rows behind the Diagnostics timeline
     /// and the device-info lines folded into the final Markdown report.
@@ -267,6 +269,10 @@ pub struct Session {
     /// Guards overlapping idle-stop tasks for the local server.
     local_llm_stopping: bool,
     local_download_progress: u8,
+    /// Stops the running speed test, if there is one.
+    local_speed_test: Option<CancellationToken>,
+    /// What the speed test is doing right now.
+    local_speed_note: String,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -610,9 +616,13 @@ pub(crate) enum AuxEvent {
     },
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
-    /// A background local-LLM task finished; carries the fresh status to
-    /// republish (frame + snapshot so picker gating stays current).
-    LocalLlmUpdated(mesa_proto::LocalLlmStatus),
+    /// A background local-LLM task finished: republish the status (frame +
+    /// snapshot so picker gating stays current), with this message if any.
+    LocalLlmUpdated {
+        progress: u8,
+        message: String,
+    },
+    LocalSpeedTest(local_llm_ops::SpeedTestEvent),
     /// Download progress from the resumable GGUF downloader.
     LocalLlmProgress {
         done: u64,
@@ -844,7 +854,6 @@ impl Session {
             assistant_backend_label: String::new(),
             assistant_provider_label: String::new(),
             assistant_model_label: String::new(),
-            live_draw_rx: None,
             device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
             pricing_overrides: String::new(),
@@ -854,6 +863,8 @@ impl Session {
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
             local_download_progress: 0,
+            local_speed_test: None,
+            local_speed_note: String::new(),
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -944,7 +955,11 @@ impl Session {
                         self.emit_health().await;
                     }
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
-                    Some(SessionCmd::PublishApp) => self.send_app_snapshot().await,
+                    Some(SessionCmd::PublishApp) => {
+                        self.shared.local_llm().advise_resident();
+                        self.prewarm_assistant_speech();
+                        self.send_app_snapshot().await;
+                    }
                     Some(SessionCmd::SyncMcp) => self.sync_mcp_configs().await,
                     Some(SessionCmd::EnsureUbuntu { force }) => self.ensure_ubuntu(force),
                     Some(SessionCmd::HostNotice { scope, ok, text }) => {
@@ -1038,7 +1053,7 @@ impl Session {
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;
                     self.flush_generations().await;
-                    self.pump_live_actions().await;
+                    self.on_assistant_tick().await;
                 }
                 _ = pty_tick.tick() => self.on_pty_tick().await,
                 _ = stats_tick.tick() => {
@@ -1116,6 +1131,3 @@ impl Session {
         self.spawn_agy_models_if_needed();
     }
 }
-
-/// Kept public so the daemon can construct the command channel symmetrically.
-pub type SessionCmdSender = UnboundedSender<SessionCmd>;

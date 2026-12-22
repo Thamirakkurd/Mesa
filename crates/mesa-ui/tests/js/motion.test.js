@@ -127,7 +127,7 @@ test('Chrome renders 3D navigation, Back and Assistant dismissal and respects re
         </div></div>
         <div class="recents-paper"><span class="list-sub">2h</span></div>
         <div class="assistant-quick"><button>Back</button><button>Scroll down</button><button>Scroll up</button></div>
-        <div class="local-engine"><div class="engine-info"><strong>GPU + CPU</strong>
+        <div class="local-engine"><div class="engine-info"><strong>NPU with booster</strong>
           <span>Llama-3.2-1B-Instruct-Q4_K_M-LongModelName.gguf</span></div><button class="btn">Stop</button></div>
         <div class="error-card"><div class="reply-problem"><strong>Local model stopped</strong>
           <details open class="diagnostic-details"><summary>Technical details</summary><pre></pre></details>

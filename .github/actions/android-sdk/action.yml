@@ -5,7 +5,7 @@ description: >-
   directories.
 inputs:
   ndk-version:
-    description: Pinned NDK version (must match android/app/build.gradle.kts)
+    description: Pinned NDK version
     required: true
   platform:
     description: Android platform API level
@@ -98,7 +98,12 @@ runs:
       run: |
         if [[ -n "$MISSING" ]]; then
           read -r -a pkgs <<<"$MISSING"
-          sdkmanager --install "${pkgs[@]}"
+          # Google's download now and then arrives broken.
+          for attempt in 1 2 3; do
+            sdkmanager --install "${pkgs[@]}" && break
+            (( attempt < 3 )) || { echo "::error::cannot install $MISSING"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
         fi
         if [[ "$NEED_LICENSES" == "true" ]]; then
           yes | sdkmanager --licenses >/dev/null || true

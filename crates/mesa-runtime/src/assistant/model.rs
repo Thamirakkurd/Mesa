@@ -6,18 +6,24 @@
 //! line-by-line dispatch possible.
 
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use mesa_proto::{HarnessId, MessageStatus};
-use tokio::sync::mpsc::unbounded_channel;
+use mesa_proto::{HarnessId, MessageStatus, PermissionDecision};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio_util::sync::CancellationToken;
 
 use crate::assistant::planner::{BoxFuture, PlannerModel, PlannerPrompt};
 use crate::generation::GenEventKind;
-use crate::harness::{self, HarnessRun};
+use crate::harness::{
+    self, decision_frame, error_frame, parse_control_line, ClaudeParser, ControlLine, HarnessEvent,
+    HarnessParser, HarnessRun,
+};
 use crate::local_llm::ProviderStream;
 use crate::pilot::PilotService;
 use crate::provider::{
@@ -36,6 +42,8 @@ pub struct ProviderPlannerModel {
     client: reqwest::Client,
     cancel: CancellationToken,
     local_llm: Option<crate::local_llm::LocalLlmEnsure>,
+    /// This model's chat template cannot be combined with a grammar.
+    no_grammar: AtomicBool,
 }
 
 impl ProviderPlannerModel {
@@ -47,6 +55,7 @@ impl ProviderPlannerModel {
             client: crate::generation::build_client(),
             cancel: CancellationToken::new(),
             local_llm: None,
+            no_grammar: AtomicBool::new(false),
         }
     }
 
@@ -63,10 +72,53 @@ impl ProviderPlannerModel {
     }
 
     /// Stream one request built from `turns` and an optional screenshot frame.
+    ///
+    /// An on-phone reply must follow `grammar`. A few chat templates refuse a
+    /// grammar, so that one failure is retried without it.
     fn stream_turns<'a>(
         &'a self,
         turns: Vec<ChatTurn>,
         frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        grammar: Option<String>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let grammar = grammar.filter(|_| {
+                crate::provider::is_local_provider(&self.request.provider_id)
+                    && !self.no_grammar.load(Ordering::Acquire)
+            });
+            if grammar.is_none() {
+                return self.stream_once(turns, frame, None, on_delta).await;
+            }
+            let mut wrote = false;
+            let result = {
+                let mut watch = |chunk: &str| {
+                    wrote |= !chunk.trim().is_empty();
+                    on_delta(chunk);
+                };
+                self.stream_once(turns.clone(), frame.clone(), grammar, &mut watch)
+                    .await
+            };
+            match result {
+                Err(err) if super::speed::is_format_error(&err) => {
+                    self.no_grammar.store(true, Ordering::Release);
+                    if wrote {
+                        // The words arrived. Only the final format check failed.
+                        return Ok(());
+                    }
+                    log::info!("assistant: this model's template refuses a grammar");
+                    self.stream_once(turns, frame, None, on_delta).await
+                }
+                result => result,
+            }
+        })
+    }
+
+    fn stream_once<'a>(
+        &'a self,
+        turns: Vec<ChatTurn>,
+        frame: Option<crate::assistant::frame_ring::ScreenFrame>,
+        grammar: Option<String>,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
@@ -92,6 +144,9 @@ impl ProviderPlannerModel {
             // Bound local GGUF assistant turns so small models stop promptly
             // after emitting their action lines instead of rambling.
             let mut tuned = super::speed::tune(&mut spec.body, &spec.url, &request.model, local);
+            if let Some(grammar) = grammar {
+                spec.body["grammar"] = serde_json::Value::String(grammar);
+            }
             let mut source = if local {
                 let engine = self
                     .local_llm
@@ -218,6 +273,7 @@ impl PlannerModel for ProviderPlannerModel {
         self.stream_turns(
             vec![ChatTurn::new(mesa_core::MessageRole::User, prompt)],
             frame,
+            None,
             on_delta,
         )
     }
@@ -228,21 +284,48 @@ impl PlannerModel for ProviderPlannerModel {
         frame: Option<crate::assistant::frame_ring::ScreenFrame>,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
-        let mut turns = Vec::with_capacity(prompt.history.len() + 2);
-        if !prompt.system.trim().is_empty() {
-            turns.push(ChatTurn::new(mesa_core::MessageRole::System, prompt.system));
-        }
-        for item in prompt.history {
-            let role = if item.is_user {
-                mesa_core::MessageRole::User
-            } else {
-                mesa_core::MessageRole::Assistant
-            };
-            turns.push(ChatTurn::new(role, item.text));
-        }
-        turns.push(ChatTurn::new(mesa_core::MessageRole::User, prompt.user));
-        self.stream_turns(turns, frame, on_delta)
+        let grammar = prompt.grammar.clone();
+        self.stream_turns(chat_turns(prompt), frame, grammar, on_delta)
     }
+
+    fn read_ahead(&self, prompt: PlannerPrompt) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let Some(engine) = self.local_llm.as_ref() else {
+                return;
+            };
+            let mut request = self.request.clone();
+            request.turns.extend(chat_turns(prompt));
+            let Ok(mut spec) = self.adapter.build_request(&request) else {
+                return;
+            };
+            super::speed::tune(&mut spec.body, &spec.url, &request.model, true);
+            // The prompt goes on later, so leave out the "now answer" marker.
+            spec.body["max_tokens"] = serde_json::json!(0);
+            spec.body["add_generation_prompt"] = serde_json::json!(false);
+            if let Err(err) = engine.read_ahead(&spec.body, &self.cancel).await {
+                log::debug!("assistant: read-ahead skipped: {err}");
+            }
+        })
+    }
+}
+
+/// One prompt as chat turns. Reading ahead and asking must build these the same
+/// way, or the engine cannot reuse what it read.
+fn chat_turns(prompt: PlannerPrompt) -> Vec<ChatTurn> {
+    let mut turns = Vec::with_capacity(prompt.history.len() + 2);
+    if !prompt.system.trim().is_empty() {
+        turns.push(ChatTurn::new(mesa_core::MessageRole::System, prompt.system));
+    }
+    for item in prompt.history {
+        let role = if item.is_user {
+            mesa_core::MessageRole::User
+        } else {
+            mesa_core::MessageRole::Assistant
+        };
+        turns.push(ChatTurn::new(role, item.text));
+    }
+    turns.push(ChatTurn::new(mesa_core::MessageRole::User, prompt.user));
+    turns
 }
 
 /// The CLI harness backing a provider id, if any.
@@ -256,15 +339,6 @@ pub fn harness_for_provider(provider_id: &str) -> Option<HarnessId> {
         "cli-claude" => Some(HarnessId::Claude),
         "cli-deepseek" => Some(HarnessId::Deepseek),
         _ => None,
-    }
-}
-
-/// Provider id for a harness, e.g. `HarnessId::Agy` -> `"cli-agy"`.
-pub fn provider_for_harness(id: HarnessId) -> &'static str {
-    match id {
-        HarnessId::Agy => "cli-agy",
-        HarnessId::Claude => "cli-claude",
-        HarnessId::Deepseek => "cli-deepseek",
     }
 }
 
@@ -282,14 +356,188 @@ pub fn default_harness_model(id: HarnessId) -> String {
 /// Idle timeout for one CLI harness turn.
 pub const CLI_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// Build Claude Code arguments for Assistant Planner runs.
+///
+/// Uses persistent bidirectional `stream-json` without `--permission-mode plan`
+/// (which caused Claude Code to refuse Act-mode phone commands) and disables
+/// Claude Code's built-in filesystem/bash tools via `--tools ""`.
+pub(crate) fn claude_assistant_args(model: &str) -> Vec<String> {
+    let mut args = vec![
+        "claude".to_owned(),
+        "--print".to_owned(),
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "--verbose".to_owned(),
+        "--include-partial-messages".to_owned(),
+        "--permission-prompt-tool".to_owned(),
+        "stdio".to_owned(),
+        "--tools".to_owned(),
+        String::new(),
+        "--effort".to_owned(),
+        "low".to_owned(),
+    ];
+    let model = model.trim();
+    if !model.is_empty() && model != "default" && model != "claude" {
+        args.push("--model".to_owned());
+        args.push(model.to_owned());
+    }
+    args
+}
+
+struct WarmClaudeProcess {
+    child: Child,
+    pgid: libc::pid_t,
+    stdin: ChildStdin,
+    lines: UnboundedReceiver<String>,
+    stdout_task: tokio::task::JoinHandle<()>,
+    stderr_tail: Arc<Mutex<String>>,
+    stderr_task: tokio::task::JoinHandle<()>,
+    parser: ClaudeParser,
+}
+
+impl WarmClaudeProcess {
+    fn spawn(
+        launcher: &ShellLauncher,
+        workspace: Option<PathBuf>,
+        guest_cwd: Option<String>,
+        model: &str,
+    ) -> Result<Self, String> {
+        let script = match launcher {
+            ShellLauncher::Proot { .. } => {
+                "command -v \"$1\" >/dev/null 2>&1 \
+                 || { printf 'mesa: %s: command not found\\n' \"$1\" >&2; exit 127; }; \
+                 unset ANTHROPIC_API_KEY; exec \"$@\""
+            }
+            ShellLauncher::Direct { .. } => "unset ANTHROPIC_API_KEY; exec \"$@\"",
+        };
+        let plan = build_exec_plan(
+            launcher,
+            &LaunchOptions {
+                no_seccomp: false,
+                cols: 80,
+                rows: 24,
+                workspace,
+                guest_cwd,
+                exec: Some(GuestExec {
+                    script: script.to_owned(),
+                    args: claude_assistant_args(model),
+                }),
+                extra_env: Vec::new(),
+            },
+        )
+        .map_err(|err| format!("Claude Code is not available: {err}"))?;
+        let mut cmd = plan.into_tokio_command(&[]);
+        cmd.process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| format!("Claude Code is not available: {err}"))?;
+        let pgid = child.id().unwrap_or(0) as libc::pid_t;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Claude Code stdin unavailable".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Claude Code stdout unavailable".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "Claude Code stderr unavailable".to_owned())?;
+        let (tx, lines) = unbounded_channel();
+        let stdout_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        let stderr_slot = stderr_tail.clone();
+        let stderr_task = tokio::spawn(async move {
+            let mut reader = stderr;
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = reader.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                let mut guard = stderr_slot
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                guard.push_str(&chunk);
+                if guard.len() > 2048 {
+                    let drop_to = guard.len() - 2048;
+                    let start = guard
+                        .char_indices()
+                        .find(|(idx, _)| *idx >= drop_to)
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(guard.len());
+                    guard.drain(..start);
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            pgid,
+            stdin,
+            lines,
+            stdout_task,
+            stderr_tail,
+            stderr_task,
+            parser: ClaudeParser::default(),
+        })
+    }
+
+    async fn send_json(&mut self, frame: &serde_json::Value) -> Result<(), String> {
+        let mut line = frame.to_string();
+        line.push('\n');
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|err| format!("Claude Code stdin closed: {err}"))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|err| format!("Claude Code stdin flush failed: {err}"))
+    }
+
+    fn stderr_summary(&self) -> String {
+        self.stderr_tail
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .trim()
+            .to_owned()
+    }
+}
+
+impl Drop for WarmClaudeProcess {
+    fn drop(&mut self) {
+        self.stdout_task.abort();
+        self.stderr_task.abort();
+        if self.pgid > 0 {
+            unsafe {
+                libc::kill(-self.pgid, libc::SIGTERM);
+                libc::kill(-self.pgid, libc::SIGKILL);
+            }
+        }
+        let _ = self.child.start_kill();
+    }
+}
+
 /// A [`PlannerModel`] backed by a signed-in CLI harness in PRoot
 /// (`agy`, `claude`, `dsh`) instead of an HTTP provider.
 ///
-/// The harness runs headlessly in read-only, single-turn text mode through
-/// Mesa's own [`HarnessRun`] launcher, so auth stays inside the CLI: no API key
-/// is read or forwarded. Text deltas are streamed back to the planner, which is
-/// what lets the CLI drive the phone through `#N` elements and the
-/// `open` / `scroll` / `press_key` / `say` / `done` line protocol.
+/// Claude Code runs in one persistent warm `stream-json` process across turns
+/// with built-in CLI tools disabled (`--tools ""`) and without coding Plan Mode.
+/// `agy` and `dsh` run through Mesa's [`HarnessRun`] launcher with session
+/// reuse. Auth stays inside the CLI: no API key is read or forwarded.
 pub struct CliPlannerModel {
     id: HarnessId,
     launcher: ShellLauncher,
@@ -298,8 +546,7 @@ pub struct CliPlannerModel {
     guest_cwd: Option<String>,
     model: String,
     cancel: CancellationToken,
-    /// Optional availability probe run before the first turn, so a missing or
-    /// signed-out CLI surfaces its real stderr instead of an empty reply.
+    /// Optional availability probe run before the first turn for non-warm CLIs.
     probe: Option<Vec<String>>,
     /// Cached once `check_available` succeeds so follow-up turns skip PRoot
     /// `--version` probes.
@@ -307,6 +554,8 @@ pub struct CliPlannerModel {
     /// CLI session id returned by `agy` / `claude`, reused via `--resume`
     /// across turns in the same Assistant run so context stays warm.
     cli_session_id: Mutex<Option<String>>,
+    /// Persistent warm Claude Code `stream-json` process reused across turns.
+    warm_claude: tokio::sync::Mutex<Option<WarmClaudeProcess>>,
 }
 
 impl CliPlannerModel {
@@ -318,11 +567,13 @@ impl CliPlannerModel {
         pilot: Option<Arc<PilotService>>,
         model: String,
     ) -> Self {
-        let probe = Some(match id {
-            HarnessId::Agy => vec!["agy".to_owned(), "--version".to_owned()],
-            HarnessId::Claude => vec!["claude".to_owned(), "--version".to_owned()],
-            HarnessId::Deepseek => vec!["dsh".to_owned(), "--version".to_owned()],
-        });
+        let probe = match id {
+            HarnessId::Agy => Some(vec!["agy".to_owned(), "--version".to_owned()]),
+            // Claude spawns its persistent stream-json process directly on turn 1,
+            // saving a redundant PRoot + Node `--version` cold boot.
+            HarnessId::Claude => None,
+            HarnessId::Deepseek => Some(vec!["dsh".to_owned(), "--version".to_owned()]),
+        };
         Self {
             id,
             launcher,
@@ -334,6 +585,7 @@ impl CliPlannerModel {
             probe,
             verified: AtomicBool::new(false),
             cli_session_id: Mutex::new(None),
+            warm_claude: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -391,9 +643,9 @@ impl CliPlannerModel {
             }
             res = plan
                 .into_tokio_command(&[])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .output() => res.map_err(|err| format!("{} is not available: {err}", self.label()))?,
         };
@@ -425,6 +677,153 @@ impl CliPlannerModel {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(id);
     }
+
+    async fn stream_claude_warm(
+        &self,
+        fresh_prompt: String,
+        warm_prompt: String,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(), String> {
+        let mut slot = self.warm_claude.lock().await;
+        // Take ownership out of the slot during the turn so a mid-turn drop or
+        // cancellation automatically kills the process group instead of leaving
+        // stale unread stdout bytes for the next turn.
+        let (mut proc, reused) = match slot.take() {
+            Some(proc) => (proc, true),
+            None => (
+                WarmClaudeProcess::spawn(
+                    &self.launcher,
+                    self.workspace.clone(),
+                    self.guest_cwd.clone(),
+                    &self.model,
+                )?,
+                false,
+            ),
+        };
+        let content = if reused {
+            warm_prompt
+        } else {
+            fresh_prompt.clone()
+        };
+        let frame = serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": content},
+        });
+        if proc.send_json(&frame).await.is_err() {
+            if !reused {
+                let stderr = proc.stderr_summary();
+                return Err(if stderr.is_empty() {
+                    "Claude Code closed stdin before answering.".to_owned()
+                } else {
+                    format!("Claude Code: {stderr}")
+                });
+            }
+            // The idle warm process exited; respawn cleanly with the full prompt.
+            drop(proc);
+            proc = WarmClaudeProcess::spawn(
+                &self.launcher,
+                self.workspace.clone(),
+                self.guest_cwd.clone(),
+                &self.model,
+            )?;
+            let fresh_frame = serde_json::json!({
+                "type": "user",
+                "message": {"role": "user", "content": fresh_prompt},
+            });
+            proc.send_json(&fresh_frame).await?;
+        }
+        let mut answer = String::new();
+        let mut failure: Option<String> = None;
+        let mut completed = false;
+        loop {
+            let next = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => {
+                    return Err("Claude Code cancelled.".to_owned());
+                }
+                res = tokio::time::timeout(CLI_IDLE_TIMEOUT, proc.lines.recv()) => res,
+            };
+            match next {
+                Ok(Some(line)) => {
+                    match parse_control_line(&line) {
+                        ControlLine::CanUseTool(pending) => {
+                            let deny = decision_frame(
+                                &pending,
+                                PermissionDecision::Deny,
+                                Some("Assistant planner emits Mesa text commands only"),
+                                &[],
+                            );
+                            let _ = proc.send_json(&deny).await;
+                            continue;
+                        }
+                        ControlLine::Unsupported {
+                            request_id,
+                            subtype,
+                        } => {
+                            let _ = proc.send_json(&error_frame(&request_id, &subtype)).await;
+                            continue;
+                        }
+                        ControlLine::Cancel { .. } => {
+                            failure = Some("Claude Code cancelled the turn.".to_owned());
+                            break;
+                        }
+                        ControlLine::NotControl => {}
+                    }
+                    for event in proc.parser.on_line(&line) {
+                        match event {
+                            HarnessEvent::SessionId(id) => self.remember_session_id(id),
+                            HarnessEvent::Text(delta) => {
+                                answer.push_str(&delta);
+                                on_delta(&delta);
+                            }
+                            HarnessEvent::Done => {
+                                completed = true;
+                                break;
+                            }
+                            HarnessEvent::Error(err) | HarnessEvent::AuthRequired(err) => {
+                                failure = Some(err);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if completed || failure.is_some() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    let stderr = proc.stderr_summary();
+                    if !completed {
+                        failure = Some(if stderr.is_empty() {
+                            "Claude Code exited without answering.".to_owned()
+                        } else {
+                            format!("Claude Code: {stderr}")
+                        });
+                    }
+                    break;
+                }
+                Err(_) => {
+                    failure = Some("Claude Code timed out.".to_owned());
+                    break;
+                }
+            }
+        }
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        if answer.trim().is_empty() {
+            let stderr = proc.stderr_summary();
+            return Err(if stderr.is_empty() {
+                "Claude Code returned no answer.".to_owned()
+            } else {
+                format!("Claude Code: {stderr}")
+            });
+        }
+        if completed {
+            *slot = Some(proc);
+        }
+        Ok(())
+    }
 }
 
 impl PlannerModel for CliPlannerModel {
@@ -434,6 +833,11 @@ impl PlannerModel for CliPlannerModel {
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            if self.id == HarnessId::Claude {
+                return self
+                    .stream_claude_warm(prompt.clone(), prompt, on_delta)
+                    .await;
+            }
             self.check_available().await?;
             let (tx, mut rx) = unbounded_channel();
             let token = self.cancel.child_token();
@@ -453,16 +857,16 @@ impl PlannerModel for CliPlannerModel {
                 prompt,
                 model: self.model.clone(),
                 permission_mode: String::from("read-only"),
-                // The planner never approves anything itself: actions go
-                // through the device adapter's own confirmation card.
+                // The planner never writes workspace files itself: phone actions
+                // go through Mesa's own device adapter and confirmation card.
                 read_only: true,
                 resume,
                 extra_env: Vec::new(),
                 permission_tx: None,
                 chat_session_id: "assistant".to_owned(),
                 source_label: format!("Assistant · {}", self.label()),
-                plan_mode: true,
-                effort: (self.id == HarnessId::Claude).then(|| "low".to_owned()),
+                plan_mode: false,
+                effort: None,
                 pilot: self.pilot.clone(),
             };
             let handle = tokio::spawn(harness::run(run));
@@ -518,6 +922,12 @@ impl PlannerModel for CliPlannerModel {
         _frame: Option<crate::assistant::frame_ring::ScreenFrame>,
         on_delta: &'a mut (dyn FnMut(&str) + Send),
     ) -> BoxFuture<'a, Result<(), String>> {
+        if self.id == HarnessId::Claude {
+            return Box::pin(async move {
+                let fresh = prompt.render_flat();
+                self.stream_claude_warm(fresh, prompt.user, on_delta).await
+            });
+        }
         // When the CLI already has a warm session id, send only the compact
         // per-turn delta so we avoid re-sending the system instructions.
         let text = if self.current_resume_id().is_some() {
@@ -560,9 +970,9 @@ impl ChunkSource for ReqwestByteStream {
 #[cfg(test)]
 mod tests {
     use super::{
-        default_harness_model, harness_for_provider, provider_for_harness, CliPlannerModel,
+        claude_assistant_args, default_harness_model, harness_for_provider, CliPlannerModel,
     };
-    use crate::assistant::planner::PlannerModel;
+    use crate::assistant::planner::{PlannerModel, PlannerPrompt};
     use crate::provider::is_local_provider;
     use crate::shell::ShellLauncher;
     use mesa_proto::HarnessId;
@@ -581,9 +991,8 @@ mod tests {
     }
 
     #[test]
-    fn harness_ids_round_trip_to_provider_ids() {
+    fn every_harness_has_a_default_model() {
         for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
-            assert_eq!(harness_for_provider(provider_for_harness(id)), Some(id));
             assert!(!default_harness_model(id).is_empty());
         }
     }
@@ -594,6 +1003,28 @@ mod tests {
         assert!(is_local_provider("local-gguf"));
         assert!(!is_local_provider("opencode"));
         assert!(!is_local_provider("cli-agy"));
+    }
+
+    #[test]
+    fn claude_assistant_args_never_enables_plan_mode_and_disables_cli_tools() {
+        let args = claude_assistant_args("claude-sonnet-4-6");
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--input-format", "stream-json"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--output-format", "stream-json"]));
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--model", "claude-sonnet-4-6"]));
+        assert!(
+            !args.iter().any(|a| a == "--permission-mode" || a == "plan"),
+            "Assistant Act mode must never pass --permission-mode plan: {args:?}"
+        );
+
+        let default_args = claude_assistant_args("claude");
+        assert!(!default_args.iter().any(|a| a == "--model"));
     }
 
     #[test]
@@ -631,6 +1062,68 @@ mod tests {
         let err = result.expect_err("error");
         assert!(err.contains("Claude Code"), "{err}");
         assert!(deltas.is_empty());
+    }
+
+    #[tokio::test]
+    async fn warm_claude_process_reuses_single_process_across_multiple_turns() {
+        let script = r#"
+            echo '{"type":"system","subtype":"init","session_id":"warm-1"}'
+            while IFS= read -r line; do
+                has_sys=no
+                case "$line" in *SYS_PREFIX*) has_sys=yes ;; esac
+                printf '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"pid=%s sys=%s\\n"}}}\n' "$$" "$has_sys"
+                echo '{"type":"result","is_error":false,"result":"ok"}'
+            done
+        "#;
+        let model = CliPlannerModel::new(
+            HarnessId::Claude,
+            ShellLauncher::Direct {
+                program: "sh".into(),
+                args: vec!["-c".into(), script.into(), "--".into()],
+            },
+            None,
+            default_harness_model(HarnessId::Claude),
+        );
+        let prompt1 = PlannerPrompt {
+            system: "SYS_PREFIX".into(),
+            user: "turn-1".into(),
+            ..PlannerPrompt::default()
+        };
+        let prompt2 = PlannerPrompt {
+            system: "SYS_PREFIX".into(),
+            user: "turn-2".into(),
+            ..PlannerPrompt::default()
+        };
+        let mut out1 = String::new();
+        let mut sink1 = |d: &str| out1.push_str(d);
+        model
+            .stream_structured(prompt1, None, &mut sink1)
+            .await
+            .expect("turn 1");
+        let mut out2 = String::new();
+        let mut sink2 = |d: &str| out2.push_str(d);
+        model
+            .stream_structured(prompt2, None, &mut sink2)
+            .await
+            .expect("turn 2");
+
+        let pid1 = out1
+            .split_whitespace()
+            .find(|s| s.starts_with("pid="))
+            .expect("pid1");
+        let pid2 = out2
+            .split_whitespace()
+            .find(|s| s.starts_with("pid="))
+            .expect("pid2");
+        assert_eq!(pid1, pid2, "second turn must reuse the exact warm process");
+        assert!(
+            out1.contains("sys=yes"),
+            "turn 1 sends system prompt: {out1}"
+        );
+        assert!(
+            out2.contains("sys=no"),
+            "warm turn 2 sends only the compact delta: {out2}"
+        );
     }
 
     #[test]

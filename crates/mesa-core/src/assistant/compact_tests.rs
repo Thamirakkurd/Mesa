@@ -1,0 +1,584 @@
+use super::*;
+
+fn node(index: u32, role: &str, text: &str, cx: i32, cy: i32) -> ElementNode {
+    ElementNode {
+        index,
+        role: role.to_owned(),
+        text: text.to_owned(),
+        clickable: true,
+        enabled: true,
+        cx,
+        cy,
+        width: 200,
+        height: 80,
+        ..ElementNode::default()
+    }
+}
+
+fn indexes(screen: &CompactScreen) -> Vec<u32> {
+    screen.items.iter().map(|item| item.index).collect()
+}
+
+#[test]
+fn app_names_are_readable() {
+    assert_eq!(app_name("com.google.android.youtube/.Home"), "youtube");
+    assert_eq!(app_name("com.instagram.android/.Main"), "instagram");
+    assert_eq!(app_name("com.hihonor.android.launcher/.X"), "home screen");
+    assert_eq!(app_name("com.whatsapp"), "whatsapp");
+    assert_eq!(app_name(""), "unknown");
+}
+
+#[test]
+fn a_screen_is_listed_without_coordinates_duplicates_or_containers() {
+    let mut container = node(1, "FrameLayout", "", 540, 1200);
+    container.width = 1080;
+    container.height = 2400;
+    let mut icon = node(2, "ImageView", "", 1000, 120);
+    icon.resource_id = "com.app:id/search_button".to_owned();
+    let row = node(3, "LinearLayout", "Wi-Fi", 540, 400);
+    let mut inner = node(4, "TextView", "Wi-Fi", 500, 400);
+    inner.clickable = false;
+    let mut toggle = node(5, "Switch", "Bluetooth", 540, 600);
+    toggle.checked = true;
+    let mut secret = node(6, "EditText", "hunter2", 540, 800);
+    secret.password = true;
+    let mut field = node(7, "EditText", "Say \"hi\"\n  there", 540, 1000);
+    field.focused = true;
+    let nameless = node(8, "ImageButton", "", 1000, 2300);
+    let screen = compact_screen(
+        "com.android.settings/.Main",
+        &[container, icon, row, inner, toggle, secret, field, nameless],
+        1080,
+        2400,
+    );
+    assert_eq!(
+        screen.text,
+        "Screen: settings\n\
+         - search button\n\
+         - Wi-Fi\n\
+         - Bluetooth [on]\n\
+         - password field\n\
+         - Say 'hi' there [box] [focused]\n\
+         - icon, bottom right\n"
+    );
+    assert!(!screen.text.contains("hunter2"));
+    assert_eq!(indexes(&screen), [2, 3, 5, 6, 7, 8]);
+    assert_eq!(screen.text_box().map(|item| item.index), Some(7));
+    assert_eq!(screen.search().map(|item| item.index), Some(2));
+}
+
+#[test]
+fn a_card_is_listed_once() {
+    let mut card = node(1, "ViewGroup", "", 540, 600);
+    card.content_desc = format!("Drone film {} play video", "- views ".repeat(12));
+    card.width = 1000;
+    card.height = 400;
+    let mut title = node(2, "TextView", "Drone film", 400, 700);
+    title.clickable = false;
+    let menu = node(3, "ImageView", "Action menu", 1000, 700);
+    let screen = compact_screen("a.b/.C", &[card, title, menu], 1080, 2400);
+    assert_eq!(indexes(&screen), [1, 3]);
+    assert!(screen.text.lines().all(|line| line.chars().count() < 70));
+}
+
+#[test]
+fn long_screens_drop_plain_text_before_controls() {
+    let mut elements = Vec::new();
+    for index in 1..=80 {
+        let mut item = node(
+            index,
+            "TextView",
+            &format!("Row {index}"),
+            540,
+            index as i32,
+        );
+        item.cy = index as i32 * 100;
+        item.clickable = index % 2 == 0;
+        elements.push(item);
+    }
+    let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
+    let listed = indexes(&screen);
+    assert_eq!(listed.len(), MAX_ITEMS);
+    assert!(elements
+        .iter()
+        .filter(|item| item.clickable)
+        .all(|item| listed.contains(&item.index)));
+}
+
+#[test]
+fn the_task_is_last_so_the_screen_can_be_read_ahead() {
+    let screen = compact_screen("a.b/.C", &[node(1, "Button", "Go", 1, 1)], 1080, 2400);
+    let ahead = screen_prefix(&screen, "opened maps");
+    let full = user_prompt(&screen, "opened maps", "go", "Done: tap Go.");
+    assert!(full.starts_with(&ahead));
+    assert!(ahead.ends_with("Task:"));
+    assert!(full.ends_with("Write only the remaining steps."));
+}
+
+#[test]
+fn items_are_found_by_name() {
+    let menus = [
+        node(4, "Button", "Oud solo, 2 hours", 500, 100),
+        node(5, "ImageView", "Action menu", 1000, 100),
+        node(6, "Button", "Oud lesson, 9 minutes", 500, 600),
+        node(7, "ImageView", "Action menu", 1000, 600),
+    ];
+    let screen = compact_screen("a.b/.C", &menus, 1080, 2400);
+    let find = |name: &str| screen.find(name).map(|item| item.index);
+    assert_eq!(find("oud solo, 2 hours"), Some(4));
+    assert_eq!(find("Oud less"), Some(6));
+    assert_eq!(find("Oud"), None, "two items start like that");
+    assert_eq!(find("Action menu"), Some(5));
+    assert_eq!(find("Action menu (2)"), Some(7));
+    assert_eq!(find(""), None);
+}
+
+#[test]
+fn text_goes_into_a_real_box_before_a_search_field() {
+    let mut elements = vec![
+        node(1, "EditText", "Search contacts", 500, 100),
+        node(2, "EditText", "Message", 500, 2300),
+    ];
+    let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
+    assert_eq!(screen.text_box().map(|item| item.index), Some(2));
+    assert_eq!(screen.search().map(|item| item.index), Some(1));
+    assert!(plan_grammar(&screen, true, "", "").contains("first ::= tap | write |"));
+    elements.pop();
+    let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
+    assert!(plan_grammar(&screen, true, "", "").contains("first ::= tap | search |"));
+}
+
+#[test]
+fn the_grammar_only_allows_items_on_this_screen() {
+    let nodes = [
+        node(3, "Button", "Go, now", 100, 100),
+        node(9, "EditText", "Go home", 100, 900),
+    ];
+    let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
+    let grammar = plan_grammar(&screen, true, "", "");
+    // "Go" alone fits both, so the model has to go on.
+    assert!(
+        grammar.contains(r#"tap ::= "tap " ( "\"" "Go" ", now" "\"" | "\"" "Go" " home" "\"" )"#),
+        "{grammar}"
+    );
+    assert!(grammar.contains("{0,5}"));
+    // A page that goes on may have more items than it shows.
+    let mut list = node(1, "RecyclerView", "", 540, 1200);
+    (list.scrollable, list.width, list.height) = (true, 1080, 2000);
+    let long = compact_screen("a.b/.C", &[list, nodes[0].clone()], 1080, 2400);
+    assert!(plan_grammar(&long, true, "", "").contains("| text )"));
+    assert!(!plan_grammar(&CompactScreen::default(), true, "", "").contains("tap ::="));
+    assert!(!plan_grammar(&screen, false, "", "").contains("tap"));
+}
+
+#[test]
+fn a_switch_that_is_already_right_is_left_alone() {
+    let mut switch = node(1, "Switch", "Auto brightness", 100, 100);
+    switch.checked = true;
+    assert!(would_undo("turn on auto brightness", &switch));
+    assert!(!would_undo("turn off auto brightness", &switch));
+    assert!(!would_undo("turn on wifi", &switch), "another switch");
+    assert!(!would_undo("turn brightness on and wifi off", &switch));
+    switch.checked = false;
+    assert!(!would_undo("turn on auto brightness", &switch));
+    let button = node(1, "Button", "Auto brightness", 100, 100);
+    assert!(!would_undo("turn on auto brightness", &button));
+}
+
+#[test]
+fn nothing_is_done_before_it_was_started() {
+    for (task, question, command) in [
+        ("open youtube", false, true),
+        ("please turn on the wifi", false, true),
+        ("can you call mom", false, true),
+        ("do not allow it", false, true),
+        ("tell sara i will call", false, true),
+        ("tell me the time", false, false),
+        ("i want to take a photo", false, true),
+        ("do i need an umbrella", true, false),
+        ("what did ahmed write last", true, false),
+        ("is it on?", true, false),
+        ("thank you", false, false),
+        ("my eyes hurt", false, false),
+    ] {
+        assert_eq!(is_question(task), question, "{task}");
+        assert_eq!(is_command(task), command, "{task}");
+    }
+    let mut switch = node(1, "Switch", "Bluetooth", 100, 100);
+    switch.checked = true;
+    let screen = compact_screen("a.b/.C", &[switch], 1080, 2400);
+    assert!(may_be_done(&screen, "turn on bluetooth", ""));
+    assert!(!may_be_done(&screen, "turn off bluetooth", ""));
+    assert!(may_be_done(&screen, "turn off bluetooth", "Done: tap."));
+    let grammar = plan_grammar(&screen, true, "turn off bluetooth", "");
+    assert!(grammar.starts_with("root ::= first "), "{grammar}");
+    assert!(user_prompt(&screen, "", "is it on?", "").ends_with("if the list shows it."));
+}
+
+#[test]
+fn plain_tasks_can_only_begin_one_way() {
+    let nodes = [
+        node(1, "Button", "Instagram", 100, 100),
+        node(2, "Button", "My Netflix", 100, 300),
+    ];
+    let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
+    let start = |task: &str| plain_start(&screen, task);
+    for (task, rule) in [
+        ("go back", "\"key back\""),
+        ("please take me home", "\"key home\""),
+        ("scroll down", "scroll"),
+        ("open telegram", "open"),
+        ("open my calendar", "open"),
+        (
+            "open instagram",
+            r#"open | "tap " ( "\"" "Instagram" "\"" )"#,
+        ),
+    ] {
+        assert_eq!(start(task).as_deref(), Some(rule), "{task}");
+    }
+    for task in [
+        "open the first video",
+        "turn on wifi",
+        "find a home for sale near me now",
+    ] {
+        assert_eq!(start(task), None, "{task}");
+    }
+    assert!(plan_grammar(&screen, true, "go back", "Done: x.").contains("first ::= tap |"));
+}
+
+#[test]
+fn the_examples_follow_their_own_rules() {
+    for example in examples(true) {
+        assert!(example.user.starts_with("Screen: "), "{}", example.user);
+        assert!(example.user.contains("\nTask: "), "{}", example.user);
+        for line in example.reply.lines() {
+            let parsed = crate::assistant::commands::parse_command_line(
+                line,
+                1080,
+                2400,
+                crate::assistant::commands::CoordSpace::Pixels,
+            );
+            assert!(matches!(parsed, Ok(Some(_))), "{line}");
+        }
+    }
+    assert!(examples(false).is_empty());
+}
+
+#[test]
+fn a_switch_can_show_that_a_task_is_not_finished() {
+    let mut switch = node(1, "Switch", "Airplane mode", 540, 300);
+    let mut other = node(2, "Switch", "Use Wi-Fi", 540, 500);
+    other.checked = true;
+    let wrong = |task: &str, nodes: &[ElementNode]| {
+        let screen = compact_screen("com.android.settings/.Network", nodes, 1080, 2400);
+        match check_switch(task, &screen) {
+            SwitchCheck::Wrong(item) => Some(item.name.clone()),
+            SwitchCheck::Missing => Some("missing".to_owned()),
+            SwitchCheck::Fine => None,
+        }
+    };
+    let page = [switch.clone(), other.clone()];
+    for (task, expected) in [
+        (
+            "open settings and turn on airplane mode",
+            Some("Airplane mode"),
+        ),
+        ("turn off airplane mode", None),
+        ("turn off the wifi", Some("Use Wi-Fi")),
+        ("turn on wifi", None),
+        ("turn on bluetooth", Some("missing")),
+        ("open bluetooth settings", None),
+        ("bluetooth on", Some("missing")),
+        ("write on my way to Omar", None),
+        ("turn on airplane mode and turn off wifi", None),
+        ("is airplane mode on?", None),
+    ] {
+        assert_eq!(wrong(task, &page).as_deref(), expected, "{task}");
+    }
+    switch.checked = true;
+    assert_eq!(wrong("turn on airplane mode", &[switch, other]), None);
+}
+
+#[test]
+fn the_page_can_show_that_the_task_is_finished() {
+    let mut wifi = node(1, "Switch", "Use Wi-Fi", 500, 150);
+    let mut dark = node(2, "Switch", "Dark theme, Will never turn off", 500, 250);
+    (wifi.checked, dark.checked) = (false, true);
+    let screen = compact_screen("com.android.settings/.Page", &[wifi, dark], 1080, 2400);
+    for (task, tapped, expected) in [
+        (
+            "Open settings and turn on dark theme.",
+            None,
+            Some("Dark theme is on."),
+        ),
+        ("turn off wifi", None, Some("Wi-Fi is off.")),
+        ("turn on wifi", None, None),
+        ("turn on wifi and dark theme", None, None),
+        ("turn on wifi and turn on dark theme", None, None),
+        ("send Omar a message and turn on dark theme", None, None),
+        ("is dark theme on?", None, None),
+        (
+            "open clock and go to the timer",
+            Some("Timer"),
+            Some("Timer is open."),
+        ),
+        ("open clock and go to the timer", Some("Stopwatch"), None),
+        ("open clock and go to the timer", None, None),
+        (
+            "open my chat with Layla",
+            Some("Layla, Good night, 23:10"),
+            Some("Layla is open."),
+        ),
+        ("open the chat with Omar and say hi", Some("Omar"), None),
+        (
+            "open settings and show me the android version",
+            Some("Android version"),
+            None,
+        ),
+        ("go to the home screen", Some("Home"), None),
+        (
+            "open Bluetooth settings",
+            Some("Bluetooth"),
+            Some("Bluetooth is open."),
+        ),
+        (
+            "tap on Bluetooth",
+            Some("Bluetooth"),
+            Some("Bluetooth is open."),
+        ),
+    ] {
+        assert_eq!(
+            reached(task, &screen, tapped, &[]).as_deref(),
+            expected,
+            "{task}"
+        );
+    }
+}
+
+#[test]
+fn a_search_result_is_meant_and_not_the_search_box() {
+    let nodes = [
+        node(1, "EditText", "Android version", 500, 100),
+        node(2, "Button", "Android version, About this phone", 500, 200),
+        node(3, "Button", "Android security update, About", 500, 300),
+    ];
+    let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
+    let found = |name: &str| screen.find(name).map(|item| item.index);
+    assert_eq!(found("Android version"), Some(2));
+    assert_eq!(found("Android security"), Some(3));
+    assert_eq!(found("Android"), None);
+}
+
+#[test]
+fn an_answer_can_say_that_the_page_has_none() {
+    for answer in [
+        "The list does not show the Android version.",
+        "The article doesn’t mention who wrote it.",
+        "The green jacket is not in the list.",
+        "I do not have the android version listed.",
+        "I don't have access to that.",
+    ] {
+        assert!(says_missing(answer), "{answer}");
+    }
+    for answer in [
+        "Layla wrote last: Good night.",
+        "It will be delivered on Friday.",
+        "You do not have any new messages.",
+    ] {
+        assert!(!says_missing(answer), "{answer}");
+    }
+}
+
+#[test]
+fn only_a_follow_up_needs_the_task_before_it() {
+    for task in [
+        "turn it off again",
+        "and the weather tomorrow?",
+        "what about Omar",
+        "open the other one",
+        "دوبارە بیکەرەوە",
+    ] {
+        assert!(refers_back(task), "{task}");
+    }
+    for task in [
+        "",
+        "turn off location",
+        "open settings and turn on dark theme",
+        "what is the weather",
+        "scroll down",
+        "message Layla: I am late",
+    ] {
+        assert!(!refers_back(task), "{task}");
+    }
+}
+
+#[test]
+fn one_step_can_be_the_whole_task() {
+    for (task, step, expected) in [
+        ("Open the clock app.", "open clock", true),
+        ("please go back", "key BACK", true),
+        ("go to the home screen", "key HOME", true),
+        ("scroll down", "scroll 540 1680 0 1080", true),
+        ("open clock and go to the timer", "open clock", false),
+        ("open settings, dark theme", "open settings", false),
+        ("open the chat with Omar", "tap 540 300", false),
+        ("open bluetooth settings", "open settings", false),
+        ("open youtube music", "open youtube music", true),
+        (
+            "scroll until you see the price",
+            "scroll 540 1680 0 1080",
+            false,
+        ),
+        ("find a recipe", "open youtube", false),
+    ] {
+        assert_eq!(was_everything(task, step), expected, "{task}");
+    }
+}
+
+#[test]
+fn a_new_page_is_told_from_the_same_page() {
+    let screen = |app: &str, names: &[&str]| {
+        let nodes: Vec<ElementNode> = (1..)
+            .zip(names)
+            .map(|(index, name)| node(index, "Button", name, 540, 200 * index as i32))
+            .collect();
+        compact_screen(app, &nodes, 1080, 2400)
+    };
+    let chat = screen("com.chat/.A", &["Back", "Omar", "Message", "Send"]);
+    let sent = screen(
+        "com.chat/.A",
+        &["Back", "Omar", "On my way", "Message", "Send"],
+    );
+    let list = screen("com.chat/.A", &["Search", "Layla", "Omar"]);
+    let other = screen("com.shop/.A", &["Back", "Omar", "Message", "Send"]);
+    assert!(same_page(&chat, &sent));
+    assert!(!same_page(&list, &chat));
+    assert!(!same_page(&chat, &other));
+    assert_eq!(
+        numbers("7:19 AM, 81% used").collect::<Vec<_>>(),
+        ["7", "19", "81"]
+    );
+}
+
+#[test]
+fn the_open_tab_is_marked_and_plain_hyphens_are_used() {
+    let mut tab = node(1, "FrameLayout", "Wi\u{2011}Fi", 540, 2300);
+    tab.selected = true;
+    let screen = compact_screen("a/.B", &[tab], 1080, 2400);
+    assert_eq!(screen.text, "Screen: a\n- Wi-Fi [selected]\n");
+    assert!(screen.find("Wi-Fi").is_some());
+}
+
+#[test]
+fn an_empty_screen_can_only_be_left() {
+    let starts = |activity: &str, expected: &str| {
+        let screen = compact_screen(activity, &[], 1080, 2400);
+        let grammar = plan_grammar(&screen, true, "turn on airplane mode", "");
+        let first = grammar.lines().find(|line| line.starts_with("first ::="));
+        assert_eq!(first, Some(expected));
+        screen.text
+    };
+    let game = r#"first ::= open | "key back" | "key home""#;
+    starts("com.game/.Main", game);
+    let text = starts(OWN_SHEET, "first ::= open");
+    assert_eq!(text, "Screen: home screen\n(no app is open)\n");
+}
+
+#[test]
+fn only_what_the_task_mentions_is_news() {
+    let screen = |names: &[&str]| {
+        let nodes: Vec<ElementNode> = (1..)
+            .zip(names)
+            .map(|(index, name)| node(index, "Button", name, 540, 200 * index as i32))
+            .collect();
+        compact_screen("com.android.settings/.Network", &nodes, 1080, 2400)
+    };
+    let early = screen(&["Internet", "SIMs", "8:05 AM"]);
+    let late = screen(&["Internet", "SIMs", "Airplane mode", "8:06 AM"]);
+    assert!(is_news("turn on airplane mode", &early, &late));
+    assert!(!is_news("turn on airplane mode", &late, &late));
+    assert!(!is_news("turn on bluetooth", &early, &late));
+}
+
+#[test]
+fn a_button_can_say_that_a_switch_was_turned() {
+    let page = [
+        node(1, "TextView", "No location access", 540, 300),
+        node(2, "Button", "Close", 540, 500),
+        node(3, "Button", "Turn on location", 540, 700),
+    ];
+    let screen = compact_screen("com.google.android.gms/.Warning", &page, 1080, 2400);
+    let ends = |task: &str| reached(task, &screen, None, &[]);
+    assert_eq!(
+        ends("turn off location").as_deref(),
+        Some("Location is off.")
+    );
+    assert_eq!(ends("turn on location"), None);
+    assert_eq!(ends("turn off bluetooth"), None);
+    assert!(would_undo("turn off location", &page[2]));
+    assert!(!would_undo("turn on location", &page[2]));
+    assert!(!would_undo("turn off bluetooth", &page[2]));
+    assert!(!would_undo("tap turn on location", &page[2]));
+}
+
+#[test]
+fn saving_ends_a_task_that_makes_something() {
+    let screen = |names: &[&str]| {
+        let nodes: Vec<ElementNode> = (1..)
+            .zip(names)
+            .map(|(index, name)| node(index, "Button", name, 540, 200 * index as i32))
+            .collect();
+        compact_screen("com.android.contacts/.Main", &nodes, 1080, 2400)
+    };
+    let saved = screen(&["Navigate up", "Edit contact", "Omar"]);
+    let open = screen(&["Omar", "Save"]);
+    let done = [
+        "Ran tap \"Create contact\".".to_owned(),
+        "Ran type \"Omar\" into \"First name\".".to_owned(),
+        "Ran tap \"Save\".".to_owned(),
+    ];
+    for (task, page, expected) in [
+        (
+            "open contacts and create a contact named Omar",
+            &saved,
+            true,
+        ),
+        ("Create a contact called Omar.", &saved, true),
+        ("create a contact named Omar", &open, false),
+        ("create a contact named Layla", &saved, false),
+        (
+            "create a contact named Omar with number 0750",
+            &saved,
+            false,
+        ),
+        ("add 0750 to Omar", &saved, false),
+        ("open contacts and call Omar", &saved, false),
+    ] {
+        let ended = reached(task, page, Some("Save"), &done).is_some();
+        assert_eq!(ended, expected, "{task}");
+    }
+    assert_eq!(reached("add Omar", &saved, Some("Cancel"), &done), None);
+    assert_eq!(reached("add Omar", &saved, Some("Save"), &[]), None);
+}
+
+#[test]
+fn signing_in_has_to_be_asked_for() {
+    let strays =
+        |task: &str, label: &str| strays_to_account(task, &node(1, "Button", label, 540, 300));
+    let row = "Sign in, Sign in to your Google Account to get helpful services";
+    for label in ["Sign in", "SIGN IN ANOTHER WAY", "Create account", row] {
+        assert!(strays("what android version do i have", label), "{label}");
+        assert!(!strays("log in to my google account", label), "{label}");
+    }
+    for label in ["Signal", "Design inbox", "Next"] {
+        assert!(!strays("what android version do i have", label), "{label}");
+    }
+}
+
+#[test]
+fn a_task_mentions_what_it_is_about() {
+    assert!(mentions("Turn on airplane mode", "Airplane mode"));
+    assert!(mentions("turn on wi-fi", "WiFi, On"));
+    assert!(!mentions("turn on dark theme", "Airplane mode"));
+    assert!(!mentions("turn on dark theme", ""));
+}

@@ -93,6 +93,7 @@ pub fn App() -> Element {
     });
     install_back_handler(app, overlay, nav);
     install_swipe_handler(app, nav);
+    install_assistant_opener(overlay);
 
     // One commit per animation frame (250 ms fallback when hidden).
     use_future(move || {
@@ -287,6 +288,24 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
         let _ = Reflect::set(
             &js_sys::global(),
             &JsValue::from_str("onMesaBack"),
+            callback.as_ref().unchecked_ref(),
+        );
+        callback.forget();
+    });
+}
+
+/// Android's quick settings tile opens the assistant sheet through this.
+fn install_assistant_opener(mut overlay: Signal<Overlay>) {
+    use_hook(move || {
+        // A page that was closed with its sheet open could not say so.
+        bridge::send_body(ClientBody::AssistantSheetOpen(false));
+        let callback = Closure::wrap(Box::new(move || -> bool {
+            overlay.set(Overlay::Assistant);
+            true
+        }) as Box<dyn FnMut() -> bool>);
+        let _ = Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("onMesaAssistant"),
             callback.as_ref().unchecked_ref(),
         );
         callback.forget();
@@ -579,6 +598,9 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         }
         DaemonBody::AssistantDraw(items) => {
             stores.app.write().assistant.apply_draw(items);
+        }
+        DaemonBody::AssistantPreview(picture) => {
+            stores.app.write().assistant.preview = picture;
         }
         DaemonBody::AssistantWorkflows(workflows) => {
             stores.app.write().assistant.workflows = workflows;

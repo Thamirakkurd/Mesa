@@ -5,6 +5,8 @@
 //! document into a compact, numbered list of `[e1]`, `[e2]`, ... interactive
 //! elements that a multimodal model can reason about and `tap(ref_id)` into.
 
+use super::rows;
+
 /// One node from a `uiautomator` window hierarchy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiElement {
@@ -19,7 +21,11 @@ pub struct UiElement {
     pub scrollable: bool,
     pub focusable: bool,
     pub enabled: bool,
+    /// Whether it can be on or off, such as a switch.
+    pub checkable: bool,
     pub checked: bool,
+    /// Whether it is the current one, such as the open tab.
+    pub selected: bool,
     pub focused: bool,
     /// Android `password="true"`: the field masks its contents.
     pub password: bool,
@@ -95,6 +101,29 @@ pub const MAX_TEXT_LABELS: usize = 80;
 pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
     let parsed = parse_nodes(xml);
     let screen = largest_screen_bounds(&parsed);
+    filter_and_number_with_screen(parsed, screen)
+}
+
+/// Filter and number pre-parsed elements (used by `mesa-driver` JSON trees).
+pub(crate) fn filter_and_number_elements(
+    parsed: Vec<UiElement>,
+    width: i32,
+    height: i32,
+) -> Vec<UiElement> {
+    let screen = if width > 0 && height > 0 {
+        Some((0, 0, width, height))
+    } else {
+        largest_screen_bounds(&parsed)
+    };
+    filter_and_number_with_screen(parsed, screen)
+}
+
+fn filter_and_number_with_screen(
+    parsed: Vec<UiElement>,
+    screen: Option<(i32, i32, i32, i32)>,
+) -> Vec<UiElement> {
+    let height = screen.map_or(0, |(_, top, _, bottom)| bottom - top);
+    let parsed = rows::join(parsed, height);
     let mut elements: Vec<UiElement> = Vec::new();
     let mut text_labels = 0usize;
     for mut element in parsed {
@@ -276,7 +305,9 @@ fn parse_node(body: &str) -> UiElement {
             "scrollable" => element.scrollable = value == "true",
             "focusable" => element.focusable = value == "true",
             "enabled" => element.enabled = value == "true",
+            "checkable" => element.checkable = value == "true",
             "checked" => element.checked = value == "true",
+            "selected" => element.selected = value == "true",
             "focused" => element.focused = value == "true",
             "password" => element.password = value == "true",
             "bounds" => element.bounds = parse_bounds(&value).unwrap_or_default(),

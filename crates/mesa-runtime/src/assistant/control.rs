@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,10 @@ pub struct Playback {
     pub epoch: CancellationToken,
     pub paused: watch::Sender<bool>,
     pub fast: Arc<AtomicBool>,
+    /// The user started speaking: get the current screen ready for the model.
+    pub heard: Arc<Notify>,
+    /// What the user has said so far, before they finish.
+    pub speech: watch::Sender<String>,
 }
 
 impl Playback {
@@ -64,6 +68,8 @@ impl Playback {
             epoch: parent.child_token(),
             paused: watch::channel(false).0,
             fast: Arc::default(),
+            heard: Arc::default(),
+            speech: watch::Sender::default(),
         }
     }
 

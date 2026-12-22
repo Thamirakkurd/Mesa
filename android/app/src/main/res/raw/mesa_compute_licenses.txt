@@ -1,4 +1,4 @@
-llama.cpp b10000
+llama.cpp v1.2.0
 
 MIT License
 

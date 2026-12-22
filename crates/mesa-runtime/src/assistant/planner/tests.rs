@@ -1,0 +1,1964 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex as StdMutex;
+use std::time::Instant;
+
+use super::prompt::looks_like_image_rejection;
+use super::reply::LineBuffer;
+use super::*;
+
+/// Scripted device: fixed activity/elements, recorded commands.
+struct MockDevice {
+    activity: String,
+    elements: Vec<ElementNode>,
+    confirm_answer: bool,
+    screen_changes: StdMutex<VecDeque<bool>>,
+    seq: AtomicU64,
+    executed: StdMutex<Vec<String>>,
+    confirms: StdMutex<Vec<String>>,
+    /// Commands whose execution fails, with the reason.
+    failures: StdMutex<Vec<(String, String)>>,
+}
+
+impl MockDevice {
+    fn new(elements: Vec<ElementNode>) -> Self {
+        Self {
+            activity: "com.example/.Main".to_owned(),
+            elements,
+            confirm_answer: true,
+            screen_changes: StdMutex::new(VecDeque::new()),
+            seq: AtomicU64::new(1),
+            executed: StdMutex::new(Vec::new()),
+            confirms: StdMutex::new(Vec::new()),
+            failures: StdMutex::new(Vec::new()),
+        }
+    }
+
+    /// Make any command containing `needle` fail with `reason`.
+    fn fail_on(&self, needle: &str, reason: &str) -> &Self {
+        self.failures
+            .lock()
+            .unwrap()
+            .push((needle.to_owned(), reason.to_owned()));
+        self
+    }
+
+    fn with_screen(&self, changes: impl IntoIterator<Item = bool>) -> &Self {
+        self.screen_changes.lock().unwrap().extend(changes);
+        self
+    }
+
+    fn executed(&self) -> Vec<String> {
+        self.executed.lock().unwrap().clone()
+    }
+}
+
+impl PlannerDevice for MockDevice {
+    fn activity(&self) -> BoxFuture<'_, String> {
+        Box::pin(async move { self.activity.clone() })
+    }
+
+    fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+        Box::pin(async move { self.elements.clone() })
+    }
+
+    fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+        let canonical = cmd.to_canonical();
+        self.executed.lock().unwrap().push(canonical.clone());
+        self.seq.fetch_add(1, Ordering::SeqCst);
+        let failure = self
+            .failures
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(needle, _)| canonical.contains(needle.as_str()))
+            .map(|(_, reason)| reason.clone());
+        Box::pin(async move {
+            match failure {
+                Some(reason) => ExecOutcome::Failed(reason),
+                None => ExecOutcome::Executed,
+            }
+        })
+    }
+
+    fn confirm(
+        &self,
+        confirm_id: String,
+        _summary: String,
+        _reason: String,
+    ) -> BoxFuture<'_, bool> {
+        self.confirms.lock().unwrap().push(confirm_id);
+        let answer = self.confirm_answer;
+        Box::pin(async move { answer })
+    }
+
+    fn frame_seq(&self) -> u64 {
+        self.seq.load(Ordering::SeqCst)
+    }
+
+    fn wait_screen_change(&self, _after_seq: u64) -> BoxFuture<'_, bool> {
+        let next = self
+            .screen_changes
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(true);
+        Box::pin(async move { next })
+    }
+}
+
+/// Streams one scripted reply per turn, in small chunks.
+struct MockModel {
+    replies: StdMutex<VecDeque<String>>,
+    prompts: StdMutex<Vec<String>>,
+    chunk: usize,
+}
+
+impl MockModel {
+    fn new(replies: impl IntoIterator<Item = &'static str>) -> Self {
+        Self {
+            replies: StdMutex::new(replies.into_iter().map(str::to_owned).collect()),
+            prompts: StdMutex::new(Vec::new()),
+            chunk: 4,
+        }
+    }
+}
+
+impl PlannerModel for MockModel {
+    fn stream<'a>(
+        &'a self,
+        prompt: String,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.prompts.lock().unwrap().push(prompt);
+        let reply = self.replies.lock().unwrap().pop_front().unwrap_or_default();
+        let chunk = self.chunk;
+        let reply_chars: Vec<char> = reply.chars().collect();
+        Box::pin(async move {
+            for part in reply_chars.chunks(chunk.max(1)) {
+                let text: String = part.iter().collect();
+                on_delta(&text);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Fails the first N turns the way a text-only provider rejects images.
+struct RejectingModel {
+    inner: MockModel,
+    rejections: StdMutex<usize>,
+    seen: StdMutex<Vec<String>>,
+}
+
+impl PlannerModel for RejectingModel {
+    fn stream<'a>(
+        &'a self,
+        prompt: String,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.seen.lock().unwrap().push(prompt.clone());
+        let mut rejections = self.rejections.lock().unwrap();
+        if *rejections > 0 {
+            *rejections -= 1;
+            return Box::pin(async move {
+                Err("400 Bad Request: image input is not supported".to_owned())
+            });
+        }
+        drop(rejections);
+        self.inner.stream(prompt, on_delta)
+    }
+}
+
+fn node(index: u32, role: &str, text: &str) -> ElementNode {
+    ElementNode {
+        ref_id: format!("e{index}"),
+        index,
+        role: role.to_owned(),
+        text: text.to_owned(),
+        enabled: true,
+        clickable: true,
+        cx: 100,
+        cy: 100 * index as i32,
+        width: 100,
+        height: 40,
+        ..ElementNode::default()
+    }
+}
+
+/// Run a planner session and return (events, status).
+async fn run(
+    mode: AssistantMode,
+    device: &MockDevice,
+    model: &dyn PlannerModel,
+) -> (Vec<PlannerEvent>, AssistantStatus) {
+    let cancel = CancellationToken::new();
+    let ctx = PlannerContext {
+        mode,
+        device,
+        model,
+        ring: None,
+        cancel,
+        width: 1080,
+        height: 2400,
+        task: Some("do it"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    (events, outcome.status())
+}
+
+fn commands(events: &[PlannerEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            PlannerEvent::Command(line) => Some(line.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+struct StreamingNavigation<'a>(&'a MockDevice, &'static str);
+
+impl PlannerModel for StreamingNavigation<'_> {
+    fn stream<'a>(
+        &'a self,
+        _: String,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            on_delta("open You");
+            tokio::task::yield_now().await;
+            assert!(self.0.executed().is_empty());
+            on_delta("Tube\n");
+            tokio::task::yield_now().await;
+            assert_eq!(self.0.executed(), ["open YouTube"]);
+            if self.1.is_empty() {
+                return Err("400 Bad Request: image input is not supported".into());
+            }
+            on_delta(self.1);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn completed_navigation_overlaps_generation_and_never_replays() {
+    for (tail, expected) in [("done \"Opened\"\n", "Done"), ("", "Error")] {
+        let device = MockDevice::new(Vec::new());
+        let model = StreamingNavigation(&device, tail);
+        let (_, status) = run(AssistantMode::Act, &device, &model).await;
+        assert_eq!(status.label, expected);
+        assert_eq!(device.executed(), ["open YouTube"]);
+    }
+}
+
+#[tokio::test]
+async fn a_text_only_model_retries_the_turn_from_the_ui_tree() {
+    let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+    device.with_screen([true]);
+    let ring = FrameRing::default();
+    let frame = crate::assistant::screen::tests::sample();
+    ring.push_with_thumb(
+        frame.jpeg,
+        frame.width,
+        frame.height,
+        vec![
+            1;
+            (crate::assistant::frame_ring::THUMB_WIDTH * crate::assistant::frame_ring::THUMB_HEIGHT)
+                as usize
+        ],
+        "com.example/.Main".to_owned(),
+    );
+    let model = RejectingModel {
+        inner: MockModel::new(["tap #1\ndone \"finished\"\n"]),
+        rejections: StdMutex::new(1),
+        seen: StdMutex::new(Vec::new()),
+    };
+    let cancel = CancellationToken::new();
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: Some(&ring),
+        cancel,
+        width: 1080,
+        height: 2400,
+        task: Some("continue"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let status = run_planner(ctx, &mut state, &mut sink).await.status();
+    // The run continues instead of dying on the 400, and remembers it.
+    assert!(!state.supports_vision());
+    assert_eq!(device.executed(), vec!["tap 100 100".to_owned()]);
+    assert_eq!(status.label, "Done");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        PlannerEvent::Notice(note) if note.contains("UI tree")
+    )));
+    // The retry prompt tells the model to work from #N elements.
+    let prompts = model.seen.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("no screenshot"));
+    assert!(prompts[1].contains("#1"));
+}
+
+#[test]
+fn image_rejections_are_recognised_from_provider_errors() {
+    assert!(looks_like_image_rejection(
+        "400 Bad Request: image input is not supported by this model"
+    ));
+    assert!(looks_like_image_rejection(
+        "HTTP 400 invalid content type image/jpeg"
+    ));
+    assert!(looks_like_image_rejection(
+        "Unsupported media type (HTTP 415)"
+    ));
+    assert!(looks_like_image_rejection(
+        "HTTP 400: user message content must be a string"
+    ));
+    assert!(looks_like_image_rejection("HTTP 422: image unsupported"));
+    assert!(!looks_like_image_rejection("HTTP 429: 400 image requests"));
+    assert!(!looks_like_image_rejection("401 Unauthorized"));
+    assert!(!looks_like_image_rejection(
+        "400 Bad Request: unknown model"
+    ));
+}
+
+#[tokio::test]
+async fn guide_mode_explains_instead_of_silently_dropping_open() {
+    let device = MockDevice::new(vec![node(1, "Button", "YouTube")]);
+    let model = MockModel::new(["open YouTube\ndone \"explained\"\n"]);
+    let cancel = CancellationToken::new();
+    let ctx = PlannerContext {
+        mode: AssistantMode::Guide,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel,
+        width: 1080,
+        height: 2400,
+        task: Some("open YouTube"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let status = run_planner(ctx, &mut state, &mut sink).await.status();
+    assert!(device.executed().is_empty(), "Guide must never launch apps");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, PlannerEvent::Notice(text) if text == GUIDE_MODE_REFUSAL)),
+        "guide mode must explain why nothing happened: {events:?}"
+    );
+    assert_eq!(status.label, "Done");
+}
+
+#[tokio::test]
+async fn guide_mode_refuses_acting_lines() {
+    let device = MockDevice::new(vec![node(1, "Button", "Send")]);
+    let model = MockModel::new(["tap #1\nsay \"that is the send button\"\ndone \"explained\"\n"]);
+    let (events, status) = run(AssistantMode::Guide, &device, &model).await;
+    assert!(
+        device.executed().is_empty(),
+        "Guide must never inject input"
+    );
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, PlannerEvent::Notice(n) if n.contains("Guide"))));
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(_))));
+    assert_eq!(status.label, "Done");
+}
+
+#[tokio::test]
+async fn act_mode_executes_each_line_in_order() {
+    let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+    device.with_screen([true, true]);
+    let model = MockModel::new(["tap #1\ntap 10 20\ndone \"finished\"\n"]);
+    let (events, status) = run(AssistantMode::Act, &device, &model).await;
+    assert_eq!(
+        device.executed(),
+        vec!["tap 100 100".to_owned(), "tap 10 20".to_owned()]
+    );
+    assert_eq!(commands(&events), vec!["tap #1", "tap 10 20"]);
+    assert_eq!(status.label, "Done");
+}
+
+#[tokio::test]
+async fn dry_run_plans_without_executing() {
+    let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+    let model = MockModel::new(["tap #1\ndone \"planned\"\n"]);
+    let (events, _) = run(AssistantMode::DryRun, &device, &model).await;
+    assert!(device.executed().is_empty());
+    assert_eq!(commands(&events), vec!["tap #1"]);
+}
+
+#[tokio::test]
+async fn risky_action_waits_for_confirmation() {
+    let device = MockDevice::new(vec![node(1, "Button", "Send")]);
+    device.with_screen([true]);
+    let model = MockModel::new(["tap #1\ndone \"sent\"\n"]);
+    let (events, status) = run(AssistantMode::Act, &device, &model).await;
+    assert_eq!(device.confirms.lock().unwrap().len(), 1);
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, PlannerEvent::Confirm { .. })));
+    assert!(events.iter().any(|e| matches!(e, PlannerEvent::Done(_))));
+    assert_eq!(status.label, "Done");
+}
+
+#[tokio::test]
+async fn a_no_stops_the_task() {
+    let mut device = MockDevice::new(vec![node(1, "Button", "Delete")]);
+    device.confirm_answer = false;
+    let model = MockModel::new(["tap #1\ntap 10 20\ndone \"x\"\n"]);
+    let (_, status) = run(AssistantMode::Act, &device, &model).await;
+    assert!(device.executed().is_empty(), "denied action must not run");
+    assert_eq!(status.label, "Stopped");
+}
+
+#[tokio::test]
+async fn done_after_a_no_op_action_is_rejected() {
+    let device = MockDevice::new(vec![node(1, "Button", "Open")]);
+    // The action produced no screen change.
+    device.with_screen([false]);
+    let model = MockModel::new([
+        "tap 10 20\ndone \"opened\"\n",
+        "tap 30 40\ndone \"really opened\"\n",
+    ]);
+    let (events, status) = run(AssistantMode::Act, &device, &model).await;
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, PlannerEvent::Notice(n) if n.contains("no visible change"))));
+    assert!(events.iter().any(|e| matches!(e, PlannerEvent::Done(_))));
+    assert_eq!(status.label, "Done");
+}
+
+#[tokio::test]
+async fn malformed_lines_are_reported_and_skipped() {
+    let device = MockDevice::new(vec![]);
+    let model = MockModel::new(["tap\nkey F13\ndone \"ok\"\n"]);
+    let (events, _) = run(AssistantMode::Act, &device, &model).await;
+    let notices = events
+        .iter()
+        .filter(|e| matches!(e, PlannerEvent::Notice(_)))
+        .count();
+    assert_eq!(notices, 2, "{events:?}");
+    assert!(device.executed().is_empty());
+}
+
+#[tokio::test]
+async fn identical_turns_stop_as_stuck() {
+    let device = MockDevice::new(vec![node(1, "Button", "Retry")]);
+    device.with_screen([true, true, true]);
+    let model = MockModel::new(["tap 10 20\n", "tap 10 20\n", "tap 10 20\n"]);
+    let (events, status) = run(AssistantMode::Act, &device, &model).await;
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, PlannerEvent::Finished(r) if r.contains("Stuck"))));
+    assert_eq!(status.label, "Stopped");
+}
+
+#[tokio::test]
+async fn cancellation_pauses_the_run() {
+    let device = MockDevice::new(vec![]);
+    let model = MockModel::new(["say \"hi\"\n"]);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel,
+        width: 1080,
+        height: 2400,
+        task: Some("say hi"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let status = run_planner(ctx, &mut state, &mut sink).await.status();
+    assert_eq!(status.label, "Paused");
+    assert!(events.is_empty());
+}
+
+#[test]
+fn line_buffer_splits_on_newlines_and_flushes_the_rest() {
+    let mut buffer = LineBuffer::default();
+    assert!(buffer.push("tap 1").is_empty());
+    assert_eq!(
+        buffer.push(" 2\ntap 3\n"),
+        vec!["tap 1 2\n".to_owned(), "tap 3\n".to_owned()]
+    );
+    assert_eq!(
+        buffer.finish(),
+        None,
+        "nothing left after a trailing newline"
+    );
+    let mut buffer = LineBuffer::default();
+    buffer.push("done \"tail\"");
+    assert_eq!(buffer.finish(), Some("done \"tail\"".to_owned()));
+}
+
+/// Hardcoded common commands are removed: every utterance routes to the model.
+#[tokio::test]
+async fn all_utterances_route_to_model_without_instant_bypass() {
+    let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+    device.with_screen([true]);
+    let model = MockModel::new(["scroll 540 1200 0 600\ndone \"Scrolled down\"\n"]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("scroll down"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(
+        model.prompts.lock().unwrap().len(),
+        1,
+        "every phrase must reach the model"
+    );
+    assert_eq!(device.executed().len(), 1, "{events:?}");
+}
+
+/// A failed launch surfaces the failure reason to the model and notice stream.
+#[tokio::test]
+async fn a_failed_action_surfaces_reason_and_continues() {
+    let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+    device.fail_on("open", "App 'YouTube' is not installed.");
+    let model = MockModel::new(["open youtube\n", "done \"YouTube is not installed.\"\n"]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("open youtube"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            PlannerEvent::Notice(note) if note.contains("not installed")
+        )),
+        "the failure reason must reach notices: {events:?}"
+    );
+}
+
+/// A false "Plan mode is still on" refusal in Act mode triggers one corrective retry.
+#[tokio::test]
+async fn act_mode_retries_once_on_false_plan_mode_refusal() {
+    let device = MockDevice::new(vec![node(1, "Button", "Home")]);
+    device.with_screen([true, true]);
+    let model = MockModel::new([
+        "Plan mode is still on, so I haven't touched the screen.",
+        "open com.thamir.mesa\ndone \"Returned to Mesa\"\n",
+    ]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("Go back to Mesa application"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(device.executed(), ["open com.thamir.mesa"]);
+    let prompts = model.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("Act mode is ON and Plan mode is OFF"));
+}
+
+#[test]
+fn turn_limits_follow_the_mode() {
+    assert_eq!(max_turns(AssistantMode::Guide), 3);
+    assert_eq!(max_turns(AssistantMode::DryRun), 6);
+    assert_eq!(max_turns(AssistantMode::Act), 10);
+}
+
+/// Starting Planner with nothing to do must cost zero model calls.
+#[tokio::test]
+async fn an_empty_task_makes_no_model_call() {
+    let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+    let model = MockModel::new(["tap #1\ndone \"should not run\"\n"]);
+    let cancel = CancellationToken::new();
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel,
+        width: 1080,
+        height: 2400,
+        // Empty prompt: the run only listens.
+        task: None,
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    assert!(model.prompts.lock().unwrap().is_empty(), "no model call");
+    assert!(device.executed().is_empty(), "nothing executed");
+    assert!(outcome.keeps_listening(), "the session stays alive");
+    assert_eq!(outcome.status().label, "Listening");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, PlannerEvent::Finished(_))),
+        "listening is not an ending: {events:?}"
+    );
+}
+
+/// A prose answer without `say`/`done` is the final reply, not a hang.
+#[tokio::test]
+async fn plain_prose_ends_the_turn_and_reaches_the_transcript() {
+    let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+    let model = MockModel::new([
+        "The screen shows a Continue button on a blank page, so this is probably an onboarding step.",
+    ]);
+    let cancel = CancellationToken::new();
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel,
+        width: 1080,
+        height: 2400,
+        task: Some("Describe what is on the screen right now."),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    assert_eq!(model.prompts.lock().unwrap().len(), 1, "one turn only");
+    let replies: Vec<&String> = events
+        .iter()
+        .filter_map(|event| match event {
+            PlannerEvent::Reply(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies.len(), 1, "the prose reply is in Recent: {events:?}");
+    assert!(replies[0].starts_with("The screen shows a Continue button"));
+    assert_eq!(outcome.status().label, "Listening");
+    assert!(outcome.keeps_listening());
+    // What the sheet and dock are told when the run ends: `Ready`, never a
+    // stuck `Thinking`, plus the prose as the summary.
+    let (status, summary) = outcome.end_status();
+    assert_eq!(status.label, "Ready");
+    assert!(!status.running, "a finished run is not still running");
+    // The prose already went to Recent; the fallback keeps the status line
+    // honest instead of re-printing it or showing nothing.
+    assert_eq!(summary, LISTENING_FALLBACK);
+}
+
+/// The exact task arrives on turn 1, and the screen is in the prompt.
+#[tokio::test]
+async fn the_task_is_the_first_prompt_and_carries_the_screen() {
+    let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+    let model = MockModel::new(["say \"a Continue button\"\ndone \"described\"\n"]);
+    let cancel = CancellationToken::new();
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel,
+        width: 1080,
+        height: 2400,
+        task: Some("Describe what is on the screen right now."),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[0].contains("Describe what is on the screen right now."),
+        "turn 1 carries the exact task: {}",
+        prompts[0]
+    );
+    // Foreground activity and numbered elements are part of the prompt.
+    assert!(prompts[0].contains("com.example/.Main"));
+    assert!(prompts[0].contains("#1"));
+    assert!(prompts[0].contains("say \"description\""));
+    // Both `say` and `done` land once without duplicate `Reply` events.
+    let replies = events
+        .iter()
+        .filter(|event| matches!(event, PlannerEvent::Say(_) | PlannerEvent::Done(_)))
+        .count();
+    assert_eq!(replies, 2, "{events:?}");
+    assert_eq!(outcome.status().label, "Done");
+}
+
+#[tokio::test]
+async fn session_history_persists_across_tasks_and_reaches_followup_prompts() {
+    let device = MockDevice::new(vec![node(1, "Button", "Feed")]);
+    device.with_screen([true, true]);
+    let model = MockModel::new([
+        "done \"You are on the Feed screen.\"\n",
+        "done \"You asked what was on screen.\"\n",
+    ]);
+    let mut state = PlannerState::new();
+    for task in ["What is on screen?", "What did I just ask you?"] {
+        state.reset_for_task();
+        let ctx = PlannerContext {
+            mode: AssistantMode::Act,
+            device: &device,
+            model: &model,
+            ring: None,
+            cancel: CancellationToken::new(),
+            width: 1080,
+            height: 2400,
+            task: Some(task),
+        };
+        let mut events = Vec::new();
+        let mut sink = |event: PlannerEvent| events.push(event);
+        let outcome = run_planner(ctx, &mut state, &mut sink).await;
+        assert_eq!(outcome.status().label, "Done");
+    }
+    let prompts = model.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[0].contains("1080x2400"),
+        "real screen geometry must be in prompt: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("the screen size"),
+        "literal placeholder must be gone"
+    );
+    assert!(
+        prompts[1].contains("What is on screen?"),
+        "follow-up turn must include previous user task: {}",
+        prompts[1]
+    );
+    assert!(
+        prompts[1].contains("You are on the Feed screen."),
+        "follow-up turn must include previous assistant reply: {}",
+        prompts[1]
+    );
+}
+
+#[tokio::test]
+async fn multi_turn_task_feeds_completed_turn_one_actions_into_turn_two() {
+    let device = MockDevice::new(vec![node(1, "Button", "Search")]);
+    device.with_screen([true, true]);
+    let model = MockModel::new(["tap #1\n", "done \"Opened search\"\n"]);
+    let (_, status) = run(AssistantMode::Act, &device, &model).await;
+    assert_eq!(status.label, "Done");
+    let prompts = model.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("Completed in previous turn: Ran tap \"Search\"."),
+        "turn 2 must see turn 1 completed actions: {}",
+        prompts[1]
+    );
+}
+
+#[tokio::test]
+async fn inspect_command_attaches_zoom_crop_on_next_turn() {
+    let device = MockDevice::new(vec![node(1, "Button", "Tiny")]);
+    let ring = FrameRing::default();
+    let frame = crate::assistant::screen::tests::sample();
+    ring.push_with_thumb(
+        frame.jpeg,
+        frame.width,
+        frame.height,
+        vec![
+            1;
+            (crate::assistant::frame_ring::THUMB_WIDTH * crate::assistant::frame_ring::THUMB_HEIGHT)
+                as usize
+        ],
+        "com.example/.Main".to_owned(),
+    );
+    let model = MockModel::new(["inspect 100 200 300 400\n", "done \"Read tiny label\"\n"]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: Some(&ring),
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("Read the small label"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    assert_eq!(outcome.status().label, "Done");
+    let prompts = model.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("High-resolution zoom crop"),
+        "turn 2 must include the zoom crop description: {}",
+        prompts[1]
+    );
+}
+
+#[tokio::test]
+async fn show_numbers_emits_som_step_badges() {
+    let device = MockDevice::new(vec![node(1, "Button", "Continue")]);
+    let model = MockModel::new(["done \"Shown\"\n"]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("show numbers"),
+    };
+    let mut state = PlannerState::new();
+    state.show_numbers = true;
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    assert_eq!(outcome.status().label, "Done");
+    let draws: Vec<&AssistantDrawItem> = events
+        .iter()
+        .filter_map(|event| match event {
+            PlannerEvent::Draw(items) => Some(items.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(draws.iter().any(|item| item.kind == "clear"));
+    assert!(draws
+        .iter()
+        .any(|item| item.kind == "step" && item.step == 1));
+}
+
+struct ChangingElementsDevice {
+    snapshots: StdMutex<VecDeque<Vec<ElementNode>>>,
+}
+
+impl PlannerDevice for ChangingElementsDevice {
+    fn activity(&self) -> BoxFuture<'_, String> {
+        Box::pin(async { "com.example/.Main".to_owned() })
+    }
+
+    fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+        let next = self
+            .snapshots
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_default();
+        Box::pin(async move { next })
+    }
+
+    fn execute(&self, _cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+        Box::pin(async { ExecOutcome::Executed })
+    }
+
+    fn confirm(&self, _id: String, _summary: String, _reason: String) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+
+    fn frame_seq(&self) -> u64 {
+        1
+    }
+
+    fn wait_screen_change(&self, _after_seq: u64) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
+}
+
+#[tokio::test]
+async fn ui_tree_diff_verifies_done_when_pixels_are_unchanged() {
+    let device = ChangingElementsDevice {
+        snapshots: StdMutex::new(VecDeque::from([
+            vec![node(1, "Switch", "Wi-Fi Off")],
+            vec![node(1, "Switch", "Wi-Fi On")],
+        ])),
+    };
+    let model = MockModel::new(["tap #1\ndone \"Turned Wi-Fi on\"\n"]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("turn on wifi"),
+    };
+    let mut state = PlannerState::new();
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, &mut state, &mut sink).await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(model.prompts.lock().unwrap().len(), 1);
+}
+
+#[derive(Default)]
+struct InMemoryActionStore {
+    edges: StdMutex<Vec<mesa_core::assistant::ActionEdge>>,
+}
+
+impl ActionMemoryStore for InMemoryActionStore {
+    fn find_edges(
+        &self,
+        package: String,
+        screen_sig: String,
+    ) -> BoxFuture<'_, Vec<mesa_core::assistant::ActionEdge>> {
+        let found = self
+            .edges
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.package == package && e.screen_sig == screen_sig)
+            .cloned()
+            .collect();
+        Box::pin(async move { found })
+    }
+
+    fn record_edge(&self, edge: mesa_core::assistant::ActionEdge) -> BoxFuture<'_, ()> {
+        let mut list = self.edges.lock().unwrap();
+        if let Some(existing) = list.iter_mut().find(|e| e.id == edge.id) {
+            existing.success_count += 1;
+            existing.last_used_ms = edge.last_used_ms;
+        } else {
+            list.push(edge);
+        }
+        Box::pin(async {})
+    }
+
+    fn bump_edge(&self, id: String, now_ms: i64) -> BoxFuture<'_, ()> {
+        if let Some(edge) = self.edges.lock().unwrap().iter_mut().find(|e| e.id == id) {
+            edge.success_count += 1;
+            edge.last_used_ms = now_ms;
+        }
+        Box::pin(async {})
+    }
+
+    fn delete_edge(&self, id: String) -> BoxFuture<'_, ()> {
+        self.edges.lock().unwrap().retain(|e| e.id != id);
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn action_memory_learns_step_and_replays_second_run_without_llm_call() {
+    let mem = std::sync::Arc::new(InMemoryActionStore::default());
+    // Run 1: LLM performs `tap #1` then finishes on turn 2; edge is learned.
+    let device1 = MockDevice::new(vec![node(1, "Button", "Search")]);
+    device1.with_screen([true, true]);
+    let model1 = MockModel::new(["tap #1\n", "done \"Opened search\"\n"]);
+    let mut state1 = PlannerState::new();
+    state1.memory = Some(mem.clone());
+    let ctx1 = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device1,
+        model: &model1,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("Open search"),
+    };
+    let mut events1 = Vec::new();
+    let mut sink1 = |event: PlannerEvent| events1.push(event);
+    let out1 = run_planner(ctx1, &mut state1, &mut sink1).await;
+    assert_eq!(out1.status().label, "Done");
+    assert_eq!(model1.prompts.lock().unwrap().len(), 2);
+    assert_eq!(mem.edges.lock().unwrap().len(), 1);
+
+    // Run 2: Turn 1 replays `tap #1` directly from ActionMemory with ZERO LLM call;
+    // the LLM is only called once (on turn 2) to finish.
+    let device2 = MockDevice::new(vec![node(1, "Button", "Search")]);
+    device2.with_screen([true]);
+    let model2 = MockModel::new(["done \"Opened search\"\n"]);
+    let mut state2 = PlannerState::new();
+    state2.memory = Some(mem.clone());
+    let ctx2 = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device2,
+        model: &model2,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("Open search"),
+    };
+    let mut events2 = Vec::new();
+    let mut sink2 = |event: PlannerEvent| events2.push(event);
+    let out2 = run_planner(ctx2, &mut state2, &mut sink2).await;
+    assert_eq!(out2.status().label, "Done");
+    assert_eq!(device2.executed(), vec!["tap 100 100".to_owned()]);
+    assert_eq!(
+        model2.prompts.lock().unwrap().len(),
+        1,
+        "learned step must skip turn-1 LLM call"
+    );
+    assert_eq!(mem.edges.lock().unwrap()[0].success_count, 2);
+}
+
+#[tokio::test]
+async fn action_memory_prunes_stale_edge_and_falls_back_to_llm() {
+    let mem = std::sync::Arc::new(InMemoryActionStore::default());
+    let elements = vec![node(1, "Button", "Search")];
+    let pkg = mesa_core::assistant::memory::extract_package("com.example/.Main");
+    let sig = mesa_core::assistant::memory::screen_signature(&pkg, &elements);
+    mem.edges
+        .lock()
+        .unwrap()
+        .push(mesa_core::assistant::ActionEdge {
+            id: "stale-edge".to_owned(),
+            package: pkg,
+            screen_sig: sig,
+            goal_template: "open search".to_owned(),
+            action_template: "tap_target".to_owned(),
+            target_sig: "button|search".to_owned(),
+            param_slots_json: "[]".to_owned(),
+            success_count: 1,
+            last_used_ms: 10,
+        });
+
+    let device = MockDevice::new(elements);
+    // First tap (the stale replayed edge) produces no change; fallback succeeds.
+    device.with_screen([false, true]);
+    let model = MockModel::new(["tap 200 300\ndone \"Recovered\"\n"]);
+    let mut state = PlannerState::new();
+    state.memory = Some(mem.clone());
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &device,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("Open search"),
+    };
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let out = run_planner(ctx, &mut state, &mut sink).await;
+    assert_eq!(out.status().label, "Done");
+    assert!(
+        !mem.edges
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.id == "stale-edge"),
+        "stale edge must be pruned after failing to change the screen"
+    );
+}
+
+/// A phone whose screen changes with every step.
+struct ScriptedPhone {
+    screens: StdMutex<VecDeque<(String, Vec<ElementNode>)>>,
+    executed: StdMutex<Vec<String>>,
+    confirms: StdMutex<Vec<String>>,
+    pictures: AtomicU64,
+}
+
+impl ScriptedPhone {
+    fn new(screens: impl IntoIterator<Item = (&'static str, Vec<ElementNode>)>) -> Self {
+        Self {
+            screens: StdMutex::new(
+                screens
+                    .into_iter()
+                    .map(|(app, nodes)| (app.to_owned(), nodes))
+                    .collect(),
+            ),
+            executed: StdMutex::new(Vec::new()),
+            confirms: StdMutex::new(Vec::new()),
+            pictures: AtomicU64::new(0),
+        }
+    }
+
+    fn front(&self) -> (String, Vec<ElementNode>) {
+        self.screens.lock().unwrap().front().cloned().unwrap()
+    }
+}
+
+impl PlannerDevice for ScriptedPhone {
+    fn activity(&self) -> BoxFuture<'_, String> {
+        Box::pin(async { self.front().0 })
+    }
+
+    fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+        Box::pin(async { self.front().1 })
+    }
+
+    fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+        self.executed.lock().unwrap().push(cmd.to_canonical());
+        let mut screens = self.screens.lock().unwrap();
+        if screens.len() > 1 {
+            screens.pop_front();
+        }
+        Box::pin(async { ExecOutcome::Executed })
+    }
+
+    fn confirm(&self, _: String, summary: String, _: String) -> BoxFuture<'_, bool> {
+        self.confirms.lock().unwrap().push(summary);
+        Box::pin(async { false })
+    }
+
+    fn frame_seq(&self) -> u64 {
+        1
+    }
+
+    fn wait_screen_change(&self, _: u64) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+
+    fn capture_fresh_frame(&self) -> BoxFuture<'_, Option<ScreenFrame>> {
+        self.pictures.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { None })
+    }
+}
+
+async fn run_on(
+    device: &ScriptedPhone,
+    model: &dyn PlannerModel,
+    state: &mut PlannerState,
+    task: &str,
+) -> (RunOutcome, Vec<PlannerEvent>) {
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device,
+        model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some(task),
+    };
+    let mut events = Vec::new();
+    let mut sink = |event: PlannerEvent| events.push(event);
+    let outcome = run_planner(ctx, state, &mut sink).await;
+    (outcome, events)
+}
+
+fn on_phone() -> PlannerState {
+    PlannerState::with_screen(ScreenInput {
+        local: true,
+        ..ScreenInput::default()
+    })
+}
+
+/// One reply carries out a task across several screens. A second one says how it went,
+/// once the model has seen where it ended.
+#[tokio::test]
+async fn one_reply_can_cross_several_screens() {
+    let mut focused = node(1, "EditText", "Search YouTube");
+    focused.focused = true;
+    let phone = ScriptedPhone::new([
+        ("com.launcher/.Home", vec![node(1, "Button", "Clock")]),
+        (
+            "com.google.android.youtube/.Home",
+            vec![node(1, "Button", "Cast"), node(2, "Button", "Search")],
+        ),
+        ("com.google.android.youtube/.Search", vec![focused]),
+    ]);
+    let model = MockModel::new([
+        "open youtube\ntap @\"Search\"\ntype \"cats\"\nkey enter\ndone \"Here are cats.\"",
+        "done \"Here are cats.\"",
+    ]);
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "find cats").await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["open youtube", "tap 100 200", "type \"cats\"", "key ENTER"]
+    );
+    assert_eq!(model.prompts.lock().unwrap().len(), 2);
+    assert_eq!(phone.pictures.load(Ordering::SeqCst), 0, "no screenshots");
+}
+
+/// `search` works in any app: it opens the search field, types and submits.
+#[tokio::test]
+async fn one_search_command_opens_types_and_submits() {
+    let mut field = node(1, "EditText", "Search YouTube");
+    field.focused = true;
+    let phone = ScriptedPhone::new([
+        (
+            "com.google.android.youtube/.Home",
+            vec![node(1, "Button", "Cast"), node(2, "Button", "Search")],
+        ),
+        ("com.google.android.youtube/.Search", vec![field]),
+    ]);
+    let model = MockModel::new([
+        "search \"cats\"\ndone \"Here are cats.\"",
+        "done \"Here are cats.\"",
+    ]);
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "find cats").await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["tap 100 200", "type \"cats\"", "key ENTER"]
+    );
+}
+
+#[tokio::test]
+async fn text_without_a_cursor_goes_into_the_message_box() {
+    let phone = ScriptedPhone::new([(
+        "com.whatsapp/.Conversation",
+        vec![
+            node(1, "EditText", "Search"),
+            node(2, "EditText", "Message"),
+        ],
+    )]);
+    let model = MockModel::new(["type \"on my way\"\ndone \"Written.\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "write on my way").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["tap 100 200", "type \"on my way\""]
+    );
+}
+
+/// A small model likes to press a switch even if it is already right.
+#[tokio::test]
+async fn a_switch_is_never_undone() {
+    let mut switch = node(1, "Switch", "Bluetooth");
+    switch.checked = true;
+    let phone = ScriptedPhone::new([("com.android.settings/.Bluetooth", vec![switch])]);
+    let model = MockModel::new(["tap \"Bluetooth\"\ndone \"Bluetooth is on.\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "turn on bluetooth").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(phone.executed.lock().unwrap().is_empty());
+}
+
+/// A real model typed its task into the box that the user gives tasks in.
+#[tokio::test]
+async fn nothing_is_typed_into_the_assistant_itself() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        ("com.notes/.Main", vec![node(1, "EditText", "Note")]),
+    ]);
+    let model = MockModel::new([
+        "type \"milk\"",
+        "open notes\ntype \"milk\"",
+        "done \"Written.\"",
+    ]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "note that i need milk").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["open notes", "tap 100 100", "type \"milk\""]
+    );
+}
+
+/// Mesa's own window would only show the model its own conversation.
+#[tokio::test]
+async fn the_assistant_never_photographs_or_waits_for_its_own_sheet() {
+    let phone = ScriptedPhone::new([(OWN_SHEET, Vec::new())]);
+    let model = MockModel::new(["done \"Hello.\""]);
+    let began = Instant::now();
+    run_on(&phone, &model, &mut on_phone(), "hello").await;
+    assert_eq!(phone.pictures.load(Ordering::SeqCst), 0);
+    assert!(began.elapsed() < Duration::from_secs(1));
+}
+
+/// What a real model did: it reported success without having touched the switch.
+#[tokio::test]
+async fn a_false_done_is_caught_by_the_switch() {
+    let page = |checked| {
+        let mut switch = node(1, "Switch", "Airplane mode");
+        switch.checked = checked;
+        ("com.android.settings/.Network", vec![switch])
+    };
+    let phone = ScriptedPhone::new([page(false), page(false), page(true)]);
+    let model = MockModel::new([
+        "scroll down\ndone \"Airplane mode is now on.\"",
+        "tap \"Airplane mode\"\ndone \"Airplane mode is on.\"",
+    ]);
+    let task = "open settings and turn on airplane mode";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    let said = |text: &str| events.contains(&PlannerEvent::Done(text.to_owned()));
+    assert!(!said("Airplane mode is now on."), "{events:?}");
+    assert!(said("Airplane mode is on."), "{events:?}");
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("Airplane mode [off]"), "{}", prompts[1]);
+    assert!(
+        prompts[1].contains("Airplane mode is still off"),
+        "{}",
+        prompts[1]
+    );
+}
+
+/// The model writes "open settings" and "done" at once, before it has seen the settings.
+#[tokio::test]
+async fn a_claim_about_an_unseen_page_does_not_count() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        (
+            "com.android.settings/.Settings",
+            vec![node(1, "TextView", "About phone, Android 16")],
+        ),
+    ]);
+    let model = MockModel::new([
+        "open settings\ndone \"Android version is 13.\"",
+        "done \"It is Android 13.\"",
+        "done \"It is Android 16.\"",
+    ]);
+    let task = "open settings and show me the android version";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    let done: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event, PlannerEvent::Done(_)))
+        .collect();
+    assert_eq!(done, [&PlannerEvent::Done("It is Android 16.".to_owned())]);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[2].contains("13 was not on the screen"),
+        "{}",
+        prompts[2]
+    );
+}
+
+/// Nobody asks whether "open the clock" is finished once the clock is open.
+#[tokio::test]
+async fn a_task_of_one_step_takes_one_question() {
+    for reply in ["open clock", "open clock\ndone \"The clock is open.\""] {
+        let phone = ScriptedPhone::new([
+            (OWN_SHEET, Vec::new()),
+            ("com.clock/.Main", vec![node(1, "Button", "Alarm")]),
+        ]);
+        let model = MockModel::new([reply]);
+        let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "open the clock app").await;
+        assert_eq!(outcome.status().label, "Done");
+        assert_eq!(model.prompts.lock().unwrap().len(), 1);
+    }
+}
+
+/// Scrolling again is progress as long as the page moves.
+#[tokio::test]
+async fn the_same_step_on_a_moving_page_is_not_a_loop() {
+    let page = |name: &str| ("a/.List", vec![node(1, "TextView", name)]);
+    let phone = ScriptedPhone::new([
+        page("Adam"),
+        page("Bilal"),
+        page("Dana"),
+        page("Omar"),
+        page("Peter"),
+    ]);
+    let model = MockModel::new([
+        "scroll down",
+        "scroll down",
+        "scroll down",
+        "scroll down",
+        "done \"Here is Peter.\"",
+    ]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "show me peter").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(phone.executed.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn buttons_and_spoken_numbers_need_no_model() {
+    let phone = ScriptedPhone::new([(
+        "a/.One",
+        vec![node(1, "Button", "Next"), node(2, "Button", "Help")],
+    )]);
+    let model = MockModel::new([]);
+    let mut state = on_phone();
+    state.show_numbers = true;
+    for task in ["/key back", "tap number two"] {
+        let (outcome, events) = run_on(&phone, &model, &mut state, task).await;
+        assert_eq!(outcome.status().label, "Done", "{task}: {events:?}");
+        assert!(state.timing.contains("no model needed"), "{}", state.timing);
+    }
+    assert_eq!(*phone.executed.lock().unwrap(), ["key BACK", "tap 100 200"]);
+    // A refused step is neither "Done" nor a question for the model.
+    let (outcome, _) = run_on(&phone, &model, &mut state, "/intent nonsense").await;
+    assert_eq!(outcome.status().label, "Stopped");
+    assert!(!outcome.status().error.is_empty());
+    assert!(model.prompts.lock().unwrap().is_empty());
+}
+
+/// Item numbers belong to the screen the model saw.
+#[tokio::test]
+async fn numbers_from_an_old_screen_are_never_tapped() {
+    let phone = ScriptedPhone::new([
+        (
+            "a/.One",
+            vec![node(1, "Button", "Next"), node(2, "Button", "Help")],
+        ),
+        (
+            "a/.Two",
+            vec![node(1, "Button", "Back"), node(2, "Button", "Delete all")],
+        ),
+    ]);
+    let model = MockModel::new(["tap #1\ntap #2\n", "done \"stopped in time\"\n"]);
+    let (outcome, _) = run_on(&phone, &model, &mut PlannerState::new(), "go on").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(*phone.executed.lock().unwrap(), ["tap 100 100"]);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[1].contains("must be chosen again"),
+        "{}",
+        prompts[1]
+    );
+}
+
+/// Plain coordinates must not slip past the confirmation card.
+#[tokio::test]
+async fn coordinates_on_a_risky_button_ask_first() {
+    let phone = ScriptedPhone::new([("a/.Chat", vec![node(1, "Button", "Send")])]);
+    let model = MockModel::new(["tap 110 105\ndone \"sent\"\n"]);
+    let (outcome, _) = run_on(&phone, &model, &mut PlannerState::new(), "send it").await;
+    assert_eq!(outcome.status().label, "Stopped");
+    assert_eq!(*phone.confirms.lock().unwrap(), ["tap \"Send\""]);
+    assert!(phone.executed.lock().unwrap().is_empty());
+}
+
+/// A long page with these rows in view.
+fn list_page(rows: &[&str]) -> (&'static str, Vec<ElementNode>) {
+    let mut nodes = vec![ElementNode {
+        scrollable: true,
+        clickable: false,
+        cx: 540,
+        cy: 1200,
+        width: 1080,
+        height: 2000,
+        ..node(1, "RecyclerView", "")
+    }];
+    let rows = rows.iter().zip(2..);
+    nodes.extend(rows.map(|(text, index)| node(index, "TextView", text)));
+    ("com.android.settings/.Settings", nodes)
+}
+
+#[tokio::test]
+async fn a_row_below_the_screen_is_scrolled_into_view() {
+    let phone = ScriptedPhone::new([
+        list_page(&["Network", "Sound"]),
+        list_page(&["Sound", "Battery"]),
+        list_page(&["Battery", "Location"]),
+        (
+            "com.android.settings/.Location",
+            vec![node(1, "Switch", "Use location")],
+        ),
+    ]);
+    let model = MockModel::new(["tap \"Location\"\ndone \"Location is open.\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut PlannerState::new(), "open location").await;
+    assert_eq!(outcome.status().label, "Done");
+    let down = "swipe 540 1700 540 700 500";
+    assert_eq!(*phone.executed.lock().unwrap(), [down, down, "tap 100 300"]);
+}
+
+#[tokio::test]
+async fn an_answer_further_down_the_page_is_found() {
+    let phone = ScriptedPhone::new([
+        list_page(&["Device name, Magic7", "IMEI"]),
+        list_page(&["IMEI", "Android version, 16"]),
+    ]);
+    let model = MockModel::new([
+        "done \"The list does not show the version.\"",
+        "done \"Android 16.\"",
+    ]);
+    let task = "what android version do i have";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(text)) if text == "Android 16."));
+    assert_eq!(phone.executed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_search_for_a_row_ends_with_the_list() {
+    let phone = ScriptedPhone::new([list_page(&["Network", "Sound"])]);
+    let model = MockModel::new(["tap \"Printer\"", "say \"There is none.\""]);
+    let (_, _) = run_on(&phone, &model, &mut PlannerState::new(), "open printer").await;
+    assert_eq!(phone.executed.lock().unwrap().len(), 1);
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("Could not find \"Printer\""));
+}
+
+/// A small model opened the timer, did not notice, and went on to the stopwatch.
+#[tokio::test]
+async fn a_task_ends_where_it_was_meant_to_go() {
+    let tabs = || vec![node(1, "Button", "Timer"), node(2, "Button", "Stopwatch")];
+    let mut open = tabs();
+    open[0].selected = true;
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        ("com.clock/.Main", tabs()),
+        ("com.clock/.Main", open),
+    ]);
+    let model = MockModel::new(["open clock", "tap \"Timer\"", "tap \"Stopwatch\""]);
+    let task = "open clock and go to the timer";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(text)) if text == "Timer is open."));
+    assert_eq!(phone.executed.lock().unwrap().len(), 2);
+    assert_eq!(model.prompts.lock().unwrap().len(), 2);
+}
+
+/// Nothing to do is no reason to press anything.
+#[tokio::test]
+async fn a_switch_that_is_right_already_ends_the_task() {
+    let mut switch = node(1, "Switch", "Use Dark theme");
+    switch.checked = true;
+    let phone = ScriptedPhone::new([("com.android.settings/.Dark", vec![switch])]);
+    let model = MockModel::new(["tap \"Dark theme\""]);
+    let task = "open settings and turn on dark theme";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(text)) if text == "Dark theme is on."));
+    assert!(phone.executed.lock().unwrap().is_empty());
+    assert!(model.prompts.lock().unwrap().is_empty());
+}
+
+/// The model pressed the title of the page again and again.
+#[tokio::test]
+async fn the_switch_is_meant_and_not_the_title() {
+    let page = |on| {
+        let switch = ElementNode {
+            checked: on,
+            ..node(2, "Switch", "Use location")
+        };
+        let rows = vec![node(1, "TextView", "Location"), switch];
+        ("com.android.settings/.Location", rows)
+    };
+    let phone = ScriptedPhone::new([page(true), page(false)]);
+    let model = MockModel::new(["tap \"Location\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "turn off location").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(*phone.executed.lock().unwrap(), ["tap 100 200"]);
+}
+
+/// With no app open, the answer is somewhere else.
+#[tokio::test]
+async fn an_answer_that_needs_an_app_opens_one() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        (
+            "com.weather/.Main",
+            vec![node(1, "TextView", "Tomorrow, 21 degrees")],
+        ),
+    ]);
+    let model = MockModel::new([
+        "done \"The list does not show the weather.\"",
+        "open weather",
+        "done \"21 degrees tomorrow.\"",
+    ]);
+    let task = "what is the weather tomorrow";
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(*phone.executed.lock().unwrap(), ["open weather"]);
+}
+
+/// "Location is off" is worth nothing on a page without a location switch.
+#[tokio::test]
+async fn a_switch_that_is_nowhere_in_sight_was_not_turned() {
+    let page = |rows: Vec<ElementNode>| ("com.android.settings/.Settings", rows);
+    let switch = |on| ElementNode {
+        checked: on,
+        ..node(1, "Switch", "Use location")
+    };
+    let phone = ScriptedPhone::new([
+        page(vec![
+            node(1, "Button", "Sound"),
+            node(2, "Button", "Location"),
+        ]),
+        page(vec![switch(true)]),
+        page(vec![switch(false)]),
+    ]);
+    let model = MockModel::new([
+        "done \"Location is off.\"",
+        "tap \"Location\"",
+        "tap \"Use location\"",
+        "done \"Location is off.\"",
+    ]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "turn off location").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(phone.executed.lock().unwrap().len(), 2);
+    assert!(model.prompts.lock().unwrap()[1].contains("no such switch"));
+}
+
+/// Turning location off brings up a page that offers to turn it on again. A real model
+/// pressed that.
+#[tokio::test]
+async fn an_offer_to_undo_the_task_ends_it() {
+    let mut switch = node(1, "Switch", "Use location");
+    switch.checked = true;
+    let warning = vec![
+        node(1, "Button", "Close"),
+        node(2, "Button", "Turn on location"),
+    ];
+    let phone = ScriptedPhone::new([
+        ("com.android.settings/.Location", vec![switch]),
+        ("com.google.android.gms/.Warning", warning),
+    ]);
+    let model = MockModel::new(["tap \"Location\"", "tap \"Turn on location\""]);
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "turn off location").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(matches!(events.last(), Some(PlannerEvent::Done(text)) if text == "Location is off."));
+    assert_eq!(*phone.executed.lock().unwrap(), ["tap 100 100"]);
+}
+
+/// The settings hide most switches a few pages deep, but Android can open those pages.
+#[tokio::test]
+async fn a_setting_that_is_not_on_the_page_is_opened() {
+    let app = "com.android.settings/.Settings";
+    let page = |on| {
+        let mut switch = node(3, "Switch", "Airplane mode");
+        switch.checked = on;
+        (app, vec![switch])
+    };
+    let start = || (app, vec![node(2, "Button", "System")]);
+    let phone = ScriptedPhone::new([start(), page(false), page(true)]);
+    let model = MockModel::new(["tap \"Airplane mode\"", "tap \"Airplane mode\""]);
+    let task = "turn on airplane mode";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    let steps = phone.executed.lock().unwrap().clone();
+    assert_eq!(steps, ["open Airplane mode", "tap 100 300"]);
+
+    // Nobody asked for airplane mode here.
+    let phone = ScriptedPhone::new([start()]);
+    let model = MockModel::new(["tap \"Airplane mode\"", "say \"No.\""]);
+    run_on(&phone, &model, &mut on_phone(), "turn on dark theme").await;
+    assert!(phone.executed.lock().unwrap().is_empty());
+}
+
+/// A real model pressed the box that held its own search instead of the result.
+#[tokio::test]
+async fn a_search_result_is_waited_for() {
+    let app = "com.shop/.Search";
+    let empty = vec![node(1, "EditText", "Search")];
+    let mut results = vec![node(1, "EditText", "green jacket")];
+    results[0].focused = true;
+    let typed = results.clone();
+    results.push(node(2, "Button", "Green jacket, 40 dollars"));
+    let phone = ScriptedPhone::new([
+        (app, empty.clone()),
+        (app, empty),
+        (app, typed),
+        (app, results),
+        ("com.shop/.Item", vec![node(1, "TextView", "Green jacket")]),
+    ]);
+    let model = MockModel::new([
+        "search \"green jacket\"\ntap \"Green jacket\"",
+        "done \"Here is the green jacket.\"",
+    ]);
+    let task = "find the green jacket";
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    let steps = phone.executed.lock().unwrap().clone();
+    let search = ["tap 100 100", "type \"green jacket\"", "key ENTER"];
+    assert_eq!(steps[..3], search, "Enter in a search asks nobody");
+    assert_eq!(steps[3..], ["tap 100 200"]);
+}
+
+/// Asked for the Android version, a real model began to sign in to Google.
+#[tokio::test]
+async fn nobody_is_signed_in_unasked() {
+    let page = || {
+        vec![
+            node(1, "Button", "Sign in"),
+            node(2, "Button", "More options"),
+        ]
+    };
+    let phone = ScriptedPhone::new([("com.google.android.gms/.Main", page())]);
+    let model = MockModel::new(["tap \"Sign in\"", "say \"I do not know.\""]);
+    let task = "what android version do i have";
+    run_on(&phone, &model, &mut on_phone(), task).await;
+    assert!(phone.executed.lock().unwrap().is_empty());
+    assert!(model.prompts.lock().unwrap()[1].contains("Do not sign in"));
+
+    // When it was asked for, the user still has to approve it.
+    let phone = ScriptedPhone::new([("com.google.android.gms/.Main", page())]);
+    let model = MockModel::new(["tap \"Sign in\""]);
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "sign in to google").await;
+    assert_eq!(outcome.status().label, "Stopped");
+    assert_eq!(phone.confirms.lock().unwrap().len(), 1);
+}
+
+/// Two wrong steps in turn are a loop as well.
+#[tokio::test]
+async fn going_back_and_forth_is_stopped() {
+    let phone = ScriptedPhone::new([("a/.One", vec![node(1, "Button", "Next")])]);
+    let model = MockModel::new(["tap \"Inbox\"", "tap \"Outbox\""].repeat(5));
+    let (outcome, _) = run_on(&phone, &model, &mut on_phone(), "open the inbox").await;
+    assert_eq!(outcome.status().label, "Stopped");
+    assert_eq!(model.prompts.lock().unwrap().len(), 5);
+}
+
+/// A phone on which an app shows nothing for a while after it was opened.
+struct SlowStart(ScriptedPhone, AtomicU64);
+
+impl PlannerDevice for SlowStart {
+    fn activity(&self) -> BoxFuture<'_, String> {
+        match self.1.load(Ordering::SeqCst) {
+            0 => self.0.activity(),
+            _ => Box::pin(async { OWN_SHEET.to_owned() }),
+        }
+    }
+    fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+        let left = self.1.load(Ordering::SeqCst);
+        if left == 0 {
+            return self.0.elements();
+        }
+        self.1.store(left - 1, Ordering::SeqCst);
+        Box::pin(async { Vec::new() })
+    }
+    fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+        self.1.store(8, Ordering::SeqCst);
+        self.0.execute(cmd)
+    }
+    fn confirm(&self, a: String, b: String, c: String) -> BoxFuture<'_, bool> {
+        self.0.confirm(a, b, c)
+    }
+    fn frame_seq(&self) -> u64 {
+        1
+    }
+    fn wait_screen_change(&self, _: u64) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+}
+
+/// On a background display, a real model was shown "no app is open" three times while
+/// the settings were still opening, and opened them again each time.
+#[tokio::test]
+async fn an_app_that_opens_slowly_is_waited_for() {
+    let phone = SlowStart(
+        ScriptedPhone::new([
+            (OWN_SHEET, Vec::new()),
+            (
+                "com.android.settings/.Settings",
+                vec![node(1, "Button", "Sound")],
+            ),
+        ]),
+        AtomicU64::new(0),
+    );
+    let model = MockModel::new(["open settings", "done \"Here is Sound.\""]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("open settings and find sound"),
+    };
+    run_planner(ctx, &mut on_phone(), &mut |_| {}).await;
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("- Sound"), "{}", prompts[1]);
+}
+
+#[tokio::test]
+async fn pressing_the_open_tab_is_enough() {
+    let mut tab = node(1, "Button", "Timer");
+    tab.selected = true;
+    let device = MockDevice::new(vec![tab]);
+    device.with_screen([false]);
+    let model = MockModel::new(["tap \"Timer\"\ndone \"The timer is open.\""]);
+    let (_, status) = run(AssistantMode::Act, &device, &model).await;
+    assert_eq!(status.label, "Done");
+    assert_eq!(model.prompts.lock().unwrap().len(), 1);
+}
+
+/// Android adds rows a moment after a page opens. The reply below was written without
+/// the row that the user asked for.
+#[tokio::test]
+async fn a_row_that_appears_late_gets_a_second_look() {
+    struct Late(ScriptedPhone, AtomicU64);
+    impl PlannerDevice for Late {
+        fn activity(&self) -> BoxFuture<'_, String> {
+            self.0.activity()
+        }
+        fn elements(&self) -> BoxFuture<'_, Vec<ElementNode>> {
+            let first = self.1.fetch_add(1, Ordering::SeqCst) == 0;
+            Box::pin(async move {
+                let mut rows = self.0.elements().await;
+                if first {
+                    rows.pop();
+                }
+                rows
+            })
+        }
+        fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
+            self.0.execute(cmd)
+        }
+        fn confirm(&self, a: String, b: String, c: String) -> BoxFuture<'_, bool> {
+            self.0.confirm(a, b, c)
+        }
+        fn frame_seq(&self) -> u64 {
+            1
+        }
+        fn wait_screen_change(&self, _: u64) -> BoxFuture<'_, bool> {
+            Box::pin(async { true })
+        }
+    }
+    let page = |on| {
+        let mut switch = node(2, "Switch", "Airplane mode");
+        switch.checked = on;
+        let rows = vec![node(1, "TextView", "Mobile network security"), switch];
+        ("com.android.settings/.Network", rows)
+    };
+    let phone = Late(
+        ScriptedPhone::new([page(false), page(true)]),
+        AtomicU64::new(0),
+    );
+    let model = MockModel::new([
+        "tap \"Mobile network security\"",
+        "tap \"Airplane mode\"\ndone \"Airplane mode is on.\"",
+    ]);
+    let ctx = PlannerContext {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        ring: None,
+        cancel: CancellationToken::new(),
+        width: 1080,
+        height: 2400,
+        task: Some("turn on airplane mode"),
+    };
+    let outcome = run_planner(ctx, &mut on_phone(), &mut |_| {}).await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(*phone.0.executed.lock().unwrap(), ["tap 100 200"]);
+}
+
+/// A failed task must leave the assistant ready for the next one.
+#[tokio::test]
+async fn a_failed_task_keeps_the_session_alive() {
+    let phone = ScriptedPhone::new([("a/.One", vec![node(1, "Button", "Next")])]);
+    let model = StreamingFailure;
+    let (outcome, _) = run_on(&phone, &model, &mut PlannerState::new(), "go").await;
+    assert!(outcome.keeps_listening());
+    let (status, summary) = outcome.end_status();
+    assert_eq!(status.label, "Ready");
+    assert!(summary.contains("no network"), "{summary}");
+}
+
+struct StreamingFailure;
+
+impl PlannerModel for StreamingFailure {
+    fn stream<'a>(
+        &'a self,
+        _: String,
+        _: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no network".to_owned()) })
+    }
+}
+
+/// Records what an on-phone model is asked to read, and when.
+#[derive(Default)]
+struct PhoneModel {
+    ahead: StdMutex<Vec<PlannerPrompt>>,
+    asked: StdMutex<Vec<PlannerPrompt>>,
+}
+
+impl PlannerModel for PhoneModel {
+    fn stream<'a>(
+        &'a self,
+        _: String,
+        _: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        panic!("on-phone models get the structured prompt")
+    }
+
+    fn stream_structured<'a>(
+        &'a self,
+        prompt: PlannerPrompt,
+        frame: Option<ScreenFrame>,
+        on_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> BoxFuture<'a, Result<(), String>> {
+        assert!(frame.is_none());
+        self.asked.lock().unwrap().push(prompt);
+        on_delta("done \"ok\"");
+        Box::pin(async { Ok(()) })
+    }
+
+    fn read_ahead(&self, prompt: PlannerPrompt) -> BoxFuture<'_, ()> {
+        self.ahead.lock().unwrap().push(prompt);
+        Box::pin(async {})
+    }
+}
+
+/// Everything except the task itself is read before the task exists.
+#[tokio::test]
+async fn the_screen_is_read_before_the_task_exists() {
+    let phone = ScriptedPhone::new([("com.app/.Main", vec![node(1, "Button", "Next")])]);
+    let model = PhoneModel::default();
+    let mut state = on_phone();
+    let idle = Idle {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        size: (1080, 2400),
+    };
+    for _ in 0..2 {
+        state.read_ahead(&idle).await;
+    }
+    run_on(&phone, &model, &mut state, "press next").await;
+    let ahead = model.ahead.lock().unwrap().clone();
+    let asked = model.asked.lock().unwrap().clone();
+    assert_eq!(ahead.len(), 1, "an unchanged screen is read once");
+    assert_eq!(asked[0].system, ahead[0].system);
+    assert_eq!(asked[0].history, ahead[0].history);
+    assert_eq!(
+        asked[0].user.strip_prefix(&ahead[0].user),
+        Some(" press next")
+    );
+    assert!(asked[0].grammar.as_ref().unwrap().contains("tap ::="));
+
+    // Cloud models have nothing to keep, so nothing is sent early.
+    PlannerState::new().read_ahead(&idle).await;
+    assert_eq!(model.ahead.lock().unwrap().len(), 1);
+}
+
+/// What was worked out while the user was speaking is used once they stop.
+#[tokio::test]
+async fn a_prepared_reply_saves_the_first_model_call() {
+    let phone = ScriptedPhone::new([("com.app/.Main", vec![node(1, "Button", "Next")])]);
+    let model = PhoneModel::default();
+    let mut state = on_phone();
+    let idle = Idle {
+        mode: AssistantMode::Act,
+        device: &phone,
+        model: &model,
+        size: (1080, 2400),
+    };
+    state.think_ahead(&idle, "press next").await;
+    assert!(
+        phone.executed.lock().unwrap().is_empty(),
+        "nothing is done yet"
+    );
+    let (outcome, _) = run_on(&phone, &model, &mut state, "Press next.").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert_eq!(model.asked.lock().unwrap().len(), 1, "asked only once");
+
+    // The user went on speaking: what was prepared must not be used.
+    state.think_ahead(&idle, "press next").await;
+    run_on(&phone, &model, &mut state, "press next and then go back").await;
+    let asked = model.asked.lock().unwrap();
+    assert_eq!(asked.len(), 3);
+    assert!(asked[2].user.ends_with("press next and then go back"));
+}

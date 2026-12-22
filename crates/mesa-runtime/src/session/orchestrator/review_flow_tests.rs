@@ -603,7 +603,6 @@ async fn stale_events_from_replaced_attempt_are_rejected_at_gen_event_entry() {
             generation_id: gen1,
             chat_session_id: "chat-t".to_owned(),
             source_label: "Orchestrator · Review".to_owned(),
-            stage_label: Some("Orchestrator · Review".to_owned()),
             reply: reply_tx,
         })
         .await;

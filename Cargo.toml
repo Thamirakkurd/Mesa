@@ -47,5 +47,10 @@ too_many_lines = "allow"
 lto = "thin"
 codegen-units = 1
 
+# The daemon crate is by far the largest. Splitting it lets every core compile
+# it, and thin LTO still optimises across the pieces at link time.
+[profile.release.package.mesa-runtime]
+codegen-units = 16
+
 [profile.release.package.mesa-ui]
 opt-level = "z"

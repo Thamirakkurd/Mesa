@@ -55,11 +55,11 @@ fn local_gguf_is_a_known_keyless_provider() {
 }
 
 #[test]
-fn local_model_presets_build_resolve_main_urls() {
+fn local_model_presets_build_download_urls() {
     for preset in super::LOCAL_MODEL_PRESETS {
         let url = preset.url();
         assert!(url.starts_with("https://huggingface.co/"), "{url}");
-        assert!(url.contains("/resolve/main/"), "{url}");
+        assert!(url.contains("/resolve/"), "{url}");
         assert!(url.ends_with(".gguf"), "{url}");
         assert!(preset.approx_size_mb > 0, "{}", preset.id);
     }

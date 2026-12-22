@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 
-use mesa_proto::{
-    UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftStatus, UiDraftViewport,
-};
+use mesa_proto::{UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport};
 
 const MAX_LOG_LINES: usize = 12;
 
@@ -73,13 +71,6 @@ impl UiDraftUiState {
     pub fn apply_revisions(&mut self, project_id: String, revisions: Vec<UiDraftRevision>) {
         self.revisions_by_project.insert(project_id, revisions);
     }
-
-    /// Return the active draft for `project_id`, if its status is not `Idle`.
-    pub fn active_for(&self, project_id: &str) -> Option<&UiDraftInfo> {
-        self.by_project
-            .get(project_id)
-            .filter(|d| d.status != UiDraftStatus::Idle)
-    }
 }
 
 #[cfg(test)]
@@ -107,7 +98,7 @@ mod tests {
             ..UiDraftInfo::default()
         };
         st.apply_state(info.clone());
-        assert_eq!(st.active_for("p1"), Some(&info));
+        assert_eq!(st.by_project.get("p1"), Some(&info));
         st.apply_progress(
             "p1".to_owned(),
             UiDraftStage::Building,

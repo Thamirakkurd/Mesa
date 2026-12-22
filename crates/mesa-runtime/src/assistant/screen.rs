@@ -93,6 +93,104 @@ impl ScreenInput {
         }
         colors(frame, false).await
     }
+
+    /// Observe the current screen with Set-of-Mark numbered bounding boxes
+    /// (~512px default overview) or a high-res zoom crop (`inspect X Y W H`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn observe_som(
+        &self,
+        frame: Option<ScreenFrame>,
+        elements: &[mesa_core::assistant::ElementNode],
+        screen_w: i32,
+        screen_h: i32,
+        zoom_crop: Option<(i32, i32, i32, i32)>,
+        task: &str,
+        cancel: &CancellationToken,
+    ) -> Observation {
+        let Some(mut frame) = frame else {
+            return Observation::default();
+        };
+        if !self.direct {
+            return self.observe(Some(frame), task, cancel).await;
+        }
+        if let Some((x, y, w, h)) = zoom_crop {
+            if let Some(crop) =
+                mesa_core::assistant::som::compute_zoom_crop(x, y, w, h, screen_w, screen_h)
+            {
+                let raw = frame.jpeg.clone();
+                let cropped = tokio::task::spawn_blocking(move || {
+                    super::som_render::crop_zoom_jpeg(
+                        &raw,
+                        crop,
+                        screen_w,
+                        screen_h,
+                        super::som_render::ZOOM_CROP_EDGE,
+                        84,
+                    )
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some((jpeg, width, height)) = cropped {
+                    frame.jpeg = jpeg;
+                    frame.width = width;
+                    frame.height = height;
+                    return Observation {
+                        frame: Some(frame),
+                        description: format!(
+                            "High-resolution zoom crop of region ({}, {}, {}x{}).",
+                            crop.0, crop.1, crop.2, crop.3
+                        ),
+                        reader_failed: false,
+                    };
+                }
+            }
+        }
+        let lower = task.to_ascii_lowercase();
+        let detailed = ["read", "text", "small", "detail", "number"]
+            .iter()
+            .any(|word| lower.contains(word));
+        let edge = match (self.local, detailed) {
+            (_, false) => super::som_render::SOM_OVERVIEW_EDGE,
+            (true, true) => 768,
+            (false, true) => 1024,
+        };
+        let boxes = mesa_core::assistant::som::build_som_boxes(
+            elements,
+            screen_w,
+            screen_h,
+            mesa_core::assistant::som::DEFAULT_MAX_SOM_BOXES,
+        );
+        if !boxes.is_empty() && screen_w > 0 && screen_h > 0 {
+            let raw = frame.jpeg.clone();
+            let annotated = tokio::task::spawn_blocking(move || {
+                super::som_render::annotate_som_jpeg(
+                    &raw,
+                    &boxes,
+                    screen_w,
+                    screen_h,
+                    edge,
+                    super::som_render::SOM_JPEG_QUALITY,
+                )
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some((jpeg, width, height)) = annotated {
+                frame.jpeg = jpeg;
+                frame.width = width;
+                frame.height = height;
+                return Observation {
+                    frame: Some(frame),
+                    ..Observation::default()
+                };
+            }
+        }
+        Observation {
+            frame: shrink(frame, edge).await,
+            ..Observation::default()
+        }
+    }
 }
 
 /// Thumbnailing runs off the session thread. Preserve the source aspect ratio

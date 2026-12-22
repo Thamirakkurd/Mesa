@@ -7,14 +7,9 @@
 use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use mesa_proto::{LocalModelInfo, LocalModelPreset, LOCAL_MODEL_PRESETS};
+use mesa_proto::{LocalModelInfo, LOCAL_MODEL_PRESETS};
 use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
-
-use super::MODELS_GUEST_DIR;
-
-/// Curated download presets, re-exported under the module-local name.
-pub const PRESETS: [LocalModelPreset; 5] = LOCAL_MODEL_PRESETS;
 
 /// SHA-256 of the two ggml-org/SmolVLM-500M-Instruct-GGUF Q8_0 files.
 fn model_digest(url: &str) -> Option<&'static str> {
@@ -24,18 +19,13 @@ fn model_digest(url: &str) -> Option<&'static str> {
     if url == mesa_proto::reader_url(true) {
         return Some("d1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150");
     }
-    PRESETS
+    LOCAL_MODEL_PRESETS
         .iter()
         .find(|preset| preset.url() == url)
         .map(|preset| preset.sha256)
 }
 
-/// Guest directory holding every imported/downloaded `.gguf` file.
-pub fn guest_model_path(file_name: &str) -> String {
-    format!("{MODELS_GUEST_DIR}/{file_name}")
-}
-
-/// Host directory mirroring guest [`MODELS_GUEST_DIR`] inside the rootfs.
+/// Host directory mirroring guest `/root/.mesa/models` inside the rootfs.
 ///
 /// PRoot maps the rootfs root onto guest `/`, so guest `/root/.mesa/models`
 /// is `<rootfs>/root/.mesa/models` on the host.
@@ -85,16 +75,6 @@ pub fn sanitize_model_name(name: &str) -> Option<String> {
 /// `https://huggingface.co/<repo>/resolve/<rev>/<file>.gguf`.
 pub fn valid_hf_model_url(url: &str) -> bool {
     hf_model_file(url).is_some()
-}
-
-/// Alias kept for call-site readability (`validate_*` reads as an action).
-pub fn validate_hf_model_url(url: &str) -> bool {
-    valid_hf_model_url(url)
-}
-
-/// Alias: true when `url` passes the strict Hugging Face model-URL rule.
-pub fn is_hf_model_url(url: &str) -> bool {
-    valid_hf_model_url(url)
 }
 
 /// Extract the `.gguf` file name from a valid HF resolve URL, else `None`.
@@ -320,17 +300,12 @@ pub fn part_path(models_dir: &Path, file_name: &str) -> PathBuf {
 mod tests {
     use super::{
         hf_model_file, range_header, resume_offset, sanitize_model_name, scan_models,
-        valid_hf_model_url, MODELS_GUEST_DIR,
+        valid_hf_model_url,
     };
     use std::path::Path;
 
     #[test]
     fn guest_model_paths_live_under_the_models_dir() {
-        assert_eq!(MODELS_GUEST_DIR, "/root/.mesa/models");
-        assert_eq!(
-            super::guest_model_path("a.gguf"),
-            "/root/.mesa/models/a.gguf"
-        );
         assert_eq!(
             super::models_host_dir(Path::new("/data/ubuntu")),
             Path::new("/data/ubuntu/root/.mesa/models")

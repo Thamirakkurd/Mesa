@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SO="${1:?usage: check-jni-symbols.sh SO [KT]}"
-LLVM_NM="${LLVM_NM:-${ANDROID_NDK_HOME:-}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm}"
+READELF="${READELF:-readelf}" # any readelf reads ARM64 symbols, no NDK needed
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KT="${2:-$ROOT/android/app/src/main/java/com/thamir/mesa/MesaNative.kt}"
@@ -12,10 +12,10 @@ CLASS="$(basename "$KT" .kt)"
 
 [[ -f "$SO" ]] || { echo "ERROR: missing shared object: $SO" >&2; exit 1; }
 [[ -f "$KT" ]] || { echo "ERROR: missing Kotlin facade: $KT" >&2; exit 1; }
-[[ -x "$LLVM_NM" ]] || { echo "ERROR: llvm-nm not found: $LLVM_NM" >&2; exit 1; }
+command -v "$READELF" >/dev/null || { echo "ERROR: readelf not found: $READELF" >&2; exit 1; }
 
-if ! symbols="$("$LLVM_NM" -D --defined-only "$SO")"; then
-    echo "ERROR: llvm-nm failed on $SO" >&2
+if ! symbols="$("$READELF" --dyn-syms -W "$SO" | awk '$7 != "UND" { print $8 }')"; then
+    echo "ERROR: readelf failed on $SO" >&2
     exit 1
 fi
 # Every `external fun` is checked, including `nativePilotAction` (pilot

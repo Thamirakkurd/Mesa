@@ -134,6 +134,29 @@ pub fn looks_like_url(target: &str) -> bool {
     target.starts_with("http://") || target.starts_with("https://")
 }
 
+/// Whether `target` is a web address without `https://`, such as `bbc.com/sport`.
+/// Package ids are written the other way round, as in `com.bbc.sport`.
+pub fn looks_like_site(target: &str) -> bool {
+    const ENDINGS: [&str; 24] = [
+        "com", "org", "net", "io", "ai", "app", "dev", "co", "tv", "me", "gov", "edu", "info",
+        "iq", "krd", "uk", "us", "de", "fr", "nl", "se", "eu", "tr", "ir",
+    ];
+    let host = target.split(['/', '?']).next().unwrap_or_default();
+    let host = host.to_ascii_lowercase();
+    let fits = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    let Some((name, ending)) = host.rsplit_once('.') else {
+        return false;
+    };
+    let reversed = ["com.", "org.", "net.", "io."]
+        .iter()
+        .any(|start| host.starts_with(start));
+    !name.is_empty()
+        && ENDINGS.contains(&ending)
+        && !reversed
+        && host.chars().all(fits)
+        && !target.contains(char::is_whitespace)
+}
+
 /// Best installed package matching a friendly app name.
 ///
 /// Tries the whole name, then each word of it, as a case-insensitive
@@ -179,14 +202,40 @@ fn package_segments(package: &str) -> impl Iterator<Item = &str> {
     package.split('.').filter(|segment| !segment.is_empty())
 }
 
-/// `am start -a android.intent.action.VIEW -d <url>` for a web link.
-pub fn view_url_command(url: &str) -> Result<String, String> {
-    if !looks_like_url(url) {
-        return Err(format!("not a web URL: {url}"));
+/// As [`intent_command`], optionally targeting an off-screen VirtualDisplay.
+pub fn intent_command_on_display(
+    action: &str,
+    data: Option<&str>,
+    display_id: Option<u32>,
+) -> String {
+    let display = display_id
+        .filter(|id| *id > 0)
+        .map(|id| format!(" --display {id}"))
+        .unwrap_or_default();
+    // Settings would come back on whatever page was left open.
+    let fresh = if action.starts_with("android.settings.") {
+        " --activity-clear-task"
+    } else {
+        ""
+    };
+    match data.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(uri) => format!(
+            "am start{display}{fresh} -a {action} -d {}",
+            shell_quote(uri)
+        ),
+        None => format!("am start{display}{fresh} -a {action}"),
+    }
+}
+
+/// Launch a package's launcher activity on a specific VirtualDisplay (`--display <id>`).
+pub fn launch_app_on_display_command(package: &str, display_id: u32) -> Result<String, String> {
+    let pkg = require_package(package)?;
+    if display_id == 0 {
+        return launch_app_command(pkg, None, None);
     }
     Ok(format!(
-        "am start -a android.intent.action.VIEW -d {}",
-        shell_quote(url.trim())
+        "am start --display {display_id} -a android.intent.action.MAIN \
+         -c android.intent.category.LAUNCHER -p {pkg}"
     ))
 }
 
@@ -465,8 +514,7 @@ pub fn launch_app_command(
 /// `settings get system accelerometer_rotation; settings get system user_rotation`.
 pub const ROTATION_GET_COMMAND: &str =
     "settings get system accelerometer_rotation; settings get system user_rotation";
-/// `settings put system accelerometer_rotation N; settings put system user_rotation N` (value from a `<0|1>:<rotation>` snapshot).
-pub const ROTATION_PUT_PREFIX: &str = "settings put system accelerometer_rotation ";
+
 /// Parse `<accel>\n<rotation>` lines (`0|1` then `0..3`) from [`ROTATION_GET_COMMAND`].
 pub fn parse_rotation_snapshot(output: &str) -> Option<(u8, u8)> {
     let mut values = output
@@ -675,430 +723,5 @@ pub fn log_output(output: &RishOutput) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
-        force_stop_command, install_apk_stdin_command, install_apk_stdin_command_at,
-        install_staged_command, install_staging_path, is_update_incompatible, known_app_package,
-        launch_app_command, log_output, looks_like_package, looks_like_url, parse_dumpsys_version,
-        parse_incompatible_package, parse_installed_package, parse_packages, parse_pids,
-        parse_resumed_activity, pidof_command, resolve_open_target, return_to_mesa_command,
-        return_to_mesa_component, uninstall_command, valid_package, validate_apk_path,
-        view_url_command, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
-    };
-    use crate::pilot::rish::RishOutput;
-    use crate::util::shell::shell_quote;
-
-    #[test]
-    fn install_requires_an_apk_file_and_streams_over_stdin() {
-        assert_eq!(
-            validate_apk_path("/workspace/app-release.apk"),
-            Ok("/workspace/app-release.apk")
-        );
-        assert!(validate_apk_path("/tmp/app.zip").is_err());
-        assert!(validate_apk_path("  ").is_err());
-        assert!(validate_apk_path("/tmp/x.apk\nrm -rf /").is_err());
-        // Exact stdin install command: bytes land on the shell-owned staging
-        // path, never on an app-private path handed to `pm`.
-        let staging = install_staging_path();
-        assert_eq!(
-            install_apk_stdin_command_at(&staging),
-            format!(
-                "umask 077; cat > {staging} && pm install -r -t {staging}; \
-                 rc=$?; rm -f {staging}; exit $rc"
-            )
-        );
-        // Each install gets its own random staging path.
-        let command = install_apk_stdin_command();
-        let own = command
-            .strip_prefix("umask 077; cat > ")
-            .and_then(|rest| rest.split(' ').next())
-            .expect("staging path");
-        assert_ne!(own, staging);
-        assert_eq!(command, install_apk_stdin_command_at(own));
-        // The persistent runner's staged variant installs the already
-        // uploaded file at the same staging path and always removes it.
-        assert_eq!(
-            install_staged_command(&staging),
-            format!("pm install -r -t {staging}; rc=$?; rm -f {staging}; exit $rc")
-        );
-        assert_eq!(
-            dumpsys_package_command("com.thamir.mesa.dev").expect("dumpsys command"),
-            "dumpsys package 'com.thamir.mesa.dev' | grep -E \"versionName|versionCode\""
-        );
-        assert!(dumpsys_package_command("bad package").is_err());
-    }
-
-    #[test]
-    fn dumpsys_version_and_installed_package_parse() {
-        let text = "versionCode=42 minSdk=24 targetSdk=35\nversionName=1.2.3\n";
-        assert_eq!(
-            parse_dumpsys_version(text),
-            Some(("1.2.3".to_owned(), "42".to_owned()))
-        );
-        assert_eq!(parse_dumpsys_version("versionName=1.2.3\n"), None);
-        assert_eq!(parse_dumpsys_version(""), None);
-
-        assert_eq!(
-            parse_installed_package("Success\npackage:com.thamir.mesa.dev\n", None),
-            Some("com.thamir.mesa.dev".to_owned())
-        );
-        assert_eq!(
-            parse_installed_package("Success", Some("com.example.app")),
-            Some("com.example.app".to_owned())
-        );
-        assert_eq!(parse_installed_package("Success", Some("bad pkg")), None);
-        assert_eq!(parse_installed_package("Success", None), None);
-    }
-
-    #[test]
-    fn resumed_activity_and_return_to_mesa_parse() {
-        let top = "topResumedActivity=ActivityRecord{9f2c u0 \
-                   com.example.app/.MainActivity t42}\n";
-        assert_eq!(
-            parse_resumed_activity(top),
-            Some("com.example.app/.MainActivity".to_owned())
-        );
-        let resumed = "mResumedActivity: ActivityRecord{9f2c u0 \
-                       com.thamir.mesa.dev/com.thamir.mesa.MainActivity t42}\n";
-        assert_eq!(
-            parse_resumed_activity(resumed),
-            Some("com.thamir.mesa.dev/com.thamir.mesa.MainActivity".to_owned())
-        );
-        assert_eq!(parse_resumed_activity("nothing here"), None);
-        assert!(CURRENT_ACTIVITY_COMMAND.contains("dumpsys activity activities"));
-        assert!(CURRENT_ACTIVITY_COMMAND.contains("mResumedActivity|topResumedActivity"));
-
-        // The dev flavor keeps its own application id but the fully
-        // qualified release activity class.
-        assert_eq!(
-            return_to_mesa_component("com.thamir.mesa.dev"),
-            "com.thamir.mesa.dev/com.thamir.mesa.MainActivity"
-        );
-        assert_eq!(
-            return_to_mesa_command("com.thamir.mesa.dev"),
-            "am start -n com.thamir.mesa.dev/com.thamir.mesa.MainActivity \
-             --activity-reorder-to-front"
-        );
-        assert_eq!(
-            return_to_mesa_command("com.thamir.mesa"),
-            "am start -n com.thamir.mesa/com.thamir.mesa.MainActivity \
-             --activity-reorder-to-front"
-        );
-    }
-
-    #[test]
-    fn launch_start_and_monkey_commands() {
-        assert_eq!(
-            launch_app_command("com.thamir.mesa.dev", Some(".MainActivity"), Some(2)),
-            Ok("am start -W --display 2 -n 'com.thamir.mesa.dev/.MainActivity'".to_owned())
-        );
-        // No activity: resolve the launcher activity on-device, start it
-        // with `am start -W` (honouring the display) and only fall back to
-        // `monkey` when nothing resolves.
-        let resolved = "c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
-             -c android.intent.category.LAUNCHER 'com.thamir.mesa' 2>/dev/null | tail -n 1); \
-             case \"$c\" in */*) am start -W --display 1 -n \"$c\";; \
-             *) monkey -p 'com.thamir.mesa' -c android.intent.category.LAUNCHER 1;; esac";
-        assert_eq!(
-            launch_app_command("com.thamir.mesa", None, Some(1)),
-            Ok(resolved.to_owned())
-        );
-        assert_eq!(
-            force_stop_command("com.thamir.mesa.dev"),
-            Ok("am force-stop 'com.thamir.mesa.dev'".to_owned())
-        );
-        assert!(launch_app_command("bad package", None, None).is_err());
-        assert!(launch_app_command("com.thamir.mesa", Some(".Main; rm"), None).is_err());
-    }
-
-    #[test]
-    fn package_listing_filters_in_rust() {
-        let output = "package:com.thamir.mesa\npackage:com.thamir.mesa.dev\n\
-                      package:com.android.settings\npackage:com.thamir.mesa\n";
-        assert_eq!(
-            parse_packages(output, None),
-            vec![
-                "com.android.settings".to_owned(),
-                "com.thamir.mesa".to_owned(),
-                "com.thamir.mesa.dev".to_owned(),
-            ]
-        );
-        assert_eq!(
-            parse_packages(output, Some("MESA")),
-            vec![
-                "com.thamir.mesa".to_owned(),
-                "com.thamir.mesa.dev".to_owned(),
-            ]
-        );
-        assert_eq!(
-            parse_packages(output, Some("nothing")),
-            Vec::<String>::new()
-        );
-        assert!(valid_package("com.thamir.mesa.dev"));
-        assert!(!valid_package("com.thamir.mesa;id"));
-    }
-
-    #[test]
-    fn incompatible_detection_and_package_parsing() {
-        let failure = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package \
-                       com.bim.kmlgenerator signatures do not match previously \
-                       installed version; ignoring!]";
-        assert!(is_update_incompatible(failure));
-        assert!(!is_update_incompatible("Success"));
-        assert!(!is_update_incompatible(""));
-        assert_eq!(
-            parse_incompatible_package(failure),
-            Some("com.bim.kmlgenerator".to_owned())
-        );
-        assert_eq!(
-            parse_incompatible_package(
-                "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package \
-                 com.example.app has a different signature"
-            ),
-            Some("com.example.app".to_owned())
-        );
-        assert_eq!(parse_incompatible_package("INSTALL_FAILED_OTHER"), None);
-        assert_eq!(parse_incompatible_package(""), None);
-    }
-
-    #[test]
-    fn uninstall_command_validates_and_refuses_protected_packages() {
-        let expected = format!("pm {} {}", "uninstall", shell_quote("com.bim.kmlgenerator"));
-        assert_eq!(
-            uninstall_command("com.bim.kmlgenerator"),
-            Ok(expected.clone())
-        );
-        assert_eq!(uninstall_command("  com.bim.kmlgenerator  "), Ok(expected));
-        for pkg in [
-            "com.thamir.mesa",
-            "com.thamir.mesa.dev",
-            "moe.shizuku.privileged.api",
-            "xyz.shevery.manager",
-            "com.android.settings",
-            "android",
-        ] {
-            let err = uninstall_command(pkg).expect_err("protected package refused");
-            assert!(
-                err.starts_with(&format!("refused: {pkg} is protected (")),
-                "{pkg}: {err}"
-            );
-        }
-        assert!(uninstall_command("bad package").is_err());
-        assert!(uninstall_command("com.example.app; rm -rf /").is_err());
-        assert!(uninstall_command("").is_err());
-    }
-
-    #[test]
-    fn watch_logs_resolves_pids_in_rust_then_reads_each_pid() {
-        assert_eq!(
-            pidof_command("com.thamir.mesa.dev"),
-            Ok("pidof 'com.thamir.mesa.dev'".to_owned())
-        );
-        assert!(pidof_command("bad package").is_err());
-        assert_eq!(parse_pids("1234\n"), vec![1234]);
-        assert_eq!(parse_pids("1234 5678\n"), vec![1234, 5678]);
-        assert_eq!(parse_pids(""), Vec::<u32>::new());
-        assert_eq!(parse_pids("nope 42 x\n"), vec![42]);
-
-        // One pid: direct `--pid` read plus the crash buffer, no shell
-        // command substitution and no suppressed stderr.
-        let single = watch_logs_command("com.thamir.mesa.dev", &[1234], 500);
-        assert_eq!(
-            single,
-            "logcat -d -t 500 --pid=1234; logcat -b crash -d -t 500"
-        );
-        assert!(!single.contains("$("));
-        assert!(!single.contains("2>/dev/null"));
-
-        // Several pids: one read per pid, each under its own header.
-        let multi = watch_logs_command("com.thamir.mesa.dev", &[1234, 5678], 500);
-        assert_eq!(
-            multi,
-            "echo '--- pid 1234 ---'; logcat -d -t 500 --pid=1234; \
-             echo '--- pid 5678 ---'; logcat -d -t 500 --pid=5678; \
-             logcat -b crash -d -t 500"
-        );
-
-        // Zero pids (already crashed/exited): crash buffer plus the main
-        // buffer filtered by package name, under a not-running header.
-        let none = watch_logs_command("com.thamir.mesa.dev", &[], 500);
-        assert_eq!(
-            none,
-            "echo '--- com.thamir.mesa.dev is not running (no pid found) ---'; \
-             logcat -b crash -d -t 500; \
-             logcat -d -t 500 | grep -F 'com.thamir.mesa.dev'"
-        );
-        assert!(!none.contains("2>/dev/null"));
-
-        assert_eq!(crash_only_command(99_999), "logcat -b crash -d -t 2000");
-        assert_eq!(crash_only_command(0), "logcat -b crash -d -t 1");
-        assert_eq!(
-            watch_logs_command("com.thamir.mesa", &[7], 99_999),
-            "logcat -d -t 2000 --pid=7; logcat -b crash -d -t 2000"
-        );
-    }
-
-    #[test]
-    fn logs_are_bounded_and_keep_the_newest_tail() {
-        let huge = "x".repeat(MAX_LOG_BYTES + 100);
-        let text = bounded_log(&huge, MAX_LOG_BYTES);
-        assert_eq!(text.len(), MAX_LOG_BYTES);
-        // A multi-byte boundary is never split.
-        let unicode = "ڕ".repeat(MAX_LOG_BYTES);
-        let bounded = bounded_log(&unicode, 1000);
-        assert!(bounded.len() <= 1000);
-        assert!(bounded.chars().all(|ch| ch == 'ڕ'));
-
-        let empty = RishOutput {
-            code: 0,
-            stdout: Vec::new(),
-            stderr: String::new(),
-        };
-        assert!(log_output(&empty).contains("no output"));
-        let visible = RishOutput {
-            code: 0,
-            stdout: b"FATAL EXCEPTION: main\n".to_vec(),
-            stderr: "W WebView: console error".to_owned(),
-        };
-        assert!(log_output(&visible).contains("FATAL EXCEPTION"));
-        assert!(log_output(&visible).contains("WebView"));
-    }
-
-    #[test]
-    fn watch_logs_output_keeps_head_and_tail_within_the_bound() {
-        let body: String = (0..5000)
-            .map(|index| format!("log line {index}\n"))
-            .collect();
-        let output = RishOutput {
-            code: 0,
-            stdout: body.into_bytes(),
-            stderr: String::new(),
-        };
-        let text = log_output(&output);
-        assert!(text.len() <= MAX_LOG_BYTES, "len {}", text.len());
-        assert!(text.starts_with("log line 0\n"), "{:.40}", text);
-        assert!(
-            text.ends_with("log line 4999"),
-            "{:.60}",
-            &text[text.len().saturating_sub(60)..]
-        );
-        assert!(text.contains("5000 lines total"), "{:.200}", text);
-    }
-
-    #[test]
-    fn friendly_names_map_to_real_packages() {
-        assert_eq!(
-            known_app_package("YouTube"),
-            Some("com.google.android.youtube")
-        );
-        assert_eq!(
-            known_app_package("  settings "),
-            Some("com.android.settings")
-        );
-        assert_eq!(known_app_package("Play Store"), Some("com.android.vending"));
-        assert_eq!(known_app_package("WhatsApp"), Some("com.whatsapp"));
-        assert_eq!(known_app_package("Zzz"), None);
-        assert!(!looks_like_package("YouTube"));
-        assert!(looks_like_package("com.google.android.youtube"));
-        assert!(looks_like_url("https://youtube.com"));
-        assert!(!looks_like_url("youtube.com"));
-    }
-
-    #[test]
-    fn open_target_resolves_labels_not_substrings() {
-        let installed = vec![
-            "com.facebook.katana".to_owned(),
-            "com.facebook.orca".to_owned(),
-            "com.twitter.android".to_owned(),
-            "com.zhiliaoapp.musically".to_owned(),
-            "com.google.android.youtube".to_owned(),
-        ];
-        // "Facebook" must never fall through to Messenger.
-        assert_eq!(
-            resolve_open_target("Facebook", &installed).as_deref(),
-            Ok("com.facebook.katana")
-        );
-        assert_eq!(
-            resolve_open_target("Messenger", &installed).as_deref(),
-            Ok("com.facebook.orca")
-        );
-        assert_eq!(
-            resolve_open_target("X", &installed).as_deref(),
-            Ok("com.twitter.android")
-        );
-        assert_eq!(
-            resolve_open_target("TikTok", &installed).as_deref(),
-            Ok("com.zhiliaoapp.musically")
-        );
-        assert_eq!(
-            resolve_open_target("YouTube", &installed).as_deref(),
-            Ok("com.google.android.youtube")
-        );
-        // A package id that is not installed is an error, not a guess.
-        assert_eq!(
-            resolve_open_target("com.facebook.katana", &[]),
-            Err("App 'com.facebook.katana' is not installed.".to_owned())
-        );
-    }
-
-    #[test]
-    fn open_target_reports_uninstalled_apps() {
-        let installed = vec!["com.android.settings".to_owned()];
-        assert_eq!(
-            resolve_open_target("YouTube", &installed),
-            Err("App 'YouTube' is not installed.".to_owned())
-        );
-        assert_eq!(
-            resolve_open_target("TikTok", &installed),
-            Err("App 'TikTok' is not installed.".to_owned())
-        );
-        assert_eq!(
-            resolve_open_target("Zzz", &installed),
-            Err("App 'Zzz' is not installed.".to_owned())
-        );
-        assert_eq!(
-            resolve_open_target("  ", &installed),
-            Err("open: empty target".to_owned())
-        );
-    }
-
-    #[test]
-    fn tiktok_prefers_the_first_installed_alias() {
-        let installed = vec!["com.ss.android.ugc.trill".to_owned()];
-        assert_eq!(
-            resolve_open_target("TikTok", &installed).as_deref(),
-            Ok("com.ss.android.ugc.trill")
-        );
-    }
-
-    #[test]
-    fn best_package_match_prefers_the_shortest_hit() {
-        let installed = vec![
-            "com.spotify.music".to_owned(),
-            "com.spotify.music.widget".to_owned(),
-            "com.android.settings".to_owned(),
-        ];
-        assert_eq!(
-            best_package_match(&installed, "Spotify").as_deref(),
-            Some("com.spotify.music")
-        );
-        assert_eq!(
-            best_package_match(&installed, "Settings").as_deref(),
-            Some("com.android.settings")
-        );
-        assert_eq!(best_package_match(&installed, "Nope"), None);
-    }
-
-    #[test]
-    fn view_url_command_quotes_the_url() {
-        assert_eq!(
-            view_url_command("https://example.com/a b").expect("url"),
-            format!(
-                "am start -a android.intent.action.VIEW -d {}",
-                shell_quote("https://example.com/a b")
-            )
-        );
-        assert!(view_url_command("YouTube").is_err());
-    }
-}
+#[path = "apps_tests.rs"]
+mod tests;

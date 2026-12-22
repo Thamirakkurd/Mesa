@@ -201,7 +201,7 @@ fn sample_snapshot() -> AppSnapshot {
             label: "Watching the screen".to_owned(),
             mode: AssistantMode::Act,
             backend: AssistantBackendKind::GeminiLiveDuplex1,
-            error: String::new(),
+            ..AssistantStatus::default()
         },
         assistant_settings: AssistantSettings {
             mode: AssistantMode::Act,
@@ -217,6 +217,9 @@ fn sample_snapshot() -> AppSnapshot {
             screen_model: "reader.gguf".to_owned(),
             screen_projector: "mmproj-reader.gguf".to_owned(),
             describe_only: true,
+            show_numbers: false,
+            background_display: false,
+            action_memory_enabled: true,
         },
         is_dev_flavor: false,
         mcp_servers: sample_mcp_servers(),

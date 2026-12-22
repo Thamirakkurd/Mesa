@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -28,7 +27,8 @@ object AssistantAudioShim {
     private const val SAMPLE_RATE = 16000
     private const val OUT_RATE = 24000
     private const val CHUNK_MS = 20
-    private const val MAX_PLAYBACK_QUEUE = 64
+    /** Services send a whole answer at once, far faster than it plays. */
+    private const val MAX_PLAYBACK_QUEUE = 4096
 
     private val capturing = AtomicBoolean(false)
     private val playing = AtomicBoolean(false)
@@ -40,9 +40,6 @@ object AssistantAudioShim {
     @Volatile private var track: AudioTrack? = null
     @Volatile private var echoCanceler: AcousticEchoCanceler? = null
     private var playbackQueue: LinkedBlockingQueue<ByteArray>? = null
-
-    /** True while the microphone is open. */
-    fun isCapturing(): Boolean = capturing.get()
 
     private fun openRecorder(duplex: Boolean, bufferBytes: Int): AudioRecord? {
         // Planner speech recognition needs full-gain VOICE_RECOGNITION audio
@@ -266,14 +263,11 @@ object AssistantAudioShim {
         playbackThread = thread
     }
 
-    /** Queue model speech (24 kHz PCM16) for playback. */
+    /** Queue model speech (24 kHz PCM16). It also plays while the microphone is off. */
     fun enqueueAudio(pcm24k: ByteArray) {
+        startPlayback()
         val queue = playbackQueue ?: return
-        // Dropping the oldest keeps latency bounded on a slow device.
-        if (!queue.offer(pcm24k)) {
-            queue.poll()
-            queue.offer(pcm24k)
-        }
+        if (!queue.offer(pcm24k)) Log.w(TAG, "speech dropped: the queue is full")
     }
 
     /** Barge-in: drop everything queued and everything already buffered. */
@@ -313,9 +307,6 @@ object AssistantAudioShim {
         }
         track = null
     }
-
-    /** The audio mode needed for low-latency two-way voice. */
-    fun audioMode(): Int = AudioManager.MODE_IN_COMMUNICATION
 
     /** Compute normalized RMS amplitude (`0f..1f`) from little-endian PCM16. */
     private fun computeRmsLevel(buf: ByteArray, length: Int): Float {

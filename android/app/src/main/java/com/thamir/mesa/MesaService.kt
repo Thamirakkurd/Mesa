@@ -83,6 +83,7 @@ class MesaService : Service() {
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
         running = true
+        MesaAccessibilityService.reportState()
         // Keys are decrypted by AndroidKeyStore on the host and loaded into the
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.
         // Decryption can block for hundreds of ms (secure-element round-trip),
@@ -149,6 +150,7 @@ class MesaService : Service() {
             // JNI call itself is a non-blocking actor hop.
             ACTION_PILOT_STOP -> MesaNative.nativePilotAction("stop")
             ACTION_PILOT_BACK -> MesaNative.nativePilotAction("back_to_mesa")
+            ApprovalNotice.ACTION_ANSWER -> ApprovalNotice.answered(this, intent)
         }
         return START_NOT_STICKY
     }
@@ -256,24 +258,8 @@ class MesaService : Service() {
                 val packageName = HostStatusProbe.resolveLauncherPackage(this, label)
                 MesaNative.nativePilotAction("resolve_app_reply\t$key\t$packageName")
             }
-            // Instant UI hierarchy snapshot via MesaAccessibilityService (when
-            // enabled by the user). Avoids `uiautomator dump` stalls on YouTube.
-            "a11y_snapshot" -> run {
-                val reqId = payload
-                Thread({
-                    val service = MesaAccessibilityService.instance
-                    val snap = try {
-                        service?.dumpSnapshot()
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    if (snap != null) {
-                        MesaNative.nativePilotAction("a11y_reply\t$reqId\t1\t${snap.first}\n${snap.second}")
-                    } else {
-                        MesaNative.nativePilotAction("a11y_reply\t$reqId\t0\t")
-                    }
-                }, "mesa-a11y-dump").apply { isDaemon = true }.start()
-            }
+            // One command for the accessibility service, which stands in for Shizuku.
+            "a11y" -> MesaAccessibilityService.submit(payload)
             "open_a11y_settings" -> run {
                 val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -320,8 +306,11 @@ class MesaService : Service() {
             // so these come from the same channel the overlays use.
             "assistant_dock_show" -> AssistantDockOverlay.get(this).show()
             "assistant_dock_hide" -> AssistantDockOverlay.get(this).hide()
+            "assistant_dock_sheet" -> AssistantDockOverlay.get(this).setSheetOpen(payload == "1")
             "assistant_confirm" -> {
-                AssistantDockOverlay.get(this).applyConfirm(payload)
+                val dock = AssistantDockOverlay.get(this)
+                dock.applyConfirm(payload)
+                ApprovalNotice.apply(this, payload, dock.isMesaInFront())
                 sink?.onHostRequest(kind, payload)
             }
             "assistant_status" -> {

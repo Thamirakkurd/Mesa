@@ -45,24 +45,6 @@ impl SessionAllowlist {
             self.rules.push(rule);
         }
     }
-
-    /// Drop every rule (chat-header "Reset session approvals").
-    #[allow(dead_code)]
-    pub fn clear(&mut self) {
-        self.rules.clear();
-    }
-
-    /// Rule count, for tests.
-    #[allow(dead_code)]
-    pub fn len(&self) -> usize {
-        self.rules.len()
-    }
-
-    /// Whether no rule is stored yet.
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
-    }
 }
 
 /// The rule "Allow for session" on `prompt` would store, or `None` when a
@@ -476,17 +458,6 @@ mod tests {
         first.remember(SessionRule::BashPrefix("git".to_owned()));
         assert!(first.allows(&prompt("Bash", "git status")));
         assert!(!second.allows(&prompt("Bash", "git status")));
-    }
-
-    #[test]
-    fn clear_drops_every_rule() {
-        let mut allow = SessionAllowlist::default();
-        allow.remember(SessionRule::Tool("Edit".to_owned()));
-        allow.remember(SessionRule::Tool("Edit".to_owned()));
-        assert_eq!(allow.len(), 1);
-        allow.clear();
-        assert!(allow.is_empty());
-        assert!(!allow.allows(&prompt("Edit", "a.rs")));
     }
 
     #[test]

@@ -168,8 +168,9 @@ impl Session {
             AuxEvent::VoiceTranscribed(result) => {
                 self.on_voice_transcribed(result).await;
             }
-            AuxEvent::LocalLlmUpdated(status) => {
-                self.on_local_llm_updated(status).await;
+            AuxEvent::LocalSpeedTest(event) => self.on_local_speed_test(event).await,
+            AuxEvent::LocalLlmUpdated { progress, message } => {
+                self.on_local_llm_updated(progress, message).await;
             }
             AuxEvent::LocalLlmProgress { done, total } => {
                 self.on_local_llm_progress(done, total).await;

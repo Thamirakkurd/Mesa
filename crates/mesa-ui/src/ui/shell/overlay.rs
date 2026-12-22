@@ -6,7 +6,6 @@
 
 /// Mutually exclusive overlay surfaces; `None` shows the plain app shell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)]
 pub enum Overlay {
     None,
     ModelPicker,

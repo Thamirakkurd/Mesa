@@ -159,11 +159,6 @@ pub fn builtin_pilot_workflow() -> BuiltinSkill {
     }
 }
 
-/// Every built-in skill (currently just the pilot workflow).
-pub fn builtin_skills() -> Vec<BuiltinSkill> {
-    vec![builtin_pilot_workflow()]
-}
-
 /// One `- \`tool\` — description` line per registered pilot tool.
 fn pilot_tool_list() -> String {
     let mut lines: Vec<String> = builtin_tool_specs()
@@ -214,8 +209,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        builtin_pilot_workflow, builtin_skills, catalog_detail, catalog_entries, CatalogEntry,
-        BUILTIN_PILOT_SLUG,
+        builtin_pilot_workflow, catalog_detail, catalog_entries, CatalogEntry, BUILTIN_PILOT_SLUG,
     };
     use crate::pilot::ci_tools::PILOT_CONTRACT;
     use crate::skills::frontmatter::{parse_skill_md, valid_slug};
@@ -259,9 +253,6 @@ mod tests {
         ] {
             assert!(parsed.body.contains(tool), "tool list mentions {tool}");
         }
-        let all = builtin_skills();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0], skill);
     }
 
     #[test]

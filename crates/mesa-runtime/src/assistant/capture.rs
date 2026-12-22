@@ -4,7 +4,7 @@
 //! loopback port. Fallback: the existing Shizuku screenshot path. External
 //! MediaProjection frames can also be pushed in directly.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_POLL: Duration = Duration::from_secs(1);
 /// Faster poll right after an action.
 const BURST_POLL: Duration = Duration::from_millis(500);
+/// How often to look at a screen that reports no change.
+const UNREPORTED_CHANGE_LOOK: Duration = Duration::from_millis(1_900);
 const BURST_WINDOW: Duration = Duration::from_secs(2);
 /// Do not poll Shizuku while MediaProjection is delivering frames.
 const EXTERNAL_FRESH: Duration = Duration::from_secs(3);
@@ -38,29 +40,6 @@ const EXTERNAL_FRESH: Duration = Duration::from_secs(3);
 /// The Shizuku loop reads it to stand down while MediaProjection is flowing;
 /// `0` means "nothing has ever arrived".
 static LAST_EXTERNAL_MS: AtomicU64 = AtomicU64::new(0);
-
-/// Active planner turn count: pauses background capture polling so it never
-/// fights `PilotService::rish_lock` during a live observe/act turn.
-static ACTIVE_TURNS: AtomicUsize = AtomicUsize::new(0);
-
-/// RAII guard that pauses `spawn_shizuku_capture_loop` while held.
-pub struct TurnCaptureGuard;
-
-impl Drop for TurnCaptureGuard {
-    fn drop(&mut self) {
-        ACTIVE_TURNS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Pause background Shizuku capture polling until the returned guard drops.
-pub fn pause_background_capture() -> TurnCaptureGuard {
-    ACTIVE_TURNS.fetch_add(1, Ordering::AcqRel);
-    TurnCaptureGuard
-}
-
-fn capture_paused() -> bool {
-    ACTIVE_TURNS.load(Ordering::Acquire) > 0
-}
 
 /// Record that an external (MediaProjection) frame just arrived.
 pub fn note_external_frame() {
@@ -125,14 +104,6 @@ pub fn png_to_jpeg_with_thumb(png: &[u8]) -> Result<(Vec<u8>, u32, u32, Vec<u8>)
         .encode_image(&rgb)
         .map_err(|err| format!("cannot encode frame JPEG: {err}"))?;
     Ok((jpeg, out_w, out_h, thumb))
-}
-
-/// Decode a PNG screencap and re-encode it as a model-sized JPEG.
-///
-/// Pure CPU work: run it inside `spawn_blocking`.
-pub fn png_to_jpeg(png: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
-    let (jpeg, w, h, _) = png_to_jpeg_with_thumb(png)?;
-    Ok((jpeg, w, h))
 }
 
 /// Pull one raw screencap over an authenticated loopback socket.
@@ -238,7 +209,7 @@ async fn capture_frame_with_thumb(
         .map_err(|err| format!("capture task failed: {err}"))?
 }
 
-/// Push a frame from an external source (MediaProjection).
+/// Push a frame that arrived as a JPEG, unless it looks like the last one.
 pub async fn push_external_frame(
     ring: &FrameRing,
     jpeg: Vec<u8>,
@@ -246,14 +217,29 @@ pub async fn push_external_frame(
     height: u32,
     activity: String,
 ) -> Option<super::frame_ring::ScreenFrame> {
-    let thumb = tokio::task::spawn_blocking({
-        let jpeg = jpeg.clone();
-        move || FrameRing::compute_thumb_96x60(&jpeg)
+    let (jpeg, thumb) = with_thumb(jpeg).await?;
+    ring.push_with_thumb(jpeg, width, height, thumb, activity)
+}
+
+/// Push a JPEG that was asked for, also when it looks like the last one.
+pub async fn push_current_frame(
+    ring: &FrameRing,
+    jpeg: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Option<super::frame_ring::ScreenFrame> {
+    let (jpeg, thumb) = with_thumb(jpeg).await?;
+    ring.push_current(jpeg, width, height, thumb, String::new())
+}
+
+/// Make the small picture used to compare frames, off the async threads.
+async fn with_thumb(jpeg: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> {
+    tokio::task::spawn_blocking(move || {
+        let thumb = FrameRing::compute_thumb_96x60(&jpeg).ok()?;
+        Some((jpeg, thumb))
     })
     .await
     .ok()?
-    .ok()?;
-    ring.push_with_thumb(jpeg, width, height, thumb, activity)
 }
 
 /// Epoch-millisecond stamp of the last acting command (drives the burst poll).
@@ -295,15 +281,11 @@ pub fn spawn_shizuku_capture_loop(
     // when the assistant token is not the one being cancelled.
     let stop_epoch = pilot.stop_epoch();
     tokio::spawn(async move {
+        let mut last_mark = None;
+        let mut last_look = std::time::Instant::now();
         while !cancel.is_cancelled() && pilot.stop_epoch() == stop_epoch {
             if FrameRing::is_held(&ring).is_some() {
                 if !sleep_unless_cancelled(IDLE_POLL, &cancel).await {
-                    break;
-                }
-                continue;
-            }
-            if capture_paused() {
-                if !sleep_unless_cancelled(Duration::from_millis(120), &cancel).await {
                     break;
                 }
                 continue;
@@ -317,21 +299,61 @@ pub fn spawn_shizuku_capture_loop(
                 }
                 continue;
             }
-            let result = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                result = capture_frame_fast(&pilot) => result,
-            };
-            match result {
-                Ok((jpeg, width, height, thumb)) => {
-                    let current = activity
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .clone();
-                    ring.push_with_thumb(jpeg, width, height, thumb, current);
+            // A direct screenshot, and only when something moved. Videos and games change
+            // without telling anyone, so there is also one every now and then.
+            let mut handled = false;
+            if let Some(hands) = pilot.hands() {
+                let mark = hands.changes().mark();
+                if last_mark == Some(mark) && last_look.elapsed() < UNREPORTED_CHANGE_LOOK {
+                    handled = true;
+                } else {
+                    let taken = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return,
+                        taken = hands.frame(MAX_EDGE, JPEG_QUALITY, None) => taken,
+                    };
+                    match taken {
+                        Ok(frame) => {
+                            handled = true;
+                            last_mark = Some(mark);
+                            last_look = std::time::Instant::now();
+                            let current = activity
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .clone();
+                            let _ = push_external_frame(
+                                &ring,
+                                frame.jpeg,
+                                frame.width,
+                                frame.height,
+                                current,
+                            )
+                            .await;
+                        }
+                        Err(err) => log::debug!("assistant: no direct screenshot: {err}"),
+                    }
                 }
-                Err(err) => {
-                    log::debug!("assistant capture failed: {err}");
+            }
+            // Without Shizuku there is no shell to take one instead.
+            handled |= pilot.status().state != mesa_proto::ShizukuState::Connected
+                && pilot.hands().is_some();
+            if !handled {
+                let result = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    result = capture_frame_fast(&pilot) => result,
+                };
+                match result {
+                    Ok((jpeg, width, height, thumb)) => {
+                        let current = activity
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .clone();
+                        ring.push_with_thumb(jpeg, width, height, thumb, current);
+                    }
+                    Err(err) => {
+                        log::debug!("assistant capture failed: {err}");
+                    }
                 }
             }
             let poll = if burst_active() {
@@ -359,25 +381,6 @@ mod tests {
             .write_image(image.as_raw(), width, height, ExtendedColorType::Rgb8)
             .expect("encode png");
         out
-    }
-
-    #[test]
-    fn large_screencaps_are_downscaled_to_max_edge() {
-        let (jpeg, width, height) = png_to_jpeg(&png(2560, 1440)).expect("jpeg");
-        assert_eq!(width.max(height), MAX_EDGE);
-        assert!(width > height);
-        assert!(jpeg.starts_with(&[0xFF, 0xD8]), "JPEG magic");
-    }
-
-    #[test]
-    fn small_screencaps_keep_their_size() {
-        let (_, width, height) = png_to_jpeg(&png(100, 50)).expect("jpeg");
-        assert_eq!((width, height), (100, 50));
-    }
-
-    #[test]
-    fn non_png_input_is_rejected() {
-        assert!(png_to_jpeg(b"nope").is_err());
     }
 
     /// Connect to `addr` with `line`, a newline, then `payload`.

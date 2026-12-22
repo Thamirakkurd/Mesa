@@ -13,10 +13,22 @@ use crate::ubuntu::{cstrings_to_args, failed_progress, run_guest_script, TOOLCHA
 
 impl Session {
     /// Start (or resume) the Ubuntu download without blocking the actor.
+    ///
+    /// The host asks for this several times while the app starts. Two setups at once
+    /// would unpack into the same folder and break each other, so one is enough.
     pub(super) fn ensure_ubuntu(&self, force: bool) {
+        static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let tx = self.aux_tx.clone();
         let data_dir = self.shared.data_dir().to_path_buf();
         tokio::spawn(async move {
+            let _setup = if force {
+                SETUP.lock().await
+            } else {
+                match SETUP.try_lock() {
+                    Ok(setup) => setup,
+                    Err(_) => return,
+                }
+            };
             let result = crate::ubuntu::ensure_ubuntu(&data_dir, force, |progress| {
                 let _ = tx.send(AuxEvent::RootfsProgress(progress));
             })

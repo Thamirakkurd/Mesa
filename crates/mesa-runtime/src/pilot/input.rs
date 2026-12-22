@@ -44,6 +44,21 @@ const KEY_CODES: [(&str, u32); 26] = [
     ("PASTE", 279),
 ];
 
+/// Map a canonical or alias key name to its Android `KeyEvent` keycode.
+pub fn key_code_for_name(key: &str) -> Option<u32> {
+    let upper = key.trim().to_ascii_uppercase();
+    if let Some((_, code)) = KEY_CODES.iter().find(|(name, _)| *name == upper) {
+        return Some(*code);
+    }
+    match upper.as_str() {
+        "RECENTS" => Some(187),
+        "VOLUME_UP" => Some(24),
+        "VOLUME_DOWN" => Some(25),
+        "MEDIA_PLAY_PAUSE" => Some(85),
+        _ => None,
+    }
+}
+
 /// Keys documented in the tool description.
 pub const ACCEPTED_KEYS: &str = concat!(
     "BACK, HOME, ENTER, TAB, DEL, FORWARD_DEL, ESCAPE, RECENT, ",
@@ -93,11 +108,6 @@ pub fn is_plain_ascii(text: &str) -> bool {
         && text
             .chars()
             .all(|ch| ch == '\n' || (' '..='~').contains(&ch))
-}
-
-/// Whether `type_text` must go through the clipboard + PASTE fallback.
-pub fn needs_clipboard(text: &str) -> bool {
-    !is_plain_ascii(text)
 }
 
 /// One typed-text strategy: a direct `input text` or a clipboard paste.
@@ -625,9 +635,9 @@ mod tests {
 
     use super::{
         clear_field_command, clipboard_set_command, draw_stroke_command, input_failed,
-        is_plain_ascii, long_press_command, needs_clipboard, parse_strokes, press_key_code,
-        press_key_command, press_key_repeat_command, resolve_tap, swipe_command, tap_command,
-        type_text_commands, type_text_plan, TypePlan, MAX_STROKE_POINTS,
+        is_plain_ascii, long_press_command, parse_strokes, press_key_code, press_key_command,
+        press_key_repeat_command, resolve_tap, swipe_command, tap_command, type_text_commands,
+        type_text_plan, TypePlan, MAX_STROKE_POINTS,
     };
     use crate::pilot::rish::RishOutput;
     use crate::pilot::ui_tree::parse_ui_xml;
@@ -656,7 +666,6 @@ mod tests {
     fn printable_ascii_uses_input_text_with_encoded_spaces() {
         assert!(is_plain_ascii("mesa-pilot_v1.2@host#tag=ok"));
         assert!(is_plain_ascii("hello world (it's \"fine\") & more!"));
-        assert!(!needs_clipboard("mesa-pilot"));
         let plan = type_text_plan("mesa-pilot_v1", None);
         assert_eq!(
             plan,
@@ -675,13 +684,13 @@ mod tests {
             )
         );
         // A literal %s would turn into a space through `input text`.
-        assert!(needs_clipboard("100%sure"));
+        let plan = type_text_plan("100%sure", None);
+        assert!(matches!(plan, TypePlan::Clipboard { .. }), "{plan:?}");
     }
 
     #[test]
     fn unicode_kurdish_and_arabic_use_a_verified_clipboard_write() {
         for text in ["سڵاو جیهان", "你好", "שלום", "café", "tab\there"] {
-            assert!(needs_clipboard(text), "{text} must use the clipboard");
             match type_text_plan(text, None) {
                 TypePlan::Clipboard { set, paste } => {
                     assert!(set.contains("cmd clipboard set "));

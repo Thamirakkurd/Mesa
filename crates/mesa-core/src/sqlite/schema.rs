@@ -970,3 +970,20 @@ CREATE TABLE IF NOT EXISTS assistant_workflows (
 CREATE INDEX IF NOT EXISTS idx_assistant_workflows_updated
   ON assistant_workflows(updated_at_ms DESC);
 "#;
+
+/// V22 migration: self-learning DeltaReplay action memory edges (non-secret only).
+pub const MIGRATION_V22: &str = r#"
+CREATE TABLE IF NOT EXISTS assistant_action_edges (
+  id TEXT PRIMARY KEY,
+  package TEXT NOT NULL,
+  screen_sig TEXT NOT NULL,
+  goal_template TEXT NOT NULL,
+  action_template TEXT NOT NULL,
+  target_sig TEXT NOT NULL DEFAULT '',
+  param_slots_json TEXT NOT NULL DEFAULT '[]',
+  success_count INTEGER NOT NULL DEFAULT 1,
+  last_used_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_action_edges_lookup
+  ON assistant_action_edges(package, screen_sig, success_count DESC);
+"#;

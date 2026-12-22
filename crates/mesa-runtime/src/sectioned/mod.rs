@@ -55,11 +55,6 @@ pub fn split_sections(prompt: &str, max: u32) -> Vec<SectionSpec> {
     specs.into_iter().take(cap).collect()
 }
 
-/// Named entry point used by session ops when splitting a plan prompt.
-pub fn split_plan_prompt(prompt: &str, max_sections: u32) -> Vec<SectionSpec> {
-    split_sections(prompt, max_sections)
-}
-
 /// Parse `- item`, `* item`, `1. item` and `## Heading` lines.
 fn bullet_sections(prompt: &str) -> Vec<SectionSpec> {
     let mut specs = Vec::new();

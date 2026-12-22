@@ -48,6 +48,28 @@ static void chat(server_routes & routes, std::string body, FILE * out) {
     response->on_complete();
 }
 
+// Where the model runs: "NPU", "GPU" or "CPU".
+static const char * processor(const common_params & params) {
+    if (params.n_gpu_layers == 0) return "CPU";
+    const auto is_npu = [](ggml_backend_dev_t device) {
+        return strncmp(ggml_backend_dev_name(device), "HTP", 3) == 0;
+    };
+    bool chosen = false;
+    for (ggml_backend_dev_t device : params.devices) {
+        if (!device) continue; // the list ends with an empty entry
+        if (is_npu(device)) return "NPU";
+        chosen = true;
+    }
+    if (chosen) return "GPU";
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t device = ggml_backend_dev_get(i);
+        if (is_npu(device)) return "NPU";
+        const auto type = ggml_backend_dev_type(device);
+        if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) return "GPU";
+    }
+    return "CPU";
+}
+
 int main(int argc, char ** argv) {
     // Reserve a private fd before backend initialization. Even a driver that
     // prints to stdout cannot corrupt the response stream.
@@ -61,8 +83,7 @@ int main(int argc, char ** argv) {
     server_routes routes(params, context);
     if (!context.load_model(params)) return 3;
     routes.update_meta(context);
-    const bool gpu = llama_supports_gpu_offload() && params.n_gpu_layers != 0;
-    write_frame(out, gpu ? "GPU + CPU" : "CPU");
+    write_frame(out, processor(params));
     std::thread inference([&context] { context.start_loop(); });
     uint32_t size;
     setvbuf(stdin, nullptr, _IONBF, 0);

@@ -8,7 +8,6 @@ plugins {
 android {
     namespace = "com.thamir.mesa"
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
 
     buildFeatures {
         buildConfig = true
@@ -74,9 +73,10 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            // CI already stripped these; never let AGP strip or rewrite the
-            // 16 KB-aligned static PRoot loader.
-            keepDebugSymbols += setOf("**/libproot.so", "**/libproot_loader.so")
+            // CI strips every library itself. AGP must not rewrite them (the
+            // PRoot loader is a 16 KB-aligned static binary), and packaging
+            // then needs no NDK.
+            keepDebugSymbols += "**/*.so"
         }
     }
 

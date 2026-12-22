@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fail if any FILE has a PT_LOAD segment aligned below Android 16's 16 KB pages.
-# llvm-readelf comes from ANDROID_NDK_HOME unless LLVM_READELF overrides it.
+# Uses the NDK's llvm-readelf when there is one, else the system readelf.
 set -euo pipefail
 
 if (( $# == 0 )); then
@@ -10,6 +10,7 @@ fi
 
 NDK="${ANDROID_NDK_HOME:-}"
 LLVM_READELF="${LLVM_READELF:-$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf}"
+[[ -x "$LLVM_READELF" ]] || LLVM_READELF="$(command -v readelf || true)"
 [[ -x "$LLVM_READELF" ]] || { echo "ERROR: llvm-readelf not found: $LLVM_READELF" >&2; exit 1; }
 
 status=0

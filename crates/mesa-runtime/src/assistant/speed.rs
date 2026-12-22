@@ -7,6 +7,9 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) -> bool
     let name = name.trim_start_matches("models/").to_ascii_lowercase();
     if local {
         body["max_tokens"] = json!(160);
+        // Commands have one right answer, so sampling only adds mistakes.
+        body["temperature"] = json!(0);
+        body["cache_prompt"] = json!(true);
         // llama.cpp passes this to the GGUF's embedded Jinja template.
         body["chat_template_kwargs"] = json!({"enable_thinking": false});
         return true;
@@ -78,6 +81,15 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool) -> bool
         _ => return false,
     }
     true
+}
+
+/// The engine could not combine this model's chat template with a grammar, or
+/// could not re-read a finished reply in the template's own format.
+pub(super) fn is_format_error(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    ["expected peg", "grammar", "does not match the expected"]
+        .iter()
+        .any(|sign| message.contains(sign))
 }
 
 /// Only retry a rejected optional parameter, before a stream has started.

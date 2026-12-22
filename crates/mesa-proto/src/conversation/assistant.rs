@@ -5,25 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Optional small on-device reader, installed through the ordinary GGUF downloader.
-pub const READER_MODEL: &str = "SmolVLM-500M-Instruct-Q8_0.gguf";
-pub const READER_PROJECTOR: &str = "mmproj-SmolVLM-500M-Instruct-Q8_0.gguf";
-
-pub fn reader_url(projector: bool) -> String {
-    let file = if projector {
-        READER_PROJECTOR
-    } else {
-        READER_MODEL
-    };
-    format!("https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/{file}")
-}
-
-/// A projector belongs in the file manager, never in the chat model list.
-pub fn is_vision_projector(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("mmproj") || lower.ends_with(".mmproj.gguf")
-}
-
 /// How much the assistant is allowed to do with the device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AssistantMode {
@@ -137,6 +118,15 @@ pub struct AssistantSettings {
     /// Send only screen descriptions and controls to the selected API model.
     #[serde(default)]
     pub describe_only: bool,
+    /// Show numbered Set-of-Mark badges on screen so the user can say "tap 7".
+    #[serde(default)]
+    pub show_numbers: bool,
+    /// Run Assistant/Pilot automation on an off-screen VirtualDisplay (M5).
+    #[serde(default)]
+    pub background_display: bool,
+    /// Learn and replay verified multi-step navigation edges locally (M6).
+    #[serde(default = "default_true")]
+    pub action_memory_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -159,6 +149,9 @@ impl Default for AssistantSettings {
             screen_model: String::new(),
             screen_projector: String::new(),
             describe_only: false,
+            show_numbers: false,
+            background_display: false,
+            action_memory_enabled: true,
         }
     }
 }
@@ -196,21 +189,6 @@ pub fn merge_disclosed_providers(existing: &[String], incoming: &[String]) -> Ve
         }
     }
     merged
-}
-
-/// The vendor id the consent button must send for the current pick.
-///
-/// Both the sheet's "New provider" button and the start gate go through this
-/// helper, so the id the user accepted is exactly the id checked in
-/// `check_disclosure`. Local vendors need no consent and yield `""`.
-pub fn assistant_provider_disclosure_id(
-    settings: &AssistantSettings,
-    fallback_provider_id: &str,
-) -> String {
-    required_disclosed_providers(settings, fallback_provider_id)
-        .into_iter()
-        .next()
-        .unwrap_or_default()
 }
 
 /// Vendors that must be disclosed before an Assistant run may start.
@@ -253,6 +231,10 @@ pub struct AssistantStatus {
     pub mode: AssistantMode,
     pub backend: AssistantBackendKind,
     pub error: String,
+    /// Where the time of the newest task went, in words.
+    pub timing: String,
+    /// How Mesa touches the screen right now. Empty: it cannot.
+    pub control: String,
 }
 
 /// A risky action waiting for the user's yes/no.

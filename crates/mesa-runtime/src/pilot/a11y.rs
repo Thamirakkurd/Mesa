@@ -1,134 +1,161 @@
-//! Correlated bridge for the optional Android `MesaAccessibilityService`.
+//! Link to Mesa's accessibility service, which controls the phone without Shizuku.
 //!
-//! When the user enables Mesa's accessibility service, UI snapshots return in
-//! ~10–30 ms without touching `rish_lock` or stalling on `uiautomator dump` in
-//! animated apps (e.g. YouTube). When disabled or unavailable, callers fall
-//! back seamlessly to `uiautomator dump`.
+//! The service answers the same commands as the Shizuku driver. A command goes to
+//! Android as the host request [`HOST_REQUEST`] with the payload `<id>\t<command>`,
+//! and the answer comes back through `MesaNative.nativePilotAction`, which hands it
+//! straight to [`take_message`]. The service lives in the app's own process, so this
+//! link is as wide as the process and needs no connection.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::ui_tree::{self, UiElement};
+use super::changes::ScreenChanges;
+use super::hands::HandsError;
 use super::PilotService;
 
-/// Host request asking `MesaService` for a snapshot from `MesaAccessibilityService`.
-pub const A11Y_SNAPSHOT_HOST_REQUEST: &str = "a11y_snapshot";
-/// Prefix used by Kotlin when answering via `MesaNative.nativePilotAction`.
-pub const A11Y_REPLY_PREFIX: &str = "a11y_reply\t";
-/// Fast bound: the service walks an in-memory window tree; if it does not
-/// reply quickly, fall back to `uiautomator dump`.
-pub const A11Y_TIMEOUT: Duration = Duration::from_millis(600);
+/// Host request that carries one command to the service.
+const HOST_REQUEST: &str = "a11y";
+/// Longest wait for an answer. A drag takes its own duration on top.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
 
-pub struct A11yReply {
-    pub ok: bool,
-    pub activity: String,
-    pub xml: String,
+#[derive(Default)]
+struct Service {
+    enabled: AtomicBool,
+    changes: ScreenChanges,
+    waiting: Mutex<HashMap<u64, oneshot::Sender<String>>>,
+    next_id: AtomicU64,
 }
 
-static PENDING: OnceLock<Mutex<HashMap<String, oneshot::Sender<A11yReply>>>> = OnceLock::new();
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static SERVICE: LazyLock<Service> = LazyLock::new(Service::default);
 
-fn pending() -> &'static Mutex<HashMap<String, oneshot::Sender<A11yReply>>> {
-    PENDING.get_or_init(Default::default)
-}
-
-fn register() -> (String, oneshot::Receiver<A11yReply>) {
-    let id = format!("a11y-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
-    let (tx, rx) = oneshot::channel();
-    pending()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(id.clone(), tx);
-    (id, rx)
-}
-
-fn forget(id: &str) {
-    pending()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(id);
-}
-
-/// Complete a pending snapshot request from `nativePilotAction("a11y_reply\t...")`.
-///
-/// Format: `a11y_reply\t<req_id>\t<0|1>\t<activity>\n<xml>`
-pub fn complete_reply(action: &str) -> bool {
-    let Some(rest) = action.strip_prefix(A11Y_REPLY_PREFIX) else {
-        return false;
-    };
-    let mut parts = rest.splitn(3, '\t');
-    let id = parts.next().unwrap_or_default();
-    let ok = parts.next() == Some("1");
-    let body = parts.next().unwrap_or_default();
-    let (activity, xml) = body.split_once('\n').unwrap_or((body, ""));
-    let sender = pending()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(id);
-    match sender {
-        Some(tx) => tx
-            .send(A11yReply {
-                ok,
-                activity: activity.trim().to_owned(),
-                xml: xml.to_owned(),
-            })
-            .is_ok(),
-        None => false,
+impl Service {
+    fn waiting(&self) -> std::sync::MutexGuard<'_, HashMap<u64, oneshot::Sender<String>>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-/// Request an instant accessibility snapshot. Returns `None` when the service
-/// is not enabled, timed out, or returned no usable elements.
-pub async fn try_snapshot(pilot: &PilotService) -> Option<(String, Vec<UiElement>)> {
-    let (req_id, rx) = register();
-    pilot.emit_host_request(A11Y_SNAPSHOT_HOST_REQUEST, &req_id);
-    let reply = match tokio::time::timeout(A11Y_TIMEOUT, rx).await {
-        Ok(Ok(reply)) => reply,
-        _ => {
-            forget(&req_id);
-            return None;
+    /// Take a message from the service. `false` when it is not one.
+    fn take(&self, message: &str) -> bool {
+        let Some((kind, body)) = message.split_once('\t') else {
+            return false;
+        };
+        match kind {
+            "a11y_reply" => {
+                let answer = body.split_once('\t');
+                let waiter = answer
+                    .and_then(|(id, _)| id.parse().ok())
+                    .and_then(|id| self.waiting().remove(&id));
+                if let (Some(waiter), Some((_, text))) = (waiter, answer) {
+                    let _ = waiter.send(text.to_owned());
+                }
+            }
+            "a11y_changed" => {
+                if let Ok(version) = body.parse() {
+                    self.changes.report(version);
+                }
+            }
+            "a11y_state" => {
+                self.enabled.store(body == "1", Ordering::Release);
+                self.changes.restart();
+                // Nobody will answer what was asked of a service that has gone.
+                self.waiting().clear();
+            }
+            _ => return false,
         }
-    };
-    if !reply.ok || reply.xml.is_empty() {
-        return None;
+        true
     }
-    let elements = ui_tree::parse_ui_xml(&reply.xml);
-    if elements.is_empty() {
-        return None;
+
+    async fn ask(&self, command: &str, send: impl FnOnce(&str)) -> Result<String, HandsError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (answer, answered) = oneshot::channel();
+        self.waiting().insert(id, answer);
+        let _forget = Forget(self, id);
+        send(&format!("{id}\t{command}"));
+        let held: u64 = command
+            .strip_prefix("SWIPE ")
+            .and_then(|rest| rest.split(' ').nth(4))
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or(0);
+        match tokio::time::timeout(ANSWER_TIMEOUT + Duration::from_millis(held), answered).await {
+            Ok(Ok(text)) => Ok(text),
+            _ => Err(HandsError::Unanswered(
+                "the accessibility service did not answer".to_owned(),
+            )),
+        }
     }
-    pilot.cache_snapshot(elements.clone());
-    Some((reply.activity, elements))
+}
+
+/// Stop waiting for an answer, also when the caller goes away first.
+struct Forget<'a>(&'a Service, u64);
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        self.0.waiting().remove(&self.1);
+    }
+}
+
+/// Whether the user has turned the service on.
+pub fn is_enabled() -> bool {
+    SERVICE.enabled.load(Ordering::Acquire)
+}
+
+pub(super) fn changes() -> &'static ScreenChanges {
+    &SERVICE.changes
+}
+
+/// Handle a message from the service. `false` when it is meant for someone else.
+pub fn take_message(message: &str) -> bool {
+    message.starts_with("a11y_") && SERVICE.take(message)
+}
+
+pub(super) async fn ask(pilot: &PilotService, command: &str) -> Result<String, HandsError> {
+    SERVICE
+        .ask(command, |payload| {
+            pilot.emit_host_request(HOST_REQUEST, payload)
+        })
+        .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn complete_reply_delivers_activity_and_xml() {
-        let (id, mut rx) = register();
-        let payload = format!(
-            "{A11Y_REPLY_PREFIX}{id}\t1\tcom.google.android.youtube/.Home\n\
-             <hierarchy><node text=\"Create\" clickable=\"true\" bounds=\"[0,0][100,100]\"/></hierarchy>"
-        );
-        assert!(complete_reply(&payload));
-        let reply = rx.try_recv().expect("reply delivered");
-        assert!(reply.ok);
-        assert_eq!(reply.activity, "com.google.android.youtube/.Home");
-        assert!(reply.xml.contains("Create"));
+    #[tokio::test]
+    async fn answers_reach_the_command_they_belong_to() {
+        let service = Service::default();
+        let answer = service
+            .ask("TREE 0", |payload| {
+                let (id, command) = payload.split_once('\t').expect("payload");
+                assert_eq!(command, "TREE 0");
+                assert!(service.take("a11y_reply\t999\tsomeone else's"));
+                assert!(service.take(&format!("a11y_reply\t{id}\tTREE {{\"t\":\"a\tb\"}}")));
+            })
+            .await;
+        assert_eq!(answer.unwrap(), "TREE {\"t\":\"a\tb\"}");
+        assert!(service.waiting().is_empty());
+    }
+
+    #[tokio::test]
+    async fn turning_the_service_off_ends_the_wait() {
+        let service = Service::default();
+        assert!(service.take("a11y_state\t1"));
+        assert!(service.enabled.load(Ordering::Acquire));
+        let answer = service
+            .ask("TAP 1 2 0", |_| {
+                assert!(service.take("a11y_state\t0"));
+            })
+            .await;
+        assert!(!answer.unwrap_err().may_retry());
+        assert!(!service.enabled.load(Ordering::Acquire));
     }
 
     #[test]
-    fn complete_reply_handles_disabled_service() {
-        let (id, mut rx) = register();
-        let payload = format!("{A11Y_REPLY_PREFIX}{id}\t0\t");
-        assert!(complete_reply(&payload));
-        let reply = rx.try_recv().expect("reply delivered");
-        assert!(!reply.ok);
-        assert!(reply.xml.is_empty());
+    fn other_messages_are_left_alone() {
+        assert!(!take_message("stop"));
+        assert!(!take_message("resolve_app_reply\tid\tcom.app"));
+        assert!(!Service::default().take("a11y_unknown\t1"));
     }
 }

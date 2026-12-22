@@ -22,9 +22,6 @@ pub const MAX_RECORDING: Duration = Duration::from_secs(60);
 /// Shortest recording worth transcribing.
 pub const MIN_RECORDING: Duration = Duration::from_millis(300);
 
-/// A 20 ms frame of 16 kHz mono PCM16 is 320 samples (640 bytes).
-pub const FRAME_BYTES: usize = 640;
-
 /// Normalized RMS amplitude (of 32768) above which a frame counts as speech.
 const VOICED_RMS: f32 = 0.007;
 

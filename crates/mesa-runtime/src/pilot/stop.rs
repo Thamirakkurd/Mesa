@@ -91,11 +91,6 @@ impl PilotOwner {
     pub fn tag(&self) -> &str {
         &self.tag
     }
-
-    /// Whether the owning request was cancelled (Stop, replaced or finished).
-    pub fn is_stopped(&self) -> bool {
-        self.token.is_cancelled()
-    }
 }
 
 impl fmt::Debug for PilotOwner {
@@ -843,6 +838,7 @@ impl PilotService {
     ///
     /// Returns whether anything was actually running.
     pub fn stop_active(&self) -> bool {
+        self.stop_driver();
         let state = self.stop_state();
         let mut cancelled = false;
         for call in state.live.values() {

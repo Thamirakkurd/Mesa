@@ -5,17 +5,23 @@
 //! the UI and the live voice backends.
 
 pub mod commands;
+pub mod compact;
 pub mod draw;
-pub mod instant;
+pub mod intents;
+pub mod memory;
 pub mod safety;
-pub mod stream_guard;
+pub mod som;
 pub mod workflow;
 
 pub use commands::{parse_command_line, AssistantCmd, CoordSpace};
 pub use draw::{DrawAnchor, DrawBudget, DrawCmd, DrawKind};
-pub use instant::{match_instant, plan_instant, InstantMatch};
-pub use safety::{assess_command, assess_pilot_tool, SafetyAction, SafetyState, SafetyVerdict};
-pub use stream_guard::{DeltaChunk, StreamGuard};
+pub use intents::{resolve_open_intent, validate_intent, ResolvedIntent};
+pub use memory::{
+    action_edge_id, extract_package, match_action_edge, normalize_goal_template,
+    resolve_edge_command, screen_signature, target_signature, templatize_action, ActionEdge,
+};
+pub use safety::{assess_command, assess_pilot_tool, SafetyAction, SafetyVerdict};
+pub use som::{build_som_boxes, compute_zoom_crop, ui_tree_diff_summary, SomBox, UiTreeDiff};
 pub use workflow::{
     default_workflow_name, distill_trace, match_workflow, parse_remember_workflow, RecordedStep,
 };
@@ -41,6 +47,11 @@ pub struct ElementNode {
     pub focused: bool,
     /// Android `password="true"` attribute.
     pub password: bool,
+    /// Whether a switch, checkbox or radio button is on.
+    pub checked: bool,
+    /// Whether it is the current one, such as the open tab.
+    pub selected: bool,
+    pub scrollable: bool,
     pub cx: i32,
     pub cy: i32,
     pub width: i32,
@@ -60,6 +71,11 @@ impl ElementNode {
         .into_iter()
         .filter(|label| !label.is_empty())
         .collect()
+    }
+
+    /// Whether this is a list that fills much of the page from top to bottom.
+    pub fn is_long_list(&self) -> bool {
+        self.scrollable && self.height * 2 > self.width
     }
 
     /// Whether this element accepts typed text.

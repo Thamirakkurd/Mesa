@@ -132,12 +132,9 @@ impl PendingConfirm {
 }
 
 /// All mutable state belonging to one active Assistant run.
-#[allow(dead_code)]
 pub struct AssistantRun {
     pub run_id: u64,
     pub task_id: u64,
-    pub mode: AssistantMode,
-    pub backend: AssistantBackendKind,
     pub frozen_provider_id: String,
     pub frozen_model_id: String,
     pub cancel: CancellationToken,
@@ -148,28 +145,19 @@ pub struct AssistantRun {
     pub playback: Playback,
     pub resume_thinking: bool,
     pub ring: FrameRing,
-    pub live: Option<crate::assistant::live::session::LiveSession>,
     pub pending_confirm: Option<PendingConfirm>,
-    pub denial_latch: bool,
-    pub mic: bool,
-    pub capture: Option<VoiceCapture>,
     pub last_result: String,
-    pub audio_overflow_count: u64,
+    /// Whether an early-start screen pre-capture has already fired for the
+    /// currently spoken partial utterance.
+    pub speech_precapture_done: bool,
 }
 
 impl AssistantRun {
     /// Allocate a fresh isolated run.
-    pub fn new(
-        run_id: u64,
-        mode: AssistantMode,
-        backend: AssistantBackendKind,
-        cancel: CancellationToken,
-    ) -> Self {
+    pub fn new(run_id: u64, cancel: CancellationToken) -> Self {
         Self {
             run_id,
             task_id: 0,
-            mode,
-            backend,
             frozen_provider_id: String::new(),
             frozen_model_id: String::new(),
             playback: Playback::new(&cancel),
@@ -180,25 +168,18 @@ impl AssistantRun {
             planner_handle: None,
             task_tx: None,
             ring: FrameRing::default(),
-            live: None,
             pending_confirm: None,
-            denial_latch: false,
-            mic: false,
-            capture: None,
             last_result: String::new(),
-            audio_overflow_count: 0,
+            speech_precapture_done: false,
         }
     }
 }
 
 /// Session-side assistant state.
-#[derive(Default)]
 pub struct AssistantActor {
     pub settings: AssistantSettings,
     pub status: AssistantStatus,
     pub state: AssistantLifecycleState,
-    /// Resolves targets: fuzzy first, then the model when one is configured.
-    pub grounder: crate::assistant::grounder::Grounder,
     /// Monotonic run id counter; 0 is reserved for "no active run".
     next_run_id: u64,
     /// Currently active run, if any.
@@ -211,12 +192,12 @@ pub struct AssistantActor {
     pub active_cancel: Option<CancellationToken>,
     /// Cancels the background Shizuku capture loop, if one is running.
     pub capture_cancel: Option<CancellationToken>,
+    /// The display this run works on, if it is not the phone's own.
+    pub background: Option<u32>,
     /// The live backend for this run, when the run is a live one.
     pub live: Option<crate::assistant::live::session::LiveSession>,
     /// The risky action awaiting an answer.
     pub pending_confirm: Option<PendingConfirm>,
-    /// Set once the user has denied something; further actions pause.
-    pub denial_latch: bool,
     /// Microphone toggle from the dock.
     pub mic: bool,
     /// Continuous Skydive voice conversation is enabled for this Planner run:
@@ -227,6 +208,8 @@ pub struct AssistantActor {
     pub speech_pool: crate::assistant::speech::SpeechPool,
     pub speech_test: Option<crate::assistant::speech::SpeechTest>,
     pub speech_report: String,
+    /// Defaults to `true` (CPU Nemotron) so startup never stalls on QNN HTP;
+    /// cleared only when `Test NPU` proves NPU is faster than CPU.
     pub npu_paused: bool,
     pub speech_busy: bool,
     pub speech_note: String,
@@ -242,6 +225,39 @@ pub struct AssistantActor {
     pub last_task: String,
     /// Captured semantic steps from the most recent completed task.
     pub last_trace: Vec<mesa_core::assistant::RecordedStep>,
+}
+
+impl Default for AssistantActor {
+    fn default() -> Self {
+        Self {
+            settings: AssistantSettings::default(),
+            status: AssistantStatus::default(),
+            state: AssistantLifecycleState::default(),
+            next_run_id: 0,
+            active_run: None,
+            recent: VecDeque::new(),
+            last_result: String::new(),
+            active_cancel: None,
+            capture_cancel: None,
+            live: None,
+            background: None,
+            pending_confirm: None,
+            mic: false,
+            voice_continuous: false,
+            speech: None,
+            speech_pool: crate::assistant::speech::SpeechPool::default(),
+            speech_test: None,
+            speech_report: String::new(),
+            npu_paused: true,
+            speech_busy: false,
+            speech_note: String::new(),
+            tts_speaking: false,
+            capture: None,
+            workflows: Vec::new(),
+            last_task: String::new(),
+            last_trace: Vec::new(),
+        }
+    }
 }
 
 impl AssistantActor {
@@ -296,7 +312,6 @@ impl AssistantActor {
         mesa_proto::DaemonBody::AssistantControls {
             voice_on: running && (self.voice_continuous || self.mic),
             input_enabled: running
-                && !self.denial_latch
                 && self.pending_confirm.is_none()
                 && self.state != AssistantLifecycleState::Starting,
             confirm_id: self.pending_confirm.as_ref().map(|p| p.confirm_id.clone()),
@@ -320,9 +335,6 @@ impl AssistantActor {
         let Some(run) = self.active_run.as_ref() else {
             return Err("Assistant is not running");
         };
-        if run.denial_latch || self.denial_latch {
-            return Err("Assistant is paused after denial; stop and start again to resume");
-        }
         let Some(tx) = run.task_tx.as_ref() else {
             return Err("Assistant task queue is unavailable");
         };
@@ -413,9 +425,8 @@ impl AssistantActor {
         self.next_run_id = self.next_run_id.saturating_add(1).max(1);
         let run_id = self.next_run_id;
         let cancel = CancellationToken::new();
-        self.active_run = Some(AssistantRun::new(run_id, mode, backend, cancel.clone()));
+        self.active_run = Some(AssistantRun::new(run_id, cancel.clone()));
         self.active_cancel = Some(cancel.clone());
-        self.denial_latch = false;
         self.mic = false;
         self.speech = None;
         self.speech_pool.clear();
@@ -428,7 +439,7 @@ impl AssistantActor {
             label: AssistantLifecycleState::Starting.label().to_owned(),
             mode,
             backend,
-            error: String::new(),
+            ..AssistantStatus::default()
         };
         self.state = AssistantLifecycleState::Starting;
         self.last_result.clear();
@@ -466,9 +477,6 @@ impl AssistantActor {
                 handles.push(handle);
             }
             run.task_tx.take();
-            if let Some(mut live) = run.live.take() {
-                live.close();
-            }
             if let Some(pending) = run.pending_confirm.take() {
                 let _ = pending.reply.send(false);
             }
@@ -479,9 +487,7 @@ impl AssistantActor {
         if let Some(capture) = self.capture_cancel.take() {
             capture.cancel();
         }
-        if let Some(mut live) = self.live.take() {
-            live.close();
-        }
+        self.live = None;
         if let Some(pending) = self.pending_confirm.take() {
             let _ = pending.reply.send(false);
         }
@@ -564,27 +570,18 @@ impl AssistantActor {
         // arrived too late or that the waiting worker could not receive.
         let approved = approved && !pending.expired();
         let approved = pending.reply.send(approved).is_ok() && approved;
+        if self.live.is_some() {
+            // A live voice hears the answer itself and asks what to do instead.
+            self.transition(AssistantLifecycleState::Thinking, None, None);
+            return Some(approved);
+        }
         if !approved {
-            self.denial_latch = true;
-            self.speech = None;
-            self.speech_pool.clear();
-            self.voice_continuous = false;
-            self.tts_speaking = false;
-            self.mic = false;
-            self.capture = None;
+            // This task ends, and with it everything queued behind it. The assistant
+            // itself stays, ready to be told something else.
             if let Some(run) = self.active_run.as_mut() {
-                run.denial_latch = true;
-                // Clear dangerous queued work on denial.
-                run.task_tx.take();
+                run.playback.replace(&run.cancel);
             }
-            self.transition(
-                AssistantLifecycleState::Paused,
-                Some(
-                    "Action denied. Assistant is paused; stop and start again to resume."
-                        .to_owned(),
-                ),
-                None,
-            );
+            self.transition(AssistantLifecycleState::Ready, Some(String::new()), None);
         } else if self.is_running() {
             self.transition(AssistantLifecycleState::Thinking, None, None);
         }
@@ -623,7 +620,6 @@ impl AssistantActor {
     pub fn resume_continuous_listening(&mut self) -> bool {
         if !self.voice_continuous
             || !self.is_running()
-            || self.denial_latch
             || self.tts_speaking
             || self.pending_confirm.is_some()
         {
@@ -747,7 +743,6 @@ mod tests {
         assert!(actor.pending_confirm.is_some());
         assert_eq!(actor.answer_confirm("c1", true), Some(true));
         assert!(rx.await.expect("answer"));
-        assert!(!actor.denial_latch);
     }
 
     #[tokio::test]
@@ -769,11 +764,10 @@ mod tests {
         assert!(actor.pending_confirm_prompt().is_none());
         assert_eq!(actor.answer_confirm("late", true), Some(false));
         assert!(!rx.await.expect("answer"));
-        assert!(actor.denial_latch);
     }
 
     #[tokio::test]
-    async fn a_denial_latches_and_pauses_the_run() {
+    async fn a_no_ends_the_task_but_not_the_assistant() {
         let mut actor = AssistantActor::default();
         let (run_id, _cancel) = actor.begin_run(AssistantMode::Act, AssistantBackendKind::Planner);
         let (tx, _rx) = oneshot::channel();
@@ -787,11 +781,13 @@ mod tests {
                 tx,
             )
             .expect("install");
-        let _rx = actor.attach_task_channel();
+        let mut tasks = actor.attach_task_channel().expect("channel");
+        actor.enqueue_task("queued behind it".to_owned()).unwrap();
         assert_eq!(actor.answer_confirm("c1", false), Some(false));
-        assert!(actor.denial_latch);
-        assert_eq!(actor.state, AssistantLifecycleState::Paused);
-        assert!(actor.enqueue_task("next".to_owned()).is_err());
+        assert_eq!(actor.state, AssistantLifecycleState::Ready);
+        assert!(tasks.try_recv().unwrap().1.is_cancelled());
+        actor.enqueue_task("something else".to_owned()).unwrap();
+        assert!(!tasks.try_recv().unwrap().1.is_cancelled());
     }
 
     #[tokio::test]

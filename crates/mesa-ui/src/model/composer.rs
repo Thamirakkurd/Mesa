@@ -119,10 +119,4 @@ impl AppModel {
             }
         }
     }
-
-    /// Cycle Single → Orchestrator → Table → Single, persisting the
-    /// Orchestrator switch whenever it flips so the sheet and pill agree.
-    pub fn cycle_composer_mode(&mut self) {
-        self.set_composer_mode(self.composer_mode().next());
-    }
 }

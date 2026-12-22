@@ -1,25 +1,24 @@
-//! Pure sentinel framing for the persistent `rish` shell.
+//! Packing one shell command so that its result survives Shizuku's shell.
 //!
-//! One wrapped command is a single shell line: the command travels as
-//! base64 (so quoting and newlines are safe), runs under a device-side
-//! `timeout` with stdin detached from the control channel, and the shell
-//! then prints a unique `\n<marker>:<exit>\n` line on stdout plus a bare
-//! `\n<marker>\n` line on stderr. [`split_stdout`] and [`split_stderr`]
-//! recover the payload and the exit code from the drained buffers without
-//! any process, IO, or async machinery, so they stay unit-testable in
-//! isolation.
+//! Up to version 13.6, that shell loses what a command writes to its error stream, and
+//! scatters the output over both streams. (Two of its threads read the output, and none
+//! the errors. Fixed in its source in November 2026.) So Mesa collects both streams in
+//! one pipe, and a packed command puts everything on its output: what it printed, then
+//! `\n<marker>:<exit code>\n`, then its errors, then `\n<marker>\n`.
+//!
+//! The command itself travels as base64, so quotes and newlines are safe.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-/// Default raw chunk size for [`chunk_b64`] (512 KiB before encoding).
+use super::rish::RishOutput;
+
+/// Raw bytes of a file sent in one command, when a file has to travel that way.
 ///
-/// Only the staged-APK fallback upload chunks at this size; ordinary
-/// framed commands never chunk, so a larger value costs nothing elsewhere
-/// and cuts a 13 MB APK upload from ~280 shell round-trips to ~26.
-pub const DEFAULT_CHUNK_BYTES: usize = 512 * 1024;
+/// Linux allows 128 KiB for one argument, and these bytes become base64 twice.
+pub const DEFAULT_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Maximum `stderr` characters kept in a rendered [`PilotError`].
 const STDERR_TAIL_MAX_CHARS: usize = 600;
@@ -44,24 +43,20 @@ pub fn new_marker() -> String {
     format!("__MESA_DONE_{nanos:016x}{counter:016x}__")
 }
 
-/// Build the one line sent to the persistent shell for `cmd`.
+/// Pack `cmd` into one line of shell that ends within `limit_secs`.
 ///
-/// The command is base64-encoded so quotes, newlines and other shell
-/// metacharacters cannot break out of the invocation; `</dev/null` keeps
-/// the command from ever reading the shell's control stdin; the
-/// device-side `timeout -s KILL` bounds runaway remote children; and the
-/// two trailing `printf` calls emit the stdout/stderr sentinels.
-pub fn wrap_command(cmd: &str, marker: &str, device_timeout_secs: u32) -> String {
+/// `input` says whether the command reads the shell's own input. For a shell that lives
+/// on, it must not: that input holds the next commands.
+pub fn wrap_command(cmd: &str, marker: &str, limit_secs: u32, input: bool) -> String {
     let encoded = STANDARD.encode(cmd.as_bytes());
-    let mut out = String::with_capacity(encoded.len() + marker.len() * 2 + 96);
-    out.push_str("timeout -s KILL ");
-    out.push_str(&device_timeout_secs.to_string());
-    out.push_str(" sh -c \"$(printf %s '");
-    out.push_str(&encoded);
-    out.push_str("' | base64 -d)\" </dev/null; ");
-    out.push_str(&format!("printf '\\n{marker}:%d\\n' $?; "));
-    out.push_str(&format!("printf '\\n{marker}\\n' >&2"));
-    out
+    let input = if input { "" } else { " </dev/null" };
+    // `e` collects the errors, while the output goes straight out through stream 3.
+    // `echo` is part of the shell, and so has no limit on the length of the errors.
+    format!(
+        "{{ e=$(timeout -s KILL {limit_secs} sh -c \"$(printf %s '{encoded}' | base64 -d)\"\
+         {input} 2>&1 >&3); }} 3>&1; printf '\\n{marker}:%d\\n' $?; echo \"$e\"; \
+         printf '\\n{marker}\\n'"
+    )
 }
 
 /// First offset of `needle` in `haystack`, used for byte-level searches.
@@ -72,58 +67,25 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Split drained stdout at the `\n<marker>:` sentinel.
-///
-/// Returns the bytes before the sentinel (binary-safe) and the parsed
-/// exit code. A missing trailing newline after the code is accepted;
-/// while the marker or the code is still incomplete this returns `None`
-/// so the caller can keep buffering.
-pub fn split_stdout(buf: &[u8], marker: &str) -> Option<(Vec<u8>, i32)> {
-    if marker.is_empty() {
-        return None;
-    }
-    let needle = format!("\n{marker}:");
-    let at = find_bytes(buf, needle.as_bytes())?;
-    let rest = &buf[at + needle.len()..];
-    let negative = rest.first() == Some(&b'-');
-    let digits_begin = usize::from(negative);
-    let mut idx = digits_begin;
-    while idx < rest.len() && rest[idx].is_ascii_digit() {
-        idx += 1;
-    }
-    if idx == digits_begin {
-        return None;
-    }
-    let digits = std::str::from_utf8(&rest[digits_begin..idx]).ok()?;
-    let magnitude: i64 = digits.parse().ok()?;
-    let signed = if negative { -magnitude } else { magnitude };
-    let code = i32::try_from(signed).ok()?;
-    Some((buf[..at].to_vec(), code))
-}
-
-/// Split drained stderr at the bare `\n<marker>` sentinel line.
-///
-/// Returns the preceding stderr text (lossy UTF-8). A missing trailing
-/// newline after the marker is accepted; while the marker is incomplete
-/// this returns `None` so the caller can keep buffering.
-pub fn split_stderr(buf: &[u8], marker: &str) -> Option<String> {
-    if marker.is_empty() {
-        return None;
-    }
-    let needle = format!("\n{marker}");
-    let mut search_from = 0;
-    while let Some(relative) = find_bytes(&buf[search_from..], needle.as_bytes()) {
-        let at = search_from + relative;
-        let after = at + needle.len();
-        match buf.get(after) {
-            None => return Some(String::from_utf8_lossy(&buf[..at]).into_owned()),
-            Some(b'\n' | b'\r') => {
-                return Some(String::from_utf8_lossy(&buf[..at]).into_owned());
-            }
-            Some(_) => search_from = after,
-        }
-    }
-    None
+/// Take the result of a packed command out of what arrived. `None` until all of it did.
+pub fn split_output(buf: &[u8], marker: &str) -> Option<RishOutput> {
+    let code_mark = format!("\n{marker}:");
+    let at = find_bytes(buf, code_mark.as_bytes())?;
+    let rest = &buf[at + code_mark.len()..];
+    let end = find_bytes(rest, format!("\n{marker}").as_bytes())?;
+    let rest = &rest[..end];
+    let line = rest.iter().position(|byte| *byte == b'\n')?;
+    let code = std::str::from_utf8(&rest[..line])
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let errors = String::from_utf8_lossy(&rest[line + 1..]);
+    Some(RishOutput {
+        code,
+        stdout: buf[..at].to_vec(),
+        stderr: errors.trim_end_matches('\n').to_owned(),
+    })
 }
 
 /// Keep the last `max` characters of a message.
@@ -263,8 +225,8 @@ mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
     use super::{
-        chunk_b64, decode_b64_stdout, new_marker, split_stderr, split_stdout, tail_chars,
-        wrap_command, PilotError, PilotPhase, DEFAULT_CHUNK_BYTES,
+        chunk_b64, decode_b64_stdout, new_marker, split_output, tail_chars, wrap_command,
+        PilotError, PilotPhase, DEFAULT_CHUNK_BYTES,
     };
 
     fn embedded_payload(wrapped: &str) -> &str {
@@ -298,81 +260,56 @@ mod tests {
         }
     }
 
+    /// What `sh` prints for a packed command.
+    fn run(cmd: &str, marker: &str) -> Vec<u8> {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(wrap_command(cmd, marker, 6, false))
+            .output()
+            .expect("sh")
+            .stdout
+    }
+
     #[test]
-    fn wrap_round_trips_quotes_and_newlines_as_one_line() {
-        let cmd = "echo \"hi\"\nprintf '%s' 'quoted text'\ndone";
+    fn a_packed_command_is_one_line_and_keeps_every_character() {
+        let cmd = "echo \"hi\"\nprintf '%s' 'quoted text'";
         let marker = new_marker();
-        let wrapped = wrap_command(cmd, &marker, 6);
+        let wrapped = wrap_command(cmd, &marker, 6, false);
         assert!(!wrapped.contains('\n'));
-        assert!(wrapped.starts_with("timeout -s KILL 6 sh -c \"$(printf %s '"));
-        assert!(wrapped.contains("' | base64 -d)\" </dev/null; "));
-        assert!(wrapped.contains(&format!("printf '\\n{marker}:%d\\n' $?")));
-        assert!(wrapped.ends_with(&format!("printf '\\n{marker}\\n' >&2")));
-        let decoded = STANDARD.decode(embedded_payload(&wrapped)).expect("decode");
-        assert_eq!(decoded, cmd.as_bytes());
+        assert_eq!(
+            STANDARD.decode(embedded_payload(&wrapped)).expect("decode"),
+            cmd.as_bytes()
+        );
+        let output = split_output(&run(cmd, &marker), &marker).expect("complete");
+        assert_eq!(output.stdout, b"hi\nquoted text");
     }
 
     #[test]
-    fn split_stdout_recovers_text_and_zero_code() {
+    fn output_errors_and_exit_code_share_one_stream() {
         let marker = new_marker();
-        let buf = format!("hello\nworld\n{marker}:0\n");
-        let (out, code) = split_stdout(buf.as_bytes(), &marker).expect("split");
-        assert_eq!(out, b"hello\nworld".to_vec());
-        assert_eq!(code, 0);
+        let printed = run(
+            "printf 'a\\0b\\n'; echo oops >&2; echo twice >&2; exit 7",
+            &marker,
+        );
+        let output = split_output(&printed, &marker).expect("complete");
+        assert_eq!(output.stdout, b"a\0b\n");
+        assert_eq!(output.stderr, "oops\ntwice");
+        assert_eq!(output.code, 7);
+        let silent = split_output(&run("true", &marker), &marker).expect("complete");
+        assert_eq!((silent.code, silent.stderr.as_str()), (0, ""));
+        assert!(silent.stdout.is_empty());
     }
 
     #[test]
-    fn split_stdout_handles_binary_and_missing_trailing_newline() {
+    fn a_result_is_only_taken_when_all_of_it_arrived() {
         let marker = new_marker();
-        let payload: Vec<u8> = vec![0, 1, b'\n', 0xff, 0, b'x', b'\n', 0];
-        let mut buf = payload.clone();
-        buf.extend_from_slice(format!("\n{marker}:-9").as_bytes());
-        let (out, code) = split_stdout(&buf, &marker).expect("split");
-        assert_eq!(out, payload);
-        assert_eq!(code, -9);
-    }
-
-    #[test]
-    fn split_stdout_parses_nonzero_and_negative_codes() {
-        let marker = new_marker();
-        let cases = [(":0\n", 0), (":137\n", 137), (":-1\n", -1), (":42", 42)];
-        for (suffix, expected) in cases {
-            let buf = format!("out\n{marker}{suffix}");
-            let (out, code) = split_stdout(buf.as_bytes(), &marker).expect("split");
-            assert_eq!(out, b"out".to_vec());
-            assert_eq!(code, expected);
+        let printed = run("echo out; echo err >&2", &marker);
+        let last = printed.len() - 1; // The final newline may be missing.
+        for cut in 0..last {
+            assert!(split_output(&printed[..cut], &marker).is_none(), "{cut}");
         }
-    }
-
-    #[test]
-    fn partial_buffers_return_none_until_complete() {
-        let marker = new_marker();
-        assert_eq!(split_stdout(b"no sentinel here", &marker), None);
-        let mid_marker = format!("hello\n{}", &marker[..12]);
-        assert_eq!(split_stdout(mid_marker.as_bytes(), &marker), None);
-        let no_code = format!("hello\n{marker}:");
-        assert_eq!(split_stdout(no_code.as_bytes(), &marker), None);
-        let bare_minus = format!("hello\n{marker}:-");
-        assert_eq!(split_stdout(bare_minus.as_bytes(), &marker), None);
-        let mid_stderr = format!("oops\n{}", &marker[..marker.len() - 2]);
-        assert_eq!(split_stderr(mid_stderr.as_bytes(), &marker), None);
-    }
-
-    #[test]
-    fn split_stderr_returns_text_before_the_marker_line() {
-        let marker = new_marker();
-        let buf = format!("warn: something failed\n{marker}\n");
-        assert_eq!(
-            split_stderr(buf.as_bytes(), &marker).as_deref(),
-            Some("warn: something failed")
-        );
-        let no_nl = format!("warn: something failed\n{marker}");
-        assert_eq!(
-            split_stderr(no_nl.as_bytes(), &marker).as_deref(),
-            Some("warn: something failed")
-        );
-        let empty = format!("\n{marker}\n");
-        assert_eq!(split_stderr(empty.as_bytes(), &marker), Some(String::new()));
+        assert!(split_output(&printed[..last], &marker).is_some());
+        assert!(split_output(&printed, "another marker").is_none());
     }
 
     #[test]
@@ -460,15 +397,10 @@ mod tests {
     }
 
     #[test]
-    fn chunk_b64_default_chunk_is_512_kib_of_raw_bytes() {
-        assert_eq!(DEFAULT_CHUNK_BYTES, 512 * 1024);
-        let bytes = vec![7u8; DEFAULT_CHUNK_BYTES + 5];
-        let chunks = chunk_b64(&bytes, DEFAULT_CHUNK_BYTES);
-        assert_eq!(chunks.len(), 2);
-        let first = STANDARD.decode(&chunks[0]).expect("decode first");
-        let second = STANDARD.decode(&chunks[1]).expect("decode second");
-        assert_eq!(first.len(), DEFAULT_CHUNK_BYTES);
-        assert_eq!(second.len(), 5);
+    fn a_chunk_fits_into_one_argument_even_when_packed() {
+        let chunk = STANDARD.encode(vec![7; DEFAULT_CHUNK_BYTES]);
+        let command = format!("printf %s '{chunk}' | base64 -d >> /data/local/tmp/some-name.apk");
+        assert!(STANDARD.encode(command).len() < 128 * 1024);
     }
 
     #[test]

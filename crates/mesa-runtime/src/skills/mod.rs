@@ -11,7 +11,7 @@ pub mod sync;
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use mesa_core::SkillRow;
 use mesa_proto::{SkillDetail, SkillSummary};
@@ -118,38 +118,6 @@ impl SkillStore {
             Err(e) => Err(io_err("remove skill dir", &dir, e)),
         }
     }
-
-    /// Write one auxiliary file under a skill, rejecting traversal in `relative`.
-    pub fn write_extra(&self, slug: &str, relative: &str, bytes: &[u8]) -> Result<(), String> {
-        if !valid_slug(slug) {
-            return Err(format!("invalid skill slug: {slug}"));
-        }
-        let Some(relative) = safe_relative(relative) else {
-            return Err(format!("unsafe relative path: {relative}"));
-        };
-        let target = self.skill_dir(slug).join(relative);
-        let Some(parent) = target.parent() else {
-            return Err(format!("unsafe relative path: {}", relative.display()));
-        };
-        fs::create_dir_all(parent).map_err(|e| io_err("create extra dir", parent, e))?;
-        fs::write(&target, bytes).map_err(|e| io_err("write extra file", &target, e))
-    }
-}
-
-/// Accept only normal components; no absolute paths, `..`, or backslashes.
-fn safe_relative(relative: &str) -> Option<&Path> {
-    if relative.is_empty() || relative.contains('\\') || relative.contains("..") {
-        return None;
-    }
-    let path = Path::new(relative);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
-    {
-        return None;
-    }
-    Some(path)
 }
 
 fn list_files(dir: &Path, folder: &str) -> Result<Vec<String>, String> {
@@ -240,12 +208,11 @@ mod tests {
         assert_eq!(detail.slug, "demo");
         assert_eq!(detail.raw_markdown, super::render_skill_md(&skill));
         assert!(detail.scripts.is_empty() && detail.references.is_empty());
-        store
-            .write_extra("demo", "scripts/run.sh", b"echo hi")
-            .expect("script");
-        store
-            .write_extra("demo", "references/a.md", b"ref")
-            .expect("reference");
+        for file in ["scripts/run.sh", "references/a.md"] {
+            let path = store.skill_dir("demo").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"extra").unwrap();
+        }
         let detail = store.detail("demo").expect("detail after extras");
         assert_eq!(detail.scripts, vec!["scripts/run.sh"]);
         assert_eq!(detail.references, vec!["references/a.md"]);
@@ -261,7 +228,6 @@ mod tests {
         assert!(summary.has_scripts && summary.has_references);
         assert!(summary.enabled);
         assert_eq!(parse_skill_md(&detail.raw_markdown).unwrap(), skill);
-        assert!(store.write_extra("demo", "../evil", b"x").is_err());
         assert!(store.install("../evil", &skill, "").is_err());
         store.remove("demo").expect("remove");
         assert!(!store.skill_dir("demo").exists());

@@ -48,7 +48,6 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
     private var params: WindowManager.LayoutParams? = null
     @Volatile private var showing = false
     @Volatile private var active = false
-    private var captureDepth = 0
 
     /** Whether anything is painted right now. */
     fun isActive(): Boolean = active
@@ -104,18 +103,6 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
             view = null
             showing = false
         }
-    }
-
-    /** Screenshot started: annotations must not appear in the capture. */
-    fun onCaptureStart() {
-        captureDepth += 1
-        if (captureDepth == 1) main.post { view?.visibility = View.INVISIBLE }
-    }
-
-    /** Screenshot finished. */
-    fun onCaptureEnd() {
-        captureDepth = maxOf(0, captureDepth - 1)
-        if (captureDepth == 0) main.post { view?.visibility = View.VISIBLE }
     }
 
     /** Apply one `assistant_draw` payload (flat lines). Empty payload clears and hides. */

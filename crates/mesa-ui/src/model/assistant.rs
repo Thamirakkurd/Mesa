@@ -5,8 +5,8 @@
 //! policy - the daemon does.
 
 use mesa_proto::{
-    AppSnapshot, AssistantBackendKind, AssistantCaptureSource, AssistantConfirmPrompt,
-    AssistantDrawItem, AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo,
+    AppSnapshot, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
+    AssistantSettings, AssistantStatus, AssistantWorkflowInfo,
 };
 
 /// Transcript entries kept in memory.
@@ -22,6 +22,8 @@ pub struct AssistantUiState {
     pub settings: AssistantSettings,
     pub transcript: Vec<TranscriptEntry>,
     pub draft_speech: String,
+    /// The newest answer is still being written.
+    reply_open: bool,
     pub speech_installed: bool,
     pub speech_npu: bool,
     pub speech_busy: bool,
@@ -32,6 +34,8 @@ pub struct AssistantUiState {
     pub confirm: Option<AssistantConfirmPrompt>,
     /// Active overlay annotations synced from the daemon.
     pub draws: Vec<AssistantDrawItem>,
+    /// JPEG (base64) of the display the assistant works on in the background.
+    pub preview: String,
     /// The voice switch can stay on while the assistant is thinking.
     pub voice_on: bool,
     pub input_enabled: bool,
@@ -63,6 +67,7 @@ impl AssistantUiState {
             self.confirm = None;
             self.voice_on = false;
             self.draft_speech.clear();
+            self.reply_open = false;
             self.input_enabled = false;
         }
         self.status = status;
@@ -76,7 +81,7 @@ impl AssistantUiState {
 
     /// Apply one transcript entry, collapsing adjacent duplicate replays.
     pub fn apply_transcript(&mut self, role: String, text: String, final_turn: bool) {
-        if role == "user" && self.status.backend == AssistantBackendKind::Planner {
+        if role == "user" {
             if !final_turn {
                 self.draft_speech = text;
                 return;
@@ -85,6 +90,16 @@ impl AssistantUiState {
         }
         if text.is_empty() {
             return;
+        }
+        if role == "assistant" {
+            // A live answer grows in place until it is final.
+            let grows = std::mem::replace(&mut self.reply_open, !final_turn);
+            if let Some(last) = self.transcript.last_mut().filter(|last| last.0 == role) {
+                if grows {
+                    last.1 = text;
+                    return;
+                }
+            }
         }
         if self
             .transcript
@@ -193,36 +208,6 @@ impl AssistantUiState {
         }
     }
 
-    /// Cycle the mode Guide -> DryRun -> Act -> Guide.
-    pub fn cycle_mode(&mut self) -> AssistantMode {
-        self.settings.mode = match self.settings.mode {
-            AssistantMode::Guide => AssistantMode::DryRun,
-            AssistantMode::DryRun => AssistantMode::Act,
-            AssistantMode::Act => AssistantMode::Guide,
-        };
-        self.settings.mode
-    }
-
-    /// Cycle the backend.
-    pub fn cycle_backend(&mut self) -> AssistantBackendKind {
-        self.settings.backend = match self.settings.backend {
-            AssistantBackendKind::Planner => AssistantBackendKind::GeminiLive1,
-            AssistantBackendKind::GeminiLive1 => AssistantBackendKind::GeminiLiveDuplex1,
-            AssistantBackendKind::GeminiLiveDuplex1 => AssistantBackendKind::OpenAiRealtime,
-            AssistantBackendKind::OpenAiRealtime => AssistantBackendKind::Planner,
-        };
-        self.settings.backend
-    }
-
-    /// Toggle the capture source.
-    pub fn toggle_capture(&mut self) -> AssistantCaptureSource {
-        self.settings.capture_source = match self.settings.capture_source {
-            AssistantCaptureSource::Shizuku => AssistantCaptureSource::MediaProjection,
-            AssistantCaptureSource::MediaProjection => AssistantCaptureSource::Shizuku,
-        };
-        self.settings.capture_source
-    }
-
     /// Whether a model ID is eligible for Assistant chat/planning.
     ///
     /// Excludes non-chat endpoints (embeddings, reranking, moderation, speech
@@ -259,25 +244,12 @@ impl AssistantUiState {
             self.status.label.clear();
         }
     }
-
-    /// One-line status for the dock.
-    pub fn status_line(&self) -> String {
-        if !self.status.error.is_empty() {
-            return self.status.error.clone();
-        }
-        if !self.status.label.is_empty() {
-            return self.status.label.clone();
-        }
-        if self.status.running {
-            "Listening".to_owned()
-        } else {
-            "Idle".to_owned()
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use mesa_proto::AssistantMode;
+
     use super::*;
 
     fn confirm(id: &str) -> AssistantConfirmPrompt {
@@ -299,6 +271,23 @@ mod tests {
         state.apply_transcript("user".into(), "Open Maps.".into(), true);
         assert!(state.draft_speech.is_empty());
         assert_eq!(state.transcript.len(), 1);
+    }
+
+    #[test]
+    fn a_live_answer_grows_in_place() {
+        let mut state = AssistantUiState::default();
+        let mut say =
+            |text: &str, last| state.apply_transcript("assistant".into(), text.into(), last);
+        say("Opening", false);
+        say("Opening maps", false);
+        say("Opening maps.", true);
+        say("Done.", true);
+        let texts: Vec<&str> = state
+            .transcript
+            .iter()
+            .map(|line| line.1.as_str())
+            .collect();
+        assert_eq!(texts, ["Opening maps.", "Done."]);
     }
 
     #[test]
@@ -330,7 +319,7 @@ mod tests {
             ..AssistantStatus::default()
         });
         assert!(state.confirm.is_none(), "no stale card after a stop");
-        assert_eq!(state.status_line(), "Paused");
+        assert_eq!(state.status.label, "Paused");
     }
 
     #[test]
@@ -409,23 +398,9 @@ mod tests {
             error: "No key for Gemini".to_owned(),
             ..AssistantStatus::default()
         });
-        assert_eq!(state.status_line(), "No key for Gemini");
         state.clear_error();
-        assert_eq!(state.status_line(), "Listening");
-    }
-
-    #[test]
-    fn toggles_cycle_in_a_fixed_order() {
-        let mut state = AssistantUiState::default();
-        assert_eq!(state.cycle_mode(), AssistantMode::DryRun);
-        assert_eq!(state.cycle_mode(), AssistantMode::Act);
-        assert_eq!(state.cycle_mode(), AssistantMode::Guide);
-        assert_eq!(state.cycle_backend(), AssistantBackendKind::GeminiLive1);
-        assert_eq!(
-            state.toggle_capture(),
-            AssistantCaptureSource::MediaProjection
-        );
-        assert_eq!(state.toggle_capture(), AssistantCaptureSource::Shizuku);
+        assert!(state.status.error.is_empty());
+        assert_eq!(state.status.label, "Listening");
     }
 
     #[test]
@@ -454,29 +429,5 @@ mod tests {
             1,
             "the live transcript survives a snapshot"
         );
-    }
-
-    #[test]
-    fn status_line_prefers_error_then_label() {
-        let mut state = AssistantUiState::default();
-        assert_eq!(state.status_line(), "Idle");
-        state.apply_status(AssistantStatus {
-            running: true,
-            ..AssistantStatus::default()
-        });
-        assert_eq!(state.status_line(), "Listening");
-        state.apply_status(AssistantStatus {
-            running: true,
-            label: "Thinking".to_owned(),
-            ..AssistantStatus::default()
-        });
-        assert_eq!(state.status_line(), "Thinking");
-        state.apply_status(AssistantStatus {
-            running: false,
-            label: "Thinking".to_owned(),
-            error: "Disclosure required".to_owned(),
-            ..AssistantStatus::default()
-        });
-        assert_eq!(state.status_line(), "Disclosure required");
     }
 }

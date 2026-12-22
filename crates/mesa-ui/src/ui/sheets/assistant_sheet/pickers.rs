@@ -181,7 +181,7 @@ fn VisionSettings(app: Signal<AppModel>) -> Element {
                     value: "{chosen}",
                     onchange: move |event| reader.set(event.value()),
                     option { value: "", "Choose a model" }
-                    for file in files.iter().filter(|f| !mesa_proto::is_vision_projector(&f.name)) {
+                    for file in files.iter().filter(|f| mesa_proto::is_chat_model(&f.name)) {
                         option { key: "v-{file.name}", value: "{file.name}", "{file.name}" }
                     }
                 }

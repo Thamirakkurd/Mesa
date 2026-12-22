@@ -17,9 +17,10 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use mesa_proto::{ShizukuState, ShizukuStatus};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::framing::{PilotError, PilotPhase};
+use super::framing::{new_marker, split_output, wrap_command, PilotError, PilotPhase};
+use crate::util::process;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -35,8 +36,7 @@ pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Timeout applied to one host command before its process group is killed.
 pub const RISH_TIMEOUT: Duration = CAPTURE_TIMEOUT;
-/// Grace period between SIGINT and SIGKILL in [`run_until_interrupt`].
-pub const INTERRUPT_GRACE: Duration = Duration::from_secs(3);
+
 /// Latest official Shizuku release; its APK carries `assets/rish_shizuku.dex`.
 pub const SHIZUKU_RELEASE_API: &str =
     "https://api.github.com/repos/RikkaApps/Shizuku/releases/latest";
@@ -212,6 +212,11 @@ pub trait RishRunner: Send + Sync + 'static {
     /// Run `cmd` with `rish`; cancellation must kill the child process group.
     fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a>;
 
+    /// Run `cmd` in a shell of its own, whatever state a long-lived one is in.
+    fn run_once<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
+        self.run_shell(cmd, cancel)
+    }
+
     /// Run `cmd` with an explicit per-call timeout.
     ///
     /// The default delegates to [`RishRunner::run_shell`], so host-test mocks
@@ -283,12 +288,6 @@ impl HostRishRunner {
         }
     }
 
-    /// Override the per-command timeout (host tests).
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
     /// Path of the script this runner executes.
     pub fn rish_path(&self) -> &Path {
         &self.rish_path
@@ -306,22 +305,28 @@ impl HostRishRunner {
         if cancel.is_cancelled() {
             return Err(NOT_SENT.to_owned());
         }
+        let marker = new_marker();
+        // Ended by Mesa itself first: the limit on the phone is only for what is left over.
+        let limit_secs = u32::try_from(timeout.as_secs())
+            .unwrap_or(u32::MAX)
+            .saturating_add(5);
+        // Shizuku's shell drops output that is still on its way when the command ends.
+        let packed = wrap_command(cmd, &marker, limit_secs, stdin.is_some()) + "; sleep 0.1";
         let mut command = Command::new(&self.shell);
         command
             .arg(&self.rish_path)
             .arg("-c")
-            .arg(cmd)
+            .arg(packed)
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
             })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        command.process_group(0);
-        let mut child = command
-            .spawn()
+            .process_group(0);
+        let mut output = process::merge_output(&mut command)
+            .map_err(|err| format!("cannot start rish: {err}"))?;
+        let mut child = process::start(command)
+            .await
             .map_err(|err| format!("cannot start rish: {err}"))?;
         let pid = child.id();
         if let Some(bytes) = stdin {
@@ -336,7 +341,11 @@ impl HostRishRunner {
                 });
             }
         }
-        let mut handle = tokio::spawn(async move { child.wait_with_output().await });
+        let mut handle = tokio::spawn(async move {
+            let mut printed = Vec::new();
+            output.read_to_end(&mut printed).await?;
+            std::io::Result::Ok((child.wait().await?, printed))
+        });
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -353,11 +362,14 @@ impl HostRishRunner {
                 ))
             }
             result = &mut handle => match result {
-                Ok(Ok(output)) => Ok(RishOutput {
-                    code: output.status.code().unwrap_or(-1),
-                    stdout: output.stdout,
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                }),
+                Ok(Ok((status, printed))) => {
+                    // Without a result it is Shizuku's own message: the command never ran.
+                    Ok(split_output(&printed, &marker).unwrap_or_else(|| RishOutput {
+                        code: status.code().filter(|code| *code != 0).unwrap_or(-1),
+                        stdout: Vec::new(),
+                        stderr: String::from_utf8_lossy(&printed).into_owned(),
+                    }))
+                }
                 Ok(Err(err)) => Err(format!("rish command failed: {err}")),
                 Err(err) => Err(format!("rish task failed: {err}")),
             },
@@ -406,40 +418,6 @@ pub fn kill_group_signal(pid: Option<u32>, sig: i32) {
 /// Kill the whole `rish` process group (the shell plus every guest child).
 fn kill_group(pid: Option<u32>) {
     kill_group_signal(pid, libc::SIGKILL);
-}
-
-/// Run `work` until it finishes or `cancel` fires.
-///
-/// On cancellation the child's process group first receives SIGINT (so a
-/// recording such as `screenrecord` can finalize its file instead of being
-/// destroyed by SIGKILL); `work` then gets [`INTERRUPT_GRACE`] to return its
-/// real result. Only a child that ignores SIGINT is SIGKILLed, and the call
-/// then reports [`CANCELLED`]. Burst capture stops its recorder device-side
-/// (`kill -INT $p` in the burst script); this helper remains the host-side
-/// backstop for per-call runners.
-pub async fn run_until_interrupt<F, T>(
-    work: F,
-    pid: Option<u32>,
-    cancel: &CancellationToken,
-) -> Result<T, String>
-where
-    F: Future<Output = Result<T, String>>,
-{
-    tokio::pin!(work);
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            kill_group_signal(pid, libc::SIGINT);
-            match tokio::time::timeout(INTERRUPT_GRACE, &mut work).await {
-                Ok(result) => result,
-                Err(_) => {
-                    kill_group_signal(pid, libc::SIGKILL);
-                    Err(CANCELLED.to_owned())
-                }
-            }
-        }
-        result = &mut work => result,
-    }
 }
 
 /// Parse the first `uid=<digits>` in `rish id` output.
@@ -718,369 +696,5 @@ async fn download_shizuku_dex(client: &reqwest::Client) -> Result<Vec<u8>, Strin
 }
 
 #[cfg(test)]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use mesa_proto::ShizukuState;
-    use tempfile::tempdir;
-    use tokio_util::sync::CancellationToken;
-
-    use super::{
-        apk_asset_url, check_shizuku_status, dex_path, ensure_rish_script, ensure_shizuku_files,
-        harden_dex_permissions, initial_status, install_dex_bytes, rish_path, valid_app_id,
-        verify_dex_permissions, HostRishRunner, RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID,
-    };
-
-    fn write_dex(path: &std::path::Path) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("dex dir");
-        }
-        std::fs::write(path, b"dex\n035\0").expect("dex written");
-    }
-
-    #[test]
-    fn read_only_dex_passes_and_writable_dex_is_rejected() {
-        let dir = tempdir().expect("tempdir");
-        let dex = dir.path().join("rish_shizuku.dex");
-        write_dex(&dex);
-
-        let mut perms = std::fs::metadata(&dex).expect("metadata").permissions();
-        perms.set_mode(0o400);
-        std::fs::set_permissions(&dex, perms).expect("chmod 400");
-        assert!(verify_dex_permissions(&dex).is_ok());
-
-        for mode in [0o600_u32, 0o644, 0o700, 0o660, 0o200, 0o400 | 0o200] {
-            let mut perms = std::fs::metadata(&dex).expect("metadata").permissions();
-            perms.set_mode(mode);
-            std::fs::set_permissions(&dex, perms).expect("chmod");
-            assert!(
-                verify_dex_permissions(&dex).is_err(),
-                "mode {mode:o} must be rejected"
-            );
-        }
-
-        // A writable DEX is hardened back to 0400 and then accepted.
-        let mut perms = std::fs::metadata(&dex).expect("metadata").permissions();
-        perms.set_mode(0o644);
-        std::fs::set_permissions(&dex, perms).expect("chmod");
-        assert!(harden_dex_permissions(&dex).is_ok());
-        assert_eq!(
-            std::fs::metadata(&dex).unwrap().permissions().mode() & 0o777,
-            0o400
-        );
-    }
-
-    #[test]
-    fn rish_script_is_0700_and_references_the_app_id() {
-        let dir = tempdir().expect("tempdir");
-        let script =
-            ensure_rish_script(&dir.path().join("shizuku"), "com.thamir.mesa.dev").expect("script");
-        assert_eq!(
-            std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        let text = std::fs::read_to_string(&script).expect("read script");
-        assert!(text.contains("RISH_APPLICATION_ID=com.thamir.mesa.dev"));
-        assert!(text.contains("/system/bin/app_process"));
-        assert!(text.contains("rikka.shizuku.shell.ShizukuShellLoader"));
-        assert!(text.contains("rish_shizuku.dex"));
-        assert!(!valid_app_id("com.thamir.mesa; rm -rf /"));
-        assert!(valid_app_id("com.thamir.mesa.dev"));
-    }
-
-    #[test]
-    fn missing_dex_reports_the_missing_state() {
-        let dir = tempdir().expect("tempdir");
-        ensure_shizuku_files(dir.path(), DEFAULT_APP_ID).expect("bridge files");
-        let status = initial_status(dir.path());
-        assert_eq!(status.state, ShizukuState::MissingDex);
-        assert!(status.message.contains("rish_shizuku.dex"));
-        assert_eq!(
-            std::fs::metadata(rish_path(dir.path()))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
-        assert!(dex_path(dir.path()).ends_with("rish_shizuku.dex"));
-    }
-
-    struct IdRunner;
-
-    impl RishRunner for IdRunner {
-        fn run_shell<'a>(
-            &'a self,
-            _cmd: &'a str,
-            _cancel: &'a CancellationToken,
-        ) -> RishFuture<'a> {
-            Box::pin(async move {
-                Ok(RishOutput {
-                    code: 0,
-                    stdout: b"uid=2000(shell) gid=2000(shell)\n".to_vec(),
-                    stderr: String::new(),
-                })
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn connected_status_reports_the_shell_uid() {
-        let dir = tempdir().expect("tempdir");
-        write_dex(&dex_path(dir.path()));
-        harden_dex_permissions(&dex_path(dir.path())).expect("chmod");
-        let status = check_shizuku_status(
-            &IdRunner,
-            &CancellationToken::new(),
-            DEFAULT_APP_ID,
-            dir.path(),
-        )
-        .await;
-        assert_eq!(status.state, ShizukuState::Connected);
-        assert_eq!(status.uid, 2000);
-        assert_eq!(status.badge(), "Connected (uid=2000)");
-        assert_eq!(
-            status.rish_path,
-            rish_path(dir.path()).display().to_string()
-        );
-    }
-
-    struct DeniedRunner;
-
-    impl RishRunner for DeniedRunner {
-        fn run_shell<'a>(
-            &'a self,
-            _cmd: &'a str,
-            _cancel: &'a CancellationToken,
-        ) -> RishFuture<'a> {
-            Box::pin(async move {
-                Ok(RishOutput {
-                    code: 1,
-                    stdout: Vec::new(),
-                    stderr: "java.lang.SecurityException: Permission denied\n".to_owned(),
-                })
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn permission_denied_is_classified() {
-        let dir = tempdir().expect("tempdir");
-        write_dex(&dex_path(dir.path()));
-        harden_dex_permissions(&dex_path(dir.path())).expect("chmod");
-        let status = check_shizuku_status(
-            &DeniedRunner,
-            &CancellationToken::new(),
-            DEFAULT_APP_ID,
-            dir.path(),
-        )
-        .await;
-        assert_eq!(status.state, ShizukuState::PermissionNeeded);
-        assert_eq!(status.uid, 0);
-        assert!(status.message.contains("Shizuku"));
-    }
-
-    struct TimeoutRunner;
-
-    impl RishRunner for TimeoutRunner {
-        fn run_shell<'a>(
-            &'a self,
-            _cmd: &'a str,
-            _cancel: &'a CancellationToken,
-        ) -> RishFuture<'a> {
-            Box::pin(async move { Err("rish command timed out after 20s".to_owned()) })
-        }
-    }
-
-    #[tokio::test]
-    async fn probe_timeout_is_rendered_as_pilot_error_in_status_message() {
-        let dir = tempdir().expect("tempdir");
-        write_dex(&dex_path(dir.path()));
-        harden_dex_permissions(&dex_path(dir.path())).expect("chmod");
-        let status = check_shizuku_status(
-            &TimeoutRunner,
-            &CancellationToken::new(),
-            DEFAULT_APP_ID,
-            dir.path(),
-        )
-        .await;
-        assert_eq!(status.state, ShizukuState::NotRunning);
-        assert!(
-            status.message.contains("mesa-pilot command_timeout after "),
-            "{}",
-            status.message
-        );
-        assert!(status.message.contains("rish command timed out after 20s"));
-        assert!(status.message.contains("(fgs=unknown, mesa=unknown)"));
-    }
-
-    struct RenderedTimeoutRunner;
-
-    impl RishRunner for RenderedTimeoutRunner {
-        fn run_shell<'a>(
-            &'a self,
-            _cmd: &'a str,
-            _cancel: &'a CancellationToken,
-        ) -> RishFuture<'a> {
-            Box::pin(async move {
-                Err("mesa-pilot binder_handshake after 8000ms \
-                     (fgs=on, mesa=background): rish handshake did not complete `id`\
-                     \nstderr: boom"
-                    .to_owned())
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn rendered_probe_error_passes_through_unchanged() {
-        let dir = tempdir().expect("tempdir");
-        write_dex(&dex_path(dir.path()));
-        harden_dex_permissions(&dex_path(dir.path())).expect("chmod");
-        let status = check_shizuku_status(
-            &RenderedTimeoutRunner,
-            &CancellationToken::new(),
-            DEFAULT_APP_ID,
-            dir.path(),
-        )
-        .await;
-        assert_eq!(status.state, ShizukuState::NotRunning);
-        assert_eq!(
-            status.message,
-            "mesa-pilot binder_handshake after 8000ms (fgs=on, mesa=background): \
-             rish handshake did not complete `id`\nstderr: boom"
-        );
-    }
-
-    #[test]
-    fn install_dex_bytes_writes_mode_400_and_bound_rish() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempdir().expect("tempdir");
-        let dex = install_dex_bytes(dir.path(), DEFAULT_APP_ID, b"dex\n035\x00payload")
-            .expect("install dex");
-        assert_eq!(dex, dex_path(dir.path()));
-        let mode = std::fs::metadata(&dex)
-            .expect("metadata")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o400);
-        let script = std::fs::read_to_string(rish_path(dir.path())).expect("script");
-        assert!(script.contains("RISH_APPLICATION_ID=com.thamir.mesa"));
-        let script_mode = std::fs::metadata(rish_path(dir.path()))
-            .expect("script metadata")
-            .permissions()
-            .mode();
-        assert_eq!(script_mode & 0o777, 0o700);
-        // Non-DEX bytes are rejected before anything is written.
-        assert!(install_dex_bytes(dir.path(), DEFAULT_APP_ID, b"MZ not dex").is_err());
-        // A stale read-only temp from a crashed install must not block the
-        // next one: it is removed and replaced.
-        let stale = dir.path().join("shizuku/rish_shizuku.dex.tmp");
-        std::fs::write(&stale, b"stale").expect("stale temp");
-        let mut perms = std::fs::metadata(&stale).expect("metadata").permissions();
-        perms.set_mode(0o400);
-        std::fs::set_permissions(&stale, perms).expect("chmod stale temp read-only");
-        let dex = install_dex_bytes(dir.path(), DEFAULT_APP_ID, b"dex\n035\x00fresh")
-            .expect("reinstall over stale temp");
-        assert_eq!(std::fs::read(&dex).expect("read dex"), b"dex\n035\x00fresh");
-        assert!(!stale.exists());
-    }
-
-    #[test]
-    fn apk_asset_url_prefers_the_shizuku_apk() {
-        let json = r#"{"assets":[
-            {"name":"notes.txt","browser_download_url":"https://x/notes.txt"},
-            {"name":"shizuku-13.5.2.apk","browser_download_url":"https://x/shizuku.apk"},
-            {"name":"other.apk","browser_download_url":"https://x/other.apk"}
-        ]}"#;
-        assert_eq!(
-            apk_asset_url(json).as_deref(),
-            Some("https://x/shizuku.apk")
-        );
-        assert_eq!(apk_asset_url(r#"{"assets":[]}"#), None);
-    }
-
-    #[test]
-    fn host_runner_keeps_the_generated_script_path() {
-        let runner = HostRishRunner::new(std::path::PathBuf::from("/files/shizuku/rish"));
-        assert_eq!(
-            runner.rish_path(),
-            std::path::Path::new("/files/shizuku/rish")
-        );
-        // `run_shell` is the 20s capture wrapper; installs get their own 60s.
-        assert_eq!(runner.timeout, super::CAPTURE_TIMEOUT);
-        assert_eq!(super::CAPTURE_TIMEOUT, std::time::Duration::from_secs(20));
-        assert_eq!(super::INSTALL_TIMEOUT, std::time::Duration::from_secs(60));
-    }
-
-    #[tokio::test]
-    async fn default_stdin_is_unsupported_and_timeout_delegates_to_run_shell() {
-        let cancel = CancellationToken::new();
-        let err = IdRunner
-            .run_shell_stdin(
-                "cat",
-                b"bytes".to_vec(),
-                std::time::Duration::from_secs(5),
-                &cancel,
-            )
-            .await
-            .expect_err("stdin unsupported by default");
-        assert_eq!(err, "stdin unsupported");
-        // Existing mocks stay valid: the timeout variant falls back to
-        // `run_shell` unless a runner overrides it.
-        let output = IdRunner
-            .run_shell_timeout("id", std::time::Duration::from_secs(5), &cancel)
-            .await
-            .expect("timeout delegates to run_shell");
-        assert_eq!(output.stdout_text(), "uid=2000(shell) gid=2000(shell)\n");
-    }
-
-    #[tokio::test]
-    async fn host_runner_never_spawns_for_an_already_cancelled_call() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let marker = dir.path().join("spawned");
-        let script = dir.path().join("rish");
-        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display()))
-            .expect("fake rish");
-        let runner = HostRishRunner {
-            rish_path: script,
-            shell: std::path::PathBuf::from("/bin/sh"),
-            timeout: std::time::Duration::from_secs(5),
-        };
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let err = runner
-            .run_shell("id", &cancel)
-            .await
-            .expect_err("pre-cancelled");
-        assert!(super::is_not_sent(&err), "{err}");
-        let err = runner
-            .run_shell_stdin(
-                "cat",
-                b"bytes".to_vec(),
-                std::time::Duration::from_secs(5),
-                &cancel,
-            )
-            .await
-            .expect_err("pre-cancelled stdin");
-        assert!(super::is_not_sent(&err), "{err}");
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        assert!(!marker.exists(), "no process may be spawned");
-    }
-
-    #[tokio::test]
-    async fn run_until_interrupt_returns_the_work_result_after_sigint() {
-        super::kill_group_signal(None, libc::SIGINT);
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let result = super::run_until_interrupt(
-            async {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                Ok::<u32, String>(7)
-            },
-            None,
-            &cancel,
-        )
-        .await;
-        assert_eq!(result, Ok(7));
-    }
-}
+#[path = "rish_tests.rs"]
+mod tests;

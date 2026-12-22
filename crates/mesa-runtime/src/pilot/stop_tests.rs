@@ -439,7 +439,7 @@ async fn repeated_stop_is_harmless() {
 async fn stop_keeps_the_return_records_of_requests_it_did_not_stop() {
     let rig = rig();
     rig.service.mark_left_mesa_for(Some("other-turn"));
-    rig.service.mark_left_mesa();
+    rig.service.mark_left_mesa_for(None);
     let (owner, _token) = owner("msg-1", 1);
     let server = request_server(&rig.service, &owner);
     let launch = call(&server, "launch_app", json!({"package": "com.example.app"})).await;
