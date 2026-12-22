@@ -67,7 +67,7 @@ impl super::Session {
                 self.drop_lessons().await;
             }
         }
-        self.emit_voice().await;
+        self.emit_owner_voice().await;
     }
 
     /// A sentence was read aloud.
@@ -77,7 +77,7 @@ impl super::Session {
             return;
         };
         if !lessons.hear(&data, text, sample) {
-            self.emit_voice().await;
+            self.emit_owner_voice().await;
             return;
         }
         let settings = AssistantSettings {
@@ -99,14 +99,14 @@ impl super::Session {
         } else if lessons.opened_mic {
             self.stop_planner_voice().await;
         }
-        self.emit_voice().await;
+        self.emit_owner_voice().await;
     }
 
     /// The microphone was closed, so nothing more can be learned.
     pub(super) async fn drop_lessons(&mut self) {
         if self.assistant.lessons.take().is_some() {
             self.set_ears();
-            self.emit_voice().await;
+            self.emit_owner_voice().await;
         }
     }
 
@@ -126,7 +126,7 @@ impl super::Session {
             });
     }
 
-    pub(super) async fn emit_voice(&self) {
+    pub(super) async fn emit_owner_voice(&self) {
         let data = self.shared.data_dir();
         let lessons = self.assistant.lessons.as_ref();
         let lessons = lessons.filter(|_| !self.assistant.speech_busy);

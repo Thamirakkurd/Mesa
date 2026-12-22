@@ -254,7 +254,7 @@ impl super::Session {
             report: self.assistant.speech_report.clone(),
         })
         .await;
-        self.emit_voice().await;
+        self.emit_owner_voice().await;
     }
 
     /// Start the recognizer before the first word. When Mesa was only `opened`, that must
