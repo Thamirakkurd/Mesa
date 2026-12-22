@@ -900,22 +900,24 @@ impl Default for Endpoint {
     }
 }
 
+/// How long a silence ends an utterance. The recognizer is up to a second behind, so the
+/// newest words may be missing in `partial`.
 fn trailing_ms(partial: &str) -> usize {
+    /// Nobody ends a sentence with one of these.
+    const UNFINISHED: [&str; 32] = [
+        "a", "actually", "an", "and", "at", "by", "call", "draw", "find", "for", "from", "her",
+        "his", "is", "my", "of", "open", "or", "picture", "play", "search", "send", "show", "some",
+        "tell", "the", "then", "to", "type", "with", "write", "your",
+    ];
     let trimmed = partial
         .trim_end_matches(['.', '!', '?', ','])
         .to_ascii_lowercase();
-    if matches!(
-        trimmed.as_str(),
-        "stop" | "pause" | "wait" | "go back" | "scroll down" | "scroll up" | "faster" | "continue"
-    ) {
-        220
-    } else if matches!(
-        trimmed.split_whitespace().next_back(),
-        Some("and" | "for" | "to" | "the" | "actually" | "open" | "search")
-    ) {
-        820
-    } else {
-        520
+    let last = trimmed.split_whitespace().next_back().unwrap_or_default();
+    match trimmed.as_str() {
+        "stop" | "pause" | "wait" | "go back" | "scroll down" | "scroll up" | "faster"
+        | "continue" => 220,
+        _ if UNFINISHED.contains(&last) => 1300,
+        _ => 600,
     }
 }
 

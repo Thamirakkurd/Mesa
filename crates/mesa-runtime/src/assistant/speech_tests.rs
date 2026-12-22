@@ -47,6 +47,8 @@ fn test_report_prefers_cpu_when_cpu_is_faster_than_npu() {
 fn a_pause_inside_a_sentence_gets_more_time_than_an_explicit_control() {
     assert!(trailing_ms("Go back.") < trailing_ms("Go back to"));
     assert!(trailing_ms("Search for") > trailing_ms("Search for cats"));
+    // "Draw a picture of", a breath, "a cat" was cut in two.
+    assert!(trailing_ms("Draw a picture of") > 1000);
     assert_eq!(trailing_ms("Stop!"), 220);
 }
 
@@ -218,9 +220,9 @@ async fn endpoint_captures_quiet_speech_and_endpoints_cleanly() {
         .unwrap();
     assert!(!ended);
     assert!(!sink.is_empty());
-    // 520 ms (26 frames of 20 ms) of silence finishes the utterance.
+    // 600 ms (30 frames of 20 ms) of silence finish the utterance.
     let mut ended = false;
-    for _ in 0..26 {
+    for _ in 0..30 {
         ended = endpoint
             .push(
                 &mut sink,
@@ -283,7 +285,7 @@ async fn an_utterance_ends_when_the_voice_does_even_in_noise() {
             break;
         }
     }
-    assert_eq!(frames, 30 + 26, "520 ms after the last word");
+    assert_eq!(frames, 30 + 30, "600 ms after the last word");
     assert!(sink.ends_with(&[0; 4]));
 }
 
@@ -316,7 +318,7 @@ async fn only_a_voice_becomes_text() {
     let queue = Arc::clone(&frames);
     let server = tokio::spawn(async move {
         for (spoken, text) in [(40, "the the"), (900, "open youtube")] {
-            for frame in (0..10).map(|_| loud()).chain((0..30).map(|_| silent())) {
+            for frame in (0..10).map(|_| loud()).chain((0..34).map(|_| silent())) {
                 queue.push(frame);
             }
             while peer.read_u32_le().await.expect("a length") != 0 {

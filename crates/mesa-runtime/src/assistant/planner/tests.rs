@@ -2124,22 +2124,24 @@ async fn a_prepared_reply_saves_the_first_model_call() {
 /// not a second time when the sentence is over.
 #[tokio::test]
 async fn an_app_opens_while_the_user_is_still_speaking() {
+    let mut field = node(1, "EditText", "Search");
+    field.focused = true;
     let screens = || {
         [
             ("com.launcher/.Home", vec![node(1, "Button", "Phone")]),
-            ("com.shop/.Main", vec![node(1, "EditText", "Search")]),
+            ("com.shop/.Main", vec![field.clone()]),
         ]
     };
     for (task, questions, steps) in [
         ("Open shop.", 0, 1),
-        ("Open shop and search for shoes", 1, 4),
+        ("Open shop and search for shoes", 1, 3),
         ("Open shop manager", 1, 2),
     ] {
         let phone = ScriptedPhone::new(screens());
         let replies = [
             "open shop",
             match steps {
-                4 => "search \"shoes\"",
+                3 => "search \"shoes\"",
                 _ => "open shop manager",
             },
         ];
