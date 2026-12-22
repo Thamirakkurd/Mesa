@@ -22,6 +22,7 @@ import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.SurfaceControl
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
@@ -371,7 +372,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                     seat.frozen = false
                     seat.invalidate()
                     setBlur(null)
-                    if (stand == Stand.TO_STAGE) stand = Stand.MOVING
+                    stand = Stand.MOVING
+                    glass.invalidate()
                 }
             }
             Stand.TO_STAGE, Stand.MOVING -> if (!stagePlace.contains(area)) {
@@ -440,7 +442,17 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 if (mine == turn) then()
             }
         }
-        view.viewTreeObserver.registerFrameCommitCallback { view.postOnAnimation(once) }
+        val root = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) view.rootSurfaceControl else null
+        if (root != null) {
+            // Android says when it has taken this very frame to the screen.
+            val mark = SurfaceControl.Transaction()
+            mark.addTransactionCommittedListener({ main.post(it) }) { view.postOnAnimation(once) }
+            root.applyTransactionOnDraw(mark)
+        } else {
+            view.viewTreeObserver.registerFrameCommitCallback {
+                view.postOnAnimation { view.postOnAnimation(once) }
+            }
+        }
         view.invalidate()
         // A frame that never comes must not leave the glass between two windows.
         main.postDelayed(once, FRAME_LIMIT_MS)
@@ -698,10 +710,6 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         /** Start towards [place], on a stage that has room for the whole way. */
         private fun aim(place: RectF) {
             now(box)
-            val way = RectF(box).apply { union(place) }
-            // A spring passes its goal a little.
-            val far = max(abs(place.width() - box.width()), abs(place.height() - box.height()))
-            way.inset(-ctx.dp(4f) - far * 0.05f, -ctx.dp(4f) - far * 0.05f)
             sides[0].goal = place.left
             sides[1].goal = place.top
             sides[2].goal = place.right
@@ -711,10 +719,24 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 corner.jump(corner.goal)
             }
             clear.goal = 0f
-            val area = Rect()
-            way.roundOut(area)
-            toStage(area)
+            toStage(room(place))
             start()
+        }
+
+        /**
+         * The part of the screen for the way to [place]. It also has room for what may come
+         * next: a stage that changes while it is seen would shift its picture for a moment.
+         */
+        private fun room(place: RectF): Rect {
+            val tall = if (open || folding) screen.height() * TALLEST + ctx.dp(40f) else ctx.dp(PILL_ROOM)
+            val edge = ctx.dp(48f)
+            val top = min(box.top, place.top)
+            val bottom = max(box.bottom, place.bottom)
+            return if (down && !open && !folding) {
+                Rect(screen.left, (top - edge).toInt(), screen.right, (max(bottom, top + tall) + edge).toInt())
+            } else {
+                Rect(screen.left, (min(top, bottom - tall) - edge).toInt(), screen.right, (bottom + edge).toInt())
+            }
         }
 
         private fun start() {
@@ -742,7 +764,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             val seconds = if (last == 0L) 0.008f else (time - last) / 1000f
             last = time
             // While the windows change over, the glass is a still picture.
-            if (stand == Stand.TO_SEAT) return
+            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE) {
+                last = 0L
+                return
+            }
             all.forEach { it.step(seconds) }
             if (afterwards != null) {
                 if (there.at < 8f) {
@@ -812,7 +837,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             canvas.clipPath(shape)
             val time = drawingTime
             if (pill.visibility == VISIBLE && share < 0.98f) {
-                pill.alpha = (1f - share * 2.2f).coerceIn(0f, 1f)
+                pill.alpha = (1f - share * 2.4f).coerceIn(0f, 1f)
                 pill.follow(if (folding || tucked != null) pill.width.toFloat() else box.width())
                 canvas.save()
                 canvas.translate(pillLeft(), pillTop())
@@ -820,7 +845,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 canvas.restore()
             }
             if (panel.visibility == VISIBLE && share > 0.02f) {
-                panel.alpha = (share * 1.6f - 0.3f).coerceIn(0f, 1f)
+                panel.alpha = (share * 1.8f - 0.65f).coerceIn(0f, 1f)
                 canvas.save()
                 canvas.translate(panelLeft(), panelTop())
                 drawChild(canvas, panel, time)
@@ -990,6 +1015,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         /** Above the row of buttons that most apps have at the bottom. */
         const val HOME_ABOVE = 72f
+
+        /** The tallest pill: an answer of seven lines. */
+        const val PILL_ROOM = 210f
         const val WIDEST = 460f
         const val TALLEST = 0.56f
         const val PILL_CORNER = 36f

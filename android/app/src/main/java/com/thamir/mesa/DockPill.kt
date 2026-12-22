@@ -127,6 +127,8 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
     fun follow(glassWidth: Float) {
         val least = 2 * edge + button + gap + stopSide
         stop.translationX = max(glassWidth, least.toFloat()) - width
+        // Until there is room for it, the words have the place.
+        stop.alpha = (glassWidth / width * 4f - 3f).coerceIn(0f, 1f)
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {

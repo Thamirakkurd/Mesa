@@ -22,8 +22,6 @@ use crate::ui::shell::overlay::Overlay;
 
 /// Chats shown under Recents before "Show more".
 const RECENT_LIMIT: usize = 8;
-const MINUTE_MS: u64 = 60_000;
-const HOUR_MS: u64 = 3_600_000;
 const DAY_MS: u64 = 86_400_000;
 
 #[component]
