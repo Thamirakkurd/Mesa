@@ -1,3 +1,4 @@
+sh('echo "chrome --disable-fre --no-first-run --no-default-browser-check" > /data/local/tmp/chrome-command-line'); sh("am set-debug-app --persistent com.android.chrome")
 
 ask("open chrome and search for the weather in Erbil", lambda: "chrome" in top() and "rbil" in page() and "[focused]" not in page(), show_page=True)
 ask("open wikipedia.org", lambda: "ikipedia" in page(), show_page=True)
