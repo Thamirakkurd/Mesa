@@ -214,11 +214,18 @@ fn place(element: &ElementNode, width: i32, height: i32) -> &'static str {
     }
 }
 
-fn is_switch(role: &str) -> bool {
+/// Whether this kind of control is on or off.
+pub fn is_switch(role: &str) -> bool {
     let role = role.to_ascii_lowercase();
-    ["switch", "checkbox", "togglebutton", "radiobutton"]
-        .iter()
-        .any(|kind| role.contains(kind))
+    [
+        "switch",
+        "checkbox",
+        "togglebutton",
+        "radiobutton",
+        "checkedtext",
+    ]
+    .iter()
+    .any(|kind| role.contains(kind))
 }
 
 /// Whether two items describe the same control (a button and its own label).
@@ -507,7 +514,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// Whether the user wants to know something rather than have something done.
-fn is_question(task: &str) -> bool {
+pub(super) fn is_question(task: &str) -> bool {
     const ASKS: [&str; 25] = [
         "who", "what", "when", "where", "which", "why", "how", "is", "are", "am", "was", "were",
         "does", "did", "will", "has", "have", "who's", "what's", "when's", "where's", "how's",
@@ -527,9 +534,15 @@ fn is_question(task: &str) -> bool {
 }
 
 /// Words that say nothing about what to do.
-const POLITE: [&str; 22] = [
+pub(super) const POLITE: [&str; 22] = [
     "please", "can", "could", "would", "will", "you", "i", "want", "need", "like", "to", "i'd",
     "let's", "just", "now", "hey", "ok", "okay", "and", "then", "do", "not",
+];
+
+/// "Open the second video" is about the screen, not about an app called that.
+pub(super) const ON_SCREEN: [&str; 17] = [
+    "first", "second", "third", "last", "next", "top", "it", "this", "that", "one", "video",
+    "link", "chat", "photo", "picture", "message", "mail",
 ];
 
 /// The task without "can you please" and the like in front.
@@ -542,7 +555,7 @@ fn without_politeness(task: &str) -> Vec<String> {
 
 /// Whether the task starts with something to do, so that it cannot be finished
 /// before any step. Small models like to claim that it is.
-fn is_command(task: &str) -> bool {
+pub(super) fn is_command(task: &str) -> bool {
     const ACTS: [&str; 87] = [
         "open",
         "play",
@@ -701,11 +714,6 @@ fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
         ["open" | "launch", ..] => {}
         _ => return None,
     }
-    // "open the second video" is about the screen, not about an app called that.
-    const ON_SCREEN: [&str; 17] = [
-        "first", "second", "third", "last", "next", "top", "it", "this", "that", "one", "video",
-        "link", "chat", "photo", "picture", "message", "mail",
-    ];
     let wanted: Vec<&str> = words[1..]
         .iter()
         .copied()

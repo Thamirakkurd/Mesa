@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex as StdMutex;
+use std::time::Instant;
 
 use super::prompt::looks_like_image_rejection;
 use super::reply::LineBuffer;
@@ -1247,6 +1248,97 @@ async fn a_switch_is_never_undone() {
     assert!(phone.executed.lock().unwrap().is_empty());
 }
 
+/// Opening an app is not worth a question, and the rest is asked on its first page.
+#[tokio::test]
+async fn a_plain_beginning_runs_before_the_model_is_asked() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        (
+            "com.google.android.youtube/.Home",
+            vec![node(1, "Button", "Search")],
+        ),
+    ]);
+    let model = MockModel::new(["search \"cats\""]);
+    let mut state = on_phone();
+    let (outcome, events) = run_on(&phone, &model, &mut state, "Open YouTube.").await;
+    assert_eq!(outcome.status().label, "Done");
+    assert!(events.contains(&PlannerEvent::Done("Opened YouTube.".to_owned())));
+    assert_eq!(*phone.executed.lock().unwrap(), ["open YouTube"]);
+    assert!(model.prompts.lock().unwrap().is_empty());
+
+    let phone = ScriptedPhone::new([
+        ("com.launcher/.Home", vec![node(1, "Button", "YouTube")]),
+        (
+            "com.google.android.youtube/.Home",
+            vec![node(1, "Button", "Search")],
+        ),
+    ]);
+    let task = "open youtube and search for cats";
+    run_on(&phone, &model, &mut state, task).await;
+    assert_eq!(phone.executed.lock().unwrap()[0], "open youtube");
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[0].ends_with("Task: search for cats"),
+        "{}",
+        prompts[0]
+    );
+    assert!(prompts[0].contains("Screen: youtube"), "{}", prompts[0]);
+}
+
+/// Mesa's own window would only show the model its own conversation.
+#[tokio::test]
+async fn the_assistant_never_photographs_or_waits_for_its_own_sheet() {
+    let phone = ScriptedPhone::new([(OWN_SHEET, Vec::new())]);
+    let model = MockModel::new(["done \"Hello.\""]);
+    let began = Instant::now();
+    run_on(&phone, &model, &mut on_phone(), "hello").await;
+    assert_eq!(phone.pictures.load(Ordering::SeqCst), 0);
+    assert!(began.elapsed() < Duration::from_secs(1));
+}
+
+/// "Turn on airplane mode" from anywhere: its page, its switch, and a look at the result.
+#[tokio::test]
+async fn a_switch_is_found_pressed_and_checked_without_a_model() {
+    let switch = |checked| {
+        let mut switch = node(3, "Switch", "Airplane mode");
+        switch.checked = checked;
+        vec![node(1, "TextView", "Internet"), switch]
+    };
+    let phone = ScriptedPhone::new([
+        ("com.launcher/.Home", vec![node(1, "Button", "Clock")]),
+        ("com.android.settings/.Network", switch(false)),
+        ("com.android.settings/.Network", switch(true)),
+    ]);
+    let model = MockModel::new([]);
+    let (outcome, events) = run_on(&phone, &model, &mut on_phone(), "turn on airplane mode").await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert!(events.contains(&PlannerEvent::Done("Airplane mode is on.".to_owned())));
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["open settings:network", "tap 100 300"]
+    );
+}
+
+/// What a real model did: it reported success without having touched the switch.
+#[tokio::test]
+async fn a_false_done_is_caught_by_the_switch() {
+    let off = vec![node(1, "Switch", "Do not disturb")];
+    let phone = ScriptedPhone::new([
+        (
+            "com.android.settings/.Sound",
+            vec![node(1, "TextView", "More")],
+        ),
+        ("com.android.settings/.Quiet", off),
+    ]);
+    let model = MockModel::new(["tap \"More\"\ndone \"Do not disturb is on.\""]);
+    let mut state = on_phone();
+    let (_, events) = run_on(&phone, &model, &mut state, "turn on do not disturb").await;
+    let claimed = PlannerEvent::Done("Do not disturb is on.".to_owned());
+    assert!(!events.contains(&claimed), "{events:?}");
+    // Now that the switch is on the screen, it is pressed.
+    assert_eq!(phone.executed.lock().unwrap()[1], "tap 100 100");
+}
+
 #[tokio::test]
 async fn buttons_and_spoken_numbers_need_no_model() {
     let phone = ScriptedPhone::new([(
@@ -1263,7 +1355,7 @@ async fn buttons_and_spoken_numbers_need_no_model() {
     }
     assert_eq!(*phone.executed.lock().unwrap(), ["key BACK", "tap 100 200"]);
     // A refused step is neither "Done" nor a question for the model.
-    let (outcome, _) = run_on(&phone, &model, &mut state, "/open file:///secret").await;
+    let (outcome, _) = run_on(&phone, &model, &mut state, "/intent nonsense").await;
     assert_eq!(outcome.status().label, "Stopped");
     assert!(!outcome.status().error.is_empty());
     assert!(model.prompts.lock().unwrap().is_empty());

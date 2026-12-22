@@ -134,6 +134,29 @@ pub fn looks_like_url(target: &str) -> bool {
     target.starts_with("http://") || target.starts_with("https://")
 }
 
+/// Whether `target` is a web address without `https://`, such as `bbc.com/sport`.
+/// Package ids are written the other way round, as in `com.bbc.sport`.
+pub fn looks_like_site(target: &str) -> bool {
+    const ENDINGS: [&str; 24] = [
+        "com", "org", "net", "io", "ai", "app", "dev", "co", "tv", "me", "gov", "edu", "info",
+        "iq", "krd", "uk", "us", "de", "fr", "nl", "se", "eu", "tr", "ir",
+    ];
+    let host = target.split(['/', '?']).next().unwrap_or_default();
+    let host = host.to_ascii_lowercase();
+    let fits = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    let Some((name, ending)) = host.rsplit_once('.') else {
+        return false;
+    };
+    let reversed = ["com.", "org.", "net.", "io."]
+        .iter()
+        .any(|start| host.starts_with(start));
+    !name.is_empty()
+        && ENDINGS.contains(&ending)
+        && !reversed
+        && host.chars().all(fits)
+        && !target.contains(char::is_whitespace)
+}
+
 /// Best installed package matching a friendly app name.
 ///
 /// Tries the whole name, then each word of it, as a case-insensitive

@@ -9,6 +9,7 @@ pub mod compact;
 pub mod draw;
 pub mod intents;
 pub mod memory;
+pub mod plain;
 pub mod safety;
 pub mod som;
 pub mod stream_guard;

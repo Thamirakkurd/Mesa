@@ -12,7 +12,10 @@ use crate::pilot::apps;
 /// How long the list of installed apps stays good.
 const PACKAGES_FRESH: Duration = Duration::from_secs(60);
 /// Longest wait for an app to come to the front. A cold start can take seconds.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long something else may be in front before it counts as part of the start, such
+/// as a question for permission.
+const DETOUR: Duration = Duration::from_millis(1200);
 
 impl PilotPlannerDevice {
     pub(super) async fn open(&self, target: &str) -> ExecOutcome {
@@ -41,13 +44,23 @@ impl PilotPlannerDevice {
             .filter(|hands| !hands.has_shizuku());
         let package = match named {
             Some(package) => package,
+            None if apps::looks_like_site(target) => {
+                let address = format!("https://{target}");
+                return self
+                    .start("android.intent.action.VIEW", Some(&address))
+                    .await;
+            }
             None if direct.is_some() => apps::known_app_package(target)
                 .or_else(|| apps::looks_like_package(target).then_some(target))
                 .ok_or_else(|| format!("App '{target}' is not installed."))?
                 .to_owned(),
             None => apps::resolve_open_target(target, &self.installed_packages().await)?,
         };
-        if self.display.is_none() && self.is_in_front(&package).await {
+        let before = match self.display {
+            None => self.front().await,
+            Some(_) => String::new(),
+        };
+        if before == package {
             return Ok(());
         }
         let opened = match &direct {
@@ -69,7 +82,7 @@ impl PilotPlannerDevice {
                 self.run_checked(&command).await?;
             }
         }
-        self.wait_for_app(&package).await
+        self.wait_for_app(&package, &before).await
     }
 
     pub(super) async fn intent(&self, action: &str, data: Option<&str>) -> ExecOutcome {
@@ -94,23 +107,34 @@ impl PilotPlannerDevice {
             .await
     }
 
-    async fn is_in_front(&self, package: &str) -> bool {
+    /// The package in front.
+    async fn front(&self) -> String {
         let activity = self.read_activity().await;
-        activity.split('/').next() == Some(package)
+        activity.split('/').next().unwrap_or_default().to_owned()
     }
 
-    async fn wait_for_app(&self, package: &str) -> Result<(), String> {
+    async fn wait_for_app(&self, package: &str, before: &str) -> Result<(), String> {
+        let mut before = before.to_owned();
         let deadline = Instant::now() + OPEN_TIMEOUT;
         // Reading through the shell is slow, and must not slow the start down.
         let gap = if self.reads_quickly() { 60 } else { 250 };
+        let mut detour: Option<Instant> = None;
         loop {
-            if self.is_in_front(package).await {
+            let front = self.front().await;
+            if front == package {
+                return Ok(());
+            }
+            if before.is_empty() {
+                before.clone_from(&front);
+            }
+            // An app that crashes leaves the home screen behind.
+            if front.is_empty() || front == before || front.contains("launcher") {
+                detour = None;
+            } else if detour.get_or_insert_with(Instant::now).elapsed() >= DETOUR {
                 return Ok(());
             }
             if Instant::now() >= deadline || !self.pause(Duration::from_millis(gap)).await {
-                return Err(format!(
-                    "launched {package}, but it did not come to the foreground"
-                ));
+                return Err(format!("{package} was started, but it did not appear"));
             }
         }
     }

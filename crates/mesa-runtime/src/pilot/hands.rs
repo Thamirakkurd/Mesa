@@ -288,6 +288,8 @@ struct RawNode {
     #[serde(default = "enabled")]
     en: bool,
     #[serde(default)]
+    ck: bool,
+    #[serde(default)]
     ch: bool,
     #[serde(default)]
     fc: bool,
@@ -316,6 +318,7 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
             scrollable: node.sc,
             focusable: node.fo,
             enabled: node.en,
+            checkable: node.ck,
             checked: node.ch,
             focused: node.fc,
             password: node.pw,

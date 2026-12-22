@@ -26,7 +26,7 @@ use std::time::Duration;
 use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::draw::DrawBudget;
 use mesa_core::assistant::safety::SafetyState;
-use mesa_core::assistant::{memory, ActionEdge, ElementNode};
+use mesa_core::assistant::{compact, memory, ActionEdge, ElementNode};
 use mesa_proto::{AssistantDrawItem, AssistantMode, AssistantStatus};
 use tokio_util::sync::CancellationToken;
 
@@ -72,6 +72,10 @@ pub struct PlannerHistoryTurn {
     pub is_user: bool,
     pub text: String,
 }
+
+/// The activity a device reports while Mesa's own assistant sheet is in front. There is
+/// nothing on it for a model, so such a screen has no items.
+pub const OWN_SHEET: &str = "com.thamir.mesa/.Assistant";
 
 /// Structured planner prompt split into a cacheable system prefix, rolling
 /// conversation history, and the current turn's live screen + task.
@@ -377,6 +381,8 @@ pub struct PlannerState {
     ahead: ahead::Ahead,
     /// Where the time of the last task went, in words.
     pub timing: String,
+    /// An app that never lists anything, such as a game. Waiting for it is pointless.
+    blank_app: Option<String>,
 }
 
 impl PlannerState {
@@ -453,6 +459,13 @@ impl PlannerState {
     /// Whether an on-phone model plans this run, so prompts must stay short.
     fn on_phone(&self) -> bool {
         self.screen.local
+    }
+
+    /// The screen as an on-phone model sees it.
+    fn compact(&self, ctx: &PlannerContext<'_>) -> compact::CompactScreen {
+        let (width, height) = ctx.size();
+        let elements = self.grounder.elements();
+        compact::compact_screen(self.grounder.last_activity(), elements, width, height)
     }
 
     /// Take in a fresh reading of the screen.

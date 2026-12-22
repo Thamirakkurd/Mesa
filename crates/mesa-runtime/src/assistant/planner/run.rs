@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use mesa_core::assistant::{compact, memory, ActionEdge};
+use mesa_core::assistant::{compact, memory, plain, ActionEdge, ElementNode};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 
@@ -16,10 +16,17 @@ use super::prompt::{
 use super::reply::Reader;
 use super::{
     max_turns, PlannerContext, PlannerEvent, PlannerPrompt, PlannerState, RunOutcome,
-    FAST_FRAME_FRESH, STREAK_STOP, STREAK_WARN, WALL_CAP,
+    FAST_FRAME_FRESH, OWN_SHEET, STREAK_STOP, STREAK_WARN, WALL_CAP,
 };
 use crate::assistant::frame_ring::ScreenFrame;
 use crate::assistant::screen::Observation;
+
+/// How long an app that lists nothing yet may take.
+const CONTENT_TIMEOUT: Duration = Duration::from_millis(2500);
+/// How long a pressed switch may take to move.
+const SWITCH_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Pause between two looks while waiting.
+const CONTENT_PAUSE: Duration = Duration::from_millis(100);
 
 /// Run one task: one or more model turns, until it is done or needs the user.
 ///
@@ -41,6 +48,7 @@ pub async fn run_planner(
         return RunOutcome::Listening(finish(status, "Listening"));
     };
     let mut run = Run {
+        asked: task.to_owned(),
         task: task.to_owned(),
         goal: memory::normalize_goal_template(task),
         started: Instant::now(),
@@ -48,6 +56,9 @@ pub async fn run_planner(
         feedback: String::new(),
         replayed: HashSet::new(),
         questions: 0,
+        page_opened: false,
+        switch: Switch::Untouched,
+        cut_at: 0,
         looking: Duration::ZERO,
     };
     state.current_goal.clone_from(&run.goal);
@@ -131,8 +142,20 @@ enum Turn {
     End(End),
 }
 
+/// The switch of a task such as "turn on Bluetooth".
+#[derive(PartialEq, Eq)]
+enum Switch {
+    Untouched,
+    Pressed,
+    /// Pressing it was not enough.
+    LeftToModel,
+}
+
 /// One task in progress.
 struct Run {
+    /// The task as the user gave it.
+    asked: String,
+    /// What is left of it, after steps that needed no model.
     task: String,
     /// The task with its changing parts replaced, for action memory.
     goal: (String, Vec<String>),
@@ -145,6 +168,12 @@ struct Run {
     replayed: HashSet<String>,
     /// How often the model was asked.
     questions: u32,
+    /// The settings page for the wanted switch was already opened.
+    page_opened: bool,
+    /// What happened to the wanted switch.
+    switch: Switch,
+    /// How many of `actions` belong to parts of the task that are finished.
+    cut_at: usize,
     /// Time spent reading the screen.
     looking: Duration,
 }
@@ -210,8 +239,10 @@ impl Run {
             && ctx.mode == AssistantMode::Guide
             && !state.show_numbers
             && ready.is_some();
-        // A cloud vision model always gets a picture, so fetch it alongside.
-        let eager = route.direct && !route.local;
+        // A cloud vision model always gets a picture, so fetch it alongside, unless this
+        // looks like something that needs no model.
+        let pictured = route.direct && !route.local;
+        let eager = pictured && !(ctx.mode == AssistantMode::Act && self.is_plain());
         let controls = async {
             if image_only {
                 (String::new(), Vec::new())
@@ -227,14 +258,22 @@ impl Run {
             }
         };
         let ((activity, elements), mut frame) = tokio::join!(controls, picture);
+        let (activity, elements) = if elements.is_empty() && !image_only && state.on_phone() {
+            self.wait_for_content(ctx, state, activity).await
+        } else {
+            (activity, elements)
+        };
         self.looking += began.elapsed();
         if ctx.cancel.is_cancelled() {
             return Turn::End(End::Paused);
         }
+        let own_sheet = activity == OWN_SHEET;
         state.see(&activity, elements);
         let (width, height) = ctx.size();
-        if let Some(end) = self.direct(turn, ctx, state, on_event).await {
-            return end;
+        if ctx.mode == AssistantMode::Act {
+            if let Some(turn) = self.direct(ctx, state, on_event).await {
+                return turn;
+            }
         }
         if let Some(turn) = self.replay(ctx, state, on_event).await {
             return turn;
@@ -249,10 +288,11 @@ impl Run {
         // Everyone else works from the control list. A picture costs an
         // on-phone model seconds, so it is only taken when the list cannot answer.
         let zoom = state.pending_zoom.take();
-        let wants_picture = eager
-            || zoom.is_some()
-            || state.grounder.elements().is_empty()
-            || asks_for_visual(&self.task);
+        let wants_picture = !own_sheet
+            && (pictured
+                || zoom.is_some()
+                || state.grounder.elements().is_empty()
+                || asks_for_visual(&self.task));
         if !wants_picture {
             frame = None;
         } else if frame.is_none() {
@@ -342,18 +382,123 @@ impl Run {
         self.conclude(turn, ctx, state, answer, on_event)
     }
 
-    /// Buttons send a step such as `/key back`, and with numbers on the screen
-    /// "tap 7" is one too. Neither needs a model.
+    /// Whether the next step probably needs no model.
+    fn is_plain(&self) -> bool {
+        self.questions == 0
+            && (self.task.starts_with('/')
+                || plain::wish(&self.task).is_some()
+                || plain::first_step(&self.task, &Default::default(), true).is_some())
+    }
+
+    /// An app that is still starting lists nothing yet, and a model asked too early only
+    /// guesses.
+    async fn wait_for_content(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        mut activity: String,
+    ) -> (String, Vec<ElementNode>) {
+        let began = Instant::now();
+        while activity != OWN_SHEET
+            && state.blank_app.as_ref() != Some(&activity)
+            && began.elapsed() < CONTENT_TIMEOUT
+            && !ctx.cancel.is_cancelled()
+        {
+            tokio::time::sleep(CONTENT_PAUSE).await;
+            let (now, elements) = ctx.device.read_activity_and_elements().await;
+            activity = now;
+            if !elements.is_empty() {
+                return (activity, elements);
+            }
+        }
+        if activity != OWN_SHEET {
+            state.blank_app = Some(activity.clone());
+        }
+        (activity, Vec::new())
+    }
+
+    /// Everything that needs no model: a button such as `/key back`, "tap 7" with numbers
+    /// on the screen, and what [`plain`] is certain of.
     async fn direct(
         &mut self,
-        turn: u32,
         ctx: &PlannerContext<'_>,
         state: &mut PlannerState,
         on_event: &mut (dyn FnMut(PlannerEvent) + Send),
     ) -> Option<Turn> {
-        if turn > 1 || ctx.mode != AssistantMode::Act {
-            return None;
+        if self.questions == 0 {
+            if let Some(turn) = self.button(ctx, state, on_event).await {
+                return Some(turn);
+            }
+            let screen = state.compact(ctx);
+            let at_home = screen.text.starts_with("Screen: home screen")
+                || state.grounder.last_activity() == OWN_SHEET;
+            if let Some(step) = plain::first_step(&self.task, &screen, at_home) {
+                return match self.step(ctx, state, &step.command, on_event).await {
+                    Ok(()) => match step.rest {
+                        Some(rest) => {
+                            self.task = rest;
+                            self.cut_at = self.actions.len();
+                            Some(Turn::Next)
+                        }
+                        None => Some(self.end(state, step.said, on_event)),
+                    },
+                    Err(turn) => turn,
+                };
+            }
         }
+        self.grant(ctx, state, on_event).await
+    }
+
+    /// Run one step that is certain. `Err(None)` means that the model has to help.
+    async fn step(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        command: &str,
+        on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+    ) -> Result<(), Option<Turn>> {
+        // A step that fails here is not the user's problem yet.
+        let mut quiet = |event: PlannerEvent| {
+            if !matches!(event, PlannerEvent::Notice(_)) {
+                on_event(event);
+            }
+        };
+        match Batch::single(ctx, state, &self.task, command, &mut quiet).await {
+            TurnResult::Denied => Err(Some(Turn::End(denied(state, on_event)))),
+            TurnResult::Continue { completed, issues } if completed.is_empty() => {
+                self.feedback.push_str(&issues);
+                Err(None)
+            }
+            TurnResult::Continue { completed, .. } => {
+                self.actions.extend(completed);
+                Ok(())
+            }
+            TurnResult::Done(_) => Ok(()),
+        }
+    }
+
+    /// The task is finished. Tell the user, unless they can see it anyway.
+    fn end(
+        &self,
+        state: &mut PlannerState,
+        said: String,
+        on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+    ) -> Turn {
+        if said.is_empty() {
+            state.record_exchange(&self.asked, &self.actions.join(" "));
+        } else {
+            state.record_exchange(&self.asked, &said);
+            on_event(PlannerEvent::Done(said));
+        }
+        Turn::End(End::Done)
+    }
+
+    async fn button(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+    ) -> Option<Turn> {
         let line = match self.task.strip_prefix('/') {
             Some(step) => step.to_owned(),
             None => {
@@ -362,7 +507,7 @@ impl Run {
                 format!("tap #{number}")
             }
         };
-        match Batch::single(ctx, state, &line, on_event).await {
+        match Batch::single(ctx, state, &self.task, &line, on_event).await {
             TurnResult::Denied => Some(Turn::End(denied(state, on_event))),
             TurnResult::Continue { completed, issues } if completed.is_empty() => {
                 let reason = match issues.trim() {
@@ -373,6 +518,56 @@ impl Run {
             }
             // Going back may well change nothing. The button was still pressed.
             _ => Some(Turn::End(End::Done)),
+        }
+    }
+
+    /// "Turn on Bluetooth": press its switch, or open the page that has it. The turn
+    /// after that looks whether it worked.
+    async fn grant(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+    ) -> Option<Turn> {
+        let wish = plain::wish(&self.task)?;
+        let mut screen = state.compact(ctx);
+        // Some switches take a moment to move.
+        let began = Instant::now();
+        while self.switch == Switch::Pressed
+            && wish.unmet(&screen).is_some()
+            && began.elapsed() < SWITCH_TIMEOUT
+        {
+            tokio::time::sleep(CONTENT_PAUSE).await;
+            let (activity, elements) = ctx.device.read_activity_and_elements().await;
+            if ctx.cancel.is_cancelled() {
+                return Some(Turn::End(End::Paused));
+            }
+            if !elements.is_empty() {
+                state.see(&activity, elements);
+                screen = state.compact(ctx);
+            }
+        }
+        let command = match wish.switch(&screen) {
+            Some(switch) if wish.unmet(&screen).is_none() => {
+                return Some(self.end(state, wish.report(switch), on_event));
+            }
+            Some(_) if self.switch != Switch::Untouched => {
+                self.switch = Switch::LeftToModel;
+                return None;
+            }
+            Some(switch) => {
+                self.switch = Switch::Pressed;
+                format!("tap #{}", switch.index)
+            }
+            None => {
+                let page = wish.page.filter(|_| !self.page_opened)?;
+                self.page_opened = true;
+                format!("open {page}")
+            }
+        };
+        match self.step(ctx, state, &command, on_event).await {
+            Ok(()) => Some(Turn::Next),
+            Err(turn) => turn,
         }
     }
 
@@ -413,13 +608,14 @@ impl Run {
         self.replayed.insert(id.clone());
         // A replayed step is already known; do not learn it again.
         let saved = state.memory.take();
-        let result = Batch::single(ctx, state, &cmd.to_canonical(), on_event).await;
+        let step = cmd.to_canonical();
+        let result = Batch::single(ctx, state, &self.task, &step, on_event).await;
         state.memory = saved;
         match result {
             TurnResult::Denied => Some(Turn::End(denied(state, on_event))),
             TurnResult::Done(summary) => {
                 store.bump_edge(id, mesa_core::now_ms() as i64).await;
-                state.record_exchange(&self.task, &summary);
+                state.record_exchange(&self.asked, &summary);
                 Some(Turn::End(End::Done))
             }
             TurnResult::Continue { completed, issues }
@@ -452,12 +648,9 @@ impl Run {
         picture: Option<&ScreenFrame>,
         description: &str,
     ) -> PlannerPrompt {
-        let elements = state.grounder.elements();
-        let activity = state.grounder.last_activity();
         if state.on_phone() {
             let can_act = ctx.mode != AssistantMode::Guide;
-            let (width, height) = ctx.size();
-            let screen = compact::compact_screen(activity, elements, width, height);
+            let screen = state.compact(ctx);
             let mut progress = String::new();
             for part in [description, &self.done_so_far(), self.feedback.trim()] {
                 if !part.trim().is_empty() {
@@ -467,6 +660,7 @@ impl Run {
             }
             return on_phone_prompt(can_act, &screen, &state.earlier(), &self.task, &progress);
         }
+        let activity = state.grounder.last_activity();
         let mut screen = describe_screen(&state.grounder, activity, picture);
         if vision && picture.is_none() {
             screen.push_str("No image available. Use only the current Android controls.\n");
@@ -487,11 +681,11 @@ impl Run {
     }
 
     fn done_so_far(&self) -> String {
-        if self.actions.is_empty() {
+        let actions = &self.actions[self.cut_at..];
+        if actions.is_empty() {
             return String::new();
         }
-        let steps: Vec<&str> = self
-            .actions
+        let steps: Vec<&str> = actions
             .iter()
             .map(|step| step.trim_start_matches("Ran ").trim_end_matches('.'))
             .collect();
@@ -510,7 +704,7 @@ impl Run {
         on_event: &mut (dyn FnMut(PlannerEvent) + Send),
     ) -> Answer {
         let (tx, mut lines) = mpsc::unbounded_channel();
-        let mut batch = Batch::default();
+        let mut batch = Batch::for_task(&self.task);
         let read = async move {
             let mut reader = Reader::new(tx);
             let result = {
@@ -596,7 +790,7 @@ impl Run {
             if !words.is_empty() {
                 on_event(PlannerEvent::Reply(words.clone()));
             }
-            state.record_exchange(&self.task, &words);
+            state.record_exchange(&self.asked, &words);
             return Turn::End(End::Answered);
         }
         match result {
@@ -606,7 +800,7 @@ impl Run {
                     (false, true) => self.actions.join(" "),
                     (false, false) => format!("{summary} ({})", self.actions.join(" ")),
                 };
-                state.record_exchange(&self.task, &recorded);
+                state.record_exchange(&self.asked, &recorded);
                 Turn::End(End::Done)
             }
             TurnResult::Denied => Turn::End(denied(state, on_event)),

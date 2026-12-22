@@ -9,7 +9,7 @@ use super::PilotPlannerDevice;
 use crate::assistant::capture::{self, JPEG_QUALITY, MAX_EDGE};
 use crate::assistant::frame_ring::{FrameRing, ScreenFrame};
 use crate::assistant::grounder::ui_element_to_node;
-use crate::assistant::planner::SETTLE_TIMEOUT;
+use crate::assistant::planner::{OWN_SHEET, SETTLE_TIMEOUT};
 use crate::pilot::apps;
 use crate::pilot::changes::Settle;
 use crate::pilot::hands::Screen;
@@ -37,6 +37,18 @@ impl PilotPlannerDevice {
     /// Read the screen as it is now. Empty when it could not be read: an older reading
     /// is never used instead, because a tap would land on what used to be there.
     pub(super) async fn look(&self) -> Screen {
+        let mut screen = self.look_at_all().await;
+        let ours = screen.activity.starts_with("com.thamir.mesa");
+        if ours && self.display.is_none() && self.pilot.own_sheet.load(Ordering::Relaxed) {
+            // The list would hold the conversation itself, and a model that reads its own
+            // task there presses it.
+            screen.activity = OWN_SHEET.to_owned();
+            screen.elements.clear();
+        }
+        screen
+    }
+
+    async fn look_at_all(&self) -> Screen {
         if let Some(hands) = self.pilot.hands_on(self.display) {
             match hands.screen(self.display).await {
                 Ok(screen) => {

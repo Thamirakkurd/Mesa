@@ -74,6 +74,8 @@ impl super::Session {
             }
             ClientBody::TakeOverAssistant => self.take_over_assistant().await,
             ClientBody::AssistantSheetOpen(open) => {
+                let covered = &self.shared.pilot().own_sheet;
+                covered.store(open, std::sync::atomic::Ordering::Relaxed);
                 let transport = &self.shared.transport;
                 let open = if open { "1" } else { "0" };
                 let _ = transport.host_request("assistant_dock_sheet", open);

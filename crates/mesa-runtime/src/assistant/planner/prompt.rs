@@ -1,6 +1,7 @@
 //! What a cloud, CLI or text-only model reads each turn. On-phone models use
 //! the much shorter [`mesa_core::assistant::compact`] prompt instead.
 
+use mesa_core::assistant::compact;
 use mesa_proto::AssistantMode;
 
 use super::{PlannerContext, PlannerHistoryTurn, PlannerPrompt, MAX_HISTORY_CHARS};
@@ -27,9 +28,15 @@ pub(super) fn describe_screen(
             continue;
         }
         out.push_str(&format!(
-            "#{} {} {}{} @({},{})\n",
+            "#{} {}{} {}{} @({},{})\n",
             element.index,
             element.role,
+            // The picture shows it as well, but small, and some models get none.
+            match compact::is_switch(&element.role) {
+                true if element.checked => " [on]",
+                true => " [off]",
+                false => "",
+            },
             if element.dialog_text.is_empty() {
                 String::new()
             } else {

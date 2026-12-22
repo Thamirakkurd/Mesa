@@ -2,9 +2,9 @@ use super::{
     best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
     force_stop_command, install_apk_stdin_command, install_apk_stdin_command_at,
     install_staged_command, install_staging_path, is_update_incompatible, known_app_package,
-    launch_app_command, log_output, looks_like_package, looks_like_url, parse_dumpsys_version,
-    parse_incompatible_package, parse_installed_package, parse_packages, parse_pids,
-    parse_resumed_activity, pidof_command, resolve_open_target, return_to_mesa_command,
+    launch_app_command, log_output, looks_like_package, looks_like_site, looks_like_url,
+    parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
+    parse_pids, parse_resumed_activity, pidof_command, resolve_open_target, return_to_mesa_command,
     return_to_mesa_component, uninstall_command, valid_package, validate_apk_path,
     view_url_command, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
 };
@@ -325,6 +325,18 @@ fn friendly_names_map_to_real_packages() {
     assert!(looks_like_package("com.google.android.youtube"));
     assert!(looks_like_url("https://youtube.com"));
     assert!(!looks_like_url("youtube.com"));
+    for site in ["bbc.com", "news.bbc.co.uk/sport", "rudaw.net", "claude.ai"] {
+        assert!(looks_like_site(site), "{site}");
+    }
+    for other in [
+        "com.bbc.app",
+        "io.github.dev",
+        "clock",
+        "my site.com",
+        ".com",
+    ] {
+        assert!(!looks_like_site(other), "{other}");
+    }
 }
 
 #[test]

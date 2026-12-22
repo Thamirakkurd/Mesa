@@ -22,6 +22,7 @@ pub mod mcp;
 pub mod paths;
 pub mod persistent;
 pub mod rish;
+mod rows;
 pub mod selftest;
 pub mod stage_server;
 pub mod status;
@@ -101,6 +102,8 @@ fn return_budgets(timeout: Duration) -> ReturnBudgets {
 
 /// App-private state for the Android host automation plane.
 pub struct PilotService {
+    /// Whether the assistant's own sheet covers Mesa.
+    pub(crate) own_sheet: AtomicBool,
     data_dir: PathBuf,
     app_id: Mutex<String>,
     runner: Arc<dyn RishRunner>,
@@ -277,6 +280,7 @@ impl PilotService {
         let status = rish::initial_status(data_dir);
         let driver = Arc::new(driver::DriverClient::new(Arc::clone(&runner), app_id));
         Self {
+            own_sheet: AtomicBool::new(false),
             data_dir: data_dir.to_path_buf(),
             app_id: Mutex::new(app_id.to_owned()),
             runner,

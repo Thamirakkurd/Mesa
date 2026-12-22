@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mesa_core::assistant::commands::{parse_command_line, AssistantCmd, CoordSpace};
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
-use mesa_core::assistant::{compact, memory, som, ActionEdge, ElementNode};
+use mesa_core::assistant::{compact, memory, plain, som, ActionEdge, ElementNode};
 use mesa_proto::AssistantMode;
 use tokio::sync::mpsc;
 
@@ -43,6 +43,8 @@ pub(super) type Sink<'a> = &'a mut (dyn FnMut(PlannerEvent) + Send);
 /// Progress through one reply.
 #[derive(Default)]
 pub(super) struct Batch {
+    /// What the user still wants, to recognise a step that would undo it.
+    task: String,
     /// Valid commands seen so far. Zero means the reply is plain prose.
     pub commands: usize,
     /// Those commands, for the repeated-reply guard.
@@ -51,7 +53,6 @@ pub(super) struct Batch {
     rejected: Vec<(String, String)>,
     note: String,
     done: Vec<String>,
-    failures: Vec<String>,
     last_say: String,
     acted: bool,
     no_change: bool,
@@ -77,7 +78,7 @@ pub async fn run_commands(
     // Time has passed since the last call, so the first step looks again.
     let mut batch = Batch {
         moved: true,
-        ..Batch::default()
+        ..Batch::for_task(ctx.task.unwrap_or_default())
     };
     batch.refresh(ctx, state).await;
     let end = batch.run(ctx, state, &mut lines, on_event).await;
@@ -119,6 +120,13 @@ fn same_item(fresh: &ElementNode, planned: &ElementNode) -> bool {
 }
 
 impl Batch {
+    pub fn for_task(task: &str) -> Self {
+        Self {
+            task: task.to_owned(),
+            ..Self::default()
+        }
+    }
+
     /// Run every line until the reply ends or a step calls for a new plan.
     pub async fn run(
         &mut self,
@@ -139,16 +147,17 @@ impl Batch {
         self.finish()
     }
 
-    /// Run one ready-made command, such as a learned step.
+    /// Run one ready-made command for this task, such as a learned step.
     pub async fn single(
         ctx: &PlannerContext<'_>,
         state: &mut PlannerState,
+        task: &str,
         line: &str,
         on_event: Sink<'_>,
     ) -> TurnResult {
         let mut batch = Self {
             seen: state.grounder.elements().to_vec(),
-            ..Self::default()
+            ..Self::for_task(task)
         };
         match batch.line(ctx, state, line, on_event).await {
             Some(result) => result,
@@ -157,12 +166,6 @@ impl Batch {
     }
 
     fn finish(&mut self) -> TurnResult {
-        if !self.failures.is_empty() {
-            self.note.push_str(&format!(
-                "Some actions failed: {}\n",
-                self.failures.join("; ")
-            ));
-        }
         TurnResult::Continue {
             completed: std::mem::take(&mut self.done),
             issues: std::mem::take(&mut self.note),
@@ -220,7 +223,12 @@ impl Batch {
                 on_event(PlannerEvent::Say(text));
                 None
             }
-            AssistantCmd::Done { summary } => self.done(summary, on_event),
+            AssistantCmd::Done { summary } => {
+                if let Some(reason) = self.not_yet(ctx, state).await {
+                    return Some(self.replan(reason, on_event));
+                }
+                self.done(summary, on_event)
+            }
             AssistantCmd::Inspect { x, y, w, h } => {
                 state.pending_zoom = Some((x, y, w, h));
                 self.done
@@ -321,6 +329,21 @@ impl Batch {
         on_event(PlannerEvent::Notice(format!("{line:?}: {err}")));
     }
 
+    /// Small models like to report "Airplane mode is on" without having touched it. If
+    /// its switch is on the screen, that is easy to check.
+    async fn not_yet(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+    ) -> Option<String> {
+        let wish = plain::wish(&self.task).filter(|_| ctx.mode == AssistantMode::Act)?;
+        self.refresh_if_moved(ctx, state).await;
+        let screen = state.compact(ctx);
+        let switch = wish.unmet(&screen)?;
+        let now = if wish.on { "off" } else { "on" };
+        Some(format!("Not done yet: {} is still {now}.", switch.name))
+    }
+
     fn done(&mut self, summary: String, on_event: Sink<'_>) -> Option<TurnResult> {
         if self.acted && self.no_change {
             // A `done` right after an action that changed nothing is a lie.
@@ -358,8 +381,8 @@ impl Batch {
                 Err(reason) => return Some(self.replan(reason, on_event)),
             },
         };
-        if let (Some(task), Some(switch)) = (ctx.task, &target) {
-            if taps(&cmd) && compact::already_set(task, switch) {
+        if let Some(switch) = &target {
+            if taps(&cmd) && compact::already_set(&self.task, switch) {
                 self.done.push(format!("{} is already set.", label(switch)));
                 return None;
             }
@@ -440,8 +463,7 @@ impl Batch {
             ExecOutcome::Planned => None,
             ExecOutcome::Denied => Some(TurnResult::Denied),
             ExecOutcome::Failed(err) => {
-                self.failures.push(format!("{canonical}: {err}"));
-                Some(self.replan(format!("Action failed: {err}"), on_event))
+                Some(self.replan(format!("{canonical:?} failed: {err}"), on_event))
             }
         }
     }
@@ -565,7 +587,8 @@ impl Batch {
             if diff.changed {
                 changed = true;
                 let summary = diff.summary_line();
-                if !summary.is_empty() {
+                // An on-phone model reads the new list anyway, and slowly.
+                if !summary.is_empty() && !state.on_phone() {
                     self.note.push_str(&summary);
                     self.note.push('\n');
                 }
@@ -587,10 +610,7 @@ fn named(
     state: &PlannerState,
     choose: impl Fn(&compact::CompactScreen) -> Option<compact::Named>,
 ) -> Option<ElementNode> {
-    let (width, height) = ctx.size();
-    let elements = state.grounder.elements();
-    let screen = compact::compact_screen("", elements, width, height);
-    let index = choose(&screen)?.index;
+    let index = choose(&state.compact(ctx))?.index;
     state.grounder.by_index(index).cloned()
 }
 
@@ -646,6 +666,9 @@ fn describe(cmd: &AssistantCmd, target: Option<&ElementNode>) -> String {
     let label = target.map(label).unwrap_or_default();
     match cmd {
         AssistantCmd::PressKey { key } => format!("key {}", key.to_lowercase()),
+        AssistantCmd::Scroll { dx: 0, dy, .. } => {
+            format!("scroll {}", if *dy > 0 { "down" } else { "up" })
+        }
         _ if label.is_empty() => cmd.to_canonical(),
         AssistantCmd::TypeElement { text, .. } => format!("type \"{text}\" into \"{label}\""),
         _ if taps(cmd) => format!("tap \"{label}\""),

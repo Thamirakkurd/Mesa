@@ -5,6 +5,8 @@
 //! document into a compact, numbered list of `[e1]`, `[e2]`, ... interactive
 //! elements that a multimodal model can reason about and `tap(ref_id)` into.
 
+use super::rows;
+
 /// One node from a `uiautomator` window hierarchy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiElement {
@@ -19,6 +21,8 @@ pub struct UiElement {
     pub scrollable: bool,
     pub focusable: bool,
     pub enabled: bool,
+    /// Whether it can be on or off, such as a switch.
+    pub checkable: bool,
     pub checked: bool,
     pub focused: bool,
     /// Android `password="true"`: the field masks its contents.
@@ -116,6 +120,8 @@ fn filter_and_number_with_screen(
     parsed: Vec<UiElement>,
     screen: Option<(i32, i32, i32, i32)>,
 ) -> Vec<UiElement> {
+    let height = screen.map_or(0, |(_, top, _, bottom)| bottom - top);
+    let parsed = rows::join(parsed, height);
     let mut elements: Vec<UiElement> = Vec::new();
     let mut text_labels = 0usize;
     for mut element in parsed {
@@ -297,6 +303,7 @@ fn parse_node(body: &str) -> UiElement {
             "scrollable" => element.scrollable = value == "true",
             "focusable" => element.focusable = value == "true",
             "enabled" => element.enabled = value == "true",
+            "checkable" => element.checkable = value == "true",
             "checked" => element.checked = value == "true",
             "focused" => element.focused = value == "true",
             "password" => element.password = value == "true",

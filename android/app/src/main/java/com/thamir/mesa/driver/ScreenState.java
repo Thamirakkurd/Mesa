@@ -190,7 +190,7 @@ public final class ScreenState {
         boolean editable = node.isEditable();
         boolean focused = node.isFocused();
         boolean interesting = node.isClickable() || node.isLongClickable() || node.isScrollable()
-                || editable || focused || !text.isEmpty() || !desc.isEmpty();
+                || node.isCheckable() || editable || focused || !text.isEmpty() || !desc.isEmpty();
         if (interesting && bounds.right > bounds.left && bounds.bottom > bounds.top) {
             JSONObject obj = new JSONObject();
             put(obj, "t", text);
@@ -203,6 +203,7 @@ public final class ScreenState {
             flag(obj, "lc", node.isLongClickable());
             flag(obj, "sc", node.isScrollable());
             flag(obj, "fo", node.isFocusable() || editable);
+            flag(obj, "ck", node.isCheckable());
             flag(obj, "ch", node.isChecked());
             flag(obj, "fc", focused);
             flag(obj, "pw", node.isPassword());

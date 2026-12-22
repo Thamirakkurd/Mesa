@@ -493,6 +493,7 @@ mod tests {
             scrollable: false,
             focusable: true,
             enabled: true,
+            checkable: false,
             checked: false,
             focused: false,
             password: true,
