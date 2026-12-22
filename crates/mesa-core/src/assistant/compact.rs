@@ -907,7 +907,9 @@ fn is_command(task: &str) -> bool {
 /// Whether the very first line may already be `done`.
 fn may_be_done(screen: &CompactScreen, task: &str, progress: &str) -> bool {
     let set = |item: &Named| item.on.is_some_and(|on| is_set(task, &item.name, on));
-    !progress.trim().is_empty() || !is_command(task) || screen.items.iter().any(set)
+    // What the settings know is not on this page.
+    let answered = !is_command(task) && own_page(screen, task).is_none();
+    !progress.trim().is_empty() || answered || screen.items.iter().any(set)
 }
 
 fn quoted(text: &str) -> String {
