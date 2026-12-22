@@ -50,6 +50,11 @@ class LabActivity : Activity() {
 
     override fun onNewIntent(next: Intent) {
         super.onNewIntent(next)
+        if (next.getStringExtra("play") == "touch") {
+            val dock = AssistantDockOverlay.get(this)
+            dock.updateStatus(AssistantDockOverlay.Status("Listening", "Act", true, false, ownVoice = false, planner = true))
+            return
+        }
         LabPace.by = if (next.getStringExtra("play") == "moves") 6000f else 1000f
         if (next.getBooleanExtra("go", false)) if (next.getStringExtra("play") == "moves") moves() else play()
     }

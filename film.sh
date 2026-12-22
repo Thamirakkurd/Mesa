@@ -20,5 +20,19 @@ film() { # name seconds extras...
 }
 film dark 48 --es theme dark
 film slow 42 --es theme light --es play moves
+cat > touch.sh <<'T'
+sleep 5
+w() { log -t DOCK "TOUCH $1"; }
+w tap; input tap 960 2000; sleep 5
+w outside; input tap 500 600; sleep 5
+w flick; input swipe 960 2000 950 1700 120; sleep 5
+w pulldown; input swipe 540 1500 540 2100 200; sleep 5
+w drag; input swipe 960 2000 200 900 900; sleep 5
+w tapthere; input tap 120 900; sleep 5
+w small; input tap 110 1920; sleep 5
+w hold; input swipe 120 900 120 900 1200; sleep 3
+T
+adb push touch.sh /data/local/tmp/touch.sh; (sleep 6; adb shell sh /data/local/tmp/touch.sh) &
+film touch 50 --es theme dark --es play touch
 adb shell screencap -p /sdcard/a.png; adb pull /sdcard/a.png out/end.png
 ls -la out
