@@ -364,6 +364,10 @@ textarea {
   resize: none;
 }
 
+input[type="search"]::-webkit-search-cancel-button {
+  display: none;
+}
+
 input[type="checkbox"] {
   display: grid;
   place-items: center;
