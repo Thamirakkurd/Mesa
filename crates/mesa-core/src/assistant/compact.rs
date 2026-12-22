@@ -918,7 +918,7 @@ pub fn strays_to_account(task: &str, element: &ElementNode) -> bool {
     ];
     let label = format!(" {} ", words(&spoken_label(element)).join(" "));
     let names = |term: &&str| label.contains(&format!(" {term} "));
-    ACCOUNT_TERMS.iter().any(|term| names(&term))
+    ACCOUNT_TERMS.iter().any(|term| names(term))
         && !words(task)
             .iter()
             .any(|word| ASKED.contains(&word.as_str()))
