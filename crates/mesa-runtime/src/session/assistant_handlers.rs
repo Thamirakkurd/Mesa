@@ -73,6 +73,11 @@ impl super::Session {
                 self.delete_assistant_workflow(id).await;
             }
             ClientBody::TakeOverAssistant => self.take_over_assistant().await,
+            ClientBody::AssistantSheetOpen(open) => {
+                let transport = &self.shared.transport;
+                let open = if open { "1" } else { "0" };
+                let _ = transport.host_request("assistant_dock_sheet", open);
+            }
             ClientBody::OpenAccessibilitySettings => {
                 let transport = &self.shared.transport;
                 let _ = transport.host_request("open_a11y_settings", "");

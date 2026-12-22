@@ -841,8 +841,14 @@ class MainActivity : ComponentActivity() {
         reportHost(true)
     }
 
+    override fun onPause() {
+        AssistantDockOverlay.get(this).setMesaInFront(false)
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        AssistantDockOverlay.get(this).setMesaInFront(true)
         if (intent?.getBooleanExtra(EXTRA_OPEN_ASSISTANT, false) == true) {
             // Once only: turning the phone must not open it again.
             intent.removeExtra(EXTRA_OPEN_ASSISTANT)

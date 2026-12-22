@@ -305,6 +305,7 @@ class MesaService : Service() {
             // so these come from the same channel the overlays use.
             "assistant_dock_show" -> AssistantDockOverlay.get(this).show()
             "assistant_dock_hide" -> AssistantDockOverlay.get(this).hide()
+            "assistant_dock_sheet" -> AssistantDockOverlay.get(this).setSheetOpen(payload == "1")
             "assistant_confirm" -> {
                 AssistantDockOverlay.get(this).applyConfirm(payload)
                 sink?.onHostRequest(kind, payload)

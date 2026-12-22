@@ -383,6 +383,7 @@ impl Session {
             | ClientBody::DeleteAssistantWorkflow { .. }
             | ClientBody::OpenAccessibilitySettings
             | ClientBody::TakeOverAssistant
+            | ClientBody::AssistantSheetOpen(_)
             | ClientBody::ClearAssistantActionMemory) => {
                 self.on_assistant_command(command).await;
             }

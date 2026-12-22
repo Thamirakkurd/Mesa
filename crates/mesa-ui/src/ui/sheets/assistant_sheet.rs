@@ -105,7 +105,11 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     let mut page = use_signal(Page::default);
     let mut provider = use_signal(String::new);
     let mut selected = use_signal(String::new);
-    use_effect(move || bridge::send_body(ClientBody::ListAssistantWorkflows));
+    use_effect(move || {
+        bridge::send_body(ClientBody::AssistantSheetOpen(true));
+        bridge::send_body(ClientBody::ListAssistantWorkflows);
+    });
+    use_drop(|| bridge::send_body(ClientBody::AssistantSheetOpen(false)));
     let running = app.read().assistant.status.running;
     let confirm = app.read().assistant.confirm.clone();
     let selected_id = selected();

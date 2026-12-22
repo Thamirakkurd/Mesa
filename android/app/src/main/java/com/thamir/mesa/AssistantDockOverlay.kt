@@ -37,6 +37,8 @@ import kotlin.math.sin
 class AssistantDockOverlay private constructor(private val ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var view: OrbView? = null
+    private var sheetOpen = false
+    private var mesaInFront = false
     private var params: WindowManager.LayoutParams? = null
     @Volatile private var showing = false
     @Volatile private var active = false
@@ -111,12 +113,33 @@ class AssistantDockOverlay private constructor(private val ctx: Context) {
             view = orb
             params = layout
             showing = true
+            stepAside()
             orb.describeState()
             PilotOverlay.suppressForDock(ctx, true)
         }
     }
 
     /** Hide the floating orb and clear any confirmation card. */
+    /** The assistant sheet has the same buttons, and the orb would lie on top of them. */
+    fun setSheetOpen(open: Boolean) {
+        main.post {
+            sheetOpen = open
+            stepAside()
+        }
+    }
+
+    /** Whether Mesa itself is on the screen, rather than another app. */
+    fun setMesaInFront(inFront: Boolean) {
+        main.post {
+            mesaInFront = inFront
+            stepAside()
+        }
+    }
+
+    private fun stepAside() {
+        view?.visibility = if (sheetOpen && mesaInFront) View.GONE else View.VISIBLE
+    }
+
     fun hide() {
         main.post {
             active = false

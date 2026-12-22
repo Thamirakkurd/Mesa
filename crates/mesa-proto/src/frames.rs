@@ -722,6 +722,8 @@ pub enum ClientBody {
     /// Clear all self-learned Assistant action memory edges.
     /// Open Android's list of accessibility services.
     OpenAccessibilitySettings,
+    /// The assistant sheet was opened or closed. The floating button makes room.
+    AssistantSheetOpen(bool),
     /// Move the app from the assistant's own display to the real screen.
     TakeOverAssistant,
     ClearAssistantActionMemory,
