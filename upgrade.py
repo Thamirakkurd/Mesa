@@ -40,6 +40,6 @@ for t in before:
     gone = [r for r in before[t] if r not in after.get(t, [])]
     if gone: print("CHANGED OR GONE in", t, gone[:6], "NOW", [r for r in after.get(t, []) if r not in before[t]][:6])
 print("MESSAGES", after["messages"])
-tap("New chat", wait=3); shot("new_list"); show(40); tap("Transformer notes", wait=4); shot("new_chat"); show(40)
+tap("Transformer notes", wait=6); shot("new_chat"); show(60)
 for tab in ("Files", "Terminal", "Menu", "Chat"): sh("input keyevent 4") if tab == "x" else tap(tab, exact=True, wait=6); shot("tab_" + tab); show(40)
 print("CRASHES"); log(r"FATAL|AndroidRuntime|panicked|am_crash|E/mesa", 60, 300)
