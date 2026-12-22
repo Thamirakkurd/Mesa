@@ -483,8 +483,8 @@ impl Talk {
 
 async fn connect(address: Address) -> Result<Socket, (End, String)> {
     let refused = |reason: String| (End::Refused, reason);
-    let secure = address.url.starts_with("wss://");
-    if !secure && !(cfg!(test) && address.url.starts_with("ws://127.0.0.1:")) {
+    let testing = cfg!(test) && address.url.starts_with("ws://127.0.0.1:");
+    if !testing && !address.url.starts_with("wss://") {
         return Err(refused("the live service must be encrypted".to_owned()));
     }
     let mut request = address
