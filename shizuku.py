@@ -63,7 +63,7 @@ try:
     adb("shell", "sleep 1"); import threading; threading.Timer(9, lambda: fds("while it starts")).start()
     sh("input tap 890 820"); time.sleep(40)
     shot("sz_started"); driver("start")
-    run(["open the clock app", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "go to the home screen", "what android version do i have", "open contacts and create a contact named Omar", "open bluetooth settings", "open example.com", "/key back", "turn on airplane mode"], "sz")
+    run(["open the clock app", "open settings and turn on dark theme", "open clock and go to the timer", "turn off location", "go to the home screen", "what android version do i have", "open contacts and create a contact named Omar", "open bluetooth settings", "open contacts settings", "open facebook marketplace", "open example.com", "/key back", "turn on airplane mode"], "sz")
     sh("cmd connectivity airplane-mode disable"); time.sleep(8)
     print("ARG LIMIT", sh("x=$(head -c 200000 /dev/zero | tr '\\0' a); printf %s $x | wc -c; type printf")[-300:])
     settings["background_display"] = True
