@@ -100,7 +100,8 @@ fn arguments(request: &EnsureRequest, processor: LocalProcessor, draft: bool) ->
             // `draft-dflash` runs every booster of this family. The engine limits the
             // length to what the booster was trained for.
             add("--spec-type", "draft-dflash".to_owned());
-            add("--spec-draft-n-max", "15".to_owned());
+            // Longer drafts are almost never right to the end, but cost time.
+            add("--spec-draft-n-max", "8".to_owned());
         } else {
             add("--spec-type", "draft-simple".to_owned());
         }

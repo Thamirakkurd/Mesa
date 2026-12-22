@@ -525,13 +525,23 @@ fn is_question(task: &str) -> bool {
     }
 }
 
+/// Words that say nothing about what to do.
+const POLITE: [&str; 22] = [
+    "please", "can", "could", "would", "will", "you", "i", "want", "need", "like", "to", "i'd",
+    "let's", "just", "now", "hey", "ok", "okay", "and", "then", "do", "not",
+];
+
+/// The task without "can you please" and the like in front.
+fn without_politeness(task: &str) -> Vec<String> {
+    words(task)
+        .into_iter()
+        .skip_while(|word| POLITE.contains(&word.as_str()))
+        .collect()
+}
+
 /// Whether the task starts with something to do, so that it cannot be finished
 /// before any step. Small models like to claim that it is.
 fn is_command(task: &str) -> bool {
-    const POLITE: [&str; 22] = [
-        "please", "can", "could", "would", "will", "you", "i", "want", "need", "like", "to", "i'd",
-        "let's", "just", "now", "hey", "ok", "okay", "and", "then", "do", "not",
-    ];
     const ACTS: [&str; 87] = [
         "open",
         "play",
@@ -624,9 +634,9 @@ fn is_command(task: &str) -> bool {
     if is_question(task) {
         return false;
     }
-    let words = words(task);
+    let words = without_politeness(task);
     let mut words = words.iter().map(String::as_str);
-    let Some(first) = words.find(|word| !POLITE.contains(word)) else {
+    let Some(first) = words.next() else {
         return false;
     };
     match (first, words.next()) {
@@ -637,7 +647,7 @@ fn is_command(task: &str) -> bool {
 }
 
 /// Whether the very first line may already be `done`.
-pub fn may_be_done(screen: &CompactScreen, task: &str, progress: &str) -> bool {
+fn may_be_done(screen: &CompactScreen, task: &str, progress: &str) -> bool {
     let set = |item: &Named| item.on.is_some_and(|on| is_set(task, &item.name, on));
     !progress.trim().is_empty() || !is_command(task) || screen.items.iter().any(set)
 }
@@ -674,10 +684,51 @@ fn name_rule(screen: &CompactScreen, name: &str) -> String {
     format!("\"\\\"\" {} {rule}", quoted(&name[..end]))
 }
 
+/// How some very common tasks have to begin, as a grammar rule. Small models get
+/// even these wrong now and then, and there is nothing to decide about them.
+fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
+    let words = without_politeness(task);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words[..] {
+        ["back"] | ["go" | "step", "back"] => return Some("\"key back\"".to_owned()),
+        ["home"] | ["go" | "take", .., "home"] | ["go" | "take", .., "home", "screen"]
+            if words.len() < 6 =>
+        {
+            return Some("\"key home\"".to_owned());
+        }
+        ["scroll", ..] if words.len() < 4 => return Some("scroll".to_owned()),
+        ["open" | "launch", ..] => {}
+        _ => return None,
+    }
+    // "open the second video" is about the screen, not about an app called that.
+    const ON_SCREEN: [&str; 17] = [
+        "first", "second", "third", "last", "next", "top", "it", "this", "that", "one", "video",
+        "link", "chat", "photo", "picture", "message", "mail",
+    ];
+    let wanted: Vec<&str> = words[1..]
+        .iter()
+        .copied()
+        .filter(|word| word.len() > 2 && !["the", "app", "website", "page"].contains(word))
+        .collect();
+    let fits = |item: &&Named| {
+        let name = self::words(&item.name);
+        item.enabled && name.iter().any(|word| wanted.contains(&word.as_str()))
+    };
+    let named: Vec<String> = screen
+        .items
+        .iter()
+        .filter(fits)
+        .map(|item| name_rule(screen, &item.name))
+        .collect();
+    match named.is_empty() {
+        true if wanted.is_empty() || words.iter().any(|word| ON_SCREEN.contains(word)) => None,
+        true => Some("open".to_owned()),
+        false => Some(format!("open | \"tap \" ( {} )", named.join(" | "))),
+    }
+}
+
 /// GBNF for one reply: up to [`MAX_STEPS`] steps and an optional `done`.
-///
-/// With `may_be_done` false the reply has to start with a step.
-pub fn plan_grammar(screen: &CompactScreen, can_act: bool, may_be_done: bool) -> String {
+pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress: &str) -> String {
     const TEXT: &str = "text ::= \"\\\"\" ( [^\"\\\\\\n] | \"\\\\\" [\"\\\\n] )+ \"\\\"\"\n";
     if !can_act {
         return format!("root ::= \"done \" text\n{TEXT}");
@@ -699,7 +750,13 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, may_be_done: bool) ->
         first.insert(0, "tap");
         tap = format!("tap ::= \"tap \" ( {} )\n", names.join(" | "));
     }
-    let start = if may_be_done { "done | " } else { "" };
+    let start = if may_be_done(screen, task, progress) {
+        "done | "
+    } else {
+        ""
+    };
+    let plain = plain_start(screen, task).filter(|_| progress.trim().is_empty());
+    let first = plain.unwrap_or_else(|| first.join(" | "));
     format!(
         "root ::= {start}first ( \"\\n\" next ){{0,{}}} ( \"\\n\" done )?\n\
          first ::= {}\n\
@@ -713,7 +770,7 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, may_be_done: bool) ->
          done ::= \"done \" text\n\
          {TEXT}",
         MAX_STEPS - 1,
-        first.join(" | "),
+        first,
     )
 }
 
@@ -882,10 +939,10 @@ mod tests {
         let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
         assert_eq!(screen.text_box().map(|item| item.index), Some(2));
         assert_eq!(screen.search().map(|item| item.index), Some(1));
-        assert!(plan_grammar(&screen, true, true).contains("first ::= tap | write |"));
+        assert!(plan_grammar(&screen, true, "", "").contains("first ::= tap | write |"));
         elements.pop();
         let screen = compact_screen("a.b/.C", &elements, 1080, 2400);
-        assert!(plan_grammar(&screen, true, true).contains("first ::= tap | search |"));
+        assert!(plan_grammar(&screen, true, "", "").contains("first ::= tap | search |"));
     }
 
     #[test]
@@ -895,7 +952,7 @@ mod tests {
             node(9, "EditText", "Go home", 100, 900),
         ];
         let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
-        let grammar = plan_grammar(&screen, true, true);
+        let grammar = plan_grammar(&screen, true, "", "");
         // "Go" alone fits both, so the model has to go on.
         assert!(
             grammar
@@ -903,8 +960,8 @@ mod tests {
             "{grammar}"
         );
         assert!(grammar.contains("{0,5}"));
-        assert!(!plan_grammar(&CompactScreen::default(), true, true).contains("tap ::="));
-        assert!(!plan_grammar(&screen, false, true).contains("tap"));
+        assert!(!plan_grammar(&CompactScreen::default(), true, "", "").contains("tap ::="));
+        assert!(!plan_grammar(&screen, false, "", "").contains("tap"));
     }
 
     #[test]
@@ -946,9 +1003,40 @@ mod tests {
         assert!(may_be_done(&screen, "turn on bluetooth", ""));
         assert!(!may_be_done(&screen, "turn off bluetooth", ""));
         assert!(may_be_done(&screen, "turn off bluetooth", "Done: tap."));
-        let grammar = plan_grammar(&screen, true, false);
+        let grammar = plan_grammar(&screen, true, "turn off bluetooth", "");
         assert!(grammar.starts_with("root ::= first "), "{grammar}");
         assert!(user_prompt(&screen, "", "is it on?", "").ends_with("if the list shows it."));
+    }
+
+    #[test]
+    fn plain_tasks_can_only_begin_one_way() {
+        let nodes = [
+            node(1, "Button", "Instagram", 100, 100),
+            node(2, "Button", "My Netflix", 100, 300),
+        ];
+        let screen = compact_screen("a.b/.C", &nodes, 1080, 2400);
+        let start = |task: &str| plain_start(&screen, task);
+        for (task, rule) in [
+            ("go back", "\"key back\""),
+            ("please take me home", "\"key home\""),
+            ("scroll down", "scroll"),
+            ("open telegram", "open"),
+            ("open my calendar", "open"),
+            (
+                "open instagram",
+                r#"open | "tap " ( "\"" "Instagram" "\"" )"#,
+            ),
+        ] {
+            assert_eq!(start(task).as_deref(), Some(rule), "{task}");
+        }
+        for task in [
+            "open the first video",
+            "turn on wifi",
+            "find a home for sale near me now",
+        ] {
+            assert_eq!(start(task), None, "{task}");
+        }
+        assert!(plan_grammar(&screen, true, "go back", "Done: x.").contains("first ::= tap |"));
     }
 
     #[test]

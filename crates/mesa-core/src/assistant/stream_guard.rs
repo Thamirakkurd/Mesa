@@ -57,7 +57,7 @@ impl StreamGuard {
         // Already covered by what we emitted: drop exact duplicates, but a
         // retry that disagrees about the same bytes is a divergence.
         if offset < self.emitted.len() {
-            let existing = &self.emitted[offset..self.emitted.len().min(end)];
+            let existing = self.covered(offset, end);
             if existing == chunk.text {
                 return String::new();
             }
@@ -96,6 +96,13 @@ impl StreamGuard {
         out
     }
 
+    /// What was emitted there. Empty if the range cuts a character in half, which
+    /// only happens when a retry sends other text.
+    fn covered(&self, start: usize, end: usize) -> &str {
+        let end = self.emitted.len().min(end);
+        self.emitted.get(start..end).unwrap_or_default()
+    }
+
     fn drain_contiguous(&mut self) -> String {
         self.emitted.push_str(&self.got);
         std::mem::take(&mut self.got)
@@ -110,7 +117,7 @@ impl StreamGuard {
             }
             let text = entry.remove();
             if offset < self.emitted.len() {
-                let existing = &self.emitted[offset..self.emitted.len().min(offset + text.len())];
+                let existing = self.covered(offset, offset + text.len());
                 if existing != text {
                     self.diverged = Some(format!("conflicting buffered chunk at {offset}"));
                     break;
@@ -188,5 +195,13 @@ mod tests {
         assert_eq!(guard.feed_plain("one "), "one ");
         assert_eq!(guard.feed_plain("two"), "two");
         assert_eq!(guard.emitted(), "one two");
+    }
+
+    #[test]
+    fn a_retry_that_cuts_a_letter_in_half_is_no_crash() {
+        let mut guard = StreamGuard::new();
+        assert_eq!(guard.feed_delta(delta("سڵاو", 0, 0)), "سڵاو");
+        assert_eq!(guard.feed_delta(delta("abc", 0, 1)), "");
+        assert!(guard.diverged.is_some());
     }
 }

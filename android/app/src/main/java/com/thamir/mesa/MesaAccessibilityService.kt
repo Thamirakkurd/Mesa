@@ -229,7 +229,7 @@ class MesaAccessibilityService : AccessibilityService() {
                 )
                 "OK"
             }
-            KeyEvent.isMediaSessionKey(code) -> {
+            code in MEDIA_KEYS -> {
                 audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
                 audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
                 "OK"
@@ -319,6 +319,18 @@ class MesaAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        /** `KeyEvent.isMediaSessionKey` needs Android 12. */
+        private val MEDIA_KEYS = setOf(
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_STOP,
+            KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_REWIND,
+        )
+
         private const val TAP_MS = 40L
         private const val DOUBLE_TAP_GAP_MS = 120L
         private const val GESTURE_GRACE_MS = 1_500L

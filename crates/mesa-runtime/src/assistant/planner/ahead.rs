@@ -145,11 +145,7 @@ pub(super) fn on_phone_prompt(
             })
             .collect(),
         user: compact::user_prompt(screen, earlier, task, progress),
-        grammar: Some(compact::plan_grammar(
-            screen,
-            can_act,
-            compact::may_be_done(screen, task, progress),
-        )),
+        grammar: Some(compact::plan_grammar(screen, can_act, task, progress)),
     }
 }
 
