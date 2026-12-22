@@ -2,7 +2,7 @@ name: Model lab
 # A scratch branch: which on-phone model follows the assistant's commands best.
 on:
   push:
-    branches: ["lab/**"]
+    branches: ["lab/bigger"]
 permissions:
   contents: read
 jobs:
@@ -39,16 +39,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: LFM3-1.7B, repo: LiquidAI/LFM3-1.7B-GGUF, file: "QAD-Q4_0.gguf$" }
-          - { name: LFM3-VL-2B, repo: LiquidAI/LFM3-VL-2B-GGUF, file: "QAD-Q4_0.gguf$" }
-          - { name: Qwen3.5-2B, repo: unsloth/Qwen3.5-2B-GGUF, file: "Q4_K_M.gguf$" }
-          - { name: Qwen3.5-4B, repo: unsloth/Qwen3.5-4B-GGUF, file: "Q4_K_M.gguf$" }
-          - { name: Nemotron-3.5-E2B, repo: nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB, file: "gguf$" }
-          - { name: Llama-3.2-1B, repo: bartowski/Llama-3.2-1B-Instruct-GGUF, file: "Q4_K_M.gguf$" }
-          - { name: Qwen2.5-1.5B, repo: Qwen/Qwen2.5-1.5B-Instruct-GGUF, file: "q4_k_m.gguf$" }
-          - { name: Llama-3.2-3B, repo: bartowski/Llama-3.2-3B-Instruct-GGUF, file: "Q4_K_M.gguf$" }
-          - { name: Phi-4-mini, repo: bartowski/microsoft_Phi-4-mini-instruct-GGUF, file: "Q4_K_M.gguf$" }
-          - { name: Qwen2.5-Coder-3B, repo: Qwen/Qwen2.5-Coder-3B-Instruct-GGUF, file: "q4_k_m.gguf$" }
+          - { name: Nemotron-3.5-E2B, repo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB", file: "gguf$" }
+          - { name: Qwen3.5-4B, repo: "unsloth/Qwen3.5-4B-GGUF", file: "Q4_K_M.gguf$" }
+          - { name: Qwen3.5-9B, repo: "unsloth/Qwen3.5-9B-GGUF", file: "Q4_K_M.gguf$" }
+          - { name: Gemma-4-E4B, repo: "unsloth/gemma-4-E4B-it-GGUF", file: "Q4_K_M.gguf$" }
+          - { name: Gemma-4-E2B, repo: "unsloth/gemma-4-E2B-it-GGUF", file: "Q4_K_M.gguf$" }
+          - { name: Sico-GUI-4B, repo: "Xylolabs/Sico-GUI-4B-GGUF", file: "Q4_K_M.gguf$" }
+          - { name: Sico-GUI-9B, repo: "Xylolabs/Sico-GUI-9B-GGUF", file: "Q4_K_M.gguf$" }
+          - { name: K2-Horizon-3.7B, repo: "?K2-Horizon-3.7B", file: "Q4_K_M.gguf$" }
+          - { name: K2-Horizon-7B, repo: "?K2-Horizon-7B", file: "Q4_K_M.gguf$" }
+          - { name: MiniCPM5-2B, repo: "?MiniCPM5-2B", file: "Q4_K_M.gguf$" }
+          - { name: Granite-4.2-3B, repo: "?granite-4.2-3b", file: "Q4_K_M.gguf$" }
+          - { name: Granite-4.2-8B, repo: "?granite-4.2-8b", file: "Q4_K_M.gguf$" }
+          - { name: Holo-3.1-4B, repo: "?Holo-3.1-4B", file: "Q4_K_M.gguf$" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
