@@ -117,13 +117,36 @@ def switch_guard(s, task, text):
         for n, f in names(s["items"]):
             if n.lower().startswith(m[1].lower()) and f"[{want}]" in f: return f'done "It is already {want}."'
     return text
+ACTS = """open play turn switch tap press click go scroll search find look send write reply answer call message text set start stop pause
+skip install update delete remove add put take record like share subscribe close enable disable mute show type wake make create get
+continue resume save mark force buy order download uninstall take shoot reject allow accept deny do run launch navigate watch listen
+change move copy paste swipe zoom translate book cancel use let connect disconnect lock unlock post follow unfollow block invite
+join leave try raise lower increase decrease""".split()
+POLITE = re.compile(r"^(please|can you|could you|would you|will you|i want (you )?to|i need (you )?to|i'd like (you )?to|let's|just|now|hey|ok|and|then|do not|don't)\b[ ,]*")
+def is_action(task):
+    t = task.lower().strip()
+    while m := POLITE.match(t):
+        if m[1] in ("do not", "don't"): return True
+        t = t[m.end():]
+    w = re.split(r"[^a-z']+", t)
+    if w[0] == "tell": return len(w) > 1 and w[1] not in ("me", "us")
+    if w[0] == "look": return len(w) > 1 and w[1] == "for"
+    return w[0] in ACTS
+def switches_right(s, task):
+    return any(switch_guard(s, task, f'tap "{n}"').startswith("done") for n, f in names(s["items"]))
+def grammar4(s, task, progress):
+    g = grammar3(s)
+    if is_action(task) and not progress and not switches_right(s, task):
+        g = g.replace("root ::= done | first", "root ::= first")
+    return g
 def build(variant, s, task, progress):
     """messages for the read-ahead part, messages for the question, grammar"""
     if variant.startswith("third"):
         head = [{"role": "system", "content": SYS_3}]
         for a, t, p, r in SHOTS3:
             head += [{"role": "user", "content": ask(name_screen(a), t, p)}, {"role": "assistant", "content": r}]
-        return head, name_screen(s), grammar3(s)
+        if variant == "third+gate2": head[0]["content"] = SYS_NAME
+        return head, name_screen(s), grammar4(s, task, progress) if "gate" in variant else grammar3(s)
     if variant == "numbers":
         sys, scr, g = SYS_NUM, num_screen(s), num_grammar(s)
         head = [{"role": "system", "content": sys}]
@@ -139,7 +162,7 @@ def build(variant, s, task, progress):
     return head, scr, g
 HINT = "\nAnswer with done if the list shows it."
 def question(variant, scr, task, progress):
-    return ask(scr, task, progress) + (HINT if variant == "third+hint" and is_question(task) and not progress else "")
+    return ask(scr, task, progress) + (HINT if "hint" in variant and is_question(task) and not progress else "")
 def normal(variant, s, text, task=""):
     if variant.startswith("third"): text = switch_guard(s, task, text)
     out = []

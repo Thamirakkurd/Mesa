@@ -42,7 +42,7 @@ class Worker:
 
 
 import prompts, screens
-variants = os.environ.get("VARIANTS", "names+chat third third+hint").split()
+variants = os.environ.get("VARIANTS", "third+gate third+gate2 third+gate+hint").split()
 w = Worker()
 def rate(n, ms): return n * 1000 / ms if ms else 0
 for v in variants:
