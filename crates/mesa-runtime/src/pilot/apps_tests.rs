@@ -487,3 +487,11 @@ fn only_apps_with_an_icon_can_be_opened() {
     assert_eq!(parse_apps(output), apps);
     assert!(parse_apps("Error: unknown command\n").is_empty());
 }
+
+#[test]
+fn the_camera_of_any_maker_is_the_camera() {
+    let packages = ["com.hihonor.camera", "com.facebook.orca"].map(str::to_owned);
+    let opened = resolve_open_target("Camera", &packages);
+    assert_eq!(opened.as_deref(), Ok("com.hihonor.camera"));
+    assert!(resolve_open_target("facebook", &packages).is_err());
+}

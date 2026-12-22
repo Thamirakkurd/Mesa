@@ -122,7 +122,11 @@ pub fn resolve_open_target(target: &str, packages: &[String]) -> Result<String, 
         if let Some(package) = candidates.iter().find(|package| installed(package)) {
             return Ok((*package).to_owned());
         }
-        return Err(format!("App '{target}' is not installed."));
+        // Every maker has its own camera, but nothing else is Facebook.
+        let own = ["camera", "files", "calculator"];
+        if !own.contains(&target.to_ascii_lowercase().as_str()) {
+            return Err(format!("App '{target}' is not installed."));
+        }
     }
     match best_package_match(packages, target) {
         Some(package) => Ok(package),

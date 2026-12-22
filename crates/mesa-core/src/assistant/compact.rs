@@ -812,6 +812,48 @@ fn own_page(screen: &CompactScreen, task: &str) -> Option<&'static str> {
     (!screen.items.iter().any(shown)).then_some(name)
 }
 
+/// The app that holds what a task is about, unless it is open or the page shows something
+/// the task names. Asked to delete an alarm, small models searched the web for it.
+fn own_app(screen: &CompactScreen, task: &str) -> Option<&'static str> {
+    // What the task names, the app to open, and what else that app is called.
+    const HOLDS: [(&[&str], &str, &[&str]); 4] = [
+        (&["alarm", "alarms", "stopwatch"], "clock", &["clock"]),
+        (&["contact", "contacts"], "contacts", &["contact", "dialer"]),
+        (&["selfie"], "camera", &["camera"]),
+        (
+            &["calendar", "appointment", "appointments"],
+            "calendar",
+            &["calendar"],
+        ),
+    ];
+    // Words that a page may show without being the one that is meant.
+    const COMMON: [&str; 14] = [
+        "delete", "remove", "create", "add", "new", "make", "show", "open", "what", "with",
+        "phone", "number", "tomorrow", "today",
+    ];
+    let said = words(task);
+    let elsewhere = ["in", "here", "app", "this"];
+    if said.iter().any(|word| elsewhere.contains(&word.as_str())) {
+        return None;
+    }
+    let asks_number = task.to_lowercase().contains("phone number of ");
+    let (names, app, called) = HOLDS.iter().find(|(names, app, _)| {
+        said.iter().any(|word| names.contains(&word.as_str())) || asks_number && *app == "contacts"
+    })?;
+    let first = screen.text.lines().next().unwrap_or_default();
+    let here = called.iter().any(|name| first.contains(name));
+    let shows = |word: &String| {
+        word.len() > 3
+            && !COMMON.contains(&word.as_str())
+            && !names.contains(&word.as_str())
+            && screen
+                .items
+                .iter()
+                .any(|item| words(&item.name).contains(word))
+    };
+    (!here && !said.iter().any(shows)).then_some(*app)
+}
+
 /// Whether the user wants to know something rather than have something done.
 pub fn is_question(task: &str) -> bool {
     const ASKS: [&str; 25] = [
@@ -974,8 +1016,9 @@ fn is_command(task: &str) -> bool {
 /// Whether the very first line may already be `done`.
 fn may_be_done(screen: &CompactScreen, task: &str, progress: &str) -> bool {
     let set = |item: &Named| item.on.is_some_and(|on| is_set(task, &item.name, on));
-    // What the settings know is not on this page.
-    let answered = !is_command(task) && own_page(screen, task).is_none();
+    // What the settings or another app know is not on this page.
+    let elsewhere = own_page(screen, task).is_some() || own_app(screen, task).is_some();
+    let answered = !is_command(task) && !elsewhere;
     !progress.trim().is_empty() || answered || screen.items.iter().any(set)
 }
 
@@ -1119,6 +1162,9 @@ fn site(task: &str) -> Option<String> {
 fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
     if let Some(page) = own_page(screen, task) {
         return Some(quoted(&format!("open {page} settings")));
+    }
+    if let Some(app) = own_app(screen, task) {
+        return Some(quoted(&format!("open {app}")));
     }
     if let Some(site) = site(task) {
         // The browser opens it from any page, without anybody typing.
@@ -1725,22 +1771,40 @@ fn was_pressed(wish: &str, screen: &CompactScreen, place: &str) -> bool {
 
 /// Whether a task that is about changing something was only looked at so far. After it had
 /// typed a new phone number into a search box, a model said that the number was changed.
+/// Another one opened the clock and said that the alarm was deleted.
 pub fn changed_nothing<'a>(task: &str, steps: impl Iterator<Item = &'a String>) -> bool {
     const CHANGES: [&str; 12] = [
         "add", "change", "create", "delete", "edit", "post", "remove", "rename", "reply", "save",
         "send", "update",
     ];
-    let changes = without_politeness(task)
-        .first()
-        .is_some_and(|first| CHANGES.contains(&first.as_str()));
+    const DELETES: [&str; 8] = [
+        "bin",
+        "clear",
+        "delete",
+        "discard",
+        "erase",
+        "remove",
+        "trash",
+        "uninstall",
+    ];
+    let task_words = without_politeness(task);
+    let Some(verb) = task_words.first().map(String::as_str) else {
+        return false;
+    };
+    let deletes = ["delete", "remove"].contains(&verb);
     let did = |step: &String| {
+        let pressed = step.starts_with("Ran tap") || step.starts_with("Ran long_press");
+        if deletes {
+            let label = words(step);
+            return pressed && label.iter().any(|word| DELETES.contains(&word.as_str()));
+        }
         let wrote = step
             .strip_prefix("Ran type ")
             .and_then(|step| step.rsplit_once("\" into \""))
             .is_some_and(|(_, into)| !is_search_label(into));
-        wrote || step.starts_with("Ran tap") || step.starts_with("Ran long_press")
+        wrote || pressed
     };
-    changes && !is_question(task) && !steps.into_iter().any(did)
+    CHANGES.contains(&verb) && !is_question(task) && !steps.into_iter().any(did)
 }
 
 /// Whether this was one choice of several, is selected now, and is where the wish ends:

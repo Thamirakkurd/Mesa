@@ -228,7 +228,7 @@ fn plain_tasks_can_only_begin_one_way() {
         ("please take me home", "\"key home\""),
         ("scroll down", "scroll"),
         ("open telegram", "open"),
-        ("open my calendar", "open"),
+        ("open my calendar", "\"open calendar\""),
         ("turn on wifi", "\"open wifi settings\""),
         (
             "open instagram",
@@ -1038,6 +1038,8 @@ fn looking_for_something_changes_nothing() {
     ];
     assert!(!nothing("send him that i am on my way", &wrote));
     assert!(!nothing("delete that alarm", &["Ran tap \"Delete\"."]));
+    assert!(nothing("delete that alarm", &["Ran tap \"Clock\"."]));
+    assert!(!nothing("change the font", &["Ran tap \"Serif\"."]));
 }
 
 #[test]
@@ -1072,4 +1074,45 @@ fn a_video_that_was_started_ends_the_task() {
         reached("open earth song", &player, Some("Earth"), &tapped),
         None
     );
+}
+
+#[test]
+fn a_task_starts_in_the_app_that_holds_it() {
+    let video = [
+        node(1, "Button", "Earth Song", 500, 100),
+        node(2, "Button", "Share", 500, 300),
+    ];
+    let start = |app: &str, nodes: &[ElementNode], task: &str| {
+        let screen = compact_screen(app, nodes, 1080, 2400);
+        let grammar = plan_grammar(&screen, true, task, "");
+        let first = grammar.lines().find(|line| line.starts_with("first ::="));
+        let done = grammar.contains("root ::= done |");
+        (first.unwrap_or_default().to_owned(), done)
+    };
+    let youtube = "com.google.android.youtube/.W";
+    for (task, app) in [
+        ("delete that alarm", "clock"),
+        ("what alarms do i have", "clock"),
+        (
+            "create a contact named Sara with the phone number 0750",
+            "contacts",
+        ),
+        ("what is the phone number of Sara", "contacts"),
+        ("take a selfie", "camera"),
+        ("what is on my calendar tomorrow", "calendar"),
+    ] {
+        let expected = format!("first ::= \"open {app}\"");
+        assert_eq!(start(youtube, &video, task), (expected, false), "{task}");
+    }
+    let clock = "com.google.android.deskclock/.DeskClock";
+    let (first, _) = start(clock, &video, "delete that alarm");
+    assert!(!first.contains("open clock\""));
+    let sara = [node(1, "Button", "Sara, 0750 123", 500, 100)];
+    let (first, done) = start("com.whatsapp/.I", &sara, "what is the phone number of Sara");
+    assert!(
+        done && !first.contains("open contacts\""),
+        "it is right here"
+    );
+    let (first, _) = start(youtube, &video, "set an alarm for 7:30");
+    assert_eq!(first, "first ::= alarm");
 }
