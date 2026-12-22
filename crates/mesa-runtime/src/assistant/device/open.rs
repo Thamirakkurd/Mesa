@@ -14,6 +14,8 @@ const PACKAGES_FRESH: Duration = Duration::from_secs(60);
 const SETTINGS: &str = "com.android.settings";
 /// Longest wait for an app to come to the front. A cold start can take seconds.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+/// After this long without a change, something covers the app.
+const COVERED: Duration = Duration::from_secs(3);
 /// How long something else may be in front before it counts as part of the start, such
 /// as a question for permission.
 const DETOUR: Duration = Duration::from_millis(1200);
@@ -99,9 +101,18 @@ impl PilotPlannerDevice {
                     command = command.replace("am start -W", "am start");
                 }
                 self.run_checked(&command).await?;
+                if !before.is_empty() && !before.contains("launcher") {
+                    // A page of another app, such as a link in the browser, may lie on top
+                    // of the app that is meant, and comes back with it. Take that away.
+                    if self.wait_for_app(&package, &before, COVERED).await.is_ok() {
+                        return Ok(());
+                    }
+                    let command = command.replace("am start", "am start --activity-clear-top");
+                    self.run_checked(&command).await?;
+                }
             }
         }
-        self.wait_for_app(&package, &before).await
+        self.wait_for_app(&package, &before, OPEN_TIMEOUT).await
     }
 
     async fn open_intent(
@@ -161,9 +172,14 @@ impl PilotPlannerDevice {
         activity.split('/').next().unwrap_or_default().to_owned()
     }
 
-    async fn wait_for_app(&self, package: &str, before: &str) -> Result<(), String> {
+    async fn wait_for_app(
+        &self,
+        package: &str,
+        before: &str,
+        limit: Duration,
+    ) -> Result<(), String> {
         let mut before = before.to_owned();
-        let deadline = Instant::now() + OPEN_TIMEOUT;
+        let deadline = Instant::now() + limit;
         // Reading through the shell is slow, and must not slow the start down.
         let gap = if self.reads_quickly() { 60 } else { 250 };
         let mut detour: Option<Instant> = None;

@@ -48,6 +48,18 @@ pub struct Named {
     pub on: Option<bool>,
 }
 
+/// What may stand behind a name in the list.
+const TAGS: [&str; 8] = [
+    "[video]",
+    "[ad]",
+    "[box]",
+    "[on]",
+    "[off]",
+    "[selected]",
+    "[focused]",
+    "[disabled]",
+];
+
 /// Reported as the open app while the user talks to the assistant and nothing else is
 /// in front.
 pub const OWN_SHEET: &str = "com.thamir.mesa/.Assistant";
@@ -76,7 +88,10 @@ impl CompactScreen {
 
     /// The item with this name, or with the only name that starts like it.
     pub fn find(&self, name: &str) -> Option<&Named> {
-        let wanted = name.trim().to_lowercase();
+        // Models copy what stands behind a name, too.
+        let tag = TAGS.iter().find_map(|tag| name.trim().strip_suffix(tag));
+        let name = tag.unwrap_or(name).trim();
+        let wanted = name.to_lowercase();
         let exact = |item: &&Named| item.name.to_lowercase() == wanted;
         let starting = self.starting_with(&wanted);
         let titled: Vec<&Named> = starting
@@ -674,10 +689,8 @@ pub fn user_prompt(screen: &CompactScreen, earlier: &str, task: &str, progress: 
     let mut out = screen_prefix(screen, earlier);
     out.push(' ');
     out.push_str(task.trim());
-    if let Some(page) = own_page(screen, task) {
-        out.push_str(&format!(
-            "\nThe phone settings have it: open {page} settings"
-        ));
+    if has_only_ads(screen) {
+        out.push_str("\nOnly ads are in sight. Everything else is further down.");
     }
     let progress = progress.trim();
     if !progress.is_empty() {
@@ -696,6 +709,12 @@ fn words(text: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether the first rows of a list are all advertisements, as on top of a search. Asked for
+/// "the first video", a model then left the page.
+fn has_only_ads(screen: &CompactScreen) -> bool {
+    screen.scrolls && screen.text.contains(" [ad]\n") && !screen.text.contains(" [video]\n")
 }
 
 /// The page of the phone's settings that a task is about, unless the screen already shows
@@ -728,6 +747,15 @@ fn own_page(screen: &CompactScreen, task: &str) -> Option<&'static str> {
     const SETS: [&str; 8] = [
         "set", "change", "make", "increase", "decrease", "raise", "lower", "turn",
     ];
+    // "How much battery do I have left", and not "where is a battery shop".
+    const OWN: [&str; 8] = ["my", "phone", "device", "i", "left", "free", "this", "on"];
+    // "Turn on dark mode in YouTube" is about YouTube.
+    const ELSEWHERE: [&str; 4] = ["in", "here", "app", "for"];
+    let said = words(task);
+    let has = |some: &[&str]| said.iter().any(|word| some.contains(&word.as_str()));
+    if has(&ELSEWHERE) || is_question(task) && !has(&OWN) {
+        return None;
+    }
     let names: &[&str] = if wanted_state(task).is_some() {
         &TURNED
     } else if is_question(task) {
@@ -1050,6 +1078,9 @@ fn site(task: &str) -> Option<String> {
 /// How such a task has to begin, as a grammar rule. Small models get even these wrong
 /// now and then, and there is nothing to decide about them.
 fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
+    if let Some(page) = own_page(screen, task) {
+        return Some(quoted(&format!("open {page} settings")));
+    }
     if let Some(site) = site(task) {
         // The browser opens it from any page, without anybody typing.
         return Some(quoted(&format!("open {site}")));
