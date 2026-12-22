@@ -47,7 +47,7 @@
     pinned: {},
     ctrlArmed: false,
     imeAnimating: false,
-    appearance: 'dark'
+    appearance: 'light'
   };
 
   var framesAtSample = 0;

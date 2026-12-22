@@ -149,7 +149,7 @@
     var size = function (name) { return parseFloat(root.style.getPropertyValue(name)) || 0; };
     var bar = Math.max(0, size('--dock') - size('--sab'));
     var line = [
-      now.hue, now.colour, look.appearance || 'dark', state.choice, look.blur === 'off' ? 0 : 1,
+      now.hue, now.colour, look.appearance || 'light', state.choice, look.blur === 'off' ? 0 : 1,
       look.motion === 'reduced' ? 1 : 0, look.home === '1' ? 1 : 0, bar
     ].join(' ');
     if (line === told) { return; }
