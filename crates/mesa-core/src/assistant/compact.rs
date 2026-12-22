@@ -940,7 +940,7 @@ pub fn check_switch<'a>(task: &str, screen: &'a CompactScreen) -> SwitchCheck<'a
             .flat_map(char::to_lowercase)
             .collect()
     };
-    let Some(wanted) = wanted_state(task).filter(|_| is_command(task)) else {
+    let Some(wanted) = wanted_state(task).filter(|_| !is_question(task)) else {
         return SwitchCheck::Fine;
     };
     let task = squeeze(task);
