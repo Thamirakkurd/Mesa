@@ -123,17 +123,16 @@ impl Links {
 /// only name it. So its words stay when the file is gone.
 fn made_html(path: &str, words: &str, kind: MadeKind, sure: bool) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
-    let words = if words.is_empty() { file } else { words };
+    let words = escape_html(if words.is_empty() { file } else { words });
     let kind = match kind {
         MadeKind::Picture => "picture",
         MadeKind::Video => "video",
     };
     format!(
-        "<span class=\"made\" role=\"button\" data-kind=\"{kind}\" data-file=\"{}\"{}>\
-         <span class=\"made-name\">{}</span></span>",
+        "<span class=\"made\" role=\"button\" aria-label=\"{words}\" data-kind=\"{kind}\" \
+         data-file=\"{}\"{}><span class=\"made-name\">{words}</span></span>",
         escape_html(path),
         if sure { " data-sure=\"1\"" } else { "" },
-        escape_html(words)
     )
 }
 

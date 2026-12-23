@@ -131,13 +131,15 @@
       piece.loop = true;
       piece.playsInline = true;
       piece.preload = 'metadata';
+      // The card says what it is.
+      piece.setAttribute('aria-hidden', 'true');
       piece.addEventListener('loadedmetadata', function () {
         var short = piece.duration <= SHORT_S && !calm();
         card.classList.toggle('long', !short);
         if (short) { playing.observe(piece); } else { piece.currentTime = Math.min(0.1, piece.duration / 2); }
       });
     } else {
-      piece.alt = (card.querySelector('.made-name') || {}).textContent || '';
+      piece.alt = card.getAttribute('aria-label') || '';
       piece.draggable = false;
       piece.decoding = 'async';
     }

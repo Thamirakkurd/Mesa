@@ -4,7 +4,7 @@ const test = require('node:test');
 const { inChrome } = require('./page.js');
 
 const card = (path, more, name) =>
-  `<span class="made" data-kind="picture" data-file="${path}"${more}><span class="made-name">${name}</span></span>`;
+  `<span class="made" aria-label="${name}" data-kind="picture" data-file="${path}"${more}><span class="made-name">${name}</span></span>`;
 
 test('A picture comes in pieces, shows once, and opens large', () => inChrome({
   scripts: ['mesa-made.js'],

@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.ClipboardManager
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +21,7 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -724,6 +726,12 @@ class MainActivity : ComponentActivity() {
         WebView.setWebContentsDebuggingEnabled(
             (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         )
+        view.webChromeClient = object : WebChromeClient() {
+            private val nothing = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+
+            /** Without this a grey play sign flashes up before each video of an answer. */
+            override fun getDefaultVideoPoster() = nothing
+        }
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView?,
