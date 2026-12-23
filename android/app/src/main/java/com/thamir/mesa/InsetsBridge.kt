@@ -68,16 +68,12 @@ class InsetsBridge(private val root: View, private val activeWebView: () -> WebV
         val density = root.resources.displayMetrics.density.coerceAtLeast(0.01f)
         val sat = bars.top / density
         val sab = bars.bottom / density
-        val ime = if (includeIme) effectiveIme(insets) / density else 0f
+        // From the edge of the screen, like the bars: the pages take the larger of the two.
+        val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        val ime = if (includeIme) keyboard / density else 0f
         activeWebView()?.evaluateJavascript(
             "window.mesaBridge&&window.mesaBridge.setInsets($sat,$sab,$ime,'$phase')",
             null,
         )
-    }
-
-    private fun effectiveIme(insets: WindowInsetsCompat): Int {
-        val navigation = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-        val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-        return maxOf(0, ime - navigation)
     }
 }

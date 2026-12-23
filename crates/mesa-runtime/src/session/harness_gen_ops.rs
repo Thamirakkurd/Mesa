@@ -3,7 +3,7 @@
 //! Both CLIs run as native ARM64 binaries inside the Ubuntu PRoot guest. Mesa
 //! only relays their NDJSON deltas; it implements no tool loop of its own.
 
-use mesa_proto::{HarnessId, HarnessState, ThinkingLevel};
+use mesa_proto::{HarnessId, HarnessState, ThinkingLevel, LIVE_HINT};
 use tokio::sync::{mpsc, oneshot};
 
 use super::handoff::{format_chat_handoff, format_unseen_runs};
@@ -42,6 +42,20 @@ fn harness_effort(id: HarnessId, thinking: ThinkingLevel) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The first message of a CLI's conversation also tells what Mesa's chat can show. A command
+/// of the CLI only works at the very beginning, so it stays alone.
+fn with_live_hint(prompt: String) -> String {
+    if prompt.starts_with('/') {
+        return prompt;
+    }
+    let mark = if prompt.contains("[Current message]") {
+        ""
+    } else {
+        "[Current message]\n"
+    };
+    format!("[About this chat]\n{LIVE_HINT}\n\n{mark}{prompt}")
 }
 
 impl Session {
@@ -120,9 +134,9 @@ impl Session {
             let unseen = self
                 .unseen_runs(session_id, provider_id, assistant_id)
                 .await;
-            (with(unseen), Some(with(fresh)))
+            (with(unseen), Some(with_live_hint(with(fresh))))
         } else {
-            (with(fresh), None)
+            (with_live_hint(with(fresh)), None)
         };
         let active_proj = self.active_project_id().await;
         let guest_cwd = if let Some(draft_root) = active_proj

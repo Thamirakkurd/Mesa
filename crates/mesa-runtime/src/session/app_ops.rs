@@ -511,6 +511,7 @@ impl Session {
             command @ (ClientBody::SearchSessions { .. }
             | ClientBody::ForkSession { .. }
             | ClientBody::ExportSession { .. }
+            | ClientBody::SaveLive { .. }
             | ClientBody::RequestUsageSummary
             | ClientBody::SetUsageFooter { .. }) => {
                 self.on_history_command(command).await;
@@ -864,7 +865,7 @@ impl Session {
         self.conv(ConvCmd::SetActiveSession(Some(id)));
     }
 
-    fn select_session(&self, session_id: String) {
+    pub(super) fn select_session(&self, session_id: String) {
         let id = if session_id.trim().is_empty() {
             None
         } else {

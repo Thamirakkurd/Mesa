@@ -276,6 +276,8 @@ pub struct AttachmentSummary {
     pub size_bytes: u64,
     /// Small base64 JPEG preview; empty for files without an image decoder.
     pub thumbnail: String,
+    /// A second line, such as the site of a shared page.
+    pub detail: String,
 }
 
 /// One photo or video offered by the long-press pop-up.

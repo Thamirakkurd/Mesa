@@ -17,6 +17,7 @@ use crate::model::{table_status_settled, ActiveStreamState, AppModel};
 use crate::state::Telemetry as TelemetryState;
 use crate::ui::chat::chat_pane::ChatPane;
 use crate::ui::chat::composer::{autosize_composer, Composer};
+use crate::ui::chat::live_view::{install_live_handler, LiveView};
 use crate::ui::chat::select_text::SelectTextHost;
 use crate::ui::chat::steps_sheet::StepsSheet;
 use crate::ui::files::files_view::{parent_rel, FilesView};
@@ -57,6 +58,8 @@ struct Stores {
     health: Signal<Option<ProcHealth>>,
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
+    overlay: Signal<Overlay>,
+    nav: Nav,
 }
 
 #[component]
@@ -79,6 +82,7 @@ pub fn App() -> Element {
     let popup = use_signal(|| Popup::None);
     let action = use_signal(|| None);
     let steps = use_signal(|| None);
+    let live = use_signal(|| None);
     let history = use_signal(Vec::new);
     let from = use_signal(|| View::Chat);
     let layers = use_signal(Vec::new);
@@ -88,6 +92,7 @@ pub fn App() -> Element {
         popup,
         action,
         steps,
+        live,
         history,
         from,
         layers,
@@ -95,10 +100,20 @@ pub fn App() -> Element {
     install_back_handler(app, overlay, nav);
     install_swipe_handler(app, nav);
     install_assistant_opener(overlay);
+    install_live_handler(app, overlay, nav);
 
     // One commit per animation frame (250 ms fallback when hidden).
     use_future(move || {
-        run_coalescing_loop(inbox.clone(), chat, stats, health, app, stream, overlay)
+        let stores = Stores {
+            chat,
+            stats,
+            health,
+            app,
+            stream,
+            overlay,
+            nav,
+        };
+        run_coalescing_loop(inbox.clone(), stores)
     });
 
     // The very first page arrives like any other.
@@ -246,6 +261,7 @@ fn sheet_for(
         Overlay::UiDraft => rsx! { UiDraftSheet { app, overlay } },
         Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },
         Overlay::Assistant => rsx! { AssistantSheet { app, overlay } },
+        Overlay::Live => rsx! { LiveView { app, overlay } },
         Overlay::None => rsx! {},
     }
 }
@@ -415,26 +431,11 @@ fn files_back(mut app: Signal<AppModel>, mut armed: Signal<Option<String>>) -> b
 
 /// Drain loop: one reactive commit per animation frame, however many
 /// daemon frames arrived since the last vsync.
-async fn run_coalescing_loop(
-    inbox: Inbox,
-    chat: Signal<ChatModel>,
-    mut stats: Signal<TelemetryState>,
-    health: Signal<Option<ProcHealth>>,
-    app: Signal<AppModel>,
-    stream: Signal<ActiveStreamState>,
-    overlay: Signal<Overlay>,
-) {
+async fn run_coalescing_loop(inbox: Inbox, mut stores: Stores) {
     let mut last_stats_ms = 0.0f64;
     loop {
         bridge::next_frame().await;
         let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
-        let mut stores = Stores {
-            chat,
-            stats,
-            health,
-            app,
-            stream,
-        };
         if !batch.is_empty() {
             bridge::commit_begin();
             for frame in batch {
@@ -446,13 +447,13 @@ async fn run_coalescing_loop(
         // refresh it at most every 250 ms while that sheet is open, and
         // not at all while it is closed. `peek()` keeps this loop
         // unsubscribed from both signals.
-        if *overlay.peek() == Overlay::Diagnostics {
+        if *stores.overlay.peek() == Overlay::Diagnostics {
             let now = Date::now();
             if now - last_stats_ms >= 250.0 {
                 last_stats_ms = now;
-                stats
-                    .write()
-                    .refresh_js(bridge::web_metrics(), chat.peek().latency_ms());
+                let latency = stores.chat.peek().latency_ms();
+                let mut stats = stores.stats.write();
+                stats.refresh_js(bridge::web_metrics(), latency);
             }
         }
     }
@@ -658,6 +659,12 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
         DaemonBody::FilesListing(listing) => stores.app.write().apply_files_listing(listing),
         DaemonBody::FileContent(content) => stores.app.write().apply_file_content(content),
         DaemonBody::LocalPorts(ports) => stores.app.write().apply_local_ports(ports),
+        DaemonBody::Shared { text } => {
+            stores.app.write().add_to_draft(&text);
+            stores.overlay.set(Overlay::None);
+            stores.nav.select(stores.app, View::Chat);
+            autosize_composer();
+        }
         DaemonBody::PreviewConsole { lines } => {
             stores.app.write().apply_preview_console(lines);
         }

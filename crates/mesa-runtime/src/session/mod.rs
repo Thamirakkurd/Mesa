@@ -37,6 +37,7 @@ mod project_ops;
 mod queue_ops;
 mod resource_ops;
 mod selftest;
+mod share_ops;
 mod shell_ops;
 mod skill_ops;
 mod table_ops;
@@ -225,6 +226,8 @@ pub struct Session {
     pending_turn_attachments: Vec<StagedAttachment>,
     /// Pending host file pick: `(request_id, "media" | "file")`.
     pending_pick: Option<(String, String)>,
+    /// The words of attached text files, by the message they came with. The newest is last.
+    attached_words: Vec<(String, String)>,
     next_queue_id: u64,
     /// GitHub Actions watcher state (see [`CiState`]).
     ci: CiState,
@@ -536,6 +539,13 @@ pub(crate) enum AuxEvent {
     /// Tell the pages something that a background task has found out.
     Show(Box<DaemonBody>),
     StorageCounted(StorageReport),
+    /// A web page that another app shared, for the attachment `id`.
+    PageRead {
+        id: String,
+        site: String,
+        address: String,
+        read: Result<crate::attachments::page::Page, String>,
+    },
     FastUbuntuTried(FastUbuntu),
     ModelsRefreshed {
         provider_id: String,
@@ -953,6 +963,7 @@ impl Session {
             draft_key: mesa_core::new_id("draft"),
             pending_turn_attachments: Vec::new(),
             pending_pick: None,
+            attached_words: Vec::new(),
             next_queue_id: 0,
             ci: CiState::default(),
             section: SectionState::default(),

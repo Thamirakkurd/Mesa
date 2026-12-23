@@ -7,8 +7,8 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, ClientBody, HarnessId, HarnessOp, MessageRole, MessageStatus,
-    ToolCallDelta, TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
+    auth_required_harness, live_title, ClientBody, HarnessId, HarnessOp, MessageRole,
+    MessageStatus, ToolCallDelta, TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
 use crate::bridge;
@@ -660,15 +660,26 @@ fn ReplyNotes(app: Signal<AppModel>, view: MessageView, is_last: bool) -> Elemen
     }
 }
 
-/// Render the live tail: escaped prose plus a fenced block with a copy button.
+/// Render the text that is still coming: escaped prose, then an open block of code or a live one.
 pub(crate) fn render_tail(tail: TailView) -> Element {
     let TailView {
         prose_html,
-        open_fence,
+        mut open_fence,
     } = tail;
+    let title = open_fence.as_ref().and_then(|(info, _)| live_title(info));
+    let title = title.map(str::to_owned);
+    let live = title.and_then(|title| open_fence.take().map(|(_, code)| (title, code)));
     rsx! {
         if !prose_html.is_empty() {
             div { dangerous_inner_html: "{prose_html}" }
+        }
+        if let Some((title, code)) = live {
+            // `mesa-live.js` shows what there is of it so far.
+            div { class: "live-block writing", "data-title": "{title}",
+                pre { class: "live-code",
+                    code { "{code}" }
+                }
+            }
         }
         if let Some((language, code)) = open_fence {
             div { class: "code-block",

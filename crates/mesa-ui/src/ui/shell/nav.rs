@@ -11,6 +11,7 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::chat::live_view::LivePiece;
 use crate::ui::kit::icons::IconName;
 
 /// The top-level tabs. Persisted so a renderer restart restores the tab.
@@ -218,6 +219,8 @@ pub struct Nav {
     pub action: Signal<Option<ActionTarget>>,
     /// Message whose Summary sheet is open (`Overlay::Steps`).
     pub steps: Signal<Option<String>>,
+    /// The live block that is open (`Overlay::Live`).
+    pub live: Signal<Option<LivePiece>>,
     /// Tabs visited before the current one, newest last (Android Back).
     pub history: Signal<Vec<View>>,
     /// The tab the current one was entered from (slide direction).

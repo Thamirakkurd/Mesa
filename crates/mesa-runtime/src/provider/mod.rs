@@ -187,7 +187,8 @@ pub(crate) fn multimodal_parts(
             }
         } else if mime.starts_with("video/") {
             collect_video(&mut parts, provider_id, model_id, attachment, &mime);
-        } else {
+        } else if crate::attachments::text::words_of(attachment).is_none() {
+            // The words of a text file are in the message already.
             push_note(&mut parts, attachment, "unsupported type");
         }
     }
@@ -564,7 +565,24 @@ mod tests {
             local_path: path.to_owned(),
             thumbnail: String::new(),
             kind: AttachmentKind::Video,
+            detail: String::new(),
         }
+    }
+
+    #[test]
+    fn a_text_file_stands_in_the_message_already() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stage = |name: &str, bytes: &[u8]| {
+            let bytes = bytes.to_vec();
+            crate::attachments::stage_bytes(dir.path(), name, String::new(), bytes, "f1")
+        };
+        let text = stage("plan.md", b"# Plan").expect("text");
+        assert!(multimodal_parts("openai", "gpt-4o", &[text])
+            .note
+            .is_empty());
+        let zip = stage("a.zip", b"PK\x03\x04\0").expect("zip");
+        let parts = multimodal_parts("openai", "gpt-4o", &[zip]);
+        assert!(parts.note.contains("a.zip"));
     }
 
     #[test]
