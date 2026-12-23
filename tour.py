@@ -23,7 +23,7 @@ say("show the original"); time.sleep(1)
 sh("am start -W -a android.intent.action.VIEW -t vnd.android.cursor.dir/contact"); time.sleep(4); sh("input keyevent 219"); time.sleep(1.5); press("Translate", 4); keep("28_contacts")
 say("show the original"); time.sleep(1); sh("cmd uimode night no"); sh("input keyevent 3"); time.sleep(2); keep("32_home")
 # Going to another app and back.
-sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:9100/news com.android.chrome"); time.sleep(4); say("translate this to French"); time.sleep(5); keep("40_before"); sh("input keyevent 3"); time.sleep(0.8); keep("41a_home_at_once"); time.sleep(2); keep("41_home"); sh("am start -W -n com.android.chrome/com.google.android.apps.chrome.Main"); time.sleep(4); keep("42_back"); say("stop translating"); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
+sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:9100/news com.android.chrome"); time.sleep(4); say("translate this to French"); time.sleep(5); keep("40_before"); f = film("idle", 34); f.wait(); adb("pull", "/sdcard/idle.mp4", "out/idle.mp4"); keep("40b_idle"); f = film("home", 8); time.sleep(1); sh("input keyevent 3"); time.sleep(0.8); keep("41a_home_at_once"); time.sleep(2); keep("41_home"); f.wait(); adb("pull", "/sdcard/home.mp4", "out/home.mp4"); sh("am start -W -n com.android.chrome/com.google.android.apps.chrome.Main"); time.sleep(4); keep("42_back"); say("stop translating"); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
 print("CRASHES"); log(r"FATAL EXCEPTION|panicked", 40, 200)
 print("READS"); log(r"lens: ", 60, 160)
 # Not running at all: the power button has to start everything.
