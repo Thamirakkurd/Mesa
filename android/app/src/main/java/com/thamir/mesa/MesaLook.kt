@@ -262,14 +262,15 @@ object MesaLook {
         Palette(
             bg = colour(0.975, 0.012),
             glass = colour(0.955, 0.028, 0.985),
-            glassOverBlur = colour(0.96, 0.035, 0.76),
+            glassOverBlur = colour(0.955, 0.045, 0.62),
             glassIn = colour(1.0, 0.0, 0.55),
             line = colour(1.0, 0.0, 0.7),
             on = colour(0.22, 0.03),
-            soft = colour(0.42, 0.04),
+            // Dark enough for clear glass over a black picture.
+            soft = colour(0.32, 0.045),
             p = colour(0.47, 0.14),
             onP = Color.WHITE,
-            bad = colour(0.5, 0.17, at = 25.0),
+            bad = colour(0.4, 0.155, at = 25.0),
         )
     }
 
