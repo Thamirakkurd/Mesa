@@ -10,9 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: old, run: "51187812877", gpu: swiftshader_indirect, order: terminal }
-          - { v: menu, run: "51209983393", gpu: swiftshader_indirect, order: menu }
-          - { v: guest, run: "51209983393", gpu: swangle_indirect, order: terminal }
+          - { v: guest, run: "51238746814", gpu: swangle_indirect, order: terminal }
     name: ${{ matrix.v }}
     env: { V: "${{ matrix.v }}", ORDER: "${{ matrix.order }}" }
     steps:
