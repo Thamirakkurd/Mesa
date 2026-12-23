@@ -58,6 +58,11 @@
     }
   };
 
+  // The part of each landscape that suits a wide card.
+  var CARD = {
+    plum: '0 376 400 170', desert: '0 276 400 170', river: '0 336 400 170', night: '0 420 400 170'
+  };
+
   var state = { choice: 'wallpaper', wallpaper: null };
   var root = document.documentElement;
 
@@ -106,6 +111,12 @@
       host.dataset.scene = now.name;
       host.innerHTML = art(now.name);
     }
+    // The assistant's card in the menu shows the same landscape.
+    document.querySelectorAll('.shortcut-art').forEach(function (card) {
+      if (card.dataset.scene === now.name) { return; }
+      card.dataset.scene = now.name;
+      card.innerHTML = art(now.name, CARD[now.name]);
+    });
     if (window.mesaBridge && window.mesaBridge.refreshColours) {
       window.mesaBridge.refreshColours();
     }
@@ -186,7 +197,10 @@
     choice: function () { return state.choice; },
     blur: function () { return root.dataset.blur !== 'off'; },
     // `name` may be '' for the landscape in use.
-    art: function (name, box) { return art(SCENES[name] ? name : current().name, box || ''); },
+    art: function (name, box) {
+      var scene = SCENES[name] ? name : current().name;
+      return art(scene, box === 'card' ? CARD[scene] : box || '');
+    },
     // The hue and colourfulness of one landscape, for its small picture in Appearance.
     tint: function (name) {
       if (SCENES[name]) { return '--h:' + SCENES[name].hue + ';--c:1'; }

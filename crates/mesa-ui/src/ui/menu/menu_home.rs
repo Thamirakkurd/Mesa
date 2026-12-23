@@ -164,7 +164,7 @@ fn AssistantShortcut(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
     } else {
         ""
     };
-    let art = use_hook(|| bridge::scene_art("", "0 320 400 210"));
+    let art = use_hook(|| bridge::scene_art("", "card"));
     rsx! {
         button {
             class: "assistant-shortcut",
