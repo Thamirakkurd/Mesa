@@ -31,6 +31,9 @@ use crate::provider::{
 /// Messages of which the attached words are kept. Older ones are left with their file names.
 const KEPT_WORDS: usize = 24;
 
+/// How long to wait for a connection that is made ahead.
+const OPEN_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Identity and cancellation handle returned when inserting a live turn.
 pub(super) struct LiveGenHandle {
     pub(super) generation_id: u64,
@@ -1255,6 +1258,22 @@ impl Session {
                 skills: Vec::new(),
             },
         }
+    }
+
+    /// Connect to the service while the user is still writing. The message then goes out
+    /// on the open connection. Nothing of the text is sent.
+    pub(super) async fn open_line(&mut self, provider_id: &str) {
+        if is_harness_provider(provider_id) || !self.shared.has_provider_key(provider_id) {
+            return;
+        }
+        let Some(config) = self.load_provider_config(provider_id).await else {
+            return;
+        };
+        let request = self.http_client().head(config.base_url);
+        tokio::spawn(async move {
+            // The answer does not matter, only that there is a connection now.
+            let _ = request.timeout(OPEN_LINE_TIMEOUT).send().await;
+        });
     }
 
     /// Build the HTTP client once and clone its cheap handle per turn.

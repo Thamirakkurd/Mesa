@@ -80,14 +80,25 @@ fn thinks_in_levels(model: &str) -> bool {
     !normalized_gemini_model(model).starts_with("gemini-2")
 }
 
+/// Whether the model knows the level "minimal", which is as good as no thinking.
+/// The others answer it with an error (Google's table of thinking levels).
+fn can_think_least(model: &str) -> bool {
+    let id = normalized_gemini_model(model);
+    id.contains("flash-lite")
+        || ["gemini-3-flash", "gemini-3.5-flash", "gemini-3.6-flash"]
+            .iter()
+            .any(|start| id.starts_with(start))
+}
+
 /// The `thinkingConfig` for this model, or `None` to say nothing about it.
 fn thinking_config(level: ThinkingLevel, model: &str) -> Option<Value> {
     if !gemini_model_supports_thinking(model) {
         return None;
     }
     if thinks_in_levels(model) {
-        // These cannot stop thinking. "Low" is the least that all of them know.
+        // These never stop completely. "Low" is the least that all of them know.
         let level = match level {
+            ThinkingLevel::Off if can_think_least(model) => "minimal",
             ThinkingLevel::Off | ThinkingLevel::Low => "low",
             ThinkingLevel::Medium => "medium",
             ThinkingLevel::High | ThinkingLevel::XHigh => "high",
@@ -698,7 +709,6 @@ mod tests {
             "models/gemini-3.5-flash-lite",
         ] {
             for (level, name) in [
-                (ThinkingLevel::Off, "low"),
                 (ThinkingLevel::Low, "low"),
                 (ThinkingLevel::Medium, "medium"),
                 (ThinkingLevel::XHigh, "high"),
@@ -707,6 +717,23 @@ mod tests {
                 assert_eq!(config["thinkingLevel"], name, "{model}");
                 assert!(config.get("thinkingBudget").is_none(), "{model}");
             }
+        }
+    }
+
+    #[test]
+    fn off_is_the_least_that_a_model_knows() {
+        for (model, name) in [
+            ("models/gemini-3.5-flash-lite", "minimal"),
+            ("gemini-flash-lite-latest", "minimal"),
+            ("gemini-3-flash-preview", "minimal"),
+            ("gemini-3.6-flash", "minimal"),
+            ("gemini-3.8-flash", "low"),
+            ("gemini-flash-latest", "low"),
+            ("gemini-4-argon", "low"),
+            ("gemini-3.1-pro-preview", "low"),
+        ] {
+            let config = thinking_config(ThinkingLevel::Off, model).expect("it thinks");
+            assert_eq!(config["thinkingLevel"], name, "{model}");
         }
     }
 

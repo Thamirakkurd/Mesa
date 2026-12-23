@@ -186,7 +186,9 @@ fn Timeline(view: MessageView, mut open: Signal<Option<String>>) -> Element {
     let entries = timeline_entries(&view);
     let has_entries = !entries.is_empty();
     let activity = live_activity(&view.msg.thinking, &view.msg.tool_trace);
-    let live_text = if activity.is_empty() {
+    let live_text = if !view.msg.content.is_empty() && view.msg.tool_trace.is_empty() {
+        "Writing the answer".to_owned()
+    } else if activity.is_empty() {
         "Thinking".to_owned()
     } else {
         activity
@@ -212,7 +214,15 @@ fn Timeline(view: MessageView, mut open: Signal<Option<String>>) -> Element {
                             span { class: "tl-node", span { class: "tl-dot" } }
                             div { class: "tl-body",
                                 div { class: "tl-thought-card",
-                                    p { class: "tl-prose", "{text}" }
+                                    p { class: "tl-prose",
+                                        for (at, part) in text.split("**").enumerate() {
+                                            if at % 2 == 1 {
+                                                strong { "{part}" }
+                                            } else {
+                                                "{part}"
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

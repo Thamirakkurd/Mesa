@@ -129,10 +129,9 @@ pub fn EffortPage(app: Signal<AppModel>) -> Element {
         div { class: "kit-page",
             div { class: "kit-spacer" }
             Group {
-                div { class: "kit-row static",
-                    span { class: "kit-row-text",
-                        span { class: "kit-row-label", "{name}" }
-                    }
+                div { class: "kit-row static effort",
+                    span { class: "kit-row-label", "{name}" }
+                    span { class: "kit-row-value", "{shown}" }
                     EffortDots {
                         count,
                         current,
@@ -142,7 +141,6 @@ pub fn EffortPage(app: Signal<AppModel>) -> Element {
                             }
                         },
                     }
-                    span { class: "kit-row-value", "{shown}" }
                 }
             }
             GroupNote { text: "Higher effort thinks longer and uses more tokens.".to_owned() }
