@@ -99,7 +99,10 @@ public final class ScreenState {
             windowsChanged = true;
         } else if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence cls = event.getClassName();
-            if (owner != null && MESA.contentEquals(owner) && isOwn(event.getWindowId())) {
+            // The floating assistant opens windows too, often before Android lists them.
+            // Only a page of Mesa means that Mesa is in front.
+            if (owner != null && MESA.contentEquals(owner)
+                    && (cls == null || !cls.toString().endsWith("Activity"))) {
                 return;
             }
             // Toasts, menus and dialogs also raise this event with a widget class.
