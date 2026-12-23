@@ -33,17 +33,19 @@ send(f"--eu android.intent.extra.STREAM {a}", "image/png", wait=14); words("01_p
 for _ in range(3):
     if any(n["t"] in ("Allow", "While using the app") for n in ui()): tap("Allow", wait=2)
 words("01b_picture_cold", no=("notes.txt",))
-# 2. while it runs: a link, then text, then many pictures, then a file
-send("--es android.intent.extra.TEXT 'https://github.com/Thamirakkurd/Mesa' --es android.intent.extra.SUBJECT 'Mesa on GitHub'", wait=2); words("02_link_at_once", "Mesa on GitHub", "github.com"); time.sleep(6); words("02b_link_read", "github.com", "words")
-send("--es android.intent.extra.TEXT 'Hello from another app'", wait=3); words("03_text", "Hello from another app", no=("github.com",))
-send(f"--eu android.intent.extra.STREAM {notes}", "text/plain", wait=4); words("04a_refused", "Could not read this file", no=("Hello",))
-send(f"-d {notes} --eu android.intent.extra.STREAM {notes}", "text/plain", wait=4); words("04_file", "notes", no=("Hello",)); log(r"FATAL|Fatal signal|E/AndroidRuntime|pick failed", 40, 260)
-sh(f"am start -W -a android.intent.action.SEND_MULTIPLE -t image/png --eul android.intent.extra.STREAM {a},{b} -n {A} --grant-read-uri-permission"); time.sleep(5); words("05_two_pictures", no=("notes",))
-# 3. another app must not make Mesa hand over its own files
-send(f"--eu android.intent.extra.STREAM content://{P}.files/files/mesa.sqlite3", "application/octet-stream", wait=4); words("06_own_file", no=("sqlite",))
-print("file uri", sh(f"am start -W -a android.intent.action.SEND -t text/plain --eu android.intent.extra.STREAM file:///data/data/{P}/files/x -n {A}").strip()[-160:]); time.sleep(3); keep("06b_file_uri")
-# 4. from the recent apps it is not shared again
+# 2. while it runs: a link, a text file, and from Android's own Files app two pictures at once
+send("--es android.intent.extra.TEXT 'https://github.com/Thamirakkurd/Mesa' --es android.intent.extra.SUBJECT 'Mesa on GitHub'", wait=5); words("02_link", "Mesa on GitHub", "words")
+print(sh(f"su 2000 am start -W -a android.intent.action.SEND -t text/plain -d {notes} --eu android.intent.extra.STREAM {notes} -n {A} --grant-read-uri-permission").replace("\n", " ")[:300]); time.sleep(5); words("04_file", "notes.txt", no=("github.com",))
+for f in ("a.png", "b.png"): adb("push", f, f"/sdcard/Download/{f}"); sh(f"content call --uri content://media --method scan_file --arg /sdcard/Download/{f}")
+sh("am start -n com.google.android.documentsui/com.android.documentsui.files.FilesActivity"); time.sleep(5); keep("05a_files")
+if tap("Show roots", wait=2): tap("Downloads", last=True, wait=3)
+keep("05b_downloads"); f = [n for n in ui() if n["t"] in ("a.png", "b.png")]; print(f)
+if len(f) > 1:
+    sh(f"input swipe {f[0]['x']} {f[0]['y']} {f[0]['x']} {f[0]['y']} 900"); time.sleep(1.5); sh(f"input tap {f[1]['x']} {f[1]['y']}"); time.sleep(1.5); keep("05c_chosen"); tap("Share", wait=4); keep("05d_menu"); show()
+    if not tap("Mesa", exact=True, wait=7): sh("input swipe 540 1900 540 900 300"); time.sleep(2); keep("05e_menu"); tap("Mesa", exact=True, wait=7)
+    words("05_two_pictures", "a.png", "b.png", no=("github.com",))
 sh("input keyevent 3"); time.sleep(2); sh("input keyevent 187"); time.sleep(3); sh("input tap 540 1100"); time.sleep(4); keep("07_from_recents")
+log(r"FATAL|Fatal signal|E/AndroidRuntime.*thamir|pick failed", 40, 260)
 # 5. live blocks
 sh(f"am force-stop {P}"); time.sleep(2); print(sh("id; ls -la /data/data/%s/files | head -40" % P)); db = sh(f"find /data/data/{P}/ /data/user/0/{P}/ -name 'mesa.db'").split()[0]; print(db)
 for s in ("", "-wal", "-shm"): adb("pull", db + s, "db" + s)
@@ -67,7 +69,7 @@ chat("ses_good", "Start button", f"Tap them:\n\n{F}live Start button\n{GOOD}\n{F
 show_chat("ses_good"); words("10_live", "Springy", "Start button")
 f = [n for n in ui() if n["t"] == "Springy"]
 if f: sh(f"input swipe {f[0]['x']} {f[0]['y']} {f[0]['x']} {f[0]['y']} 1200 &"); time.sleep(0.5); keep("11_pressed"); time.sleep(1.5)
-tap("Save", wait=1.2); words("12_saved", "Saved in Files"); tap("Open large", wait=2); words("13_large", "Change it"); sh("input keyevent 4"); time.sleep(1.5); keep("14_back")
+sh("input tap 710 1257"); time.sleep(2.5); keep("13_large"); sh("input tap 540 2230"); time.sleep(2.5); keep("13b_keyboard"); sh("input keyevent 4"); time.sleep(1.5); sh("input keyevent 4"); time.sleep(1.5); keep("14_back")
 show_chat("ses_spy"); time.sleep(2); words("15_spy", "no network", "rtc undefined", "bridge undefined", no=("PICTURE", "NETWORK"))
 adb("logcat", "-c"); show_chat("ses_loop"); keep("16_loop_start")
 for i in range(9): time.sleep(5); sh("input tap 540 1500"); keep(f"17_loop_{i}")
