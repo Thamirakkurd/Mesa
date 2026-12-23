@@ -7,8 +7,8 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, ToolCallDelta,
-    TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
+    auth_required_harness, ClientBody, HarnessId, HarnessOp, MessageRole, MessageStatus,
+    ToolCallDelta, TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
 use crate::bridge;
@@ -80,7 +80,12 @@ pub fn MessageRow(
             revert_id: row.message_id,
         });
     let footer = if app.read().usage_footer_enabled && !is_user {
-        crate::model::usage_footer_text(&view.msg)
+        let app = app.read();
+        // The plan is as it is now, so it stands below the newest answer only.
+        let claude = HarnessId::parse(&app.selection.provider_id) == Some(HarnessId::Claude);
+        let info = app.harnesses.get(&HarnessId::Claude);
+        let plan = info.filter(|_| is_last && claude).map(|cli| &cli.plan);
+        crate::model::usage_footer_text(&view.msg, plan, js_sys::Date::now() as u64)
     } else {
         None
     };

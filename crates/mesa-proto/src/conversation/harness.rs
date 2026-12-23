@@ -128,6 +128,55 @@ pub struct HarnessInfo {
     /// CLI build than the installed `--version`. Cleared after an update.
     #[serde(default)]
     pub update_available: bool,
+    /// How much of the subscription is used. Only Claude says it.
+    #[serde(default)]
+    pub plan: PlanUsage,
+}
+
+/// How much of a subscription is used, as its CLI said it last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanUsage {
+    pub limits: Vec<PlanLimit>,
+    /// When it said so. `0`: never.
+    pub at_ms: u64,
+    /// It is being asked right now.
+    pub reading: bool,
+    /// Why the last question got no answer.
+    pub problem: String,
+}
+
+/// One limit, for example the one of 5 hours.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanLimit {
+    /// Its name in the CLI: `five_hour`, `seven_day`, `seven_day_opus`.
+    pub key: String,
+    pub percent: u8,
+    /// `0` when the CLI did not say.
+    pub resets_at_ms: u64,
+}
+
+impl PlanLimit {
+    pub fn name(&self) -> String {
+        match self.key.as_str() {
+            "five_hour" => "5 hours".to_owned(),
+            "seven_day" => "Week".to_owned(),
+            other => {
+                let model = other.trim_start_matches("seven_day_").replace('_', " ");
+                let mut letters = model.chars();
+                let first = letters.next().map(|one| one.to_ascii_uppercase());
+                let model: String = first.into_iter().chain(letters).collect();
+                format!("Week, {model}")
+            }
+        }
+    }
+
+    /// What is used now: nothing, once it has started again.
+    pub fn used(&self, now_ms: u64) -> u8 {
+        match self.resets_at_ms > 0 && self.resets_at_ms <= now_ms {
+            true => 0,
+            false => self.percent,
+        }
+    }
 }
 
 impl HarnessInfo {
@@ -503,6 +552,8 @@ pub enum HarnessOp {
         key: String,
         base_url: String,
     },
+    /// Ask the CLI how much of the subscription is used. It takes no AI.
+    ReadPlan,
     StartLogin,
     OpenLoginUrl,
     SubmitCode {

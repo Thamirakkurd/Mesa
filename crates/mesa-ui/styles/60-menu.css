@@ -532,6 +532,27 @@
   transition: width 0.6s var(--glide);
 }
 
+.cache-track.nearly span {
+  background: var(--bad);
+}
+
+/* How much of a subscription is used. */
+.plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.usage-overview .menu-group-title {
+  margin: 0;
+  font: var(--t-head);
+}
+
+.plan-row {
+  display: grid;
+  gap: 8px;
+}
+
 /* What Mesa takes of the memory or the storage, and what is left. */
 .taken-words {
   display: flex;

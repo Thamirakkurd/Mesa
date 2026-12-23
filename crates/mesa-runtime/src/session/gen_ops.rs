@@ -597,6 +597,9 @@ impl Session {
         let message_id = self.message_of(run_id.clone(), generation_id);
         let mut cli_session = None;
         let mut tool_call_event = false;
+        if let GenEventKind::Plan(limits) = kind {
+            return self.keep_plan(HarnessId::Claude, limits, false).await;
+        }
         let mut cli_started = false;
         let mut read = None;
         let mut ready = false;
@@ -653,6 +656,8 @@ impl Session {
                     cli_started = true;
                     None
                 }
+                // Handled above: it belongs to no answer.
+                GenEventKind::Plan(_) => None,
                 GenEventKind::Steerable => {
                     gen.steerable = true;
                     ready = true;

@@ -13,12 +13,12 @@ use mesa_proto::{
     GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo,
     HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, MessageStatus,
     MessageUsage, Notice, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus,
-    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport,
-    RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary,
-    ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
-    TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart, TableSynthesis,
-    ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary, TurnDiff, UpdateStatus,
-    UsageBucket, UsageSummary,
+    PlanUsage, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus,
+    RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings,
+    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
+    StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart,
+    TableSynthesis, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary, TurnDiff,
+    UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;

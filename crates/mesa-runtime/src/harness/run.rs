@@ -54,7 +54,7 @@ const AGY_EXEC_SCRIPT: &str = "export AGY_CLI_DISABLE_AUTO_UPDATE=1 \
 const DSH_EXEC_SCRIPT: &str = "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED=1; \
      unset ANTHROPIC_API_KEY; \"$@\"; rc=$?; printf '\\n@@MESA_EXIT %d\\n' \"$rc\"; exit \"$rc\"";
 
-fn exec_script(id: HarnessId) -> &'static str {
+pub(super) fn exec_script(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => AGY_EXEC_SCRIPT,
         HarnessId::Claude => EXEC_SCRIPT,
@@ -1153,6 +1153,7 @@ fn apply_event(run: &HarnessRun, outcome: &mut Outcome, event: HarnessEvent) {
             emit(run, GenEventKind::CliSession(id));
         }
         HarnessEvent::Usage(usage) => outcome.usage = outcome.usage + usage,
+        HarnessEvent::Plan(limits) => emit(run, GenEventKind::Plan(limits)),
         HarnessEvent::Steerable => emit(run, GenEventKind::Steerable),
         HarnessEvent::Read(id) => {
             // What it took until here belongs to the answer before these words.

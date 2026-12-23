@@ -3,10 +3,10 @@
 use std::fs;
 use std::path::Path;
 
-use mesa_core::HarnessPrefRow;
+use mesa_core::{now_ms, HarnessPrefRow};
 use mesa_proto::{
-    HarnessId, HarnessInfo, HarnessLog, HarnessOp, HarnessState, DEEPSEEK_API_KEY_SLOT,
-    DEEPSEEK_BASE_URL_SLOT,
+    HarnessId, HarnessInfo, HarnessLog, HarnessOp, HarnessState, PlanLimit, PlanUsage,
+    DEEPSEEK_API_KEY_SLOT, DEEPSEEK_BASE_URL_SLOT,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -108,6 +108,7 @@ impl Session {
                 // Non-blocking registry check behind the Update badge.
                 self.spawn_update_available_check(id);
             }
+            HarnessOp::ReadPlan => self.read_plan(id),
             HarnessOp::Install => self.install_harness(id),
             HarnessOp::Update => self.update_harness(id),
             HarnessOp::SetDeepseekKey { key, base_url } => {
@@ -368,6 +369,8 @@ impl Session {
         let rootfs = ubuntu_rootfs_dir(data_dir);
         match harness::sign_out(id, &rootfs, data_dir) {
             Ok(()) => {
+                let _ = fs::remove_file(plan_file(self.shared.data_dir(), id));
+                self.harness_info_mut(id).plan = PlanUsage::default();
                 self.harness_info_mut(id).state = HarnessState::SignedOut;
                 self.harness_info_mut(id).message = "Signed out locally".to_owned();
             }
@@ -453,6 +456,58 @@ impl Session {
 
     pub(super) async fn emit_harnesses(&self) {
         self.send_app_snapshot().await;
+    }
+
+    pub(super) fn read_plan(&mut self, id: HarnessId) {
+        let ready = self.harness_info_mut(id).state == HarnessState::Ready;
+        if id != HarnessId::Claude || !ready || self.harness_info_mut(id).plan.reading {
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            return;
+        };
+        let plan = &mut self.harness_info_mut(id).plan;
+        plan.reading = true;
+        plan.problem.clear();
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let answer = harness::read_plan(&launcher).await;
+            let _ = tx.send(AuxEvent::HarnessPlan { id, answer });
+        });
+    }
+
+    /// Show how much of the plan is used, and keep it for the next start of Mesa.
+    /// An answer names all limits. A report during a turn can leave some out.
+    pub(super) async fn keep_plan(&mut self, id: HarnessId, limits: Vec<PlanLimit>, all: bool) {
+        let plan = &mut self.harness_info_mut(id).plan;
+        let before = if all {
+            Vec::new()
+        } else {
+            std::mem::take(&mut plan.limits)
+        };
+        let named = |old: &PlanLimit| limits.iter().any(|new| new.key == old.key);
+        let left_out: Vec<_> = before.into_iter().filter(|old| !named(old)).collect();
+        plan.limits = limits.into_iter().chain(left_out).collect();
+        plan.at_ms = now_ms();
+        plan.reading = false;
+        plan.problem.clear();
+        let kept = serde_json::to_vec(&plan);
+        let path = plan_file(self.shared.data_dir(), id);
+        if let Ok(kept) = kept {
+            if let Err(err) = fs::write(&path, kept) {
+                log::warn!("the plan usage could not be kept: {err}");
+            }
+        }
+        self.emit_harnesses().await;
+    }
+
+    pub(super) fn load_plans(&mut self) {
+        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+            let kept = fs::read(plan_file(self.shared.data_dir(), id)).ok();
+            if let Some(plan) = kept.and_then(|kept| serde_json::from_slice(&kept).ok()) {
+                self.harness_info_mut(id).plan = plan;
+            }
+        }
     }
 
     /// Load the cached CLI model discovery rows once on cold start.
@@ -547,6 +602,12 @@ impl Session {
             }
         });
     }
+}
+
+fn plan_file(data_dir: &Path, id: HarnessId) -> std::path::PathBuf {
+    data_dir
+        .join("harness")
+        .join(format!("plan-{}.json", id.as_str()))
 }
 
 pub(super) fn harness_bin(id: HarnessId) -> &'static str {
