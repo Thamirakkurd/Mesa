@@ -771,7 +771,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         private const val LONGEST = 20_000L
 
         /** How long it waits, wide open, for the first words. */
-        private const val FRESH_MS = 9000L
+        private const val FRESH_MS = 12_000L
 
         /** The most that a start may take. */
         private const val START_MS = 20_000L

@@ -206,6 +206,13 @@ final class ScreenText {
         boolean cut = false;
         boolean begun = false;
         if (places != null) {
+            // A web page also tells about letters beyond the edge of the screen.
+            for (int i = 0; i < places.size(); i++) {
+                RectF place = places.get(i);
+                if (place != null && (place.centerY() < view.top || place.centerY() > view.bottom)) {
+                    places.set(i, null);
+                }
+            }
             RectF all = new RectF();
             RectF last = null;
             for (RectF place : places) {
@@ -219,15 +226,19 @@ final class ScreenText {
                 }
                 last = place;
             }
+            if (last == null) {
+                // Only the space around it is on the screen.
+                return true;
+            }
+            int start = 0;
             int end = text.length() - 1;
             while (end > 0 && Character.isWhitespace(text.charAt(end))) {
                 end--;
             }
-            cut = places.get(end) == null;
-            int start = 0;
             while (start < end && Character.isWhitespace(text.charAt(start))) {
                 start++;
             }
+            cut = places.get(end) == null;
             begun = places.get(start) == null;
             Rect found = new Rect();
             all.roundOut(found);

@@ -194,7 +194,8 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
         val rest = told.optJSONArray("others") ?: JSONArray()
         val places = blocks.map { it.first.words } +
             List(rest.length()) { LensBlock.rect(rest.getJSONArray(it)) }
-        val paint = TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { typeface = MesaLook.face(ctx, 450) }
+        // The phone's own typeface, as most pages have it: the same words need the same room.
+        val paint = TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         val size = Rect()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             size.set(manager.maximumWindowMetrics.bounds)

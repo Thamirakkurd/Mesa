@@ -52,7 +52,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
 
     private enum class Grip { NONE, START, END, WORDS }
 
-    private val patchPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = MesaLook.face(ctx, 450) }
+    private val usual = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val back = Paint(Paint.ANTI_ALIAS_FLAG)
     private val mark = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handle = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -206,7 +206,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
 
     /** Where the letters must be, for an app that does not tell. */
     private fun guessed(block: LensBlock): Array<RectF?> {
-        val paint = TextPaint(patchPaint)
+        val paint = TextPaint(usual)
         paint.textSize = block.letterSize(paint, ctx.letters(16f))
         val how = if (block.centred) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
         val built = LensBlock.layout(block.text, paint, block.view.width(), how, Int.MAX_VALUE)
