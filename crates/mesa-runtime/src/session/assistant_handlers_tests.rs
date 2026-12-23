@@ -564,6 +564,80 @@ async fn voice_controls_do_not_replay_or_submit_unfinished_speech() {
     assert!(tasks.try_recv().is_err());
 }
 
+/// "Okay, stop here" ends what Mesa is doing. It is no new task, and Mesa stays.
+#[tokio::test]
+async fn stop_here_and_pause_are_no_tasks() {
+    use crate::assistant::AssistantWorkerEvent;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, _outbound, _dir) = live_rig_with_outbound();
+    session
+        .assistant
+        .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+    let mut tasks = session.assistant.attach_task_channel().unwrap();
+    session.assistant.settings.backend = AssistantBackendKind::Planner;
+    session.assistant.voice_continuous = true;
+    let run_id = session.assistant.active_run_id();
+    let heard = |text: &str| AssistantWorkerEvent::SpeechText {
+        run_id,
+        text: text.into(),
+        done: true,
+    };
+    let paused = |session: &crate::session::Session| {
+        let run = session.assistant.active_run.as_ref().expect("a run");
+        let paused = *run.playback.paused.borrow();
+        paused
+    };
+    for stop in ["Okay, stop here.", "Stop."] {
+        session
+            .on_assistant_worker_event(heard("Scroll down"))
+            .await;
+        let task = tasks.try_recv().expect("a task");
+        session.on_assistant_worker_event(heard(stop)).await;
+        assert!(task.1.is_cancelled(), "{stop}");
+        assert!(tasks.try_recv().is_err(), "{stop} is no task");
+        assert!(session.assistant.is_running(), "{stop}: Mesa stays");
+        assert_eq!(session.assistant.status.label, "Listening", "{stop}");
+    }
+    // Nothing is running, so there is nothing to stop.
+    session
+        .on_assistant_worker_event(heard("Okay, stop here"))
+        .await;
+    assert!(tasks.try_recv().is_err() && session.assistant.is_running());
+
+    session
+        .on_assistant_worker_event(heard("Scroll down"))
+        .await;
+    let task = tasks.try_recv().expect("a task");
+    session
+        .on_assistant_worker_event(heard("I told you to pause"))
+        .await;
+    assert!(paused(&session) && !task.1.is_cancelled());
+    // This may be meant for somebody else in the room.
+    session
+        .on_assistant_worker_event(heard("Dinner is almost ready"))
+        .await;
+    assert!(paused(&session) && tasks.try_recv().is_err());
+    session
+        .on_assistant_worker_event(heard("Scroll up again"))
+        .await;
+    assert!(!paused(&session) && task.1.is_cancelled());
+    let next = tasks.try_recv().expect("the new task");
+    assert_eq!(&*next, "Scroll up again");
+    assert!(!next.1.is_cancelled());
+
+    session.assistant.transition(
+        crate::session::assistant_ops::AssistantLifecycleState::Listening,
+        None,
+        None,
+    );
+    session.on_assistant_worker_event(heard("Stop")).await;
+    assert!(
+        !session.assistant.is_running(),
+        "a second stop turns it off"
+    );
+}
+
 /// "Open YouTube and search for cats and share the first one": every command starts as
 /// soon as it is complete, not when the sentence is.
 #[tokio::test]

@@ -21,7 +21,7 @@ use std::collections::HashMap;
 
 use super::safety::ACCOUNT_TERMS;
 use super::ElementNode;
-use super::{clock, commands};
+use super::{clock, commands, scroll};
 
 /// Most items listed for one screen.
 pub const MAX_ITEMS: usize = 48;
@@ -975,7 +975,7 @@ fn without_politeness(task: &str) -> Vec<String> {
 
 /// Whether the task starts with something to do, so that it cannot be finished
 /// before any step. Small models like to claim that it is.
-fn is_command(task: &str) -> bool {
+pub fn is_command(task: &str) -> bool {
     const ACTS: [&str; 87] = [
         "open",
         "play",
@@ -1159,6 +1159,9 @@ impl OneStep {
 pub fn was_everything(task: &str, step: &str) -> bool {
     let words = without_politeness(task);
     let first = step.split_whitespace().next().unwrap_or_default();
+    if scroll::wish(task, None).is_some() {
+        return first == "scroll";
+    }
     match OneStep::of(&words) {
         Some(OneStep::Back) => step.eq_ignore_ascii_case("key back"),
         Some(OneStep::Home) => step.eq_ignore_ascii_case("key home"),
@@ -1300,6 +1303,11 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
     const TEXT: &str = "text ::= \"\\\"\" ( [^\"\\\\\\n] | \"\\\\\" [\"\\\\n] )+ \"\\\"\"\n";
     if !can_act {
         return format!("root ::= \"done \" text\n{TEXT}");
+    }
+    if let Some(wish) = scroll::wish(task, None).filter(|_| !screen.items.is_empty()) {
+        // One movement. Mesa knows how far, and asks nobody whether there is more to do.
+        let step = quoted(&format!("scroll {}", wish.way.name()));
+        return format!("root ::= {step}\n");
     }
     let names: Vec<String> = screen
         .items

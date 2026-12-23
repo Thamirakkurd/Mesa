@@ -13,6 +13,7 @@ pub mod flow;
 pub mod intents;
 pub mod memory;
 pub mod safety;
+pub mod scroll;
 pub mod som;
 pub mod stroke;
 pub mod words;

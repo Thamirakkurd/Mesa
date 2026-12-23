@@ -90,6 +90,8 @@ impl Session {
                     }
                 }
             }
+            "dock_open" => self.shared.pilot().dock_opened(true),
+            "dock_closed" => self.shared.pilot().dock_opened(false),
             action if action.starts_with("dock_bounds\t") => {
                 let bounds = action.split_once('\t').map_or("", |(_, bounds)| bounds);
                 self.shared.pilot().dock_moved(bounds);

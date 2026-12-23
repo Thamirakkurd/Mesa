@@ -57,6 +57,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     interface Host : DockPill.Actions, DockPanel.Actions {
         /** Where it takes touches on the screen, or null once it is gone. */
         fun covers(place: Rect?)
+        /** The panel is open now, or it is not any more. */
+        fun opened(open: Boolean)
         fun touched()
     }
 
@@ -120,7 +122,11 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     /** Small and out of the way while Mesa presses something under it. */
     private var tucked: RectF? = null
     var open = false
-        private set
+        private set(value) {
+            if (field == value) return
+            field = value
+            host.opened(value)
+        }
 
     val showing: Boolean
         get() = seatWindow != null && !leaving

@@ -8,7 +8,10 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
+    /// A plain "stop". It ends the task, or the assistant when there is none.
     Stop,
+    /// "Okay, stop here": it ends the task and never the assistant.
+    Halt,
     Pause,
     Resume,
     Faster,
@@ -44,17 +47,117 @@ pub fn parse(text: &str) -> Option<Control> {
         "wait" | "hold on" | "pause" | "pause task" => Some(Control::Pause),
         "resume" | "continue" | "carry on" => Some(Control::Resume),
         "faster" | "go faster" | "speed up" => Some(Control::Faster),
-        _ if correction(&text).is_some() => Some(Control::Correct),
-        _ => None,
+        _ => in_other_words(&text)
+            .or_else(|| correction(&text).is_some().then_some(Control::Correct)),
     }
+}
+
+/// "Okay, stop here", "I told you to pause": only words about Mesa itself. With any other
+/// word in it, as in "stop the music", it is a task.
+fn in_other_words(text: &str) -> Option<Control> {
+    const HALTS: [&str; 9] = [
+        "stop", "stopped", "stopping", "halt", "freeze", "cancel", "abort", "enough", "quit",
+    ];
+    const HOLDS: [&str; 5] = ["pause", "paused", "pausing", "wait", "hold"];
+    const NOT: [&str; 4] = ["not", "don't", "dont", "never"];
+    const AROUND: [&str; 53] = [
+        "i",
+        "i'm",
+        "you",
+        "me",
+        "we",
+        "mesa",
+        "hey",
+        "it",
+        "that",
+        "that's",
+        "thats",
+        "this",
+        "the",
+        "a",
+        "an",
+        "told",
+        "tell",
+        "said",
+        "say",
+        "saying",
+        "asked",
+        "need",
+        "want",
+        "please",
+        "just",
+        "now",
+        "here",
+        "there",
+        "right",
+        "okay",
+        "ok",
+        "yes",
+        "no",
+        "and",
+        "but",
+        "so",
+        "then",
+        "to",
+        "for",
+        "on",
+        "can",
+        "could",
+        "do",
+        "should",
+        "second",
+        "seconds",
+        "moment",
+        "minute",
+        "uh",
+        "um",
+        "good",
+        "thanks",
+        "scrolling",
+    ];
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut control = None;
+    for (at, word) in words.iter().enumerate() {
+        let denied = at > 0 && NOT.contains(&words[at - 1]);
+        match word {
+            // Whoever says both means the milder one: "pause, not stop".
+            word if HOLDS.contains(word) && !denied => control = Some(Control::Pause),
+            word if HALTS.contains(word) && !denied => {
+                control.get_or_insert(Control::Halt);
+            }
+            word if AROUND.contains(word) || NOT.contains(word) || denied => {}
+            _ => return None,
+        }
+    }
+    control
 }
 
 /// Whether such words are about the app on the screen when Mesa itself is doing nothing:
 /// "pause" means the music then, and "stop it" the stopwatch. A plain "stop" is always
 /// meant for Mesa.
 pub fn means_the_app(text: &str) -> bool {
-    let text = text.trim().trim_end_matches(['!', '.', '?']).to_lowercase();
-    ["stop it", "stop that", "pause", "resume", "continue"].contains(&text.as_str())
+    const ASKING: [&str; 9] = [
+        "please", "can", "could", "you", "okay", "ok", "just", "now", "hey",
+    ];
+    let text = text.to_lowercase();
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty() && !ASKING.contains(word));
+    let text = words.collect::<Vec<_>>().join(" ");
+    let about = [
+        "stop it",
+        "stop that",
+        "pause",
+        "pause it",
+        "pause that",
+        "pause this",
+        "resume",
+        "continue",
+    ];
+    about.contains(&text.as_str())
 }
 
 /// Tasks accepted before a correction share a cancellation boundary, including
@@ -171,10 +274,47 @@ mod tests {
     }
 
     #[test]
+    fn stop_and_pause_are_understood_in_other_words() {
+        for text in [
+            "Okay, stop here.",
+            "stop here",
+            "Please stop now",
+            "Stop scrolling!",
+            "That's enough",
+            "No, stop there",
+            "I said stop",
+        ] {
+            assert_eq!(parse(text), Some(Control::Halt), "{text}");
+        }
+        for text in [
+            "I told you to pause",
+            "Do not I need you to pause not stop",
+            "Don't stop, just pause",
+            "wait a second",
+            "Hold on, please",
+        ] {
+            assert_eq!(parse(text), Some(Control::Pause), "{text}");
+        }
+        for text in [
+            "stop the music",
+            "pause the video",
+            "don't stop",
+            "cancel my alarm",
+            "do not disturb",
+            "okay",
+            "type stop here",
+            "is that enough milk",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn a_plain_stop_is_always_meant_for_mesa() {
         assert!(means_the_app("Stop it."));
         assert!(means_the_app("pause"));
-        for text in ["stop", "Cancel", "wait", "abort", "توقف"] {
+        assert!(means_the_app("Can you pause it, please?"));
+        for text in ["stop", "Cancel", "wait", "abort", "توقف", "stop here"] {
             assert!(!means_the_app(text), "{text}");
         }
     }

@@ -416,6 +416,41 @@ async fn auto_return_without_a_connection_consumes_without_running() {
     assert!(runner.calls.lock().expect("calls").is_empty());
 }
 
+/// The panel once folded up under the user's finger, on its way to "Pause".
+#[tokio::test]
+async fn the_open_panel_stays_while_the_user_is_at_it() {
+    let dir = tempdir().expect("tempdir");
+    let service = Arc::new(PilotService::with_runner(
+        dir.path(),
+        DEFAULT_APP_ID,
+        Arc::new(RecordingRunner::default()),
+    ));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let app = (service.clone(), asked.clone());
+    service.set_host_request_sink(Some(Arc::new(move |kind: &str, place: &str| {
+        app.1.lock().expect("asked").push(format!("{kind} {place}"));
+        app.0.dock_moved("870\t1972\t1049\t2151");
+    })));
+    service.dock_moved("0\t1200\t1080\t2340");
+    service.dock_opened(true);
+    let touch = service.uncover(540, 1690);
+    tokio::pin!(touch);
+    let soon = Duration::from_millis(80);
+    assert!(tokio::time::timeout(soon, &mut touch).await.is_err());
+    assert!(asked.lock().expect("asked").is_empty(), "it is in use");
+    service.dock_opened(false);
+    let done = tokio::time::timeout(Duration::from_secs(2), &mut touch).await;
+    assert!(done.is_ok());
+    assert_eq!(
+        *asked.lock().expect("asked"),
+        ["assistant_dock_aside 540\t1690"]
+    );
+    // Nothing lies over this point any more.
+    service.uncover(540, 1690).await;
+    assert_eq!(asked.lock().expect("asked").len(), 1);
+    service.set_host_request_sink(None);
+}
+
 struct SleepyRunner {
     entered: AtomicBool,
 }

@@ -35,6 +35,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     private val steps = ArrayList<DockStep>()
     private var card: Card? = null
     private var told: Told? = null
+    private var usedAt = 0L
 
     private var sheetOpen = false
 
@@ -408,7 +409,10 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             "No" -> answer(false)
             "Stop" -> stopTask()
             "Pause" -> action("assistant_pause")
-            "Continue" -> action("assistant_continue")
+            "Continue" -> {
+                action("assistant_continue")
+                makeSmall()
+            }
             "Turn off" -> turnOff()
             "Mute", "Talk" -> toggleVoice()
         }
@@ -431,7 +435,20 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
                 later(HOLD_MS + 20L)
             }
         }
+        inUse(now)
     }
+
+    override fun typed() = inUse(SystemClock.uptimeMillis())
+
+    /** Mesa's own finger waits while the user's is on the open panel. */
+    private fun inUse(now: Long) {
+        if (!window.open || now < usedAt + USED_MS) return
+        usedAt = now
+        action("dock_open")
+    }
+
+    /** While it is open, Mesa keeps its hands off what lies under it. */
+    override fun opened(open: Boolean) = action(if (open) "dock_open" else "dock_closed")
 
     override fun covers(place: Rect?) {
         val sides = place?.let { "${it.left}\t${it.top}\t${it.right}\t${it.bottom}" }.orEmpty()
@@ -453,6 +470,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         private const val SAME_TASK_MS = 1200L
         private const val READ_MS = 450L
         private const val HOLD_MS = 4000L
+        private const val USED_MS = 1000L
         private const val LONGEST = 20_000L
         private val WARNINGS = intArrayOf(10, 5)
 

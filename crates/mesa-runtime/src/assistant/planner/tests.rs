@@ -1189,6 +1189,42 @@ fn on_phone() -> PlannerState {
     })
 }
 
+/// "Scroll down a little bit" once went on for 25 seconds: a model that is asked whether
+/// something is left to scroll finds that there always is.
+#[tokio::test]
+async fn scrolling_ends_where_the_user_said() {
+    let page = |at: usize| {
+        let name = ["One", "Two", "Three", "Four", "Five", "Six"][at.min(5)];
+        (
+            "com.google.android.youtube/.Home",
+            vec![node(1, "Button", name)],
+        )
+    };
+    let mut state = on_phone();
+    for (task, way, times, short) in [
+        ("Scroll down a little bit", "down", 1, true),
+        ("Okay, scroll up again", "up", 1, false),
+        ("More more", "up", 2, false),
+        ("Scroll down three times", "down", 3, false),
+        // Six pages, and then nothing moves any more.
+        ("Scroll all the way down", "down", 6, false),
+    ] {
+        let phone = ScriptedPhone::new((0..6).map(page));
+        let reply = ["scroll down\n", "scroll up\n"][usize::from(way == "up")];
+        let model = MockModel::new([reply; 8]);
+        let (outcome, events) = run_on(&phone, &model, &mut state, task).await;
+        assert_eq!(outcome.status().label, "Done", "{task}: {events:?}");
+        assert_eq!(model.prompts.lock().unwrap().len(), 1, "{task}");
+        let steps = phone.executed.lock().unwrap().clone();
+        assert_eq!(steps.len(), times, "{task}: {steps:?}");
+        for step in steps {
+            let reach: i32 = step.rsplit(' ').next().unwrap().parse().unwrap();
+            assert_eq!(reach > 0, way == "down", "{task}: {step}");
+            assert_eq!(reach.abs() < 2400 / 4, short, "{task}: {step}");
+        }
+    }
+}
+
 /// One reply carries out a task across several screens. A second one says how it went,
 /// once the model has seen where it ended.
 #[tokio::test]

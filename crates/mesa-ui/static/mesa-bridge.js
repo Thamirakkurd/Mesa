@@ -845,6 +845,12 @@
   function autosizeTextarea(id) {
     var el = document.getElementById(id);
     if (!el) return;
+    // The page itself keeps it as tall as its text, whoever changes that and when.
+    if (window.CSS && CSS.supports('field-sizing', 'content')) {
+      el.style.height = '';
+      el.style.overflowY = 'auto';
+      return;
+    }
     el.style.height = 'auto';
     var h = Math.min(el.scrollHeight, COMPOSER_MAX_PX);
     el.style.height = h + 'px';

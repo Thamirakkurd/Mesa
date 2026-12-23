@@ -50,6 +50,7 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
     interface Actions {
         fun makeSmall()
         fun startTyping()
+        fun typed()
         fun send(words: String)
         fun toggleVoice()
         fun press(word: String)
@@ -150,7 +151,10 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         field.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, at: Int, before: Int, after: Int) = Unit
             override fun onTextChanged(text: CharSequence?, at: Int, before: Int, after: Int) = Unit
-            override fun afterTextChanged(text: Editable?) = showSend()
+            override fun afterTextChanged(text: Editable?) {
+                showSend()
+                on.typed()
+            }
         })
         // The window can only take the keyboard once it was asked to.
         field.setOnTouchListener { _, event ->

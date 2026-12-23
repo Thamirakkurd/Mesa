@@ -758,6 +758,7 @@
   width: 100%;
   min-height: 48px;
   max-height: 160px;
+  field-sizing: content;
   padding: 11px 14px;
   border: 0;
   outline: 0;
