@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{LiveGen, PendingStreamChunk, Session};
+use super::{LiveGen, OpenCli, PendingStreamChunk, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
 use crate::generation::{
@@ -442,33 +442,14 @@ impl Session {
         let generation_id = self.next_gen_id;
         let token = CancellationToken::new();
         let gen = LiveGen {
-            generation_id,
-            session_id: session_id.to_owned(),
-            provider_id: provider_id.to_owned(),
-            model_id: model_id.to_owned(),
-            prompt_hint: String::new(),
-            checkpoint: None,
-            section_run_id: None,
-            section_attempt: 0,
-            table_run_id: None,
-            content: String::new(),
-            thinking: String::new(),
-            current_iter_thinking: String::new(),
-            tool_since_text: false,
-            pending_stream: Vec::new(),
-            completed_tool_calls: Vec::new(),
-            trace_iterations: Vec::new(),
-            trace_current: None,
-            tool_capped: false,
-            pilot_left_mesa: false,
-            token: token.clone(),
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: 0,
-            thinking_tokens: 0,
-            vision_images: 0,
-            last_checkpoint: Instant::now(),
-            dirty: false,
+            run_id: message_id.to_owned(),
+            ..LiveGen::new(
+                generation_id,
+                session_id,
+                provider_id,
+                model_id,
+                token.clone(),
+            )
         };
         let already_live = self.gens.contains_key(message_id);
         if let Some(prev) = self.gens.insert(message_id.to_owned(), gen) {
@@ -476,8 +457,8 @@ impl Session {
             // The replaced generation can never act again; only its own
             // generation id is forgotten, so the replacement is untouched.
             let pilot = self.shared.pilot();
-            pilot.release_owner(message_id, prev.generation_id);
-            pilot.release_harness(message_id, prev.generation_id);
+            pilot.release_owner(&prev.run_id, prev.generation_id);
+            pilot.release_harness(&prev.run_id, prev.generation_id);
         }
         if !already_live {
             self.keepalive_begin();
@@ -586,6 +567,7 @@ impl Session {
 
     /// Drop a deleted session's live turns without finalizing cascaded rows.
     pub(super) fn drop_session_generations(&mut self, session_id: &str) {
+        self.open_cli.take_if(|cli| cli.session_id == session_id);
         let ids: Vec<String> = self
             .gens
             .iter()
@@ -596,8 +578,8 @@ impl Session {
             if let Some(gen) = self.gens.remove(&id) {
                 gen.token.cancel();
                 let pilot = self.shared.pilot();
-                pilot.release_owner(&id, gen.generation_id);
-                pilot.release_harness(&id, gen.generation_id);
+                pilot.release_owner(&gen.run_id, gen.generation_id);
+                pilot.release_harness(&gen.run_id, gen.generation_id);
                 // Dropped turns never reach `finalize_gen`; release their
                 // keep-alive slot here so the count cannot leak.
                 self.keepalive_end();
@@ -608,13 +590,16 @@ impl Session {
     /// Apply one generation task event to live state and finalize on `Finished`.
     pub(super) async fn on_gen_event(&mut self, ev: GenEvent) {
         let GenEvent {
-            message_id,
+            message_id: run_id,
             generation_id,
             kind,
         } = ev;
+        let message_id = self.message_of(run_id.clone(), generation_id);
         let mut cli_session = None;
         let mut tool_call_event = false;
         let mut cli_started = false;
+        let mut read = None;
+        let mut ready = false;
         let finished = match self.gens.get_mut(&message_id) {
             None => return,
             Some(gen) if gen.generation_id != generation_id => {
@@ -668,6 +653,23 @@ impl Session {
                     cli_started = true;
                     None
                 }
+                GenEventKind::Steerable => {
+                    gen.steerable = true;
+                    ready = true;
+                    None
+                }
+                GenEventKind::OnePromptOnly => {
+                    self.agy_one_prompt = true;
+                    None
+                }
+                GenEventKind::StaysOpen => {
+                    gen.stays_open = true;
+                    None
+                }
+                GenEventKind::SteerRead(id) => {
+                    read = Some(id);
+                    None
+                }
                 GenEventKind::Usage {
                     input_tokens,
                     output_tokens,
@@ -719,7 +721,16 @@ impl Session {
             // and unretired stopped runs under its own lock.
             self.shared
                 .pilot()
-                .confirm_harness_started(&message_id, generation_id);
+                .confirm_harness_started(&run_id, generation_id);
+        }
+        if let Some(queue_id) = read {
+            self.answer_below(&message_id, &queue_id).await;
+        }
+        if ready {
+            let session_id = self.gens.get(&message_id).map(|gen| gen.session_id.clone());
+            if let Some(session_id) = session_id {
+                self.hand_over_waiting(&session_id).await;
+            }
         }
         if tool_call_event {
             self.sync_pilot_status().await;
@@ -911,15 +922,15 @@ impl Session {
         // The request is over: forget its pilot ownership. A request the
         // user stopped must not bring the user back automatically.
         let pilot = self.shared.pilot();
-        let owner_stopped = pilot.release_owner(message_id, gen.generation_id);
-        let harness_stopped = pilot.release_harness(message_id, gen.generation_id);
+        let owner_stopped = pilot.release_owner(&gen.run_id, gen.generation_id);
+        let harness_stopped = pilot.release_harness(&gen.run_id, gen.generation_id);
         let user_stopped = owner_stopped || harness_stopped;
         // Every ending path (complete / error / Stop) drops this turn's
         // pending prompts; the blocked run already unwound by now.
         self.clear_permissions_for_message(message_id).await;
         let session_id = gen.session_id.clone();
-        let hint = gen.prompt_hint.clone();
-        let checkpoint = gen.checkpoint.clone();
+        let run_id = gen.run_id.clone();
+        self.take_back(&session_id, gen.generation_id).await;
         let section_run = gen.section_run_id.clone();
         let table_run = gen.table_run_id.clone();
         // The turn's own left-Mesa record; the service-side tagged /
@@ -931,9 +942,6 @@ impl Session {
         let other_untagged_live = self.gens.iter().any(|(other_id, other)| {
             other_id != message_id && HarnessId::parse(&other.provider_id).is_some()
         });
-        // Telemetry for every branch (chat finalize replays the returned
-        // `(cost, billing)` on the message row and the wire frames).
-        let (usage_cost, usage_billing) = self.record_gen_usage(&gen, message_id);
         // A background turn cannot show its result in the UI until resume.
         // Only chat turns notify here: sections and seats are part of a run
         // whose terminal finalizer posts exactly one summary instead.
@@ -949,6 +957,7 @@ impl Session {
             self.post_notification("Mesa", body).await;
         }
         if let Some(run_id) = table_run {
+            self.record_gen_usage(&gen, message_id);
             let run_key = run_id.clone();
             let output = section_output(&gen);
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
@@ -968,6 +977,7 @@ impl Session {
             return;
         }
         if let Some(run_id) = section_run {
+            self.record_gen_usage(&gen, message_id);
             let run_key = run_id.clone();
             let output = section_output(&gen);
             let finish = super::orchestrator::SectionFinish {
@@ -994,6 +1004,41 @@ impl Session {
             self.keepalive_end();
             return;
         }
+        let open = (gen.stays_open && status == MessageStatus::Complete)
+            .then(|| (gen.cli.clone(), gen.steer.clone()));
+        self.close_message(gen, message_id, status, error_text)
+            .await;
+        if let Some((Some(setup), Some(say))) = open {
+            self.open_cli = Some(OpenCli {
+                session_id: session_id.clone(),
+                setup,
+                say,
+            });
+        }
+        // Complete, Error and Cancelled all land here: when the turn left
+        // Mesa for another app, bring the user back before the next
+        // queued turn starts in the foreground.
+        self.auto_return_pilot(Some(&run_id), pilot_left, other_untagged_live, user_stopped)
+            .await;
+        // Drain before releasing this turn's keep-alive slot so a queued next
+        // turn acquires its slot in `insert_live_gen` without a WakeLock gap.
+        self.drain_session(&session_id).await;
+        self.sync_pilot_status().await;
+        self.keepalive_end();
+    }
+
+    /// Persist and announce one finished chat message.
+    async fn close_message(
+        &mut self,
+        gen: LiveGen,
+        message_id: &str,
+        status: MessageStatus,
+        error_text: Option<String>,
+    ) {
+        let session_id = gen.session_id.clone();
+        let hint = gen.prompt_hint.clone();
+        let checkpoint = gen.checkpoint.clone();
+        let (usage_cost, usage_billing) = self.record_gen_usage(&gen, message_id);
         // Tool calls persist as the structured trace (below), never as
         // thinking text: cold-start replay renders them as pills and the
         // next turn expands them back into tool turns. Built before the
@@ -1051,21 +1096,66 @@ impl Session {
             self.finish_checkpoint(pending, message_id, &session_id, &hint)
                 .await;
         }
-        // Complete, Error and Cancelled all land here: when the turn left
-        // Mesa for another app, bring the user back before the next
-        // queued turn starts in the foreground.
-        self.auto_return_pilot(
-            Some(message_id),
-            pilot_left,
-            other_untagged_live,
-            user_stopped,
-        )
-        .await;
-        // Drain before releasing this turn's keep-alive slot so a queued next
-        // turn acquires its slot in `insert_live_gen` without a WakeLock gap.
-        self.drain_session(&session_id).await;
-        self.sync_pilot_status().await;
-        self.keepalive_end();
+    }
+
+    /// The message a run writes now. It is another one than at the start once the run
+    /// answers words that came while it worked.
+    pub(super) fn message_of(&self, run_id: String, generation_id: u64) -> String {
+        if self.gens.contains_key(&run_id) {
+            return run_id;
+        }
+        let now = self
+            .gens
+            .iter()
+            .find(|(_, gen)| gen.generation_id == generation_id);
+        now.map_or(run_id, |(id, _)| id.clone())
+    }
+
+    /// The agent has read words that were handed over while it worked: they go into the
+    /// chat, what it wrote so far becomes a finished message, and the same run goes on below.
+    async fn answer_below(&mut self, message_id: &str, queue_id: &str) {
+        let Some((session_id, generation_id)) = self
+            .gens
+            .get(message_id)
+            .map(|gen| (gen.session_id.clone(), gen.generation_id))
+        else {
+            return;
+        };
+        let turn = self.queued.get_mut(&session_id).and_then(|rows| {
+            let at = rows.iter().position(|row| row.id == queue_id)?;
+            Some(rows.remove(at))
+        });
+        // Taken back in the same moment.
+        let Some(turn) = turn else {
+            return;
+        };
+        self.emit_queue(&session_id).await;
+        let Some(done) = self.gens.remove(message_id) else {
+            return;
+        };
+        let (provider_id, model_id) = (done.provider_id.clone(), done.model_id.clone());
+        let next = LiveGen {
+            run_id: done.run_id.clone(),
+            steer: done.steer.clone(),
+            steerable: done.steerable,
+            cli: done.cli.clone(),
+            pilot_left_mesa: done.pilot_left_mesa,
+            prompt_hint: turn.text.clone(),
+            ..LiveGen::new(
+                generation_id,
+                &session_id,
+                &provider_id,
+                &model_id,
+                done.token.clone(),
+            )
+        };
+        self.close_message(done, message_id, MessageStatus::Complete, None)
+            .await;
+        self.pending_turn_attachments = turn.attachments;
+        let below = self.insert_turns(&session_id, &turn.text).await;
+        self.pending_turn_attachments.clear();
+        let checkpoint = self.begin_checkpoint(&below).await;
+        self.gens.insert(below, LiveGen { checkpoint, ..next });
     }
 
     /// Emit the coalescer's unflushed text/thinking/tool tail in exact

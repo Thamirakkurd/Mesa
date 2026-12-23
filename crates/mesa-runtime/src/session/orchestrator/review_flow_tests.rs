@@ -882,6 +882,8 @@ async fn api_and_cli_tasks_stamp_their_bound_generation_id_on_every_event() {
             permission_mode: "plan".to_owned(),
             read_only: false,
             resume: None,
+            fresh_prompt: None,
+            steer: None,
             extra_env: Vec::new(),
             permission_tx: Some(ptx),
             chat_session_id: "s1".to_owned(),

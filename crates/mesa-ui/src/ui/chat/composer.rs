@@ -493,8 +493,14 @@ fn QueueItem(
 ) -> Element {
     let is_editing = editing() == Some(item.id.clone());
     rsx! {
-        div { class: "queue-item",
-            span { class: "queue-index", "{index + 1}" }
+        div { class: if item.handed_over { "queue-item handed" } else { "queue-item" },
+            span { class: "queue-index",
+                if item.handed_over {
+                    span { class: "pulse-dot" }
+                } else {
+                    "{index + 1}"
+                }
+            }
             if is_editing {
                 QueueEditor {
                     session_id: item.session_id.clone(),
@@ -515,6 +521,9 @@ fn QueueItem(
                         }
                     },
                     "{item.text}"
+                    if item.handed_over {
+                        span { class: "queue-note", "Read after the current step" }
+                    }
                 }
                 button {
                     class: "btn ghost",
@@ -531,35 +540,37 @@ fn QueueItem(
                     Icon { name: IconName::Edit, size: 16 }
                 }
             }
-            button {
-                class: "btn ghost",
-                r#type: "button",
-                title: "Move earlier",
-                onclick: {
-                    let session_id = item.session_id.clone();
-                    let queue_id = item.id.clone();
-                    move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
-                        session_id: session_id.clone(),
-                        queue_id: queue_id.clone(),
-                        up: true,
-                    })
-                },
-                Icon { name: IconName::ArrowUp, size: 16 }
-            }
-            button {
-                class: "btn ghost",
-                r#type: "button",
-                title: "Move later",
-                onclick: {
-                    let session_id = item.session_id.clone();
-                    let queue_id = item.id.clone();
-                    move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
-                        session_id: session_id.clone(),
-                        queue_id: queue_id.clone(),
-                        up: false,
-                    })
-                },
-                Icon { name: IconName::ArrowDown, size: 16 }
+            if !item.handed_over {
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    title: "Move earlier",
+                    onclick: {
+                        let session_id = item.session_id.clone();
+                        let queue_id = item.id.clone();
+                        move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
+                            session_id: session_id.clone(),
+                            queue_id: queue_id.clone(),
+                            up: true,
+                        })
+                    },
+                    Icon { name: IconName::ArrowUp, size: 16 }
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    title: "Move later",
+                    onclick: {
+                        let session_id = item.session_id.clone();
+                        let queue_id = item.id.clone();
+                        move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
+                            session_id: session_id.clone(),
+                            queue_id: queue_id.clone(),
+                            up: false,
+                        })
+                    },
+                    Icon { name: IconName::ArrowDown, size: 16 }
+                }
             }
             button {
                 class: "btn ghost",

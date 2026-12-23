@@ -48,13 +48,49 @@ pub enum HarnessEvent {
     ToolCall(ToolCallDelta),
     Activity(String),
     SessionId(String),
-    Usage {
-        input: Option<u32>,
-        output: Option<u32>,
-    },
+    Usage(Usage),
+    /// The CLI takes more words while it works, and says when it has read them.
+    Steerable,
+    /// It has read the words with this id.
+    Read(String),
     Done,
     Error(String),
     AuthRequired(String),
+}
+
+/// Tokens of one answer. `cached` is a part of `input`, and `thinking` of `output`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input: u32,
+    pub output: u32,
+    pub cached: u32,
+    pub thinking: u32,
+}
+
+impl std::ops::Add for Usage {
+    type Output = Self;
+
+    fn add(self, more: Self) -> Self {
+        Self {
+            input: self.input.saturating_add(more.input),
+            output: self.output.saturating_add(more.output),
+            cached: self.cached.saturating_add(more.cached),
+            thinking: self.thinking.saturating_add(more.thinking),
+        }
+    }
+}
+
+impl std::ops::Sub for Usage {
+    type Output = Self;
+
+    fn sub(self, less: Self) -> Self {
+        Self {
+            input: self.input.saturating_sub(less.input),
+            output: self.output.saturating_sub(less.output),
+            cached: self.cached.saturating_sub(less.cached),
+            thinking: self.thinking.saturating_sub(less.thinking),
+        }
+    }
 }
 
 /// Incremental NDJSON parser for one harness.
@@ -65,16 +101,21 @@ pub trait HarnessParser {
 /// Whether a terminal error means the CLI needs a fresh sign-in.
 pub fn is_auth_error(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    [
-        "/login",
-        "invalid api key",
-        "oauth token",
-        "401",
-        "authentication",
-        "not logged in",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    let status = |code: &str| {
+        // Not the "401" inside an id or a number.
+        let mut words = lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        words.any(|word| word == code)
+    };
+    status("401")
+        || [
+            "/login",
+            "invalid api key",
+            "oauth token",
+            "authentication",
+            "not logged in",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 fn string(value: &Value, key: &str) -> Option<String> {
@@ -89,29 +130,34 @@ fn short(text: &str, limit: usize) -> String {
     text.replace('\n', " ").chars().take(limit).collect()
 }
 
-fn token_count(value: Option<&Value>) -> Option<u32> {
-    value
-        .and_then(Value::as_u64)
-        .and_then(|count| u32::try_from(count).ok())
-}
-
-fn usage(value: &Value) -> (Option<u32>, Option<u32>) {
+fn usage(value: &Value) -> Usage {
     let source = value.get("usage").unwrap_or(value);
-    (
-        token_count(source.get("input_tokens")),
-        token_count(source.get("output_tokens")),
-    )
+    let count = |key: &str| {
+        let count = source.get(key).and_then(Value::as_u64).unwrap_or(0);
+        u32::try_from(count).unwrap_or(u32::MAX)
+    };
+    // Claude counts what comes from its cache apart from the rest of the input.
+    let (read, written) = (
+        count("cache_read_input_tokens"),
+        count("cache_creation_input_tokens"),
+    );
+    let details = source.get("output_tokens_details");
+    let details = details.and_then(|details| details.get("thinking_tokens"));
+    let details = details.and_then(Value::as_u64).unwrap_or(0);
+    Usage {
+        input: count("input_tokens")
+            .saturating_add(read)
+            .saturating_add(written),
+        output: count("output_tokens"),
+        cached: read.saturating_add(count("cache_read_tokens")),
+        thinking: count("thinking_tokens").max(u32::try_from(details).unwrap_or(u32::MAX)),
+    }
 }
 
-fn terminal(
-    text: String,
-    is_error: bool,
-    input: Option<u32>,
-    output: Option<u32>,
-) -> Vec<HarnessEvent> {
+fn terminal(text: String, is_error: bool, usage: Usage) -> Vec<HarnessEvent> {
     let mut out = Vec::new();
-    if !is_error && (input.is_some() || output.is_some()) {
-        out.push(HarnessEvent::Usage { input, output });
+    if usage != Usage::default() {
+        out.push(HarnessEvent::Usage(usage));
     }
     if is_error {
         out.push(if is_auth_error(&text) {
@@ -157,15 +203,21 @@ fn extract_tool_result_text(content: Option<&Value>) -> String {
 }
 
 fn result_event(value: &Value) -> Vec<HarnessEvent> {
+    let errors = value.get("errors").and_then(Value::as_array);
+    let errors = errors.map(|errors| {
+        let errors: Vec<&str> = errors.iter().filter_map(Value::as_str).collect();
+        errors.join("\n")
+    });
     let text = string(value, "result")
         .or_else(|| string(value, "text"))
+        .or_else(|| errors.filter(|errors| !errors.is_empty()))
+        .or_else(|| string(value, "subtype").map(|kind| kind.replace('_', " ")))
         .unwrap_or_default();
     let is_error = value
         .get("is_error")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let (input, output) = usage(value);
-    terminal(text, is_error, input, output)
+    terminal(text, is_error, usage(value))
 }
 
 /// Claude Code `stream-json` events.
@@ -174,6 +226,8 @@ pub struct ClaudeParser {
     tools: HashMap<String, (String, String)>,
     streamed_thinking: bool,
     next_tool_seq: u32,
+    /// The user reads that it waits for something. Say when it goes on.
+    held_up: bool,
 }
 
 impl HarnessParser for ClaudeParser {
@@ -186,16 +240,19 @@ impl HarnessParser for ClaudeParser {
             .and_then(Value::as_str)
             .unwrap_or_default()
         {
-            "system" => {
-                if value.get("subtype").and_then(Value::as_str) != Some("init") {
-                    return Vec::new();
-                }
-                string(&value, "session_id")
-                    .map(HarnessEvent::SessionId)
-                    .into_iter()
-                    .collect()
+            "system" => self.claude_system(&value),
+            "command_lifecycle" => {
+                let read = value.get("state").and_then(Value::as_str) == Some("started");
+                let id = string(&value, "command_uuid").filter(|_| read);
+                id.map(HarnessEvent::Read).into_iter().collect()
             }
-            "stream_event" => self.claude_delta(&value),
+            "stream_event" => {
+                let mut out = self.claude_delta(&value);
+                if !out.is_empty() && std::mem::take(&mut self.held_up) {
+                    out.insert(0, HarnessEvent::Activity("▸ Going on".to_owned()));
+                }
+                out
+            }
             "assistant" => self.claude_assistant_blocks(&value),
             "user" => self.claude_user_blocks(&value),
             "result" => result_event(&value),
@@ -205,6 +262,37 @@ impl HarnessParser for ClaudeParser {
 }
 
 impl ClaudeParser {
+    fn claude_system(&mut self, value: &Value) -> Vec<HarnessEvent> {
+        let count = |key: &str| value.get(key).and_then(Value::as_u64);
+        let waits = match value.get("subtype").and_then(Value::as_str) {
+            Some("init") => {
+                let can = |what: &str| {
+                    let all = value.get("capabilities").and_then(Value::as_array);
+                    all.is_some_and(|all| all.iter().any(|one| one.as_str() == Some(what)))
+                };
+                let session = string(value, "session_id").map(HarnessEvent::SessionId);
+                let steerable = can("msg_lifecycle_v1").then_some(HarnessEvent::Steerable);
+                return session.into_iter().chain(steerable).collect();
+            }
+            // The first ones are over in a moment.
+            Some("api_retry") => count("attempt").filter(|at| *at > 1).map(|at| {
+                let why = match value.get("error").and_then(Value::as_str) {
+                    Some("rate_limit") => "Too many requests",
+                    Some("overloaded") => "Claude is overloaded",
+                    _ => "No answer from Claude",
+                };
+                let of = count("max_retries").unwrap_or(at);
+                format!("▸ {why}. Trying again ({at} of {of})")
+            }),
+            Some("status") if value.get("status").and_then(Value::as_str) == Some("compacting") => {
+                Some("▸ Making the conversation shorter".to_owned())
+            }
+            _ => None,
+        };
+        self.held_up |= waits.is_some();
+        waits.map(HarnessEvent::Activity).into_iter().collect()
+    }
+
     fn claude_delta(&mut self, value: &Value) -> Vec<HarnessEvent> {
         let Some(delta) = value.get("event").and_then(|event| event.get("delta")) else {
             return Vec::new();
@@ -322,6 +410,8 @@ pub struct AgyParser {
     last_text_step: Option<u64>,
     last_thought_step: Option<u64>,
     tools: HashMap<u64, (String, String)>,
+    /// It counts the tokens of all answers since it was started.
+    counted: Usage,
 }
 
 impl HarnessParser for AgyParser {
@@ -417,7 +507,7 @@ impl AgyParser {
                     }));
                 }
             }
-            "" | "user_input" | "system_message" => {}
+            "" | "user_input" | "system_message" | "checkpoint" => {}
             other => self.agy_tool_step(step, other, step_index, &state, &mut out),
         }
         out
@@ -431,8 +521,13 @@ impl AgyParser {
         state: &str,
         out: &mut Vec<HarnessEvent>,
     ) {
-        let (mut name, mut arguments) = agy_tool_parts(step, fallback);
-        let err = string(step, "error_message");
+        let AgyCall {
+            mut name,
+            mut arguments,
+            output,
+            error,
+        } = AgyCall::of(step, fallback);
+        let err = string(step, "error_message").or(error);
         let finishing = err.is_some()
             || state.eq_ignore_ascii_case("ERROR")
             || state.eq_ignore_ascii_case("DONE");
@@ -482,6 +577,7 @@ impl AgyParser {
             }
         } else if state.eq_ignore_ascii_case("DONE") {
             let res = string(step, "output")
+                .or(output)
                 .or_else(|| string(step, "result"))
                 .or_else(|| string(step, "summary"))
                 .unwrap_or_default();
@@ -501,45 +597,81 @@ impl AgyParser {
             out.push(id);
         }
         let status = string(result, "status").unwrap_or_default();
+        let all = usage(result);
+        let new_tokens = all - self.counted;
+        self.counted = all;
         if status.eq_ignore_ascii_case("SUCCESS") {
             if !self.streamed {
                 if let Some(response) = string(result, "response") {
                     out.push(HarnessEvent::Text(response));
                 }
             }
-            let (input, output) = usage(result);
-            out.extend(terminal(String::new(), false, input, output));
+            out.extend(terminal(String::new(), false, new_tokens));
         } else {
-            out.extend(terminal(agy_error_text(result, &status), true, None, None));
+            out.extend(terminal(agy_error_text(result, &status), true, new_tokens));
         }
+        // The next answer of this process begins.
+        self.streamed = false;
         out
     }
 }
 
-/// Extract `(tool_name, arguments)` for an `agy` tool step, unwrapping
-/// `call_mcp_tool` to its inner `ToolName` when present.
-fn agy_tool_parts(step: &Value, fallback: &str) -> (String, String) {
-    let raw_name = string(step, "tool_name").unwrap_or_else(|| fallback.to_owned());
-    let name = if raw_name == "call_mcp_tool" {
-        step.get("tool_info")
-            .and_then(|info| info.get("ToolName"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|inner| !inner.is_empty())
-            .map_or(raw_name, str::to_owned)
-    } else {
-        raw_name
-    };
-    let arguments = match step.get("tool_info") {
-        Some(Value::Object(_)) => step
-            .get("tool_info")
-            .map(Value::to_string)
-            .unwrap_or_default(),
-        Some(Value::String(text)) => text.trim().to_owned(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    };
-    (name, arguments)
+/// What `agy` says about one tool call: `tool_info` holds its name, its parameters and,
+/// once it is over, what came back.
+struct AgyCall {
+    name: String,
+    /// The parameters alone, as JSON text.
+    arguments: String,
+    output: Option<String>,
+    error: Option<String>,
+}
+
+impl AgyCall {
+    fn of(step: &Value, fallback: &str) -> Self {
+        let name = string(step, "tool_name").unwrap_or_else(|| fallback.to_owned());
+        let info = match step.get("tool_info") {
+            Some(info @ Value::Object(_)) => info,
+            other => {
+                return Self {
+                    name,
+                    arguments: match other {
+                        Some(Value::String(text)) => text.trim().to_owned(),
+                        Some(Value::Null) | None => String::new(),
+                        Some(other) => other.to_string(),
+                    },
+                    output: None,
+                    error: None,
+                }
+            }
+        };
+        let text_or_json = |value: &Value| match value {
+            Value::Null => None,
+            Value::String(text) => Some(text.clone()),
+            other => Some(other.to_string()),
+        };
+        let wrapped = info.get("parameters").filter(|inner| inner.is_object());
+        let parameters = wrapped.unwrap_or(info);
+        // A tool of an MCP server is called by another tool.
+        let inner = string(parameters, "ToolName")
+            .map(|inner| inner.trim().to_owned())
+            .filter(|inner| !inner.is_empty() && name == "call_mcp_tool");
+        let arguments = match (&inner, parameters.get("Arguments")) {
+            (Some(_), Some(Value::String(text))) => text.clone(),
+            (Some(_), Some(inner)) => inner.to_string(),
+            _ => parameters.to_string(),
+        };
+        let error = info.get("error").filter(|error| !error.is_null());
+        Self {
+            name: inner.unwrap_or(name),
+            arguments,
+            output: info.get("output").and_then(text_or_json),
+            error: error.map(|error| {
+                string(error, "message")
+                    .or_else(|| text_or_json(error))
+                    .unwrap_or_default()
+            }),
+        }
+    }
 }
 
 /// Prefer an explicit error, then a nested `error.message`, then the response.
@@ -624,7 +756,7 @@ impl DshParser {
             return None;
         }
         if is_error {
-            return Some(terminal(text, true, None, None));
+            return Some(terminal(text, true, Usage::default()));
         }
         let mut out = Vec::new();
         if let Some(thought) = thinking {
@@ -636,8 +768,7 @@ impl DshParser {
             if !self.streamed && !text.is_empty() {
                 out.push(HarnessEvent::Text(text));
             }
-            let (input, output) = usage(value);
-            out.extend(terminal(String::new(), false, input, output));
+            out.extend(terminal(String::new(), false, usage(value)));
             return Some(out);
         }
         if !text.is_empty() {
@@ -704,7 +835,17 @@ fn partial_tag_split(text: &str, tag: &str) -> Option<usize> {
 mod tests {
     use mesa_proto::ToolCallDelta;
 
-    use super::{is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser};
+    use super::{
+        is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser, Usage,
+    };
+
+    fn tokens(input: u32, output: u32) -> Usage {
+        Usage {
+            input,
+            output,
+            ..Usage::default()
+        }
+    }
 
     fn events<P: HarnessParser>(parser: &mut P, lines: &[&str]) -> Vec<HarnessEvent> {
         lines.iter().flat_map(|line| parser.on_line(line)).collect()
@@ -754,13 +895,7 @@ mod tests {
                 failed: false,
             })
         );
-        assert_eq!(
-            success[7],
-            HarnessEvent::Usage {
-                input: Some(7),
-                output: Some(3)
-            }
-        );
+        assert_eq!(success[7], HarnessEvent::Usage(tokens(7, 3)));
         assert_eq!(success[8], HarnessEvent::Done);
 
         let failed = events(
@@ -841,10 +976,10 @@ mod tests {
             })
             .collect::<String>();
         assert_eq!(streamed, "Hi! How can I help you today?\n");
-        assert!(got.contains(&HarnessEvent::Usage {
-            input: Some(9827),
-            output: Some(26),
-        }));
+        assert!(got.contains(&HarnessEvent::Usage(Usage {
+            thinking: 16,
+            ..tokens(9827, 26)
+        })));
         assert_eq!(got.last(), Some(&HarnessEvent::Done));
         assert!(!got.iter().any(|event| matches!(
             event,
@@ -899,6 +1034,105 @@ mod tests {
         ));
     }
 
+    /// Recorded from Claude Code 2.1.357, shortened.
+    #[test]
+    fn claude_says_what_it_read_and_why_it_waits() {
+        let mut parser = ClaudeParser::default();
+        let got = events(
+            &mut parser,
+            &[
+                r#"{"type":"command_lifecycle","command_uuid":"q-1","state":"queued"}"#,
+                r#"{"type":"system","subtype":"init","session_id":"s-1","capabilities":["msg_lifecycle_v1"]}"#,
+                r#"{"type":"command_lifecycle","command_uuid":"q-1","state":"started"}"#,
+                r#"{"type":"command_lifecycle","command_uuid":"q-1","state":"completed"}"#,
+                r#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10}"#,
+                r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"error":"overloaded"}"#,
+                r#"{"type":"system","subtype":"status","status":"requesting"}"#,
+                r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"hi"}}}"#,
+                r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"!"}}}"#,
+                r#"{"type":"result","subtype":"success","result":"hi!","usage":{"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":9000,"output_tokens":25,"output_tokens_details":{"thinking_tokens":5}}}"#,
+            ],
+        );
+        assert_eq!(
+            got,
+            [
+                HarnessEvent::SessionId("s-1".to_owned()),
+                HarnessEvent::Steerable,
+                HarnessEvent::Read("q-1".to_owned()),
+                HarnessEvent::Activity("▸ Claude is overloaded. Trying again (2 of 10)".to_owned()),
+                HarnessEvent::Activity("▸ Going on".to_owned()),
+                HarnessEvent::Text("hi".to_owned()),
+                HarnessEvent::Text("!".to_owned()),
+                HarnessEvent::Usage(Usage {
+                    input: 9312,
+                    output: 25,
+                    cached: 9000,
+                    thinking: 5
+                }),
+                HarnessEvent::Done,
+            ]
+        );
+        // An older version cannot say when it has read something.
+        let old = r#"{"type":"system","subtype":"init","session_id":"s-1"}"#;
+        assert_eq!(
+            ClaudeParser::default().on_line(old),
+            [HarnessEvent::SessionId("s-1".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_lost_session_is_no_empty_error_and_no_sign_in() {
+        // The id has a "401" in it.
+        let line = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: 11111401-2222-4333-8401-555555555555"]}"#;
+        let got = ClaudeParser::default().on_line(line);
+        assert!(
+            matches!(&got[..], [HarnessEvent::Error(text)] if text.starts_with("No conversation found")),
+            "{got:?}"
+        );
+        let line = r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#;
+        assert_eq!(
+            ClaudeParser::default().on_line(line),
+            [HarnessEvent::Error("error max turns".to_owned())]
+        );
+        assert!(is_auth_error("API Error: 401 Unauthorized"));
+        assert!(!is_auth_error("read 4401 lines"));
+    }
+
+    /// The report of a step as Antigravity's documentation describes it.
+    #[test]
+    fn agy_reports_hold_the_call_and_what_came_back() {
+        let mut parser = AgyParser::default();
+        let calls: Vec<ToolCallDelta> = events(
+            &mut parser,
+            &[
+                r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"checkpoint"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/a/b.rs"}}}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/a/b.rs"},"output":"275 lines"}}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls"},"output":"","error":{"type":"denied","message":"Not allowed"}}}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"ServerName":"mesa","ToolName":"tap","Arguments":{"x":1}},"output":"ok"}}}"#,
+            ],
+        )
+        .into_iter()
+        .filter_map(|event| match event {
+            HarnessEvent::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect();
+        let short = |call: &ToolCallDelta| {
+            let result = call.result.clone().unwrap_or_else(|| "…".to_owned());
+            format!("{} {} {result} {}", call.name, call.arguments, call.failed)
+        };
+        assert_eq!(
+            calls.iter().map(short).collect::<Vec<_>>(),
+            [
+                r#"read_file {"Path":"/a/b.rs"} … false"#,
+                r#"read_file {"Path":"/a/b.rs"} 275 lines false"#,
+                r#"run_command {"CommandLine":"ls"} Not allowed true"#,
+                r#"tap {"x":1} ok false"#,
+            ]
+        );
+    }
+
     #[test]
     fn system_message_steps_never_render_a_chip() {
         let mut parser = AgyParser::default();
@@ -947,13 +1181,7 @@ mod tests {
         assert_eq!(json[0], HarnessEvent::Thinking("pondering".to_owned()));
         assert_eq!(json[1], HarnessEvent::Text("hi ".to_owned()));
         // Result text is not duplicated after incremental streaming.
-        assert_eq!(
-            json[2],
-            HarnessEvent::Usage {
-                input: Some(3),
-                output: Some(2)
-            }
-        );
+        assert_eq!(json[2], HarnessEvent::Usage(tokens(3, 2)));
         assert_eq!(json[3], HarnessEvent::Done);
 
         let mut think_parser = DshParser::default();
@@ -1085,7 +1313,7 @@ mod tests {
                 HarnessEvent::ToolCall(ToolCallDelta {
                     id: "agy-step-3".to_owned(),
                     name: "ui_snapshot".to_owned(),
-                    arguments: r#"{"Arguments":{},"ToolName":"ui_snapshot"}"#.to_owned(),
+                    arguments: "{}".to_owned(),
                     result: None,
                     failed: false,
                 }),

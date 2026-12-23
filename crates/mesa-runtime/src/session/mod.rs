@@ -211,6 +211,10 @@ pub struct Session {
     queued: HashMap<String, Vec<QueuedTurn>>,
     /// Steering turns waiting for the interrupted generation to finalize.
     pending_steer: HashMap<String, QueuedTurn>,
+    /// Only one, for its memory.
+    open_cli: Option<OpenCli>,
+    /// The installed `agy` ends after one message.
+    agy_one_prompt: bool,
     /// Staged attachment chips shared by the composer and the next turn.
     attachments: Vec<StagedAttachment>,
     /// Attachment folder name for a chat that does not exist yet.
@@ -714,6 +718,8 @@ pub(super) struct QueuedTurn {
     /// arrived: if no user Stop ran before dispatch, steering a fresh harness
     /// run keeps user-initiated arming; queued items (`None`) never re-arm.
     pub(super) pilot_arm_stop_epoch: Option<u64>,
+    /// The generation that has it already, and will answer it when it has read it.
+    pub(super) handed_to: Option<u64>,
 }
 
 impl QueuedTurn {
@@ -724,6 +730,7 @@ impl QueuedTurn {
             session_id: self.session_id.clone(),
             text: self.text.clone(),
             attachment_count: self.attachments.len() as u32,
+            handed_over: self.handed_to.is_some(),
         }
     }
 }
@@ -735,10 +742,42 @@ pub(super) enum PendingStreamChunk {
     Tool(mesa_proto::ToolCallDelta),
 }
 
+/// What a CLI is started with. Only the same setup can go on with the next message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CliSetup {
+    pub(super) harness: mesa_proto::HarnessId,
+    pub(super) model: String,
+    pub(super) permission_mode: String,
+    pub(super) read_only: bool,
+    pub(super) effort: Option<String>,
+    pub(super) guest_cwd: Option<String>,
+    pub(super) extra_env: Vec<(String, String)>,
+    pub(super) pilot: bool,
+}
+
+/// A CLI that has answered and stays open for the next message of its chat. Dropping this
+/// closes it.
+pub(super) struct OpenCli {
+    pub(super) session_id: String,
+    pub(super) setup: CliSetup,
+    pub(super) say: mpsc::UnboundedSender<crate::harness::Steer>,
+}
+
 /// Mutable state for one in-flight assistant turn, owned by the actor.
 pub(super) struct LiveGen {
     /// Immutable identity allocated when this live generation is inserted.
     pub(super) generation_id: u64,
+    /// The message the run was started for. It goes on under another one once it answers
+    /// words that came while it worked.
+    pub(super) run_id: String,
+    /// Takes such words, if the agent can.
+    pub(super) steer: Option<mpsc::UnboundedSender<crate::harness::Steer>>,
+    /// The agent has said that it can.
+    pub(super) steerable: bool,
+    /// How the CLI of this run was started, if it may stay open after the answer.
+    pub(super) cli: Option<CliSetup>,
+    /// It does stay open.
+    pub(super) stays_open: bool,
     pub(super) session_id: String,
     pub(super) provider_id: String,
     /// Model id the turn runs on (rate-card + billing classification).
@@ -788,6 +827,52 @@ pub(super) struct LiveGen {
     pub(super) vision_images: u32,
     pub(super) last_checkpoint: Instant,
     pub(super) dirty: bool,
+}
+
+impl LiveGen {
+    /// A generation that has written nothing yet.
+    pub(super) fn new(
+        generation_id: u64,
+        session_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        token: CancellationToken,
+    ) -> Self {
+        Self {
+            generation_id,
+            run_id: String::new(),
+            steer: None,
+            steerable: false,
+            cli: None,
+            stays_open: false,
+            session_id: session_id.to_owned(),
+            provider_id: provider_id.to_owned(),
+            model_id: model_id.to_owned(),
+            prompt_hint: String::new(),
+            checkpoint: None,
+            section_run_id: None,
+            section_attempt: 0,
+            table_run_id: None,
+            content: String::new(),
+            thinking: String::new(),
+            current_iter_thinking: String::new(),
+            tool_since_text: false,
+            pending_stream: Vec::new(),
+            completed_tool_calls: Vec::new(),
+            trace_iterations: Vec::new(),
+            trace_current: None,
+            tool_capped: false,
+            pilot_left_mesa: false,
+            token,
+            input_tokens: None,
+            output_tokens: None,
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            last_checkpoint: Instant::now(),
+            dirty: false,
+        }
+    }
 }
 
 impl Session {
@@ -853,6 +938,8 @@ impl Session {
             checkpoints: Vec::new(),
             queued: HashMap::new(),
             pending_steer: HashMap::new(),
+            open_cli: None,
+            agy_one_prompt: false,
             attachments: Vec::new(),
             draft_key: mesa_core::new_id("draft"),
             pending_turn_attachments: Vec::new(),

@@ -917,6 +917,8 @@ impl PlannerModel for CliPlannerModel {
                 // go through Mesa's own device adapter and confirmation card.
                 read_only: true,
                 resume,
+                fresh_prompt: None,
+                steer: None,
                 extra_env: Vec::new(),
                 permission_tx: None,
                 chat_session_id: "assistant".to_owned(),

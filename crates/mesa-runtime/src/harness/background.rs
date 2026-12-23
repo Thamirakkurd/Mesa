@@ -8,8 +8,8 @@
 //! `control_response`. Closing stdin early made each of those tool calls
 //! fail with "Tool permission request failed: Stream closed".
 //!
-//! [`BackgroundTracker`] counts background starts and completions from the
-//! NDJSON stream so the pump keeps stdin open while work is outstanding,
+//! [`BackgroundTracker`] follows the CLI's own list of running tasks, or, for a
+//! version without one, counts background starts and completions, so the pump keeps stdin open while work is outstanding,
 //! and closes it on the first `result` with nothing pending or after
 //! [`BACKGROUND_IDLE_LINGER`] without any output.
 
@@ -27,6 +27,8 @@ pub const BACKGROUND_IDLE_LINGER: Duration = Duration::from_secs(45 * 60);
 pub struct BackgroundTracker {
     started: usize,
     finished: usize,
+    /// Tasks that run now, as the CLI itself reports them.
+    running: Option<usize>,
     /// `result` events seen; each one after the first is a CLI-resumed turn.
     results: usize,
     /// Set once a `result` arrived while work was still pending.
@@ -41,6 +43,10 @@ impl BackgroundTracker {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        if value.get("subtype").and_then(Value::as_str) == Some("background_tasks_changed") {
+            let tasks = value.get("tasks").and_then(Value::as_array);
+            self.running = tasks.map(Vec::len);
+        }
         self.started += background_starts(&value);
         self.finished += task_notifications(&value);
     }
@@ -51,7 +57,10 @@ impl BackgroundTracker {
         // A turn nobody typed can only come from a finished task, so every
         // resumed `result` proves at least one completion.
         self.finished = self.finished.max(self.results - 1);
-        self.lingering = self.finished < self.started;
+        self.lingering = match self.running {
+            Some(tasks) => tasks > 0,
+            None => self.finished < self.started,
+        };
         !self.lingering
     }
 
@@ -178,6 +187,25 @@ mod tests {
             {"type": "text", "text": "<task-notification>"}
         ]}});
         assert_eq!(task_notifications(&quoted), 0);
+    }
+
+    /// Helpers work in the background without being asked to, which only this list shows.
+    #[test]
+    fn the_cli_itself_says_what_still_runs() {
+        let tasks = |ids: &[&str]| {
+            let tasks: Vec<_> = ids.iter().map(|id| json!({"task_id": id})).collect();
+            json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks})
+                .to_string()
+        };
+        let mut tracker = BackgroundTracker::default();
+        tracker.observe(&assistant(json!([
+            {"type": "tool_use", "name": "Agent", "input": {"prompt": "count"}}
+        ])));
+        tracker.observe(&tasks(&["a"]));
+        assert!(!tracker.on_result());
+        assert!(tracker.idle_deadline().is_some());
+        tracker.observe(&tasks(&[]));
+        assert!(tracker.on_result());
     }
 
     #[test]

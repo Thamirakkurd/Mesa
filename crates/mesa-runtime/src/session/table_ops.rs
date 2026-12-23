@@ -316,6 +316,8 @@ impl Session {
             // tool, so it is not forced for every harness (notably agy).
             read_only: true,
             resume: None,
+            fresh_prompt: None,
+            steer: None,
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
             permission_tx: table_tx,
             chat_session_id: session_id.to_owned(),

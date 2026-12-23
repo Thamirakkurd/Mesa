@@ -77,6 +77,14 @@ pub enum GenEventKind {
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
+    /// This run takes words of the user while it works (see [`crate::harness::Steer`]).
+    Steerable,
+    /// The CLI of this run stays open after its answer, for the next message of the chat.
+    StaysOpen,
+    /// The installed CLI cannot do that: it is started once per message.
+    OnePromptOnly,
+    /// It has read the words with this id. What follows answers them.
+    SteerRead(String),
     /// The CLI itself is running (sent at most once per spawn attempt, bound
     /// to the run's message/section id and generation id). The sole signal
     /// that can authorize a Pilot-capable CLI run to reopen a stopped

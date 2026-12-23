@@ -248,6 +248,9 @@ pub struct QueuedItemSummary {
     pub session_id: String,
     pub text: String,
     pub attachment_count: u32,
+    /// The agent that works now has it already, and reads it after the current step.
+    #[serde(default)]
+    pub handed_over: bool,
 }
 
 /// Non-secret composer chip for one staged attachment.

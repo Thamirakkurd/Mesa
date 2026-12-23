@@ -64,6 +64,8 @@ async fn drive(
         permission_mode: "plan".to_owned(),
         read_only: false,
         resume: None,
+        fresh_prompt: None,
+        steer: None,
         extra_env: vec![(
             "FAKE_TRANSCRIPT".to_owned(),
             transcript.to_string_lossy().into_owned(),

@@ -988,6 +988,22 @@
   white-space: nowrap;
 }
 
+.queue-item.handed {
+  min-height: 58px;
+}
+
+.queue-item .pulse-dot {
+  width: 10px;
+  height: 10px;
+  background: var(--p);
+}
+
+.queue-note {
+  display: block;
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
 .queue-item .btn {
   min-width: 40px;
   min-height: 44px;

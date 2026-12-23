@@ -24,6 +24,7 @@ use super::permissions::{permission_args, PermMode};
 use super::spec::AGY_RESUME_FLAG;
 use super::stream::{
     is_auth_error, is_init_line, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser,
+    Usage,
 };
 use crate::generation::{GenEvent, GenEventKind};
 use crate::pilot::{LaunchProof, PilotService};
@@ -31,11 +32,17 @@ use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 
 const TAIL_LIMIT: usize = 2048;
 
+/// `agy` reports the prompt itself as its first step. Without that, it did not get it.
+const AGY_BEGINS_WITHIN: Duration = Duration::from_secs(25);
+
 /// Prompt sent when a transient failure is retried through `--resume`: the
 /// resumed CLI session already holds the original request.
 const RESUME_PROMPT: &str = "Continue from where you left off and finish the previous request.";
 const ERROR_LIMIT: usize = 600;
-const EXEC_SCRIPT: &str = "unset ANTHROPIC_API_KEY; exec \"$@\"";
+
+/// Mesa has a button for updates. Claude would otherwise look for one, and download it, in
+/// the background of every turn.
+const EXEC_SCRIPT: &str = "export DISABLE_AUTOUPDATER=1; unset ANTHROPIC_API_KEY; exec \"$@\"";
 
 /// `agy` runs without spawning background auto-updaters inside PRoot and reads
 /// its file-backed OAuth token directly instead of probing an absent D-Bus bus.
@@ -106,18 +113,22 @@ enum LaunchKind<'a> {
 /// The gate belongs to one attempt. Dropping it (the attempt ended, failed or
 /// is being retried) invalidates its token, so late evidence can never
 /// authorize a later attempt.
-struct StartGate<'a> {
-    run: &'a HarnessRun,
+struct StartGate {
+    pilot: Option<Arc<PilotService>>,
+    message_id: String,
+    generation_id: u64,
     /// A guest launch that has not produced evidence yet.
     awaiting: bool,
     proof: Option<LaunchProof>,
 }
 
-impl<'a> StartGate<'a> {
+impl StartGate {
     /// A direct launch: nothing to wait for.
-    fn direct(run: &'a HarnessRun) -> Self {
+    fn direct(run: &HarnessRun) -> Self {
         Self {
-            run,
+            pilot: run.pilot.clone(),
+            message_id: run.message_id.clone(),
+            generation_id: run.generation_id,
             awaiting: false,
             proof: None,
         }
@@ -125,16 +136,15 @@ impl<'a> StartGate<'a> {
 
     /// A guest launch. The token exists only for a run the pilot service
     /// accepted for this attempt (explicit, pending, unstopped, uncancelled).
-    fn guest(run: &'a HarnessRun) -> Self {
+    fn guest(run: &HarnessRun) -> Self {
         let proof = run
             .pilot
             .as_ref()
             .and_then(|pilot| pilot.begin_launch_attempt(&run.message_id, run.generation_id));
-        Self {
-            run,
-            awaiting: true,
-            proof,
-        }
+        let mut gate = Self::direct(run);
+        gate.awaiting = true;
+        gate.proof = proof;
+        gate
     }
 
     fn token(&self) -> Option<&str> {
@@ -167,10 +177,10 @@ impl<'a> StartGate<'a> {
     }
 }
 
-impl Drop for StartGate<'_> {
+impl Drop for StartGate {
     fn drop(&mut self) {
-        if let (Some(pilot), Some(proof)) = (self.run.pilot.as_ref(), self.proof.as_ref()) {
-            pilot.end_launch_attempt(&self.run.message_id, self.run.generation_id, proof.nonce());
+        if let (Some(pilot), Some(proof)) = (self.pilot.as_ref(), self.proof.as_ref()) {
+            pilot.end_launch_attempt(&self.message_id, self.generation_id, proof.nonce());
         }
     }
 }
@@ -192,13 +202,16 @@ pub struct HarnessRun {
     /// Orchestrator Read-only safety switch; overrides `permission_mode`.
     pub read_only: bool,
     pub resume: Option<String>,
+    /// The prompt with what was said in this chat so far, for the case that the CLI has lost
+    /// the session in `resume`.
+    pub fresh_prompt: Option<String>,
+    /// What the user says after this prompt. With it, a CLI that can stays open after its
+    /// answer, for as long as the other end exists and [`STAYS_OPEN`].
+    pub steer: Option<UnboundedReceiver<Steer>>,
     /// Extra guest environment (GitHub credentials) for the CLI process.
     pub extra_env: Vec<(String, String)>,
-    /// Interactive-approval plumbing. Set only for Claude runs that are
-    /// not already auto-approved (`PermMode::Auto` = bypass): the run
-    /// sends each pending prompt here and blocks on the reply channel.
-    /// `None` keeps the legacy headless behaviour (stdin closed), which
-    /// non-Claude harnesses require.
+    /// Where a Claude run sends the approvals and questions it waits for. With
+    /// `PermMode::Auto` only questions are left. `None`: nobody can answer.
     pub permission_tx: Option<UnboundedSender<PermissionRequestMsg>>,
     /// Allowlist scope for this run: the owning chat session id. Session
     /// prompts keep `message_id` as the prompt's `session_id` (UI queue
@@ -215,6 +228,147 @@ pub struct HarnessRun {
     /// A guest launch asks it for a per-attempt launch token (see
     /// [`StartGate`]); `None` runs never carry one.
     pub pilot: Option<Arc<PilotService>>,
+}
+
+/// How long a CLI stays open for the next message of its chat. Starting it again takes a
+/// moment, and it is some hundred megabytes of memory.
+const STAYS_OPEN: Duration = Duration::from_secs(5 * 60);
+
+/// One thing the user says to a run after its prompt.
+#[derive(Debug)]
+pub enum Steer {
+    /// More words while it works. Claude reads them after the tool calls that are running.
+    Say { id: String, text: String },
+    /// Take them back, if Claude has not read them yet.
+    Unsay { id: String },
+    /// The next message, after the answer.
+    Turn(Box<NextTurn>),
+}
+
+/// The next message of a chat, for the CLI that has answered the one before it.
+#[derive(Debug)]
+pub struct NextTurn {
+    pub message_id: String,
+    pub generation_id: u64,
+    pub token: CancellationToken,
+    pub prompt: String,
+    /// See [`HarnessRun::fresh_prompt`].
+    pub fresh_prompt: Option<String>,
+}
+
+impl HarnessRun {
+    fn begin(&mut self, next: NextTurn, session: Option<String>) {
+        self.message_id = next.message_id;
+        self.generation_id = next.generation_id;
+        self.token = next.token;
+        self.prompt = next.prompt;
+        self.fresh_prompt = next.fresh_prompt;
+        self.resume = session;
+    }
+}
+
+/// The other end of [`HarnessRun::steer`], with what the CLI has not read yet.
+#[derive(Default)]
+struct Steering {
+    from_user: Option<UnboundedReceiver<Steer>>,
+    unread: Vec<(String, String)>,
+    /// A message that came when the CLI was already on its way out.
+    missed: Option<Box<NextTurn>>,
+}
+
+impl Steering {
+    /// Whether this CLI gets its prompts on stdin, one after the other.
+    fn over_stdin(&self, id: HarnessId) -> bool {
+        match id {
+            HarnessId::Claude => true,
+            HarnessId::Agy => self.from_user.is_some(),
+            HarnessId::Deepseek => false,
+        }
+    }
+
+    /// `None` once nobody can say anything any more.
+    async fn next(&mut self) -> Option<Steer> {
+        match self.from_user.as_mut() {
+            Some(from_user) => {
+                let next = from_user.recv().await;
+                if next.is_none() {
+                    self.from_user = None;
+                }
+                next
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    /// The message that this CLI cannot take any more. Later ones go to a new one.
+    fn missed(&mut self) -> Option<Box<NextTurn>> {
+        for last in [false, true] {
+            if let Some(from_user) = self.from_user.as_mut().filter(|_| self.missed.is_none()) {
+                if last {
+                    from_user.close();
+                }
+                while let Ok(steer) = from_user.try_recv() {
+                    if let Steer::Turn(next) = steer {
+                        self.missed = Some(next);
+                    }
+                }
+            }
+        }
+        self.missed.take()
+    }
+
+    /// Pass one on to the running CLI. Without its stdin, the words stay in the chat's queue.
+    fn apply(&mut self, steer: Steer, stdin: Option<&StdinWriter>) {
+        match steer {
+            Steer::Say { id, text } => {
+                if let Some(writer) = stdin {
+                    writer.send_line(&user_frame(&text, Some(&id)));
+                    self.unread.push((id, text));
+                }
+            }
+            Steer::Turn(next) => self.missed = Some(next),
+            Steer::Unsay { id } => {
+                self.unread.retain(|(unread, _)| *unread != id);
+                write_control(
+                    stdin,
+                    &serde_json::json!({
+                        "type": "control_request",
+                        "request_id": format!("unsay-{id}"),
+                        "request": {"subtype": "cancel_async_message", "message_uuid": id},
+                    }),
+                );
+            }
+        }
+    }
+
+    fn read(&mut self, id: &str) -> bool {
+        let before = self.unread.len();
+        self.unread.retain(|(unread, _)| unread != id);
+        self.unread.len() < before
+    }
+}
+
+/// One prompt as a line for the stdin of a CLI.
+fn prompt_frame(id: HarnessId, text: &str) -> serde_json::Value {
+    match id {
+        HarnessId::Agy => serde_json::json!({
+            "event": "user",
+            "message": {"content": text},
+        }),
+        _ => user_frame(text, None),
+    }
+}
+
+/// One user message as a line for Claude's stdin.
+fn user_frame(text: &str, id: Option<&str>) -> serde_json::Value {
+    let mut frame = serde_json::json!({
+        "type": "user",
+        "message": {"role": "user", "content": text},
+    });
+    if let Some(id) = id {
+        frame["uuid"] = id.into();
+    }
+    frame
 }
 
 /// One pending approval handed from a Claude run to the session actor.
@@ -250,58 +404,23 @@ impl Default for PermissionReply {
     }
 }
 
-/// Claude Code argv. Interactive modes keep stdin open and send the
-/// prompt as a `stream-json` line, so `--permission-prompt-tool stdio`
-/// approvals flow back over the same pipe. `Auto` (`bypassPermissions`),
-/// or any run with no `permission_tx` wired, keeps the legacy `-p` argv
-/// launch so the prompt is never left undelivered to a null stdin.
-pub fn claude_args(
-    prompt: &str,
-    model: &str,
-    mode: &str,
-    read_only: bool,
-    resume: Option<&str>,
-) -> Vec<String> {
-    let interactive =
-        super::permissions::effective_perm_mode(mode, read_only) != Some(PermMode::Auto);
-    claude_args_inner(prompt, model, mode, read_only, resume, interactive)
-}
-
-/// The one condition that decides interactive stdin for a Claude run:
-/// the argv carries no prompt and stdin must be piped — or the legacy
-/// `-p` argv is used and stdin stays closed. Deriving both decisions
-/// from this single predicate makes the null-stdin-with-no-prompt
-/// mismatch impossible: a non-`Auto` run without `permission_tx` is
-/// not interactive, so neither side picks the interactive form.
-fn claude_interactive(run: &HarnessRun) -> bool {
-    run.id == HarnessId::Claude
-        && run.permission_tx.is_some()
-        && super::permissions::effective_perm_mode(&run.permission_mode, run.read_only)
-            != Some(PermMode::Auto)
-}
-
-fn claude_args_inner(
-    prompt: &str,
-    model: &str,
-    mode: &str,
-    read_only: bool,
-    resume: Option<&str>,
-    interactive: bool,
-) -> Vec<String> {
-    let mut args = vec!["claude".to_owned(), "--print".to_owned()];
-    if interactive {
-        args.push("--input-format".to_owned());
-        args.push("stream-json".to_owned());
-        args.push("--permission-prompt-tool".to_owned());
-        args.push("stdio".to_owned());
-    } else {
-        args.push("-p".to_owned());
-        args.push(prompt.to_owned());
-    }
-    args.push("--output-format".to_owned());
-    args.push("stream-json".to_owned());
-    args.push("--verbose".to_owned());
-    args.push("--include-partial-messages".to_owned());
+/// Claude Code argv. The prompt is no part of it: it goes to stdin as a `stream-json` line,
+/// where approvals, answers and [`Steer`] follow, and where it may be of any length.
+pub fn claude_args(model: &str, mode: &str, read_only: bool, resume: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "claude",
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--permission-prompt-tool",
+        "stdio",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     push_model(&mut args, model);
     extend_permission_args(&mut args, HarnessId::Claude, mode, read_only);
     if let Some(id) = resume.filter(|id| !id.trim().is_empty()) {
@@ -312,22 +431,21 @@ fn claude_args_inner(
 }
 
 /// Antigravity argv: verified `agy` 1.5.27 flags only. The prompt stays one
-/// element immediately after `-p`; no Claude-only flag is ever passed.
+/// element immediately after `-p`; without one, `agy` reads prompts from stdin.
 /// `read_only` (the Orchestrator safety switch) overrides `mode`.
 pub fn agy_args(
-    prompt: &str,
+    prompt: Option<&str>,
     model: &str,
     mode: &str,
     read_only: bool,
     resume: Option<&str>,
 ) -> Vec<String> {
-    let mut args = vec![
-        "agy".to_owned(),
-        "-p".to_owned(),
-        prompt.to_owned(),
-        "--output-format".to_owned(),
-        "stream-json".to_owned(),
-    ];
+    let mut args = vec!["agy".to_owned()];
+    match prompt {
+        Some(prompt) => args.extend(["-p".to_owned(), prompt.to_owned()]),
+        None => args.extend(["--input-format", "stream-json"].map(str::to_owned)),
+    }
+    args.extend(["--output-format", "stream-json"].map(str::to_owned));
     push_model(&mut args, model);
     extend_permission_args(&mut args, HarnessId::Agy, mode, read_only);
     if let Some(id) = resume.filter(|id| !id.trim().is_empty()) {
@@ -405,14 +523,45 @@ fn push_effort(args: &mut Vec<String>, effort: Option<&str>) {
 pub async fn run(mut run: HarnessRun) {
     const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
     let mut attempt = 0;
-    let (outcome, stderr) = loop {
-        let (outcome, stderr) = run_once(&run).await;
+    let mut steering = Steering {
+        from_user: run.steer.take(),
+        ..Steering::default()
+    };
+    loop {
+        let (outcome, stderr) = run_once(&mut run, &mut steering).await;
+        if outcome.reported {
+            // It has answered, and is gone now.
+            match steering.missed() {
+                Some(next) => run.begin(*next, outcome.cli_session_id),
+                None => return,
+            }
+            attempt = 0;
+            continue;
+        }
+        if outcome.not_read() {
+            // It ended between two messages. The next one tells a new CLI.
+            run.resume = outcome.cli_session_id;
+            continue;
+        }
+        if steering.over_stdin(HarnessId::Agy) && refuses_stdin(run.id, &outcome, &stderr) {
+            log::warn!("agy takes no prompts on stdin; starting it once per message");
+            emit(&run, GenEventKind::OnePromptOnly);
+            steering.from_user = None;
+            continue;
+        }
+        if run.resume.is_some() && lost_session(&outcome, &stderr) {
+            if let Some(prompt) = run.fresh_prompt.take() {
+                run.resume = None;
+                run.prompt = prompt;
+                continue;
+            }
+        }
         let can_resume = outcome.cli_session_id.is_some();
         let should_retry = attempt < RETRY_DELAYS.len()
             && (!outcome.emitted_text || can_resume)
             && is_transient_harness_failure(&outcome, &stderr);
         if !should_retry {
-            break (outcome, stderr);
+            return finish(&run, outcome, &stderr);
         }
         if let Some(ref session_id) = outcome.cli_session_id {
             run.resume = Some(session_id.clone());
@@ -432,15 +581,14 @@ pub async fn run(mut run: HarnessRun) {
             _ = run.token.cancelled() => {
                 let mut cancelled = outcome;
                 cancelled.cancelled = true;
-                break (cancelled, stderr);
+                return finish(&run, cancelled, &stderr);
             }
             _ = tokio::time::sleep(delay) => {}
         }
-    };
-    finish(&run, outcome, &stderr);
+    }
 }
 
-async fn run_once(run: &HarnessRun) -> (Outcome, String) {
+async fn run_once(run: &mut HarnessRun, steering: &mut Steering) -> (Outcome, String) {
     #[cfg(test)]
     spawn_gate::pause_before_spawn(run).await;
     // A guest launch spawns the outer launcher, not the CLI, so a successful
@@ -460,7 +608,7 @@ async fn run_once(run: &HarnessRun) -> (Outcome, String) {
     } else {
         LaunchKind::Direct
     };
-    let mut child = match spawn_child(run, kind) {
+    let mut child = match spawn_child(run, kind, steering.over_stdin(run.id)) {
         Ok(child) => child,
         Err(err) => {
             return (
@@ -483,7 +631,7 @@ async fn run_once(run: &HarnessRun) -> (Outcome, String) {
     // a stdin write or a slow consumer can never fill the pipe and wedge
     // the CLI (which would in turn never read stdin: a classic deadlock).
     let (lines, stdout_task) = spawn_stdout_reader(stdout);
-    let mut outcome = pump(run, lines, stdin, &mut child, pgid, &mut gate).await;
+    let mut outcome = pump(run, lines, stdin, &mut child, pgid, &mut gate, steering).await;
     // A guest CLI that never produced evidence of starting: remember it so a
     // launch failure (exit 126/127) reads as one.
     outcome.unproven_start = gate.awaiting();
@@ -498,34 +646,30 @@ async fn run_once(run: &HarnessRun) -> (Outcome, String) {
 }
 
 /// Build and spawn the launcher process for one attempt.
-fn spawn_child(run: &HarnessRun, kind: LaunchKind<'_>) -> Result<Child, String> {
-    let mut cmd = command(run, kind)?;
+fn spawn_child(run: &HarnessRun, kind: LaunchKind<'_>, over_stdin: bool) -> Result<Child, String> {
+    let mut cmd = command(run, kind, over_stdin)?;
     cmd.spawn().map_err(|err| err.to_string())
 }
 
-fn command(run: &HarnessRun, kind: LaunchKind<'_>) -> Result<Command, String> {
-    // Explicit Auto (`bypassPermissions`) keeps `IS_SANDBOX=1` exported so
-    // the sandbox guard doesn't refuse bypass mode; interactive modes
-    // never set it (approvals flow over the stdio control channel).
+fn command(run: &HarnessRun, kind: LaunchKind<'_>, over_stdin: bool) -> Result<Command, String> {
+    // Claude refuses `bypassPermissions` to root outside a sandbox.
     let auto_sandbox = run.id == HarnessId::Claude
         && super::permissions::effective_perm_mode(&run.permission_mode, run.read_only)
             == Some(PermMode::Auto);
     let args = match run.id {
         HarnessId::Agy => agy_args(
-            &run.prompt,
+            (!over_stdin).then_some(run.prompt.as_str()),
             &run.model,
             &run.permission_mode,
             run.read_only,
             run.resume.as_deref(),
         ),
         HarnessId::Claude => {
-            let mut args = claude_args_inner(
-                &run.prompt,
+            let mut args = claude_args(
                 &run.model,
                 &run.permission_mode,
                 run.read_only,
                 run.resume.as_deref(),
-                claude_interactive(run),
             );
             push_effort(&mut args, run.effort.as_deref());
             args
@@ -567,7 +711,7 @@ fn command(run: &HarnessRun, kind: LaunchKind<'_>) -> Result<Command, String> {
     cmd.process_group(0);
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .stdin(if claude_interactive(run) {
+        .stdin(if over_stdin {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -626,8 +770,7 @@ struct Outcome {
     error: Option<String>,
     auth: Option<String>,
     cancelled: bool,
-    input: Option<u32>,
-    output: Option<u32>,
+    usage: Usage,
     /// Human-readable wait result, captured even when `reap` stole the status.
     exit: Option<String>,
     /// Last non-JSON stdout lines, bounded to [`TAIL_LIMIT`] bytes.
@@ -640,9 +783,22 @@ struct Outcome {
     marker_exit_code: Option<i32>,
     /// A guest launch that never produced evidence its CLI started.
     unproven_start: bool,
+    /// The session knows that this answer is finished. The CLI stayed open after it.
+    reported: bool,
+    /// The prompt went to a CLI that had answered another one before.
+    went_on: bool,
+    /// Lines that came back since the prompt.
+    lines: usize,
+    /// It never began with the prompt.
+    deaf: bool,
 }
 
 impl Outcome {
+    /// The CLI that was open is gone, and took no notice of the prompt.
+    fn not_read(&self) -> bool {
+        self.went_on && self.lines == 0 && !self.done && !self.cancelled
+    }
+
     fn failed(text: String) -> Self {
         Self {
             error: Some(text),
@@ -652,14 +808,21 @@ impl Outcome {
 }
 
 async fn pump(
-    run: &HarnessRun,
+    run: &mut HarnessRun,
     mut lines: UnboundedReceiver<String>,
     mut stdin: Option<StdinWriter>,
     child: &mut Child,
     pgid: libc::pid_t,
-    gate: &mut StartGate<'_>,
+    gate: &mut StartGate,
+    steering: &mut Steering,
 ) -> Outcome {
-    send_initial_prompt(run, stdin.as_ref());
+    if let Some(writer) = stdin.as_ref() {
+        writer.send_line(&prompt_frame(run.id, &run.prompt));
+        // The attempt before this one ended before it read them.
+        for (id, text) in &steering.unread {
+            writer.send_line(&user_frame(text, Some(id)));
+        }
+    }
     let mut parser: Box<dyn HarnessParser + Send> = match run.id {
         HarnessId::Agy => Box::new(AgyParser::default()),
         HarnessId::Claude => Box::new(ClaudeParser::default()),
@@ -667,9 +830,46 @@ async fn pump(
     };
     let mut outcome = Outcome::default();
     let mut background = BackgroundTracker::default();
+    // Since the answer, the CLI waits for the next message until then.
+    let mut open_until: Option<Instant> = None;
+    // It should have begun by then.
+    let reports_the_prompt = run.id == HarnessId::Agy;
+    let begins = || reports_the_prompt.then(|| Instant::now() + AGY_BEGINS_WITHIN);
+    let mut begins_by = begins().filter(|_| stdin.is_some());
     loop {
-        let idle = background.idle_deadline();
-        match pump_next(run, &mut lines, &mut stdin, child, pgid, idle, gate).await {
+        let idle = open_until
+            .or(begins_by)
+            .or_else(|| background.idle_deadline());
+        let action = pump_next(
+            run, &mut lines, &mut stdin, child, pgid, idle, gate, steering,
+        );
+        let action = action.await;
+        match action {
+            PumpAction::Steer(Some(Steer::Turn(next)))
+                if open_until.is_some() && stdin.is_some() =>
+            {
+                open_until = None;
+                begins_by = begins();
+                let session = outcome.cli_session_id.take();
+                run.begin(*next, session.clone());
+                outcome = Outcome {
+                    cli_session_id: session,
+                    went_on: true,
+                    ..Outcome::default()
+                };
+                // The CLI that runs is the evidence.
+                emit(run, GenEventKind::Started);
+                if let Some(writer) = stdin.as_ref() {
+                    writer.send_line(&prompt_frame(run.id, &run.prompt));
+                }
+            }
+            PumpAction::Steer(Some(steer)) => steering.apply(steer, stdin.as_ref()),
+            PumpAction::Steer(None) => {
+                // Nobody will say anything any more.
+                if open_until.take().is_some() {
+                    drop(stdin.take());
+                }
+            }
             PumpAction::Cancelled => {
                 outcome.cancelled = true;
                 break;
@@ -682,8 +882,15 @@ async fn pump(
                     emit(run, GenEventKind::Started);
                 }
             }
+            PumpAction::Idle if begins_by.is_some() => {
+                outcome.deaf = true;
+                stop(pgid, child).await;
+                break;
+            }
             PumpAction::Idle => {
-                // Outstanding background work went silent for too long.
+                // Nobody came back, or outstanding background work went
+                // silent for too long.
+                open_until = None;
                 background.stop_lingering();
                 drop(stdin.take());
             }
@@ -694,8 +901,21 @@ async fn pump(
                     // output for the parser below.
                     emit(run, GenEventKind::Started);
                 }
+                outcome.lines += 1;
+                if line.contains("\"step_update\"") || line.contains("\"result\"") {
+                    begins_by = None;
+                }
                 background.observe(&line);
-                match pump_line(run, &mut *parser, stdin.as_ref(), &mut outcome, &line).await {
+                let end = pump_line(
+                    run,
+                    &mut *parser,
+                    stdin.as_ref(),
+                    &mut outcome,
+                    steering,
+                    &line,
+                );
+                let end = end.await;
+                match end {
                     LineTerminal::Error => {
                         // Terminal errors always close stdin immediately so Claude
                         // cannot hang waiting for input even with pending tasks.
@@ -706,9 +926,24 @@ async fn pump(
                         // Claude keeps waiting for more input in stream-json mode;
                         // closing stdin lets it exit instead of hanging — but not
                         // while background work will resume the turn and still
-                        // needs stdin for its approvals.
-                        if background.on_result() {
-                            drop(stdin.take());
+                        // needs stdin for its approvals, or while it has words
+                        // of the user left to read.
+                        if background.on_result() && steering.unread.is_empty() {
+                            if steering.from_user.is_some() && stdin.is_some() {
+                                emit_usage(run, std::mem::take(&mut outcome.usage));
+                                emit(run, GenEventKind::StaysOpen);
+                                emit(
+                                    run,
+                                    GenEventKind::Finished {
+                                        status: MessageStatus::Complete,
+                                        error_text: None,
+                                    },
+                                );
+                                outcome.reported = true;
+                                open_until = Some(Instant::now() + STAYS_OPEN);
+                            } else {
+                                drop(stdin.take());
+                            }
                         }
                     }
                     LineTerminal::None => {}
@@ -749,25 +984,15 @@ enum PumpAction {
     Idle,
     /// The attempt's launch token was presented (`true`) or invalidated.
     Acknowledged(bool),
+    Steer(Option<Steer>),
     Line(String),
-}
-
-/// Write the interactive prompt as the first NDJSON line on live stdin;
-/// the pipe stays open for the whole turn (closing it cancels pending
-/// prompts). Flushed now; control replies flush per decision.
-fn send_initial_prompt(run: &HarnessRun, stdin: Option<&StdinWriter>) {
-    if let Some(writer) = stdin {
-        writer.send_line(&serde_json::json!({
-            "type": "user",
-            "message": {"role": "user", "content": run.prompt},
-        }));
-    }
 }
 
 /// Read the next stdout line, racing cost-cancellation and the optional
 /// background-linger deadline; on cancel, close stdin cleanly before
 /// killing the group (the session clears this turn's prompts via
 /// `finalize_gen`).
+#[allow(clippy::too_many_arguments)]
 async fn pump_next(
     run: &HarnessRun,
     lines: &mut UnboundedReceiver<String>,
@@ -775,7 +1000,8 @@ async fn pump_next(
     child: &mut Child,
     pgid: libc::pid_t,
     idle: Option<Instant>,
-    gate: &mut StartGate<'_>,
+    gate: &mut StartGate,
+    steering: &mut Steering,
 ) -> PumpAction {
     let idle_wait = async {
         match idle {
@@ -795,6 +1021,7 @@ async fn pump_next(
             None => PumpAction::Closed,
         },
         acked = gate.acknowledged() => PumpAction::Acknowledged(acked),
+        steer = steering.next() => PumpAction::Steer(steer),
         _ = idle_wait => PumpAction::Idle,
     }
 }
@@ -807,6 +1034,7 @@ async fn pump_line(
     parser: &mut (dyn HarnessParser + Send),
     stdin: Option<&StdinWriter>,
     outcome: &mut Outcome,
+    steering: &mut Steering,
     line: &str,
 ) -> LineTerminal {
     // The wrapper's trailing exit marker is bookkeeping, not CLI output: it
@@ -831,6 +1059,11 @@ async fn pump_line(
     let mut terminal = LineTerminal::None;
     for event in parser.on_line(line) {
         terminal = next_terminal(terminal, &event);
+        if let HarnessEvent::Read(id) = &event {
+            if !steering.read(id) {
+                continue;
+            }
+        }
         apply_event(run, outcome, event);
     }
     terminal
@@ -919,9 +1152,13 @@ fn apply_event(run: &HarnessRun, outcome: &mut Outcome, event: HarnessEvent) {
             outcome.cli_session_id = Some(id.clone());
             emit(run, GenEventKind::CliSession(id));
         }
-        HarnessEvent::Usage { input, output } => {
-            outcome.input = input;
-            outcome.output = output;
+        HarnessEvent::Usage(usage) => outcome.usage = outcome.usage + usage,
+        HarnessEvent::Steerable => emit(run, GenEventKind::Steerable),
+        HarnessEvent::Read(id) => {
+            // What it took until here belongs to the answer before these words.
+            emit_usage(run, std::mem::take(&mut outcome.usage));
+            outcome.done = false;
+            emit(run, GenEventKind::SteerRead(id));
         }
         HarnessEvent::Done => outcome.done = true,
         HarnessEvent::Error(text) => outcome.error = Some(text),
@@ -935,6 +1172,21 @@ fn emit(run: &HarnessRun, kind: GenEventKind) {
         generation_id: run.generation_id,
         kind,
     });
+}
+
+fn emit_usage(run: &HarnessRun, usage: Usage) {
+    if usage == Usage::default() {
+        return;
+    }
+    emit(
+        run,
+        GenEventKind::Usage {
+            input_tokens: Some(usage.input),
+            output_tokens: Some(usage.output),
+            cached_input_tokens: usage.cached,
+            thinking_tokens: usage.thinking,
+        },
+    );
 }
 
 /// Handle one stdout line as a Claude control line. Returns `true` when
@@ -999,7 +1251,7 @@ async fn handle_can_use_tool(run: &HarnessRun, writer: Option<&StdinWriter>, pen
             &decision_frame(
                 &pending,
                 mesa_proto::PermissionDecision::Deny,
-                Some("Denied by user"),
+                Some("Nobody is there to answer. Decide yourself, and say what you chose."),
                 &[],
             ),
         );
@@ -1192,6 +1444,32 @@ fn classify(id: HarnessId, outcome: &Outcome, stderr: &str) -> (MessageStatus, O
         );
     }
     (MessageStatus::Complete, None)
+}
+
+/// Whether the installed `agy` knows nothing of prompts on stdin.
+fn refuses_stdin(id: HarnessId, outcome: &Outcome, stderr: &str) -> bool {
+    let said = [stderr, &outcome.stdout_tail];
+    id == HarnessId::Agy
+        && !outcome.done
+        && !outcome.cancelled
+        && !outcome.emitted_text
+        && (outcome.deaf || said.iter().any(|said| said.contains("input-format")))
+}
+
+/// Whether the CLI no longer knows the session it was asked to go on with: its files were
+/// cleaned up, or the Ubuntu system is a new one. Every later turn would fail the same way.
+fn lost_session(outcome: &Outcome, stderr: &str) -> bool {
+    if outcome.done || outcome.cancelled || outcome.emitted_text {
+        return false;
+    }
+    let error = outcome.error.as_deref().unwrap_or_default();
+    let said = format!("{error}\n{stderr}\n{}", outcome.stdout_tail).to_ascii_lowercase();
+    said.lines().any(|line| {
+        (line.contains("conversation") || line.contains("session"))
+            && ["no conversation found", "not found", "does not exist"]
+                .iter()
+                .any(|missing| line.contains(missing))
+    })
 }
 
 /// Whether a failed CLI run looks like a transient network drop that
@@ -1487,17 +1765,7 @@ pub(crate) mod fake_guest {
 
 fn finish(run: &HarnessRun, outcome: Outcome, stderr: &str) {
     let (status, error_text) = classify(run.id, &outcome, stderr);
-    if status == MessageStatus::Complete && (outcome.input.is_some() || outcome.output.is_some()) {
-        emit(
-            run,
-            GenEventKind::Usage {
-                input_tokens: outcome.input,
-                output_tokens: outcome.output,
-                cached_input_tokens: 0,
-                thinking_tokens: 0,
-            },
-        );
-    }
+    emit_usage(run, outcome.usage);
     emit(run, GenEventKind::Finished { status, error_text });
 }
 

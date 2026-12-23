@@ -975,6 +975,8 @@ impl Session {
             permission_mode: stage_permission_mode,
             read_only: context.read_only,
             resume: None,
+            fresh_prompt: None,
+            steer: None,
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
             permission_tx: stage_tx,
             chat_session_id: context.session_id.clone(),
