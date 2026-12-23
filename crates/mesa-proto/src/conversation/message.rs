@@ -121,6 +121,10 @@ pub struct ChatMessage {
     /// decoded from `messages.tool_trace`. Empty for legacy or toolless turns.
     #[serde(default)]
     pub thinking_steps: Vec<ThinkingStep>,
+    /// Byte offsets into `content` where the calls of `tool_trace` began, so that they
+    /// stand between the same words when the chat is opened again. Empty: not known.
+    #[serde(default)]
+    pub tool_places: Vec<u32>,
     /// Prompt-cache read tokens for this turn (subset of `input_tokens`
     /// for OpenAI/Gemini; Anthropic totals include the cache reads).
     #[serde(default)]

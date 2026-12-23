@@ -51,7 +51,7 @@ use std::sync::Arc;
 
 use mesa_proto::{
     AppearanceMode, CiRun, DaemonBody, DevToolInfo, FastUbuntu, GitHubDeviceFlow, GitHubRepo,
-    GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult,
+    GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, PlanLimit,
     QueuedItemSummary, QuotaSettings, RootfsProgress, SectionedRunSummary, SectionedSettings,
     ShizukuStatus, StorageReport, ThinkingLevel, TurnCheckpointSummary, UpdateStatus,
     SHELL_STREAM_ID,
@@ -583,6 +583,11 @@ pub(crate) enum AuxEvent {
     HarnessModelsDiscovered {
         id: HarnessId,
         models: Vec<HarnessModelEntry>,
+    },
+    /// What a CLI answered when it was asked how much of the plan is used.
+    HarnessPlan {
+        id: HarnessId,
+        answer: Result<Vec<PlanLimit>, String>,
     },
     /// Registry probe result behind the harness Update badge.
     HarnessUpdateAvailable {

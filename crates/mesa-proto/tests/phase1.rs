@@ -68,6 +68,7 @@ fn sample_message(id: &str, role: MessageRole) -> ChatMessage {
         attachment_names: Vec::new(),
         tool_trace: Vec::new(),
         thinking_steps: Vec::new(),
+        tool_places: Vec::new(),
         cached_input_tokens: 0,
         thinking_tokens: 0,
         vision_images: 0,
@@ -166,6 +167,7 @@ fn sample_harnesses() -> Vec<HarnessInfo> {
         login_url: String::new(),
         discovered_models: Vec::new(),
         update_available: true,
+        plan: mesa_proto::PlanUsage::default(),
     }]
 }
 
@@ -1033,6 +1035,7 @@ fn flatten_tool_trace_with_thinking_interleaves_and_places_trailing_thought() {
                 id: "c1".to_owned(),
                 name: "read_file".to_owned(),
                 arguments: "{}".to_owned(),
+                at: None,
             }],
             results: vec![ToolTraceResult {
                 id: "c1".to_owned(),

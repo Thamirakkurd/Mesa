@@ -276,6 +276,7 @@ impl Session {
             | AuxEvent::HarnessInstallFinished { .. }
             | AuxEvent::HarnessLoginFinished { .. }
             | AuxEvent::HarnessModelsDiscovered { .. }
+            | AuxEvent::HarnessPlan { .. }
             | AuxEvent::HarnessUpdateAvailable { .. }) => {
                 self.on_harness_aux(event).await;
             }

@@ -103,6 +103,7 @@ fn stream_deltas_live_outside_app_model_until_finished_merges() {
         attachment_names: Vec::new(),
         tool_trace: Vec::new(),
         thinking_steps: Vec::new(),
+        tool_places: Vec::new(),
         cached_input_tokens: 0,
         thinking_tokens: 0,
         vision_images: 0,
@@ -595,6 +596,7 @@ fn usage_footer_and_formatting() {
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
             thinking_steps: Vec::new(),
+            tool_places: Vec::new(),
             cached_input_tokens: 800,
             thinking_tokens: 0,
             vision_images: 0,
@@ -607,29 +609,92 @@ fn usage_footer_and_formatting() {
     assert_eq!(super::compact_tokens(1200), "1.2k");
     assert_eq!(super::compact_tokens(3_400_000), "3.4M");
     assert_eq!(
-        super::usage_footer_text(&msg()).as_deref(),
+        super::usage_footer_text(&msg(), None, 0).as_deref(),
         Some("1.2k in · 800 cached · 340 out · $0.0042")
     );
     let mut sub = msg();
     sub.usage_billing = "subscription".to_owned();
     sub.usage_cost_micro_usd = 0;
     assert_eq!(
-        super::usage_footer_text(&sub).as_deref(),
+        super::usage_footer_text(&sub, None, 0).as_deref(),
         Some("1.2k in · 800 cached · 340 out · $0.00 (Subscription)")
+    );
+    let limit = |key: &str, percent, resets_at_ms| mesa_proto::PlanLimit {
+        key: key.to_owned(),
+        percent,
+        resets_at_ms,
+    };
+    let plan = mesa_proto::PlanUsage {
+        limits: vec![
+            limit("five_hour", 42, 100),
+            limit("seven_day", 13, 900),
+            limit("seven_day_opus", 7, 0),
+        ],
+        ..mesa_proto::PlanUsage::default()
+    };
+    // The 5 hours are over at 500: they start again with nothing used.
+    assert_eq!(
+        super::usage_footer_text(&sub, Some(&plan), 500).as_deref(),
+        Some("1.2k in · 800 cached · 340 out\n5 hours 0% · Week 13%")
     );
     let mut bare = msg();
     bare.input_tokens = None;
     bare.output_tokens = None;
     bare.usage_billing = String::new();
-    assert_eq!(super::usage_footer_text(&bare), None);
+    assert_eq!(super::usage_footer_text(&bare, None, 0), None);
     let mut free = msg();
     free.input_tokens = None;
     free.output_tokens = None;
     free.usage_billing = "free".to_owned();
     assert_eq!(
-        super::usage_footer_text(&free).as_deref(),
+        super::usage_footer_text(&free, None, 0).as_deref(),
         Some("$0.00 (Free)")
     );
+}
+
+#[test]
+fn an_opened_chat_has_its_steps_between_the_same_words() {
+    let call = |id: &str| mesa_proto::ToolCallDelta {
+        id: id.to_owned(),
+        name: "Bash".to_owned(),
+        arguments: String::new(),
+        result: Some("ok".to_owned()),
+        failed: false,
+    };
+    let mut msg = mesa_proto::ChatMessage {
+        id: "m1".to_owned(),
+        session_id: "s1".to_owned(),
+        role: mesa_proto::MessageRole::Assistant,
+        content: "First.\n\nThen this.\n\nThe end.".to_owned(),
+        thinking: String::new(),
+        status: mesa_proto::MessageStatus::Complete,
+        error_text: None,
+        input_tokens: None,
+        output_tokens: None,
+        created_at_ms: 1,
+        attachment_names: Vec::new(),
+        tool_trace: vec![call("a"), call("b"), call("c")],
+        thinking_steps: Vec::new(),
+        tool_places: vec![0, 8, 8],
+        cached_input_tokens: 0,
+        thinking_tokens: 0,
+        vision_images: 0,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
+    };
+    let view = super::message_view(msg.clone());
+    let marks: Vec<_> = view
+        .tool_marks
+        .iter()
+        .map(|(at, id)| (*at, id.as_str()))
+        .collect();
+    assert_eq!(marks, [(0, "a"), (1, "b"), (1, "c")]);
+    assert_eq!(view.doc.completed_len(), 3);
+    // An answer from before the places were kept, and one that lost its text.
+    msg.tool_places.clear();
+    assert!(super::message_view(msg.clone()).tool_marks.is_empty());
+    msg.tool_places = vec![900, 900, 900];
+    assert_eq!(super::message_view(msg).tool_marks.len(), 3);
 }
 
 #[test]

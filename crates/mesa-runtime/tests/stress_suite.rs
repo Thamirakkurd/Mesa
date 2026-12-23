@@ -406,6 +406,7 @@ fn seed_message(
         attachment_names: Vec::new(),
         tool_trace: Vec::new(),
         thinking_steps: Vec::new(),
+        tool_places: Vec::new(),
         cached_input_tokens: 0,
         thinking_tokens: 0,
         vision_images: 0,
@@ -1050,6 +1051,7 @@ fn anthropic_cancelled_tool_history_placeholder_via_daemon() {
                         id: "c1".to_owned(),
                         name: "read_file".to_owned(),
                         arguments: r#"{"path":"a.txt"}"#.to_owned(),
+                        at: None,
                     }],
                     results: vec![mesa_proto::ToolTraceResult {
                         id: "c1".to_owned(),

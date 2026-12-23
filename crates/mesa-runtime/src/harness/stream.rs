@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use mesa_proto::{HarnessId, ToolCallDelta};
+use mesa_proto::{HarnessId, PlanLimit, ToolCallDelta};
 use serde_json::Value;
 
 /// Whether `line` is the structured initialization record the running CLI
@@ -49,6 +49,8 @@ pub enum HarnessEvent {
     Activity(String),
     SessionId(String),
     Usage(Usage),
+    /// How much of the subscription is used.
+    Plan(Vec<PlanLimit>),
     /// The CLI takes more words while it works, and says when it has read them.
     Steerable,
     /// It has read the words with this id.
@@ -256,6 +258,11 @@ impl HarnessParser for ClaudeParser {
             "assistant" => self.claude_assistant_blocks(&value),
             "user" => self.claude_user_blocks(&value),
             "result" => result_event(&value),
+            "rate_limit_event" => {
+                let limits = super::plan::from_event(&value);
+                let some = (!limits.is_empty()).then_some(HarnessEvent::Plan(limits));
+                some.into_iter().collect()
+            }
             _ => Vec::new(),
         }
     }

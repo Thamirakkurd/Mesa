@@ -1005,6 +1005,7 @@ fn overlay_live_gen(message: &mut ChatMessage, gen: &LiveGen) {
     }
     let (flattened, thinking_steps) = mesa_proto::flatten_tool_trace_with_thinking(&iterations);
     if !flattened.is_empty() {
+        message.tool_places = mesa_proto::tool_places(&iterations);
         message.tool_trace = flattened;
     }
     if !thinking_steps.is_empty() {
@@ -1081,6 +1082,7 @@ mod tests {
                     id: "c1".to_owned(),
                     name: "read_file".to_owned(),
                     arguments: "{}".to_owned(),
+                    at: None,
                 }],
                 results: vec![ToolTraceResult {
                     id: "c1".to_owned(),
@@ -1096,6 +1098,7 @@ mod tests {
                     id: "c2".to_owned(),
                     name: "grep_search".to_owned(),
                     arguments: "{}".to_owned(),
+                    at: None,
                 }],
                 results: Vec::new(),
             }),
@@ -1125,6 +1128,7 @@ mod tests {
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
             thinking_steps: Vec::new(),
+            tool_places: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,

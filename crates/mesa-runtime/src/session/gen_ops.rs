@@ -271,6 +271,7 @@ impl Session {
                 .collect(),
             tool_trace: Vec::new(),
             thinking_steps: Vec::new(),
+            tool_places: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,
@@ -292,6 +293,7 @@ impl Session {
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
             thinking_steps: Vec::new(),
+            tool_places: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,
@@ -597,6 +599,9 @@ impl Session {
         let message_id = self.message_of(run_id.clone(), generation_id);
         let mut cli_session = None;
         let mut tool_call_event = false;
+        if let GenEventKind::Plan(limits) = kind {
+            return self.keep_plan(HarnessId::Claude, limits, false).await;
+        }
         let mut cli_started = false;
         let mut read = None;
         let mut ready = false;
@@ -653,6 +658,8 @@ impl Session {
                     cli_started = true;
                     None
                 }
+                // Handled above: it belongs to no answer.
+                GenEventKind::Plan(_) => None,
                 GenEventKind::Steerable => {
                     gen.steerable = true;
                     ready = true;
@@ -1512,13 +1519,17 @@ fn record_trace_tool_call(gen: &mut LiveGen, delta: &ToolCallDelta) {
         calls: Vec::new(),
         results: Vec::new(),
     });
-    let call = ToolTraceCall {
+    let mut call = ToolTraceCall {
         id: delta.id.clone(),
         name: delta.name.clone(),
         arguments: delta.arguments.clone(),
+        at: u32::try_from(gen.content.len()).ok(),
     };
     match iteration.calls.iter_mut().find(|c| c.id == call.id) {
-        Some(existing) => *existing = call,
+        Some(existing) => {
+            call.at = existing.at;
+            *existing = call;
+        }
         None => iteration.calls.push(call),
     }
     if let Some(content) = &delta.result {

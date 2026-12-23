@@ -30,6 +30,9 @@ pub struct ToolTraceCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
+    /// How many bytes of the answer were there when it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u32>,
 }
 
 /// One tool result inside a persisted trace iteration. `content` is bounded
@@ -113,6 +116,17 @@ pub fn flatten_tool_trace_with_thinking(
         }
     }
     (deltas, steps)
+}
+
+/// Where in the answer each call of [`flatten_tool_trace_with_thinking`] began.
+/// Empty for an answer that was saved before this was kept.
+pub fn tool_places(iterations: &[ToolTraceIteration]) -> Vec<u32> {
+    let calls = iterations.iter().flat_map(|one| &one.calls);
+    let places: Option<Vec<u32>> = calls.map(|call| call.at).collect();
+    let strays = iterations
+        .iter()
+        .any(|one| one.results.len() > one.calls.len());
+    places.filter(|_| !strays).unwrap_or_default()
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.
