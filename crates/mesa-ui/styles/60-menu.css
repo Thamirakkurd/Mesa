@@ -166,7 +166,7 @@
   margin: 0 -14px;
   padding: 0 14px 6px;
   overflow: auto hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
   scroll-snap-type: x proximity;
   scroll-padding: 14px;
   scrollbar-width: none;

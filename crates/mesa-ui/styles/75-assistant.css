@@ -264,7 +264,7 @@
 .assistant-transcript.compact {
   max-height: 220px;
   overflow: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
 }
 
 .assistant-msg {

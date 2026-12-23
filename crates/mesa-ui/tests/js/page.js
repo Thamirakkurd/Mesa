@@ -74,4 +74,4 @@ async function inChrome({ body, scripts, before = '' }, check) {
   }
 }
 
-module.exports = { inChrome, script };
+module.exports = { css, inChrome, script };
