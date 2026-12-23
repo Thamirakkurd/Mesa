@@ -61,6 +61,7 @@ use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
+use crate::assistant::voice::MicSound;
 use crate::attachments::StagedAttachment;
 use crate::chat::ChatFlood;
 use crate::config::{
@@ -118,10 +119,6 @@ pub enum SessionCmd {
     /// Notification/overlay action (`stop` / `back_to_mesa`) from the host.
     PilotAction {
         action: String,
-    },
-    /// Microphone audio from the host audio shim (16 kHz PCM16).
-    AssistantAudioIn {
-        pcm: Vec<u8>,
     },
     /// One screen frame from MediaProjection.
     AssistantFrame {
@@ -248,7 +245,7 @@ pub struct Session {
     /// Receiver half taken once by `run`.
     assistant_worker_rx: Option<mpsc::Receiver<crate::assistant::AssistantWorkerEvent>>,
     /// Bounded microphone PCM receiver separated from priority `cmd_rx`.
-    assistant_audio_rx: Option<mpsc::Receiver<(u64, Vec<u8>)>>,
+    assistant_audio_rx: Option<mpsc::Receiver<MicSound>>,
     /// Latest-frame-wins slot for MediaProjection screenshots.
     assistant_frame_slot: Option<Arc<crate::daemon::LatestFrameSlot>>,
     /// Backend/provider/model labels of the last Assistant start, for the
@@ -1014,7 +1011,7 @@ impl Session {
     /// Attach the bounded Assistant media channels owned by the daemon.
     pub fn set_assistant_media_channels(
         &mut self,
-        audio_rx: mpsc::Receiver<(u64, Vec<u8>)>,
+        audio_rx: mpsc::Receiver<MicSound>,
         frame_slot: Arc<crate::daemon::LatestFrameSlot>,
     ) {
         self.assistant_audio_rx = Some(audio_rx);
@@ -1097,9 +1094,6 @@ impl Session {
                     Some(SessionCmd::PilotAction { action }) => {
                         self.on_pilot_action(action).await;
                     }
-                    Some(SessionCmd::AssistantAudioIn { pcm }) => {
-                        self.on_assistant_audio(pcm).await;
-                    }
                     Some(SessionCmd::AssistantFrame { jpeg, width, height }) => {
                         self.on_assistant_frame(jpeg, width, height).await;
                     }
@@ -1146,16 +1140,17 @@ impl Session {
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
                 Some(ev) = assistant_worker_rx.recv() => self.on_assistant_worker_event(ev).await,
-                Some((run_id, pcm)) = async {
+                Some(sound) = async {
                     match assistant_audio_rx.as_mut() {
                         Some(rx) => rx.recv().await,
                         None => std::future::pending().await,
                     }
                 } => {
+                    let run_id = sound.run_id;
                     if self.is_dictation(run_id) {
-                        self.hear_dictation(pcm);
+                        self.hear_dictation(sound.pcm);
                     } else if run_id == self.assistant.active_run_id() && run_id != 0 {
-                        self.on_assistant_audio(pcm).await;
+                        self.on_assistant_audio(sound).await;
                     }
                 },
                 () = async {

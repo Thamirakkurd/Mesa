@@ -104,12 +104,13 @@ object MesaNative {
     external fun nativeDeviceSelfTestResult(kind: String, ok: Boolean, detail: String)
 
     /**
-     * Stream one microphone chunk (16 kHz PCM16 mono) to the assistant.
+     * Stream one microphone chunk (16 kHz PCM16 mono) to the assistant. By then the speaker has
+     * played [spokenMs] of the assistant's voice, which the microphone may hear too.
      * Returns false when the assistant is not running, so the shim can stop
      * capturing instead of holding the microphone.
      */
     @JvmStatic
-    external fun nativeAssistantAudioIn(pcm: ByteArray): Boolean
+    external fun nativeAssistantAudioIn(pcm: ByteArray, spokenMs: Int): Boolean
 
     /**
      * Hand one MediaProjection JPEG frame to the assistant. Returns false

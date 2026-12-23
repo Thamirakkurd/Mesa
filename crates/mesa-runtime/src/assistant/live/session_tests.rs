@@ -130,7 +130,7 @@ async fn start(task: Option<&str>) -> (TcpListener, Arc<Host>, LiveSession) {
 #[tokio::test]
 async fn nothing_said_before_the_connection_is_ready_gets_lost() {
     let (listener, host, session) = start(Some("open maps")).await;
-    session.hear(vec![1, 0, 2, 0]);
+    session.hear(vec![1, 0, 2, 0], 0);
     let mut server = accept(&listener).await;
     assert_eq!(next(&mut server).await["event_type"], "interaction.create");
     say(
@@ -188,7 +188,7 @@ async fn the_phone_works_while_the_conversation_goes_on() {
     .await;
     host.until(|update| *update == LiveUpdate::Working).await;
     // Sound flows in both directions during the step.
-    session.hear(vec![3, 0]);
+    session.hear(vec![3, 0], 0);
     assert_eq!(next(&mut server).await["event_type"], "input.audio.append");
     say(
         &mut server,
@@ -243,4 +243,30 @@ async fn a_refused_key_ends_at_the_first_connection() {
     say(&mut server, json!({"event_type": "error", "error": error})).await;
     let ended = LiveUpdate::Ended(Some("Gemini: API key not valid.".to_owned()));
     host.until(|update| *update == ended).await;
+}
+
+#[tokio::test]
+async fn the_service_does_not_hear_itself() {
+    let (listener, host, session) = start(None).await;
+    let mut server = accept(&listener).await;
+    next(&mut server).await;
+    let created = json!({"event_type": "interaction.created", "interaction_id": "i"});
+    say(&mut server, created).await;
+    host.until(|update| *update == LiveUpdate::Connected).await;
+    // One second of its voice, which then comes back through the microphone.
+    let voice = [0, 32].repeat(24_000);
+    let answer = json!({"event_type": "output.audio.append", "data": audio::encode(&voice)});
+    say(&mut server, answer).await;
+    while host.played.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    for piece in 0..20 {
+        session.hear([0, 8].repeat(320), piece * 20);
+    }
+    // The first piece may come before the speaker has begun.
+    next(&mut server).await;
+    for _ in 1..20 {
+        let sound = next(&mut server).await;
+        assert_eq!(sound["data"], audio::encode(&[0; 640]));
+    }
 }
