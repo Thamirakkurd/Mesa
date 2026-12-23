@@ -1174,7 +1174,7 @@ index 3afb9ac..db96ead 100644
      __NR_execve,
      __NR_execveat,
 diff --git a/src/trap.c b/src/trap.c
-index f37ca4a..1425694 100644
+index f37ca4a..6000c14 100644
 --- a/src/trap.c
 +++ b/src/trap.c
 @@ -162,6 +162,7 @@ static bool is_plain_leaf_name(const char *s) {
@@ -1267,7 +1267,18 @@ index f37ca4a..1425694 100644
      if (r < 0) {
          struct vr_stat st;
          if ((r == -EACCES || r == -ENOENT) && vr_proc_stat_intercept(guest_canon, &st)) {
-@@ -406,7 +425,13 @@ static long handle_readlinkat(int dfd, const char *gpath, char *buf, size_t bufs
+@@ -398,15 +417,22 @@ static long handle_readlinkat(int dfd, const char *gpath, char *buf, size_t bufs
+     }
+     raw_target[rl] = '\0';
+ 
+-    /* Emulated .l2s hardlinks are regular files to the guest, NOT symlinks! */
+-    if (g_cfg.enable_l2s && vr_is_l2s_target(raw_target)) {
++    /* Emulated .l2s hardlinks are regular files to the guest, NOT symlinks! (The name of
++     * an open file may be a part of a chain: see below.) */
++    if (g_cfg.enable_l2s && vr_is_l2s_target(raw_target) && !vr_is_open_file_link(host_path)) {
+         vr_arena_release(ar);
+         return -EINVAL;
+     }
  
      /* Detranslate host rootfs prefix on /proc/<pid>/fd/<N> magic symlinks */
      if (vr_strncmp(guest_canon, "/proc/", 6) == 0) {
@@ -1282,7 +1293,22 @@ index f37ca4a..1425694 100644
          size_t dlen = vr_strlen(detrans);
          if (dlen > bufsz)
              dlen = bufsz;
-@@ -1026,11 +1051,18 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+@@ -939,8 +965,13 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+     char *gcanon  = ar->buf[2];
+     char *aux     = ar->buf[3];
+     char *gcanon2 = ar->buf[4];
+-    long ret = -ENOSYS;
++    long ret;
+     int rc;
++    int looks = 0;
++
++again:
++    ret = -ENOSYS;
++    host1[0] = '\0';
+ 
+     #define OUT(v) do { ret = (v); goto out; } while (0)
+ 
+@@ -1026,11 +1057,18 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
          if (vr_guest_is_readonly(gcanon)) OUT(-EROFS);
          bool is_dir = ((int)a2 & AT_REMOVEDIR) != 0;
          aux[0] = '\0';
@@ -1302,7 +1328,7 @@ index f37ca4a..1425694 100644
          if (r == 0) {
              if (is_dir)
                  vr_dircache_invalidate_all();
-@@ -1112,9 +1144,10 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+@@ -1112,9 +1150,10 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
          if (rc < 0) OUT(rc);
          if (vr_guest_is_readonly(gcanon)) OUT(-EROFS);
          struct vr_stat st;
@@ -1315,7 +1341,7 @@ index f37ca4a..1425694 100644
          if ((r == -EPERM || r == -EACCES) && g_cfg.id_mode != VR_ID_NONE) {
              struct vr_cred cr = vr_get_current_cred();
              if (cr.euid == 0 || cr.caps_effective)
-@@ -1171,7 +1204,7 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+@@ -1171,7 +1210,7 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
                  }
              }
          }
@@ -1324,7 +1350,17 @@ index f37ca4a..1425694 100644
      }
  
      case __NR_truncate:
-@@ -1278,6 +1311,9 @@ static long dispatch_syscall(int nr, long a0, long a1, long a2, long a3, long a4
+@@ -1246,6 +1285,9 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+ 
+ out:
+     #undef OUT
++    /* Another program gave the linked file its next name in the meantime. */
++    if (ret == -ENOENT && looks++ < 4 && vr_l2s_settle(host1))
++        goto again;
+     vr_arena_release(ar);
+     return ret;
+ }
+@@ -1278,6 +1320,9 @@ static long dispatch_syscall(int nr, long a0, long a1, long a2, long a3, long a4
      case __NR_readlinkat:
          return handle_readlinkat((int)a0, (const char *)a1, (char *)a2, (size_t)a3);
  

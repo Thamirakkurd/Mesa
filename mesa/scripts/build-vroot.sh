@@ -29,6 +29,8 @@ git checkout -q FETCH_HEAD
 [[ "$(git rev-parse HEAD)" == "$VROOT_COMMIT" ]]
 git apply --whitespace=nowarn "$root/native/vroot/mesa.patch"
 
+# Its Makefile would take these from the environment.
+unset BUILD DIR
 make -j"$(nproc)" CC="$(tool clang) --target=aarch64-linux-gnu" CFLAGS="-O2"
 make check-static CC="$(tool clang) --target=aarch64-linux-gnu" \
     OBJDUMP="$(tool llvm-objdump)" READELF="$(tool llvm-readelf)"

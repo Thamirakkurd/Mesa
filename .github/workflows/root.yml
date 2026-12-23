@@ -4,7 +4,7 @@ permissions: { contents: read }
 concurrency: { group: root-lab, cancel-in-progress: true }
 jobs:
   run:
-    strategy: { fail-fast: false, matrix: { what: [check, npm] } }
+    strategy: { fail-fast: false, matrix: { what: [check, npm, fresh, same] } }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:

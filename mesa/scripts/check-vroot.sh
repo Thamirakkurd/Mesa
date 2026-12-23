@@ -18,7 +18,6 @@ trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 sudo apt-get update -qq
 sudo apt-get install -y -qq libtalloc-dev clang lld llvm >/dev/null
 bash "$root/scripts/build-vroot.sh" "$work/bin"
-mkdir -p "$work/plain" && git clone -q https://github.com/qwerty123yucy/vroot "$work/p" && make -s -C "$work/p" CC=clang && cp "$work/p/build/vroot" "$work/plain/"
 
 curl -fsSL --retry 3 "https://github.com/termux/proot/archive/$PROOT_COMMIT.tar.gz" | tar -xz -C "$work"
 proot="$work/proot-$PROOT_COMMIT/src"
@@ -28,6 +27,7 @@ CFLAGS="-O2 -DARG_MAX=131072" make -C "$proot" -j"$(nproc)" HAS_LOADER_32BIT= >"
 
 # The programs come from this computer, everything else is the guest's own.
 guest="$work/rootfs"
+# The runner hands down open files that are none of the guest's business.
 for fd in /proc/$$/fd/*; do
     fd="${fd##*/}"
     [ "$fd" -lt 3 ] || [ "$fd" = 255 ] || eval "exec $fd>&-"
@@ -64,7 +64,6 @@ part() {
     echo "== nothing is left of the links"
     find "$guest/.l2s" "$guest/work" -mindepth 1 | tee "$work/left"
     [ ! -s "$work/left" ] || echo "  FAILED"
-    part "stopping, with PRoot as Mesa does it today" python3 "$root/native/vroot/host.py" "${with_proot[@]}"
     part "stopping, with vroot" python3 "$root/native/vroot/host.py" "${with_vroot[@]}"
 
     # vroot's own test, as an ordinary user and with links switched on.
@@ -76,12 +75,6 @@ exit 42' >"$guest/test/shebang_test.sh"
     ln -s "$termux/.l2s.reloc0001.0003" "$guest/.l2s/.l2s.reloc0001"
     ln -s "$termux/.l2s.reloc0001" "$guest/test/relocated_proot_hl"
     gcc -O2 -pthread "$work/bin/guest_torture.c" -o "$guest/test/guest_torture"
-    # The runner hands down files that are none of the guest's business.
-    part "open files" "${with_vroot[@]}" /bin/bash -c 'ls -l /proc/self/fd'
-    if [ -x "$work/plain/vroot" ]; then
-        part "vroot's own test, vroot as it comes" env -i "${home[@]}" VROOT_FORCE_L2S=1 "$work/plain/vroot" \
-            -r "$guest" -0 -l -b /usr:/usr:ro -w / /test/guest_torture
-    fi
     part "vroot's own test" env -i "${home[@]}" VROOT_FORCE_L2S=1 "$work/bin/libvroot.so" \
         -r "$guest" -0 -l -b /usr:/usr:ro -w / /test/guest_torture
 } | tee "$out/report.txt"

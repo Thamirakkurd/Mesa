@@ -1,5 +1,6 @@
 """Runs inside the guest: what Mesa needs from the layer under Ubuntu."""
 import os, shutil, stat, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 
 W = "/work"
 
@@ -169,6 +170,9 @@ def race():
                     os.link(shared, mine)
                     assert len(get(shared)) == 100 and len(get(mine)) == 100
                     assert os.stat(shared).st_size == 100
+                    os.chmod(mine, 0o644)
+                    os.utime(shared, (rounds, rounds))
+                    assert os.access(shared, os.R_OK)
                     os.remove(mine)
                     rounds += 1
                 os.write(1, f"  {rounds} rounds\n".encode())
@@ -178,6 +182,16 @@ def race():
                 os._exit(1)
         children.append(pid)
     assert all(os.waitpid(pid, 0)[1] == 0 for pid in children), "one of the programs failed"
+    # npm does this: a file moves by a second name, and both names are changed at once.
+    with ThreadPoolExecutor(2) as both:
+        for number in range(3000):
+            source, target = f"{W}/r/source{number}", f"{W}/r/target{number}"
+            put(source, "x")
+            os.link(source, target)
+            done = both.submit(os.unlink, source), both.submit(os.chmod, target, 0o444)
+            for one in done:
+                one.result()
+            os.unlink(target)
     same([shared], "s" * 100, 1)
     listing(f"{W}/r", ["shared"])
     shutil.rmtree(f"{W}/r")
