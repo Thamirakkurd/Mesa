@@ -7,6 +7,7 @@
 use mesa_proto::live_title;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use super::links::Links;
 use crate::ui::files::code_view::{tok_class, tokenize, TokKind};
 
 /// Wrap a fenced block with a language label and a one-tap copy button. What a browser can
@@ -36,7 +37,7 @@ fn live_block_html(title: &str, body: &str) -> String {
 }
 
 /// Escape every character that could break out of an HTML text/attribute node.
-fn escape_html(input: &str) -> String {
+pub(super) fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
@@ -104,7 +105,7 @@ fn render_markdown(src: &str) -> String {
     options.insert(Options::ENABLE_TASKLISTS);
     let mut events: Vec<Event> = Vec::new();
     let mut code: Option<(String, String)> = None;
-    let mut link_depth: u32 = 0;
+    let mut links = Links::default();
     for event in Parser::new_ext(src, options) {
         let event = match event {
             Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
@@ -141,38 +142,15 @@ fn render_markdown(src: &str) -> String {
             Event::End(TagEnd::Table) => {
                 events.push(event);
                 events.push(Event::Html("</div>".into()));
+                links.below(&mut events);
             }
-            Event::Start(Tag::Image {
-                link_type,
-                dest_url,
-                title,
-                id,
-            }) => {
-                link_depth += 1;
-                events.push(Event::Start(Tag::Link {
-                    link_type,
-                    dest_url,
-                    title,
-                    id,
-                }));
-            }
-            Event::End(TagEnd::Image) => {
-                link_depth = link_depth.saturating_sub(1);
-                events.push(Event::End(TagEnd::Link));
-            }
-            Event::Start(Tag::Link { .. }) => {
-                link_depth += 1;
-                events.push(event);
-            }
-            Event::End(TagEnd::Link) => {
-                link_depth = link_depth.saturating_sub(1);
-                events.push(event);
-            }
-            Event::Text(text) if link_depth == 0 => match autolink(&text) {
-                Some(html) => events.push(Event::Html(html.into())),
-                None => events.push(Event::Text(text)),
+            event => match links.turn(event, &mut events) {
+                Some(Event::Text(text)) if !links.is_open() => match autolink(&text) {
+                    Some(html) => events.push(Event::Html(html.into())),
+                    None => events.push(Event::Text(text)),
+                },
+                event => events.extend(event),
             },
-            other => events.push(other),
         }
     }
     let mut html = String::new();
@@ -527,6 +505,50 @@ mod tests {
         let html = &doc.completed[0].html;
         assert!(html.contains("<a href="));
         assert!(!html.contains("<img"));
+    }
+
+    fn html_of(answer: &str) -> String {
+        let mut doc = StreamingDoc::default();
+        doc.push(answer);
+        doc.finish();
+        doc.completed.iter().map(|one| one.html.as_str()).collect()
+    }
+
+    #[test]
+    fn a_picture_of_the_phone_shows_once_and_its_link_opens_it() {
+        let html = html_of(
+            "![The *map*](/root/a%20b.jpg) Open file: [a b.jpg](file:///root/a%20b.jpg)\n\n",
+        );
+        assert!(html.contains(
+            "data-kind=\"picture\" data-file=\"/root/a b.jpg\" data-sure=\"1\">\
+             <span class=\"made-name\">The map</span></span>"
+        ));
+        assert!(html.contains(
+            "<a class=\"file-link\" role=\"button\" data-file=\"/root/a b.jpg\">a b.jpg</a>"
+        ));
+        assert_eq!(html.matches("class=\"made\"").count(), 1);
+    }
+
+    #[test]
+    fn a_video_that_is_only_named_comes_below_the_text() {
+        let html =
+            html_of("- See `/workspace/app/out.mp4` and `logo.png`\n- [Clip](out/two.webm)\n");
+        let clip = html
+            .find("data-file=\"/workspace/app/out.mp4\"")
+            .expect("the first");
+        assert!(html.find("logo.png").expect("name") < clip);
+        assert!(html.contains("data-kind=\"video\" data-file=\"out/two.webm\">"));
+        assert_eq!(html.matches("class=\"made\"").count(), 2);
+    }
+
+    #[test]
+    fn a_link_never_runs_anything() {
+        let html =
+            html_of("[a](javascript:alert(1)) [b](data:text/html,x) [c](mailto:a@b.example)\n");
+        assert!(!html.contains("alert") && !html.contains("data:text"));
+        assert!(html.contains("a b <a href=\"mailto:a@b.example\">c</a>"));
+        let html = html_of("Open `http://localhost:8080` now\n");
+        assert!(html.contains("<a href=\"http://localhost:8080\"><code>"));
     }
 
     #[test]

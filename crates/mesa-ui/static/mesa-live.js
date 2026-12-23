@@ -373,8 +373,15 @@
     this.inner = new Room(this.room, function () { return card.code(); }, function () { return card.writing; }, {
       title: this.title,
       stage: false,
-      size: function (tall) { card.size(tall); },
-      runs: function () { card.block.classList.add('runs'); },
+      size: function (tall) {
+        card.told = tall;
+        if (!card.holds) { card.size(tall); }
+      },
+      runs: function () {
+        card.holds = false;
+        if (card.told) { card.size(card.told); }
+        card.block.classList.add('runs');
+      },
       fault: function (text) { card.fault(text); }
     });
     if (!this.writing && left && left.title === this.title && Date.now() - left.at < 4000) {
@@ -451,7 +458,10 @@
     entries.forEach(function (entry) {
       var card = cards.get(entry.target);
       if (!card) { return; }
-      if (entry.isIntersecting) { card.inner.open(); } else { card.inner.close(); }
+      if (!entry.isIntersecting) { card.inner.close(); return; }
+      // A new frame is empty at first. Until it runs, the card keeps the height it had.
+      card.holds = Boolean(card.tall) && !card.writing;
+      card.inner.open();
     });
   }, { rootMargin: '900px 0px' });
 

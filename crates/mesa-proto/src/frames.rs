@@ -11,13 +11,13 @@ use crate::conversation::{
     AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
     BackupFile, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftPhone, DraftView, FileContent,
     FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
-    LocalLlmStatus, LocalTuning, McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice,
-    PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary,
-    QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
-    SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles, SessionSummary,
-    ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
-    TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
+    LocalLlmStatus, LocalTuning, MadePiece, McpServerConfig, McpTestResult, MessagePage,
+    MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo,
+    QueuedItemSummary, QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport,
+    RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles,
+    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
+    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
+    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -745,6 +745,17 @@ pub enum ClientBody {
         words: String,
         save: bool,
     },
+    /// Read the next piece of a file that an answer names. `known`: this state of it is there
+    /// already ([`MadePiece::stamp`]), so nothing has to be sent again.
+    ReadMade {
+        path: String,
+        at: u64,
+        known: u64,
+    },
+    /// Open such a file in another app of the phone.
+    OpenMade {
+        path: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -984,6 +995,8 @@ pub enum DaemonBody {
         mime: String,
         data: String,
     },
+    /// The answer to [`ClientBody::ReadMade`].
+    Made(MadePiece),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

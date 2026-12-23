@@ -9,8 +9,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use mesa_proto::{normalize_preview_url, ClientBody, DaemonBody, GitOp};
+use mesa_proto::{normalize_preview_url, ClientBody, DaemonBody, FileContent, GitOp};
 
+use super::made_ops::gone;
 use super::{AuxEvent, Session};
 use crate::files::{self, tree};
 
@@ -165,6 +166,9 @@ impl Session {
 
     /// Read one project file for the code viewer.
     async fn read_project_file(&mut self, project_id: String, rel: String) {
+        if rel.starts_with('/') {
+            return self.read_named_file(&project_id, &rel).await;
+        }
         let Some((pid, _, root)) = self.project_root(&project_id).await else {
             self.emit_notice("files", false, "Select a project first")
                 .await;
@@ -183,6 +187,36 @@ impl Session {
         }
     }
 
+    /// A file that an answer names by its whole path. In the open project it is one of its
+    /// files; elsewhere it can only be read, and keeps its whole path as its name.
+    async fn read_named_file(&mut self, project_id: &str, path: &str) {
+        let Some(file) = self.made_file(path).await else {
+            return self.emit_notice("files", false, gone(path)).await;
+        };
+        let project = self.active_project_dir().await;
+        let inside = project.and_then(|dir| {
+            let rest = file.guest.strip_prefix(&format!("/workspace/{dir}/"))?;
+            Some(rest.to_owned())
+        });
+        if let Some(rel) = inside {
+            return Box::pin(self.read_project_file(project_id.to_owned(), rel)).await;
+        }
+        let id = project_id.to_owned();
+        let read = move || {
+            let folder = file.host.parent().unwrap_or(&file.host).to_owned();
+            let content = tree::read_file(&id, &folder, &file.name)?;
+            Ok::<_, String>(FileContent {
+                rel: file.guest,
+                ..content
+            })
+        };
+        match tokio::task::spawn_blocking(read).await {
+            Ok(Ok(content)) => self.emit(DaemonBody::FileContent(content)).await,
+            Ok(Err(err)) => self.emit_notice("files", false, err).await,
+            Err(err) => log::error!("a file could not be read: {err}"),
+        }
+    }
+
     /// Quick Edit save. A stale write is refused and the fresh on-disk content
     /// is re-emitted so the viewer updates underneath the editor. The guard
     /// compares the open-time `content_sha256`/size against the current
@@ -198,6 +232,10 @@ impl Session {
         expected_content_sha256: String,
         expected_size_bytes: u64,
     ) {
+        if rel.starts_with('/') {
+            let outside = "Only files of the project can be changed here";
+            return self.emit_notice("files", false, outside).await;
+        }
         let Some((pid, _, root)) = self.project_root(&project_id).await else {
             self.emit_notice("files", false, "Select a project first")
                 .await;

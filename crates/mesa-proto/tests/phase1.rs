@@ -1564,6 +1564,22 @@ fn draft_ui_frames_round_trip() {
         numbers: vec![3, 1],
         value: "سڵاو".to_owned(),
     });
+    roundtrip_client(ClientBody::ReadMade {
+        path: "/root/a.jpg".to_owned(),
+        at: 7,
+        known: 3,
+    });
+    roundtrip_client(ClientBody::OpenMade {
+        path: "/root/a.pdf".to_owned(),
+    });
+    roundtrip_daemon(DaemonBody::Made(MadePiece {
+        path: "/root/a.jpg".to_owned(),
+        mime: "image/jpeg".to_owned(),
+        size: 9,
+        stamp: 3,
+        at: 7,
+        bytes: vec![0, 255],
+    }));
     roundtrip_client(ClientBody::SeeDraft(vec!["src/menu.rs:42".to_owned()]));
     roundtrip_daemon(DaemonBody::Draft(DraftView::Nothing(NoDraft::Unknown)));
     roundtrip_daemon(DaemonBody::Draft(DraftView::Page(DraftPage {

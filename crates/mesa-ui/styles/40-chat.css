@@ -487,7 +487,7 @@
   margin: 0;
   padding: 4px 18px 18px;
   overflow: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
   background: none;
   font: var(--t-code);
   scrollbar-width: none;
@@ -790,7 +790,7 @@
 .table-content {
   max-height: 300px;
   overflow: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
 }
 
 .table-synthesis-card .table-content {
@@ -914,7 +914,7 @@
   display: flex;
   gap: 6px;
   overflow: auto hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
 

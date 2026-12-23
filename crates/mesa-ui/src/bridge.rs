@@ -10,7 +10,7 @@ use std::rc::Rc;
 use js_sys::{Promise, Uint32Array, Uint8Array};
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, AppearanceMode, ClientBody, ClientFrame, DaemonBody,
-    DaemonFrame, FramePacingJsSamples, SHELL_STREAM_ID,
+    DaemonFrame, FramePacingJsSamples, MadePiece, SHELL_STREAM_ID,
 };
 use wasm_bindgen::prelude::*;
 
@@ -46,6 +46,12 @@ extern "C" {
     fn js_is_dark() -> bool;
     #[wasm_bindgen(js_namespace = mesaDraft, js_name = stop)]
     fn js_draft_stop();
+    #[wasm_bindgen(js_namespace = mesaMade, js_name = take)]
+    fn js_made_take(path: &str, mime: &str, size: f64, stamp: f64, at: f64, bytes: Uint8Array);
+    #[wasm_bindgen(js_namespace = mesaMade, js_name = url)]
+    fn js_made_url(path: &str) -> String;
+    #[wasm_bindgen(js_namespace = mesaMade, js_name = open)]
+    fn js_made_open(path: &str);
     #[wasm_bindgen(js_name = mesaPicture)]
     fn js_picture_view(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge)]
@@ -323,6 +329,28 @@ pub fn draft_show(id: &str, page: mesa_proto::DraftPage) {
 /// Take the drawing away.
 pub fn draft_stop() {
     js_draft_stop();
+}
+
+/// Hand a piece of a file to the page, which shows it when it is whole.
+pub fn made_piece(piece: &MadePiece) {
+    js_made_take(
+        &piece.path,
+        &piece.mime,
+        piece.size as f64,
+        piece.stamp as f64,
+        piece.at as f64,
+        Uint8Array::from(piece.bytes.as_slice()),
+    );
+}
+
+/// The address, only in this page, of a file that is shown already.
+pub fn made_url(path: &str) -> String {
+    js_made_url(path)
+}
+
+/// Open a file of the phone in the way that fits it.
+pub fn open_made(path: &str) {
+    js_made_open(path);
 }
 
 /// Let two fingers zoom the picture in the element `id`, and a pull down close it.

@@ -2,6 +2,7 @@ pub mod chat_pane;
 pub mod composer;
 pub mod copy;
 pub mod live_view;
+pub mod made;
 pub mod message;
 pub mod orchestrator_run;
 pub mod picture_view;

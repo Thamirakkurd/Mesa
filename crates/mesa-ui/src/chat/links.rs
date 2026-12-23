@@ -1,0 +1,156 @@
+//! What an answer names: addresses, files of the phone, and the pictures and videos among them.
+
+use mesa_proto::{local_file, made_kind, MadeKind};
+use pulldown_cmark::{Event, Tag, TagEnd};
+
+use super::blocks::escape_html;
+
+/// Turns the links and pictures of one part of an answer into what Mesa shows there.
+#[derive(Default)]
+pub(super) struct Links {
+    /// Whether each open link leads somewhere. If not, it is only text.
+    open: Vec<bool>,
+    /// The picture that is being read, and the words for it.
+    picture: Option<(String, MadeKind, String)>,
+    shown: Vec<String>,
+    /// Named in the text: they come below it.
+    waiting: Vec<(String, MadeKind)>,
+}
+
+impl Links {
+    pub(super) fn is_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    /// Write what stands for `event`, or give it back.
+    pub(super) fn turn<'a>(
+        &mut self,
+        event: Event<'a>,
+        out: &mut Vec<Event<'a>>,
+    ) -> Option<Event<'a>> {
+        if self.picture.is_some() {
+            self.read_picture(event, out);
+            return None;
+        }
+        match event {
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                let path = local_file(&dest_url);
+                match path.and_then(|path| made_kind(&path).map(|(_, kind)| (path, kind))) {
+                    Some((path, kind)) => self.picture = Some((path, kind, String::new())),
+                    // The page loads nothing from the network, so this one is a link.
+                    None => self.start(&dest_url, out),
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => self.start(&dest_url, out),
+            Event::End(TagEnd::Image | TagEnd::Link) => {
+                if self.open.pop() == Some(true) {
+                    out.push(Event::Html("</a>".into()));
+                }
+            }
+            Event::Code(text) if !self.is_open() => {
+                if is_own_server(&text) {
+                    let address = escape_html(&text);
+                    let html = format!("<a href=\"{address}\"><code>{address}</code></a>");
+                    out.push(Event::Html(html.into()));
+                    return None;
+                }
+                // A whole path means this file. A short name can be about anything.
+                if text.starts_with(['/', '~']) {
+                    self.names(&text);
+                }
+                return Some(Event::Code(text));
+            }
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_)) => {
+                out.push(event);
+                self.below(out);
+            }
+            Event::End(TagEnd::Item) => {
+                self.below(out);
+                return Some(event);
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// Put the pictures and videos there that the text above has named.
+    pub(super) fn below(&mut self, out: &mut Vec<Event<'_>>) {
+        for (path, kind) in self.waiting.drain(..) {
+            out.push(Event::Html(made_html(&path, "", kind, false).into()));
+        }
+    }
+
+    fn read_picture(&mut self, event: Event<'_>, out: &mut Vec<Event<'_>>) {
+        match event {
+            Event::Text(text) | Event::Code(text) => {
+                if let Some((_, _, words)) = &mut self.picture {
+                    words.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((path, kind, words)) = self.picture.take() {
+                    out.push(Event::Html(made_html(&path, &words, kind, true).into()));
+                    self.waiting.retain(|(one, _)| *one != path);
+                    self.shown.push(path);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start(&mut self, dest: &str, out: &mut Vec<Event<'_>>) {
+        self.names(dest);
+        let html = link_html(dest);
+        self.open.push(html.is_some());
+        out.extend(html.map(|html| Event::Html(html.into())));
+    }
+
+    /// Each picture and video shows once, however often it is named.
+    fn names(&mut self, link: &str) {
+        let Some(path) = local_file(link) else {
+            return;
+        };
+        if let Some((_, kind)) = made_kind(&path) {
+            if !self.shown.contains(&path) {
+                self.shown.push(path.clone());
+                self.waiting.push((path, kind));
+            }
+        }
+    }
+}
+
+/// `mesa-made.js` puts the picture or the video there. `sure`: the answer shows it, and does not
+/// only name it. So its words stay when the file is gone.
+fn made_html(path: &str, words: &str, kind: MadeKind, sure: bool) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let words = escape_html(if words.is_empty() { file } else { words });
+    let kind = match kind {
+        MadeKind::Picture => "picture",
+        MadeKind::Video => "video",
+    };
+    format!(
+        "<span class=\"made\" role=\"button\" aria-label=\"{words}\" data-kind=\"{kind}\" \
+         data-file=\"{}\"{}><span class=\"made-name\">{words}</span></span>",
+        escape_html(path),
+        if sure { " data-sure=\"1\"" } else { "" },
+    )
+}
+
+/// An address opens outside, a file in Mesa. `None`: it leads nowhere, or would run something.
+fn link_html(dest: &str) -> Option<String> {
+    let lower = dest.to_ascii_lowercase();
+    let outside = ["https://", "http://", "mailto:"];
+    if outside.iter().any(|scheme| lower.starts_with(scheme)) {
+        return Some(format!("<a href=\"{}\">", escape_html(dest)));
+    }
+    let path = escape_html(&local_file(dest)?);
+    Some(format!(
+        "<a class=\"file-link\" role=\"button\" data-file=\"{path}\">"
+    ))
+}
+
+/// The address of something that runs on the phone itself.
+fn is_own_server(text: &str) -> bool {
+    let own = ["http://localhost:", "http://127.0.0.1:"];
+    own.iter().any(|start| text.starts_with(start)) && !text.contains(char::is_whitespace)
+}

@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { css } = require('./page.js');
 
 const script = fs.readFileSync(path.join(__dirname, '../../static/mesa-motion.js'), 'utf8');
 const start = script.indexOf('(function tabSwipe()');
@@ -97,4 +98,12 @@ test('overlays, excluded targets and vertical scrolling never change tabs', () =
     page.release();
     assert.deepEqual(page.requests, []);
   }
+});
+
+test('A finger on a wide block still moves the page up and down', () => {
+  const rules = css.match(/[^{}]+\{[^{}]*\}/g);
+  const holds = rules.filter((rule) => rule.includes('overscroll-behavior: contain')
+    && /overflow: auto( hidden)?;/.test(rule));
+  // The code of a whole page is its own page. Everything else holds only what goes sideways.
+  assert.deepEqual(holds.map((rule) => rule.split('{')[0].trim()), ['.code-view,\n.code-edit']);
 });
