@@ -82,7 +82,7 @@ impl Session {
             local_llm,
             voice_whisper_available: self.voice.whisper_available,
             ui_drafts: self.ui_draft.snapshot_list(),
-            assistant: self.assistant.status.clone(),
+            assistant: self.assistant_status(),
             assistant_settings: self.assistant.settings.clone(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
@@ -396,6 +396,7 @@ impl Session {
             | ClientBody::RenameAssistantWorkflow { .. }
             | ClientBody::DeleteAssistantWorkflow { .. }
             | ClientBody::OpenAccessibilitySettings
+            | ClientBody::ChooseDefaultAssistant
             | ClientBody::TakeOverAssistant
             | ClientBody::AssistantSheetOpen(_)
             | ClientBody::ClearAssistantActionMemory) => {

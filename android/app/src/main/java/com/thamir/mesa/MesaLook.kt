@@ -274,6 +274,29 @@ object MesaLook {
         )
     }
 
+    /** The colours of what lies on another app's page. That app is dark when the phone is. */
+    class Page(val back: Int, val front: Int, val mark: Int, val strong: Int, val menu: Int, val onMenu: Int)
+
+    fun page(ctx: Context): Page = if (ctx.isNight()) {
+        Page(
+            back = colour(0.33, 0.055),
+            front = colour(0.95, 0.03),
+            mark = colour(0.78, 0.12, 0.42),
+            strong = colour(0.8, 0.12),
+            menu = colour(0.93, 0.035),
+            onMenu = colour(0.25, 0.06),
+        )
+    } else {
+        Page(
+            back = colour(0.935, 0.045),
+            front = colour(0.27, 0.075),
+            mark = colour(0.62, 0.15, 0.36),
+            strong = colour(0.47, 0.14),
+            menu = colour(0.29, 0.06),
+            onMenu = colour(0.97, 0.02),
+        )
+    }
+
     private val faces = HashMap<Int, Typeface>()
 
     /** The page's own typeface. Scripts it lacks fall through to the phone's faces. */

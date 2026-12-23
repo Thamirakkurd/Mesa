@@ -7,14 +7,38 @@ import android.view.ViewGroup
 import kotlin.math.max
 
 /** What the pill can show. */
-internal enum class Pill { REST, HEAR, WORK, DONE, TELL, ASK }
+internal enum class Pill {
+    REST, HEAR, WORK, DONE, TELL, ASK,
+
+    /** It was just opened, and waits for the first words. */
+    OPEN,
+
+    /** A translation lies on the page. */
+    LENS,
+
+    /** The user marks words on the page. */
+    MARK,
+}
+
+/** What the pill says and offers. */
+internal data class PillWords(
+    val words: String,
+    val note: String = "",
+    /** A button with a word on it, if there is one. */
+    val button: String = "",
+)
 
 /** The small assistant: its button, and beside it what it hears, does or answers. */
 @SuppressLint("ViewConstructor")
 internal class DockPill(private val ctx: Context, private val on: Actions) : ViewGroup(ctx) {
     /** What the user can do here. */
     interface Actions {
-        fun openPanel(listen: Boolean)
+        /** The round button was tapped. */
+        fun shapeTapped()
+        fun wordsTapped()
+        /** The button with a word on it. */
+        fun buttonTapped()
+        fun startWriting()
         fun stopTask()
         fun turnOff()
         fun answer(yes: Boolean)
@@ -25,6 +49,12 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
     private val answer = LiveText(ctx, 18f, 25f, 500)
     private val note = LiveText(ctx, 14f, 19f, 400)
     private val stop = IconButton(ctx, R.drawable.ic_dock_stop, 0.42f)
+    private val close = IconButton(ctx, R.drawable.ic_dock_close, 0.46f)
+    private val keys = IconButton(ctx, R.drawable.ic_dock_keys, 0.5f)
+    private val word = WordButton(ctx, strong = false)
+
+    /** What stands at the right edge, from left to right. */
+    private val tail = listOf(word, keys, stop, close)
     private val no = WordButton(ctx, strong = false)
     private val yes = WordButton(ctx, strong = true)
 
@@ -40,20 +70,26 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
     private val button = ctx.dpi(56f)
     private val stopSide = ctx.dpi(48f)
     private val gap = ctx.dpi(12f)
+    private val apart = ctx.dpi(6f)
     private val askHeight = ctx.dpi(52f)
 
     init {
-        listOf(shape, title, answer, note, stop, no, yes).forEach(::addView)
+        (listOf(shape, title, answer, note, no, yes) + tail).forEach(::addView)
         clipChildren = false
-        shape.setOnClickListener { on.openPanel(listen = true) }
+        shape.setOnClickListener { on.shapeTapped() }
         shape.setOnLongClickListener {
             on.turnOff()
             true
         }
-        title.setOnClickListener { on.openPanel(listen = false) }
-        answer.setOnClickListener { on.openPanel(listen = false) }
+        listOf(title, answer, note).forEach { text -> text.setOnClickListener { on.wordsTapped() } }
         stop.setOnClickListener { on.stopTask() }
         stop.contentDescription = "Stop"
+        close.setOnClickListener { on.stopTask() }
+        close.contentDescription = "Close"
+        keys.setOnClickListener { on.startWriting() }
+        keys.contentDescription = "Write"
+        word.setOnClickListener { on.buttonTapped() }
+        word.corners(stopSide / 2f)
         no.text = "No"
         no.setOnClickListener { on.answer(false) }
         yes.text = "Yes"
@@ -75,18 +111,28 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
         title.tint(palette.on)
         answer.tint(palette.on)
         note.tint(palette.soft)
-        stop.look(palette.glassIn, palette.on)
+        listOf(stop, close, keys).forEach { it.look(palette.glassIn, palette.on) }
+        word.look(palette)
         no.look(palette)
         yes.look(palette)
         requestLayout()
     }
 
     /** Show something else. [describe] is what a screen reader says for the button. */
-    fun show(next: Pill, words: String, small: String, describe: String) {
+    fun show(next: Pill, text: PillWords, describe: String) {
         kind = next
+        val (words, small, button) = text
         title.newest = next == Pill.HEAR
-        title.lines = if (next == Pill.WORK) 2 else 3
-        note.lines = if (next == Pill.ASK || next == Pill.TELL) 3 else 1
+        title.lines = when (next) {
+            Pill.LENS, Pill.OPEN -> 1
+            Pill.WORK, Pill.MARK -> 2
+            else -> 3
+        }
+        note.lines = when (next) {
+            Pill.ASK, Pill.TELL -> 3
+            Pill.OPEN, Pill.MARK -> 2
+            else -> 1
+        }
         val talks = next == Pill.TELL
         (if (talks) title else answer).apply { show("") }
         head.show(words, if (next == Pill.HEAR) 0L else WORD_APART)
@@ -94,7 +140,17 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
         title.visibility = if (talks || next == Pill.REST) GONE else VISIBLE
         answer.visibility = if (talks) VISIBLE else GONE
         note.visibility = if (small.isEmpty()) GONE else VISIBLE
-        stop.visibility = if (next == Pill.HEAR || next == Pill.WORK) VISIBLE else GONE
+        shape.picture = when (next) {
+            Pill.LENS -> R.drawable.ic_dock_translate
+            Pill.MARK -> R.drawable.ic_dock_select
+            else -> R.drawable.ic_dock_mic
+        }
+        val seen = { yes: Boolean -> if (yes) VISIBLE else GONE }
+        word.text = button
+        word.visibility = seen(button.isNotEmpty())
+        keys.visibility = seen(next == Pill.OPEN || next == Pill.MARK)
+        stop.visibility = seen(next == Pill.HEAR || next == Pill.WORK || next == Pill.LENS)
+        close.visibility = seen(next == Pill.MARK)
         val asks = if (next == Pill.ASK) VISIBLE else GONE
         no.visibility = asks
         yes.visibility = asks
@@ -119,16 +175,31 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
 
     /** What is left for words beside the buttons. */
     private fun roomIn(most: Int): Int {
-        val right = if (stop.visibility == VISIBLE) stopSide + gap else ctx.dpi(12f)
-        return max(1, most - 2 * edge - button - gap - right)
+        val right = tailWidth()
+        return max(1, most - 2 * edge - button - gap - if (right > 0) right + gap else ctx.dpi(12f))
     }
 
-    /** The stop button keeps to the right edge while the glass is still growing. */
+    private fun wide(part: View): Int {
+        if (part !== word) return stopSide
+        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        word.measure(free, MeasureSpec.makeMeasureSpec(stopSide, MeasureSpec.EXACTLY))
+        return word.measuredWidth
+    }
+
+    private fun tailWidth(): Int {
+        val seen = tail.filter { it.visibility == VISIBLE }
+        return seen.sumOf(::wide) + apart * max(0, seen.size - 1)
+    }
+
+    /** The buttons keep to the right edge while the glass is still growing. */
     fun follow(glassWidth: Float) {
-        val least = 2 * edge + button + gap + stopSide
-        stop.translationX = max(glassWidth, least.toFloat()) - width
-        // Until there is room for it, the words have the place.
-        stop.alpha = (glassWidth / width * 4f - 3f).coerceIn(0f, 1f)
+        val least = 2 * edge + button + gap + tailWidth()
+        // Until there is room for them, the words have the place.
+        val share = (glassWidth / width * 4f - 3f).coerceIn(0f, 1f)
+        for (part in tail) {
+            part.translationX = max(glassWidth, least.toFloat()) - width
+            part.alpha = share
+        }
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
@@ -136,7 +207,7 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
         val height = MeasureSpec.getSize(heightSpec)
         val exact = { size: Int -> MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY) }
         shape.measure(exact(button), exact(button))
-        stop.measure(exact(stopSide), exact(stopSide))
+        for (part in tail) part.measure(exact(wide(part)), exact(stopSide))
         val words = roomIn(width)
         for (text in listOf(title, answer, note)) text.measure(exact(words), exact(0))
         val half = max(1, (width - 2 * edge - ctx.dpi(4f)) / 2)
@@ -153,7 +224,12 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
         val low = edge + row - button
         shape.layout(edge, low, edge + button, low + button)
         val stopTop = low + (button - stopSide) / 2
-        stop.layout(width - edge - stopSide, stopTop, width - edge, stopTop + stopSide)
+        var right = width - edge
+        for (part in tail.asReversed()) {
+            if (part.visibility != VISIBLE) continue
+            part.layout(right - part.measuredWidth, stopTop, right, stopTop + stopSide)
+            right -= part.measuredWidth + apart
+        }
         val left = edge + button + gap
         var top = edge + (row - textHeight(words)) / 2
         val tall = head.heightIn(words)

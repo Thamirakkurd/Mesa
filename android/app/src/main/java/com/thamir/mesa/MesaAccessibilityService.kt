@@ -2,6 +2,7 @@ package com.thamir.mesa
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -112,6 +113,7 @@ class MesaAccessibilityService : AccessibilityService() {
     private fun disconnected() {
         if (instance === this) {
             instance = null
+            mainExecutor.execute { ClearPane.serviceGone() }
             reportState()
         }
     }
@@ -388,6 +390,9 @@ class MesaAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var instance: MesaAccessibilityService? = null
+
+        /** Its windows may lie over every app and still let touches through. */
+        fun context(): Context? = instance
 
         /** Tell Rust whether the user has this service turned on. */
         fun reportState() {

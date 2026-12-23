@@ -52,10 +52,11 @@ internal fun round(colour: Int, vararg corners: Float): GradientDrawable = Gradi
  * The assistant's button: a soft shape with nine waves. They grow with the voice, and the
  * shape turns while the assistant works. It draws nothing while nothing happens.
  */
-internal class VoiceShape(ctx: Context) : View(ctx) {
+internal class VoiceShape(private val ctx: Context) : View(ctx) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shape = Path()
-    private val icon: Drawable = ctx.getDrawable(R.drawable.ic_dock_mic)!!.mutate()
+    private var icon: Drawable = ctx.getDrawable(R.drawable.ic_dock_mic)!!.mutate()
+    private var iconColour = 0
     private val again = Runnable { invalidate() }
 
     private var swell = REST_SWELL
@@ -72,8 +73,19 @@ internal class VoiceShape(ctx: Context) : View(ctx) {
             invalidate()
         }
 
+    /** What the assistant is there for now. */
+    var picture = R.drawable.ic_dock_mic
+        set(value) {
+            if (field == value) return
+            field = value
+            icon = ctx.getDrawable(value)!!.mutate()
+            icon.setTint(iconColour)
+            invalidate()
+        }
+
     /** Go on from where [other] is. */
     fun like(other: VoiceShape) {
+        picture = other.picture
         swell = other.swell
         wanted = other.wanted
         turn = other.turn
@@ -91,6 +103,7 @@ internal class VoiceShape(ctx: Context) : View(ctx) {
 
     fun tint(shapeColour: Int, iconColour: Int) {
         fill.color = shapeColour
+        this.iconColour = iconColour
         icon.setTint(iconColour)
         invalidate()
     }

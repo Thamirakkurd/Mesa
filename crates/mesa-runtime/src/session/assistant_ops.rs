@@ -233,6 +233,7 @@ pub struct AssistantActor {
     pub last_trace: Vec<mesa_core::assistant::RecordedStep>,
     /// What is being done with the words on the screen.
     pub words: super::lens_ops::Words,
+    pub role: mesa_proto::AssistantRole,
     /// The languages the phone is set to, the first one first.
     pub phone_languages: Vec<&'static mesa_core::assistant::lens::Language>,
 }
@@ -270,6 +271,7 @@ impl Default for AssistantActor {
             last_task: String::new(),
             last_trace: Vec::new(),
             words: super::lens_ops::Words::default(),
+            role: mesa_proto::AssistantRole::default(),
             phone_languages: Vec::new(),
         }
     }

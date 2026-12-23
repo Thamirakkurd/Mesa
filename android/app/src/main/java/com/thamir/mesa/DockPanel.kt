@@ -17,7 +17,6 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.max
 import kotlin.math.min
@@ -32,9 +31,7 @@ internal class DockStep(val words: String, val began: Long) {
 internal class PanelState(
     val title: String,
     val note: String,
-    val heard: String,
-    val answer: String,
-    val wrong: Boolean,
+    val talk: List<Said>,
     val steps: List<DockStep>,
     val working: Boolean,
     val quiet: String?,
@@ -47,28 +44,24 @@ internal class PanelState(
 @SuppressLint("ViewConstructor")
 internal class DockPanel(private val ctx: Context, private val on: Actions) : LinearLayout(ctx) {
     /** What the user can do here. The two buttons change their meaning with their words. */
-    interface Actions {
+    interface Actions : DockTalk.Actions {
         fun makeSmall()
         fun startTyping()
         fun typed()
         fun send(words: String)
         fun toggleVoice()
         fun press(word: String)
+        fun choose(chip: DockChips.Chip)
     }
 
     val shape = VoiceShape(ctx)
     private val grip = View(ctx)
     private val title = LiveText(ctx, 23f, 27f, 800)
     private val note = LiveText(ctx, 14f, 19f, 400)
-    private val heard = LiveText(ctx, 18f, 25f, 500)
-    private val answer = LiveText(ctx, 18f, 25f, 500)
-    private val said = LinearLayout(ctx).apply { orientation = VERTICAL }
-    private val scroll = object : ScrollView(ctx) {
-        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-            val most = MeasureSpec.makeMeasureSpec(ctx.dpi(150f), MeasureSpec.AT_MOST)
-            super.onMeasure(widthSpec, most)
-        }
-    }
+    private val talk = DockTalk(ctx, on)
+
+    /** What can be asked for with one tap, as long as nothing was said. */
+    private val offers = LinearLayout(ctx)
     private val rows = List(STEPS) { StepRow(ctx) }
     private val head = LinearLayout(ctx)
     private val typing = LinearLayout(ctx)
@@ -79,7 +72,9 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
     private val quiet = WordButton(ctx, strong = false)
     private val strong = WordButton(ctx, strong = true)
     private var palette: MesaLook.Palette? = null
-    private var wrong = false
+
+    /** The user has pulled it up, to read more. */
+    var tall = false
 
     init {
         orientation = VERTICAL
@@ -97,13 +92,15 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         head.addView(names, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ctx.dpi(14f) })
         addView(head, below(8f))
 
-        said.setPadding(ctx.dpi(6f), 0, ctx.dpi(6f), 0)
-        said.addView(heard, wide())
-        said.addView(answer, wide().apply { topMargin = ctx.dpi(4f) })
-        scroll.addView(said)
-        scroll.isVerticalScrollBarEnabled = false
-        scroll.overScrollMode = OVER_SCROLL_NEVER
-        addView(scroll, below(10f))
+        addView(talk, below(8f))
+        DockChips.FIRST.forEachIndexed { i, chip ->
+            val button = WordButton(ctx, strong = false)
+            button.text = chip.words
+            button.corners(ctx.dp(22f))
+            button.setOnClickListener { on.choose(chip) }
+            offers.addView(button, LayoutParams(0, ctx.dpi(46f), 1f).apply { if (i > 0) marginStart = ctx.dpi(8f) })
+        }
+        addView(offers, below(12f))
 
         rows.forEachIndexed { i, row -> addView(row, below(if (i == 0) 10f else 3f)) }
 
@@ -118,8 +115,6 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
 
         title.lines = 1
         note.lines = 1
-        heard.lines = MANY
-        answer.lines = MANY
         quiet.corners(ctx.dp(27f))
         strong.corners(ctx.dp(27f))
         small.contentDescription = "Make the assistant small"
@@ -128,7 +123,6 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         shape.contentDescription = "Turn the microphone on or off"
         quiet.setOnClickListener { on.press(quiet.text.toString()) }
         strong.setOnClickListener { on.press(strong.text.toString()) }
-        answer.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
 
     /** Writing instead of speaking. */
@@ -178,13 +172,13 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
 
     fun look(next: MesaLook.Palette) {
         palette = next
-        listOf(title, note, heard, answer).forEach(LiveText::rescale)
+        listOf(title, note).forEach(LiveText::rescale)
+        talk.look(next)
+        for (i in 0 until offers.childCount) (offers.getChildAt(i) as WordButton).look(next)
         grip.background = round(next.on and 0x00FFFFFF or 0x66000000, ctx.dp(3f))
         shape.tint(next.p, next.onP)
         title.tint(next.on)
         note.tint(next.soft)
-        heard.tint(next.on)
-        answer.tint(if (wrong) next.bad else next.soft)
         typing.background = round(next.glassIn, ctx.dp(26f))
         field.setTextColor(next.on)
         field.setHintTextColor(next.soft)
@@ -201,15 +195,13 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
     }
 
     fun show(state: PanelState) {
-        wrong = state.wrong
         title.show(state.title)
         note.show(state.note)
-        heard.show(state.heard)
-        answer.show(state.answer, WORD_APART)
-        palette?.let { answer.tint(if (wrong) it.bad else it.soft) }
-        heard.visibility = if (state.heard.isEmpty()) GONE else VISIBLE
-        answer.visibility = if (state.answer.isEmpty()) GONE else VISIBLE
-        scroll.visibility = if (state.heard.isEmpty() && state.answer.isEmpty()) GONE else VISIBLE
+        val silent = state.talk.isEmpty()
+        talk.show(state.talk)
+        talk.visibility = if (silent) GONE else VISIBLE
+        offers.visibility = if (silent && !state.asks && !state.working) VISIBLE else GONE
+        field.hint = if (silent) "Type a task or a question" else "Ask more"
         val recent = state.steps.takeLast(STEPS)
         rows.forEachIndexed { i, row ->
             val step = recent.getOrNull(i)
@@ -230,17 +222,25 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
 
     /** Its height at [width], but never more than [most]. */
     fun heightIn(width: Int, most: Int): Int {
-        measure(
-            MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
-        )
+        val wide = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
+        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        val wanted = if (tall) DockTalk.TALL else DockTalk.USUAL
+        talk.most = wanted
+        talk.forceLayout()
+        measure(wide, free)
+        if (measuredHeight > most) {
+            // The conversation can be scrolled. The buttons under it have to stay in sight.
+            talk.most = max(LEAST_TALK, wanted - (measuredHeight - most) / ctx.dp(1f))
+            talk.forceLayout()
+            measure(wide, free)
+        }
         return min(measuredHeight, most)
     }
 
     /** Whether the words under a finger at [y] still have lines to scroll to. */
     fun scrollsAt(y: Float, dy: Float): Boolean =
-        scroll.visibility == VISIBLE && y > scroll.top && y < scroll.bottom &&
-            scroll.canScrollVertically(if (dy < 0) 1 else -1)
+        talk.visibility == VISIBLE && y > talk.top && y < talk.bottom &&
+            talk.canScrollVertically(if (dy < 0) 1 else -1)
 
     private var behind = 0f
 
@@ -257,7 +257,7 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         end.translationY = now
         typing.alpha = roomFor(typing, head.bottom - now)
         end.alpha = roomFor(end, head.bottom - now)
-        for (part in rows + scroll) {
+        for (part in rows + talk + offers) {
             val hidden = (part.bottom - low) / max(1, part.height)
             part.alpha = (1f - hidden).coerceIn(0f, 1f)
         }
@@ -354,8 +354,7 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
     private companion object {
         /** Steps shown at once. The newest are what matters. */
         const val STEPS = 3
-        const val MANY = 200
-        const val WORD_APART = 34L
+        const val LEAST_TALK = 72f
 
         val BOUNCE = android.view.animation.OvershootInterpolator(1.6f)
     }

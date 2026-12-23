@@ -251,6 +251,17 @@ pub struct AssistantStatus {
     pub timing: String,
     /// How Mesa touches the screen right now. Empty: it cannot.
     pub control: String,
+    pub role: AssistantRole,
+}
+
+/// Whether Mesa is the phone's digital assistant, which the power button opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssistantRole {
+    /// This phone does not let Mesa be one.
+    #[default]
+    Unsupported,
+    Free,
+    Held,
 }
 
 /// A risky action waiting for the user's yes/no.

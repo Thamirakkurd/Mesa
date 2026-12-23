@@ -80,6 +80,15 @@ impl Session {
                 self.toggle_assistant_mic().await;
             }
             "assistant_open" => self.open_assistant().await,
+            action if action.starts_with("assistant_role\t") => {
+                use mesa_proto::AssistantRole::{Free, Held, Unsupported};
+                self.assistant.role = match action.split_once('\t').map(|(_, role)| role) {
+                    Some("held") => Held,
+                    Some("free") => Free,
+                    _ => Unsupported,
+                };
+                self.emit_assistant_status().await;
+            }
             action if action.starts_with("lens\t") => {
                 self.on_lens_action(&action["lens\t".len()..]).await;
             }

@@ -245,10 +245,24 @@ fn filter_groups(mut groups: Vec<ModelGroup>, query: &str) -> Vec<ModelGroup> {
     groups
 }
 
+/// Keep a choice of model. `words`: it is for the words on the screen.
+fn pick(app: Signal<AppModel>, words: bool, provider: &str, model: &str) {
+    update_settings(app, |settings| {
+        let (kept_provider, kept_model) = if words {
+            (&mut settings.words_provider, &mut settings.words_model)
+        } else {
+            (&mut settings.provider_id, &mut settings.model_id)
+        };
+        provider.clone_into(kept_provider);
+        model.clone_into(kept_model);
+    });
+}
+
 #[component]
 pub(super) fn Models(
     app: Signal<AppModel>,
     mut overlay: Signal<Overlay>,
+    words: bool,
     scope: String,
     browse: EventHandler<String>,
     done: Callback<()>,
@@ -257,7 +271,16 @@ pub(super) fn Models(
     let mut query = use_signal(String::new);
     let model = app.read();
     let settings = &model.assistant.settings;
+    let (chosen_provider, chosen_model) = if words {
+        (&settings.words_provider, &settings.words_model)
+    } else {
+        (&settings.provider_id, &settings.model_id)
+    };
     let mut groups = filter_groups(model.model_options(), &query());
+    if words {
+        // On-phone models know too few languages, and are slow with whole pages.
+        groups.retain(|group| group.provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID);
+    }
     if !scope.is_empty() {
         groups.retain(|group| group.provider_id == scope);
     }
@@ -284,15 +307,16 @@ pub(super) fn Models(
         if index {
             Group {
                 Row {
-                    label: "Follow active chat".to_owned(),
-                    sub: active,
+                    label: if words { "Automatic".to_owned() } else { "Follow active chat".to_owned() },
+                    sub: if words {
+                        "A fast model of a service you use, or else your CLI.".to_owned()
+                    } else {
+                        active
+                    },
                     tone,
-                    end: check(settings.provider_id.is_empty()),
+                    end: check(chosen_provider.is_empty()),
                     on_tap: move |_| {
-                        update_settings(app, |s| {
-                            s.provider_id.clear();
-                            s.model_id.clear();
-                        });
+                        pick(app, words, "", "");
                         done.call(());
                     },
                 }
@@ -314,7 +338,7 @@ pub(super) fn Models(
                     for group in groups {
                         {
                             let count = group.models.len();
-                            let selected = settings.provider_id == group.provider_id;
+                            let selected = *chosen_provider == group.provider_id;
                             let name = if let Some(tag) = group.tag {
                                 format!("{} · {tag}", group.label)
                             } else {
@@ -325,7 +349,7 @@ pub(super) fn Models(
                                     key: "{group.provider_id}",
                                     label: name,
                                     sub: if selected {
-                                        format!("Selected · {}", settings.model_id)
+                                        format!("Selected · {chosen_model}")
                                     } else {
                                         String::new()
                                     },
@@ -358,16 +382,12 @@ pub(super) fn Models(
                                 label: name.clone(),
                                 tone,
                                 end: check(
-                                    settings.provider_id == group.provider_id
-                                        && settings.model_id == name,
+                                    *chosen_provider == group.provider_id && *chosen_model == name,
                                 ),
                                 on_tap: {
                                     let provider = group.provider_id.clone();
                                     move |_| {
-                                        update_settings(app, |s| {
-                                            s.provider_id = provider.clone();
-                                            s.model_id = name.clone();
-                                        });
+                                        pick(app, words, &provider, &name);
                                         done.call(());
                                     }
                                 },

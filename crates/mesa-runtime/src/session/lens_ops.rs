@@ -42,6 +42,8 @@ pub struct Words {
     translation: Option<CancellationToken>,
     /// What the user has marked.
     marked: String,
+    /// An answer to translate, once the user has chosen a language.
+    turning: Option<String>,
     /// The words that were asked about last.
     talk: Option<Talk>,
 }
@@ -157,6 +159,14 @@ impl super::Session {
             "summarise" => self.grant(Wish::Summarise, false).await,
             "original" => self.grant(Wish::Original, false).await,
             "marked" => rest.clone_into(&mut self.assistant.words.marked),
+            "speak" => {
+                let run_id = self.assistant.active_run_id();
+                self.read_aloud(run_id, rest.to_owned());
+            }
+            "turn" => {
+                self.assistant.words.turning = Some(rest.to_owned());
+                self.grant(Wish::Translate(None), false).await;
+            }
             "ask" => {
                 if !rest.trim().is_empty() {
                     let question = rest.trim();
@@ -213,7 +223,8 @@ impl super::Session {
                     return;
                 };
                 self.remember_language(to).await;
-                if self.assistant.words.marked.is_empty() {
+                let turning = self.assistant.words.turning.take();
+                if turning.is_none() && self.assistant.words.marked.is_empty() {
                     self.begin_job(Job::Translate(to)).await;
                 } else {
                     let question = format!("Translate this into {}.", to.name);
@@ -222,7 +233,12 @@ impl super::Session {
                     } else {
                         format!("Translate to {}", to.own)
                     };
-                    self.ask_about_words(&question, &shown).await;
+                    let Some(words) = turning else {
+                        return self.ask_about_words(&question, &shown).await;
+                    };
+                    self.emit_assistant_transcript("user", shown, true).await;
+                    let about = About::Words(words);
+                    self.begin_job(Job::Ask { question, about }).await;
                 }
             }
             Wish::Original => {

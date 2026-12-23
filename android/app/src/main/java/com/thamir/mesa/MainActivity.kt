@@ -856,6 +856,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         AssistantDockOverlay.get(this).setMesaInFront(true)
+        // The user may come back from the settings, with another choice.
+        AssistantRole.report(this)
         if (intent?.getBooleanExtra(EXTRA_OPEN_ASSISTANT, false) == true) {
             // Once only: turning the phone must not open it again.
             intent.removeExtra(EXTRA_OPEN_ASSISTANT)

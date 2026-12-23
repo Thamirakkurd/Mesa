@@ -92,6 +92,9 @@ impl super::Session {
                 let open = if open { "1" } else { "0" };
                 let _ = transport.host_request("assistant_dock_sheet", open);
             }
+            ClientBody::ChooseDefaultAssistant => {
+                let _ = self.shared.transport.host_request("assistant_default", "");
+            }
             ClientBody::OpenAccessibilitySettings => {
                 let transport = &self.shared.transport;
                 let _ = transport.host_request("open_a11y_settings", "");
@@ -134,9 +137,17 @@ impl super::Session {
 
     /// Emit the current assistant state through the normal Session frame path
     /// plus a structured, versioned `assistant_status` host request.
+    /// The status as the pages show it, with what only the phone knows.
+    pub(super) fn assistant_status(&self) -> mesa_proto::AssistantStatus {
+        mesa_proto::AssistantStatus {
+            control: self.shared.pilot().control_name().to_owned(),
+            role: self.assistant.role,
+            ..self.assistant.status.clone()
+        }
+    }
+
     pub(super) async fn emit_assistant_status(&self) {
-        let mut status = self.assistant.status.clone();
-        status.control = self.shared.pilot().control_name().to_owned();
+        let status = self.assistant_status();
         let payload = self.assistant.status_host_payload();
         let _ = self
             .shared
@@ -144,6 +155,42 @@ impl super::Session {
             .host_request("assistant_status", &payload);
         self.emit(DaemonBody::AssistantStatus(status)).await;
         self.emit(self.assistant.controls()).await;
+    }
+
+    /// Say `text` with the voice the user has chosen. Mesa does not listen meanwhile.
+    pub(super) fn read_aloud(&mut self, run_id: u64, text: String) {
+        let spoken_letters = text.chars().count() as u64;
+        self.assistant.tts_speaking = true;
+        if self.voice.tts_engine == "neural" && self.voice.tts_neural_available {
+            let voice = self.voice.tts_voice.clone();
+            self.spawn_neural_tts_speak(voice, text);
+        } else {
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_tts_speak", &text);
+        }
+        // If Android never reports the end of it, Mesa listens again after the time it
+        // must have taken.
+        let limit = std::time::Duration::from_secs(15 + spoken_letters / 10);
+        let worker_tx = self.assistant_worker_tx.clone();
+        let cancel = self
+            .assistant
+            .active_run
+            .as_ref()
+            .map(|r| r.cancel.clone())
+            .unwrap_or_default();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {}
+                () = tokio::time::sleep(limit) => {
+                    let _ = worker_tx
+                        .send(AssistantWorkerEvent::TtsTimeout { run_id })
+                        .await;
+                }
+            }
+        });
     }
 
     /// Emit one transcript line and retain it in the bounded Recent replay buffer.
@@ -367,36 +414,7 @@ impl super::Session {
                     && self.assistant.settings.spoken_replies
                     && self.assistant.settings.backend == AssistantBackendKind::Planner
                 {
-                    self.assistant.tts_speaking = true;
-                    if self.voice.tts_engine == "neural" && self.voice.tts_neural_available {
-                        let voice = self.voice.tts_voice.clone();
-                        self.spawn_neural_tts_speak(voice, text);
-                    } else {
-                        let _ = self
-                            .shared
-                            .transport
-                            .host_request("assistant_tts_speak", &text);
-                    }
-                    // Safety net: if Android TTS never reports `tts_done`,
-                    // release the gate after 15 s so continuous voice resumes.
-                    let worker_tx = self.assistant_worker_tx.clone();
-                    let cancel = self
-                        .assistant
-                        .active_run
-                        .as_ref()
-                        .map(|r| r.cancel.clone())
-                        .unwrap_or_default();
-                    tokio::spawn(async move {
-                        tokio::select! {
-                            biased;
-                            () = cancel.cancelled() => {}
-                            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
-                                let _ = worker_tx
-                                    .send(AssistantWorkerEvent::TtsTimeout { run_id })
-                                    .await;
-                            }
-                        }
-                    });
+                    self.read_aloud(run_id, text);
                 }
             }
             AssistantWorkerEvent::Step { text, .. } => self.tell_dock("step", &text, false),

@@ -767,6 +767,8 @@ pub enum ClientBody {
     SetFastUbuntu {
         enabled: bool,
     },
+    /// Open Android's page where the user chooses the phone's digital assistant.
+    ChooseDefaultAssistant,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

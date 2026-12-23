@@ -1,10 +1,14 @@
 package com.thamir.mesa
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.Toast
 import java.util.Locale
 
 /**
@@ -14,9 +18,13 @@ import java.util.Locale
  * It only shows. The engine tells what is heard and done, every touch goes back to it, and
  * it alone decides, also about what needs a yes and when that expires.
  */
-internal class AssistantDockOverlay private constructor(private val ctx: Context) : DockWindow.Host {
+internal class AssistantDockOverlay private constructor(private val ctx: Context) :
+    DockWindow.Host,
+    LensOverlay.Host {
     private val main = Handler(Looper.getMainLooper())
     private val window by lazy { DockWindow(ctx, this) }
+    private val lens by lazy { LensOverlay(ctx, this) }
+    private val chips by lazy { DockChips(ctx, ::choose) }
 
     // What the engine told. Everything here lives on the main thread.
     private var running = false
@@ -26,9 +34,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     private var ownVoice = false
     private var planner = true
     private var hearing = ""
-    private var heard = ""
-    private var answer = ""
-    private var wrong = false
+    private val talk = ArrayList<Said>()
     private var lastError = ""
     private var began = 0L
     private var ended = 0L
@@ -36,6 +42,27 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     private var card: Card? = null
     private var told: Told? = null
     private var usedAt = 0L
+
+    /** Just opened: until then it says what can be done. */
+    private var freshUntil = 0L
+
+    /** The buttons beside the pill, and until when they are offered. */
+    private var offered: List<DockChips.Chip> = emptyList()
+    private var offeredUntil = 0L
+
+    /** The translation on the page. */
+    private var to = ""
+    private var from = ""
+    private var translatingNow = false
+
+    /** The pill tells about the translation. It gets small once the user reads. */
+    private var lensWide = false
+
+    /** How many words are marked, or -1 while none can be marked. */
+    private var marked = -1
+
+    /** The answers are about words on the screen, and the panel stays open for more. */
+    private var asking = false
 
     private var sheetOpen = false
 
@@ -50,13 +77,16 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     /** A result or an answer. It stays for as long as it takes to read. */
     private class Told(val kind: Pill, val words: String, val note: String, var until: Long)
 
-    private data class Shown(val kind: Pill, val words: String, val note: String)
+    private data class Shown(val kind: Pill, val text: PillWords)
 
     init {
         MesaLook.start(ctx)
         MesaLook.listen {
             window.lift = if (mesaInFront) MesaLook.pageBar else 0f
-            if (window.showing) window.look()
+            if (window.showing) {
+                window.look()
+                lens.look()
+            }
         }
     }
 
@@ -67,13 +97,124 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         main.post {
             window.lift = if (mesaInFront) MesaLook.pageBar else 0f
             if (window.showing) return@post
-            shown = null
-            render(now = true)
-            if (!window.show()) return@post
-            stepAside()
-            PilotOverlay.suppressForDock(ctx, true)
+            stand()
         }
     }
+
+    private fun stand(): Boolean {
+        shown = null
+        render(now = true)
+        // Under the glass, so it has to be there first.
+        lens.stand()
+        if (!window.show()) return false
+        stepAside()
+        PilotOverlay.suppressForDock(ctx, true)
+        return true
+    }
+
+    /** The user holds the power button. Be there at once, while the engine gets ready. */
+    fun welcome() {
+        main.post {
+            window.lift = if (mesaInFront) MesaLook.pageBar else 0f
+            freshUntil = SystemClock.uptimeMillis() + FRESH_MS
+            if (label.isEmpty() || !running) label = "Starting"
+            offer(DockChips.FIRST)
+            if (!window.showing && !stand()) return@post
+            if (window.open) window.closePanel()
+            render(now = true)
+            later(FRESH_MS + 20L)
+        }
+    }
+
+    private fun offer(next: List<DockChips.Chip>) {
+        offered = next
+        offeredUntil = SystemClock.uptimeMillis() + FRESH_MS
+        later(FRESH_MS + 20L)
+    }
+
+    /** The engine's `assistant_chips`: a choice, such as the languages. */
+    fun choice(lines: String) {
+        val next = DockChips.read(lines)
+        main.post {
+            if (window.open) window.closePanel()
+            offer(next)
+            render()
+        }
+    }
+
+    override fun choose(chip: DockChips.Chip) {
+        offered = emptyList()
+        freshUntil = 0L
+        if (window.open) makeSmall()
+        action(chip.action)
+        render()
+    }
+
+    // ---- the words on the page ----
+
+    fun translation(payload: String) = main.post { if (running) lens.show(payload) }
+
+    fun translationMoves() = main.post { lens.moving() }
+
+    fun translationOver() = main.post { lens.hide() }
+
+    fun markWords(payload: String) = main.post { if (running) lens.mark(payload) }
+
+    override fun translating(to: String, from: String, busy: Boolean) {
+        if (this.to.isEmpty()) lensWide = true
+        this.to = to
+        this.from = from
+        translatingNow = busy
+        render()
+    }
+
+    override fun translationEnded() {
+        to = ""
+        from = ""
+        translatingNow = false
+        lensWide = false
+        render()
+    }
+
+    override fun markingChanged(on: Boolean) {
+        marked = if (on) 0 else -1
+        if (on && window.open) window.closePanel()
+        offered = emptyList()
+        render()
+    }
+
+    override fun marked(text: String, done: Boolean) {
+        marked = text.split(WORDS_APART).count { it.isNotEmpty() }
+        if (done) action("lens\tmarked\t$text")
+        render()
+    }
+
+    override fun translateMarked() = action("lens\ttranslate")
+
+    override fun copyMarked(text: String) = copy(text)
+
+    override fun askMarked() {
+        openPanel(listen = false)
+        startTyping()
+    }
+
+    override fun leaveMarking() {
+        action("lens\tmarked\t")
+        lens.endMarking()
+    }
+
+    override fun copy(words: String) {
+        val board = ctx.getSystemService(ClipboardManager::class.java)
+        board.setPrimaryClip(ClipData.newPlainText("Mesa", words))
+        // Newer versions of Android show what was copied.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun speak(words: String) = action("lens\tspeak\t$words")
+
+    override fun translate(words: String) = action("lens\tturn\t$words")
 
     fun hide() {
         main.post {
@@ -82,7 +223,13 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             told = null
             card = null
             mic = false
+            asking = false
+            freshUntil = 0L
+            offered = emptyList()
+            talk.clear()
+            chips.hide()
             if (!window.showing) return@post
+            lens.remove()
             window.hide()
             PilotOverlay.suppressForDock(ctx, false)
         }
@@ -106,7 +253,10 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         }
     }
 
-    private fun stepAside() = window.setVisible(!(sheetOpen && mesaInFront))
+    private fun stepAside() {
+        window.setVisible(!(sheetOpen && mesaInFront))
+        render()
+    }
 
     /** Mesa is about to press the point "x<tab>y". */
     fun moveAside(point: String) {
@@ -136,7 +286,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
                 finishStep()
                 ended = SystemClock.uptimeMillis()
             }
-            if (status.error.isNotEmpty() && status.error != lastError && status.error != answer) {
+            if (status.error.isNotEmpty() && status.error != lastError && status.error != talk.lastOrNull()?.words) {
                 tell(Pill.TELL, status.error, bad = true)
             }
             lastError = status.error
@@ -179,13 +329,28 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             when (role) {
                 "user" -> {
                     hearing = if (last) "" else text
+                    if (hearing.isNotBlank() || last) {
+                        freshUntil = 0L
+                        offered = emptyList()
+                    }
                     if (last) {
-                        heard = text
-                        answer = ""
+                        talk.add(Said(mine = true, words = text))
+                        if (talk.size > MOST_SAID) talk.removeAt(0)
                         told = null
+                        asking = false
                     }
                 }
-                "step" -> step(text)
+                "step" -> {
+                    // It works in the app now, and the user wants to see that.
+                    if (window.open && asking) makeSmall()
+                    asking = false
+                    step(text)
+                }
+                "answer" -> {
+                    asking = true
+                    said(Said(mine = false, words = text, live = true))
+                    if (!window.open && card == null) openPanel(listen = false)
+                }
                 "assistant" -> {
                     finishStep()
                     val short = steps.isNotEmpty() && text.length <= SHORT
@@ -205,6 +370,14 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         steps.add(DockStep(words, SystemClock.uptimeMillis()))
     }
 
+    /** What Mesa says. The end of an answer takes the place of what there was of it. */
+    private fun said(next: Said) {
+        val last = talk.lastOrNull()
+        if (last != null && !last.mine && (last.live || last.words == next.words)) talk.removeAt(talk.lastIndex)
+        talk.add(next)
+        if (talk.size > MOST_SAID) talk.removeAt(0)
+    }
+
     private fun finishStep() {
         val step = steps.lastOrNull() ?: return
         if (step.took < 0) step.took = SystemClock.uptimeMillis() - step.began
@@ -213,8 +386,9 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     private fun tell(kind: Pill, words: String, bad: Boolean = false, forGood: Boolean = false) {
         if (words.isBlank()) return
         val now = SystemClock.uptimeMillis()
-        answer = words
-        wrong = bad || words.startsWith("Voice error")
+        if (kind == Pill.TELL || !words.startsWith("Stopped")) {
+            said(Said(mine = false, words = words, wrong = bad || words.startsWith("Voice error"), live = forGood))
+        }
         val note = if (kind != Pill.DONE || steps.isEmpty()) {
             ""
         } else {
@@ -283,24 +457,54 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         card?.let { ask ->
             val left = ((ask.until - now + 500L) / 1000L).toInt()
             val warning = if (left <= WARNINGS[0]) "$left seconds left" else ""
-            return Shown(Pill.ASK, ask.words + "?", warning.ifEmpty { ask.reason })
+            return Shown(Pill.ASK, PillWords(ask.words + "?", warning.ifEmpty { ask.reason }))
         }
-        if (hearing.isNotBlank()) return Shown(Pill.HEAR, hearing.trim(), "")
-        told?.let { return Shown(it.kind, it.words, it.note) }
-        if (label == "Paused") return Shown(Pill.WORK, "Paused", "Say “continue”")
+        if (hearing.isNotBlank()) return Shown(Pill.HEAR, PillWords(hearing.trim()))
+        told?.let { return Shown(it.kind, PillWords(it.words, it.note)) }
+        if (label == "Paused") return Shown(Pill.WORK, PillWords("Paused", "Say “continue”"))
         if (busy()) {
-            val step = steps.lastOrNull() ?: return Shown(Pill.WORK, "Thinking", heard)
+            val heard = heard()
+            val step = steps.lastOrNull().takeUnless { asking } ?: return Shown(Pill.WORK, PillWords("Thinking", heard))
             val note = if (steps.size > 1) "Step ${steps.size}" else heard
-            return Shown(Pill.WORK, step.words, note)
+            return Shown(Pill.WORK, PillWords(step.words, note))
         }
-        return Shown(Pill.REST, "", "")
+        if (marked >= 0) {
+            val words = if (marked == 1) "1 word selected" else "$marked words selected"
+            val text = if (marked == 0) {
+                PillWords("Tap a paragraph", "Pull over words to mark some of them")
+            } else {
+                PillWords(words, "Say or type what to do with them")
+            }
+            return Shown(Pill.MARK, text)
+        }
+        if (to.isNotEmpty() && lensWide) {
+            val note = when {
+                translatingNow -> "Translating…"
+                from.isEmpty() -> ""
+                else -> "From $from"
+            }
+            return Shown(Pill.LENS, PillWords("To $to", note, if (lens.original) to else "Original"))
+        }
+        if (freshUntil > now) {
+            val words = when {
+                mic -> "Listening"
+                label == "Starting" || label == "Idle" -> "Starting…"
+                else -> "Ready"
+            }
+            return Shown(Pill.OPEN, PillWords(words, "Say what you need, or tap a button"))
+        }
+        return Shown(Pill.REST, PillWords(""))
     }
+
+    /** What the user said last. */
+    private fun heard() = talk.lastOrNull { it.mine }?.words.orEmpty()
 
     /** Bring the glass up to date. Going back to the button waits a moment: more may follow. */
     private fun render(now: Boolean = false) {
         main.removeCallbacksAndMessages(REST)
         val next = most()
         if (window.open) showPanel()
+        showChips(next.kind)
         if (next == shown) return
         if (!now && next.kind == Pill.REST && shown != null) {
             main.postDelayed({ draw(most()) }, REST, REST_MS)
@@ -309,12 +513,27 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         draw(next)
     }
 
+    /** The buttons stand beside the pill for as long as nothing else happens. */
+    private fun showChips(kind: Pill) {
+        val now = SystemClock.uptimeMillis()
+        val calm = kind == Pill.OPEN || kind == Pill.REST || kind == Pill.LENS || kind == Pill.MARK
+        val place = window.place()
+        if (offered.isEmpty() || offeredUntil <= now || !calm || window.open || place == null) {
+            chips.hide()
+        } else {
+            chips.show(offered, place)
+        }
+    }
+
     private fun draw(next: Shown) {
         if (next == shown) return
         shown = next
-        window.pill.show(next.kind, next.words, next.note, describe())
+        window.pill.show(next.kind, next.text, describe())
+        // The small button still tells that a translation lies on the page.
+        if (next.kind == Pill.REST && to.isNotEmpty()) window.pill.shape.picture = R.drawable.ic_dock_translate
         window.pill.shape.working = busy() && label != "Paused"
         if (!window.open) window.refit()
+        if (chips.showing) chips.follow(window.place())
     }
 
     private fun showPanel() {
@@ -327,14 +546,15 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             else -> "Turn off" to if (mic) "Mute" else "Talk"
         }
         val ask = card
+        val said = ArrayList(talk)
+        if (hearing.isNotBlank()) said.add(Said(mine = true, words = hearing.trim(), live = true))
+        if (ask != null) said.add(Said(mine = false, words = "${ask.words}? ${ask.reason}", live = true))
         window.panel.show(
             PanelState(
                 title = title(),
                 note = if (ownVoice) "Only your voice" else manner(),
-                heard = hearing.trim().ifEmpty { heard },
-                answer = ask?.let { "${it.words}? ${it.reason}" } ?: answer,
-                wrong = wrong && ask == null,
-                steps = steps,
+                talk = said,
+                steps = if (asking) emptyList() else steps,
                 working = busy && !paused && ask == null,
                 quiet = quiet,
                 strong = strong,
@@ -372,7 +592,45 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     override fun openPanel(listen: Boolean) {
         if (listen && !mic && !busy() && card == null) action("assistant_toggle_mic")
         window.panel.look(MesaLook.palette(ctx))
+        offered = emptyList()
+        freshUntil = 0L
         window.openPanel()
+        render()
+    }
+
+    override fun shapeTapped() {
+        when {
+            to.isNotEmpty() && !lensWide -> {
+                lensWide = true
+                render()
+            }
+            marked >= 0 || lensWide -> toggleVoice()
+            else -> openPanel(listen = true)
+        }
+    }
+
+    override fun wordsTapped() {
+        // "To French" is also the place to choose another language.
+        if (shown?.kind == Pill.LENS) action("lens\tlanguages") else openPanel(listen = false)
+    }
+
+    override fun buttonTapped() {
+        lens.turn()
+        render()
+    }
+
+    override fun startWriting() {
+        openPanel(listen = false)
+        startTyping()
+    }
+
+    /** Whoever touches the page wants to read or use it. */
+    override fun outside() {
+        lens.touched()
+        if (freshUntil == 0L && offered.isEmpty() && !lensWide) return
+        freshUntil = 0L
+        offered = emptyList()
+        if (!translatingNow) lensWide = false
         render()
     }
 
@@ -393,13 +651,18 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         val text = words.trim()
         if (text.isEmpty()) return
         window.panel.field.text.clear()
-        makeSmall()
+        // More about the same words: the answer comes here.
+        if (asking || marked > 0) window.stopTyping() else makeSmall()
         MesaNative.nativeAssistantText(text)
     }
 
     override fun toggleVoice() = action("assistant_toggle_mic")
 
-    override fun stopTask() = action("assistant_cancel_task")
+    override fun stopTask() = when (shown?.kind) {
+        Pill.LENS -> action("lens\toriginal")
+        Pill.MARK -> leaveMarking()
+        else -> action("assistant_cancel_task")
+    }
 
     override fun turnOff() = action("assistant_stop")
 
@@ -451,6 +714,8 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     override fun opened(open: Boolean) = action(if (open) "dock_open" else "dock_closed")
 
     override fun covers(place: Rect?) {
+        lens.leaveFree(window.place())
+        chips.follow(window.place())
         val sides = place?.let { "${it.left}\t${it.top}\t${it.right}\t${it.bottom}" }.orEmpty()
         action("dock_bounds\t$sides")
     }
@@ -472,6 +737,11 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         private const val HOLD_MS = 4000L
         private const val USED_MS = 1000L
         private const val LONGEST = 20_000L
+
+        /** How long it waits, wide open, for the first words. */
+        private const val FRESH_MS = 9000L
+        private const val MOST_SAID = 24
+        private val WORDS_APART = Regex("\\s+")
         private val WARNINGS = intArrayOf(10, 5)
 
         @Volatile private var instance: AssistantDockOverlay? = null
