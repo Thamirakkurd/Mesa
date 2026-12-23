@@ -4,7 +4,9 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -108,7 +110,9 @@ internal class MesaSession(ctx: Context) : VoiceInteractionSession(ctx) {
         )
         pane.setGravity(Gravity.TOP or Gravity.LEFT)
         pane.setLayout(screen.width(), screen.height())
-        pane.setBackgroundDrawable(null)
+        // Without any background, Android takes the window for a solid one and paints it black.
+        pane.setFormat(PixelFormat.TRANSLUCENT)
+        pane.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         pane.setWindowAnimations(0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             pane.setDecorFitsSystemWindows(false)

@@ -28,7 +28,8 @@ internal class LensBlock(from: JSONObject) {
     private val size = from.optInt("s")
 
     /** Its end or its beginning cannot be seen. */
-    val cut = from.optBoolean("cut")
+    var cut = from.optBoolean("cut")
+        private set
     val begun = from.optBoolean("begun")
     private val button = from.optBoolean("btn")
     private val letters: JSONArray? = from.optJSONArray("c")
@@ -71,7 +72,10 @@ internal class LensBlock(from: JSONObject) {
             val built = layout(text, paint, max(1, view.width()), Layout.Alignment.ALIGN_NORMAL, Int.MAX_VALUE)
             if (built.lineCount * size * USUAL_LINE <= view.height()) small = size else large = size
         }
-        return small
+        if (small > usual * LEAST) return small
+        // So small is no text. Most of it must be beyond the edge of the screen.
+        cut = true
+        return usual
     }
 
     /** The place of every letter on the screen, null for one that cannot be seen. */
@@ -94,6 +98,9 @@ internal class LensBlock(from: JSONObject) {
         /** The height of a line of the usual typeface, for letters of size 1. */
         const val LINE = 1.172f
         private const val TRIES = 12
+
+        /** The smallest letters that pages have, compared to the usual ones. */
+        private const val LEAST = 0.7f
 
         /** How much of a button's height its letters take, mostly. */
         private const val ON_BUTTON = 0.42f
