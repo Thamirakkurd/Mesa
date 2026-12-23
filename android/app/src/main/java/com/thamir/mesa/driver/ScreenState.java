@@ -411,7 +411,8 @@ public final class ScreenState {
      * of it, or else the one with the cursor. In a busy app the cursor stays in the old box
      * for a while, and writing there would destroy what it holds.
      *
-     * @return null when there is none
+     * @return null when no box can be seen, as in some games and web pages
+     * @throws IllegalStateException when the box that was pressed has gone
      */
     public AccessibilityNodeInfo awaitBox(int displayId) {
         AccessibilityNodeInfo wanted = pressed;
@@ -421,8 +422,15 @@ public final class ScreenState {
         long started = SystemClock.uptimeMillis();
         long limit = FOCUS_MS;
         while (true) {
+            if (hasCursor(wanted)) {
+                return writing = wanted;
+            }
             AccessibilityNodeInfo box = focusedBox(displayId);
-            if (box != null && !(anyPress && !box.equals(wanted) && hadCursor(box))) {
+            if (box != null && !hasCursor(box)) {
+                // Android remembers the box that had the cursor a moment ago.
+                box = null;
+            }
+            if (box != null && !(anyPress && hadCursor(box))) {
                 return writing = box;
             }
             if (SystemClock.uptimeMillis() - started >= limit) {
@@ -431,12 +439,20 @@ public final class ScreenState {
                     return writing = box;
                 }
                 if (limit == FOCUS_BUSY_MS || (wanted == null && !hasBox(displayId))) {
-                    return writing = wanted != null && wanted.refresh() ? wanted : null;
+                    if (wanted != null && !wanted.refresh()) {
+                        throw new IllegalStateException("the text box has gone");
+                    }
+                    return writing = wanted;
                 }
                 limit = FOCUS_BUSY_MS;
             }
             SystemClock.sleep(25);
         }
+    }
+
+    /** Asks the app itself, not what is remembered. */
+    private static boolean hasCursor(AccessibilityNodeInfo box) {
+        return box != null && box.refresh() && box.isFocused();
     }
 
     /** Whether a box had the cursor before the last press. */
