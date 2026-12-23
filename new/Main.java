@@ -176,7 +176,7 @@ public final class Main {
             driver = connectUiAutomation();
             driver.serve(port, token);
         } catch (Throwable t) {
-            t.printStackTrace(); System.err.println("mesa-driver fatal: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            System.err.println("mesa-driver fatal: " + t.getClass().getSimpleName() + ": " + t.getMessage());
             code = 1;
         } finally {
             if (driver != null) {
@@ -450,6 +450,7 @@ public final class Main {
     }
 
     private void injectTap(float x, float y, int displayId) {
+        screen.onPress((int) x, (int) y);
         long downTime = SystemClock.uptimeMillis();
         touch(MotionEvent.ACTION_DOWN, downTime, x, y, displayId);
         SystemClock.sleep(16);
@@ -608,9 +609,13 @@ public final class Main {
         if (box != null && ScreenState.write(box, text)) {
             return true;
         }
-        // Some boxes refuse that, and some web pages and games show no box at all.
+        // Some boxes refuse that, and some web pages and games show no box at all. Keys go
+        // where the cursor is, so it must be in the right box.
         String before = "";
         if (box != null) {
+            if (!box.isFocused()) {
+                return false;
+            }
             before = ScreenState.written(box);
             ScreenState.selectAll(box);
         }

@@ -27,40 +27,42 @@ class Driver:
         try: s.ask("QUIT")
         except Exception: pass
         time.sleep(1); s.p.kill()
-def contact(d,name,number,load):
-    sh("am force-stop com.google.android.contacts"); 
-    busy=[subprocess.Popen(["adb","shell","timeout 25 sh -c 'while :; do :; done'"]) for _ in range(load)]
-    sh("am start -W -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); 
+def boxes_named(d):
+    b,j=d.boxes(); return b
+def contact(d,name,number,load,gap):
+    sh("am force-stop com.google.android.contacts")
+    sh("am start -W -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact")
     for _ in range(40):
-        b,_j=d.boxes()
+        b=boxes_named(d)
         if len(b)>=4: break
         time.sleep(.5)
-    print("  boxes",[(x[0],x[3]) for x in b])
+    busy=[subprocess.Popen(["adb","shell","timeout 25 sh -c 'while :; do :; done'"]) for _ in range(load)]
     k=time.time(); out=[]
+    # As Mesa does it: look, press, write, look, press, write.
     for want,text in (("First name",name),("+1",number)):
-        b,_j=d.boxes(); hit=[x for x in b if x[0]==want] or [x for x in b if want in x[0]]
+        b=boxes_named(d); hit=[x for x in b if x[0]==want] or [x for x in b if want in x[0]]
+        if not hit:
+            sh("input swipe 540 1200 540 700 300"); time.sleep(1); b=boxes_named(d); hit=[x for x in b if want in x[0]]
         if not hit: out.append(f"no box {want}: {[x[0] for x in b]}"); continue
-        t0=time.time(); d.tap(hit[0][1]); a,ms=d.type(text); out.append((text,a,round(ms)))
-    time.sleep(.3); b,_j=d.boxes(); out.append(("right after",[x[0] for x in b if x[0] not in("Last name","Company")]))
-    time.sleep(4); b,_j=d.boxes(); out.append(("4 s later",[x[0] for x in b if x[0] not in("Last name","Company")]))
-    out.append(("keyboard",[(round(t-k,2),l) for t,l in d.log if t>k])); print("  ",out)
+        d.tap(hit[0][1]); time.sleep(gap); a,ms=d.type(text); out.append((a,round(ms)))
+    show=lambda: [x[0] for x in boxes_named(d) if x[0] not in("Last name","Company")]
+    time.sleep(.3); out.append(("right after",show())); time.sleep(3); out.append(("later",show()))
+    out.append([(round(t-k,2),l) for t,l in d.log if t>k]); print("  ",out)
     for p in busy: p.kill()
     sh("input keyevent 4"); sh("input keyevent 4"); time.sleep(1); sh("am force-stop com.google.android.contacts")
-    sh("logcat -c")
-time.sleep(25); sh("input keyevent 82"); print(sh("id; getprop sys.user.0.ce_available; dumpsys accessibility | head -30"))
+time.sleep(25); sh("input keyevent 82"); print(sh("id; getprop sys.user.0.ce_available; echo"))
 for v,port in (("old",9100),("new",9200)):
     for tries in range(4):
         try: d=Driver(v,port+tries); break
         except Exception as e: print("  no start",repr(e)); time.sleep(8); print("=====",v)
-    for load in (0,0,4,8):
-        print(" load",load)
+    for load,gap in ((0,0),(0,.4),(0,1.2),(4,0),(4,.4),(8,0),(8,.4)):
+        print(" load",load,"wait",gap)
         for name,num in (("Sara","07501234567"),("ڕێبوار","٠٧٥٠١٢٣٤٥٦٧")):
-            try: contact(d,name,num,load)
+            try: contact(d,name,num,load,gap)
             except Exception as e: print("  broke",repr(e))
-    # a box in a web page's address bar and the settings search
     try:
-        sh("am start -W -a android.settings.SETTINGS"); time.sleep(3); b,j=d.boxes()
-        s=[n for n in j["nodes"] if "earch" in n.get("t","")+n.get("d","") and n.get("cl")]; print(" settings search",[x.get("t") or x.get("d") for x in s][:3])
-        d.tap(s[0]["b"]); print("  ",d.type("battery")); time.sleep(1.5); print("  ",d.boxes()[0]); sh("input keyevent 3"); time.sleep(1)
+        sh("am start -W -a com.google.android.contacts"); sh("am start -W -n com.google.android.contacts/com.android.contacts.activities.PeopleActivity"); time.sleep(3); b,j=d.boxes()
+        s=[n for n in j["nodes"] if "earch" in n.get("t","")+n.get("d","")]; print("   contacts search",[(x.get("t") or x.get("d"),x.get("c")) for x in s][:3])
+        d.tap(s[0]["b"]); print("  ",d.type("sar")); time.sleep(1.5); print("  ",d.boxes()[0]); sh("input keyevent 3"); time.sleep(1)
     except Exception as e: print("  broke",repr(e))
     d.end(); time.sleep(2)
