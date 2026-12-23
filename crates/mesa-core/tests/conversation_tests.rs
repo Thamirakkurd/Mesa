@@ -235,7 +235,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 22);
+    assert_eq!(SCHEMA_VERSION, 23);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -382,6 +382,32 @@ fn progress_then_cancel_finalizes_partial_turn() {
     assert_eq!(done.input_tokens, Some(11));
     assert_eq!(done.output_tokens, Some(7));
     assert_eq!(store.get_session("s").unwrap().unwrap().updated_at_ms, 900);
+}
+
+#[test]
+fn files_go_with_their_message_into_a_fork_and_leave_with_the_chat() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_session(&session("s", 100)).unwrap();
+    for (id, at_ms) in [("m1", 200), ("m2", 300)] {
+        let sent = store.insert_message(&message(id, "s", MessageRole::User, at_ms));
+        sent.unwrap();
+        store.set_message_files(id, &format!("[{at_ms}]")).unwrap();
+    }
+    let files = store.message_files("s", 10).unwrap();
+    let newest_first = [("m2", "[300]"), ("m1", "[200]")];
+    assert_eq!(
+        files,
+        newest_first.map(|(id, json)| (id.to_owned(), json.to_owned()))
+    );
+    assert_eq!(store.message_files("s", 1).unwrap().len(), 1);
+
+    let fork = store.fork_session("m1").unwrap().expect("a fork");
+    let files = store.message_files(&fork, 10).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].1, "[200]");
+
+    assert!(store.delete_session("s").unwrap());
+    assert!(store.message_files("s", 10).unwrap().is_empty());
 }
 
 #[test]

@@ -1006,63 +1006,162 @@
   font: 700 15px/1.2 var(--sans);
 }
 
-.queue-strip {
-  display: grid;
-  gap: 4px;
-  padding: 2px 2px 6px;
+/* ---- the list of the work ---- */
+.work-list {
+  margin: 0 0 10px;
+  border-radius: 26px;
+  background: var(--glass-in);
+  box-shadow: var(--edge);
+  font: 600 15px/1.3 var(--sans);
 }
 
-.queue-item {
+.work-head {
   display: flex;
   align-items: center;
-  min-height: 48px;
-  padding-left: 14px;
-  border-radius: 20px;
-  background: var(--glass-in);
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 16px 0 13px;
+  text-align: start;
 }
 
-.queue-index {
-  min-width: 20px;
-  color: var(--p);
-  font: 700 15px/1.2 var(--sans);
-}
-
-.queue-text {
+.work-now {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font: 500 15px/1.3 var(--sans);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.queue-item.handed {
-  min-height: 58px;
+.work-count {
+  flex: none;
+  color: var(--soft);
+  font-weight: 500;
 }
 
-.queue-item .pulse-dot {
-  width: 10px;
-  height: 10px;
+.work-head > .icon {
+  color: var(--soft);
+  rotate: 180deg;
+  transition: rotate 0.4s var(--spring);
+}
+
+.work-list.open .work-head > .icon {
+  rotate: 0deg;
+}
+
+.work-rows {
+  position: relative;
+  max-height: 38vh;
+  padding: 0 0 10px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.work-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 4px 6px 4px 13px;
+  border-radius: 18px;
+  font-weight: 500;
+  transition: translate 0.3s var(--spring), background-color 0.2s;
+}
+
+.work-row.dragged {
+  position: relative;
+  z-index: 1;
+  background: var(--s3);
+  transition: background-color 0.2s;
+}
+
+.work-row.done {
+  color: var(--soft);
+}
+
+.work-row.done .work-text {
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklch, var(--soft) 55%, transparent);
+}
+
+.work-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.work-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  box-shadow: inset 0 0 0 2px var(--s3);
+}
+
+.done .work-mark {
+  background: var(--pc);
+  box-shadow: none;
+  color: var(--on-pc);
+}
+
+.work-new {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 10px;
   background: var(--p);
+  color: var(--on-p);
+  font: 700 12px/1.2 var(--sans);
 }
 
-.queue-note {
-  display: block;
+.work-grip {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 40px;
+  color: var(--soft);
+  touch-action: none;
+}
+
+.work-ring {
+  flex: none;
+  fill: none;
+  stroke: var(--s3);
+  stroke-width: 3.2;
+}
+
+.work-ring .part {
+  stroke: var(--p);
+  stroke-linecap: round;
+  transform-origin: center;
+  transition: stroke-dasharray 0.6s var(--glide);
+}
+
+.work-ring.turns .part {
+  animation: spin 1.6s linear infinite;
+}
+
+/* ---- words that wait to be read ---- */
+.msg-row.waiting .msg-user-bubble {
+  background: color-mix(in oklch, var(--p) 22%, var(--bg));
+  color: var(--on);
+}
+
+.waiting-note {
+  align-self: center;
+  margin-right: 4px;
   color: var(--soft);
   font: var(--t-sub);
 }
 
-.queue-item .btn {
-  min-width: 40px;
-  min-height: 44px;
-  padding: 0 9px;
-  background: none;
-  box-shadow: none;
+.round-btn.blank {
+  opacity: 0.55;
 }
 
-.queue-edit-input {
-  min-height: 44px;
-  padding: 8px 10px;
+.model-chip:disabled {
+  opacity: 0.6;
 }
 
 .slash-picker {

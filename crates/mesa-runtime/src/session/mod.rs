@@ -32,6 +32,7 @@ mod models_ops;
 mod notify_ops;
 mod orchestrator;
 mod permission_ops;
+mod picture_ops;
 mod pilot_ops;
 mod project_ops;
 mod queue_ops;
@@ -70,7 +71,8 @@ use crate::config::{
     STATS_TICK,
 };
 use crate::conv_writer::ConvCmd;
-use crate::generation::GenEvent;
+use crate::generation::{GenEvent, WorkspaceContext};
+use crate::git::BeforeTurn;
 use crate::procmon::{clk_tck, online_cpus, CpuMeter, ProcScanner, TreeSummary};
 use crate::pty::PtyState;
 use crate::shared::Shared;
@@ -162,6 +164,8 @@ pub struct Session {
     writer_tx: StdSender<WriterCmd>,
     outbound_tx: mpsc::Sender<Vec<u8>>,
     chat: Option<ChatFlood>,
+    /// The project, looked at while the user is still writing.
+    looked: Option<Looked>,
     /// In-flight assistant turns keyed by message id.
     gens: HashMap<String, LiveGen>,
     /// Monotonic id stamped on every spawned generation before it starts.
@@ -212,8 +216,8 @@ pub struct Session {
     checkpoints: Vec<TurnCheckpointSummary>,
     /// Visible per-session send queue.
     queued: HashMap<String, Vec<QueuedTurn>>,
-    /// Steering turns waiting for the interrupted generation to finalize.
-    pending_steer: HashMap<String, QueuedTurn>,
+    /// This chat's CLI made way for words of the user, and does not know it.
+    broken_off: Option<String>,
     /// Only one, for its memory.
     open_cli: Option<OpenCli>,
     /// The installed `agy` ends after one message.
@@ -226,8 +230,6 @@ pub struct Session {
     pending_turn_attachments: Vec<StagedAttachment>,
     /// Pending host file pick: `(request_id, "media" | "file")`.
     pending_pick: Option<(String, String)>,
-    /// The files that were sent, by the message they went with. The newest is last.
-    sent_files: Vec<(String, Vec<StagedAttachment>)>,
     next_queue_id: u64,
     /// GitHub Actions watcher state (see [`CiState`]).
     ci: CiState,
@@ -549,7 +551,7 @@ pub(crate) enum AuxEvent {
     FastUbuntuTried(FastUbuntu),
     ModelsRefreshed {
         provider_id: String,
-        result: Result<Vec<String>, String>,
+        result: Result<models_ops::Listed, String>,
         /// Nobody asked for it, so only the list itself is shown.
         quiet: bool,
     },
@@ -715,12 +717,11 @@ pub(crate) enum AuxEvent {
     },
 }
 
-/// Git state captured before one agent turn begins editing files.
-#[derive(Debug, Clone)]
-pub(super) struct PendingCheckpoint {
-    pub(super) project_id: String,
-    pub(super) project_dir: std::path::PathBuf,
-    pub(super) pre_ref: String,
+/// What a question tells a model about the project, collected before it is asked.
+struct Looked {
+    project_id: String,
+    at: Instant,
+    found: tokio::task::JoinHandle<Option<WorkspaceContext>>,
 }
 
 /// One pending turn in the visible composer queue.
@@ -739,6 +740,8 @@ pub(super) struct QueuedTurn {
     pub(super) pilot_arm_stop_epoch: Option<u64>,
     /// The generation that has it already, and will answer it when it has read it.
     pub(super) handed_to: Option<u64>,
+    /// It was said to the work that goes on, and not for after it.
+    pub(super) now: bool,
 }
 
 impl QueuedTurn {
@@ -750,6 +753,7 @@ impl QueuedTurn {
             text: self.text.clone(),
             attachment_count: self.attachments.len() as u32,
             handed_over: self.handed_to.is_some(),
+            now: self.now,
         }
     }
 }
@@ -793,6 +797,10 @@ pub(super) struct LiveGen {
     pub(super) steer: Option<mpsc::UnboundedSender<crate::harness::Steer>>,
     /// The agent has said that it can.
     pub(super) steerable: bool,
+    /// Tool calls that are running.
+    pub(super) open_calls: HashSet<String>,
+    /// It was ended after a step because the user has said something.
+    pub(super) makes_way: bool,
     /// How the CLI of this run was started, if it may stay open after the answer.
     pub(super) cli: Option<CliSetup>,
     /// It does stay open.
@@ -802,7 +810,9 @@ pub(super) struct LiveGen {
     /// Model id the turn runs on (rate-card + billing classification).
     pub(super) model_id: String,
     pub(super) prompt_hint: String,
-    pub(super) checkpoint: Option<PendingCheckpoint>,
+    pub(super) before: Option<BeforeTurn>,
+    /// It has used a tool that can change files.
+    pub(super) has_acted: bool,
     /// Set when this generation belongs to a parallel sectioned turn.
     pub(super) section_run_id: Option<String>,
     /// Attempt number of this stage generation (`0` = first run; `1` = the
@@ -862,13 +872,16 @@ impl LiveGen {
             run_id: String::new(),
             steer: None,
             steerable: false,
+            open_calls: HashSet::new(),
+            makes_way: false,
             cli: None,
             stays_open: false,
             session_id: session_id.to_owned(),
             provider_id: provider_id.to_owned(),
             model_id: model_id.to_owned(),
             prompt_hint: String::new(),
-            checkpoint: None,
+            before: None,
+            has_acted: false,
             section_run_id: None,
             section_attempt: 0,
             table_run_id: None,
@@ -932,6 +945,7 @@ impl Session {
             writer_tx,
             outbound_tx,
             chat: None,
+            looked: None,
             gens: HashMap::new(),
             next_gen_id: 0,
             gen_tx,
@@ -956,14 +970,13 @@ impl Session {
             auto_commit_global: false,
             checkpoints: Vec::new(),
             queued: HashMap::new(),
-            pending_steer: HashMap::new(),
+            broken_off: None,
             open_cli: None,
             agy_one_prompt: false,
             attachments: Vec::new(),
             draft_key: mesa_core::new_id("draft"),
             pending_turn_attachments: Vec::new(),
             pending_pick: None,
-            sent_files: Vec::new(),
             next_queue_id: 0,
             ci: CiState::default(),
             section: SectionState::default(),

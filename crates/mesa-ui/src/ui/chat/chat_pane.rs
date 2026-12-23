@@ -15,6 +15,7 @@ use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::message::MessageRow;
 use crate::ui::chat::orchestrator_run::OrchestratorRunRow;
 use crate::ui::chat::table_run::TableRunRow;
+use crate::ui::chat::waiting::WaitingWords;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::ListRow;
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, SettingsPage};
@@ -42,7 +43,7 @@ pub fn ChatPane(
             .collect::<Vec<_>>();
         let jump = {
             let state = app.read();
-            let _count = state.messages.len();
+            let _count = (state.messages.len(), state.queue.len());
             let _tail = state
                 .messages
                 .last()
@@ -92,6 +93,11 @@ pub fn ChatPane(
     let keyed = state.providers.iter().any(|provider| provider.has_api_key)
         || state.harnesses.values().any(|info| info.accepts_turns());
     let session_id = state.active_session_id.clone().unwrap_or_default();
+    use_effect(use_reactive!(|session_id| {
+        if !session_id.is_empty() {
+            bridge::send_body(ClientBody::ShowFiles { session_id });
+        }
+    }));
     let depth = usize::from(!session_id.is_empty());
     let first_id = state.messages.first().map(|view| view.msg.id.clone());
     let rows = chat_items(&state);
@@ -122,6 +128,7 @@ pub fn ChatPane(
                         ChatItemRow { key: "{id}", app, stream, item, overlay }
                     }
                 }
+                WaitingWords { app }
             }
         }
         button {

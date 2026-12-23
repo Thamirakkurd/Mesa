@@ -356,8 +356,6 @@ impl Session {
             }
             command @ (ClientBody::SendTurn { .. }
             | ClientBody::QueueUserMessage { .. }
-            | ClientBody::EditQueuedMessage { .. }
-            | ClientBody::ReorderQueuedMessage { .. }
             | ClientBody::CancelQueuedMessage { .. }
             | ClientBody::SteerGeneration { .. }) => self.on_queue_command(command).await,
             command @ (ClientBody::PickMedia
@@ -506,6 +504,12 @@ impl Session {
             | ClientBody::PrepareModel { .. }
             | ClientBody::SetLocalTuning(_)) => {
                 self.on_local_llm_command(command).await;
+                Ok(())
+            }
+            command @ (ClientBody::ShowFiles { .. }
+            | ClientBody::OpenPicture { .. }
+            | ClientBody::TakePicture { .. }) => {
+                self.on_picture_command(command).await;
                 Ok(())
             }
             command @ (ClientBody::SearchSessions { .. }
@@ -790,14 +794,11 @@ impl Session {
             let status = self.local_llm_status(100, "");
             return self.local_provider_info(&status);
         }
-        let models = self
-            .remote_models
-            .get(&id)
-            .filter(|models| !models.ids.is_empty())
-            .map(|models| models.ids.clone())
-            .unwrap_or_else(|| catalog_models(&id));
+        let told = self.remote_models.get(&id);
+        let told = told.filter(|models| !models.ids.is_empty());
         ProviderInfo {
-            catalog_models: models,
+            catalog_models: told.map_or_else(|| catalog_models(&id), |models| models.ids.clone()),
+            model_names: told.map_or_else(Vec::new, |models| models.names.clone()),
             has_api_key: self.shared.has_provider_key(&id),
             config,
         }

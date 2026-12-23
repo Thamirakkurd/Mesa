@@ -265,6 +265,9 @@ pub struct QueuedItemSummary {
     /// The agent that works now has it already, and reads it after the current step.
     #[serde(default)]
     pub handed_over: bool,
+    /// It was said to the work that goes on, and not for afterwards.
+    #[serde(default)]
+    pub now: bool,
 }
 
 /// Non-secret composer chip for one staged attachment.
@@ -278,6 +281,13 @@ pub struct AttachmentSummary {
     pub thumbnail: String,
     /// A second line, such as the site of a shared page.
     pub detail: String,
+}
+
+/// The files that went with one message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentFiles {
+    pub message_id: String,
+    pub files: Vec<AttachmentSummary>,
 }
 
 /// One photo or video offered by the long-press pop-up.

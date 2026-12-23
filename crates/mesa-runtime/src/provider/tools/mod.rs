@@ -105,6 +105,8 @@ pub struct ToolSet {
     /// Stop cancels the owner's token, so the stopped request can never act
     /// again however it asks (new call, model reply, retry, continuation).
     pub pilot_owner: Option<crate::pilot::PilotOwner>,
+    /// The state of the project before this turn. Tools that can change files wait for it.
+    pub before: Option<crate::git::BeforeTurn>,
 }
 
 impl ToolSet {
@@ -116,6 +118,7 @@ impl ToolSet {
             tool_output_cap_bytes: default_tool_output_cap(),
             gen_tag: None,
             pilot_owner: None,
+            before: None,
         }
     }
 
@@ -127,6 +130,7 @@ impl ToolSet {
             tool_output_cap_bytes: default_tool_output_cap(),
             gen_tag: None,
             pilot_owner: None,
+            before: None,
         }
     }
 }
@@ -217,16 +221,26 @@ impl ToolWorkspace {
 ///
 /// `video_frames` only stages scratch JPEGs under the git-excluded `.mesa/tmp/`
 /// and deletes them before returning, so it stays available in read-only mode.
-pub const READ_ONLY_TOOLS: [&str; 5] = [
+pub const READ_ONLY_TOOLS: [&str; 6] = [
     "list_dir",
     "read_file",
     "grep_search",
     video_tool::NAME,
     "draft_status",
+    STEPS_TOOL,
 ];
+
+/// Keeps the list of the work that the user sees above the text box.
+pub const STEPS_TOOL: &str = "update_steps";
 
 /// Mutating builtin tool names, appended only when not read-only.
 pub const MUTATING_TOOLS: [&str; 3] = ["write_file", "edit_file", "run_command"];
+
+/// Whether a call of `name` can change something, going by its name. MCP tools and those of
+/// a CLI may do anything.
+pub fn is_acting(name: &str) -> bool {
+    !READ_ONLY_TOOLS.contains(&name)
+}
 
 /// Whether `name` is a mutating builtin refused in read-only mode.
 pub fn is_mutating_tool(name: &str) -> bool {
@@ -299,6 +313,10 @@ fn execute_builtin_inner(
     }
     if !is_builtin_tool(&call.name) {
         return err(call, format!("unknown tool '{}'", call.name));
+    }
+    if call.name == STEPS_TOOL {
+        // The page reads the list out of the call itself.
+        return ok(call, "The user sees the list.".to_owned());
     }
     let Some(workspace) = workspace else {
         return err(

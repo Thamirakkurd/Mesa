@@ -7,20 +7,23 @@
 use mesa_core::{new_id, now_ms, Billing, MessageFinal, UsageEvent};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
-    MessageStatus, MessageUsage, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta,
-    ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult, LIVE_HINT,
+    MessageStatus, MessageUsage, ProjectSummary, SessionSummary, StreamDelta, StreamFinished,
+    TableSeatDelta, ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration,
+    ToolTraceResult, LIVE_HINT,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{LiveGen, OpenCli, PendingStreamChunk, Session};
+use super::harness_gen_ops::WORK_HINT;
+use super::picture_ops::{read_files, FilesByMessage};
+use super::{LiveGen, Looked, OpenCli, PendingStreamChunk, Session};
 use crate::attachments::{self, StagedAttachment};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
 use crate::generation::{
     build_client, collect_workspace_context, render_workspace_block, run_generation, GenEvent,
-    GenEventKind, GenerationJob,
+    GenEventKind, GenerationJob, WorkspaceContext,
 };
 use crate::provider::tool_loop::append_tool_turns;
 use crate::provider::{
@@ -28,11 +31,12 @@ use crate::provider::{
     ToolResultData, ToolSet, ToolWorkspace,
 };
 
-/// Messages of which the files are kept. Older ones are left with their file names.
-const KEPT_FILES: usize = 24;
-
 /// How many pictures of earlier messages a service gets again.
 const PICTURES_AGAIN: usize = 4;
+
+/// How long what was seen of a project stays true, and when to look again before a question.
+const LOOK_LASTS: std::time::Duration = std::time::Duration::from_secs(60);
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long to wait for a connection that is made ahead.
 const OPEN_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -122,10 +126,6 @@ impl Session {
         let workspace_turn = self.workspace_turn_context().await;
         let mut tool_set = None;
         let mut tool_workspace = None;
-        // Models on the phone are slower with every word before the question.
-        if !crate::provider::is_local_provider(&provider_id) {
-            turns.insert(0, ChatTurn::new(MessageRole::System, LIVE_HINT.to_owned()));
-        }
         if let Some(turn_context) = &workspace_turn {
             turns.insert(
                 0,
@@ -148,6 +148,15 @@ impl Session {
                 launcher,
                 extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
             });
+        }
+        // Models on the phone are slower with every word before the question.
+        if !crate::provider::is_local_provider(&provider_id) {
+            let hint = match tool_set {
+                Some(_) => format!("{LIVE_HINT}\n{WORK_HINT}"),
+                None => LIVE_HINT.to_owned(),
+            };
+            let at = usize::from(workspace_turn.is_some());
+            turns.insert(at, ChatTurn::new(MessageRole::System, hint));
         }
         // The (provider_id, model_id) from the frame are authoritative:
         // `resolve_session` already queued UpdateSessionModel before dispatch,
@@ -261,13 +270,12 @@ impl Session {
         Some(session.id)
     }
 
-    /// Persist the user turn and its empty streaming assistant placeholder.
+    /// Persist and show the words of the user.
     ///
     /// The user bubble carries the sent attachments' names as inert chips;
     /// the pending set is copied (not taken) because the harness/API paths
     /// still own consuming the staged files for this turn.
-    async fn insert_turns(&mut self, session_id: &str, text: &str) -> String {
-        let at_ms = now_ms();
+    pub(super) async fn insert_user_words(&mut self, session_id: &str, text: &str, at_ms: u64) {
         let user = ChatMessage {
             id: new_id("msg"),
             session_id: session_id.to_owned(),
@@ -293,6 +301,15 @@ impl Session {
             usage_cost_micro_usd: 0,
             usage_billing: String::new(),
         };
+        self.conv(ConvCmd::InsertMessage(user.clone()));
+        self.keep_files(&user.id).await;
+        self.emit(DaemonBody::MessageCreated(user)).await;
+    }
+
+    /// Persist the user turn and its empty streaming assistant placeholder.
+    async fn insert_turns(&mut self, session_id: &str, text: &str) -> String {
+        let at_ms = now_ms();
+        self.insert_user_words(session_id, text, at_ms).await;
         let assistant_id = new_id("msg");
         let assistant = ChatMessage {
             id: assistant_id.clone(),
@@ -315,31 +332,16 @@ impl Session {
             usage_cost_micro_usd: 0,
             usage_billing: String::new(),
         };
-        self.keep_files(&user.id);
-        self.conv(ConvCmd::InsertMessage(user.clone()));
         self.conv(ConvCmd::InsertMessage(assistant.clone()));
-        self.emit(DaemonBody::MessageCreated(user)).await;
         self.emit(DaemonBody::MessageCreated(assistant)).await;
         assistant_id
-    }
-
-    /// Keep the files that go with the message `id`. A later question can be about them too.
-    fn keep_files(&mut self, id: &str) {
-        if self.pending_turn_attachments.is_empty() {
-            return;
-        }
-        if self.sent_files.len() >= KEPT_FILES {
-            self.sent_files.remove(0);
-        }
-        let files = self.pending_turn_attachments.clone();
-        self.sent_files.push((id.to_owned(), files));
     }
 
     /// The chat as a service gets it, without the answer `assistant_id` that is to come. The
     /// words of text files stand below the message they came with, and pictures go with it.
     fn turns_with_files(
-        &self,
         history: Vec<ChatMessage>,
+        files: &FilesByMessage,
         provider_id: &str,
         assistant_id: &str,
     ) -> Vec<ChatTurn> {
@@ -359,7 +361,7 @@ impl Session {
             if message.id == assistant_id || message.status == MessageStatus::Streaming {
                 continue;
             }
-            let kept = self.sent_files.iter().find(|(id, _)| *id == message.id);
+            let kept = files.iter().find(|(id, _)| *id == message.id);
             let files = kept.map_or(&[][..], |(_, files)| files);
             message.content = words_for_model(&message, files, most);
             if message.content.trim().is_empty() && message.tool_trace.is_empty() {
@@ -385,7 +387,8 @@ impl Session {
         assistant_id: &str,
     ) -> (Vec<ChatTurn>, String, String) {
         let ctx = self.load_generation_context(session_id, provider_id).await;
-        let mut turns = self.turns_with_files(ctx.history, provider_id, assistant_id);
+        let files = read_files(ctx.files);
+        let mut turns = Self::turns_with_files(ctx.history, &files, provider_id, assistant_id);
         // Include recent Orchestrator runs in this session so switching from
         // Orchestrator back to Single API mode retains full context.
         let runs = self.load_session_runs(session_id).await;
@@ -418,7 +421,7 @@ impl Session {
     /// Workspace snapshot plus tool-loop inputs for one API turn, outside
     /// `General`. `pilot_enabled` mirrors the registry row only; the live
     /// Shizuku connection is checked again in [`Self::api_tool_set`].
-    pub(super) async fn workspace_turn_context(&self) -> Option<WorkspaceTurn> {
+    pub(super) async fn workspace_turn_context(&mut self) -> Option<WorkspaceTurn> {
         let project_id = self.active_project_id().await?;
         let data = self.load_app_data().await?;
         let pilot_enabled = data
@@ -430,10 +433,7 @@ impl Session {
             .into_iter()
             .find(|project| project.id == project_id)?;
         let mut root_path = project.root_path.trim().trim_matches('/').to_owned();
-        let launcher = self.shared.launcher();
-        let ctx =
-            collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), &project)
-                .await?;
+        let ctx = self.look_at(&project).await?;
         // Pilot CI tools default to this project's origin remote; the
         // contract rides along when pilot is enabled or GitHub connected.
         self.shared.pilot().set_default_repo(&ctx.remote);
@@ -580,7 +580,11 @@ impl Session {
             .rev()
             .find(|turn| turn.role == MessageRole::User)
             .map_or(String::new(), |turn| turn.content.clone());
-        let checkpoint = self.begin_checkpoint(message_id).await;
+        // Answers that change nothing do not have to wait for it.
+        let before = self.begin_checkpoint(message_id).await;
+        if let Some(set) = request.tool_set.as_mut() {
+            set.before.clone_from(&before);
+        }
         let vision_images = request
             .attachments
             .iter()
@@ -593,12 +597,21 @@ impl Session {
             self.insert_live_gen(message_id, session_id, &request.provider_id, &request.model);
         if let Some(gen) = self.gens.get_mut(message_id) {
             gen.prompt_hint = hint;
-            gen.checkpoint = checkpoint;
+            gen.before = before;
             gen.vision_images = vision_images;
         }
         // MCP execution needs the live pilot service; the schemas were only
         // offered when Shizuku was connected at dispatch time.
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
+        // A model without tools has no steps between which it could read anything.
+        let words = request.tool_set.is_some().then(|| {
+            let (say, words) = mpsc::unbounded_channel();
+            if let Some(gen) = self.gens.get_mut(message_id) {
+                gen.steer = Some(say);
+                gen.steerable = true;
+            }
+            words
+        });
         let job = GenerationJob {
             message_id: message_id.to_owned(),
             generation_id: handle.generation_id,
@@ -610,6 +623,7 @@ impl Session {
             pilot,
             local_llm,
             unattended: false,
+            words,
         };
         tokio::spawn(run_generation(job));
     }
@@ -670,6 +684,7 @@ impl Session {
         let mut cli_started = false;
         let mut read = None;
         let mut ready = false;
+        let mut step_done = false;
         let finished = match self.gens.get_mut(&message_id) {
             None => return,
             Some(gen) if gen.generation_id != generation_id => {
@@ -702,7 +717,12 @@ impl Session {
                     tool_call_event = true;
                     gen.tool_since_text = true;
                     record_trace_tool_call(gen, &delta);
-                    if delta.result.is_some() {
+                    gen.has_acted |= crate::provider::is_acting(&delta.name);
+                    if delta.result.is_none() {
+                        gen.open_calls.insert(delta.id.clone());
+                    } else {
+                        gen.open_calls.remove(&delta.id);
+                        step_done = gen.open_calls.is_empty();
                         gen.completed_tool_calls.push(delta.clone());
                     }
                     gen.pending_stream.push(PendingStreamChunk::Tool(delta));
@@ -767,6 +787,10 @@ impl Session {
                     None
                 }
                 GenEventKind::Finished { status, error_text } => {
+                    let status = match status {
+                        MessageStatus::Cancelled if gen.makes_way => MessageStatus::Complete,
+                        status => status,
+                    };
                     Some((status, error_text, gen.provider_id.clone()))
                 }
             },
@@ -803,6 +827,9 @@ impl Session {
             if let Some(session_id) = session_id {
                 self.hand_over_waiting(&session_id).await;
             }
+        }
+        if step_done {
+            self.make_way(&message_id);
         }
         if tool_call_event {
             self.sync_pilot_status().await;
@@ -918,7 +945,6 @@ impl Session {
     pub(super) async fn finalize_all_generations_cancelled(&mut self) {
         // Shutdown must not drain the visible queue into new generations.
         self.queued.clear();
-        self.pending_steer.clear();
         let ids: Vec<String> = self.gens.keys().cloned().collect();
         for id in ids {
             if let Some(gen) = self.gens.get(&id) {
@@ -1109,7 +1135,8 @@ impl Session {
     ) {
         let session_id = gen.session_id.clone();
         let hint = gen.prompt_hint.clone();
-        let checkpoint = gen.checkpoint.clone();
+        // Only what has done something can have changed files.
+        let before = gen.before.clone().filter(|_| gen.has_acted);
         let (usage_cost, usage_billing) = self.record_gen_usage(&gen, message_id);
         // Tool calls persist as the structured trace (below), never as
         // thinking text: cold-start replay renders them as pills and the
@@ -1164,7 +1191,11 @@ impl Session {
         }))
         .await;
         // Even a stopped turn can leave edits worth diffing and reverting.
-        if let Some(pending) = checkpoint {
+        let taken = match before {
+            Some(before) => before.taken_soon().await,
+            None => None,
+        };
+        if let Some(pending) = taken {
             self.finish_checkpoint(pending, message_id, &session_id, &hint)
                 .await;
         }
@@ -1210,6 +1241,7 @@ impl Session {
             run_id: done.run_id.clone(),
             steer: done.steer.clone(),
             steerable: done.steerable,
+            open_calls: done.open_calls.clone(),
             cli: done.cli.clone(),
             pilot_left_mesa: done.pilot_left_mesa,
             prompt_hint: turn.text.clone(),
@@ -1226,8 +1258,8 @@ impl Session {
         self.pending_turn_attachments = turn.attachments;
         let below = self.insert_turns(&session_id, &turn.text).await;
         self.pending_turn_attachments.clear();
-        let checkpoint = self.begin_checkpoint(&below).await;
-        self.gens.insert(below, LiveGen { checkpoint, ..next });
+        let before = self.begin_checkpoint(&below).await;
+        self.gens.insert(below, LiveGen { before, ..next });
     }
 
     /// Emit the coalescer's unflushed text/thinking/tool tail in exact
@@ -1277,13 +1309,57 @@ impl Session {
                 history: Vec::new(),
                 provider: None,
                 skills: Vec::new(),
+                files: Vec::new(),
             },
         }
     }
 
+    /// The user is writing: do now what the question would wait for.
+    pub(super) async fn on_typing(&mut self, provider_id: &str) {
+        self.open_line(provider_id).await;
+        // CLIs look at the project themselves, and what works now may still change it.
+        let old = self.looked.as_ref().map(|looked| looked.at.elapsed());
+        if is_harness_provider(provider_id)
+            || !self.gens.is_empty()
+            || old.is_some_and(|age| age < LOOK_AGAIN)
+        {
+            return;
+        }
+        let Some(project_id) = self.active_project_id().await else {
+            return;
+        };
+        let projects = self.load_app_data().await.unwrap_or_default().projects;
+        let Some(project) = projects.into_iter().find(|one| one.id == project_id) else {
+            return;
+        };
+        let (launcher, root) = (self.shared.launcher(), self.shared.workspace_root());
+        self.looked = Some(Looked {
+            project_id,
+            at: Instant::now(),
+            found: tokio::spawn(async move {
+                collect_workspace_context(launcher.as_ref(), &root, &project).await
+            }),
+        });
+    }
+
+    /// The project as it is now, or as it was a moment ago.
+    async fn look_at(&mut self, project: &ProjectSummary) -> Option<WorkspaceContext> {
+        let looked = self
+            .looked
+            .take()
+            .filter(|looked| looked.project_id == project.id && looked.at.elapsed() < LOOK_LASTS);
+        if let Some(looked) = looked {
+            if let Ok(Some(found)) = looked.found.await {
+                return Some(found);
+            }
+        }
+        let launcher = self.shared.launcher();
+        collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), project).await
+    }
+
     /// Connect to the service while the user is still writing. The message then goes out
     /// on the open connection. Nothing of the text is sent.
-    pub(super) async fn open_line(&mut self, provider_id: &str) {
+    async fn open_line(&mut self, provider_id: &str) {
         if is_harness_provider(provider_id) || !self.shared.has_provider_key(provider_id) {
             return;
         }

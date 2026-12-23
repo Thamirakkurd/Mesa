@@ -1,4 +1,8 @@
-//! Visible per-session send queue and mid-turn steering.
+//! What the user says while a model works, and the visible queue for afterwards.
+//!
+//! Words for the work that goes on reach it after its current step. An agent that cannot
+//! take any makes way there, and goes on with them. A model without steps reads them after
+//! its answer. Nothing is ever cut off for them.
 //!
 //! Queued turns live only in daemon memory: they are short-lived composer
 //! state, not conversation history. Attachments are staged on disk and removed
@@ -46,18 +50,6 @@ impl Session {
                 )
                 .await;
             }
-            ClientBody::EditQueuedMessage {
-                session_id,
-                queue_id,
-                text,
-            } => {
-                self.edit_queued(&session_id, &queue_id, text).await;
-            }
-            ClientBody::ReorderQueuedMessage {
-                session_id,
-                queue_id,
-                up,
-            } => self.reorder(&session_id, &queue_id, up).await,
             ClientBody::CancelQueuedMessage {
                 session_id,
                 queue_id,
@@ -85,8 +77,9 @@ impl Session {
                     attachments,
                     pilot_arm_stop_epoch: Some(self.shared.pilot().stop_epoch()),
                     handed_to: None,
+                    now: true,
                 };
-                self.steer(turn, queue_id).await;
+                self.say_now(turn, queue_id).await;
             }
             _ => {}
         }
@@ -128,18 +121,29 @@ impl Session {
             attachments,
             pilot_arm_stop_epoch: None,
             handed_to: None,
+            now: false,
         })
         .await;
     }
 
-    /// Add one turn to the visible queue and publish it.
+    /// Add one turn to the visible queue and publish it. What was said to the work that
+    /// goes on comes before what is for afterwards.
     async fn enqueue(&mut self, turn: QueuedTurn) {
         let session_id = turn.session_id.clone();
-        self.queued
-            .entry(session_id.clone())
-            .or_default()
-            .push(turn);
+        let rows = self.queued.entry(session_id.clone()).or_default();
+        let at = match turn.now {
+            true => rows.iter().take_while(|row| row.now).count(),
+            false => rows.len(),
+        };
+        rows.insert(at, turn);
         self.emit_queue(&session_id).await;
+    }
+
+    /// Take one row out of the queue.
+    fn take_row(&mut self, session_id: &str, queue_id: &str) -> Option<QueuedTurn> {
+        let rows = self.queued.get_mut(session_id)?;
+        let at = rows.iter().position(|row| row.id == queue_id)?;
+        Some(rows.remove(at))
     }
 
     /// Remove staged chips whose ids were claimed by a queued turn.
@@ -156,49 +160,6 @@ impl Session {
         taken
     }
 
-    /// Swap one queued turn with its neighbour and publish the new order.
-    async fn reorder(&mut self, session_id: &str, queue_id: &str, up: bool) {
-        if let Some(rows) = self.queued.get_mut(session_id) {
-            if let Some(index) = rows.iter().position(|row| row.id == queue_id) {
-                let target = if up {
-                    index.saturating_sub(1)
-                } else {
-                    (index + 1).min(rows.len().saturating_sub(1))
-                };
-                // What the agent has already comes first, in the order it got it.
-                let handed = |at: usize| rows[at].handed_to.is_some();
-                if index != target && !handed(index) && !handed(target) {
-                    rows.swap(index, target);
-                }
-            }
-        }
-        self.emit_queue(session_id).await;
-    }
-
-    /// Change the words of one queued turn. The agent gets the new ones instead of the old.
-    async fn edit_queued(&mut self, session_id: &str, queue_id: &str, text: String) {
-        let rows = self.queued.get_mut(session_id);
-        let row = rows.and_then(|rows| rows.iter_mut().find(|row| row.id == queue_id));
-        let Some(row) = row else {
-            return;
-        };
-        row.text = text;
-        if row.handed_to.is_some() {
-            let taken = self.queued.get_mut(session_id).and_then(|rows| {
-                let at = rows.iter().position(|row| row.id == queue_id)?;
-                Some(rows.remove(at))
-            });
-            if let Some(mut turn) = taken {
-                self.unsay(&turn);
-                turn.handed_to = None;
-                if let Some(turn) = self.hand_over(turn).await {
-                    self.enqueue(turn).await;
-                }
-            }
-        }
-        self.emit_queue(session_id).await;
-    }
-
     /// Take words back from the agent that has them already.
     fn unsay(&self, turn: &QueuedTurn) {
         let gen = self
@@ -212,14 +173,17 @@ impl Session {
         }
     }
 
-    /// Give the words to the agent that works now, which reads them after the current step.
+    /// Give the words to the model that works now, which reads them after the current step.
     /// They come back if it cannot take any.
     async fn hand_over(&mut self, mut turn: QueuedTurn) -> Option<QueuedTurn> {
-        let Some(harness) = HarnessId::parse(&turn.provider_id) else {
-            return Some(turn);
+        let harness = HarnessId::parse(&turn.provider_id);
+        let model = match harness {
+            Some(harness) => {
+                let model = &self.harness_prefs.get(harness).model_override;
+                selected_harness_model(&turn.model_id, model)
+            }
+            None => turn.model_id.clone(),
         };
-        let model = &self.harness_prefs.get(harness).model_override;
-        let model = selected_harness_model(&turn.model_id, model);
         let agent = self.gens.values().find(|gen| {
             gen.session_id == turn.session_id
                 && gen.steerable
@@ -233,31 +197,65 @@ impl Session {
         };
         // Claude drops a message whose id its session has seen, and that outlives Mesa.
         turn.id = new_id("q");
-        let say = Steer::Say {
-            id: turn.id.clone(),
-            text: self.harness_prompt(&turn.text, &turn.attachments).await,
+        let id = turn.id.clone();
+        let say = match harness {
+            Some(_) => Steer::Say {
+                id,
+                text: self.harness_prompt(&turn.text, &turn.attachments).await,
+                files: Vec::new(),
+            },
+            None => Steer::Say {
+                id,
+                text: words_with_files(&turn),
+                files: turn.attachments.clone(),
+            },
         };
         if steer.send(say).is_err() {
             return Some(turn);
         }
         turn.handed_to = Some(generation_id);
-        let session_id = turn.session_id.clone();
-        let rows = self.queued.entry(session_id.clone()).or_default();
-        let at = rows
-            .iter()
-            .take_while(|row| row.handed_to.is_some())
-            .count();
-        rows.insert(at, turn);
-        self.emit_queue(&session_id).await;
+        self.enqueue(turn).await;
         None
     }
 
     /// The agent of this chat can take words now: give it those that came too early.
     pub(super) async fn hand_over_waiting(&mut self, session_id: &str) {
-        if let Some(turn) = self.pending_steer.remove(session_id) {
-            if let Some(turn) = self.hand_over(turn).await {
-                self.pending_steer.insert(session_id.to_owned(), turn);
+        let rows = self.queued.get(session_id).into_iter().flatten();
+        let early = rows.filter(|row| row.now && row.handed_to.is_none());
+        let early: Vec<String> = early.map(|row| row.id.clone()).collect();
+        for id in early {
+            if let Some(turn) = self.take_row(session_id, &id) {
+                if let Some(turn) = self.hand_over(turn).await {
+                    self.enqueue(turn).await;
+                }
             }
+        }
+    }
+
+    /// Everything that was said to the work in this chat, for one that takes it by itself.
+    pub(super) fn take_said(&mut self, session_id: &str) -> Vec<QueuedTurn> {
+        let rows = self.queued.entry(session_id.to_owned()).or_default();
+        let (said, later) = std::mem::take(rows).into_iter().partition(|row| row.now);
+        *rows = later;
+        said
+    }
+
+    /// A step is done. An agent that cannot take words while it works ends here if the user
+    /// has said something, and goes on with that.
+    pub(super) fn make_way(&mut self, message_id: &str) {
+        let Some(gen) = self.gens.get_mut(message_id) else {
+            return;
+        };
+        let agent = HarnessId::parse(&gen.provider_id).is_some();
+        let alone = gen.section_run_id.is_none() && gen.table_run_id.is_none();
+        if !agent || !alone || gen.steerable || gen.makes_way {
+            return;
+        }
+        let rows = self.queued.get(&gen.session_id).into_iter().flatten();
+        if rows.into_iter().any(|row| row.now) {
+            gen.makes_way = true;
+            self.broken_off = Some(gen.session_id.clone());
+            gen.token.cancel();
         }
     }
 
@@ -288,59 +286,19 @@ impl Session {
         self.emit_attachments().await;
     }
 
-    /// Hand the words to the agent while it works, if it can take them.
-    /// Otherwise interrupt only this session's active turn, and queue the
-    /// steer for dispatch as soon as that turn finalizes.
-    ///
-    /// Steering from a queued row consumes that row *with* its attachments,
-    /// and a second steer while one is still pending is merged into it
-    /// (texts and attachments in order) instead of replacing it.
-    async fn steer(&mut self, mut turn: QueuedTurn, queue_id: Option<String>) {
+    /// Say something to the work that goes on, or start with it if there is none.
+    async fn say_now(&mut self, mut turn: QueuedTurn, queue_id: Option<String>) {
         let session_id = turn.session_id.clone();
-        if let Some(queue_id) = queue_id {
-            let taken = self.queued.get_mut(&session_id).and_then(|rows| {
-                let index = rows.iter().position(|row| row.id == queue_id)?;
-                Some(rows.remove(index))
-            });
-            if let Some(row) = taken {
-                let mut attachments = row.attachments;
-                attachments.append(&mut turn.attachments);
-                turn.attachments = attachments;
-            }
+        // A row of the queue takes its files along.
+        if let Some(row) = queue_id.and_then(|id| self.take_row(&session_id, &id)) {
+            let added = std::mem::replace(&mut turn.attachments, row.attachments);
+            turn.attachments.extend(added);
             self.emit_queue(&session_id).await;
         }
-        let turn = match self.pending_steer.remove(&session_id) {
-            Some(first) => merge_steer(first, turn),
-            None => turn,
-        };
-        let Some(turn) = self.hand_over(turn).await else {
-            return;
-        };
-        let starting = self.gens.values().any(|gen| {
-            gen.session_id == session_id
-                && HarnessId::parse(&gen.provider_id) == Some(HarnessId::Claude)
-                && gen.steer.is_some()
-                && !gen.steerable
-                && gen.content.is_empty()
-                && gen.completed_tool_calls.is_empty()
-        });
-        if starting {
-            // An agent that is stopped before it has read its task forgets the task.
-            self.pending_steer.insert(session_id, turn);
-            return;
-        }
-        let busy = self.gens.values().any(|gen| gen.session_id == session_id);
-        if busy {
-            for gen in self
-                .gens
-                .values()
-                .filter(|gen| gen.session_id == session_id)
-            {
-                gen.token.cancel();
-            }
-            self.pending_steer.insert(session_id, turn);
-        } else {
+        if !self.gens.values().any(|gen| gen.session_id == session_id) {
             self.dispatch_turn(turn, true).await;
+        } else if let Some(turn) = self.hand_over(turn).await {
+            self.enqueue(turn).await;
         }
     }
 
@@ -362,28 +320,20 @@ impl Session {
         self.pending_turn_attachments.clear();
     }
 
-    /// Start the next steer or queued turn after a generation finishes.
+    /// Start the next queued turn after a generation finishes.
     pub(super) async fn drain_session(&mut self, session_id: &str) {
         // Another live generation owns this session (e.g. sibling sections):
         // dispatching now would just re-enqueue the head item at the tail.
         if self.gens.values().any(|gen| gen.session_id == session_id) {
             return;
         }
-        if let Some(steer) = self.pending_steer.remove(session_id) {
-            let allow_arm = steer.pilot_arm_stop_epoch == Some(self.shared.pilot().stop_epoch());
-            self.dispatch_turn(steer, allow_arm).await;
-            return;
-        }
-        let next = self.queued.get_mut(session_id).and_then(|rows| {
-            if rows.is_empty() {
-                None
-            } else {
-                Some(rows.remove(0))
-            }
-        });
+        let next = self.queued.get_mut(session_id).and_then(next_turn);
         if let Some(turn) = next {
             self.emit_queue(session_id).await;
-            self.dispatch_turn(turn, false).await;
+            // Only words for the work itself, and only without a Stop since then, may arm it.
+            let stop_epoch = Some(self.shared.pilot().stop_epoch());
+            let allow_arm = turn.pilot_arm_stop_epoch == stop_epoch;
+            self.dispatch_turn(turn, allow_arm).await;
         }
     }
 
@@ -406,89 +356,71 @@ impl Session {
         let items = self
             .attachments
             .iter()
-            .map(|row| mesa_proto::AttachmentSummary {
-                id: row.id.clone(),
-                name: row.name.clone(),
-                kind: row.kind.as_str().to_owned(),
-                size_bytes: row.size_bytes,
-                thumbnail: row.thumbnail.clone(),
-                detail: row.detail.clone(),
-            })
+            .map(super::picture_ops::summary)
             .collect();
         self.emit(DaemonBody::AttachmentsUpdated { items }).await;
     }
 }
 
-/// Fold a later steer into the one still pending: the first keeps its id,
-/// texts join in order, attachments keep their order and the
-/// newest model selection wins.
-fn merge_steer(mut first: QueuedTurn, next: QueuedTurn) -> QueuedTurn {
-    if !next.text.trim().is_empty() {
-        first.text.push_str("\n\n");
-        first.text.push_str(&next.text);
+/// The first of the queue. All that was said to the work that has ended is one message.
+fn next_turn(rows: &mut Vec<QueuedTurn>) -> Option<QueuedTurn> {
+    if rows.is_empty() {
+        return None;
     }
-    first.attachments.extend(next.attachments);
-    first.provider_id = next.provider_id;
-    first.model_id = next.model_id;
-    first.thinking_level = next.thinking_level;
-    first.pilot_arm_stop_epoch = next.pilot_arm_stop_epoch;
-    first
+    let mut turn = rows.remove(0);
+    while turn.now && rows.first().is_some_and(|row| row.now) {
+        let more = rows.remove(0);
+        if !turn.text.trim().is_empty() && !more.text.trim().is_empty() {
+            turn.text.push_str("\n\n");
+        }
+        turn.text.push_str(&more.text);
+        turn.attachments.extend(more.attachments);
+        turn.pilot_arm_stop_epoch = more.pilot_arm_stop_epoch;
+    }
+    Some(turn)
+}
+
+/// The message as a service gets it: with the words of its text files.
+fn words_with_files(turn: &QueuedTurn) -> String {
+    let files = turn.attachments.iter();
+    let words = files.filter_map(crate::attachments::text::words_of);
+    let parts = std::iter::once(turn.text.clone()).chain(words);
+    let parts: Vec<String> = parts.filter(|part| !part.trim().is_empty()).collect();
+    parts.join("\n\n")
 }
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::ThinkingLevel;
+    use super::*;
 
-    use super::{merge_steer, QueuedTurn};
-    use crate::attachments::{AttachmentKind, StagedAttachment};
-
-    fn attachment(id: &str) -> StagedAttachment {
-        StagedAttachment {
-            id: id.to_owned(),
-            name: format!("{id}.txt"),
-            mime: "text/plain".to_owned(),
-            size_bytes: 1,
-            guest_path: String::new(),
-            local_path: String::new(),
-            thumbnail: String::new(),
-            kind: AttachmentKind::File,
-            detail: String::new(),
-        }
-    }
-
-    fn turn(id: &str, text: &str, attachments: Vec<StagedAttachment>) -> QueuedTurn {
+    fn turn(text: &str, now: bool) -> QueuedTurn {
         QueuedTurn {
-            id: id.to_owned(),
+            id: text.to_owned(),
             session_id: "s1".to_owned(),
             text: text.to_owned(),
             provider_id: "p".to_owned(),
-            model_id: format!("model-{id}"),
+            model_id: "m".to_owned(),
             thinking_level: ThinkingLevel::Off,
-            attachments,
+            attachments: Vec::new(),
             pilot_arm_stop_epoch: None,
             handed_to: None,
+            now,
         }
     }
 
     #[test]
-    fn a_second_steer_merges_into_the_pending_one_in_order() {
-        let first = turn("q-1", "first", vec![attachment("a1")]);
-        let second = turn("q-2", "second", vec![attachment("a2"), attachment("a3")]);
-        let merged = merge_steer(first, second);
-        assert_eq!(merged.id, "q-1");
-        assert_eq!(merged.text, "first\n\nsecond");
-        let ids: Vec<&str> = merged.attachments.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["a1", "a2", "a3"]);
-        assert_eq!(merged.model_id, "model-q-2");
-    }
-
-    #[test]
-    fn an_empty_follow_up_keeps_the_first_text_and_adds_attachments() {
-        let merged = merge_steer(
-            turn("q-1", "first", Vec::new()),
-            turn("q-2", "  ", vec![attachment("a9")]),
-        );
-        assert_eq!(merged.text, "first");
-        assert_eq!(merged.attachments.len(), 1);
+    fn words_for_the_work_are_one_message_and_come_before_later_ones() {
+        let mut rows = vec![
+            turn("left", true),
+            turn("", true),
+            turn("and up", true),
+            turn("later", false),
+            turn("last", false),
+        ];
+        let next = |rows: &mut Vec<QueuedTurn>| next_turn(rows).map(|turn| turn.text);
+        assert_eq!(next(&mut rows).as_deref(), Some("left\n\nand up"));
+        assert_eq!(next(&mut rows).as_deref(), Some("later"));
+        assert_eq!(next(&mut rows).as_deref(), Some("last"));
+        assert_eq!(next(&mut rows), None);
     }
 }

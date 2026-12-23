@@ -24,8 +24,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::quota::head_tail_truncate;
 use super::tools::{
-    execute_builtin, is_builtin_tool, is_mutating_pilot_tool, run_command_async, ParsedToolCall,
-    ToolResultData, ToolSet, ToolWorkspace,
+    execute_builtin, is_acting, is_builtin_tool, is_mutating_pilot_tool, run_command_async,
+    ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
 };
 use crate::pilot::mcp::PilotServer;
 use crate::pilot::{PilotOwner, PilotService};
@@ -281,6 +281,12 @@ pub async fn execute_tool_calls(
             result: None,
             failed: false,
         });
+        if let Some(before) = set.before.as_ref().filter(|_| is_acting(&call.name)) {
+            tokio::select! {
+                () = token.cancelled() => {}
+                _ = before.taken() => {}
+            }
+        }
         let is_mcp = set.mcp.iter().any(|tool| tool.name == call.name);
         let mut result = if token.is_cancelled() {
             // Stop was tapped between calls: every call still gets a result

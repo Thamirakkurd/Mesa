@@ -345,6 +345,7 @@ impl Session {
             fallback_specs: Vec::new(),
             section_count: 0,
             post_merge_review_started: false,
+            added: Vec::new(),
         }
     }
 
@@ -959,6 +960,7 @@ impl Session {
         if let Some(changed) = self.mark_section_running(&job.row.run_id, &section_id) {
             self.persist_and_emit_section(changed).await;
         }
+        let added = self.added_words(&job.row.run_id, &context.session_id).await;
         let inspect_only = is_inspect_job(&job, context);
         self.record_write_baseline(&job, context, inspect_only)
             .await;
@@ -978,7 +980,7 @@ impl Session {
         // either way, so `finish_section` handles both unchanged.
         let harness_id = match model_ref.dispatch() {
             pipeline::Dispatch::Api => {
-                let prompt = section_stage_prompt(&job, inspect_only, false);
+                let prompt = section_stage_prompt(&job, inspect_only, false) + &added;
                 self.spawn_section_api(&job, context, model_ref, prompt, handle)
                     .await;
                 return;
@@ -994,7 +996,7 @@ impl Session {
         );
         let agy_auto_inspect =
             inspect_only && harness_id == HarnessId::Agy && stage_permission_mode == "auto";
-        let prompt = section_stage_prompt(&job, inspect_only, agy_auto_inspect);
+        let prompt = section_stage_prompt(&job, inspect_only, agy_auto_inspect) + &added;
         let stage_plan = inspect_only
             || context.read_only
             || crate::harness::effective_perm_mode(&stage_permission_mode, false)
@@ -1054,6 +1056,27 @@ impl Session {
             pilot: pilot_registered.then(|| self.shared.pilot()),
         };
         tokio::spawn(run_harness(run));
+    }
+
+    /// What the user has said since the run began, for a worker that starts now. New words
+    /// go into the chat here: from now on they are being worked on.
+    async fn added_words(&mut self, run_id: &str, session_id: &str) -> String {
+        let said = self.take_said(session_id);
+        if !said.is_empty() {
+            self.emit_queue(session_id).await;
+        }
+        for turn in said {
+            let text = self.harness_prompt(&turn.text, &turn.attachments).await;
+            self.pending_turn_attachments = turn.attachments;
+            self.insert_user_words(session_id, &turn.text, mesa_core::now_ms())
+                .await;
+            self.pending_turn_attachments.clear();
+            if let Some(context) = self.section.contexts.get_mut(run_id) {
+                context.added.push(text);
+            }
+        }
+        let context = self.section.contexts.get(run_id);
+        context.map_or_else(String::new, |context| added_block(&context.added))
     }
 
     /// Run one section on an API provider through Mesa's tool loop,
@@ -1122,6 +1145,7 @@ impl Session {
             pilot: None,
             local_llm,
             unattended: true,
+            words: None,
         };
         tokio::spawn(run_generation(generation));
     }
@@ -1583,6 +1607,18 @@ fn is_inspect_job(job: &SectionJob, context: &SectionContext) -> bool {
             ))
 }
 
+/// The user's later words, below the task of a worker.
+fn added_block(added: &[String]) -> String {
+    if added.is_empty() {
+        return String::new();
+    }
+    let words = added.join("\n\n");
+    format!(
+        "\n\n[What the user has added since this work began]\n{words}\n\
+         This counts more than the task above where the two differ. Do what concerns your part."
+    )
+}
+
 /// Build the stage prompt: inspect stages stay self-contained (with an
 /// explicit read-only guard when headless `agy` runs in `auto`), while
 /// Executor/Fix stages carry the Planner's `verify_cmd` or a default hint.
@@ -1724,7 +1760,15 @@ async fn ensure_scratch_repo(
 
 #[cfg(test)]
 mod tests {
-    use super::{append_run_footer, format_change_report};
+    use super::{added_block, append_run_footer, format_change_report};
+
+    #[test]
+    fn later_words_stand_below_the_task() {
+        assert_eq!(added_block(&[]), "");
+        let block = added_block(&["Use blue.".to_owned(), "No tests.".to_owned()]);
+        assert!(block.starts_with("\n\n[What the user has added"));
+        assert!(block.contains("Use blue.\n\nNo tests."));
+    }
 
     #[test]
     fn change_report_says_plainly_when_nothing_landed() {

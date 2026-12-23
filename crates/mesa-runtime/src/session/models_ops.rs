@@ -25,10 +25,20 @@ const RETRY_MS: u64 = 60 * 60 * 1000;
 /// Where the lists are kept between starts.
 const MODELS_META_KEY: &str = "provider_models";
 
+/// The answer of a provider that was asked for its models.
+#[derive(Debug, Default)]
+pub(crate) struct Listed {
+    ids: Vec<String>,
+    /// `(id, name)`, if it names them.
+    names: Vec<(String, String)>,
+}
+
 /// What a provider offered when it was asked last.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct RemoteModels {
     pub ids: Vec<String>,
+    #[serde(default)]
+    pub names: Vec<(String, String)>,
     /// When it answered.
     at_ms: u64,
     /// When it was asked last, answered or not.
@@ -293,17 +303,18 @@ impl Session {
     async fn on_models_refreshed(
         &mut self,
         provider_id: String,
-        result: Result<Vec<String>, String>,
+        result: Result<Listed, String>,
         quiet: bool,
     ) {
         match result {
             // An empty list would leave nothing to choose.
-            Ok(ids) if ids.is_empty() => log::warn!("{provider_id} lists no models"),
-            Ok(ids) => {
+            Ok(listed) if listed.ids.is_empty() => log::warn!("{provider_id} lists no models"),
+            Ok(Listed { ids, names }) => {
                 let text = format!("{} models available", ids.len());
                 let now = now_ms();
                 let list = RemoteModels {
                     ids,
+                    names,
                     at_ms: now,
                     asked_ms: now,
                 };
@@ -348,7 +359,7 @@ async fn fetch_models(
     url: &str,
     provider_id: &str,
     key: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Listed, String> {
     let mut request = client.get(url);
     if !key.is_empty() {
         request = match provider_id {
@@ -397,7 +408,23 @@ async fn fetch_models(
     let mut seen = std::collections::HashSet::new();
     models.retain(|id| seen.insert(id.clone()));
     models.truncate(MAX_MODELS);
-    Ok(models)
+    let mut names = parse_model_names(&value);
+    names.retain(|(id, _)| seen.contains(id));
+    Ok(Listed { ids: models, names })
+}
+
+/// The names that Google and Anthropic give their models, by id.
+fn parse_model_names(value: &Value) -> Vec<(String, String)> {
+    let entries = value["models"].as_array().or(value["data"].as_array());
+    let named = entries.into_iter().flatten().filter_map(|entry| {
+        let id = entry["name"].as_str().or(entry["id"].as_str())?;
+        let name = entry["displayName"]
+            .as_str()
+            .or(entry["display_name"].as_str())?;
+        let id = id.strip_prefix("models/").unwrap_or(id);
+        Some((id.to_owned(), name.trim().to_owned()))
+    });
+    named.collect()
 }
 
 /// Newest first, by the time each entry was made.
@@ -524,6 +551,17 @@ mod tests {
             {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
         ]});
         assert_eq!(parse_model_ids(&gemini), vec!["gemini-2.5-pro".to_owned()]);
+        let named = serde_json::json!({"models": [
+            {"name": "models/gemini-3.8-flash", "displayName": "Gemini 3.8 Flash"},
+        ]});
+        let flash = ("gemini-3.8-flash".to_owned(), "Gemini 3.8 Flash".to_owned());
+        assert_eq!(parse_model_names(&named), vec![flash]);
+        let named = serde_json::json!({"data": [
+            {"id": "claude-opus-5-6", "display_name": "Claude Opus 5.6"},
+            {"id": "no-name"},
+        ]});
+        let opus = ("claude-opus-5-6".to_owned(), "Claude Opus 5.6".to_owned());
+        assert_eq!(parse_model_names(&named), vec![opus]);
         let anthropic = serde_json::json!({"data": [{"id": "claude-x"}]});
         assert_eq!(parse_model_ids(&anthropic), vec!["claude-x".to_owned()]);
     }

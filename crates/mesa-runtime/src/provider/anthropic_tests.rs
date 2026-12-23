@@ -236,7 +236,7 @@ fn builds_tool_request_and_renders_tool_results() {
         .build_request(&req)
         .expect("request builds");
     let tools = spec.body["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     assert_eq!(tools[0]["name"], "list_dir");
     assert_eq!(spec.body["tool_choice"]["type"], "auto");
     // The historical tool-use turn carries no signed thinking blocks

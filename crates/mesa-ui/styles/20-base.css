@@ -327,8 +327,7 @@ strong {
    it weak, so a class can still say otherwise. */
 :where(.sheet, .page, .code-view-wrap, .files-scroll)
   :where(input:not([type="checkbox"], [type="range"], [type="radio"]), select, textarea),
-.search-field,
-.queue-edit-input {
+.search-field {
   display: block;
   width: 100%;
   min-width: 0;
@@ -350,7 +349,6 @@ strong {
 
 :where(.sheet, .page, .code-view-wrap, .files-scroll)
   :where(input:not([type="checkbox"], [type="range"], [type="radio"]), select, textarea):focus,
-.queue-edit-input:focus,
 .search-field:focus-within {
   box-shadow: inset 0 0 0 2px var(--p);
 }
@@ -693,6 +691,15 @@ input[type="checkbox"]:checked::before {
 
 .kit-dots {
   display: flex;
+}
+
+.kit-row.fold > .icon {
+  color: var(--soft);
+  transition: rotate 0.35s var(--spring);
+}
+
+.kit-row.fold.open > .icon {
+  rotate: 180deg;
 }
 
 /* Effort: the name and the level on one line, the levels below it. */

@@ -7,6 +7,7 @@ mod harness_prefs;
 mod harness_sessions;
 mod mcp_servers;
 mod memory;
+mod message_files;
 mod messages;
 mod migrate;
 mod proc_events;
@@ -404,6 +405,18 @@ impl ConversationStore for SqliteStore {
         at_ms: u64,
     ) -> Result<(), StoreError> {
         self.set_harness_session_impl(session_id, harness, cli_session_id, at_ms)
+    }
+
+    fn set_message_files(&mut self, message_id: &str, files: &str) -> Result<(), StoreError> {
+        self.set_message_files_impl(message_id, files)
+    }
+
+    fn message_files(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        self.message_files_impl(session_id, limit)
     }
 
     fn harness_prefs(&self) -> Result<Vec<HarnessPrefRow>, StoreError> {

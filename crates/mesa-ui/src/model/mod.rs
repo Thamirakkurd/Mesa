@@ -75,6 +75,14 @@ pub struct SelectTextTarget {
     pub note: Option<String>,
 }
 
+/// A picture as base64. `data` is empty when its file is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LargePicture {
+    pub id: String,
+    pub mime: String,
+    pub data: String,
+}
+
 /// Live tail of one in-flight assistant turn, kept outside `AppModel` so a
 /// coalesced delta never re-renders settled rows or chrome (`Header`,
 /// `Drawer`, `Composer`). Only the streaming row subscribes to the owning
@@ -162,6 +170,8 @@ pub struct ActiveStreamState {
     /// cards render this until the seat persists its final answer. It lives
     /// here (not on `AppModel`) so per-token deltas never re-render the app.
     pub table_live: HashMap<String, String>,
+    /// How many milliseconds the first word of an answer took, for those of this run.
+    pub first_words: HashMap<String, u32>,
 }
 
 impl ActiveStreamState {
@@ -176,6 +186,13 @@ impl ActiveStreamState {
                 None => StreamingMessage::new(delta.session_id.clone()),
             });
         entry.push_delta(&delta);
+    }
+
+    /// Whether the answer has begun and nobody has noted when.
+    pub fn is_first_word(&self, message_id: &str) -> bool {
+        let begun = self.by_id.get(message_id);
+        begun.is_some_and(|entry| !entry.content.trim().is_empty())
+            && !self.first_words.contains_key(message_id)
     }
 
     /// Remove and return one finished turn's live tail for merging.
@@ -320,9 +337,10 @@ pub struct AppModel {
     /// Long-press photo pop-up: `None` closed, `Some(items)` open (empty
     /// while the host is still reading the gallery).
     pub recent_media: Option<Vec<mesa_proto::RecentMediaItem>>,
-    /// Thumbnails of attachments sent this run, keyed by attachment name,
-    /// so sent pictures show large in the user's bubble.
-    pub sent_thumbs: std::collections::HashMap<String, String>,
+    /// The files that went with messages, by the id of the message.
+    pub sent_files: HashMap<String, Vec<AttachmentSummary>>,
+    /// The last picture that was asked for in its full size.
+    pub picture: Option<LargePicture>,
     /// Unsent composer text. Kept on the model (not in the Composer
     /// component) so a stream finish, a snapshot replay or a view switch
     /// can never wipe it; only an explicit send clears it — see

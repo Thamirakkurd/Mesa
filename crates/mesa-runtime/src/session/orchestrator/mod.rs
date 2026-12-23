@@ -79,6 +79,8 @@ pub(super) struct SectionContext {
     /// The merged sections are being reviewed (or auto-fixed) post-merge;
     /// set once when the first post-merge Review row is appended.
     pub(super) post_merge_review_started: bool,
+    /// What the user has said since the run began. Every worker that starts later gets it.
+    pub(super) added: Vec<String>,
 }
 
 /// Completion facts of one finished stage generation, gathered from the

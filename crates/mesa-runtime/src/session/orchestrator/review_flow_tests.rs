@@ -828,6 +828,7 @@ async fn api_and_cli_tasks_stamp_their_bound_generation_id_on_every_event() {
         pilot: None,
         local_llm: None,
         unattended: true,
+        words: None,
     };
     run_generation(job).await;
     let api_event = rx.recv().await.expect("api finished event");

@@ -184,6 +184,8 @@ class MainActivity : ComponentActivity() {
                     if (kind == "pick_media") pickMedia.launch(types) else pickFile.launch(types)
                 }
                 "export_file" -> runOnUiThread { requestBackupCopy(payload) }
+                "copy_picture" -> IO_EXECUTOR.execute { PictureOut.copy(applicationContext, payload) }
+                "save_picture" -> IO_EXECUTOR.execute { PictureOut.save(applicationContext, payload) }
                 // Long-press on the composer's +: newest photos and videos.
                 "recent_media" -> runOnUiThread {
                     RecentMedia.request(this) { IO_EXECUTOR.execute(it) }

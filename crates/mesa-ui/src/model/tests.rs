@@ -259,6 +259,7 @@ fn app_patch_settings_provider_and_sessions_apply() {
             custom_models: Vec::new(),
         },
         catalog_models: Vec::new(),
+        model_names: Vec::new(),
         has_api_key: true,
     }));
     assert!(model
@@ -445,6 +446,7 @@ fn role_test_model() -> AppModel {
                 custom_models: vec!["acme/tuned-1".to_owned()],
             },
             catalog_models: vec!["anthropic/claude-sonnet-4".to_owned()],
+            model_names: Vec::new(),
             has_api_key: true,
         }],
         ..AppModel::default()

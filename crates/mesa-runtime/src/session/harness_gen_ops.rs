@@ -44,9 +44,21 @@ fn harness_effort(id: HarnessId, thinking: ThinkingLevel) -> Option<String> {
     }
 }
 
-/// The first message of a CLI's conversation also tells what Mesa's chat can show. A command
+/// How to work with a user who talks while the work goes on.
+pub(super) const WORK_HINT: &str = "The user may write to you while you work, and you read it \
+between two steps. Answer first, in one or two sentences, then go on with your work together \
+with what they ask for. Do not start over. Keep a list of the steps with your tool for that when \
+the work has several, and look at the whole list again when a wish comes: add, join, drop or move \
+steps, and say in one sentence if you change the order, and why.";
+
+/// For a CLI that was ended after a step, because it cannot read anything between two.
+const BROKEN_OFF: &str = "[While you worked]\nThe user wrote this while you were still working. \
+Mesa let your last step finish and paused you there. Answer first, in one or two sentences, then \
+go on with your work together with what the user asks for. Do not start over.";
+
+/// The first message of a CLI's conversation also tells what Mesa's chat can do. A command
 /// of the CLI only works at the very beginning, so it stays alone.
-fn with_live_hint(prompt: String) -> String {
+fn with_hints(prompt: String) -> String {
     if prompt.starts_with('/') {
         return prompt;
     }
@@ -55,7 +67,7 @@ fn with_live_hint(prompt: String) -> String {
     } else {
         "[Current message]\n"
     };
-    format!("[About this chat]\n{LIVE_HINT}\n\n{mark}{prompt}")
+    format!("[About this chat]\n{LIVE_HINT}\n{WORK_HINT}\n\n{mark}{prompt}")
 }
 
 impl Session {
@@ -134,9 +146,13 @@ impl Session {
             let unseen = self
                 .unseen_runs(session_id, provider_id, assistant_id)
                 .await;
-            (with(unseen), Some(with_live_hint(with(fresh))))
+            // It made way for these words, and only knows that it was ended.
+            let broken_off = self.broken_off.take().is_some_and(|id| id == session_id);
+            let lead = [unseen.as_str(), if broken_off { BROKEN_OFF } else { "" }];
+            let lead: Vec<&str> = lead.into_iter().filter(|part| !part.is_empty()).collect();
+            (with(lead.join("\n\n")), Some(with_hints(with(fresh))))
         } else {
-            (with_live_hint(with(fresh)), None)
+            (with_hints(with(fresh)), None)
         };
         let active_proj = self.active_project_id().await;
         let guest_cwd = if let Some(draft_root) = active_proj
@@ -178,7 +194,11 @@ impl Session {
             .filter(|cli| cli.session_id == session_id && cli.setup == setup)
             .map(|cli| cli.say)
             .filter(|say| !say.is_closed());
-        let checkpoint = self.begin_checkpoint(assistant_id).await;
+        let before = self.begin_checkpoint(assistant_id).await;
+        // Mesa does not see when a CLI writes, so the state is taken before it starts.
+        if let Some(before) = &before {
+            before.taken_soon().await;
+        }
         let handle = self.insert_live_gen(assistant_id, session_id, provider_id, &model);
         if pilot_capable {
             self.shared.pilot().register_harness(
@@ -207,7 +227,7 @@ impl Session {
         };
         if let Some(gen) = self.gens.get_mut(assistant_id) {
             gen.prompt_hint = text.to_owned();
-            gen.checkpoint = checkpoint;
+            gen.before = before;
             gen.steer = stays.then_some(say);
             gen.cli = Some(setup.clone());
         }

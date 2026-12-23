@@ -1848,11 +1848,47 @@ fn a_picture_without_words_is_sent_and_the_next_question_can_be_about_it() {
     let text = bodies[1].to_string();
     assert!(text.contains("Sent without words: cat.png"), "{text}");
     assert!(text.contains("What colour are its eyes?"), "{text}");
+
+    // The page asks for the files again after a restart, and then for the large picture.
+    let session_id = created_session_id(&harness);
+    harness.send(ClientBody::ShowFiles {
+        session_id: session_id.clone(),
+    });
+    let shown = |harness: &Harness| {
+        let found = harness.bodies().into_iter().filter_map(|body| match body {
+            DaemonBody::SentFiles { messages } => Some(messages),
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    // The first time was when it was sent.
+    assert!(wait_for(|| shown(&harness).len() == 2, WAIT));
+    let sent = shown(&harness);
+    assert_eq!(sent[0], sent[1]);
+    let file = &sent[0][0].files[0];
+    assert_eq!(
+        (file.name.as_str(), file.kind.as_str()),
+        ("cat.png", "image")
+    );
+    harness.send(ClientBody::OpenPicture {
+        session_id,
+        id: file.id.clone(),
+    });
+    let large = |harness: &Harness| {
+        harness.bodies().into_iter().find_map(|body| match body {
+            DaemonBody::Picture { mime, data, .. } => Some((mime, data)),
+            _ => None,
+        })
+    };
+    assert!(wait_for(|| large(&harness).is_some(), WAIT));
+    let (mime, data) = large(&harness).expect("the picture");
+    assert_eq!(mime, "image/png");
+    assert!(!data.is_empty());
     harness.daemon.shutdown();
 }
 
 #[test]
-fn queue_edit_reorder_cancel_then_drain() {
+fn a_queue_goes_on_in_its_order_without_what_was_taken_back() {
     let gate = Gate::new();
     let mock = MockHttp::scripted(vec![
         MockResponse::sse(&support::openai_text_sse("first-answer")).gated(gate.clone()),
@@ -1886,24 +1922,9 @@ fn queue_edit_reorder_cancel_then_drain() {
         latest_queue_items(&harness)
     );
     let items = latest_queue_items(&harness);
-    let (q2, q3, q5) = (
-        items[1].id.clone(),
-        items[2].id.clone(),
-        items[4].id.clone(),
-    );
-    harness.send(ClientBody::EditQueuedMessage {
-        session_id: session_id.clone(),
-        queue_id: q2,
-        text: "q2-edited".to_owned(),
-    });
-    harness.send(ClientBody::ReorderQueuedMessage {
-        session_id: session_id.clone(),
-        queue_id: q5,
-        up: true,
-    });
     harness.send(ClientBody::CancelQueuedMessage {
         session_id: session_id.clone(),
-        queue_id: q3,
+        queue_id: items[2].id.clone(),
     });
     assert!(
         wait_for(
@@ -1911,10 +1932,10 @@ fn queue_edit_reorder_cancel_then_drain() {
                 .iter()
                 .map(|i| i.text.as_str())
                 .collect::<Vec<_>>()
-                == ["q1", "q2-edited", "q5", "q4"],
+                == ["q1", "q2", "q4", "q5"],
             WAIT,
         ),
-        "edited/reordered/cancelled queue: {:?}",
+        "the third is gone: {:?}",
         latest_queue_items(&harness)
     );
     gate.open();
@@ -1940,9 +1961,8 @@ fn queue_edit_reorder_cancel_then_drain() {
     // a fresh attach is what publishes authoritative app state.
     harness.attach();
     let snapshot = harness
-        .wait_snapshot_where(|s| s.messages.iter().any(|m| m.content == "q2-edited"))
-        .expect("edited turn persisted");
-    assert!(snapshot.messages.iter().any(|m| m.content == "q2-edited"));
+        .wait_snapshot_where(|s| s.messages.iter().any(|m| m.content == "q5"))
+        .expect("the queue persisted");
     assert!(
         !snapshot.messages.iter().any(|m| m.content == "q3"),
         "cancelled queued turn never persisted"
@@ -1951,11 +1971,11 @@ fn queue_edit_reorder_cancel_then_drain() {
 }
 
 #[test]
-fn steer_interrupts_active_generation() {
+fn words_for_a_model_without_steps_wait_for_its_answer() {
     let gate = Gate::new();
     let mock = MockHttp::scripted(vec![
         MockResponse::sse(&support::openai_text_sse("first")).gated(gate.clone()),
-        MockResponse::sse(&support::openai_text_sse("steered-answer")),
+        MockResponse::sse(&support::openai_text_sse("second")),
     ]);
     let mut harness = Harness::start("steer.sqlite3");
     harness.attach();
@@ -1968,41 +1988,33 @@ fn steer_interrupts_active_generation() {
     let session_id = created_session_id(&harness);
     harness.send(ClientBody::SteerGeneration {
         session_id: session_id.clone(),
-        text: "steer-now".to_owned(),
+        text: "and now this".to_owned(),
         queue_id: None,
         provider_id: "custom".to_owned(),
         model_id: "m".to_owned(),
         thinking_level: ThinkingLevel::Off,
         attachment_ids: Vec::new(),
     });
+    let waits = || {
+        let items = latest_queue_items(&harness);
+        items.len() == 1 && items[0].now && !items[0].handed_over
+    };
+    assert!(wait_for(waits, WAIT), "the words are shown as waiting");
+    gate.open();
     assert!(
-        wait_for(
-            || harness
-                .finished()
-                .iter()
-                .any(|e| e.status == MessageStatus::Complete),
-            WAIT,
-        ),
-        "steering turn completes: {:?}",
+        wait_for(|| harness.finished().len() == 2, WAIT),
+        "both are answered: {:?}",
         harness.finished()
     );
-    let steered = harness
+    let answers: Vec<String> = harness
         .finished()
-        .into_iter()
-        .find(|e| e.status == MessageStatus::Complete)
-        .expect("steered finish");
-    assert_eq!(harness.delta_text(&steered.message_id), "steered-answer");
-    assert!(
-        wait_for(
-            || harness
-                .finished()
-                .iter()
-                .any(|e| e.status == MessageStatus::Cancelled),
-            Duration::from_secs(2),
-        ),
-        "original generation cancelled by steer"
-    );
-    gate.open();
+        .iter()
+        .map(|end| {
+            assert_eq!(end.status, MessageStatus::Complete);
+            harness.delta_text(&end.message_id)
+        })
+        .collect();
+    assert_eq!(answers, ["first", "second"]);
     harness.shutdown();
 }
 
