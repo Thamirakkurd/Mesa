@@ -41,6 +41,15 @@ impl HarnessId {
         }
     }
 
+    /// What people call it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Agy => "Antigravity",
+            Self::Claude => "Claude Code",
+            Self::Deepseek => "DeepSeek",
+        }
+    }
+
     /// Display name used in the top header model picker.
     pub fn picker_label(self) -> &'static str {
         match self {
@@ -50,7 +59,8 @@ impl HarnessId {
         }
     }
 
-    /// Permission modes offered in the UI; anything else means "CLI default".
+    /// Permission modes offered in the UI, from the least to the most; anything else means
+    /// "CLI default".
     pub fn permission_modes(self) -> &'static [&'static str] {
         match self {
             Self::Agy => &["plan", "accept-edits", "auto"],
@@ -74,7 +84,7 @@ impl HarnessId {
 
 /// Extract the harness named by an `auth-required:` assistant error.
 ///
-/// The UI uses this to show one Re-authenticate button; no token is involved.
+/// The UI uses this to show one button for a new sign-in; no token is involved.
 pub fn auth_required_harness(error_text: &str) -> Option<HarnessId> {
     let rest = error_text.strip_prefix(AUTH_REQUIRED_PREFIX)?;
     HarnessId::parse(rest.split_whitespace().next().unwrap_or_default())
@@ -107,6 +117,20 @@ impl HarnessState {
     }
 }
 
+/// Where a sign-in stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginStep {
+    /// The CLI starts.
+    #[default]
+    Starting,
+    /// Its sign-in page can be opened.
+    Page,
+    /// The page was opened. At its end it shows a code.
+    Code,
+    /// The code was sent.
+    Checking,
+}
+
 /// Non-secret status. `login_url` is the CLI's OAuth authorization URL (no
 /// token or code), set only while signing in and cleared on finish or cancel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,8 +138,10 @@ pub struct HarnessInfo {
     pub id: HarnessId,
     pub state: HarnessState,
     pub version: String,
-    pub login_url_ready: bool,
-    pub awaiting_code: bool,
+    pub login: LoginStep,
+    /// The screen of a CLI that waits for an answer which only the user can give, during a
+    /// sign-in. Mostly empty: Mesa answers the usual questions itself.
+    pub question: String,
     pub message: String,
     pub permission_mode: String,
     pub model_override: String,
@@ -556,9 +582,13 @@ pub enum HarnessOp {
     ReadPlan,
     StartLogin,
     OpenLoginUrl,
+    /// Let the user enter a code: the address was copied, or the last code was wrong.
+    EnterCode,
     SubmitCode {
         code: String,
     },
+    /// Send the code that is on the clipboard.
+    PasteCode,
     SendKey(HarnessKey),
     CancelLogin,
     SignOut,

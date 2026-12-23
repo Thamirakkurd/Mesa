@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.ClipboardManager
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -170,6 +171,12 @@ class MainActivity : ComponentActivity() {
             when (kind) {
                 "install_update" -> runOnUiThread { UpdateInstaller.install(this, payload) }
                 "open_url" -> runOnUiThread { openExternalUrl(payload) }
+                // The code of a sign-in page, for the CLI that is named in the payload.
+                "read_login_code" -> runOnUiThread {
+                    val clip = getSystemService(ClipboardManager::class.java).primaryClip
+                    val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text ?: ""
+                    MesaNative.nativeSpeechEvent("login_code", "$payload\t${text.take(MAX_CODE)}")
+                }
                 "pick_backup" -> runOnUiThread {
                     pendingExportPath = null
                     pickBackup.launch(arrayOf("application/gzip", "*/*"))
@@ -1028,6 +1035,7 @@ class MainActivity : ComponentActivity() {
         private const val KEY_PENDING_PICK_ID = "mesa.pendingPickId"
         private const val KEY_PENDING_EXPORT_PATH = "mesa.pendingExportPath"
         private const val MAX_PICKS = 10
+        private const val MAX_CODE = 4_100
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_ORIGIN = "https://appassets.androidplatform.net/"
         private const val BACK_WATCHDOG_MS = 1_500L

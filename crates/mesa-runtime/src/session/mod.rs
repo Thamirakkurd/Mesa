@@ -578,6 +578,11 @@ pub(crate) enum AuxEvent {
         id: HarnessId,
         url: String,
     },
+    /// What a CLI asks that only the user can answer. Empty: nothing any more.
+    HarnessAsks {
+        id: HarnessId,
+        question: String,
+    },
     /// Sanitised console line from a managed harness task.
     HarnessLog(HarnessLog),
     /// A harness install task finished.

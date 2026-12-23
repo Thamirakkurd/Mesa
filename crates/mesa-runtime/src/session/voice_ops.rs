@@ -811,6 +811,10 @@ impl Session {
             self.on_recent_media(&text).await;
             return;
         }
+        if kind == "login_code" {
+            self.on_login_code(&text).await;
+            return;
+        }
         if kind == "left" {
             self.leave_dictation().await;
             return;

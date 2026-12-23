@@ -282,6 +282,7 @@ impl Session {
             }
             AuxEvent::Draft(number, view) => self.on_draft_drawn(number, view).await,
             event @ (AuxEvent::HarnessLoginUrl { .. }
+            | AuxEvent::HarnessAsks { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }
             | AuxEvent::HarnessLoginFinished { .. }

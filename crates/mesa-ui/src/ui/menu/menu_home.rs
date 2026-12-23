@@ -15,7 +15,7 @@ use crate::ui::kit::parts::{Group, Row, RowEnd, SwitchRow};
 use crate::ui::kit::pattern::Pattern;
 use crate::ui::kit::stack::use_page_stack;
 use crate::ui::kit::{ListRow, Press};
-use crate::ui::menu::harness::HarnessCard;
+use crate::ui::menu::cli::CliPage;
 use crate::ui::menu::settings::{ProviderEditor, SettingsPageBody};
 use crate::ui::shell::nav::{ActionTarget, MenuRoute, Nav, SettingsPage, View};
 use crate::ui::shell::overlay::Overlay;
@@ -51,9 +51,7 @@ pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                             }
                         }
                     },
-                    MenuRoute::Harness(id) => rsx! {
-                        div { class: "page settings-sheet", HarnessCard { app, id } }
-                    },
+                    MenuRoute::Cli(id, part) => rsx! { CliPage { app, id, part } },
                 }}
             }
         }

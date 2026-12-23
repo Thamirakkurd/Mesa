@@ -5,12 +5,13 @@ use std::path::Path;
 
 use mesa_core::{now_ms, HarnessPrefRow};
 use mesa_proto::{
-    HarnessId, HarnessInfo, HarnessLog, HarnessOp, HarnessState, PlanLimit, PlanUsage,
+    HarnessId, HarnessInfo, HarnessLog, HarnessOp, HarnessState, LoginStep, PlanLimit, PlanUsage,
     DEEPSEEK_API_KEY_SLOT, DEEPSEEK_BASE_URL_SLOT,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
+use super::harness_status::end_login;
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::harness::{self, LoginCommand, AGY_BIN, CLAUDE_BIN, DSH_BIN};
@@ -118,14 +119,22 @@ impl Session {
             }
             HarnessOp::StartLogin => self.start_harness_login(id),
             HarnessOp::OpenLoginUrl => self.open_harness_url(id).await,
-            HarnessOp::SubmitCode { code } => {
-                self.harness_input(id, LoginCommand::SubmitCode(code));
-                let info = self.harness_info_mut(id);
-                info.awaiting_code = false;
-                info.message = "Checking the code…".to_owned();
+            HarnessOp::EnterCode => self.expect_login_code(id),
+            HarnessOp::SubmitCode { code } => self.submit_login_code(id, &code),
+            HarnessOp::PasteCode => {
+                // Android gives the clipboard to the engine and never to the page: blocks of
+                // foreign code run there, too.
+                let host = &self.shared.transport;
+                if let Err(err) = host.host_request("read_login_code", id.as_str()) {
+                    log::warn!("the clipboard could not be asked: {err}");
+                }
             }
             HarnessOp::SendKey(key) => self.harness_input(id, LoginCommand::SendKey(key)),
-            HarnessOp::CancelLogin => self.cancel_harness_login(id),
+            HarnessOp::CancelLogin => {
+                self.cancel_harness_login(id);
+                // An older sign-in may still be good.
+                self.look_at_harness(id);
+            }
             HarnessOp::SignOut => self.harness_sign_out(id),
             HarnessOp::SetPrefs {
                 permission_mode,
@@ -324,10 +333,8 @@ impl Session {
                 self.harness_urls.remove(&id);
                 let info = self.harness_info_mut(id);
                 info.state = HarnessState::SigningIn;
-                info.awaiting_code = false;
-                info.login_url_ready = false;
-                info.login_url.clear();
-                info.message = "Starting login…".to_owned();
+                end_login(info);
+                info.message.clear();
             }
             Err(err) => {
                 let info = self.harness_info_mut(id);
@@ -349,10 +356,8 @@ impl Session {
         self.harness_urls.remove(&id);
         let info = self.harness_info_mut(id);
         info.state = HarnessState::SignedOut;
-        info.awaiting_code = false;
-        info.login_url_ready = false;
-        info.login_url.clear();
-        info.message = "Sign-in cancelled".to_owned();
+        end_login(info);
+        info.message.clear();
     }
 
     fn harness_sign_out(&mut self, id: HarnessId) {
@@ -374,7 +379,7 @@ impl Session {
                 let _ = fs::remove_file(plan_file(self.shared.data_dir(), id));
                 self.harness_info_mut(id).plan = PlanUsage::default();
                 self.harness_info_mut(id).state = HarnessState::SignedOut;
-                self.harness_info_mut(id).message = "Signed out locally".to_owned();
+                self.harness_info_mut(id).message = String::new();
             }
             Err(err) => {
                 self.harness_info_mut(id).state = HarnessState::Error;
@@ -383,14 +388,47 @@ impl Session {
         }
     }
 
-    async fn open_harness_url(&self, id: HarnessId) {
+    /// Android's answer to [`HarnessOp::PasteCode`]: the CLI, a tab, and the clipboard.
+    pub(super) async fn on_login_code(&mut self, answer: &str) {
+        let Some((id, text)) = answer.split_once('\t') else {
+            return;
+        };
+        if let Some(id) = HarnessId::parse(id) {
+            self.submit_login_code(id, text);
+            self.emit_harnesses().await;
+        }
+    }
+
+    fn submit_login_code(&mut self, id: HarnessId, text: &str) {
+        let Some(code) = login_code(text) else {
+            let problem = "That is no code. Copy the code on the page first.";
+            self.harness_info_mut(id).message = problem.to_owned();
+            return;
+        };
+        self.harness_input(id, LoginCommand::SubmitCode(code));
+        let info = self.harness_info_mut(id);
+        info.login = LoginStep::Checking;
+        info.question.clear();
+        info.message.clear();
+    }
+
+    async fn open_harness_url(&mut self, id: HarnessId) {
         let Some(url) = self.harness_urls.get(&id).cloned() else {
             return;
         };
         if let Err(err) = self.shared.transport.host_request("open_url", &url) {
             self.emit_notice("harness", false, format!("Could not open browser: {err}"))
                 .await;
+            return;
         }
+        self.expect_login_code(id);
+    }
+
+    fn expect_login_code(&mut self, id: HarnessId) {
+        let info = self.harness_info_mut(id);
+        info.login = LoginStep::Code;
+        info.question.clear();
+        info.message.clear();
     }
 
     fn set_harness_prefs(
@@ -624,14 +662,40 @@ pub(super) fn harness_installed_at(rootfs: &Path, id: HarnessId) -> bool {
     harness::guest_is_file(rootfs, &format!("/root/.local/bin/{}", harness_bin(id)))
 }
 
+/// A code from a sign-in page is one long word. What else can be on a clipboard, as the address
+/// of the page itself, must not be typed into the CLI.
+fn login_code(text: &str) -> Option<String> {
+    let code = text.trim();
+    let is_code = (4..=4_096).contains(&code.len())
+        && !code.contains(char::is_whitespace)
+        && !code.contains(char::is_control)
+        && !code.contains("://");
+    is_code.then(|| code.to_owned())
+}
+
 fn truncate(text: String, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{default_harnesses, harness_bin, harness_installed_at};
+    use super::{default_harnesses, harness_bin, harness_installed_at, login_code};
     use mesa_proto::HarnessId;
+
+    #[test]
+    fn only_a_code_is_typed_into_a_cli() {
+        assert_eq!(login_code(" 4/0Ab-c_D\n").as_deref(), Some("4/0Ab-c_D"));
+        assert_eq!(login_code("abc#state").as_deref(), Some("abc#state"));
+        for other in [
+            "",
+            "abc",
+            "two words",
+            "a\nb12",
+            "https://claude.ai/x?code=1",
+        ] {
+            assert_eq!(login_code(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn default_rows_have_stable_ids() {

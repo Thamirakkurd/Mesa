@@ -343,7 +343,6 @@
 }
 
 .provider-block,
-.harness-block,
 .usage-overview,
 .diag-section,
 .speed-table {
@@ -353,13 +352,13 @@
   background: var(--s1);
 }
 
-:is(.provider-block, .harness-block, .diag-section) > .menu-group-title,
-:is(.provider-block, .harness-block) .row > .menu-group-title {
+:is(.provider-block, .diag-section) > .menu-group-title,
+.provider-block .row > .menu-group-title {
   margin: 0 0 10px;
   font: var(--t-head);
 }
 
-:is(.provider-block, .harness-block) .row > .menu-group-title {
+.provider-block .row > .menu-group-title {
   margin: 0;
 }
 
@@ -375,15 +374,11 @@
   margin-top: 0;
 }
 
-.harness-block > .diag-note,
 .diag-section > .diag-note {
   margin: 6px 0 12px;
 }
 
 .diag-actions,
-.harness-keys,
-.harness-prefs,
-.harness-signin,
 .backup-actions,
 .git-row {
   display: flex;
@@ -393,17 +388,224 @@
   margin-top: 12px;
 }
 
-:is(.harness-keys, .harness-prefs, .git-row) > :is(input, select) {
+.git-row > :is(input, select) {
   flex: 1 1 190px;
 }
 
-.harness-log-pre {
-  max-height: 280px;
-  padding: 4px 0;
+/* ---- a command-line assistant: its sign-in step by step ---- */
+.cli-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 12px;
+  padding: 18px;
+  border-radius: var(--r-l);
+  background: var(--s1);
+}
+
+.cli-name {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+}
+
+.cli-name strong {
+  font: var(--t-head);
+}
+
+.cli-name small {
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.cli-mark,
+.cli-number {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--p);
+  color: var(--on-p);
+}
+
+.cli-start {
+  width: 100%;
+  min-height: 54px;
+  margin-bottom: 16px;
+}
+
+.cli-steps {
+  display: grid;
+  gap: 4px;
+  overflow: hidden;
+  border-radius: var(--r-l);
+}
+
+.cli-step {
+  display: flex;
+  gap: 14px;
+  padding: 16px 18px;
+  background: var(--s1);
+}
+
+.cli-number {
+  width: 32px;
+  height: 32px;
+  font: 800 15px/1 var(--sans);
+}
+
+.cli-step.now .cli-number {
+  background: var(--pc);
+  color: var(--on-pc);
+}
+
+.cli-step.later .cli-number {
+  background: var(--s3);
+  color: var(--soft);
+}
+
+.cli-step.later strong {
+  color: var(--soft);
+}
+
+.cli-step-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.cli-step-body strong {
+  font: 700 17px/32px var(--sans);
+}
+
+.cli-step.now .cli-step-body {
+  animation: rise 0.35s var(--glide) both;
+}
+
+.cli-step p {
+  margin: 0;
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.cli-step.done .cli-step-body {
+  display: flex;
+  justify-content: space-between;
+}
+
+.cli-again,
+.cli-cancel {
+  color: var(--p);
+  font: 600 15px/32px var(--sans);
+}
+
+.cli-cancel {
+  display: block;
+  min-width: 120px;
+  margin: 10px auto 0;
+  color: var(--soft);
+  line-height: 48px;
+}
+
+.cli-open {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.cli-open .btn {
+  min-height: 50px;
+}
+
+.cli-open .btn:first-child {
+  flex: 1;
+}
+
+.cli-open .btn:last-child {
+  width: 52px;
+  padding: 0;
+}
+
+.cli-code {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 54px;
+  margin-bottom: 10px;
+  padding: 0 6px 0 20px;
+  border-radius: 27px;
+  background: var(--s1);
+}
+
+.cli-step .cli-code {
+  margin: 12px 0 0;
+  background: var(--bg);
+}
+
+.cli-code:focus-within {
+  box-shadow: inset 0 0 0 2px var(--p);
+}
+
+.cli-code input {
+  flex: 1;
+  min-width: 0;
+  height: 54px;
+  padding: 0;
+  background: none;
+  font: 400 16px/1.2 var(--sans);
+}
+
+.cli-code input:focus {
+  box-shadow: none;
+}
+
+.cli-step .cli-problem {
+  margin-top: 8px;
+  color: var(--bad);
+}
+
+.cli-code .btn {
+  min-height: 42px;
+}
+
+.cli-question,
+.cli-log {
+  overflow: auto;
+  margin: 12px 0 0;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--bg);
+  font: 400 12.5px/1.55 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.cli-log {
+  margin: 0;
+  background: var(--s1);
   -webkit-user-select: text;
   user-select: text;
+}
+
+.cli-question .chosen {
+  color: var(--p);
+  font-weight: 700;
+}
+
+.cli-keys {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cli-keys .btn {
+  flex: 1;
+  padding: 0;
+}
+
+.cli-keys .btn:last-child {
+  flex: 2;
 }
 
 .big-number {

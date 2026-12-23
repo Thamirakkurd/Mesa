@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
 use super::login_driver::LoginDriver;
-use crate::harness::auth::{credentials_written, is_signed_in, mark_verified};
+use crate::harness::auth::{credentials_written, mark_verified};
 use crate::harness::spec::login_script;
 use crate::session::AuxEvent;
 use crate::shell::{default_reap_mode, GuestExec, LaunchOptions, ShellLauncher, ShellSession};
@@ -24,7 +24,7 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 pub enum LoginCommand {
     SubmitCode(String),
     SendKey(HarnessKey),
-    /// The user says that it is done: believe the credentials on the disk.
+    /// Look now whether it is done: the user can also sign in elsewhere, as in the terminal.
     Check,
     Cancel,
 }
@@ -49,6 +49,7 @@ pub(crate) fn start_login(
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut session = session;
         let mut completed = false;
+        let mut cancelled = false;
         loop {
             tokio::select! {
                 _ = &mut timeout => break,
@@ -67,12 +68,15 @@ pub(crate) fn start_login(
                         let _ = session.write_input(key_bytes(key));
                     }
                     Some(LoginCommand::Check) => {
-                        if is_signed_in(id, &rootfs, &data_dir) {
+                        if driver.is_signed_in_now(&rootfs, &data_dir) {
                             completed = true;
                             break;
                         }
                     }
-                    Some(LoginCommand::Cancel) | None => break,
+                    Some(LoginCommand::Cancel) | None => {
+                        cancelled = true;
+                        break;
+                    }
                 },
                 output = session.output_rx().recv() => match output {
                     Some(bytes) => driver.on_output(&bytes),
@@ -80,8 +84,15 @@ pub(crate) fn start_login(
                 },
             }
         }
-        let signed_in = finish_session(session, id, &rootfs, &data_dir, completed);
-        driver.finish(signed_in);
+        let signed_in = completed || driver.is_signed_in_now(&rootfs, &data_dir);
+        if signed_in {
+            mark_verified(&data_dir, id);
+        }
+        let _ = tokio::task::block_in_place(|| session.terminate(default_reap_mode()));
+        // Who cancelled knows it already, and may have started the next one.
+        if !cancelled {
+            driver.finish(signed_in);
+        }
     });
     Ok(cmd_tx)
 }
@@ -104,23 +115,6 @@ fn open_session(id: HarnessId, launcher: &ShellLauncher) -> Result<ShellSession,
         },
     )
     .map_err(|err| err.to_string())
-}
-
-/// Promote the harness when completion or real credentials confirm a sign-in,
-/// then tear the session down cleanly through the normal reaper.
-fn finish_session(
-    session: ShellSession,
-    id: HarnessId,
-    rootfs: &Path,
-    data_dir: &Path,
-    completed: bool,
-) -> bool {
-    let signed_in = completed || is_signed_in(id, rootfs, data_dir);
-    if signed_in {
-        mark_verified(data_dir, id);
-    }
-    let _ = tokio::task::block_in_place(|| session.terminate(default_reap_mode()));
-    signed_in
 }
 
 /// One-time confirmation codes are typed with CR, never LF.
