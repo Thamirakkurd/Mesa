@@ -1,0 +1,421 @@
+Performing Streamed Install
+Success
+
+role before com.google.android.googlequicksearchbox
+
+KEPT 00_app
+CREATE TABLE IF NOT EXISTS "provider_configs"(
+  provider_id TEXT PRIMARY KEY CHECK(provider_id IN (
+    'anthropic','openai','gemini','opencode','custom'
+  )),
+  display_name TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  default_model TEXT NOT NULL,
+  custom_models_json TEXT NOT NULL DEFAULT '[]'
+);
+runs
+events
+sqlite_sequence
+proc_events
+messages
+app_meta
+provider_configs
+projects
+harness_sessions
+harness_prefs
+harness_models
+mcp_servers
+skills
+turn_checkpoints
+sections
+sessions
+sectioned_settings
+table_seats
+usage_events
+messages_fts
+messages_fts_data
+messages_fts_idx
+messages_fts_content
+messages_fts_docsize
+messages_fts_config
+sectioned_runs
+table_runs
+ui_drafts
+ui_draft_revisions
+assistant_workflows
+assistant_action_edges
+
+anthropic|Anthropic|https://api.anthropic.com|1|claude-sonnet-5-5|[]
+openai|OpenAI|https://api.openai.com/v1|1|gpt-6.2-sol|[]
+gemini|Google Gemini|https://generativelanguage.googleapis.com|1|gemini-3.5-flash-lite|[]
+opencode|OpenCode Go|https://opencode.ai/zen/go|1|deepseek-v4.1-flash|[]
+custom|Test service|http://10.0.2.2:9100/v1|1|fake-1|["fake-1"]
+
+shizuku sz/shizuku-v13.6.0.r1086.2650830c-release.apk Performing Streamed Install
+Success
+
+start info: starter begin
+info: killing old process...
+info: apk path is /data/app/~~yMZ-i8yEGWCgHzo3eAZvjw==/moe.shizuku.privileged.api-Gn-4uE94DH37_3W1HIUcow==/base.apk
+info: starting server...
+info: shizuku_server pid is 4965
+info: shizuku_starter exit with 0
+
+server shell         4965     1   15700576 136448 do_epoll_wait       0 S shizuku_server
+u0_a217       4976   477   16472816 117112 0                   0 S moe.shizuku.privileged.api
+
+make assistant  com.thamir.mesa
+ com.thamir.mesa/.MesaInteractionService
+com.thamir.mesa/.MesaInteractionService
+com.google.android.tts/com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService
+
+KEPT 01_sheet
+KEPT 01b_sheet
+UI: Mesa | Mesa | Tools | Settings | Mesa Assistant Act · On device | Search chats | Search chat messages | Projects | View all | General | New project | Recents | No chats yet. | Mesa dev | Chat | Files | Terminal | Menu
+KEPT 02_page
+mesa 5000 5105 5106 5489
+ service VOICE INTERACTION MANAGER (dumpsys voiceinteraction)
+  mEnableService: true
+  mTemporarilyDisabled: false
+  mCurUser: 0
+  mCurUserSupported: true
+  mIsHdsRequired: false
+  1 supported user: [0]
+  Enrolled KeyphraseSoundModels:
+  mUser=0
+  mComponent=com.thamir.mesa/.MesaInteractionService
+  Session service=com.thamir.mesa.MesaSessionService
+  Service info:
+    name=com.thamir.mesa.MesaInteractionService
+    packageName=com.thamir.mesa
+    labelRes=0x0 nonLocalizedLabel=Mesa Assistant icon=0x0 banner=0x0
+    enabled=true exported=true directBootAware=false
+    permission=android.permission.BIND_VOICE_INTERACTION
+    flags=0x0
+    ApplicationInfo:
+      packageName=com.thamir.mesa
+      labelRes=0x7f0c0002 nonLocalizedLabel=null icon=0x7f0a0000 banner=0x0
+      processName=com.thamir.mesa
+      taskAffinity=com.thamir.mesa
+      uid=10216 flags=0x30883e44 privateFlags=0x8c001000 theme=0x7f0d0005
+      requiresSmallestWidthDp=0 compatibleWidthLimitDp=0 largestWidthLimitDp=0
+      sourceDir=/data/app/~~2gwLYh2gPrHZ3DcmeWWA9w==/com.thamir.mesa-rbYzXec4jFFZr5TktPx2Tw==/base.apk
+      resourceDirs=[/product/overlay/EmulationPixel6/EmulationPixel6Overlay.apk, /product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk]
+      overlayPaths=[/product/overlay/EmulationPixel6/EmulationPixel6Overlay.apk, /product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk]
+      seinfo=default:targetSdkVersion=36
+      seinfoUser=:complete
+      dataDir=/data/user/0/com.thamir.mesa
+      deviceProtectedDataDir=/data/user_de/0/com.thamir.mesa
+      credentialProtectedDataDir=/data/user/0/com.thamir.mesa
+      enabled=true minSdkVersion=29 targetSdkVersion=36 versionCode=2009 targetSandboxVersion=1
+      supportsRtl=false
+      fullBackupContent=true
+      crossProfile=false
+      networkSecurityConfigRes=0x7f0f0003
+      HiddenApiEnforcementPolicy=2
+      usesNonSdkApi=false
+
+KEPT 03_open_at_once
+KEPT 04_open
+BUTTONS [('Mesa Assistant. Listening. The microphone is on. Tap to open, hold to turn off.', 126, 2053), ('Listening', 551, 2029), ('Say what you need, or tap a button', 551, 2083), ('Write', 965, 2053), ('Translate', 195, 1875), ('Select', 514, 1875), ('Summarise', 853, 1875)]
+PRESSED ('Translate', 195, 1875)
+KEPT 05_languages
+PRESSED ('Français', 983, 1885)
+KEPT 06_first
+KEPT 07_french
+CARD [('Mesa Assistant. Waiting for your yes. The microphone is off. Tap to open, hold to turn off.', 126, 1895), ('Send words from your screen to Test service?', 614, 1797), ('Only when you translate or ask. Mesa will not ask again', 614, 1906), ('No', 294, 2058), ('Yes', 787, 2058)]
+PRESSED ('Yes', 787, 2058)
+KEPT 07b_after_yes
+KEPT 08_moving
+KEPT 09_scrolled
+KEPT 10_scrolled_more
+KEPT 11_back_up
+BUTTONS [('Mesa Assistant. Listening. The microphone is on. Tap to open, hold to turn off.', 959, 2058)]
+PRESSED ('Mesa Assistant. Listening. The microphone is on. Tap to open, hold to turn off.', 959, 2058)
+KEPT 12_pill_again
+PRESSED ('Original', 776, 2053)
+KEPT 13_original
+PRESSED ('French', 786, 2053)
+KEPT 14_french_again
+KEPT 15_select
+KEPT 16_marked
+BUTTONS [('Translate', 214, 1582), ('Copy', 475, 1582), ('Ask', 687, 1582), ('Mesa Assistant. 26 words selected. The microphone is on. Tap to open, hold to turn off.', 126, 2053), ('26 words selected', 480, 1985), ('Say or type what to do with them', 480, 2064), ('Write', 823, 2053), ('Close', 965, 2053)]
+KEPT 17_pulled
+PRESSED ('Ask', 687, 1582)
+KEPT 18_ask
+KEPT 19_typed
+PRESSED ('Send', 953, 1227)
+KEPT 20_answering
+KEPT 21_answer
+BUTTONS [('Translate', 214, 1582), ('Copy', 475, 1582), ('Ask', 687, 1582), ('Turn the microphone on or off', 142, 1186), ('Read aloud', 110, 1894), ('Copy', 231, 1894), ('Translate', 352, 1894), ('Make the assistant small', 129, 2208), ('Turn off', 416, 2208), ('Talk', 827, 2208)]
+KEPT 22_more
+KEPT 23_outside
+TOP     topResumedActivity=ActivityRecord{25071503 u0 com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity t11}
+
+KEPT 24_after
+PRESSED ('Summarise', 853, 1875)
+KEPT 25_summary_begins
+KEPT 26_summary
+PRESSED ('Translate', 195, 1875)
+KEPT 27_clock_dark
+PRESSED ('To French', 433, 2029)
+KEPT 30_languages_again
+PRESSED ('کوردی', 619, 1881)
+KEPT 31_kurdish
+PRESSED ('Original', 776, 2053)
+KEPT 31b_original
+PRESSED ('Translate', 195, 1875)
+KEPT 28_contacts
+KEPT 32_home
+KEPT 40_before
+KEPT 40b_idle
+KEPT 41a_home_at_once
+KEPT 41_home
+KEPT 42_back
+CRASHES
+
+READS
+12-23 15:34:10.470 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 4 texts read in 46.323436ms
+12-23 15:34:10.861 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 4 texts read in 132.218784ms
+12-23 15:34:12.670 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 4 texts read in 17.568544ms
+12-23 15:34:25.758 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 362.827696ms
+12-23 15:34:30.373 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 79.831581ms
+12-23 15:34:31.957 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 81.096014ms
+12-23 15:34:52.037 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 78.042477ms
+12-23 15:35:08.761 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 8 texts read in 2.398473582s
+12-23 15:35:09.011 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 8 texts read in 105.315164ms
+12-23 15:35:10.531 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 8 texts read in 16.301375ms
+12-23 15:35:12.054 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 8 texts read in 19.903172ms
+12-23 15:35:14.725 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 954.568733ms
+12-23 15:35:15.827 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 959.600954ms
+12-23 15:35:16.046 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 77.801829ms
+12-23 15:35:17.633 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 83.579665ms
+ROLE AFTER STOP com.thamir.mesa
+ pid 8704
+
+KEPT 33_cold_1s
+KEPT 34_cold_3s
+KEPT 35_cold_7s
+POWER 5
+
+KEPT 36_power
+CRASHES
+
+READS
+12-23 15:34:10.470 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 4 texts read in 46.323436ms
+12-23 15:34:10.861 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 4 texts read in 132.218784ms
+12-23 15:34:12.670 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 4 texts read in 17.568544ms
+12-23 15:34:25.758 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 362.827696ms
+12-23 15:34:30.373 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 79.831581ms
+12-23 15:34:31.957 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 81.096014ms
+12-23 15:34:52.037 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 78.042477ms
+12-23 15:35:08.761 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 8 texts read in 2.398473582s
+12-23 15:35:09.011 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 8 texts read in 105.315164ms
+12-23 15:35:10.531 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 8 texts read in 16.301375ms
+12-23 15:35:12.054 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 8 texts read in 19.903172ms
+12-23 15:35:14.725 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 954.568733ms
+12-23 15:35:15.827 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 959.600954ms
+12-23 15:35:16.046 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 77.801829ms
+12-23 15:35:17.633 D/mesa    ( 5000): mesa_daemon::assistant::lens: lens: 14 texts read in 83.579665ms
+=== app
+12-23 15:35:30.412 D/AndroidRuntime( 8843): >>>>>> START com.android.internal.os.RuntimeInit uid 10216 <<<<<<
+12-23 15:35:30.470 I/AndroidRuntime( 8843): Using default boot image
+12-23 15:35:30.470 I/AndroidRuntime( 8843): Leaving lock profiling enabled
+12-23 15:35:30.472 W/rish    ( 8843): ART APEX data files are untrusted.
+12-23 15:35:30.898 D/AndroidRuntime( 8843): Calling main entry rikka.shizuku.shell.ShizukuShellLoader
+12-23 15:35:31.472 W/libmesa_compute( 8908): type=1400 audit(0.0:1299): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:31.476 W/libmesa_compute( 8908): type=1400 audit(0.0:1300): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:31.476 W/libmesa_compute( 8908): type=1400 audit(0.0:1301): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:31.757 D/AndroidRuntime( 8931): >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-23 15:35:31.762 I/AndroidRuntime( 8931): Using default boot image
+12-23 15:35:31.762 I/AndroidRuntime( 8931): Leaving lock profiling enabled
+12-23 15:35:32.037 D/AndroidRuntime( 8931): Calling main entry com.android.commands.uiautomator.Launcher
+12-23 15:35:32.084 W/libmesa_compute( 8908): type=1400 audit(0.0:1302): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:32.104 W/libmesa_compute( 8908): type=1400 audit(0.0:1303): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:32.429 W/mesa    ( 8704): mesa_daemon::local_llm::worker: the engine on the NPU ended (exit status: 2):
+12-23 15:35:32.429 W/mesa    ( 8704): 0.00.041.575 E ggml_opencl: platform IDs not available.
+12-23 15:35:32.429 W/mesa    ( 8704): mesa: libcdsprpc.so cannot be opened: dlopen failed: library "libcdsprpc.so" not found
+12-23 15:35:32.429 W/mesa    ( 8704): 0.00.443.246 E ggml-hex: failed to load libcdsprpc.so: 
+12-23 15:35:32.429 W/mesa    ( 8704): warning: no usable GPU found, --gpu-layers option will be ignored
+12-23 15:35:32.429 W/mesa    ( 8704): warning: one possible reason is that llama.cpp was compiled without GPU support
+12-23 15:35:32.429 W/mesa    ( 8704): warning: consult docs/build.md for compilation instructions
+12-23 15:35:32.429 W/mesa    ( 8704): error while handling argument "--device": invalid device: HTP0
+12-23 15:35:32.429 W/mesa    ( 8704): 
+12-23 15:35:32.429 W/mesa    ( 8704): usage:
+12-23 15:35:32.429 W/mesa    ( 8704): -dev,  --device <dev1,dev2,..>          comma-separated list of devices to use for offloading (none = don't
+12-23 15:35:32.429 W/mesa    ( 8704):                                         offload)
+12-23 15:35:32.429 W/mesa    ( 8704):                                         use --list-devices to see a list of available devices
+12-23 15:35:32.429 W/mesa    ( 8704):                                         (env: LLAMA_ARG_DEVICE)
+12-23 15:35:32.429 W/mesa    ( 8704): 
+12-23 15:35:32.429 W/mesa    ( 8704): 
+12-23 15:35:32.429 W/mesa    ( 8704): to show complete usage, run with -h
+12-23 15:35:32.437 W/mesa    ( 8704): mesa_daemon::local_llm::service: local model on NPU: libcdsprpc.so cannot be opened: dlopen failed: library "libcdsprpc.so" not found
+12-23 15:35:33.228 D/AndroidRuntime( 8931): Shutting down VM
+12-23 15:35:37.520 W/mesa    ( 8704): mesa_daemon::local_llm::service: local model on GPU: the program did not start in time
+12-23 15:35:37.588 W/libmesa_compute( 9081): type=1400 audit(0.0:1322): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:37.588 W/libmesa_compute( 9081): type=1400 audit(0.0:1323): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:37.588 W/libmesa_compute( 9081): type=1400 audit(0.0:1324): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:37.757 W/mesa    ( 8704): mesa_daemon::local_llm::worker: the engine on the CPU ended (exit status: 3):
+12-23 15:35:37.757 W/mesa    ( 8704): 0.00.030.065 E ggml_opencl: platform IDs not available.
+12-23 15:35:37.757 W/mesa    ( 8704): warning: no usable GPU found, --gpu-layers option will be ignored
+12-23 15:35:37.757 W/mesa    ( 8704): warning: one possible reason is that llama.cpp was compiled without GPU support
+12-23 15:35:37.757 W/mesa    ( 8704): warning: consult docs/build.md for compilation instructions
+12-23 15:35:37.757 W/mesa    ( 8704): 0.00.044.261 I srv    load_model: loading model '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:37.757 W/mesa    ( 8704): 0.00.045.785 E gguf_init_from_reader: bad GGUF version: 0
+12-23 15:35:37.757 W/mesa    ( 8704): 0.00.045.813 E gguf_init_from_reader: failed to read header
+12-23 15:35:37.757 W/mesa    ( 8704): 0.00.048.236 E llama_model_load: error loading model: llama_model_loader: failed to load model from /data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf
+12-23 15:35:37.757 W/mesa    ( 8704): 0.00.048.499 E llama_model_load_from_file_impl: failed to load model
+12-23 15:35:37.757 W/mesa    ( 8704): 0.00.048.657 E cmn  common_init_: failed to load model '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:37.757 W/mesa    ( 8704): 0.00.048.800 E srv    load_model: failed to load model, '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:37.763 W/mesa    ( 8704): mesa_daemon::local_llm::service: local model on CPU: 0.00.045.813 E gguf_init_from_reader: failed to read header
+12-23 15:35:47.053 I/servicemanager(    0): Caller(pid=9102,uid=10216,sid=u:r:untrusted_app:s0:c216,c256,c512,c768) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest.
+12-23 15:35:47.069 I/servicemanager(    0): Caller(pid=9102,uid=10216,sid=u:r:untrusted_app:s0:c216,c256,c512,c768) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest.
+12-23 15:35:47.104 I/servicemanager(    0): Caller(pid=9102,uid=10216,sid=u:r:untrusted_app:s0:c216,c256,c512,c768) Found mapper/ranchu in device VINTF manifest.
+12-23 15:35:47.448 W/com.thamir.mesa( 9102): type=1400 audit(0.0:1325): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:47.448 W/com.thamir.mesa( 9102): type=1400 audit(0.0:1326): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:47.448 W/com.thamir.mesa( 9102): type=1400 audit(0.0:1327): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.572 W/libproot.so( 9157): type=1400 audit(0.0:1328): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.576 W/libproot.so( 9157): type=1400 audit(0.0:1329): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.576 W/libproot.so( 9157): type=1400 audit(0.0:1330): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.808 W/app_process( 9160): type=1400 audit(0.0:1331): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.841 D/AndroidRuntime( 9160): >>>>>> START com.android.internal.os.RuntimeInit uid 10216 <<<<<<
+12-23 15:35:48.840 W/app_process( 9160): type=1400 audit(0.0:1332): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.914 I/AndroidRuntime( 9160): Using default boot image
+12-23 15:35:48.840 W/app_process( 9160): type=1400 audit(0.0:1333): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.921 I/AndroidRuntime( 9160): Leaving lock profiling enabled
+12-23 15:35:48.925 W/rish    ( 9160): ART APEX data files are untrusted.
+12-23 15:35:48.840 W/rish    ( 9160): type=1400 audit(0.0:1334): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.920 W/rish    ( 9160): type=1400 audit(0.0:1335): avc:  denied  { read } for  name="u:object_r:odsign_prop:s0" dev="tmpfs" ino=277 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:odsign_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:48.920 W/rish    ( 9160): type=1400 audit(0.0:1336): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:49.144 D/AndroidRuntime( 9160): Calling main entry rikka.shizuku.shell.ShizukuShellLoader
+12-23 15:35:50.292 W/libmesa_compute( 9216): type=1400 audit(0.0:1344): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:50.308 W/libmesa_compute( 9216): type=1400 audit(0.0:1345): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:50.308 W/libmesa_compute( 9216): type=1400 audit(0.0:1346): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:50.486 D/AndroidRuntime( 9221): >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-23 15:35:50.494 I/AndroidRuntime( 9221): Using default boot image
+12-23 15:35:50.495 I/AndroidRuntime( 9221): Leaving lock profiling enabled
+12-23 15:35:50.652 D/AndroidRuntime( 9221): Calling main entry com.android.commands.uiautomator.Launcher
+12-23 15:35:50.856 W/app_process( 9235): type=1400 audit(0.0:1347): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-23 15:35:50.896 W/libmesa_compute( 9216): type=1400 audit(0.0:1348): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:50.929 D/AndroidRuntime( 9235): >>>>>> START com.android.internal.os.RuntimeInit uid 10216 <<<<<<
+12-23 15:35:50.937 I/AndroidRuntime( 9235): Using default boot image
+12-23 15:35:50.939 I/AndroidRuntime( 9235): Leaving lock profiling enabled
+12-23 15:35:50.941 W/rish    ( 9235): ART APEX data files are untrusted.
+12-23 15:35:51.069 W/mesa    ( 9102): mesa_daemon::local_llm::worker: the engine on the NPU ended (exit status: 2):
+12-23 15:35:51.069 W/mesa    ( 9102): mesa: libcdsprpc.so cannot be opened: dlopen failed: library "libcdsprpc.so" not found
+12-23 15:35:51.069 W/mesa    ( 9102): 0.00.171.975 E ggml_opencl: platform IDs not available.
+12-23 15:35:51.069 W/mesa    ( 9102): 0.00.247.127 E ggml-hex: failed to load libcdsprpc.so: 
+12-23 15:35:51.069 W/mesa    ( 9102): warning: no usable GPU found, --gpu-layers option will be ignored
+12-23 15:35:51.069 W/mesa    ( 9102): warning: one possible reason is that llama.cpp was compiled without GPU support
+12-23 15:35:51.069 W/mesa    ( 9102): warning: consult docs/build.md for compilation instructions
+12-23 15:35:51.069 W/mesa    ( 9102): error while handling argument "--device": invalid device: HTP0
+12-23 15:35:51.069 W/mesa    ( 9102): 
+12-23 15:35:51.069 W/mesa    ( 9102): usage:
+12-23 15:35:51.069 W/mesa    ( 9102): -dev,  --device <dev1,dev2,..>          comma-separated list of devices to use for offloading (none = don't
+12-23 15:35:51.069 W/mesa    ( 9102):                                         offload)
+12-23 15:35:51.069 W/mesa    ( 9102):                                         use --list-devices to see a list of available devices
+12-23 15:35:51.069 W/mesa    ( 9102):                                         (env: LLAMA_ARG_DEVICE)
+12-23 15:35:51.069 W/mesa    ( 9102): 
+12-23 15:35:51.069 W/mesa    ( 9102): 
+12-23 15:35:51.069 W/mesa    ( 9102): to show complete usage, run with -h
+12-23 15:35:51.076 W/mesa    ( 9102): mesa_daemon::local_llm::service: local model on NPU: libcdsprpc.so cannot be opened: dlopen failed: library "libcdsprpc.so" not found
+12-23 15:35:51.135 D/AndroidRuntime( 9235): Calling main entry rikka.shizuku.shell.ShizukuShellLoader
+12-23 15:35:51.585 D/AndroidRuntime( 9267): >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-23 15:35:51.588 I/AndroidRuntime( 9267): Using default boot image
+12-23 15:35:51.588 I/AndroidRuntime( 9267): Leaving lock profiling enabled
+12-23 15:35:51.664 W/libmesa_compute( 9246): type=1400 audit(0.0:1380): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:51.745 D/AndroidRuntime( 9267): Calling main entry com.thamir.mesa.driver.Main
+12-23 15:35:51.664 W/libmesa_compute( 9246): type=1400 audit(0.0:1381): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:51.664 W/libmesa_compute( 9246): type=1400 audit(0.0:1382): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:51.876 W/libmesa_compute( 9246): type=1400 audit(0.0:1383): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:51.876 W/libmesa_compute( 9246): type=1400 audit(0.0:1384): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:52.070 W/mesa    ( 9102): mesa_daemon::local_llm::worker: the engine on the GPU ended (exit status: 2):
+12-23 15:35:52.070 W/mesa    ( 9102): mesa: libOpenCL.so cannot be opened: dlopen failed: library "libOpenCL.so" not found
+12-23 15:35:52.070 W/mesa    ( 9102): 0.00.063.523 E ggml_opencl: platform IDs not available.
+12-23 15:35:52.070 W/mesa    ( 9102): warning: no usable GPU found, --gpu-layers option will be ignored
+12-23 15:35:52.070 W/mesa    ( 9102): warning: one possible reason is that llama.cpp was compiled without GPU support
+12-23 15:35:52.070 W/mesa    ( 9102): warning: consult docs/build.md for compilation instructions
+12-23 15:35:52.070 W/mesa    ( 9102): error while handling argument "--device": invalid device: GPUOpenCL
+12-23 15:35:52.070 W/mesa    ( 9102): 
+12-23 15:35:52.070 W/mesa    ( 9102): usage:
+12-23 15:35:52.070 W/mesa    ( 9102): -dev,  --device <dev1,dev2,..>          comma-separated list of devices to use for offloading (none = don't
+12-23 15:35:52.070 W/mesa    ( 9102):                                         offload)
+12-23 15:35:52.070 W/mesa    ( 9102):                                         use --list-devices to see a list of available devices
+12-23 15:35:52.070 W/mesa    ( 9102):                                         (env: LLAMA_ARG_DEVICE)
+12-23 15:35:52.070 W/mesa    ( 9102): 
+12-23 15:35:52.070 W/mesa    ( 9102): 
+12-23 15:35:52.070 W/mesa    ( 9102): to show complete usage, run with -h
+12-23 15:35:52.076 W/mesa    ( 9102): mesa_daemon::local_llm::service: local model on GPU: libOpenCL.so cannot be opened: dlopen failed: library "libOpenCL.so" not found
+12-23 15:35:52.107 I/AndroidRuntime( 9267): VM exiting with result code 1.
+12-23 15:35:52.140 I/AndroidRuntime( 9235): VM exiting with result code 0.
+12-23 15:35:52.319 D/AndroidRuntime( 9221): Shutting down VM
+12-23 15:35:52.552 W/mesa    ( 9102): mesa_daemon::local_llm::worker: the engine on the CPU ended (exit status: 3):
+12-23 15:35:52.552 W/mesa    ( 9102): 0.00.061.140 E ggml_opencl: platform IDs not available.
+12-23 15:35:52.552 W/mesa    ( 9102): warning: no usable GPU found, --gpu-layers option will be ignored
+12-23 15:35:52.552 W/mesa    ( 9102): warning: one possible reason is that llama.cpp was compiled without GPU support
+12-23 15:35:52.552 W/mesa    ( 9102): warning: consult docs/build.md for compilation instructions
+12-23 15:35:52.552 W/mesa    ( 9102): 0.00.091.726 I srv    load_model: loading model '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:52.552 W/mesa    ( 9102): 0.00.093.443 E gguf_init_from_reader: bad GGUF version: 0
+12-23 15:35:52.552 W/mesa    ( 9102): 0.00.093.476 E gguf_init_from_reader: failed to read header
+12-23 15:35:52.552 W/mesa    ( 9102): 0.00.096.772 E llama_model_load: error loading model: llama_model_loader: failed to load model from /data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf
+12-23 15:35:52.552 W/mesa    ( 9102): 0.00.097.091 E llama_model_load_from_file_impl: failed to load model
+12-23 15:35:52.552 W/mesa    ( 9102): 0.00.097.228 E cmn  common_init_: failed to load model '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:52.552 W/mesa    ( 9102): 0.00.097.376 E srv    load_model: failed to load model, '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:52.553 W/mesa    ( 9102): mesa_daemon::local_llm::service: local model on CPU: 0.00.093.476 E gguf_init_from_reader: failed to read header
+12-23 15:35:53.424 W/libmesa_compute( 9300): type=1400 audit(0.0:1406): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:53.424 W/libmesa_compute( 9300): type=1400 audit(0.0:1407): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:53.424 W/libmesa_compute( 9300): type=1400 audit(0.0:1408): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:53.752 W/libmesa_compute( 9300): type=1400 audit(0.0:1409): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:53.760 W/libmesa_compute( 9300): type=1400 audit(0.0:1410): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=795 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa
+12-23 15:35:53.856 W/mesa    ( 9102): mesa_daemon::local_llm::worker: the engine on the NPU ended (exit status: 2):
+12-23 15:35:53.856 W/mesa    ( 9102): 0.00.080.252 E ggml_opencl: platform IDs not available.
+12-23 15:35:53.856 W/mesa    ( 9102): mesa: libcdsprpc.so cannot be opened: dlopen failed: library "libcdsprpc.so" not found
+12-23 15:35:53.856 W/mesa    ( 9102): 0.00.203.472 E ggml-hex: failed to load libcdsprpc.so: 
+12-23 15:35:53.856 W/mesa    ( 9102): warning: no usable GPU found, --gpu-layers option will be ignored
+12-23 15:35:53.856 W/mesa    ( 9102): warning: one possible reason is that llama.cpp was compiled without GPU support
+12-23 15:35:53.856 W/mesa    ( 9102): warning: consult docs/build.md for compilation instructions
+12-23 15:35:53.856 W/mesa    ( 9102): error while handling argument "--device": invalid device: HTP0
+12-23 15:35:53.856 W/mesa    ( 9102): 
+12-23 15:35:53.856 W/mesa    ( 9102): usage:
+12-23 15:35:53.856 W/mesa    ( 9102): -dev,  --device <dev1,dev2,..>          comma-separated list of devices to use for offloading (none = don't
+12-23 15:35:53.856 W/mesa    ( 9102):                                         offload)
+12-23 15:35:53.856 W/mesa    ( 9102):                                         use --list-devices to see a list of available devices
+12-23 15:35:53.856 W/mesa    ( 9102):                                         (env: LLAMA_ARG_DEVICE)
+12-23 15:35:53.856 W/mesa    ( 9102): 
+12-23 15:35:53.856 W/mesa    ( 9102): 
+12-23 15:35:53.856 W/mesa    ( 9102): to show complete usage, run with -h
+12-23 15:35:53.856 W/mesa    ( 9102): mesa_daemon::local_llm::service: local model on NPU: libcdsprpc.so cannot be opened: dlopen failed: library "libcdsprpc.so" not found
+12-23 15:35:54.362 W/mesa    ( 9102): mesa_daemon::local_llm::worker: the engine on the GPU ended (exit status: 2):
+12-23 15:35:54.362 W/mesa    ( 9102): mesa: libOpenCL.so cannot be opened: dlopen failed: library "libOpenCL.so" not found
+12-23 15:35:54.362 W/mesa    ( 9102): 0.00.059.827 E ggml_opencl: platform IDs not available.
+12-23 15:35:54.362 W/mesa    ( 9102): warning: no usable GPU found, --gpu-layers option will be ignored
+12-23 15:35:54.362 W/mesa    ( 9102): warning: one possible reason is that llama.cpp was compiled without GPU support
+12-23 15:35:54.362 W/mesa    ( 9102): warning: consult docs/build.md for compilation instructions
+12-23 15:35:54.362 W/mesa    ( 9102): error while handling argument "--device": invalid device: GPUOpenCL
+12-23 15:35:54.362 W/mesa    ( 9102): 
+12-23 15:35:54.362 W/mesa    ( 9102): usage:
+12-23 15:35:54.362 W/mesa    ( 9102): -dev,  --device <dev1,dev2,..>          comma-separated list of devices to use for offloading (none = don't
+12-23 15:35:54.362 W/mesa    ( 9102):                                         offload)
+12-23 15:35:54.362 W/mesa    ( 9102):                                         use --list-devices to see a list of available devices
+12-23 15:35:54.362 W/mesa    ( 9102):                                         (env: LLAMA_ARG_DEVICE)
+12-23 15:35:54.362 W/mesa    ( 9102): 
+12-23 15:35:54.362 W/mesa    ( 9102): 
+12-23 15:35:54.362 W/mesa    ( 9102): to show complete usage, run with -h
+12-23 15:35:54.362 W/mesa    ( 9102): mesa_daemon::local_llm::service: local model on GPU: libOpenCL.so cannot be opened: dlopen failed: library "libOpenCL.so" not found
+12-23 15:35:54.464 W/libmesa_compute( 9306): type=1400 audit(0.0:1452): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:54.464 W/libmesa_compute( 9306): type=1400 audit(0.0:1453): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:54.464 W/libmesa_compute( 9306): type=1400 audit(0.0:1454): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=file permissive=0 app=com.thamir.me
+12-23 15:35:54.663 W/mesa    ( 9102): mesa_daemon::local_llm::worker: the engine on the CPU ended (exit status: 3):
+12-23 15:35:54.663 W/mesa    ( 9102): 0.00.032.673 E ggml_opencl: platform IDs not available.
+12-23 15:35:54.663 W/mesa    ( 9102): warning: no usable GPU found, --gpu-layers option will be ignored
+12-23 15:35:54.663 W/mesa    ( 9102): warning: one possible reason is that llama.cpp was compiled without GPU support
+12-23 15:35:54.663 W/mesa    ( 9102): warning: consult docs/build.md for compilation instructions
+12-23 15:35:54.663 W/mesa    ( 9102): 0.00.047.092 I srv    load_model: loading model '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:54.663 W/mesa    ( 9102): 0.00.048.669 E gguf_init_from_reader: bad GGUF version: 0
+12-23 15:35:54.663 W/mesa    ( 9102): 0.00.048.696 E gguf_init_from_reader: failed to read header
+12-23 15:35:54.663 W/mesa    ( 9102): 0.00.051.113 E llama_model_load: error loading model: llama_model_loader: failed to load model from /data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf
+12-23 15:35:54.663 W/mesa    ( 9102): 0.00.051.402 E llama_model_load_from_file_impl: failed to load model
+12-23 15:35:54.663 W/mesa    ( 9102): 0.00.051.514 E cmn  common_init_: failed to load model '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:54.663 W/mesa    ( 9102): 0.00.051.662 E srv    load_model: failed to load model, '/data/user/0/com.thamir.mesa/files/ubuntu/root/.mesa/models/x.gguf'
+12-23 15:35:54.665 W/mesa    ( 9102): mesa_daemon::local_llm::service: local model on CPU: 0.00.048.696 E gguf_init_from_reader: failed to read header
