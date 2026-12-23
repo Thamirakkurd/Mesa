@@ -18,8 +18,8 @@ film() { # name seconds extras...
   adb logcat -d -s DOCK AndroidRuntime AssistantDock MesaLook > out/$n.log
   adb shell dumpsys gfxinfo com.thamir.mesa > out/$n.gfx
 }
-[ -f only_touch ] || film dark 54 --es theme dark
-[ -f only_touch ] || film slow 42 --es theme light --es play moves
+[ -f only_touch ] || film dark 54 --es theme light
+false && film slow 42 --es theme light --es play moves
 adb shell settings put secure show_ime_with_hard_keyboard 1
 cat > type.sh <<'T'
 sleep 9

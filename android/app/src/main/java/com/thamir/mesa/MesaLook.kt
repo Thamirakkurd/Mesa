@@ -266,10 +266,11 @@ object MesaLook {
             glassIn = colour(1.0, 0.0, 0.55),
             line = colour(1.0, 0.0, 0.7),
             on = colour(0.22, 0.03),
-            soft = colour(0.34, 0.045),
+            // Dark enough for clear glass over a black picture.
+            soft = colour(0.32, 0.045),
             p = colour(0.47, 0.14),
             onP = Color.WHITE,
-            bad = colour(0.5, 0.17, at = 25.0),
+            bad = colour(0.4, 0.155, at = 25.0),
         )
     }
 
