@@ -51,18 +51,18 @@ def contact(d,name,number,load,gap):
     for p in busy: p.kill()
     sh("input keyevent 4"); sh("input keyevent 4"); time.sleep(1); sh("am force-stop com.google.android.contacts")
 time.sleep(25); sh("input keyevent 82"); print(sh("id; getprop sys.user.0.ce_available; echo"))
-for v,port in (("old",9100),("new",9200)):
+for v,port in (("new",9200),):
     for tries in range(4):
         try: d=Driver(v,port+tries); break
         except Exception as e: print("  no start",repr(e)); time.sleep(8); print("=====",v)
-    for load,gap in ((0,0),(0,.4),(0,1.2),(4,0),(4,.4),(8,0),(8,.4)):
+    for load,gap in ((0,0),(0,0),(0,.4),(0,.4),(4,0)):
         print(" load",load,"wait",gap)
         for name,num in (("Sara","07501234567"),("ڕێبوار","٠٧٥٠١٢٣٤٥٦٧")):
             try: contact(d,name,num,load,gap)
             except Exception as e: print("  broke",repr(e))
     try:
-        sh("am start -W -a com.google.android.contacts"); sh("am start -W -n com.google.android.contacts/com.android.contacts.activities.PeopleActivity"); time.sleep(3); b,j=d.boxes()
-        s=[n for n in j["nodes"] if "earch" in n.get("t","")+n.get("d","")]; print("   contacts search",[(x.get("t") or x.get("d"),x.get("c")) for x in s][:3])
+        sh("am start -W -n com.google.android.contacts/com.android.contacts.activities.PeopleActivity"); time.sleep(3); b,j=d.boxes()
+        s=[n for n in j["nodes"] if "earch" in n.get("t","")+n.get("d","")]; print("   ",[n.get("t") or n.get("d") for n in j["nodes"]][:20]); print("   contacts search",[(x.get("t") or x.get("d"),x.get("c")) for x in s][:3])
         d.tap(s[0]["b"]); print("  ",d.type("sar")); time.sleep(1.5); print("  ",d.boxes()[0]); sh("input keyevent 3"); time.sleep(1)
     except Exception as e: print("  broke",repr(e))
     d.end(); time.sleep(2)
