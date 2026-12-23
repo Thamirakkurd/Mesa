@@ -35,8 +35,8 @@ for _ in range(3):
 words("01b_picture_cold", no=("notes.txt",))
 # 2. while it runs: a link, then text, then many pictures, then a file
 send("--es android.intent.extra.TEXT 'https://github.com/Thamirakkurd/Mesa' --es android.intent.extra.SUBJECT 'Mesa on GitHub'", wait=2); words("02_link_at_once", "Mesa on GitHub", "github.com"); time.sleep(6); words("02b_link_read", "github.com", "words")
-send("--es android.intent.extra.TEXT 'Hello\\ from\\ another\\ app'", wait=3); words("03_text", "Hello from another app", no=("github.com",))
-send(f"--eu android.intent.extra.STREAM {notes}", "text/plain", wait=4); words("04_file", "notes", no=("Hello from another app",))
+send("--es android.intent.extra.TEXT 'Hello from another app'", wait=3); words("03_text", "Hello from another app", no=("github.com",))
+send(f"--eu android.intent.extra.STREAM {notes}", "text/plain", wait=4); words("04_file", "notes", no=("Hello",)); log(r"FATAL|Fatal signal|AndroidRuntime|DEBUG   |mesa.*(panick|ERROR)|MesaSpike|am_crash|am_proc_died|Process .*thamir", 90, 260)
 sh(f"am start -W -a android.intent.action.SEND_MULTIPLE -t image/png --eul android.intent.extra.STREAM {a},{b} -n {A} --grant-read-uri-permission"); time.sleep(5); words("05_two_pictures", no=("notes",))
 # 3. another app must not make Mesa hand over its own files
 send(f"--eu android.intent.extra.STREAM content://{P}.files/files/mesa.sqlite3", "application/octet-stream", wait=4); words("06_own_file", no=("sqlite",))
@@ -44,7 +44,7 @@ print("file uri", sh(f"am start -W -a android.intent.action.SEND -t text/plain -
 # 4. from the recent apps it is not shared again
 sh("input keyevent 3"); time.sleep(2); sh("input keyevent 187"); time.sleep(3); sh("input tap 540 1100"); time.sleep(4); keep("07_from_recents")
 # 5. live blocks
-sh(f"am force-stop {P}"); time.sleep(2); db = sh(f"find /data/data/{P} -name 'mesa.sqlite3'").split()[0]; print(db)
+sh(f"am force-stop {P}"); time.sleep(2); print(sh("id; ls -la /data/data/%s/files | head -40" % P)); db = sh(f"find /data/data/{P}/ /data/user/0/{P}/ -name '*.sqlite3'").split()[0]; print(db)
 for s in ("", "-wal", "-shm"): adb("pull", db + s, "db" + s)
 c = sqlite3.connect("db"); now = int(time.time() * 1000)
 cols = [r[1] for r in c.execute("pragma table_info(messages)")]; print(cols); print([r[1:5] for r in c.execute("pragma table_info(sessions)")])
