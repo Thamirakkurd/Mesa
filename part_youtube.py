@@ -1,0 +1,12 @@
+sh("pm grant com.google.android.youtube android.permission.POST_NOTIFICATIONS")
+
+ask("open youtube and search for the latest song by michael jackson", lambda: "youtube" in top() and "jackson" in page().lower() and "[box]" not in page(), show_page=True)
+ask("play the first video", playing, show_page=True); print("MEDIA", media()[:600])
+ask("pause it", lambda: not playing(), show_page=True)
+ask("go back", lambda: "youtube" in top(), show_page=True)
+ask("play earth song", lambda: playing() and "arth" in media(), show_page=True); print("MEDIA", media()[:600])
+ask("go back and search for relaxing oud music", lambda: "oud" in page().lower() and "[box]" not in page(), show_page=True)
+ask("scroll down", lambda: "youtube" in top(), show_page=True)
+ask("open the second video", playing, show_page=True); print("MEDIA", media()[:600])
+ask("open shorts", lambda: "youtube" in top(), show_page=True)
+ask("next one", lambda: "youtube" in top(), show_page=True)
