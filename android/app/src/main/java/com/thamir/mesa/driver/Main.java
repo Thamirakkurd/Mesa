@@ -626,7 +626,7 @@ public final class Main {
         for (KeyEvent key : keys) {
             injectEvent(KeyEvent.changeTimeRepeat(key, SystemClock.uptimeMillis(), 0), displayId);
         }
-        return box == null || ScreenState.awaitText(box, before);
+        return box == null || ScreenState.awaitText(box, before, text);
     }
 
     /** The key presses that write a short line, or null when there are none for it. */
@@ -653,7 +653,7 @@ public final class Main {
         if (box == null) {
             SystemClock.sleep(PASTE_MS);
         } else {
-            written = ScreenState.awaitText(box, before);
+            written = ScreenState.awaitText(box, before, text);
         }
         ClipData restored = previous instanceof ClipData
                 ? (ClipData) previous

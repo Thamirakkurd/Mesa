@@ -488,15 +488,19 @@ public final class ScreenState {
         return text == null || box.isShowingHintText() ? "" : text.toString();
     }
 
-    /** Wait until a box no longer holds {@code before}. */
-    public static boolean awaitText(AccessibilityNodeInfo box, String before) {
+    /**
+     * Wait until a box holds {@code text}. An app may write it another way, such as with
+     * spaces in a number, so in the end anything but {@code before} will do.
+     */
+    public static boolean awaitText(AccessibilityNodeInfo box, String before, String text) {
         long deadline = SystemClock.uptimeMillis() + WRITTEN_MS;
         while (box.refresh()) {
-            if (!written(box).equals(before)) {
+            String now = written(box);
+            if (now.contains(text)) {
                 return true;
             }
             if (SystemClock.uptimeMillis() >= deadline) {
-                return false;
+                return !now.equals(before);
             }
             SystemClock.sleep(20);
         }
