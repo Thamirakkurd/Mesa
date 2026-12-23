@@ -23,8 +23,11 @@ jobs:
         run: |
           git clone -q --depth 1 -b feat/draft "https://github.com/$GITHUB_REPOSITORY" app
           cargo build --release 2>&1 | tail -2
-          mkdir llama && gh release download -R ggml-org/llama.cpp -p '*bin-ubuntu-x64.*' -D llama && cd llama && (tar xf *.tar.gz 2>/dev/null || unzip -q *.zip); ls; cd ..
-          find llama -name llama-server | head -1 | tee server_path
+          for t in $(gh release list -R ggml-org/llama.cpp -L 20 --json tagName --jq '.[].tagName'); do
+            N=$(gh release view "$t" -R ggml-org/llama.cpp --json assets --jq '.assets[].name' | grep -E 'bin-ubuntu-x64\.(tar\.gz|zip)$' | head -1); echo "$t $N"; [ -n "$N" ] && break
+          done
+          mkdir llama && gh release download "$t" -R ggml-org/llama.cpp -p "$N" -D llama && cd llama && (tar xf *.tar.gz 2>/dev/null || unzip -q *.zip); cd ..
+          find "$PWD/llama" -name llama-server | head -1 | tee server_path; test -s server_path
       - run: python3 fetch.py "${{ matrix.repo }}" "${{ matrix.file }}" model.gguf
       - run: |
           S=$(cat server_path); (LD_LIBRARY_PATH=$(dirname $S) $S -m model.gguf --jinja -c 24576 -np 1 -t 4 --port 9300 > server.log 2>&1 &)
