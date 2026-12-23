@@ -2,6 +2,7 @@ package com.thamir.mesa
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -101,6 +102,14 @@ internal class DockTalk(private val ctx: Context, private val on: Actions) : Scr
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val room = MeasureSpec.makeMeasureSpec(ctx.dpi(most), MeasureSpec.AT_MOST)
         super.onMeasure(widthSpec, room)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // The panel lets its parts draw outside of themselves, and this one must not.
+        clipBounds = Rect(0, 0, w, h)
+        // More room, or more words: the newest ones stay in sight.
+        if (shown.isNotEmpty()) post { scrollTo(0, topOfLast()) }
     }
 
     /** A bubble that is as wide as its words. */

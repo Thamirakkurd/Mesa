@@ -1244,6 +1244,7 @@ impl super::Session {
             self.start_assistant(mode, backend, text).await;
             return;
         }
+        let task = self.with_marked_words(task);
         if let Err(err) = self.assistant.enqueue_task(task) {
             self.assistant.status.error = err.to_owned();
             self.emit_assistant_status().await;

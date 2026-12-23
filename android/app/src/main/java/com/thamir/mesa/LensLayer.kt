@@ -72,6 +72,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
 
     /** The glass of the assistant lies here, and must not be covered. */
     private val glass = Rect()
+    private val hole = Path()
 
     // ---- marking ----
     private var texts: List<Words> = emptyList()
@@ -141,8 +142,15 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
     }
 
     /** Leave this part of the screen to the assistant. */
-    fun leaveFree(place: Rect?) {
-        if (place == null) glass.setEmpty() else glass.set(place)
+    fun leaveFree(place: Rect?, round: Float) {
+        hole.rewind()
+        if (place == null) {
+            glass.setEmpty()
+        } else {
+            glass.set(place)
+            val corner = min(round, min(place.width(), place.height()) / 2f)
+            hole.addRoundRect(RectF(place), corner, corner, Path.Direction.CW)
+        }
         invalidate()
     }
 
@@ -150,7 +158,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
         getLocationOnScreen(origin)
         canvas.save()
         canvas.translate(-origin[0].toFloat(), -origin[1].toFloat())
-        if (!glass.isEmpty) canvas.clipOutRect(glass)
+        if (!glass.isEmpty) canvas.clipOutPath(hole)
         val now = SystemClock.uptimeMillis()
         var coming = false
         for (patch in patches) {

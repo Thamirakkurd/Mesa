@@ -34,12 +34,15 @@ internal class LensBlock(from: JSONObject) {
         get() = view.width() > words.width() * 1.15f &&
             abs(view.exactCenterX() - words.exactCenterX()) < view.width() * 0.02f
 
+    /** One line, such as a title or the word on a button. */
+    fun single(size: Float): Boolean = if (lines > 0) lines == 1 else words.height() < size * 2f
+
     /**
      * The size of its letters. Apps tell the height of a line, which can have any space around
      * the letters, so the text itself has to agree: it needs as many lines as it has there.
      */
     fun letterSize(paint: TextPaint, usual: Float): Float {
-        if (line <= 0) return if (size > 0) size.toFloat() else min(usual, view.height() / LINE)
+        if (line <= 0) return if (size > 0) size.toFloat() else fitted(paint, usual)
         var guess = line / LINE
         if (lines <= 1 || cut) return guess
         val width = max(1, view.width())
@@ -50,6 +53,19 @@ internal class LensBlock(from: JSONObject) {
             guess *= 0.95f
         }
         return guess
+    }
+
+    /** Nothing is known but the room: the size with which the text fills it. */
+    private fun fitted(paint: TextPaint, usual: Float): Float {
+        var small = usual * 0.6f
+        var large = usual * 3f
+        repeat(TRIES) {
+            val size = (small + large) / 2f
+            paint.textSize = size
+            val built = layout(text, paint, max(1, view.width()), Layout.Alignment.ALIGN_NORMAL, Int.MAX_VALUE)
+            if (built.lineCount * size * USUAL_LINE <= view.height()) small = size else large = size
+        }
+        return small
     }
 
     /** The place of every letter on the screen, null for one that cannot be seen. */
@@ -73,6 +89,9 @@ internal class LensBlock(from: JSONObject) {
         const val LINE = 1.172f
         private const val TRIES = 12
 
+        /** The same with the space that most pages have between their lines. */
+        private const val USUAL_LINE = 1.38f
+
         fun rect(sides: JSONArray) =
             Rect(sides.getInt(0), sides.getInt(1), sides.getInt(2), sides.getInt(3))
 
@@ -93,9 +112,7 @@ internal class LensBlock(from: JSONObject) {
 }
 
 /**
- * A translation in the place of its text. It has the size of the real letters where it fits.
- * Longer ones first become a little smaller, then grow into free room below, and only then
- * become really small.
+ * A translation in the place of its text, with letters of the same size where it fits.
  */
 internal class LensPatch(
     val block: LensBlock,
@@ -120,43 +137,23 @@ internal class LensPatch(
 
     init {
         val size = block.letterSize(this.paint, usual)
-        val right = roomRight(others)
-        val width = if (block.lines > 1 || block.lines == 0) {
-            block.view.width()
+        if (block.single(size)) {
+            val (from, width) = roomFor(size, others)
+            built = lay(width, 1)
+            left = from
+            top = block.words.exactCenterY() - built.height / 2f
         } else {
-            // A short label may become wider, up to its neighbour.
-            this.paint.textSize = size
-            val wanted = ceil(Layout.getDesiredWidth(words, this.paint)).toInt() + 1
-            wanted.coerceIn(block.words.width(), max(block.words.width(), right - block.words.left))
-        }
-        val low = roomBelow(others)
-        var chosen: StaticLayout? = null
-        for ((share, most) in listOf(1f to block.words.height(), 0.9f to block.words.height(), 0.9f to low, 0.72f to low)) {
-            this.paint.textSize = size * share
-            val spot = lay(width, Int.MAX_VALUE)
-            if (spot.height <= most + size * 0.15f) {
-                chosen = spot
-                break
-            }
-        }
-        built = chosen ?: lay(width, max(1, (low / this.paint.fontSpacing).toInt()))
-        var widest = 0f
-        for (i in 0 until built.lineCount) widest = max(widest, built.getLineWidth(i))
-        val from = if (block.centred) {
-            block.words.exactCenterX() - width / 2f
-        } else {
-            (if (block.lines > 1 || block.lines == 0) block.view.left else block.words.left).toFloat()
-        }
-        left = from.coerceIn(0f, max(0f, screen.right - width - 1f))
-        // One short line stands in the middle of the old one.
-        top = if (built.height < block.words.height() && block.lines <= 1) {
-            block.words.exactCenterY() - built.height / 2f
-        } else {
-            block.words.top.toFloat()
+            built = paragraph(size, roomBelow(others))
+            left = block.view.left.toFloat()
+            top = block.words.top.toFloat()
         }
         var first = Float.MAX_VALUE
-        for (i in 0 until built.lineCount) first = min(first, built.getLineLeft(i))
-        place.set(left + first, top, left + first + widest, top + built.height)
+        var last = 0f
+        for (i in 0 until built.lineCount) {
+            first = min(first, built.getLineLeft(i))
+            last = max(last, built.getLineRight(i))
+        }
+        place.set(left + first, top, left + last, top + built.height)
         place.union(RectF(block.words))
         place.inset(-gap, -gap * 0.55f)
     }
@@ -169,6 +166,55 @@ internal class LensPatch(
         most,
     )
 
+    /** Longer words first become a little smaller, then go on below, and then really small. */
+    private fun paragraph(size: Float, low: Int): StaticLayout {
+        val own = block.words.height()
+        for ((share, most) in listOf(1f to own, 0.9f to own, 0.9f to low, 0.72f to low)) {
+            paint.textSize = size * share
+            val spot = lay(block.view.width(), Int.MAX_VALUE)
+            if (spot.height <= most + size * 0.15f) return spot
+        }
+        return lay(block.view.width(), max(1, (low / paint.fontSpacing).toInt()))
+    }
+
+    /**
+     * Where a label begins and how wide it may be. It stays inside its button, or grows
+     * towards the side that is free.
+     */
+    private fun roomFor(size: Float, others: List<Rect>): Pair<Float, Int> {
+        val old = block.words
+        val beside = others.filter { it.top < old.bottom && it.bottom > old.top }
+        val far = (beside.filter { it.left >= old.right }.minOfOrNull { it.left } ?: screen.right) - 2 * gap
+        val near = (beside.filter { it.right <= old.left }.maxOfOrNull { it.right } ?: 0) + 2 * gap
+        val right = max(0f, far - old.right)
+        val left = max(0f, old.left - near)
+        val inside = max(old.width().toFloat(), block.view.width() - 2 * gap)
+        val outside = if (block.centred) {
+            max(inside, old.width() + 2 * min(left, right))
+        } else {
+            old.width() + max(left, right)
+        }
+        val steps = if (block.centred) {
+            listOf(1f to inside, 0.84f to inside, 0.84f to outside, 0.7f to outside)
+        } else {
+            listOf(1f to outside, 0.84f to outside, 0.7f to outside)
+        }
+        var width = outside
+        for ((share, most) in steps) {
+            paint.textSize = size * share
+            val wanted = Layout.getDesiredWidth(words, paint) + 1f
+            width = min(wanted, most)
+            if (wanted <= most) break
+        }
+        val whole = ceil(width).toInt()
+        val from = when {
+            block.centred -> old.exactCenterX() - whole / 2f
+            whole <= old.width() + right -> old.left.toFloat()
+            else -> old.right - whole.toFloat()
+        }
+        return from to max(1, whole)
+    }
+
     /** How far down it may go: to the next text under it. */
     private fun roomBelow(others: List<Rect>): Int {
         val next = others.filter {
@@ -176,14 +222,6 @@ internal class LensPatch(
         }.minOfOrNull { it.top } ?: screen.bottom
         val most = block.words.height() * 2 + ceil(gap * 4).toInt()
         return (next - block.words.top - ceil(gap).toInt()).coerceIn(block.words.height(), most)
-    }
-
-    /** How far right a label may go: to its neighbour or the edge of its row. */
-    private fun roomRight(others: List<Rect>): Int {
-        val next = others.filter {
-            it.left >= block.words.right && it.top < block.words.bottom && it.bottom > block.words.top
-        }.minOfOrNull { it.left } ?: screen.right
-        return next - ceil(gap * 2).toInt()
     }
 
     fun draw(canvas: Canvas, back: Paint, front: Int, round: Float, share: Float) {

@@ -30,6 +30,8 @@ const GOES_ON: Duration = Duration::from_secs(180);
 const AT_ONCE: usize = 4;
 /// Time to read the card that asks whether texts may go to a service.
 const YES_LIMIT: Duration = Duration::from_secs(60);
+/// How much of the marked words goes with a task for an app.
+const MARKED_CHARS: usize = 600;
 /// Languages offered at once.
 const OFFERED: usize = 12;
 const SUMMARISE: &str = "Summarise this: what it is about and what matters, in two or three \
@@ -197,20 +199,27 @@ impl super::Session {
             .talk
             .as_ref()
             .is_some_and(|talk| talk.at.elapsed() < GOES_ON);
-        let about =
-            !compact::is_command(text) && (marked || (goes_on && compact::is_question(text)));
+        let about = if marked {
+            !lens::leaves_the_page(text)
+        } else {
+            goes_on && compact::is_question(text) && !compact::is_command(text)
+        };
         if about {
             self.ask_about_words(text, text).await;
-        } else {
-            // What covers the page to mark words would stand in the way of a task.
-            self.end_marking();
         }
         about
     }
 
-    fn end_marking(&mut self) {
-        self.assistant.words.marked.clear();
+    /// A task begins. What covers the page to mark words would stand in its way, but "send
+    /// this to Azad" is about them.
+    pub(super) fn with_marked_words(&mut self, task: String) -> String {
+        let marked = std::mem::take(&mut self.assistant.words.marked);
         self.lens_host("lens_select", "");
+        if marked.is_empty() {
+            return task;
+        }
+        let marked: String = marked.chars().take(MARKED_CHARS).collect();
+        format!("{task}\n\nThe user has marked these words on the screen: \"{marked}\"")
     }
 
     /// `said`: the user has said it, and the conversation shows it already.

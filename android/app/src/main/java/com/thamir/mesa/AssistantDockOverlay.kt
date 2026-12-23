@@ -46,6 +46,9 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     /** Just opened: until then it says what can be done. */
     private var freshUntil = 0L
 
+    /** The power button opened it, and it does not hear yet. */
+    private var awaited = false
+
     /** The buttons beside the pill, and until when they are offered. */
     private var offered: List<DockChips.Chip> = emptyList()
     private var offeredUntil = 0L
@@ -116,7 +119,8 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     fun welcome() {
         main.post {
             window.lift = if (mesaInFront) MesaLook.pageBar else 0f
-            freshUntil = SystemClock.uptimeMillis() + FRESH_MS
+            awaited = !mic
+            freshUntil = SystemClock.uptimeMillis() + if (awaited) START_MS else FRESH_MS
             if (label.isEmpty() || !running) label = "Starting"
             offer(DockChips.FIRST)
             if (!window.showing && !stand()) return@post
@@ -127,9 +131,10 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     }
 
     private fun offer(next: List<DockChips.Chip>) {
+        val time = if (awaited) START_MS else FRESH_MS
         offered = next
-        offeredUntil = SystemClock.uptimeMillis() + FRESH_MS
-        later(FRESH_MS + 20L)
+        offeredUntil = SystemClock.uptimeMillis() + time
+        later(time + 20L)
     }
 
     /** The engine's `assistant_chips`: a choice, such as the languages. */
@@ -278,7 +283,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             running = status.running
             label = status.label
             mode = status.mode
-            mic = status.mic
+            hears(status.mic)
             ownVoice = status.ownVoice
             planner = status.planner
             if (busy() && !wasBusy) begin()
@@ -429,9 +434,19 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     fun setMic(on: Boolean) {
         main.post {
             if (mic == on) return@post
-            mic = on
+            hears(on)
             render()
         }
+    }
+
+    private fun hears(on: Boolean) {
+        mic = on
+        if (!on || !awaited) return
+        // The time to say something begins now, however long the start took.
+        awaited = false
+        if (freshUntil == 0L) return
+        freshUntil = SystemClock.uptimeMillis() + FRESH_MS
+        offer(DockChips.FIRST)
     }
 
     /** How loud the voice is, from 0 to 1. */
@@ -469,11 +484,10 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             return Shown(Pill.WORK, PillWords(step.words, note))
         }
         if (marked >= 0) {
-            val words = if (marked == 1) "1 word selected" else "$marked words selected"
             val text = if (marked == 0) {
                 PillWords("Tap a paragraph", "Pull over words to mark some of them")
             } else {
-                PillWords(words, "Say or type what to do with them")
+                PillWords(selected(), "Say or type what to do with them")
             }
             return Shown(Pill.MARK, text)
         }
@@ -495,6 +509,8 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         }
         return Shown(Pill.REST, PillWords(""))
     }
+
+    private fun selected() = if (marked == 1) "1 word selected" else "$marked words selected"
 
     /** What the user said last. */
     private fun heard() = talk.lastOrNull { it.mine }?.words.orEmpty()
@@ -552,7 +568,11 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         window.panel.show(
             PanelState(
                 title = title(),
-                note = if (ownVoice) "Only your voice" else manner(),
+                note = when {
+                    marked > 0 -> "Say or type what to do with them"
+                    ownVoice -> "Only your voice"
+                    else -> manner()
+                },
                 talk = said,
                 steps = if (asking) emptyList() else steps,
                 working = busy && !paused && ask == null,
@@ -570,6 +590,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         label == "Thinking" && steps.isNotEmpty() -> "Working"
         label == "Transcribing" -> "Thinking"
         label == "Error" -> "Something went wrong"
+        marked > 0 && !busy() -> selected()
         label == "Ready" && mic -> "Listening"
         else -> label
     }
@@ -716,7 +737,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     override fun opened(open: Boolean) = action(if (open) "dock_open" else "dock_closed")
 
     override fun covers(place: Rect?) {
-        lens.leaveFree(window.place())
+        lens.leaveFree(window.place(), window.corner)
         chips.follow(window.place())
         val sides = place?.let { "${it.left}\t${it.top}\t${it.right}\t${it.bottom}" }.orEmpty()
         action("dock_bounds\t$sides")
@@ -742,6 +763,9 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
 
         /** How long it waits, wide open, for the first words. */
         private const val FRESH_MS = 9000L
+
+        /** The most that a start may take. */
+        private const val START_MS = 20_000L
         private const val MOST_SAID = 24
         private val WORDS_APART = Regex("\\s+")
         private val WARNINGS = intArrayOf(10, 5)

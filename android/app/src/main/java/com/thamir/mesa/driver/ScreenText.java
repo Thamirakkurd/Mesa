@@ -46,6 +46,12 @@ final class ScreenText {
     private int aheadLength;
 
     /**
+     * A web page did not say where its letters are. Chrome finds that out when it is first
+     * asked, and knows it a moment later.
+     */
+    boolean early;
+
+    /**
      * @param letters also tell the place of every letter, to select some of them
      * @param keyboard the upper edge of the open keyboard, or 0. It covers what is below.
      */
@@ -68,6 +74,7 @@ final class ScreenText {
             StringBuilder text = new StringBuilder();
             List<RectF> places = new ArrayList<>();
             boolean known = join(node, text, places, 0);
+            early |= !known && node.isVisibleToUser();
             return add(node, text.toString(), known ? places : null);
         }
         boolean any = false;
@@ -76,7 +83,12 @@ final class ScreenText {
         }
         String text = text(node);
         // The words of a group are those of its parts.
-        return any || (!text.isEmpty() && add(node, text, places(node, text.length())));
+        if (any || text.isEmpty()) {
+            return any;
+        }
+        RectF[] places = places(node, text.length());
+        early |= places == null && !role.isEmpty() && node.isVisibleToUser();
+        return add(node, text, places == null ? null : Arrays.asList(places));
     }
 
     private static String role(AccessibilityNodeInfo node) {
@@ -153,20 +165,19 @@ final class ScreenText {
             return null;
         }
         RectF[] places = new RectF[length];
-        boolean any = false;
+        RectF first = null;
+        boolean different = length == 1;
         for (int i = 0; i < length; i++) {
-            places[i] = found[i] instanceof RectF && ((RectF) found[i]).height() > 0 ? (RectF) found[i] : null;
-            any |= places[i] != null;
+            RectF place = found[i] instanceof RectF ? (RectF) found[i] : null;
+            if (place == null || place.height() <= 0) {
+                continue;
+            }
+            places[i] = place;
+            different |= first != null && !place.equals(first);
+            first = first == null ? place : first;
         }
-        return any ? places : null;
-    }
-
-    private static List<RectF> list(RectF[] places) {
-        return places == null ? null : Arrays.asList(places);
-    }
-
-    private boolean add(AccessibilityNodeInfo node, String text, RectF[] places) throws Exception {
-        return add(node, text, list(places));
+        // The same place for every letter is that of the whole text, and tells nothing.
+        return first != null && different ? places : null;
     }
 
     private boolean add(AccessibilityNodeInfo node, String text, List<RectF> places) throws Exception {

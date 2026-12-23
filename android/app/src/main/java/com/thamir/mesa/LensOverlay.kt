@@ -123,6 +123,7 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
     private var shown: List<LensPatch> = emptyList()
     private var laidPlaces: List<Rect> = emptyList()
     private val free = Rect()
+    private var corner = 0f
 
     /** The user looks at the original. */
     var original = false
@@ -217,7 +218,7 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
         inPane = ClearPane.open(clear)
         clear.visibility = if (inPane && !own.marking) View.VISIBLE else View.GONE
         clear.show(shown)
-        clear.leaveFree(free)
+        clear.leaveFree(free, corner)
         own.show(shown)
         settle()
         if (original) fade()
@@ -311,7 +312,7 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
         }
         own.show(if (original) emptyList() else shown)
         own.beginMarking(blocks)
-        own.leaveFree(free)
+        own.leaveFree(free, corner)
         settle()
         host.markingChanged(true)
     }
@@ -324,11 +325,12 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
     }
 
     /** The assistant's glass is here. The windows above it must leave it free. */
-    fun leaveFree(place: Rect?) {
+    fun leaveFree(place: Rect?, round: Float) {
         if (place == null) free.setEmpty() else free.set(place)
-        clear.leaveFree(place)
+        corner = round
+        clear.leaveFree(place, round)
         // Its own window is under the glass. It only has to know where not to put a menu.
-        own.leaveFree(place)
+        own.leaveFree(place, round)
     }
 
     private companion object {

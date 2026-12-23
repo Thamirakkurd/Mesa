@@ -52,6 +52,12 @@ public final class ScreenState {
      */
     public static final String OWN_GLASS = "Mesa Assistant";
 
+    /** The answer while the assistant itself covers the page, as when the user writes in it. */
+    public static final String COVERED = "covered by the assistant";
+
+    /** How long a web page needs to find out where its letters are. */
+    private static final long LETTERS_MS = 45;
+
     /** Where the windows come from: UiAutomation or an accessibility service. */
     public interface Source {
         /** Windows of one display, front to back. */
@@ -306,7 +312,7 @@ public final class ScreenState {
         top.tip &= top.area != null && top.area.height() * 5 < screen.height() * 3;
         if (nodes.length() == 0) {
             AccessibilityNodeInfo root = displayId == 0 ? source.activeRoot() : null;
-            if (root != null) {
+            if (root != null && !isGlass(root)) {
                 if (root.getPackageName() != null) {
                     top.app = root.getPackageName().toString();
                 }
@@ -326,6 +332,11 @@ public final class ScreenState {
         return payload.toString();
     }
 
+    /** Whether this is the floating assistant, and not a page of Mesa. */
+    private boolean isGlass(AccessibilityNodeInfo root) {
+        return MESA.contentEquals(String.valueOf(root.getPackageName())) && !MESA.equals(lastPackage);
+    }
+
     private void describe(JSONObject payload, String app, boolean empty) throws Exception {
         String pkg = app.isEmpty() && !empty ? lastPackage : app;
         boolean known = !pkg.isEmpty() && !lastClass.isEmpty() && pkg.equals(lastPackage);
@@ -341,16 +352,13 @@ public final class ScreenState {
     public String texts(int displayId, boolean letters) throws Exception {
         long seen = version();
         source.refresh();
-        ScreenText text = new ScreenText(letters, keyboard());
         Front top = new Front();
-        Rect screen = lookAt(source.windows(displayId), (root, area, front, floating) -> {
-            top.name(root.getPackageName(), front, floating);
-            text.read(root, 0);
-        });
-        AccessibilityNodeInfo root = displayId == 0 ? source.activeRoot() : null;
-        if (text.blocks.length() == 0 && root != null) {
-            top.name(root.getPackageName(), true, false);
-            text.read(root, 0);
+        ScreenText text = new ScreenText(letters, keyboard());
+        Rect screen = readAll(displayId, text, top);
+        if (text.early) {
+            SystemClock.sleep(LETTERS_MS);
+            text = new ScreenText(letters, keyboard());
+            screen = readAll(displayId, text, top);
         }
         JSONObject payload = new JSONObject();
         payload.put("v", seen);
@@ -360,6 +368,25 @@ public final class ScreenState {
         payload.put("blocks", text.blocks);
         payload.put("ahead", text.ahead);
         return payload.toString();
+    }
+
+    private Rect readAll(int displayId, ScreenText text, Front top) throws Exception {
+        boolean[] any = {false};
+        Rect screen = lookAt(source.windows(displayId), (root, area, front, floating) -> {
+            any[0] = true;
+            top.name(root.getPackageName(), front, floating);
+            text.read(root, 0);
+        });
+        AccessibilityNodeInfo root = displayId == 0 ? source.activeRoot() : null;
+        if (!any[0] && root != null) {
+            // Android does not list windows behind one that takes every touch.
+            if (isGlass(root)) {
+                throw new IllegalStateException(COVERED);
+            }
+            top.name(root.getPackageName(), true, false);
+            text.read(root, 0);
+        }
+        return screen;
     }
 
     /** Whether a window has words and nothing to press, such as a hint in a bubble. */

@@ -85,7 +85,6 @@ internal class VoiceShape(private val ctx: Context) : View(ctx) {
 
     /** Go on from where [other] is. */
     fun like(other: VoiceShape) {
-        picture = other.picture
         swell = other.swell
         wanted = other.wanted
         turn = other.turn

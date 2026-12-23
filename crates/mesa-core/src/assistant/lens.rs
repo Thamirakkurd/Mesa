@@ -237,9 +237,47 @@ pub fn wish(text: &str) -> Option<Wish> {
     selects.then_some(Wish::Select)
 }
 
+/// Whether `text` wants something from an app, so that it is not about the words that are
+/// marked: "send this to Azad", but not "make it shorter".
+pub fn leaves_the_page(text: &str) -> bool {
+    const LEAVES: [&str; 43] = [
+        "open", "launch", "start", "go", "play", "pause", "resume", "scroll", "swipe", "tap",
+        "press", "click", "turn", "switch", "set", "call", "close", "back", "home", "send",
+        "share", "search", "google", "add", "save", "book", "buy", "order", "navigate", "take",
+        "mute", "text", "message", "email", "post", "remind", "install", "download", "type",
+        "enter", "paste", "put", "stop",
+    ];
+    let text = text.to_lowercase();
+    let first = text.split(|c: char| !c.is_alphanumeric()).find(|word| {
+        !word.is_empty() && !["please", "can", "could", "you", "now", "ok"].contains(word)
+    });
+    first.is_some_and(|first| LEAVES.contains(&first))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_done_with_marked_words() {
+        for said in [
+            "Make it shorter",
+            "write a reply",
+            "is this true?",
+            "find the date",
+            "why?",
+        ] {
+            assert!(!leaves_the_page(said), "{said}");
+        }
+        for said in [
+            "Send this to Azad",
+            "please open the clock",
+            "Search for this",
+            "add it to my calendar",
+        ] {
+            assert!(leaves_the_page(said), "{said}");
+        }
+    }
 
     fn to(id: &str) -> Option<Wish> {
         Some(Wish::Translate(Some(Language::by_id(id).unwrap())))

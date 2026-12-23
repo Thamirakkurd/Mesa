@@ -32,6 +32,10 @@ const STILL: Duration = Duration::from_millis(140);
 const LOOK_EVERY: Duration = Duration::from_secs(20);
 /// Time between two looks at a page that changes all the time.
 const LOOK_GAP: Duration = Duration::from_millis(300);
+/// What the helper answers while the assistant's own window covers the page, and how long to
+/// wait then.
+const COVERED: &str = "covered by the assistant";
+const COVERED_PAUSE: Duration = Duration::from_millis(400);
 /// How often a text is asked for before it stays as it is.
 const TRIES: u8 = 2;
 /// How much of a page goes with a question.
@@ -92,18 +96,25 @@ impl Link {
         let _ = self.events.send(event).await;
     }
 
-    /// Read the words on the screen. The helper may still be starting.
+    async fn look(&self, letters: bool) -> Result<Page, String> {
+        let Some(hands) = self.pilot.hands() else {
+            return Err(
+                "Mesa cannot read the screen. Start Shizuku, or turn on Mesa's \
+                 accessibility service."
+                    .to_owned(),
+            );
+        };
+        hands.texts(letters).await.map_err(|err| err.to_string())
+    }
+
+    /// Read the words on the screen. The helper may still be starting, and the assistant's
+    /// own panel may still be on its way out.
     async fn read(&self, letters: bool) -> Result<Page, String> {
         let until = Instant::now() + HELPER_WAIT;
         loop {
-            let error = match self.pilot.hands() {
-                Some(hands) => match hands.texts(letters).await {
-                    Ok(page) => return Ok(page),
-                    Err(err) => err.to_string(),
-                },
-                None => "Mesa cannot read the screen. Start Shizuku, or turn on Mesa's \
-                         accessibility service."
-                    .to_owned(),
+            let error = match self.look(letters).await {
+                Ok(page) => return Ok(page),
+                Err(error) => error,
             };
             if Instant::now() >= until {
                 return Err(error);
@@ -210,6 +221,9 @@ impl Translation {
     /// Follow the page. Comes back with what went wrong.
     async fn follow(&mut self, found: &mut mpsc::UnboundedReceiver<Piece>) -> String {
         let pilot = Arc::clone(&self.link.pilot);
+        // The assistant tells at once that it is on it.
+        self.shown = self.payload(true);
+        pilot.emit_host_request("lens_show", &self.shown);
         loop {
             let looked = Instant::now();
             // Taken before the look, so that nothing that happens meanwhile is missed.
@@ -217,9 +231,17 @@ impl Translation {
                 let changes = hands.changes();
                 (changes.mark(), changes.moves())
             });
-            self.page = match self.link.read(false).await {
+            self.page = match self.link.look(false).await {
                 Ok(page) => page,
-                Err(error) => return error,
+                // The user writes or marks words. The page under it stays as it is.
+                Err(error) if error == COVERED => {
+                    sleep(COVERED_PAUSE).await;
+                    continue;
+                }
+                Err(_) => match self.link.read(false).await {
+                    Ok(page) => page,
+                    Err(error) => return error,
+                },
             };
             let Some((mark, mut moves)) = marks else {
                 // The helper has only just started.
@@ -351,14 +373,14 @@ impl Translation {
 
     /// Put what is known on top of the page.
     fn show(&mut self) {
-        let payload = self.payload();
+        let payload = self.payload(false);
         if payload != self.shown {
             self.link.pilot.emit_host_request("lens_show", &payload);
             self.shown = payload;
         }
     }
 
-    fn payload(&self) -> String {
+    fn payload(&self, begins: bool) -> String {
         let mut patches = Vec::new();
         let mut others = Vec::new();
         for block in &self.page.blocks {
@@ -373,11 +395,12 @@ impl Translation {
         let shown = Shown {
             to: &label,
             from: &self.from,
-            busy: self
-                .page
-                .blocks
-                .iter()
-                .any(|block| self.waiting.contains(&block.text)),
+            busy: begins
+                || self
+                    .page
+                    .blocks
+                    .iter()
+                    .any(|block| self.waiting.contains(&block.text)),
             patches,
             others,
         };
@@ -591,7 +614,7 @@ mod tests {
             !work.waiting.contains("Further down"),
             "the page comes first"
         );
-        assert!(work.payload().contains("\"busy\":true"));
+        assert!(work.payload(false).contains("\"busy\":true"));
         // A second look while the answer is on its way does not ask again.
         work.ask_for_missing();
         assert_eq!(work.tries["Good morning"], 1);
@@ -601,7 +624,7 @@ mod tests {
         assert_eq!(work.known["Good morning"], "GOOD MORNING");
         assert_eq!(work.from, "English");
         assert!(work.waiting.contains("Further down"), "now what follows");
-        let shown = work.payload();
+        let shown = work.payload(false);
         assert!(shown.contains("\"to\":\"GOOD MORNING\""), "{shown}");
         assert!(shown.contains("\"others\":[[0,200,500,240]]"), "{shown}");
         assert!(shown.contains("\"busy\":false"), "{shown}");

@@ -147,11 +147,12 @@ async fn a_wish_about_the_screen_is_no_task() {
         .await;
     assert!(session.is_about_words("when does it open?").await);
     assert!(session.is_about_words("make it shorter").await);
-    assert!(!session.is_about_words("open the clock").await);
-    assert!(
-        session.assistant.words.marked.is_empty(),
-        "a task ends the marking, which would lie over the page"
-    );
+    assert!(!session.is_about_words("send this to Azad").await);
+    let task = session.with_marked_words("send this to Azad".to_owned());
+    assert!(task.ends_with("\"It opens on Saturday.\""), "{task}");
+    // The marking would lie over the page that the task works on.
+    assert!(session.assistant.words.marked.is_empty());
+    assert_eq!(session.with_marked_words("open it".to_owned()), "open it");
 }
 
 #[tokio::test]

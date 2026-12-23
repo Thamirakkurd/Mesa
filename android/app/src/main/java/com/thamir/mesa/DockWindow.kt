@@ -358,6 +358,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         return Rect().also { glass.goal().roundOut(it) }
     }
 
+    /** How round its corners are. */
+    val corner: Float
+        get() = ctx.dp(if (open) PANEL_CORNER else PILL_CORNER)
+
     fun openPanel() {
         if (open || !showing || !visible) return
         open = true
