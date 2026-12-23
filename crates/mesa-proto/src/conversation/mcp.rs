@@ -19,6 +19,8 @@ pub struct ProviderConfig {
 pub struct ProviderInfo {
     pub config: ProviderConfig,
     pub catalog_models: Vec<String>,
+    /// `(id, name)` of the models that the service names itself.
+    pub model_names: Vec<(String, String)>,
     pub has_api_key: bool,
 }
 

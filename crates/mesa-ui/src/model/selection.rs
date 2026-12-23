@@ -156,6 +156,16 @@ impl AppModel {
             .find(|group| group.variants.iter().any(|variant| variant.slug == slug))
     }
 
+    /// The name of a model of an API service, as people read it.
+    pub fn model_name(&self, provider_id: &str, model_id: &str) -> String {
+        let of_provider = |info: &&ProviderInfo| info.config.provider_id == provider_id;
+        let info = self.providers.iter().find(of_provider);
+        if !mesa_proto::can_arrange(provider_id, &[model_id.to_owned()]) {
+            return model_id.to_owned();
+        }
+        mesa_proto::model_name(model_id, info.map_or(&[], |info| &info.model_names))
+    }
+
     /// Friendly header label; the exact slug stays in `selection.model_id`.
     pub fn selection_label(&self) -> String {
         let model_id = self.selection.model_id.trim();
@@ -163,7 +173,7 @@ impl AppModel {
             return "Choose model".to_owned();
         }
         let Some(id) = HarnessId::parse(&self.selection.provider_id) else {
-            return model_id.to_owned();
+            return self.model_name(&self.selection.provider_id, model_id);
         };
         match self.harnesses.get(&id) {
             Some(info) if !info.discovered_models.is_empty() => {
@@ -305,6 +315,7 @@ mod tests {
                 custom_models: Vec::new(),
             },
             catalog_models: Vec::new(),
+            model_names: Vec::new(),
             has_api_key: has_key,
         }
     }

@@ -3,8 +3,8 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    resolve_grouped_slug, thinking_level_pill, HarnessId, OrchestratorPipeline, ThinkingLevel,
-    TABLE_MAX_SEATS, TABLE_MIN_SEATS, THINKING_LEVELS,
+    resolve_grouped_slug, thinking_level_pill, HarnessId, OrchestratorPipeline, Shelf,
+    ThinkingLevel, TABLE_MAX_SEATS, TABLE_MIN_SEATS, THINKING_LEVELS,
 };
 
 use super::orchestrator::{
@@ -15,6 +15,7 @@ use super::single::pick_row;
 use super::table::prune_stale_seats;
 use super::{Page, Role};
 use crate::model::{seat_value, AppModel};
+use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{EffortDots, FieldLabel, Group, GroupNote, Row, RowEnd};
 use crate::ui::shell::overlay::Overlay;
 
@@ -156,6 +157,7 @@ pub fn ProviderModelsPage(
     provider_id: String,
 ) -> Element {
     let mut query = use_signal(String::new);
+    let mut unfolded = use_signal(|| false);
     let mut rows = pick_groups(&app.read())
         .into_iter()
         .find(|group| group.provider_id == provider_id)
@@ -170,6 +172,20 @@ pub fn ProviderModelsPage(
                 || row.sub.to_lowercase().contains(&needle)
         });
     }
+    // Who looks for a name wants to see every one that fits.
+    let (folded, rows): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|row| needle.is_empty() && row.shelf != Shelf::Newest);
+    let hidden = folded.len();
+    let on = |shelf: Shelf| {
+        let rows = folded.iter().filter(|row| row.shelf == shelf);
+        rows.cloned().collect::<Vec<_>>()
+    };
+    let shelves = [
+        ("Always the newest", on(Shelf::Moving)),
+        ("Older", on(Shelf::Older)),
+        ("Special", on(Shelf::Special)),
+    ];
     rsx! {
         div { class: "kit-page",
             if searchable {
@@ -191,6 +207,32 @@ pub fn ProviderModelsPage(
                 Group {
                     for row in rows {
                         {pick_row(app, overlay, row)}
+                    }
+                }
+            }
+            if hidden > 0 {
+                div { class: "kit-spacer" }
+                Group {
+                    button {
+                        class: if unfolded() { "kit-row fold open" } else { "kit-row fold" },
+                        r#type: "button",
+                        aria_expanded: "{unfolded}",
+                        onclick: move |_| unfolded.toggle(),
+                        span { class: "kit-row-text",
+                            span { class: "kit-row-label", "Older and special" }
+                        }
+                        span { class: "kit-row-value", "{hidden}" }
+                        Icon { name: IconName::ChevronDown, size: 18 }
+                    }
+                }
+                if unfolded() {
+                    for (title, rows) in shelves.into_iter().filter(|(_, rows)| !rows.is_empty()) {
+                        FieldLabel { text: title.to_owned() }
+                        Group {
+                            for row in rows {
+                                {pick_row(app, overlay, row)}
+                            }
+                        }
                     }
                 }
             }

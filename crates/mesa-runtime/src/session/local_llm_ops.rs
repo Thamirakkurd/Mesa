@@ -174,6 +174,7 @@ impl Session {
         let ready = !catalog_models.is_empty();
         ProviderInfo {
             catalog_models,
+            model_names: Vec::new(),
             // Readiness flag only: the local runtime has no API key at all.
             has_api_key: ready,
             config: ProviderConfig {

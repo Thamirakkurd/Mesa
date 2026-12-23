@@ -27,6 +27,7 @@ mod conversation;
 mod copy;
 mod frames;
 mod live;
+mod model_names;
 mod review;
 
 pub use codec::*;
@@ -34,4 +35,5 @@ pub use conversation::*;
 pub use copy::*;
 pub use frames::*;
 pub use live::*;
+pub use model_names::*;
 pub use review::*;

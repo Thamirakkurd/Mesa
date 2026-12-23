@@ -548,7 +548,7 @@ pub(crate) enum AuxEvent {
     FastUbuntuTried(FastUbuntu),
     ModelsRefreshed {
         provider_id: String,
-        result: Result<Vec<String>, String>,
+        result: Result<models_ops::Listed, String>,
         /// Nobody asked for it, so only the list itself is shown.
         quiet: bool,
     },

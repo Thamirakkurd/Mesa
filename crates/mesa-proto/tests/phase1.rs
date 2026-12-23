@@ -88,6 +88,7 @@ fn sample_provider(id: &str) -> ProviderInfo {
             custom_models: vec!["custom-a".to_owned(), "custom-b".to_owned()],
         },
         catalog_models: vec!["model-1".to_owned(), "model-2".to_owned()],
+        model_names: vec![("model-1".to_owned(), "Model 1".to_owned())],
         has_api_key: true,
     }
 }

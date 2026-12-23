@@ -40,7 +40,7 @@ fn compact_model_label(label: &str) -> String {
     if parts.len() >= 3 {
         parts[1..].join(" · ")
     } else {
-        label.to_owned()
+        mesa_proto::short_name(label).to_owned()
     }
 }
 

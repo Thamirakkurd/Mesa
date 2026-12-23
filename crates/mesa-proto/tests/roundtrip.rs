@@ -296,6 +296,7 @@ fn app_patch_variants_round_trip() {
                 custom_models: vec!["extra".to_owned()],
             },
             catalog_models: vec!["catalog".to_owned()],
+            model_names: vec![("model-1".to_owned(), "Model 1".to_owned())],
             has_api_key: true,
         },
     )));
