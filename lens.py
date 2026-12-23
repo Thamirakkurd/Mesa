@@ -25,8 +25,8 @@ def where():
         a = b
     return a
 def press(label, wait=1.2):
-    at = where()
-    if label in ("Translate", "Select", "Summarise") and not any(x[0] == label for x in at): sh("input keyevent 219"); time.sleep(2.5); at = look_where()
+    if label in ("Translate", "Select", "Summarise"): sh("input keyevent 219"); time.sleep(2.6); at = look_where()
+    else: at = where()
     f = [x for x in at if label.lower() == x[0].lower()] or [x for x in at if label.lower() in x[0].lower()]
     if not f: print("!! no button", label, [x[0] for x in at][:30], flush=True); keep("missing_" + re.sub(r"\W", "", label)); return False
     sh(f"input tap {f[0][1]} {f[0][2]}"); print("PRESSED", f[0], flush=True); time.sleep(wait); return True
