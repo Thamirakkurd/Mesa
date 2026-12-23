@@ -325,6 +325,7 @@ public final class Main {
     private void announce(Socket socket) throws Exception {
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         long sent = 0;
+        long moved = 0;
         int keyboard = 0;
         while (true) {
             long current = screen.waitForChange(sent, 10_000);
@@ -332,6 +333,11 @@ public final class Main {
             if (edge != keyboard) {
                 keyboard = edge;
                 writeLine(out, "K " + edge);
+            }
+            long moves = screen.moves();
+            if (moves != moved) {
+                moved = moves;
+                writeLine(out, "M " + moves);
             }
             // Also written on a timeout, so a dead connection is noticed.
             writeLine(out, "V " + current);
@@ -348,6 +354,11 @@ public final class Main {
             case "TREE": {
                 int displayId = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
                 writeLine(out, "TREE " + screen.dump(displayId));
+                break;
+            }
+            case "TEXT": {
+                boolean letters = parts.length >= 3 && "1".equals(parts[2]);
+                writeLine(out, "TEXT " + screen.texts(Integer.parseInt(parts[1]), letters));
                 break;
             }
             case "TAP": {

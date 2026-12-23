@@ -31,6 +31,21 @@ impl super::Session {
         String,
     > {
         let (provider_id, model_id) = self.resolve_assistant_model().await?;
+        self.request_to(provider_id, model_id).await
+    }
+
+    /// The same for any provider and model.
+    pub(super) async fn request_to(
+        &mut self,
+        provider_id: String,
+        model_id: String,
+    ) -> Result<
+        (
+            Box<dyn crate::provider::ProviderAdapter>,
+            crate::provider::GenerationRequest,
+        ),
+        String,
+    > {
         if crate::provider::is_local_provider(&provider_id) {
             // Local GGUF models use the worker pipe and have no API key.
             let provider = self

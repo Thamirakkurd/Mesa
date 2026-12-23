@@ -130,6 +130,15 @@ pub struct AssistantSettings {
     /// Ignore every voice but the one that Mesa was taught.
     #[serde(default)]
     pub only_my_voice: bool,
+    /// Who translates and answers questions about the words on the screen. Empty: Mesa
+    /// picks a service or CLI that the user has set up.
+    #[serde(default)]
+    pub words_provider: String,
+    #[serde(default)]
+    pub words_model: String,
+    /// The language of the last translation.
+    #[serde(default)]
+    pub words_language: String,
 }
 
 fn default_true() -> bool {
@@ -156,6 +165,9 @@ impl Default for AssistantSettings {
             background_display: false,
             action_memory_enabled: true,
             only_my_voice: false,
+            words_provider: String::new(),
+            words_model: String::new(),
+            words_language: String::new(),
         }
     }
 }
@@ -239,6 +251,17 @@ pub struct AssistantStatus {
     pub timing: String,
     /// How Mesa touches the screen right now. Empty: it cannot.
     pub control: String,
+    pub role: AssistantRole,
+}
+
+/// Whether Mesa is the phone's digital assistant, which the power button opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssistantRole {
+    /// This phone does not let Mesa be one.
+    #[default]
+    Unsupported,
+    Free,
+    Held,
 }
 
 /// A risky action waiting for the user's yes/no.

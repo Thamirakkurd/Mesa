@@ -84,6 +84,10 @@ class MesaService : Service() {
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
         running = true
         MesaAccessibilityService.reportState()
+        AssistantRole.report(this)
+        val spoken = resources.configuration.locales
+        val tags = List(spoken.size()) { spoken[it].toLanguageTag() }
+        MesaNative.nativePilotAction("lens\tphone\t${tags.joinToString(",")}")
         // Keys are decrypted by AndroidKeyStore on the host and loaded into the
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.
         // Decryption can block for hundreds of ms (secure-element round-trip),
@@ -122,6 +126,7 @@ class MesaService : Service() {
                 keysLoaded = true
                 Handler(Looper.getMainLooper()).post {
                     onKeysLoadedListener?.invoke()
+                    if (AssistantStart.engineReady()) restAfterwards = true
                 }
             }
         }.start()
@@ -309,6 +314,14 @@ class MesaService : Service() {
             "assistant_dock_aside" -> AssistantDockOverlay.get(this).moveAside(payload)
             "assistant_dock_keyboard" -> AssistantDockOverlay.get(this).setKeyboard(payload.toIntOrNull() ?: 0)
             "assistant_say" -> AssistantDockOverlay.get(this).say(payload)
+            "assistant_chips" -> AssistantDockOverlay.get(this).choice(payload)
+            // It could not start, and says why.
+            "assistant_page" -> AssistantStart.page(this, payload)
+            "assistant_default" -> AssistantRole.choose(this)
+            "lens_show" -> AssistantDockOverlay.get(this).translation(payload)
+            "lens_moving" -> AssistantDockOverlay.get(this).translationMoves()
+            "lens_hide" -> AssistantDockOverlay.get(this).translationOver()
+            "lens_select" -> AssistantDockOverlay.get(this).markWords(payload)
             "assistant_dock_sheet" -> AssistantDockOverlay.get(this).setSheetOpen(payload == "1")
             "assistant_confirm" -> {
                 val dock = AssistantDockOverlay.get(this)
@@ -328,6 +341,22 @@ class MesaService : Service() {
         }
     }
 
+    /**
+     * Only the assistant started this service, without a page. It stays for a while, so that
+     * the next press of the power button is answered at once, and then ends.
+     */
+    private var restAfterwards = false
+    private val rest = Runnable {
+        val idle = activeSessions == 0 && !keeper.pilotActive && !assistantRunning
+        if (restAfterwards && idle && sink == null) stopSelf()
+    }
+
+    private fun restLater() {
+        val main = Handler(Looper.getMainLooper())
+        main.removeCallbacks(rest)
+        if (restAfterwards) main.postDelayed(rest, REST_AFTER_MS)
+    }
+
     private fun onAssistantStatus(payload: String) {
         val json = try {
             org.json.JSONObject(payload)
@@ -338,7 +367,10 @@ class MesaService : Service() {
         val running = json.optBoolean("running", false)
         val wasRunning = assistantRunning
         assistantRunning = running
-        if (wasRunning && !running) stopIfTaskRemovedAndIdle()
+        if (wasRunning && !running) {
+            stopIfTaskRemovedAndIdle()
+            restLater()
+        }
         AssistantDockOverlay.get(this).updateStatus(
             AssistantDockOverlay.Status(
                 label = json.optString("label", "Idle"),
@@ -736,6 +768,7 @@ class MesaService : Service() {
         @Volatile
         private var stopThread: Thread? = null
         private const val STOP_JOIN_MS = 3500L
+        private const val REST_AFTER_MS = 10 * 60_000L
 
         const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
         const val ACTION_PILOT_STOP = "com.thamir.mesa.PILOT_STOP"
