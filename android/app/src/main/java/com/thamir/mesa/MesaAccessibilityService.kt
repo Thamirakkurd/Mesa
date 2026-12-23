@@ -58,9 +58,17 @@ class MesaAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var noticePending = false
+
+    /** Upper edge of the keyboard, as last told to the floating assistant. */
+    private var keyboard = 0
     private val sendNotice = Runnable {
         noticePending = false
         MesaNative.nativePilotAction("a11y_changed\t${screen.version()}")
+        val edge = screen.keyboard()
+        if (edge != keyboard) {
+            keyboard = edge
+            mainExecutor.execute { AssistantDockOverlay.get(this).setKeyboard(edge) }
+        }
     }
 
     override fun onServiceConnected() {
@@ -118,6 +126,7 @@ class MesaAccessibilityService : AccessibilityService() {
     private fun wake() {
         if (!listening) {
             listen(true)
+            screen.forgetWindows()
             // The starting point for the changes that follow.
             sendNotice.run()
         }

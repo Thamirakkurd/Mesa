@@ -11,7 +11,7 @@ use mesa_proto::{
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::icons::{Icon, IconName, VOICE_SHAPE};
 use crate::ui::kit::parts::{Group, PageHead, Row, RowEnd, Segmented, SwitchRow};
 use crate::ui::kit::stack::use_page_stack;
 use crate::ui::shell::nav::{use_back_layer, Nav};
@@ -150,8 +150,6 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
             class: "sheet assistant-sheet",
             role: "dialog",
             aria_label: current.title(),
-            span { class: "sheet-edge e1" }
-            span { class: "sheet-edge e2" }
             div { class: "sheet-grab", div { class: "sheet-grabber" } }
             PageHead {
                 title: current.title().to_owned(),
@@ -284,11 +282,14 @@ fn SessionBar(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     };
     rsx! {
         div { class: "assistant-controls", "data-mode": "{mode:?}",
+            span {
+                class: if running && state.status.label != "Listening" { "voice-shape busy" } else { "voice-shape" },
+                aria_hidden: "true",
+                span { dangerous_inner_html: VOICE_SHAPE }
+                Icon { name: IconName::Mic, size: 26 }
+            }
             div { class: "kit-row-text", role: "status",
                 strong {
-                    if running {
-                        span { class: "assistant-live-dot" }
-                    }
                     "{status}"
                 }
                 span { class: "assistant-caption",
@@ -604,6 +605,9 @@ fn VoiceLesson(app: Signal<AppModel>) -> Element {
             strong { "Read this aloud · {state.lesson} of {state.lessons}" }
             p { class: "assistant-lesson", "“{state.lesson_sentence}”" }
             span { role: "status", "{state.lesson_note}" }
+            if !state.draft_speech.is_empty() {
+                p { class: "assistant-caption", "I hear: {state.draft_speech}" }
+            }
             button {
                 r#type: "button",
                 class: "btn",
@@ -621,6 +625,11 @@ fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
     let state = &model.assistant;
     let locked = state.speech_busy || state.speech_testing || state.saving;
     let teach = move |()| bridge::send_body(ClientBody::TeachVoice { cancel: false });
+    // What Mesa downloads for it, or why that failed, stands where it was asked for.
+    let about = |usual: &str| match state.lesson_note.as_str() {
+        "" => usual.to_owned(),
+        note => note.to_owned(),
+    };
     rsx! {
         if state.voice_known {
             SwitchRow {
@@ -633,7 +642,7 @@ fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
             }
             ActionRow {
                 label: "My voice",
-                sub: "Learned on this phone, and stays on it.",
+                sub: about("Learned on this phone, and stays on it."),
                 action: "Teach again",
                 disabled: locked,
                 on_tap: teach,
@@ -641,7 +650,7 @@ fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
         } else {
             ActionRow {
                 label: "Only my voice",
-                sub: "Ignore everyone else. Mesa has to learn your voice first.",
+                sub: about("Ignore everyone else. Mesa has to learn your voice first."),
                 action: "Teach",
                 disabled: locked,
                 on_tap: teach,
@@ -654,7 +663,7 @@ fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
 #[component]
 fn ActionRow(
     label: &'static str,
-    sub: &'static str,
+    sub: String,
     action: &'static str,
     disabled: bool,
     on_tap: EventHandler<()>,

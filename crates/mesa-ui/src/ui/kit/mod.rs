@@ -50,55 +50,10 @@ pub enum PopAnchor {
     AboveDock,
 }
 
-/// The paper colour of a pop-up: its front, or the sheet peeking out behind.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tone {
-    Butter,
-    Sky,
-    Sage,
-    Clay,
-    Lilac,
-}
-
-impl Tone {
-    /// The CSS suffix: `tone-<name>` on the front, `back-<name>` behind it.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Butter => "butter",
-            Self::Sky => "sky",
-            Self::Sage => "sage",
-            Self::Clay => "clay",
-            Self::Lilac => "lilac",
-        }
-    }
-}
-
-/// The pattern drawn across the top band of a pop-up.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Band {
-    Stripes,
-    Dots,
-    Lines,
-}
-
-impl Band {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Stripes => "stripes",
-            Self::Dots => "dots",
-            Self::Lines => "lines",
-        }
-    }
-}
-
-/// A floating pop-up: a coloured front paper with a patterned title band over
-/// a second sheet of another colour, a dimming scrim behind both.
+/// A floating menu that grows out of the control that opened it.
 #[component]
 pub fn Popover(
     anchor: PopAnchor,
-    tone: Tone,
-    back: Tone,
-    band: Band,
     title: String,
     on_close: EventHandler<()>,
     children: Element,
@@ -109,9 +64,6 @@ pub fn Popover(
         PopAnchor::TopRight => "top-right",
         PopAnchor::AboveDock => "above-dock",
     };
-    let class = format!("popover {place} tone-{}", tone.name());
-    let back_class = format!("pop-back back-{}", back.name());
-    let band_class = format!("pop-band band-{}", band.name());
     rsx! {
         div {
             class: "pop-scrim",
@@ -121,19 +73,14 @@ pub fn Popover(
                 }
             },
         }
-        div { class: "{class}", role: "menu",
-            span { class: "{back_class}" }
-            div { class: "pop-front",
-                div { class: "{band_class}",
-                    span { class: "pop-title", "{title}" }
-                }
-                div { class: "pop-body", {children} }
-            }
+        div { class: "popover {place}", role: "menu",
+            span { class: "pop-title", "{title}" }
+            div { class: "pop-body", {children} }
         }
     }
 }
 
-/// A gap that splits a pop-up card into groups.
+/// A gap that splits a menu into groups.
 #[component]
 pub fn PopGap() -> Element {
     rsx! { div { class: "pop-gap" } }
@@ -152,15 +99,10 @@ pub fn ActionSheet(title: String, on_close: EventHandler<()>, children: Element)
                 }
             },
         }
-        section { class: "action-sheet tone-sky",
+        section { class: "action-sheet",
             div { class: "action-stack",
-                span { class: "pop-back back-sage" }
-                div { class: "pop-front",
-                    div { class: "pop-band band-stripes",
-                        span { class: "pop-title", "{title}" }
-                    }
-                    div { class: "group", {children} }
-                }
+                span { class: "pop-title", "{title}" }
+                div { class: "group", {children} }
             }
             button {
                 class: "action-cancel",
@@ -205,7 +147,7 @@ pub fn Press(
     let mut origin = use_signal(|| (0.0_f64, 0.0_f64));
     rsx! {
         div {
-            class: "{class} press paper-press",
+            class: "{class}",
             role: "button",
             aria_label: "{label}",
             oncontextmenu: move |event| event.prevent_default(),
@@ -250,9 +192,20 @@ pub fn Press(
     }
 }
 
-/// An unboxed list row: icon, title, muted subtitle and a trailing note.
+/// An icon on a coloured tile, in front of a row: round for something to do or to talk to,
+/// `square` for a thing such as a file.
+#[component]
+pub fn Tile(icon: IconName, #[props(default)] square: bool) -> Element {
+    rsx! {
+        span { class: if square { "tile square" } else { "tile" }, Icon { name: icon, size: 22 } }
+    }
+}
+
+/// A list row: icon, title, muted subtitle and a trailing note.
 #[component]
 pub fn ListRow(
+    #[props(default)] icon: Option<IconName>,
+    #[props(default)] square: bool,
     title: String,
     sub: String,
     trailing: String,
@@ -272,6 +225,9 @@ pub fn ListRow(
             label: title.clone(),
             on_tap,
             on_long,
+            if let Some(icon) = icon {
+                Tile { icon, square }
+            }
             span { class: "list-text",
                 span { class: "list-title", "{title}" }
                 if !sub.is_empty() {

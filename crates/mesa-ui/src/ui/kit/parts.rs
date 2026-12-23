@@ -8,6 +8,7 @@
 use dioxus::prelude::*;
 
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::Tile;
 
 /// What sits at the trailing edge of a row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -41,27 +42,28 @@ impl RowTone {
     }
 }
 
-/// Small grey sentence-case words above a [`Group`].
+/// Small words above a [`Group`].
 #[component]
 pub fn FieldLabel(text: String) -> Element {
     rsx! { div { class: "kit-label", "{text}" } }
 }
 
-/// A soft grey block that holds rows; rows are not divided by lines.
+/// Rows that belong together: close to each other, round on the outside.
 #[component]
 pub fn Group(#[props(default)] class: String, children: Element) -> Element {
     rsx! { div { class: "kit-group {class}", {children} } }
 }
 
-/// A one-line grey explanation under a [`Group`].
+/// A one-line explanation under a [`Group`].
 #[component]
 pub fn GroupNote(text: String) -> Element {
     rsx! { p { class: "kit-note", "{text}" } }
 }
 
-/// A row without an icon: label, optional sub-line and value, trailing mark.
+/// A row: optional icon, label, optional sub-line and value, trailing mark.
 #[component]
 pub fn Row(
+    #[props(default)] icon: Option<IconName>,
     label: String,
     #[props(default)] sub: String,
     #[props(default)] value: String,
@@ -76,6 +78,9 @@ pub fn Row(
             r#type: "button",
             disabled,
             onclick: move |_| on_tap.call(()),
+            if let Some(icon) = icon {
+                Tile { icon }
+            }
             span { class: "kit-row-text",
                 span { class: "kit-row-label", "{label}" }
                 if !sub.is_empty() {
@@ -171,7 +176,7 @@ pub fn StepRow(
     }
 }
 
-/// A grey track with a thumb under the selected option.
+/// A track with one pill that slides under the selected option.
 #[component]
 pub fn Segmented(
     options: Vec<String>,

@@ -1,14 +1,17 @@
-//! Small pattern drawings for cards and the empty chat.
+//! A small landscape for every project and every run.
 //!
-//! Each drawing is built in code from dots, stripes, waves, a sun and hills,
-//! in palette colours, so it costs no image file. The same seed always draws
-//! the same picture, which is how a project keeps its own pattern.
+//! Each drawing is built in code from a sky, a sun, a table mountain and two dunes, so it
+//! costs no image file. The same seed always draws the same picture, which is how a project
+//! keeps its own. Colours are turns of the page's hue: a new wallpaper recolours them all.
 
 use dioxus::prelude::*;
 
 /// Width and height of the drawing's own coordinate space.
 const W: u32 = 160;
 const H: u32 = 64;
+
+/// How far a drawing may turn away from the page's hue, in degrees.
+const TURNS: [i32; 6] = [0, 30, -40, 60, -75, -110];
 
 /// FNV-1a over the seed's bytes.
 fn hash(seed: &str) -> u64 {
@@ -20,115 +23,130 @@ fn hash(seed: &str) -> u64 {
     value
 }
 
-/// The numbers one seed decides: sun position, hill height, line count and
-/// which fill (dots or stripes) the hill gets.
+/// The numbers one seed decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Layout {
+    turn: i32,
     sun_x: u32,
+    sun_y: u32,
     sun_r: u32,
-    hill: u32,
-    waves: u32,
-    stripes: bool,
+    /// Left edge and width of the mountain's flat top.
+    table_x: u32,
+    table_w: u32,
+    table_h: u32,
+    dune: u32,
 }
 
 fn layout(seed: &str) -> Layout {
     let bits = hash(seed);
+    let pick = |shift: u32, from: u32, choices: u64| from + ((bits >> shift) % choices) as u32;
     Layout {
-        sun_x: 30 + (bits % 100) as u32,
-        sun_r: 9 + ((bits >> 8) % 8) as u32,
-        hill: 26 + ((bits >> 16) % 14) as u32,
-        waves: 2 + ((bits >> 24) % 3) as u32,
-        stripes: (bits >> 32).is_multiple_of(2),
+        turn: TURNS[(bits % TURNS.len() as u64) as usize],
+        sun_x: pick(8, 24, 112),
+        sun_y: pick(16, 16, 14),
+        sun_r: pick(22, 7, 6),
+        table_x: pick(28, 14, 80),
+        table_w: pick(36, 22, 26),
+        table_h: pick(42, 15, 13),
+        dune: pick(48, 0, 12),
     }
 }
 
-/// The SVG body for one layout. Pattern fills (`url(#mp-dots)` /
-/// `url(#mp-stripes)`) are **document-global** in SVG: two `<defs>` blocks
-/// with the same ids anywhere in the page collide, and the browser
-/// resolves every reference to the *first* match. Since `Pattern` renders
-/// in many cards (and is re-rendered on every state change), each instance
-/// gets its own id suffix from the seed hash plus the caller-supplied
-/// `unique` counter, so no two live instances share a def.
-fn markup_for(spec: Layout, unique: &str) -> String {
+/// A colour as lightness, colourfulness and a turn of the page's hue.
+fn colour(light: f32, colourful: f32, turn: i32) -> String {
+    format!("oklch({light} calc({colourful} * var(--c)) calc(var(--h) + {turn}))")
+}
+
+fn markup(spec: Layout) -> String {
     let Layout {
+        turn,
         sun_x,
+        sun_y,
         sun_r,
-        hill,
-        waves,
-        stripes,
+        table_x,
+        table_w,
+        table_h,
+        dune,
     } = spec;
-    let hill_top = H - hill;
-    let sun_y = hill_top.saturating_sub(4);
-    let fill = if stripes {
-        format!("url(#mp-stripes-{unique})")
-    } else {
-        format!("url(#mp-dots-{unique})")
-    };
-    let mut lines = String::new();
-    for index in 0..waves {
-        let y = hill_top + 5 + index * 6;
-        lines.push_str(&format!(
-            r#"<path d="M0 {y} Q40 {up} 80 {y} T160 {y}" fill="none" stroke="var(--on-card)" stroke-width="1.4" opacity="0.8"/>"#,
-            up = y.saturating_sub(7)
-        ));
-    }
+    let top = 50 - table_h;
+    // The mountain's sides run on behind the nearest dune, so its foot never shows.
+    let foot = 7 * (table_h + 12) / table_h;
+    let (left, right) = (table_x as i32 - foot as i32, table_x + table_w + foot);
+    let shape = |fill: &str, path: String| format!(r#"<path d="{path}" style="fill:{fill}"/>"#);
+    // Both dunes go on past the left and right edges, for boxes wider than the picture.
+    let far = (46 + dune / 4, 36 + dune);
+    let near = (58, 48 + dune / 2);
+    let body = [
+        format!(
+            r#"<circle cx="{sun_x}" cy="{sun_y}" r="{sun_r}" style="fill:{}"/>"#,
+            colour(0.95, 0.06, turn + 60)
+        ),
+        shape(
+            &colour(0.5, 0.13, turn),
+            format!(
+                "M{left} 62 L{table_x} {top} H{} L{right} 62Z",
+                table_x + table_w
+            ),
+        ),
+        shape(
+            &colour(0.4, 0.11, turn - 8),
+            format!(
+                "M-100 {0} Q-50 {1} 0 {0} T92 48 T160 44 T280 48 V{H} H-100Z",
+                far.0,
+                2 * far.0 - far.1
+            ),
+        ),
+        shape(
+            &colour(0.28, 0.08, turn - 18),
+            format!(
+                "M-92 {0} Q-46 {1} 0 {0} T88 56 T160 {2} T280 56 V{H} H-92Z",
+                near.0,
+                2 * near.0 - near.1,
+                52 + dune / 3
+            ),
+        ),
+    ];
     format!(
-        r#"<defs><pattern id="mp-dots-{unique}" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.1" fill="var(--on-card)"/></pattern><pattern id="mp-stripes-{unique}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="5" fill="var(--on-card)"/></pattern></defs><circle cx="{sun_x}" cy="{sun_y}" r="{sun_r}" fill="var(--danger)"/><path d="M0 {hill_top} Q60 {peak} 110 {hill_top} T160 {hill_top} V{H} H0 Z" fill="{fill}" opacity="0.55"/>{lines}"#,
-        peak = hill_top.saturating_sub(10),
+        r#"<svg viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMax meet" aria-hidden="true" style="overflow:visible;background:linear-gradient({},{})">{}</svg>"#,
+        colour(0.7, 0.13, turn + 12),
+        colour(0.9, 0.08, turn + 50),
+        body.concat()
     )
 }
 
-/// A pattern drawing that fills its parent card; the card sets the colour
-/// behind it and the drawing uses the on-card colour.
-///
-/// Each instance mounts its own `<defs>` with unique pattern ids
-/// (`mp-dots-<n>` / `mp-stripes-<n>`): SVG fill references are
-/// document-global, so two cards redefining `#mp-dots` collide.
+/// A landscape that fills its parent.
 #[component]
-pub fn Pattern(seed: String, #[props(default)] class: String) -> Element {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    // Allocated once per mounted instance: a render-time `fetch_add` would
-    // change the SVG ids (and so the markup) on every parent re-render.
-    let unique = use_hook(|| COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let body = markup_for(layout(&seed), &unique.to_string());
-    let html = format!(
-        r#"<svg viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMax slice" aria-hidden="true">{body}</svg>"#
-    );
+pub fn Pattern(seed: String) -> Element {
+    let html = markup(layout(&seed));
     rsx! {
-        span { class: "pattern {class}", dangerous_inner_html: "{html}" }
+        span { class: "pattern", dangerous_inner_html: "{html}" }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{layout, markup_for};
+    use super::{layout, markup, H, W};
 
     #[test]
     fn same_seed_draws_the_same_picture() {
-        assert_eq!(
-            markup_for(layout("mesa"), "7"),
-            markup_for(layout("mesa"), "7")
-        );
+        assert_eq!(markup(layout("mesa")), markup(layout("mesa")));
     }
 
     #[test]
     fn different_seeds_draw_different_pictures() {
         let names = ["mesa", "terrasync", "docs", "garden", "notes", "tools"];
-        let mut seen: Vec<String> = names
-            .iter()
-            .map(|name| markup_for(layout(name), "7"))
-            .collect();
+        let mut seen: Vec<String> = names.iter().map(|name| markup(layout(name))).collect();
         seen.sort();
         seen.dedup();
-        assert!(seen.len() >= 5);
+        assert_eq!(seen.len(), names.len());
     }
 
     #[test]
-    fn layout_stays_inside_the_canvas() {
+    fn everything_stays_inside_the_picture() {
         for seed in ["", "a", "Mesa", "a much longer project name"] {
             let spec = layout(seed);
-            assert!(spec.sun_x + spec.sun_r < 160);
-            assert!(spec.hill < 64);
+            assert!(spec.sun_x + spec.sun_r < W && spec.sun_y >= spec.sun_r);
+            assert!(spec.table_x + spec.table_w + 7 < W && spec.table_h < H);
         }
     }
 }

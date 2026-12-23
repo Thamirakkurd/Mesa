@@ -664,6 +664,7 @@ impl PilotService {
     /// Install the direct host-request sink (overlay hide/show). Passing
     /// `None` detaches it.
     pub fn set_host_request_sink(&self, sink: Option<HostRequestSink>) {
+        self.driver.set_host_request_sink(sink.clone());
         *self
             .host_sink
             .lock()
@@ -696,7 +697,7 @@ impl PilotService {
         if !self.dock_covers(x, y) {
             return;
         }
-        self.emit_host_request("assistant_dock_aside", "");
+        self.emit_host_request("assistant_dock_aside", &format!("{x}\t{y}"));
         let began = std::time::Instant::now();
         while self.dock_covers(x, y) && began.elapsed() < LIMIT {
             tokio::time::sleep(PAUSE).await;

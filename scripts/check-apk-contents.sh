@@ -35,6 +35,8 @@ required=(
     "assets/index.html"
     "assets/static/mesa.css"
     "assets/static/mesa-bridge.js"
+    "assets/static/mesa-scene.js"
+    "assets/static/mesa-motion.js"
     "assets/static/xterm.js"
 )
 

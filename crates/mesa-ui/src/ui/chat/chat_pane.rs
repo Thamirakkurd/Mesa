@@ -5,15 +5,19 @@
 
 use dioxus::prelude::*;
 use js_sys::Date;
-use mesa_proto::{ClientBody, SectionedRunSummary, TableRunSummary, TurnCheckpointSummary};
+use mesa_proto::{
+    ClientBody, SectionedRunSummary, SessionSummary, TableRunSummary, TurnCheckpointSummary,
+};
 
 use crate::bridge;
+use crate::format::relative_time;
 use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::message::MessageRow;
 use crate::ui::chat::orchestrator_run::OrchestratorRunRow;
 use crate::ui::chat::table_run::TableRunRow;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::shell::nav::{Nav, Popup, SettingsPage};
+use crate::ui::kit::ListRow;
+use crate::ui::shell::nav::{ActionTarget, Nav, Popup, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
 const SCROLLER_ID: &str = "chat-scroller";
@@ -125,7 +129,7 @@ pub fn ChatPane(
             r#type: "button",
             title: "Scroll to latest",
             onclick: move |_| bridge::scroll_chat_to_bottom(SCROLLER_ID),
-            Icon { name: IconName::ArrowDown, size: 16 }
+            Icon { name: IconName::ArrowDown, size: 22 }
         }
     }
 }
@@ -246,7 +250,7 @@ fn ChatItemRow(
     }
 }
 
-/// The serif greeting for the local hour.
+/// The greeting for the local hour.
 fn greeting(hour: u32) -> &'static str {
     match hour {
         5..=11 => "Good morning",
@@ -256,75 +260,86 @@ fn greeting(hour: u32) -> &'static str {
     }
 }
 
-/// A new chat: a big left-aligned greeting with the project chip, and the
-/// two latest chats of this project above the composer.
+/// The home page: a big greeting on the landscape with the project under it, and the latest
+/// chats of this project on one glass panel above the composer.
 #[component]
 fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
+    const RECENT: usize = 3;
     let nav = use_context::<Nav>();
     let hello = greeting(Date::new_0().get_hours());
-    let (first, second) = hello.split_once(", ").unwrap_or((hello, ""));
+    let (hello, name) = hello.split_once(", ").unwrap_or((hello, ""));
     let project = app.read().active_project_name();
     let mut recent = app.read().visible_sessions();
-    recent.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
-    recent.truncate(2);
+    recent.sort_by_key(|session| std::cmp::Reverse(session.updated_at_ms));
+    recent.truncate(RECENT);
+    let now = Date::now() as u64;
     rsx! {
         div { class: "empty-state",
-            h1 { class: "empty-greeting",
-                if second.is_empty() {
-                    "{first}"
-                } else {
-                    "{first},"
+            h1 { class: "empty-greeting home-rise",
+                "{hello}"
+                if !name.is_empty() {
+                    ","
                     br {}
-                    "{second}"
+                    "{name}"
                 }
             }
             button {
-                class: "tag project-chip",
+                class: "chip glass project-chip home-rise",
+                style: "--n: 1",
                 r#type: "button",
                 title: "Choose the project for this chat",
                 onclick: move |_| {
                     let mut layer = nav.popup;
                     layer.set(Popup::Projects);
                 },
-                "{project}"
-                Icon { name: IconName::ChevronDown, size: 12 }
+                Icon { name: IconName::Folder, size: 18 }
+                span { class: "chip-label", "{project}" }
+                Icon { name: IconName::ChevronDown, size: 16 }
             }
             if !keyed {
                 button {
-                    class: "pill-btn",
+                    class: "pill-btn primary home-rise",
+                    style: "--n: 2",
                     r#type: "button",
                     onclick: move |_| nav.open_settings(app, SettingsPage::Providers),
                     "Add an API key"
                 }
             }
             if !recent.is_empty() {
-                div { class: "pickup",
-                    div { class: "pickup-label", "Pick up again" }
-                    div { class: "pickup-cards",
-                        for (index, session) in recent.into_iter().enumerate() {
-                            {
-                                let id = session.id.clone();
-                                let class = if index == 0 {
-                                    "pickup-card tone-sage"
-                                } else {
-                                    "pickup-card tone-clay"
-                                };
-                                rsx! {
-                                    button {
-                                        key: "{session.id}",
-                                        class,
-                                        r#type: "button",
-                                        onclick: move |_| bridge::send_body(ClientBody::SelectSession {
-                                            session_id: id.clone(),
-                                        }),
-                                        span { class: "pickup-title", "{session.title}" }
-                                    }
-                                }
-                            }
-                        }
+                div { class: "home-card home-rise", style: "--n: 3",
+                    for session in recent {
+                        RecentRow { key: "{session.id}", session, now }
                     }
                 }
             }
+        }
+    }
+}
+
+/// One of the latest chats: tap opens it, a long press offers more.
+#[component]
+fn RecentRow(session: SessionSummary, now: u64) -> Element {
+    let nav = use_context::<Nav>();
+    let id = session.id.clone();
+    let title = session.title.clone();
+    rsx! {
+        ListRow {
+            icon: IconName::Chat,
+            title: session.title.clone(),
+            sub: String::new(),
+            trailing: relative_time(now, session.updated_at_ms),
+            busy: false,
+            active: false,
+            on_tap: move |_| bridge::send_body(ClientBody::SelectSession {
+                session_id: session.id.clone(),
+            }),
+            on_long: move |_| {
+                let mut action = nav.action;
+                action.set(Some(ActionTarget::Session {
+                    id: id.clone(),
+                    title: title.clone(),
+                }));
+            },
         }
     }
 }

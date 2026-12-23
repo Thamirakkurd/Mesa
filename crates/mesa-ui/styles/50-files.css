@@ -1,0 +1,178 @@
+/* ---- files ---- */
+.files-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.files-bar > .icon-btn {
+  height: 44px;
+  background: var(--s1);
+}
+
+.files-bar > .icon-btn.on {
+  background: var(--p);
+  color: var(--on-p);
+}
+
+.files-crumbs {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+  margin-left: -14px;
+  padding-left: 14px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.files-crumbs .chip {
+  background: var(--s1);
+}
+
+.files-crumbs .chip.on {
+  background: var(--p);
+}
+
+.files-scroll > .search-field {
+  margin-bottom: 12px;
+}
+
+.file-row {
+  min-height: 60px;
+  padding: 8px 16px 8px 12px;
+}
+
+.file-badge {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 10px;
+  background: var(--s2);
+  font: 700 13px/18px var(--sans);
+}
+
+.file-badge:is(.modified, .mod) {
+  background: var(--tc);
+  color: var(--on-tc);
+}
+
+.file-badge:is(.new, .untracked, .added) {
+  background: var(--pc);
+  color: var(--on-pc);
+}
+
+.choose-cards {
+  display: grid;
+  gap: 10px;
+}
+
+.files-empty {
+  padding: 40px 14px;
+  color: var(--soft);
+  text-align: center;
+}
+
+/* ---- one file ---- */
+.code-view-wrap {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--head) 14px calc(var(--dock) + 10px);
+}
+
+.code-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.code-toolbar .icon-btn:first-child {
+  background: var(--s1);
+}
+
+.code-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--t-title);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.code-size,
+.code-match-count {
+  flex: none;
+  color: var(--soft);
+  font: 500 13px/1.3 var(--sans);
+}
+
+.code-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.code-search-input {
+  flex: 1;
+  min-height: 48px;
+  border-radius: 24px;
+  background: var(--s1);
+}
+
+.code-view,
+.code-edit {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+  border-radius: 28px;
+  background: var(--s1);
+  font: var(--t-code);
+  scrollbar-width: none;
+}
+
+.code-view {
+  padding: 16px 0;
+}
+
+.code-edit {
+  width: 100%;
+  padding: 18px;
+  border: 0;
+  outline: 0;
+  white-space: pre;
+}
+
+.code-line {
+  display: flex;
+  min-width: max-content;
+  padding-right: 18px;
+}
+
+.code-lno {
+  flex: 0 0 50px;
+  padding-right: 14px;
+  color: var(--faint);
+  text-align: right;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.code-text {
+  white-space: pre;
+}
+
+.code-line.match {
+  background: var(--tc);
+}
+
+.code-line.current {
+  background: var(--pc);
+}

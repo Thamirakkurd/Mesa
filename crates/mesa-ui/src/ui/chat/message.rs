@@ -44,6 +44,9 @@ struct PillData {
 /// A single message row, keyed by its persisted id so a turn keeps its
 /// identity across snapshots, deltas and renderer reattach. The DOM id
 /// (`msg-<id>`) is the search-jump scroll target.
+/// A message this young was sent on this screen: it flies in from the composer.
+const SENT_JUST_NOW_MS: f64 = 2500.0;
+
 #[component]
 pub fn MessageRow(
     mut app: Signal<AppModel>,
@@ -56,7 +59,11 @@ pub fn MessageRow(
     let view = live_view(view, stream);
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
-    let class = if is_user {
+    let created = view.msg.created_at_ms;
+    let fresh = use_hook(|| js_sys::Date::now() - (created as f64) < SENT_JUST_NOW_MS);
+    let class = if is_user && fresh {
+        "msg-row user new"
+    } else if is_user {
         "msg-row user"
     } else {
         "msg-row assistant"

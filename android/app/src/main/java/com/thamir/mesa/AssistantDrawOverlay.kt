@@ -249,7 +249,7 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
         private fun drawStep(canvas: Canvas, shape: Shape) {
             canvas.drawCircle(shape.x, shape.y, 26f, fill)
             val badge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#1E1F1D")
+                color = Color.parseColor("#1B1118")
                 textSize = 30f
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.DEFAULT_BOLD
@@ -267,7 +267,7 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
             val height = 40f + lines.size * 42f
             val rect = RectF(shape.x, shape.y, shape.x + 620f, shape.y + height)
             val background = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#E61E1F1D")
+                color = Color.parseColor("#E61B1118")
             }
             canvas.drawRoundRect(rect, 18f, 18f, background)
             canvas.drawRoundRect(rect, 18f, 18f, stroke)

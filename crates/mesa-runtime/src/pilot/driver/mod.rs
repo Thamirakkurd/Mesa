@@ -5,7 +5,8 @@
 //! hundreds. It connects back over loopback four times:
 //! - *commands*: touch, keys, text and screen reads, one answer per command;
 //! - *frames*: screenshots, so that a slow one never holds up a tap;
-//! - *events*: a notice each time the screen changes;
+//! - *events*: a notice each time the screen changes, and where the keyboard's upper
+//!   edge is when that moved;
 //! - *shell*: shell commands, such as starting an app.
 //!
 //! Everything still works without it, only slower: see [`super::hands`].
@@ -27,6 +28,7 @@ use super::bridge::mint_bridge_token;
 use super::changes::ScreenChanges;
 use super::hands::{Frame, HandsError};
 use super::rish::{RishOutput, RishRunner, NOT_SENT};
+use super::HostRequestSink;
 
 /// Time for `app_process` to start and connect back.
 const START_TIMEOUT: Duration = Duration::from_secs(8);
@@ -57,6 +59,8 @@ pub struct DriverClient {
     wanted: AtomicBool,
     failed_at: Mutex<Option<Instant>>,
     changes: Arc<ScreenChanges>,
+    /// The way to the app, which keeps its floating button above the keyboard.
+    host: Arc<Mutex<Option<HostRequestSink>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -73,6 +77,7 @@ impl DriverClient {
             wanted: AtomicBool::new(false),
             failed_at: Mutex::new(None),
             changes: Arc::default(),
+            host: Arc::default(),
         }
     }
 
@@ -80,6 +85,10 @@ impl DriverClient {
         if !app_id.trim().is_empty() {
             *lock(&self.app_id) = app_id;
         }
+    }
+
+    pub fn set_host_request_sink(&self, sink: Option<HostRequestSink>) {
+        *lock(&self.host) = sink;
     }
 
     fn link(&self) -> Option<Link> {
@@ -218,8 +227,17 @@ impl DriverClient {
         };
         *lock(&self.link) = Some(link.clone());
         let (current, changes) = (Arc::clone(&self.link), Arc::clone(&self.changes));
+        let host = Arc::clone(&self.host);
         tokio::spawn(async move {
-            follow(connections.events, &changes, &link).await;
+            let keyboard = |edge: &str| {
+                let sink = lock(&host).clone();
+                if let Some(sink) = sink {
+                    sink("assistant_dock_keyboard", edge);
+                }
+            };
+            follow(connections.events, &changes, &link, keyboard).await;
+            // Nobody will tell when it closes.
+            keyboard("0");
             link.gone.cancel();
             // Closing the last connection is what ends the process.
             let mut current = lock(&current);
@@ -346,7 +364,12 @@ async fn finish<T>(task: tokio::task::JoinHandle<Result<T, HandsError>>) -> Resu
 }
 
 /// Pass on change notices until the driver has gone or is no longer used.
-async fn follow(mut events: Channel, changes: &ScreenChanges, link: &Link) {
+async fn follow(
+    mut events: Channel,
+    changes: &ScreenChanges,
+    link: &Link,
+    keyboard: impl Fn(&str),
+) {
     loop {
         let line = tokio::select! {
             biased;
@@ -359,6 +382,8 @@ async fn follow(mut events: Channel, changes: &ScreenChanges, link: &Link) {
         };
         if let Some(version) = line.strip_prefix("V ").and_then(|v| v.parse().ok()) {
             changes.report(version);
+        } else if let Some(edge) = line.strip_prefix("K ") {
+            keyboard(edge);
         }
         if lock(&link.last_used).elapsed() > IDLE_LIMIT {
             log::debug!("the driver is no longer used");

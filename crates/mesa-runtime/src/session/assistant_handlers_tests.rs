@@ -884,6 +884,55 @@ async fn an_empty_planner_start_listens_and_accepts_follow_up_text() {
         .any(|body| matches!(body, DaemonBody::Notice(notice) if !notice.ok)));
 }
 
+/// The floating assistant hears of every word and step, and its stop button ends the task
+/// but not the assistant.
+#[tokio::test]
+async fn the_dock_shows_words_and_steps_and_can_stop_one_task() {
+    use crate::assistant::AssistantWorkerEvent;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, transport, _dir) = live_rig();
+    session
+        .assistant
+        .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+    session.assistant.settings.backend = AssistantBackendKind::Planner;
+    session.post_assistant_task_status("Ready", "").await;
+    let run_id = session.assistant.active_run_id();
+    session
+        .emit_assistant_transcript("user", "open youtube".to_owned(), true)
+        .await;
+    session
+        .on_assistant_worker_event(AssistantWorkerEvent::Step {
+            run_id,
+            text: "Open YouTube".to_owned(),
+        })
+        .await;
+    let task = {
+        let run = session.assistant.active_run.as_ref().expect("a run");
+        run.playback.epoch.clone()
+    };
+    session
+        .on_pilot_action("assistant_cancel_task".to_owned())
+        .await;
+    assert!(task.is_cancelled(), "the task must stop");
+    assert!(session.assistant.is_running(), "the assistant must stay");
+
+    let said: Vec<String> = transport
+        .host_requests()
+        .into_iter()
+        .filter(|(kind, _)| kind == "assistant_say")
+        .map(|(_, line)| line)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "user\t1\topen youtube",
+            "step\t0\tOpen YouTube",
+            "system\t1\tStopped"
+        ]
+    );
+}
+
 /// After a task the dock receives a structured status payload with
 /// `running: true`, never the legacy `assistant_dock_status` string.
 #[tokio::test]

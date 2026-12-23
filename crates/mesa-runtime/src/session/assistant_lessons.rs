@@ -1,9 +1,11 @@
 //! "Only my voice": teaching Mesa the voice of its owner, and listening to nobody else.
 
 use crate::assistant::packs;
-use crate::assistant::speech::speaker::{Lessons, Listen, Sample, Voice, LESSONS};
+use crate::assistant::speech::speaker::{Lessons, Listen, Sample, Voice, LESSONS, LISTENING};
 use crate::assistant::AssistantWorkerEvent;
 use mesa_proto::{AssistantBackendKind, AssistantSettings, DaemonBody};
+
+const GETTING_READY: &str = "Getting ready… Please wait a moment.";
 
 impl super::Session {
     /// Begin to teach Mesa a voice, or stop doing so.
@@ -36,6 +38,7 @@ impl super::Session {
         self.assistant.speech_busy = true;
         self.assistant.speech_note = "Connecting…".into();
         self.emit_speech_pack().await;
+        self.emit_owner_voice().await;
         let tx = self.assistant_worker_tx.clone();
         tokio::spawn(async move {
             let result = packs::install_speaker(data, tx.clone()).await;
@@ -50,8 +53,10 @@ impl super::Session {
         let opened_mic = !self.assistant.voice_continuous;
         let started_run = !self.assistant.is_running();
         if !packs::speaker_installed(self.shared.data_dir()) {
-            // The download failed, and its reason is on the screen.
             self.assistant.lessons = None;
+            // The download failed. The reason belongs next to the button that began it.
+            let reason = self.assistant.speech_note.clone();
+            self.emit_voice_note(reason).await;
             return;
         }
         let Some(lessons) = self.assistant.lessons.as_mut() else {
@@ -59,7 +64,9 @@ impl super::Session {
         };
         lessons.opened_mic = opened_mic;
         lessons.started_run = started_run;
-        "Listening…".clone_into(&mut lessons.note);
+        // What is said before the engine is there would be lost.
+        let note = if opened_mic { GETTING_READY } else { LISTENING };
+        note.clone_into(&mut lessons.note);
         self.set_ears();
         if opened_mic {
             self.start_planner_voice().await;
@@ -68,6 +75,15 @@ impl super::Session {
             }
         }
         self.emit_owner_voice().await;
+    }
+
+    /// The speech engine hears from now on.
+    pub(super) async fn ready_for_lesson(&mut self) {
+        let waiting = |lessons: &&mut Lessons| lessons.note == GETTING_READY;
+        if let Some(lessons) = self.assistant.lessons.as_mut().filter(waiting) {
+            LISTENING.clone_into(&mut lessons.note);
+            self.emit_owner_voice().await;
+        }
     }
 
     /// A sentence was read aloud.
@@ -126,6 +142,16 @@ impl super::Session {
     }
 
     pub(super) async fn emit_owner_voice(&self) {
+        let note = match self.assistant.lessons.as_ref() {
+            Some(_) if self.assistant.speech_busy => self.assistant.speech_note.clone(),
+            Some(lessons) => lessons.note.clone(),
+            None => String::new(),
+        };
+        self.emit_voice_note(note).await;
+    }
+
+    /// `note` is about the lessons, or about the download they wait for.
+    async fn emit_voice_note(&self, note: String) {
         let data = self.shared.data_dir();
         let lessons = self.assistant.lessons.as_ref();
         let lessons = lessons.filter(|_| !self.assistant.speech_busy);
@@ -134,9 +160,7 @@ impl super::Session {
             lesson: lessons.map_or(0, |lessons| lessons.number() as u8),
             lessons: LESSONS.len() as u8,
             sentence: lessons.map_or("", Lessons::sentence).to_owned(),
-            note: lessons
-                .map(|lessons| lessons.note.clone())
-                .unwrap_or_default(),
+            note,
         })
         .await;
     }

@@ -1,0 +1,524 @@
+/* ---- the sheets' own parts ---- */
+.sheet-actions,
+.assistant-actions,
+.perm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.sheet-actions > .primary:last-child,
+.assistant-actions > * {
+  flex: 1 1 auto;
+}
+
+:is(.git-output, .draft-log, .devtools-log pre, .preview-console, .code-box, .diff-pre, .perm-command, .perm-preview) {
+  max-height: 42vh;
+  margin: 10px 0;
+  padding: 14px 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 20px;
+  background: var(--glass-in);
+  font: 400 13px/1.6 var(--mono);
+  white-space: pre;
+  scrollbar-width: none;
+}
+
+.select-text-area {
+  min-height: 40vh;
+  max-height: 60vh;
+  margin-bottom: 10px;
+  padding: 16px 18px;
+  overflow: auto;
+  background: var(--glass-in);
+  font: var(--t-body);
+  white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.select-text-note {
+  margin: 0 8px 12px;
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+/* Steps of an answer. */
+.tl-step {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: 100%;
+  min-height: 56px;
+  padding: 6px 6px 12px;
+  border-radius: 20px;
+  text-align: left;
+}
+
+button.tl-step:active {
+  background: var(--glass-in);
+}
+
+.tl-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 46px;
+  bottom: -6px;
+  left: 24px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.tl-node {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 19px;
+  background: var(--tc);
+  color: var(--on-tc);
+}
+
+.thinking > .tl-node {
+  background: var(--glass-in);
+}
+
+.tl-step.live .tl-node {
+  background: var(--p);
+  color: var(--on-p);
+}
+
+.tl-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--soft);
+}
+
+.tl-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 7px;
+}
+
+.tl-step > .icon {
+  margin-top: 12px;
+  color: var(--soft);
+}
+
+.tl-title {
+  font: var(--t-row);
+  overflow-wrap: anywhere;
+}
+
+.tl-prose {
+  color: var(--soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.code-box.failed {
+  background: var(--bad-c);
+  color: var(--on-bad-c);
+}
+
+/* Model picker. */
+.model-tabs {
+  flex: none;
+  padding: 0 14px;
+}
+
+.model-apply {
+  position: sticky;
+  z-index: 1;
+  bottom: -16px;
+  margin: 8px -14px -16px;
+  padding: 10px 14px 14px;
+}
+
+.model-apply .btn {
+  width: 100%;
+  min-height: 58px;
+  border-radius: 29px;
+  font: 700 17px/1.2 var(--sans);
+}
+
+.kit-spacer {
+  height: 8px;
+}
+
+.kit-note.warn {
+  color: var(--bad);
+}
+
+/* Permission. */
+.perm-who {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+
+.perm-glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 18px;
+  background: var(--tc);
+  color: var(--on-tc);
+}
+
+.perm-head-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.perm-source {
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.perm-summary {
+  font: var(--t-title);
+  overflow-wrap: anywhere;
+}
+
+.perm-tool {
+  flex: none;
+  max-width: 34%;
+  overflow: hidden;
+  padding: 4px 11px;
+  border-radius: 13px;
+  background: var(--glass-in);
+  font: 500 13px/18px var(--mono);
+  text-overflow: ellipsis;
+}
+
+/* Nobody should allow what they cannot read to its end. */
+.sheet :is(.perm-command, .perm-preview) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.perm-note {
+  margin-top: 8px;
+}
+
+.perm-actions {
+  flex-direction: column;
+}
+
+.perm-actions .pill-btn {
+  min-height: 54px;
+  border-radius: 27px;
+}
+
+.perm-question {
+  margin-bottom: 16px;
+}
+
+.perm-q-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0 6px 10px;
+}
+
+.perm-q-text {
+  font: var(--t-title);
+}
+
+.perm-q-header,
+.perm-q-multi {
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.perm-option {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-height: 54px;
+  margin-bottom: 4px;
+  padding: 12px 18px;
+  border-radius: 18px;
+  background: var(--glass-in);
+  text-align: left;
+  transition: border-radius 0.25s, background-color 0.2s;
+}
+
+.perm-option.selected {
+  border-radius: 28px;
+  background: var(--p);
+  color: var(--on-p);
+}
+
+.perm-option-label {
+  font: var(--t-row);
+}
+
+.perm-option-desc {
+  font: var(--t-sub);
+}
+
+/* Lists with buttons: backups, tools, servers, skills, checks, revisions. */
+.backup-row,
+.devtool-row,
+.mcp-row,
+.skill-row,
+.ci-run,
+.git-row,
+.draft-rev-row {
+  margin-bottom: 4px;
+  padding: 14px 16px;
+  border-radius: 20px;
+  background: var(--glass-in);
+}
+
+.backup-row,
+.devtool-row,
+.skill-row,
+.draft-rev-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+:is(.backup-text, .devtool-text, .skill-row-text) {
+  display: grid;
+  flex: 1 1 200px;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:is(.backup-row, .devtool-row, .skill-row) strong,
+.mcp-name,
+.ci-run-name,
+.draft-fw,
+.draft-stage {
+  font: var(--t-row);
+}
+
+.backup-note,
+.backup-meta,
+.devtool-desc,
+.skill-description,
+.skill-category,
+.mcp-detail,
+.mcp-note,
+.ci-run-meta,
+.diff-summary,
+.diff-truncated {
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.backup-note,
+.mcp-note,
+.mcp-detail {
+  margin: 0 8px 12px;
+}
+
+.mcp-sheet > .btn {
+  margin-bottom: 14px;
+}
+
+.backup-actions {
+  justify-content: space-between;
+  margin: 14px 0 6px;
+}
+
+.backup-actions > .kit-label {
+  margin: 0 8px;
+}
+
+:is(.mcp-row, .skill-detail) .mcp-detail {
+  margin: 6px 0 0;
+}
+
+.devtools-head,
+.preview-head-row,
+.preview-open-row,
+.ci-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.devtools-head,
+.preview-head-row {
+  justify-content: space-between;
+}
+
+.devtool-version {
+  justify-self: start;
+}
+
+.mcp-row-head,
+.ci-run-head,
+.draft-card-head,
+.mcp-entries-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.mcp-name,
+.ci-run-name {
+  flex: 1;
+  min-width: 120px;
+}
+
+.mcp-tag {
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: var(--glass-in);
+  font: 600 13px/18px var(--sans);
+}
+
+.mcp-row-actions,
+.skill-actions,
+.draft-actions,
+.draft-chips,
+.preview-ports,
+.git-projects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mcp-toggle,
+.draft-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-weight: 600;
+}
+
+.mcp-entry {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mcp-entry input:not([type="checkbox"]) {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 16px;
+  outline: 0;
+  background: var(--glass-in);
+}
+
+.skill-tabs {
+  margin-bottom: 4px;
+}
+
+.skill-categories {
+  display: flex;
+  gap: 6px;
+  margin: 0 -14px 12px;
+  padding: 0 14px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.skill-form,
+.skill-create {
+  display: grid;
+  gap: 10px;
+}
+
+.repo-row {
+  margin-bottom: 4px;
+}
+
+.repo-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.repo-name {
+  font: var(--t-row);
+  overflow-wrap: anywhere;
+}
+
+.repo-sub {
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.diff-file {
+  margin-bottom: 4px;
+  padding: 0 16px;
+  border-radius: 20px;
+  background: var(--glass-in);
+}
+
+.diff-file summary {
+  min-height: 52px;
+  padding: 14px 0;
+  font: 500 14px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.diff-pre {
+  margin: 0 -8px 12px;
+}
+
+.preview-port-chip {
+  min-height: 48px;
+  padding: 0 20px;
+  border-radius: 24px;
+  background: var(--glass-in);
+  font: 700 16px/1.2 var(--mono);
+}
+
+.preview-console-toggle {
+  min-height: 48px;
+  padding: 0 8px;
+  font: 700 15px/1.2 var(--sans);
+}
+
+.level-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.field-label {
+  margin: 16px 8px 0;
+  font: 700 15px/1.3 var(--sans);
+}
+
+.sheet .diag-section {
+  padding: 0;
+  background: none;
+}
+
+.sheet .draft-card {
+  background: var(--glass-in);
+}
+
+.sheet .menu-group > :is(.text-input, .btn, .row, .menu-note) {
+  margin-bottom: 10px;
+}

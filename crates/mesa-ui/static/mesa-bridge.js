@@ -47,7 +47,7 @@
     pinned: {},
     ctrlArmed: false,
     imeAnimating: false,
-    appearance: 'dark'
+    appearance: 'light'
   };
 
   var framesAtSample = 0;
@@ -128,8 +128,8 @@
   }
 
   /* ---- appearance ------------------------------------------------------ */
-  // Runs synchronously while <head> is parsed, so frame 0 is already Paper (or
-  // Ink, once chosen) and the WebView never flashes the wrong palette.
+  // Runs synchronously while <head> is parsed, so the first frame already has the right
+  // colours and the WebView never flashes the others.
   var APPEARANCE_KEY = 'mesa.appearance';
   var appearanceMedia = window.matchMedia
     ? window.matchMedia('(prefers-color-scheme: light)') : null;
@@ -169,7 +169,7 @@
   applyAppearance(readAppearance());
 
   // Mesa's own "Reduce motion" switch. The phone's reduced-motion request is
-  // deliberately ignored: Paper motion is part of the app's look.
+  // deliberately ignored: movement is part of the app's look.
   function applyMotion(mode) {
     document.documentElement.dataset.motion = mode === 'reduced' ? 'reduced' : 'full';
   }
@@ -668,7 +668,9 @@
     });
     document.addEventListener('pointermove', function (event) {
       if (!drag || event.pointerId !== drag.id) return;
-      drag.dy = Math.max(0, event.clientY - drag.y0);
+      // Pulled up it gives a little, like something on a spring.
+      var pull = event.clientY - drag.y0;
+      drag.dy = pull > 0 ? pull : pull * 0.16;
       drag.sheet.style.transform = 'translateY(' + drag.dy + 'px)';
     });
     function finish(event, cancelled) {
@@ -685,7 +687,7 @@
           if (!close.classList.contains('sheet-back')) {
             sheet.style.setProperty('--release-y', dy + 'px');
           }
-          sheet.style.transition = 'transform 0.24s var(--travel)';
+          sheet.style.transition = 'transform 0.3s var(--glide)';
           sheet.style.transform = '';
           window.setTimeout(function () {
             sheet.style.transition = '';
@@ -695,9 +697,9 @@
           return;
         }
       }
-      sheet.style.transition = 'transform 0.18s ease-out';
+      sheet.style.transition = 'transform 0.55s var(--spring)';
       sheet.style.transform = '';
-      window.setTimeout(function () { sheet.style.transition = ''; }, 220);
+      window.setTimeout(function () { sheet.style.transition = ''; }, 570);
     }
     document.addEventListener('pointerup', function (event) { finish(event, false); });
     document.addEventListener('pointercancel', function (event) { finish(event, true); });
@@ -827,6 +829,9 @@
 
   // Must equal .composer-input max-height in mesa.css.
   var COMPOSER_MAX_PX = 160;
+  // Tabs, paddings and margin below the composer: the keyboard may cover them. Must equal
+  // the 62px in mesa.css.
+  var DOCK_BELOW_COMPOSER = 62;
 
   function autosizeTextarea(id) {
     var el = document.getElementById(id);
@@ -853,57 +858,45 @@
     } catch (ignored) { /* storage unavailable: preference is best-effort */ }
   }
 
-  // The terminal follows the resolved app theme: Paper for Light, an Ink
-  // palette for Dark/Ink (and System when it resolves dark).
+  // xterm paints on a canvas and needs plain colours, so the page's tokens are measured.
   function termTheme() {
-    if (document.documentElement.dataset.theme !== 'light') {
-      return {
-        background: '#1E1F1D',
-        foreground: '#ECE6DA',
-        cursor: '#8AA27F',
-        cursorAccent: '#1E1F1D',
-        selectionBackground: 'rgba(138,162,127,0.35)',
-        black: '#34352F',
-        brightBlack: '#7A7468',
-        red: '#E0836C',
-        brightRed: '#EE9A84',
-        green: '#8AA27F',
-        brightGreen: '#A8BF9A',
-        yellow: '#E0B84E',
-        brightYellow: '#F2D98B',
-        blue: '#7FA5C8',
-        brightBlue: '#A9C7D9',
-        magenta: '#B29DD6',
-        brightMagenta: '#C9B8DD',
-        cyan: '#7DBDB6',
-        brightCyan: '#9BD3CC',
-        white: '#C9C3B6',
-        brightWhite: '#F1ECE2'
-      };
+    var probe = document.createElement('i');
+    probe.hidden = true;
+    document.documentElement.appendChild(probe);
+    var canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    var pen = canvas.getContext('2d', { willReadFrequently: true });
+    function token(value, alpha) {
+      probe.style.color = value;
+      pen.clearRect(0, 0, 1, 1);
+      pen.fillStyle = getComputedStyle(probe).color;
+      pen.fillRect(0, 0, 1, 1);
+      var c = pen.getImageData(0, 0, 1, 1).data;
+      return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + (alpha === undefined ? 1 : alpha) + ')';
     }
-    return {
-      background: '#FFFFFF',
-      foreground: '#1E1F1D',
-      cursor: '#4E7A43',
-      cursorAccent: '#FFFFFF',
-      selectionBackground: 'rgba(168,191,154,0.40)',
-      black: '#1E1F1D',
-      brightBlack: '#8C867A',
-      red: '#B2705A',
-      brightRed: '#C8806A',
-      green: '#4E7A43',
-      brightGreen: '#5E8E52',
-      yellow: '#A87A12',
-      brightYellow: '#C08A1E',
-      blue: '#2F6E96',
-      brightBlue: '#3F80AA',
-      magenta: '#6E58A0',
-      brightMagenta: '#8069B4',
-      cyan: '#3F7F7A',
-      brightCyan: '#4E918B',
-      white: '#C9C3B6',
-      brightWhite: '#F1ECE2'
+    var light = document.documentElement.dataset.theme === 'light';
+    function ansi(hue, colour, bright) {
+      var level = light ? (bright ? 0.55 : 0.47) : (bright ? 0.86 : 0.78);
+      return token('oklch(' + level + ' ' + colour + ' ' + hue + ')');
+    }
+    var theme = {
+      background: token('var(--s1)'),
+      foreground: token('var(--on)'),
+      cursor: token('var(--p)'),
+      cursorAccent: token('var(--on-p)'),
+      selectionBackground: token('var(--p)', 0.32),
+      black: token('var(--s3)'),
+      brightBlack: token('var(--faint)'),
+      white: token('var(--soft)'),
+      brightWhite: token('var(--on)')
     };
+    [['red', 25, 0.15], ['green', 150, 0.14], ['yellow', 85, 0.12],
+      ['blue', 250, 0.12], ['magenta', 320, 0.13], ['cyan', 200, 0.1]].forEach(function (c) {
+      theme[c[0]] = ansi(c[1], c[2], false);
+      theme['bright' + c[0].charAt(0).toUpperCase() + c[0].slice(1)] = ansi(c[1], c[2], true);
+    });
+    probe.remove();
+    return theme;
   }
 
   function refreshTermTheme() {
@@ -913,26 +906,69 @@
     } catch (ignored) { /* term not ready */ }
   }
 
+  // While the keyboard slides, only the panels that ride on it move, and an answer that is
+  // read at its end moves with them. The page is laid out once, when the keyboard has
+  // arrived: laying it out on every frame made it stutter.
+  var RIDERS = '.dock, .sheet';
+  var riding = [];
+  var slide = null;
+
+  function ride(ime) {
+    var nodes = document.querySelectorAll(RIDERS);
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].style.setProperty('--ime', ime + 'px');
+      if (riding.indexOf(nodes[i]) < 0) riding.push(nodes[i]);
+    }
+    if (!slide) slide = chatSlide();
+    if (slide.column) {
+      var lift = Math.max(0, ime - slide.under) - slide.from;
+      var room = lift > 0 ? Math.max(0, lift - slide.gap) : lift;
+      slide.column.style.translate = '0 ' + -room + 'px';
+    }
+  }
+
+  // How far the open chat may move: nothing unless its end is on the screen.
+  function chatSlide() {
+    var none = { column: null };
+    var el = document.getElementById(CHAT_SCROLLERS[0]);
+    if (!el || state.pinned[el.id] === false || !el.offsetParent) return none;
+    var column = el.querySelector('.chat-column');
+    if (!column || column.querySelector('.empty-state')) return none;
+    var css = getComputedStyle(document.documentElement);
+    var under = (parseFloat(css.getPropertyValue('--sab')) || 0) + DOCK_BELOW_COMPOSER;
+    var from = Math.max(0, (parseFloat(css.getPropertyValue('--ime-committed')) || 0) - under);
+    var pad = getComputedStyle(el);
+    var used = column.offsetHeight + parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
+    return { column: column, under: under, from: from, gap: Math.max(0, el.clientHeight - used) };
+  }
+
+  function dismount() {
+    for (var i = 0; i < riding.length; i++) riding[i].style.removeProperty('--ime');
+    riding = [];
+    if (slide && slide.column) slide.column.style.translate = '';
+    slide = null;
+  }
+
   function setInsets(sat, sab, ime, phase) {
     var root = document.documentElement;
     root.style.setProperty('--sat', sat + 'px');
     root.style.setProperty('--sab', sab + 'px');
     if (phase === 'bars') {
       // System bars changed mid-IME-animation: never touch --ime or
-      // data-ime here, or the tab bar flickers during the animation.
+      // data-ime here, or the dock jumps during the animation.
       return;
     }
     root.dataset.ime = ime > 0 ? 'open' : 'closed';
     if (phase === 'progress') {
       state.imeAnimating = true;
-      root.style.setProperty('--ime', ime + 'px');
-      repinChat();
+      ride(ime);
       return;
     }
     state.imeAnimating = false;
     root.style.setProperty('--ime', ime + 'px');
     root.style.setProperty('--ime-committed', ime + 'px');
-    repinChat();
+    dismount();
+    repinChatNow();
     scheduleFit();
   }
 
@@ -1022,6 +1058,8 @@
     savePref: savePref,
     setAppearance: setAppearance,
     setMotion: setMotion,
+    refreshColours: refreshTermTheme,
+    repinChat: repinChat,
     fps: function () { demandSampling(); return state.fps; },
     msgPerSec: function () { demandSampling(); return state.msgPerSec; },
     ptyBytesPerSec: function () { demandSampling(); return state.ptyBytesPerSec; },
@@ -1037,225 +1075,4 @@
     termCols: function () { return state.term ? state.term.cols : 80; },
     termRows: function () { return state.term ? state.term.rows : 24; }
   };
-}());
-
-// Paper exit motion. Dioxus removes a closed sheet, pop-up or action sheet
-// at once; a short-lived copy keeps playing the "slide away" half of the
-// paper motion so closing reads like a sheet leaving, not vanishing.
-(function paperExit() {
-  'use strict';
-  var SEL = '.sheet, .scrim, .popover, .pop-scrim, .action-sheet';
-  // A detached scroller reports zero. Remember its position until exit.
-  var offsets = new WeakMap();
-  var scrollers = '.sheet-body, .skill-pane, .pop-body';
-  document.addEventListener('scroll', function (event) {
-    var node = event.target;
-    if (node instanceof Element && node.matches(scrollers)) {
-      offsets.set(node, node.scrollTop);
-    }
-  }, true);
-  function ghost(node) {
-    if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
-    var copy = node.cloneNode(true);
-    copy.style.animation = '';
-    copy.style.transition = '';
-    copy.style.transform = '';
-    copy.classList.add('leaving');
-    copy.setAttribute('aria-hidden', 'true');
-    copy.setAttribute('inert', '');
-    copy.querySelectorAll('input[type=password]').forEach(function (input) {
-      input.value = '';
-      input.removeAttribute('value');
-    });
-    copy.querySelectorAll('[id]').forEach(function (child) { child.removeAttribute('id'); });
-    copy.style.pointerEvents = 'none';
-    var original = node.querySelectorAll(scrollers);
-    document.body.appendChild(copy);
-    copy.querySelectorAll(scrollers).forEach(function (child, index) {
-      var offset = offsets.get(original[index]);
-      if (offset) { child.scrollTop = offset; }
-    });
-    var fallback = window.setTimeout(function () { copy.remove(); }, 450);
-    copy.addEventListener('animationend', function (event) {
-      if (event.target !== copy) { return; }
-      window.clearTimeout(fallback);
-      copy.remove();
-    });
-  }
-  function start() {
-    new MutationObserver(function (records) {
-      // Re-evaluate on dismissal so changing the preference takes effect now.
-      if (document.documentElement.dataset.motion === 'reduced') { return; }
-      records.forEach(function (record) {
-        record.removedNodes.forEach(function (node) {
-          if (!(node instanceof Element) || node.isConnected || node.classList.contains('leaving')) { return; }
-          if (node.matches(SEL)) { ghost(node); return; }
-          node.querySelectorAll(SEL).forEach(ghost);
-        });
-      });
-    }).observe(document.body, { childList: true, subtree: true });
-  }
-  if (document.body) { start(); } else { document.addEventListener('DOMContentLoaded', start); }
-}());
-
-// Views with a single scroll host animate only when their depth changes.
-// Streaming messages and edits to a filter leave the screen still.
-(function detailMotion() {
-  'use strict';
-  var attribute = 'data-nav-depth';
-  var moving = new Map();
-  new MutationObserver(function (records) {
-    if (document.documentElement.dataset.motion === 'reduced') {
-      moving.forEach(function (animation) { animation.cancel(); });
-      moving.clear();
-      return;
-    }
-    records.forEach(function (record) {
-      var node = record.target;
-      if (record.attributeName !== attribute || record.oldValue === null ||
-          !node.isConnected || !node.animate || node.closest('.hidden, .leaving')) { return; }
-      var before = Number(record.oldValue);
-      var after = Number(node.getAttribute(attribute));
-      if (before === after) { return; }
-      var previous = moving.get(node);
-      if (previous) { previous.cancel(); }
-      var startPose = after > before
-        ? 'perspective(950px) translate3d(36%,0,-42px) rotateY(-12deg)'
-        : 'perspective(950px) translate3d(-22%,0,-105px) rotateY(9deg)';
-      var animation = node.animate([
-        { opacity: 0.45, transform: startPose },
-        { opacity: 1, transform: 'perspective(950px) translate3d(0,0,0) rotateY(0)' }
-      ], { duration: 380, easing: 'cubic-bezier(.25,.62,.24,1)' });
-      moving.set(node, animation);
-      animation.onfinish = animation.oncancel = function () {
-        if (moving.get(node) === animation) { moving.delete(node); }
-      };
-    });
-  }).observe(document.documentElement, {
-    subtree: true, attributes: true, attributeOldValue: true,
-    attributeFilter: [attribute, 'data-motion']
-  });
-}());
-
-// Touch haptics helper (avoid appending/removing DOM wash spans on every tap,
-// which triggers MutationObserver and style recalculations during scrolling).
-(function paperTouch() {
-  'use strict';
-  function haptic(kind) {
-    try {
-      if (window.MesaHaptics) { window.MesaHaptics.tick(kind || 'tap'); }
-    } catch (ignored) { /* the host may not expose haptics */ }
-  }
-  if (window.mesaBridge) { window.mesaBridge.haptic = haptic; }
-}());
-
-/* ---- Phase 53: swipe the page sideways to switch tabs ------------------------ */
-(function tabSwipe() {
-  'use strict';
-  var BLOCK = 'pre, input, textarea, select, .term-host, .keybar, .projects-row, .media-row, ' +
-    '.attachment-strip, .files-crumbs, .table-wrap, .code-view, .table-content, ' +
-    '.perm-command, .diff-pre, .git-output, .draft-log';
-  // Leave the screen edges to the Android back gesture.
-  var EDGE_DEAD_PX = 24;
-  var swipe = null;
-
-  function overlayOpen() {
-    return !!document.querySelector(':is(.scrim, .pop-scrim, .action-scrim, .sheet, .action-sheet):not(.leaving)');
-  }
-
-  function scrollsSideways(node, stop) {
-    for (var el = node; el && el !== stop; el = el.parentElement) {
-      if (el.scrollWidth > el.clientWidth + 1) {
-        var overflow = getComputedStyle(el).overflowX;
-        if (overflow === 'auto' || overflow === 'scroll') { return true; }
-      }
-    }
-    return false;
-  }
-
-  function pane() {
-    return document.querySelector('.stage > .enter-left, .stage > .enter-right');
-  }
-
-  function reset(el, animate) {
-    if (!el) { return; }
-    el.style.transition = animate ? 'translate 180ms var(--paper-ease)' : '';
-    el.style.translate = '';
-  }
-
-  document.addEventListener('touchstart', function (event) {
-    if (event.touches.length > 1) {
-      // A second finger mid-swipe: settle the pane before dropping the swipe.
-      if (swipe && swipe.pane) { reset(swipe.pane, true); }
-      swipe = null;
-      return;
-    }
-    swipe = null;
-    if (event.touches.length !== 1) { return; }
-    var target = event.target;
-    var stage = document.querySelector('.stage');
-    if (!stage || !target || !target.closest || !stage.contains(target)) { return; }
-    if (target.closest(BLOCK) || scrollsSideways(target, stage) || overlayOpen()) { return; }
-    var touch = event.touches[0];
-    var width = window.innerWidth || document.documentElement.clientWidth;
-    if (touch.clientX < EDGE_DEAD_PX || touch.clientX > width - EDGE_DEAD_PX) { return; }
-    swipe = { x0: touch.clientX, y0: touch.clientY, t0: event.timeStamp, dx: 0, live: false, pane: null };
-  }, { passive: true });
-
-  document.addEventListener('touchmove', function (event) {
-    if (!swipe) { return; }
-    if (event.touches.length !== 1) {
-      if (swipe.pane) { reset(swipe.pane, true); }
-      swipe = null;
-      return;
-    }
-    var touch = event.touches[0];
-    var dx = touch.clientX - swipe.x0;
-    var dy = touch.clientY - swipe.y0;
-    if (!swipe.live) {
-      if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) { swipe = null; return; }
-      if (Math.abs(dx) <= 12 || Math.abs(dx) <= 1.5 * Math.abs(dy)) { return; }
-      swipe.live = true;
-      swipe.pane = pane();
-      if (!swipe.pane) { swipe = null; return; }
-    }
-    swipe.dx = dx;
-    // The only non-passive document touchmove listener, and it only claims
-    // the gesture once a horizontal swipe is confirmed (swipe.live).
-    if (event.cancelable) { event.preventDefault(); }
-    if (document.documentElement.dataset.motion !== 'reduced') {
-      swipe.pane.style.transition = '';
-      swipe.pane.style.translate = (dx * 0.6) + 'px 0';
-    }
-  }, { passive: false });
-
-  function finish(event, cancelled) {
-    if (!swipe) { return; }
-    var state = swipe;
-    swipe = null;
-    if (!state.live) { return; }
-    var speed = Math.abs(state.dx) / Math.max(1, event.timeStamp - state.t0);
-    var go = !cancelled && (Math.abs(state.dx) > 80 || speed > 0.5);
-    if (go && typeof window.onMesaSwipe === 'function') {
-      // All panes stay mounted. Hand the drag offset to the outgoing keyframe
-      // only, so a fast return to this tab cannot inherit a stale translation.
-      var moved = window.onMesaSwipe(state.dx < 0 ? 1 : -1);
-      if (moved) {
-        var el = state.pane;
-        el.style.setProperty('--swipe-origin', (el.style.translate ? state.dx * 0.6 : 0) + 'px');
-        reset(el, false);
-      } else {
-        reset(state.pane, true);
-      }
-    } else {
-      reset(state.pane, true);
-    }
-  }
-  document.addEventListener('animationstart', function (event) {
-    if (event.animationName === 'paper-tab-left' || event.animationName === 'paper-tab-right') {
-      event.target.style.removeProperty('--swipe-origin');
-    }
-  });
-  document.addEventListener('touchend', function (event) { finish(event, false); }, { passive: true });
-  document.addEventListener('touchcancel', function (event) { finish(event, true); }, { passive: true });
 }());

@@ -68,7 +68,6 @@ class MainActivity : ComponentActivity() {
     private var mesaService: MesaService? = null
     // Frame 0 is Dark: the palette is applied from JS before paint, and a
     // light default flashed white on every cold start.
-    private var themeMode = THEME_DARK
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -142,11 +141,12 @@ class MainActivity : ComponentActivity() {
         )
         window.isStatusBarContrastEnforced = false
         window.isNavigationBarContrastEnforced = false
-        // Frame 0 is dark too: the palette is applied from JS before paint,
-        // but a light default flashed white on every cold start.
-        applyAppearance(THEME_DARK)
+        // The first frame already has the colours of the page, as they were last time.
+        MesaLook.start(this)
+        MesaLook.listen(onLook)
         root = FrameLayout(this)
-        root.setBackgroundColor(CANVAS)
+        root.setBackgroundColor(MesaLook.palette(this).bg)
+        applyBars()
         setContentView(root)
 
         portBridge = PortBridge()
@@ -161,7 +161,6 @@ class MainActivity : ComponentActivity() {
             when (kind) {
                 "install_update" -> runOnUiThread { UpdateInstaller.install(this, payload) }
                 "open_url" -> runOnUiThread { openExternalUrl(payload) }
-                "set_theme" -> runOnUiThread { applyAppearance(payload) }
                 "pick_backup" -> runOnUiThread {
                     pendingExportPath = null
                     pickBackup.launch(arrayOf("application/gzip", "*/*"))
@@ -327,18 +326,25 @@ class MainActivity : ComponentActivity() {
         backCallback.isEnabled = was
     }
 
+    /** The page changed its look, or the phone has a new wallpaper. */
+    private val onLook = {
+        root.setBackgroundColor(MesaLook.palette(this).bg)
+        applyBars()
+        tellWallpaper()
+    }
+
+    private fun tellWallpaper() {
+        val (hue, colourful) = MesaLook.wallpaper ?: return
+        val call = "window.mesaScene && mesaScene.setWallpaper($hue, $colourful)"
+        webView?.evaluateJavascript(call, null)
+    }
+
     /**
-     * Flip the system bar icons without touching the transparent edge-to-edge
-     * bars: no dim, no scrim and no opaque bar background is ever added.
+     * Dark clock on a light page, light clock on a dark one and on the landscape of the
+     * home page. The bars themselves stay clear.
      */
-    private fun applyAppearance(mode: String) {
-        themeMode = mode
-        val light = when (mode) {
-            THEME_LIGHT -> true
-            THEME_SYSTEM -> (resources.configuration.uiMode and
-                Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_NO
-            else -> false
-        }
+    private fun applyBars() {
+        val light = !MesaLook.isDark(this) && !MesaLook.home
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light
@@ -347,8 +353,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Follow the system day/night switch while THEME_SYSTEM is selected.
-        if (themeMode == THEME_SYSTEM) applyAppearance(THEME_SYSTEM)
+        applyBars()
     }
 
     /** Relay one speech shim callback to Rust; never lets a dead daemon crash us. */
@@ -664,7 +669,7 @@ class MainActivity : ComponentActivity() {
 
     private fun buildWebView() {
         val view = WebView(this)
-        view.setBackgroundColor(CANVAS)
+        view.setBackgroundColor(MesaLook.palette(this).bg)
         view.overScrollMode = View.OVER_SCROLL_NEVER
         // Keep the renderer at IMPORTANT priority while backgrounded so the OS
         // does not reclaim it; a reclaimed renderer forces a full WASM reboot
@@ -680,6 +685,7 @@ class MainActivity : ComponentActivity() {
         }
         // Haptic ticks for the paper touch effect (page-side: mesaBridge.haptic).
         view.addJavascriptInterface(HapticBridge(view), "MesaHaptics")
+        view.addJavascriptInterface(MesaLook.Bridge(this), "MesaLook")
         WebView.setWebContentsDebuggingEnabled(
             (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         )
@@ -720,6 +726,7 @@ class MainActivity : ComponentActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 insets.repush()
+                tellWallpaper()
                 val ready = view ?: return
                 // about:blank (initial / teardown loads) is not the app page;
                 // attaching there would burn a client_epoch on a dead bridge.
@@ -915,6 +922,7 @@ class MainActivity : ComponentActivity() {
     )
 
     override fun onDestroy() {
+        MesaLook.forget(onLook)
         SpeechShim.destroy()
         mesaService = null
         MesaService.onKeysLoadedListener = null
@@ -937,7 +945,6 @@ class MainActivity : ComponentActivity() {
         private const val KEY_PENDING_PICK_ID = "mesa.pendingPickId"
         private const val KEY_PENDING_EXPORT_PATH = "mesa.pendingExportPath"
         private const val MAX_PICKS = 10
-        private const val CANVAS = 0xFF1E1F1D.toInt()
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_ORIGIN = "https://appassets.androidplatform.net/"
         private const val BACK_WATCHDOG_MS = 400L
@@ -947,9 +954,6 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_ASSISTANT = "mesa.openAssistant"
         private const val OPEN_ASSISTANT_TRIES = 60
         private const val OPEN_ASSISTANT_PAUSE_MS = 250L
-        private const val THEME_DARK = "dark"
-        private const val THEME_LIGHT = "light"
-        private const val THEME_SYSTEM = "system"
         // Capped exponential backoff for the daemon attach retry.
         private const val RETRY_BASE_MS = 100L
         private const val RETRY_MAX_MS = 1000L

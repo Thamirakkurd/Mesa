@@ -15,6 +15,16 @@ impl AppModel {
         self.turn_diff = Some(diff);
     }
 
+    /// Whether the Chat tab shows its home page: no message and no run yet.
+    pub fn is_home(&self) -> bool {
+        let Some(open) = self.active_session_id.as_deref() else {
+            return self.messages.is_empty();
+        };
+        self.messages.is_empty()
+            && !self.sectioned_runs.iter().any(|run| run.session_id == open)
+            && !self.table_runs.iter().any(|run| run.session_id == open)
+    }
+
     /// Sessions belonging to the active project, or general chats when none.
     pub fn visible_sessions(&self) -> Vec<SessionSummary> {
         self.sessions

@@ -14,8 +14,8 @@ import androidx.core.app.NotificationManagerCompat
 /**
  * The approval card as a notification with the same two buttons.
  *
- * Android's own settings and many banking apps hide floating windows. The card of
- * [AssistantDockOverlay] cannot be seen there, and nobody could answer it.
+ * Android's own settings and many banking apps hide floating windows. The question of
+ * the floating assistant cannot be seen there, and nobody could answer it.
  */
 object ApprovalNotice {
     /** Sent to [MesaService] by the buttons. */
@@ -39,17 +39,17 @@ object ApprovalNotice {
                 .setName("Approvals")
                 .build(),
         )
-        val approve = NotificationCompat.Action.Builder(0, "Approve", answer(ctx, id, true))
+        val approve = NotificationCompat.Action.Builder(0, "Yes", answer(ctx, id, true))
             // Nobody may approve something on a locked phone.
             .setAuthenticationRequired(true)
             .build()
         val notice: Notification = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher_mono)
-            .setContentTitle("Mesa wants to $step")
-            .setContentText(fields.getOrElse(3) { "" })
+            .setContentTitle("$step?")
+            .setContentText("Mesa Assistant waits for your yes. ${fields.getOrElse(3) { "" }}".trim())
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setTimeoutAfter((seconds.toLongOrNull() ?: 60L) * 1000L)
-            .addAction(0, "Deny", answer(ctx, id, false))
+            .addAction(0, "No", answer(ctx, id, false))
             .addAction(approve)
             .build()
         try {

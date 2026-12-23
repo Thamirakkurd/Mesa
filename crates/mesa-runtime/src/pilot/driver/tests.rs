@@ -236,6 +236,25 @@ async fn notices_wake_a_waiting_step() {
     assert!(!client.is_connected(), "a closed connection is noticed");
 }
 
+/// The floating assistant stands above an open keyboard, also while a model is thinking.
+#[tokio::test]
+async fn the_app_hears_where_the_keyboard_is() {
+    let (client, mut events) = joined(none, none).await;
+    let (heard, mut hears) = tokio::sync::mpsc::unbounded_channel();
+    client.set_host_request_sink(Some(Arc::new(move |kind: &str, payload: &str| {
+        let _ = heard.send(format!("{kind} {payload}"));
+    })));
+    events
+        .write_all(b"V 1\nK 1500\nV 2\n")
+        .await
+        .expect("write");
+    let open = hears.recv().await;
+    assert_eq!(open.as_deref(), Some("assistant_dock_keyboard 1500"));
+    drop(events);
+    let gone = hears.recv().await;
+    assert_eq!(gone.as_deref(), Some("assistant_dock_keyboard 0"));
+}
+
 /// A shell that plays the driver: it connects back as the real one would.
 #[derive(Default)]
 struct FakeLauncher {

@@ -1,9 +1,7 @@
 package com.thamir.mesa
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -148,7 +146,7 @@ object PilotOverlay {
             val manager = windowManager
                 ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
                     .also { windowManager = it }
-            if (pill == null) {
+            if (pill == null || !attached) {
                 pill = buildPill(context.applicationContext, manager)
             }
             label?.text = lastStep.ifEmpty { "Pilot: Working" }
@@ -189,34 +187,32 @@ object PilotOverlay {
         }
     }
 
+    /** Built anew each time it appears, in the colours of that moment. */
     private fun buildPill(
         context: Context,
         manager: WindowManager,
     ): LinearLayout {
         val density = context.resources.displayMetrics.density
-        val padX = (10 * density).toInt()
-        val padY = (6 * density).toInt()
+        val look = MesaLook.palette(context)
+        val edge = context.dpi(6f)
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(padX, padY, padX, padY)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 40 * density
-                setColor(Color.argb(230, 22, 24, 28))
-                setStroke((1 * density).toInt(), Color.argb(120, 255, 255, 255))
-            }
+            setPadding(context.dpi(16f), edge, edge, edge)
+            background = round(look.glass, context.dp(28f)).apply { setStroke(context.dpi(1f), look.line) }
         }
         val text = TextView(context).apply {
-            textSize = 13f
-            setTextColor(Color.WHITE)
+            typeface = MesaLook.face(context, 600)
+            textSize = 15f
+            setTextColor(look.on)
             maxLines = 1
+            maxWidth = context.dpi(180f)
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         label = text
         root.addView(text)
-        root.addView(pillButton(context, "Stop", MesaService.ACTION_PILOT_STOP))
-        root.addView(pillButton(context, "Mesa", MesaService.ACTION_PILOT_BACK))
+        root.addView(pillButton(context, look, "Mesa", "back_to_mesa"), buttonPlace(context))
+        root.addView(pillButton(context, look, "Stop", "stop"), buttonPlace(context))
 
         val layout = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -233,31 +229,20 @@ object PilotOverlay {
         return root
     }
 
-    private fun pillButton(context: Context, title: String, action: String): TextView {
-        val density = context.resources.displayMetrics.density
-        return TextView(context).apply {
-            text = title
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setPadding(
-                (10 * density).toInt(),
-                (4 * density).toInt(),
-                (10 * density).toInt(),
-                (4 * density).toInt(),
-            )
-            setOnClickListener {
-                try {
-                    val nativeAction = if (action == MesaService.ACTION_PILOT_STOP) {
-                        "stop"
-                    } else {
-                        "back_to_mesa"
-                    }
-                    MesaNative.nativePilotAction(nativeAction)
-                } catch (err: Exception) {
-                    Log.w(TAG, "pilot pill action failed: ${err.javaClass.simpleName}")
-                }
-            }
-        }
+    private fun buttonPlace(context: Context) =
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, context.dpi(44f))
+            .apply { marginStart = context.dpi(6f) }
+
+    private fun pillButton(
+        context: Context,
+        look: MesaLook.Palette,
+        title: String,
+        action: String,
+    ) = WordButton(context, strong = action == "stop").apply {
+        text = title
+        corners(context.dp(22f))
+        look(look)
+        setOnClickListener { MesaNative.nativePilotAction(action) }
     }
 
     /** Drag by the pill body; button taps keep working (children win). */

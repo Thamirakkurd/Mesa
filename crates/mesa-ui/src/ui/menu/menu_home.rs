@@ -8,6 +8,7 @@ use js_sys::Date;
 use mesa_proto::{ClientBody, SessionSummary};
 
 use crate::bridge;
+use crate::format::relative_time;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{Group, Row, RowEnd, SwitchRow};
@@ -21,8 +22,6 @@ use crate::ui::shell::overlay::Overlay;
 
 /// Chats shown under Recents before "Show more".
 const RECENT_LIMIT: usize = 8;
-const MINUTE_MS: u64 = 60_000;
-const HOUR_MS: u64 = 3_600_000;
 const DAY_MS: u64 = 86_400_000;
 
 #[component]
@@ -99,20 +98,6 @@ fn date_bucket(now_ms: u64, then_ms: u64, offset_min: i64) -> Bucket {
     }
 }
 
-/// `now`, `5m`, `3h` or `2d`: how long ago a chat was touched.
-fn relative_time(now_ms: u64, then_ms: u64) -> String {
-    let age = now_ms.saturating_sub(then_ms);
-    if age < MINUTE_MS {
-        "now".to_owned()
-    } else if age < HOUR_MS {
-        format!("{}m", age / MINUTE_MS)
-    } else if age < DAY_MS {
-        format!("{}h", age / HOUR_MS)
-    } else {
-        format!("{}d", age / DAY_MS)
-    }
-}
-
 /// One Recents row, with a group header when the date bucket changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RecentItem {
@@ -157,7 +142,7 @@ fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let version = app.read().update.current_version_name.clone();
     let version = version.split('-').next().unwrap_or("").to_owned();
     rsx! {
-        div { class: "page", style: "padding: 0;",
+        div { class: "page",
             AssistantShortcut { app, overlay }
             MenuSearch { app }
             ProjectsGroup { app, overlay }
@@ -179,16 +164,13 @@ fn AssistantShortcut(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
     } else {
         ""
     };
-    let tone = if assistant.confirm.is_some() {
-        "tone-butter"
-    } else {
-        "tone-sage"
-    };
+    let art = use_hook(|| bridge::scene_art("", "card"));
     rsx! {
         button {
-            class: "assistant-shortcut {tone} paper-press",
+            class: "assistant-shortcut",
             r#type: "button",
             onclick: move |_| overlay.set(Overlay::Assistant),
+            span { class: "shortcut-art", aria_hidden: "true", dangerous_inner_html: "{art}" }
             span { class: "assistant-shortcut-copy",
                 if !state.is_empty() {
                     span { class: "assistant-state",
@@ -199,12 +181,7 @@ fn AssistantShortcut(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
                 strong { "Mesa Assistant" }
                 span { class: "shortcut-caption", "{summary}" }
             }
-            span { class: "shortcut-art", aria_hidden: "true",
-                span { class: "shortcut-sun" }
-                span { class: "shortcut-ridge distant" }
-                span { class: "shortcut-ridge near" }
-            }
-            Icon { name: IconName::ChevronRight, size: 18 }
+            Icon { name: IconName::ChevronRight, size: 22 }
         }
     }
 }
@@ -261,6 +238,7 @@ fn ProjectList(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
             Group {
                 if "general".contains(&needle) {
                     Row {
+                        icon: IconName::Folder,
                         label: "General".to_owned(),
                         sub: "Start a chat without a project".to_owned(),
                         end: if model.active_project_id.is_none() { RowEnd::Check } else { RowEnd::None },
@@ -270,6 +248,7 @@ fn ProjectList(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                 for project in projects {
                     div { key: "{project.id}", class: "menu-action-row",
                         Row {
+                            icon: IconName::Folder,
                             label: project.name.clone(),
                             sub: project.default_branch.clone(),
                             end: if model.active_project_id.as_ref() == Some(&project.id) {
@@ -325,11 +304,10 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
             name: "General".to_owned(),
             branch: String::new(),
             active: general_active,
-            tone: 0,
             on_open: move |_| open_project(app, nav, ""),
             on_long: move |_| {},
         }
-        for (index, (id, name, branch)) in projects.into_iter().enumerate() {
+        for (id, name, branch) in projects {
             {
                 let is_active = active_project.as_deref() == Some(id.as_str());
                 let open_id = id.clone();
@@ -340,7 +318,6 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
                         name,
                         branch,
                         active: is_active,
-                        tone: index + 1,
                         on_open: move |_| open_project(app, nav, &open_id),
                         on_long: move |_| {
                             let mut action = nav.action;
@@ -357,6 +334,7 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
             class: "project-card project-new",
             r#type: "button",
             onclick: move |_| overlay.set(Overlay::NewProject),
+            Icon { name: IconName::Plus, size: 26 }
             span { "New project" }
         }
         }
@@ -377,25 +355,18 @@ fn open_project(app: Signal<AppModel>, nav: Nav, project_id: &str) {
     nav.select(app, View::Chat);
 }
 
-/// Card colour class for the nth project: sage, clay, sand, repeating.
-fn project_tone(index: usize) -> &'static str {
-    ["tone-sage", "tone-clay", "tone-sand"][index % 3]
-}
-
-/// One project as a colour card with its own pattern, branch tag and Open.
+/// One project as a card with its own small landscape, branch tag and Open.
 #[component]
 pub(crate) fn ProjectCard(
     name: String,
     branch: String,
     active: bool,
-    tone: usize,
     on_open: EventHandler<()>,
     on_long: EventHandler<()>,
 ) -> Element {
-    let class = format!("project-card {}", project_tone(tone));
     rsx! {
         Press {
-            class,
+            class: "project-card".to_owned(),
             label: name.clone(),
             on_tap: on_open,
             on_long,
@@ -430,6 +401,7 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
             model.is_generating(),
         )
     };
+    let elsewhere = app.read().sessions.len() > sessions.len();
     let total = sessions.len();
     let limit = if show_all() { usize::MAX } else { RECENT_LIMIT };
     let (now, offset) = clock();
@@ -442,7 +414,13 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
             }
         }
         if items.is_empty() {
-            p { class: "empty-note", "No chats yet." }
+            p { class: "empty-note",
+                if elsewhere {
+                    "No chats in this project yet. Open another project to see its chats."
+                } else {
+                    "No chats yet."
+                }
+            }
         }
         div { class: "kit-group recents-paper",
         for item in items {
@@ -458,6 +436,7 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
                         }
                         div { class: "menu-action-row",
                             ListRow {
+                                icon: IconName::Chat,
                                 title: session.title.clone(),
                                 sub: item.when.clone(),
                                 trailing: String::new(),
@@ -515,12 +494,14 @@ fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
             div { class: "section-label", "Extend Mesa" }
             Group {
                 Row {
+                    icon: IconName::Sparkle,
                     label: "Skills Hub".to_owned(),
                     value: format!("{skills} active"),
                     end: RowEnd::Chevron,
                     on_tap: move |_| overlay.set(Overlay::Skills),
                 }
                 Row {
+                    icon: IconName::Layers,
                     label: "MCP servers".to_owned(),
                     value: format!("{mcp} active"),
                     end: RowEnd::Chevron,
@@ -530,12 +511,14 @@ fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
             div { class: "section-label", "Development" }
             Group {
                 Row {
+                    icon: IconName::Terminal,
                     label: "Developer tools".to_owned(),
                     value: format!("{installed} / {total} installed"),
                     end: RowEnd::Chevron,
                     on_tap: move |_| overlay.set(Overlay::DevTools),
                 }
                 Row {
+                    icon: IconName::GitMerge,
                     label: "CI Watcher".to_owned(),
                     sub: if watching { "Watching GitHub Actions".to_owned() } else { "Track a repository’s builds".to_owned() },
                     end: RowEnd::Chevron,
@@ -545,6 +528,7 @@ fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
             div { class: "section-label", "Data" }
             Group {
                 Row {
+                    icon: IconName::Download,
                     label: "Backup & Restore".to_owned(),
                     sub: "Export or restore a local archive".to_owned(),
                     end: RowEnd::Chevron,
@@ -557,15 +541,6 @@ fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
 
 /// localStorage key for the developer switch at the end of Settings.
 const DEV_PREF: &str = "mesa.developer";
-
-/// A small strip of colour distinguishes the Settings categories.
-const SETTINGS_TONES: [&str; 5] = [
-    "tone-sage",
-    "tone-butter",
-    "tone-sky",
-    "tone-clay",
-    "tone-lilac",
-];
 
 /// Settings list: one row per page, then the developer switch; Diagnostics
 /// shows only while that switch is on.
@@ -581,8 +556,7 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                 .into_iter()
                 .filter(|_| !needle.is_empty()),
         )
-        .enumerate()
-        .filter(|(_, page)| page.matches(&needle))
+        .filter(|page| page.matches(&needle))
         .collect();
     let show_dev = "developer diagnostics device tests".contains(&needle);
     let mut developer = use_signal(|| bridge::pref(DEV_PREF).as_deref() == Some("1"));
@@ -600,14 +574,14 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                 p { class: "empty-note", role: "status", "No matching settings." }
             }
             Group { class: "settings-index".to_owned(),
-                for (index, page) in pages {
-                    div { key: "{page.title()}", class: "setting-entry {SETTINGS_TONES[index % SETTINGS_TONES.len()]}",
-                        Row {
-                            label: page.title().to_owned(),
-                            sub: page.hint().to_owned(),
-                            end: RowEnd::Chevron,
-                            on_tap: move |_| nav.push(MenuRoute::Page(page)),
-                        }
+                for page in pages {
+                    Row {
+                        key: "{page.title()}",
+                        icon: page.icon(),
+                        label: page.title().to_owned(),
+                        sub: page.hint().to_owned(),
+                        end: RowEnd::Chevron,
+                        on_tap: move |_| nav.push(MenuRoute::Page(page)),
                     }
                 }
             }
@@ -626,7 +600,8 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                     }
                     if developer() {
                         Row {
-                            label: "Diagnostics".to_owned(),
+                    icon: IconName::Chart,
+                    label: "Diagnostics".to_owned(),
                             end: RowEnd::Chevron,
                             on_tap: move |_| overlay.set(Overlay::Diagnostics),
                         }
@@ -736,7 +711,9 @@ fn MenuSearch(mut app: Signal<AppModel>) -> Element {
 mod tests {
     use mesa_proto::{SessionSummary, ThinkingLevel};
 
-    use super::{date_bucket, recent_items, relative_time, Bucket, DAY_MS, HOUR_MS};
+    use super::{date_bucket, recent_items, Bucket, DAY_MS};
+
+    const HOUR_MS: u64 = 3_600_000;
 
     fn session(id: &str, updated_at_ms: u64) -> SessionSummary {
         SessionSummary {
@@ -769,14 +746,6 @@ mod tests {
         let then = 40 * DAY_MS - HOUR_MS / 2;
         assert_eq!(date_bucket(now, then, 0), Bucket::Yesterday);
         assert_eq!(date_bucket(now, then, -180), Bucket::Today);
-    }
-
-    #[test]
-    fn relative_time_picks_the_largest_unit() {
-        assert_eq!(relative_time(1_000_000, 1_000_000), "now");
-        assert_eq!(relative_time(10 * 60_000, 5 * 60_000), "5m");
-        assert_eq!(relative_time(5 * HOUR_MS, 2 * HOUR_MS), "3h");
-        assert_eq!(relative_time(5 * DAY_MS, 2 * DAY_MS), "3d");
     }
 
     #[test]

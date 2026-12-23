@@ -8,9 +8,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const bridge = fs.readFileSync(path.join(__dirname, '../../static/mesa-bridge.js'), 'utf8');
-const start = bridge.indexOf('(function tabSwipe()');
-const end = bridge.indexOf('}());', start);
+const script = fs.readFileSync(path.join(__dirname, '../../static/mesa-motion.js'), 'utf8');
+const start = script.indexOf('(function tabSwipe()');
+const end = script.indexOf('}());', start);
 assert.ok(start >= 0 && end > start);
 
 function setup({ motion = 'full', accepted = true, overlay = false, blocked = false } = {}) {
@@ -38,7 +38,7 @@ function setup({ motion = 'full', accepted = true, overlay = false, blocked = fa
     innerWidth: 360,
     onMesaSwipe(step) { requests.push(step); return accepted; }
   };
-  vm.runInNewContext(bridge.slice(start, end + 5), { document, window });
+  vm.runInNewContext(script.slice(start, end + 5), { document, window });
 
   function touch(name, x, y = 120, timeStamp = 0) {
     handlers[name]({ target: pane, touches: [{ clientX: x, clientY: y }], timeStamp });
@@ -50,7 +50,7 @@ function setup({ motion = 'full', accepted = true, overlay = false, blocked = fa
     requests,
     move(x, y) { touch('touchmove', x, y, 80); },
     release(name = 'touchend') { touch(name, 0, 0, 150); },
-    reenter() { handlers.animationstart({ target: pane, animationName: 'paper-tab-left' }); }
+    reenter() { handlers.animationstart({ target: pane, animationName: 'tab-out' }); }
   };
 }
 

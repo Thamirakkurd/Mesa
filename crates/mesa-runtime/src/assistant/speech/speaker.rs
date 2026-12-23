@@ -219,6 +219,9 @@ impl Gate {
     }
 }
 
+/// Shown while a sentence may be read aloud.
+pub const LISTENING: &str = "Listening… Read it now.";
+
 /// The owner is reading sentences aloud.
 #[derive(Default)]
 pub struct Lessons {
@@ -258,7 +261,7 @@ impl Lessons {
             return false;
         }
         self.learned.push(sample.voice);
-        "Listening…".clone_into(&mut self.note);
+        LISTENING.clone_into(&mut self.note);
         if self.learned.len() < LESSONS.len() {
             return false;
         }

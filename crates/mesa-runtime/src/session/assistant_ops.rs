@@ -417,6 +417,7 @@ impl AssistantActor {
             "mic": self.mic,
             "error": self.status.error,
             "last_result": self.last_result,
+            "only_my_voice": self.settings.only_my_voice,
         })
         .to_string()
     }

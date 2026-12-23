@@ -306,7 +306,9 @@ class MesaService : Service() {
             // so these come from the same channel the overlays use.
             "assistant_dock_show" -> AssistantDockOverlay.get(this).show()
             "assistant_dock_hide" -> AssistantDockOverlay.get(this).hide()
-            "assistant_dock_aside" -> AssistantDockOverlay.get(this).moveAside()
+            "assistant_dock_aside" -> AssistantDockOverlay.get(this).moveAside(payload)
+            "assistant_dock_keyboard" -> AssistantDockOverlay.get(this).setKeyboard(payload.toIntOrNull() ?: 0)
+            "assistant_say" -> AssistantDockOverlay.get(this).say(payload)
             "assistant_dock_sheet" -> AssistantDockOverlay.get(this).setSheetOpen(payload == "1")
             "assistant_confirm" -> {
                 val dock = AssistantDockOverlay.get(this)
@@ -315,41 +317,7 @@ class MesaService : Service() {
                 sink?.onHostRequest(kind, payload)
             }
             "assistant_status" -> {
-                if (payload.trimStart().startsWith("{")) {
-                    try {
-                        val json = org.json.JSONObject(payload)
-                        val label = json.optString("label", "Idle")
-                        val modeLabel = json.optString("mode", "Guide")
-                        val running = json.optBoolean("running", false)
-                        val mic = json.optBoolean("mic", false)
-                        val wasAssistantRunning = assistantRunning
-                        assistantRunning = running
-                        if (wasAssistantRunning && !running) {
-                            stopIfTaskRemovedAndIdle()
-                        }
-                        val dock = AssistantDockOverlay.get(this)
-                        dock.setMic(mic)
-                        dock.updateStatus(label, modeLabel, running)
-                    } catch (_: Exception) {
-                        val parts = payload.split('\t')
-                        val running = parts.getOrNull(2) == "1"
-                        assistantRunning = running
-                        AssistantDockOverlay.get(this).updateStatus(
-                            parts.getOrNull(0).orEmpty(),
-                            parts.getOrNull(1).orEmpty().ifEmpty { "Guide" },
-                            running,
-                        )
-                    }
-                } else {
-                    val parts = payload.split('\t')
-                    val running = parts.getOrNull(2) == "1"
-                    assistantRunning = running
-                    AssistantDockOverlay.get(this).updateStatus(
-                        parts.getOrNull(0).orEmpty(),
-                        parts.getOrNull(1).orEmpty().ifEmpty { "Guide" },
-                        running,
-                    )
-                }
+                onAssistantStatus(payload)
                 sink?.onHostRequest(kind, payload)
             }
             // Full Device Self-Test Keystore probe: handled here (like
@@ -358,6 +326,30 @@ class MesaService : Service() {
             "selftest_keystore" -> runKeystoreSelfTest()
             else -> sink?.onHostRequest(kind, payload)
         }
+    }
+
+    private fun onAssistantStatus(payload: String) {
+        val json = try {
+            org.json.JSONObject(payload)
+        } catch (err: org.json.JSONException) {
+            Log.w(TAG, "assistant status is no JSON: ${err.message}")
+            return
+        }
+        val running = json.optBoolean("running", false)
+        val wasRunning = assistantRunning
+        assistantRunning = running
+        if (wasRunning && !running) stopIfTaskRemovedAndIdle()
+        AssistantDockOverlay.get(this).updateStatus(
+            AssistantDockOverlay.Status(
+                label = json.optString("label", "Idle"),
+                mode = json.optString("mode", "Guide"),
+                running = running,
+                mic = json.optBoolean("mic", false),
+                ownVoice = json.optBoolean("only_my_voice", false),
+                planner = json.optString("backend") == "Planner",
+                error = json.optString("error"),
+            ),
+        )
     }
 
     /** Run the Keystore sentinel probe off the native callback thread. */

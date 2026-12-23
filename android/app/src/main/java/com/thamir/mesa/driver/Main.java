@@ -325,8 +325,14 @@ public final class Main {
     private void announce(Socket socket) throws Exception {
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         long sent = 0;
+        int keyboard = 0;
         while (true) {
             long current = screen.waitForChange(sent, 10_000);
+            int edge = screen.keyboard();
+            if (edge != keyboard) {
+                keyboard = edge;
+                writeLine(out, "K " + edge);
+            }
             // Also written on a timeout, so a dead connection is noticed.
             writeLine(out, "V " + current);
             sent = current;

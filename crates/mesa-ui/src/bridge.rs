@@ -16,6 +16,20 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(js_namespace = mesaScene, js_name = art)]
+    fn js_scene_art(name: &str, view: &str) -> String;
+    #[wasm_bindgen(js_namespace = mesaScene, js_name = tint)]
+    fn js_scene_tint(name: &str) -> String;
+    #[wasm_bindgen(js_namespace = mesaScene, js_name = nearest)]
+    fn js_scene_nearest() -> String;
+    #[wasm_bindgen(js_namespace = mesaScene, js_name = choice)]
+    fn js_scene_choice() -> String;
+    #[wasm_bindgen(js_namespace = mesaScene, js_name = setScene)]
+    fn js_set_scene(name: &str);
+    #[wasm_bindgen(js_namespace = mesaScene, js_name = blur)]
+    fn js_blur() -> bool;
+    #[wasm_bindgen(js_namespace = mesaScene, js_name = setBlur)]
+    fn js_set_blur(on: bool);
     #[wasm_bindgen(js_namespace = mesaBridge)]
     fn send(bytes: &[u8]);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = onControl)]
@@ -307,7 +321,41 @@ pub fn apply_appearance(mode: AppearanceMode) {
     js_set_appearance(mode.as_str());
 }
 
-/// Turn Mesa's own paper motion off (`reduced`) or on (`full`); remembered by
+/// The drawing of a landscape as SVG markup, `""` for the one in use. `view` cuts out a part
+/// of its 400 by 860 units. The markup is made of fixed shapes; no user text is in it.
+pub fn scene_art(name: &str, view: &str) -> String {
+    js_scene_art(name, view)
+}
+
+/// The colours of one landscape as an inline style.
+pub fn scene_tint(name: &str) -> String {
+    js_scene_tint(name)
+}
+
+/// The landscape that fits the phone's wallpaper best.
+pub fn scene_nearest() -> String {
+    js_scene_nearest()
+}
+
+/// The chosen landscape, or `wallpaper` when Mesa follows the phone.
+pub fn scene_choice() -> String {
+    js_scene_choice()
+}
+
+pub fn set_scene(name: &str) {
+    js_set_scene(name);
+}
+
+/// Whether panels blur what is behind them.
+pub fn blur() -> bool {
+    js_blur()
+}
+
+pub fn set_blur(on: bool) {
+    js_set_blur(on);
+}
+
+/// Turn Mesa's own movement off (`reduced`) or on (`full`); remembered by
 /// the JS bridge and applied before first paint on the next launch.
 pub fn set_motion(reduced: bool) {
     js_set_motion(if reduced { "reduced" } else { "full" });

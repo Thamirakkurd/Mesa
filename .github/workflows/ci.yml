@@ -74,7 +74,7 @@ jobs:
       - name: JavaScript syntax and clipboard bridge tests
         shell: bash
         run: |
-          for file in crates/mesa-ui/static/mesa-bridge.js crates/mesa-ui/tests/js/*.js; do
+          for file in crates/mesa-ui/static/mesa-*.js crates/mesa-ui/tests/js/*.js; do
             node --check "$file"
             echo "ok   $file"
           done

@@ -70,11 +70,10 @@ pub enum AppearanceMode {
 }
 
 impl AppearanceMode {
-    /// Every mode in selector order (Light, the Paper theme, is the default).
+    /// Every mode in selector order (Light is the default).
     pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::System];
 
-    /// Stable lowercase value persisted in SQLite, localStorage and the
-    /// `set_theme` host request.
+    /// Stable lowercase value persisted in SQLite and localStorage.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dark => "dark",
@@ -96,8 +95,8 @@ impl AppearanceMode {
     /// Compact label used by the three-segment Settings control.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Dark => "Ink",
-            Self::Light => "Paper",
+            Self::Dark => "Dark",
+            Self::Light => "Light",
             Self::System => "System",
         }
     }
