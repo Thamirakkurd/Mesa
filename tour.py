@@ -5,8 +5,8 @@ if not any("Translate" in x[0] for x in where()): sh("input keyevent 219"); time
 f = film("translate", 24); time.sleep(1)
 press("Translate", 1.5); keep("05_languages"); press("Français", 0.7); keep("06_first"); time.sleep(3); keep("07_french")
 if V == "role": print("CARD", where()); press("Yes", 3.5); keep("07b_after_yes")
-sh("input swipe 540 1700 540 1000 350"); time.sleep(0.15); keep("08_moving"); time.sleep(1.6); keep("09_scrolled"); time.sleep(1); keep("09b_small")
-sh("input swipe 540 1700 540 900 350"); time.sleep(1.8); keep("10_scrolled_more"); f.wait(); adb("pull", "/sdcard/translate.mp4", "translate.mp4")
+sh("input swipe 540 1700 540 1000 350"); time.sleep(0.15); keep("08_moving"); time.sleep(2.6); keep("09_scrolled")
+sh("input swipe 540 1700 540 900 350"); time.sleep(2.8); keep("10_scrolled_more"); f.wait(); adb("pull", "/sdcard/translate.mp4", "translate.mp4")
 sh("input swipe 540 700 540 2100 250"); time.sleep(1.8); keep("11_back_up")
 print("BUTTONS", where()); press("Mesa Assistant.", 1.2); keep("12_pill_again"); press("Original", 1.0); keep("13_original"); press("French", 1.0); keep("14_french_again")
 say("select text"); time.sleep(2.2); keep("15_select"); sh("input tap 500 1330"); time.sleep(1.2); keep("16_marked"); print("BUTTONS", where())
@@ -22,5 +22,11 @@ press("To French", 1.2); keep("30_languages_again"); press("کوردی", 5); kee
 say("show the original"); time.sleep(1)
 sh("am start -W -a android.intent.action.VIEW -t vnd.android.cursor.dir/contact"); time.sleep(4); sh("input keyevent 219"); time.sleep(1.5); press("Translate", 4); keep("28_contacts")
 say("show the original"); time.sleep(1); sh("cmd uimode night no"); sh("input keyevent 3"); time.sleep(2); keep("32_home")
+# Going to another app and back.
+sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:9100/news com.android.chrome"); time.sleep(4); say("translate this to French"); time.sleep(5); keep("40_before"); sh("input keyevent 3"); time.sleep(3); keep("41_home"); sh("am start -W -n com.android.chrome/com.google.android.apps.chrome.Main"); time.sleep(4); keep("42_back"); say("stop translating"); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
+print("READS"); log(r"lens: ", 60, 160)
 # Not running at all: the power button has to start everything.
 sh(f"am force-stop {P}"); time.sleep(4); print("ROLE AFTER STOP", sh("cmd role get-role-holders android.app.role.ASSISTANT"), "pid", sh(f"pidof {P}")); f = film("cold", 14); time.sleep(1.2); sh("input keyevent 219"); time.sleep(1); keep("33_cold_1s"); time.sleep(2); keep("34_cold_3s"); time.sleep(4); keep("35_cold_7s"); f.wait(); adb("pull", "/sdcard/cold.mp4", "cold.mp4")
+
+sh(f"am force-stop {P}"); time.sleep(5); print("POWER", sh("settings put global power_button_long_press 5; settings get global power_button_long_press")); sh("input keyevent --longpress 26"); time.sleep(9); keep("36_power")
+print("READS"); log(r"lens: ", 60, 160)
