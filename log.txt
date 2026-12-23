@@ -1,0 +1,24 @@
+Performing Streamed Install
+Success
+
+KEPT 00_home
+wallpaper   isColorExtracted=false
+  isColorExtracted=false
+
+KEPT 01_start0
+KEPT 01_start1
+KEPT 01_start2
+KEPT 01_start3
+KEPT 01_start4
+UI: Mesa | New chat | New chat | Hello, night owl | General | Add an API key | Scroll to latest | Ask Mesa | Add attachment | claude-sonnet-5-5 | Voice input | Chat | Files | Terminal | Menu
+KEPT 02_first
+KEPT 03_files
+KEPT 05_menu
+!! no picture 06_assistant b'' List of devices attached emulator-5554	offline 
+!! no picture 06_assistant b'' List of devices attached 
+!! no picture 06_assistant b'' List of devices attached 
+!! no picture 06_assistant b'' List of devices attached 
+!! no picture 06_assistant b'' List of devices attached 
+!! no picture 06_assistant b'' List of devices attached 
+UI: 
+!! the emulator is gone at 07_back
