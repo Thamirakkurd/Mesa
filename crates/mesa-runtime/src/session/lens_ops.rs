@@ -150,7 +150,10 @@ impl super::Session {
                     rest.split(',').filter_map(Language::of_phone).collect();
             }
             _ if !self.assistant.is_running() => {}
-            "translate" => self.grant(Wish::Translate(None), false).await,
+            "translate" => {
+                self.assistant.words.turning = None;
+                self.grant(Wish::Translate(None), false).await;
+            }
             "to" => {
                 if let Some(language) = Language::by_id(rest) {
                     self.grant(Wish::Translate(Some(language)), false).await;
@@ -169,12 +172,6 @@ impl super::Session {
                 self.assistant.words.turning = Some(rest.to_owned());
                 self.grant(Wish::Translate(None), false).await;
             }
-            "ask" => {
-                if !rest.trim().is_empty() {
-                    let question = rest.trim();
-                    self.ask_about_words(question, question).await;
-                }
-            }
             _ => log::debug!("unknown action for the words on the screen: {name}"),
         }
     }
@@ -185,6 +182,7 @@ impl super::Session {
             return false;
         }
         if let Some(wish) = lens::wish(text) {
+            self.assistant.words.turning = None;
             self.emit_assistant_transcript("user", text.to_owned(), true)
                 .await;
             self.grant(wish, true).await;

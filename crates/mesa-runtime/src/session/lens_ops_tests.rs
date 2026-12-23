@@ -179,3 +179,16 @@ async fn the_power_button_needs_a_page_when_something_is_missing() {
     assert_eq!(page.len(), 1);
     assert!(!page[0].is_empty(), "it says why");
 }
+
+#[tokio::test]
+async fn an_answer_waits_for_its_language_but_not_for_ever() {
+    let (mut session, transport, _dir) = rig();
+    session.on_lens_action("turn\tIt opens on Saturday.").await;
+    assert_eq!(told(&transport, "assistant_chips").len(), 1);
+    assert!(session.assistant.words.turning.is_some());
+    // The user wants something else: the page, not the old answer.
+    assert!(session.is_about_words("translate this to French").await);
+    let card = news(&mut session).try_recv();
+    assert!(card.is_ok(), "asks whether the page may be sent");
+    assert!(session.assistant.words.turning.is_none());
+}
