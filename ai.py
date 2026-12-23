@@ -29,6 +29,12 @@ def work(d):
     if k<total-3 and k<3: return ('' if k else 'The test passes.'),[plan(3+k,3+k),('run_command',{'command':'sleep 3; echo ok'})]
     return 'All done. The test passes, and the error text is shorter.',[]
 
+def recolour(d):
+    """The change that Draft UI is tested with."""
+    ms=d['messages']; start=max(i for i,m in enumerate(ms) if m['role']=='user' and 'orange' in str(m['content']))
+    if any(m['role']=='tool' for m in ms[start+1:]): return 'The chosen tab is orange now, and the card says “Your assistant”.',[]
+    return '',[('edit_file',{'path':'crates/mesa-ui/styles/30-shell.css','old_string':'.tab.on {','new_string':'.tab.on {\n  background: #e8742b !important;'}),('edit_file',{'path':'crates/mesa-ui/src/ui/menu/menu_home.rs','old_string':'strong { "Mesa Assistant" }','new_string':'strong { "Your assistant" }'})]
+
 class H(BaseHTTPRequestHandler):
     def log_message(s,*a):pass
     def do_GET(s):
@@ -39,8 +45,9 @@ class H(BaseHTTPRequestHandler):
         a=L['two'] if 'Change the live block' in last else L['one'] if 'button' in last.lower() else ANS['login'] if 'login' in last.lower() else ANS['']
         if 'fail' in last.lower() and 'break' in last.lower(): s.send_response(500);s.end_headers();s.wfile.write(b'{"error":{"message":"The model is overloaded. Try again later."}}');return
         s.send_response(200);s.send_header('Content-Type','text/event-stream');s.end_headers()
-        if d.get('tools') and any(m['role']=='user' and 'Fix the login test' in str(m['content']) for m in d['messages']):
-            text,calls=work(d); time.sleep(6)
+        turn=recolour if 'orange' in last else work
+        if d.get('tools') and ('orange' in last or any(m['role']=='user' and 'Fix the login test' in str(m['content']) for m in d['messages'])):
+            text,calls=turn(d)
             def ev(x):s.wfile.write(('data: '+json.dumps(x)+'\n\n').encode());s.wfile.flush()
             for w in re.findall(r'\S+\s*|\s+',text): ev({"choices":[{"delta":{"content":w},"index":0}]});time.sleep(.03)
             for i,(n,a) in enumerate(calls): ev({"choices":[{"delta":{"tool_calls":[{"index":i,"id":f"c{time.time_ns()}{i}","type":"function","function":{"name":n,"arguments":json.dumps(a,ensure_ascii=False)}}]},"index":0}]})
