@@ -189,7 +189,6 @@
 
 .msg-assistant {
   min-width: 0;
-  padding: 0 6px;
 }
 
 .msg-actions {
@@ -210,6 +209,7 @@
   font: 400 13px/1.3 var(--sans);
   font-variant-numeric: tabular-nums;
   text-align: right;
+  white-space: pre-line;
 }
 
 .copy-btn.pill-btn {
@@ -270,6 +270,40 @@
 }
 
 /* ---- answers ---- */
+
+/* What is said between two groups of steps is one bubble. */
+.said {
+  display: flow-root;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 6px;
+  padding: 14px 18px;
+  border-radius: 26px 26px 26px 8px;
+  background: var(--said);
+}
+
+.said > :first-child > :first-child {
+  margin-top: 0;
+}
+
+.said > :last-child > :last-child {
+  margin-bottom: 0;
+}
+
+.said :is(.code-block, .tail-fence, .table-wrap, pre) {
+  margin-inline: -6px;
+}
+
+.said :is(.code-block, .tail-fence),
+.said > div > pre {
+  border-radius: 14px;
+  background: color-mix(in oklch, var(--on) 5%, transparent);
+}
+
+.said .code-block pre {
+  margin-inline: 0;
+}
+
 .md {
   overflow-wrap: anywhere;
 }
@@ -283,18 +317,23 @@
 }
 
 .md :is(h1, h2, h3, h4) {
-  margin: 22px 0 8px;
-  font: var(--t-head);
-  letter-spacing: -0.015em;
+  margin: 20px 0 8px;
+  font: 800 20px/1.25 var(--sans);
+  letter-spacing: -0.01em;
 }
 
 .md :is(h3, h4) {
-  font: 800 19px/1.25 var(--sans);
+  font: 750 17.5px/1.3 var(--sans);
 }
 
 .md :is(ul, ol) {
   margin: 0 0 12px;
-  padding-inline-start: 1.5em;
+  padding-inline-start: 1.3em;
+}
+
+.md li > :is(ul, ol) {
+  margin: 4px 0;
+  padding-inline-start: 1.1em;
 }
 
 .md li {
@@ -309,7 +348,9 @@
 
 .md a {
   color: var(--p);
-  font-weight: 600;
+  font-weight: 500;
+  text-decoration-color: color-mix(in oklch, currentcolor 40%, transparent);
+  text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 
@@ -338,18 +379,20 @@
 }
 
 .md :not(pre) > code {
-  padding: 2px 7px;
-  border-radius: 8px;
-  background: var(--s2);
-  font: 500 0.88em var(--mono);
+  padding: 1px 4px;
+  border-radius: 6px;
+  background: color-mix(in oklch, var(--on) 8%, transparent);
+  font: 450 0.875em var(--mono);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .table-wrap {
   margin: 0 0 14px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  border-radius: 20px;
-  background: var(--s1);
+  border-radius: 14px;
+  background: color-mix(in oklch, var(--on) 5%, transparent);
   scrollbar-width: none;
 }
 
@@ -448,11 +491,9 @@
   tab-size: 4;
 }
 
-.md > div > pre {
+.said > div > pre {
   margin-bottom: 14px;
-  padding: 16px 18px;
-  border-radius: 22px;
-  background: var(--s1);
+  padding: 14px 16px;
 }
 
 .tok-kw,
@@ -473,11 +514,18 @@
 }
 
 /* ---- steps ---- */
+
+/* Quiet, so that the eye goes from one bubble to the next. */
 .step-line {
-  min-height: 52px;
-  margin: 0 0 14px;
-  padding: 6px 16px 6px 8px;
-  border-radius: 26px;
+  gap: 10px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 44px;
+  margin: 0 0 6px;
+  padding: 0 14px 0 12px;
+  border-radius: 22px;
+  background: none;
+  color: var(--soft);
 }
 
 .step-line + .step-line {
@@ -488,43 +536,43 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 38px;
-  height: 38px;
-  border-radius: 19px;
-  background: var(--tc);
-  color: var(--on-tc);
+  width: 18px;
+  height: 18px;
 }
 
-.step-line.live .step-glyph {
-  background: var(--p);
-  color: var(--on-p);
+.step-line.live {
+  color: var(--on);
 }
 
-.step-line.failed .step-glyph,
+.step-line.failed .step-glyph {
+  color: var(--bad);
+}
+
 .tl-step.failed .tl-node {
   background: var(--bad-c);
   color: var(--on-bad-c);
 }
 
 .step-text {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
-  font: 600 15px/1.3 var(--sans);
+  font: 450 15px/1.3 var(--sans);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .step-line > .icon {
-  color: var(--soft);
+  flex: none;
+  margin-left: -4px;
+  color: var(--faint);
 }
 
 .step-line.live::after {
   content: "";
   position: absolute;
-  right: 44px;
-  bottom: 3px;
-  left: 60px;
+  right: 40px;
+  bottom: 5px;
+  left: 40px;
   height: 6px;
   border-radius: 3px;
   background: linear-gradient(90deg, transparent, var(--p), transparent) 0 0 / 40% 100% no-repeat;

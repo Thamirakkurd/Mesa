@@ -7,8 +7,8 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, ToolCallDelta,
-    TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
+    auth_required_harness, ClientBody, HarnessId, HarnessOp, MessageRole, MessageStatus,
+    ToolCallDelta, TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
 use crate::bridge;
@@ -80,7 +80,12 @@ pub fn MessageRow(
             revert_id: row.message_id,
         });
     let footer = if app.read().usage_footer_enabled && !is_user {
-        crate::model::usage_footer_text(&view.msg)
+        let app = app.read();
+        // The plan is as it is now, so it stands below the newest answer only.
+        let claude = HarnessId::parse(&app.selection.provider_id) == Some(HarnessId::Claude);
+        let info = app.harnesses.get(&HarnessId::Claude);
+        let plan = info.filter(|_| is_last && claude).map(|cli| &cli.plan);
+        crate::model::usage_footer_text(&view.msg, plan, js_sys::Date::now() as u64)
     } else {
         None
     };
@@ -414,21 +419,43 @@ fn GroupLine(message_id: String, overlay: Signal<Overlay>, calls: Vec<ToolCallDe
     }
 }
 
-/// One completed Markdown block plus the step line anchored to it. A
-/// component so the parent loop can key each iteration by the block's
-/// stable id (`key` is only allowed on the first node of an rsx block).
-#[component]
-fn CompletedBlock(
-    block: Block,
-    message_id: String,
-    overlay: Signal<Overlay>,
-    calls: Vec<ToolCallDelta>,
-) -> Element {
-    rsx! {
-        if !calls.is_empty() {
-            GroupLine { message_id, overlay, calls }
+/// What was said between two groups of steps, below the group before it.
+#[derive(Clone, PartialEq, Default)]
+struct Said {
+    after: Vec<ToolCallDelta>,
+    blocks: Vec<Block>,
+}
+
+/// The finished blocks as bubbles: a new one begins below each group of steps.
+fn bubbles(blocks: &[Block], buckets: &[Vec<ToolCallDelta>]) -> Vec<Said> {
+    let mut said: Vec<Said> = Vec::new();
+    for (block, calls) in blocks.iter().zip(buckets) {
+        if said.is_empty() || !calls.is_empty() {
+            said.push(Said {
+                after: calls.clone(),
+                blocks: Vec::new(),
+            });
         }
-        div { dangerous_inner_html: "{block.html}" }
+        if let Some(last) = said.last_mut() {
+            last.blocks.push(block.clone());
+        }
+    }
+    said
+}
+
+/// One bubble below its group of steps. `tail` is the text that is still coming.
+#[component]
+fn Bubble(message_id: String, overlay: Signal<Overlay>, said: Said, children: Element) -> Element {
+    rsx! {
+        if !said.after.is_empty() {
+            GroupLine { message_id, overlay, calls: said.after }
+        }
+        div { class: "said",
+            for block in said.blocks {
+                div { key: "{block.id}", dangerous_inner_html: "{block.html}" }
+            }
+            {children}
+        }
     }
 }
 
@@ -459,24 +486,30 @@ fn AssistantBody(
     let thinking =
         !msg.thinking_steps.is_empty() || !visible_thinking_text(&msg.thinking).is_empty();
     let tail = streaming.then(|| view.doc.tail_view());
+    let tail = tail.filter(|tail| !tail.prose_html.is_empty() || tail.open_fence.is_some());
     let buckets = tool_pill_buckets(&view);
+    let said = bubbles(&view.doc.completed, &buckets);
     let message_id = msg.id.clone();
     let activity = live_activity(&msg.thinking, &msg.tool_trace);
     let last_calls = buckets.last().cloned().unwrap_or_default();
     let show_live = streaming && !activity.is_empty();
+    let waiting = streaming && empty && !show_live;
+    // Text that is coming goes on in the last bubble, unless steps came in between.
+    let goes_on = !show_live && last_calls.is_empty() && !said.is_empty();
+    let ends_with = if goes_on { said.len() - 1 } else { usize::MAX };
     let mut pinned = use_signal(|| false);
     let has_text = !msg.content.trim().is_empty();
     let extras = !streaming && !empty && (is_last || pinned());
     let press_source = CopySource::Message(msg.id.clone());
     rsx! {
         div { class: "msg-assistant",
-            if thinking {
+            if thinking || waiting {
                 StepLine {
                     message_id: message_id.clone(),
                     overlay,
-                    text: if streaming && empty && !show_live { "Thinking…".to_owned() } else { "Thought".to_owned() },
+                    text: if waiting { "Thinking…".to_owned() } else { "Thought".to_owned() },
                     icon: IconName::Sparkle,
-                    live: streaming && empty && !show_live,
+                    live: waiting,
                     failed: false,
                 }
             }
@@ -488,13 +521,15 @@ fn AssistantBody(
                     event.prevent_default();
                     open_source_select(app, stream, &press_source, "message");
                 },
-                for (index, block) in view.doc.completed.iter().enumerate() {
-                    CompletedBlock {
-                        key: "{block.id}",
-                        block: block.clone(),
+                for (index, said) in said.into_iter().enumerate() {
+                    Bubble {
+                        key: "{index}",
                         message_id: message_id.clone(),
                         overlay,
-                        calls: buckets[index].clone(),
+                        said,
+                        if index == ends_with {
+                            {tail.clone().map(render_tail)}
+                        }
                     }
                 }
                 if show_live {
@@ -509,11 +544,8 @@ fn AssistantBody(
                 } else if !last_calls.is_empty() {
                     GroupLine { message_id: message_id.clone(), overlay, calls: last_calls }
                 }
-                if let Some(tail) = tail {
-                    {render_tail(tail)}
-                }
-                if streaming && empty {
-                    span { class: "caret" }
+                if let Some(tail) = tail.filter(|_| ends_with == usize::MAX) {
+                    div { class: "said", {render_tail(tail)} }
                 }
             }
             ReplyNotes { app, view: view.clone(), is_last }
@@ -654,8 +686,36 @@ pub(crate) fn render_tail(tail: TailView) -> Element {
 mod tests {
     use mesa_proto::ToolCallDelta;
 
-    use super::{files_label, group_icon, show_continue_chip, visible_thinking_text};
+    use super::{bubbles, files_label, group_icon, show_continue_chip, visible_thinking_text};
+    use crate::chat::Block;
     use crate::ui::kit::icons::IconName;
+
+    #[test]
+    fn a_new_bubble_begins_below_each_group_of_steps() {
+        let block = |id| Block {
+            id,
+            html: format!("<p>{id}</p>"),
+        };
+        let call = || {
+            vec![ToolCallDelta {
+                id: "c".to_owned(),
+                name: "Bash".to_owned(),
+                arguments: String::new(),
+                result: None,
+                failed: false,
+            }]
+        };
+        let blocks = [block(1), block(2), block(3), block(4)];
+        // Steps came before the third block, and after the last one.
+        let said = bubbles(&blocks, &[vec![], vec![], call(), vec![], call()]);
+        let ids = |at: usize| said[at].blocks.iter().map(|one| one.id).collect::<Vec<_>>();
+        assert_eq!(said.len(), 2);
+        assert_eq!((ids(0), ids(1)), (vec![1, 2], vec![3, 4]));
+        assert_eq!((said[0].after.len(), said[1].after.len()), (0, 1));
+        // An answer that begins with steps has no empty bubble above them.
+        assert_eq!(bubbles(&blocks[..1], &[call(), vec![]]).len(), 1);
+        assert!(bubbles(&[], &[call()]).is_empty());
+    }
 
     #[test]
     fn a_sent_message_has_no_holes() {

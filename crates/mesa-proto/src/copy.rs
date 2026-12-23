@@ -195,6 +195,7 @@ mod tests {
             attachment_names: vec!["secret.png".to_owned()],
             tool_trace: Vec::new(),
             thinking_steps: Vec::new(),
+            tool_places: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,

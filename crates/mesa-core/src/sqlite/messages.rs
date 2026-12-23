@@ -1,6 +1,6 @@
 //! Message rows: insertion, stream progress, finalization and replay paging.
 
-use mesa_proto::flatten_tool_trace_with_thinking;
+use mesa_proto::{flatten_tool_trace_with_thinking, tool_places};
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
 use crate::conversation::{
@@ -65,16 +65,17 @@ pub(super) fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> 
 ///
 /// Blank or malformed values decode to empty vectors: a damaged trace must never
 /// brick history replay (the message text itself still loads).
-fn decode_tool_trace(raw: &str) -> (Vec<ToolCallDelta>, Vec<ThinkingStep>) {
+fn decode_tool_trace(raw: &str) -> (Vec<ToolCallDelta>, Vec<ThinkingStep>, Vec<u32>) {
     let raw = raw.trim();
     if raw.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Default::default();
     }
     let iterations: Vec<ToolTraceIteration> = match serde_json::from_str(raw) {
         Ok(iterations) => iterations,
-        Err(_) => return (Vec::new(), Vec::new()),
+        Err(_) => return Default::default(),
     };
-    flatten_tool_trace_with_thinking(&iterations)
+    let (calls, thinking) = flatten_tool_trace_with_thinking(&iterations);
+    (calls, thinking, tool_places(&iterations))
 }
 
 /// Decode a raw row, rejecting unknown role/status strings as corruption.
@@ -106,7 +107,7 @@ pub(super) fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError>
         Some(status) => status,
         None => return Err(StoreError::Corrupt(status)),
     };
-    let (tool_trace, thinking_steps) = decode_tool_trace(&tool_trace);
+    let (tool_trace, thinking_steps, tool_places) = decode_tool_trace(&tool_trace);
     Ok(ChatMessage {
         id,
         session_id,
@@ -125,6 +126,7 @@ pub(super) fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError>
             .collect(),
         tool_trace,
         thinking_steps,
+        tool_places,
         cached_input_tokens: cached.max(0) as u32,
         thinking_tokens: thinking_tokens.max(0) as u32,
         vision_images: vision.max(0) as u32,

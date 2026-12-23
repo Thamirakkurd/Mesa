@@ -43,6 +43,7 @@
   /* Dark. */
   --bg: oklch(0.17 calc(0.022 * var(--c)) var(--h));
   --s1: oklch(0.24 calc(0.03 * var(--c)) var(--h));
+  --said: oklch(0.255 calc(0.03 * var(--c)) var(--h) / 0.86);
   --s2: oklch(0.31 calc(0.04 * var(--c)) var(--h));
   --s3: oklch(0.38 calc(0.045 * var(--c)) var(--h));
   --on: oklch(0.95 calc(0.015 * var(--c)) var(--h));
@@ -105,6 +106,7 @@
 :root[data-theme="light"] {
   --bg: oklch(0.975 calc(0.012 * var(--c)) var(--h));
   --s1: oklch(0.932 calc(0.024 * var(--c)) var(--h));
+  --said: oklch(1 0 0 / 0.72);
   --s2: oklch(0.888 calc(0.034 * var(--c)) var(--h));
   --s3: oklch(0.835 calc(0.04 * var(--c)) var(--h));
   --on: oklch(0.22 calc(0.03 * var(--c)) var(--h));

@@ -13,12 +13,12 @@ use mesa_proto::{
     FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId,
     HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
     MessageStatus, MessageUsage, Notice, PermissionDecision, PermissionPrompt, PilotSelfTestReport,
-    PilotStatus, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus,
-    RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings,
-    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
-    StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart,
-    TableSynthesis, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary, TurnDiff,
-    UpdateStatus, UsageBucket, UsageSummary,
+    PilotStatus, PlanUsage, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
+    ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary,
+    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport,
+    StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef,
+    TableStart, TableSynthesis, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary,
+    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -56,9 +56,9 @@ pub struct MessageView {
     pub doc: StreamingDoc,
     /// True when the API tool loop stopped at its cap on this turn.
     pub tool_capped: bool,
-    /// Completed-block count at which each live tool call first appeared,
-    /// keyed by call id. Replayed messages carry no marks, so their pills
-    /// render after the settled text instead of between blocks.
+    /// Completed-block count at which each tool call first appeared, keyed by
+    /// call id. Older saved messages carry no places: their pills render after
+    /// the settled text instead of between blocks.
     pub tool_marks: Vec<(usize, String)>,
 }
 
@@ -870,7 +870,17 @@ fn paused_note(content: &str) -> bool {
 /// Completed turns render once; streaming turns keep a live markdown tail.
 fn message_view(msg: ChatMessage) -> MessageView {
     let mut doc = StreamingDoc::default();
-    doc.push(&msg.content);
+    let mut tool_marks = Vec::new();
+    let mut shown = 0;
+    // As it was live: the text before a step ends there.
+    for (call, place) in msg.tool_trace.iter().zip(&msg.tool_places) {
+        let text = msg.content.get(shown..*place as usize).unwrap_or_default();
+        shown += text.len();
+        doc.push(text);
+        doc.finish();
+        tool_marks.push((doc.completed_len(), call.id.clone()));
+    }
+    doc.push(&msg.content[shown..]);
     if msg.status != MessageStatus::Streaming {
         doc.finish();
     }
@@ -882,6 +892,6 @@ fn message_view(msg: ChatMessage) -> MessageView {
         msg,
         doc,
         tool_capped,
-        tool_marks: Vec::new(),
+        tool_marks,
     }
 }

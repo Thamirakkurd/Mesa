@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mesa_core::{MessageRole, ThinkingLevel};
-use mesa_proto::{MessageStatus, ToolCallDelta};
+use mesa_proto::{MessageStatus, PlanLimit, ToolCallDelta};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -77,6 +77,8 @@ pub enum GenEventKind {
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
+    /// How much of the subscription is used.
+    Plan(Vec<PlanLimit>),
     /// This run takes words of the user while it works (see [`crate::harness::Steer`]).
     Steerable,
     /// The CLI of this run stays open after its answer, for the next message of the chat.

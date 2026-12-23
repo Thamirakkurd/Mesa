@@ -1018,6 +1018,7 @@ fn KeyField(provider_id: String, configured: bool, mut key_input: Signal<String>
 #[component]
 fn UsagePanel(app: Signal<AppModel>) -> Element {
     use crate::model::{compact_tokens, format_usd, usage_bucket_line};
+    use crate::ui::menu::plan_usage::PlanCards;
     let mut window = use_signal(|| 0usize);
     let mut breakdown = use_signal(|| 0usize);
     use_effect(move || bridge::send_body(ClientBody::RequestUsageSummary));
@@ -1025,6 +1026,7 @@ fn UsagePanel(app: Signal<AppModel>) -> Element {
     let footer = model.usage_footer_enabled;
     rsx! {
         div { class: "usage-panel",
+            PlanCards { app }
             if let Some(summary) = &model.usage_summary {
                 {
                     let periods = [("Today", &summary.today), ("7 days", &summary.last_7_days), ("All time", &summary.total)];

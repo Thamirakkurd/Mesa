@@ -203,8 +203,12 @@ pub fn term_size() -> (u16, u16) {
 
 /// Send one command line (with a trailing newline) into the shell PTY.
 pub fn send_shell_line(line: &str) {
-    let mut data = line.as_bytes().to_vec();
-    data.push(b'\n');
+    type_in_shell(&format!("{line}\n"));
+}
+
+/// Type into the shell PTY. The user presses Enter.
+pub fn type_in_shell(text: &str) {
+    let data = text.as_bytes().to_vec();
     send_body(ClientBody::PtyInput {
         stream_id: SHELL_STREAM_ID,
         data,

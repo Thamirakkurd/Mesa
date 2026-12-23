@@ -204,9 +204,19 @@ impl Session {
                 // A completed sign-in unlocks the CLI's model table.
                 if signed_in {
                     self.spawn_harness_model_discovery(id);
+                    self.read_plan(id);
                 }
                 self.emit_harnesses().await;
             }
+            AuxEvent::HarnessPlan { id, answer } => match answer {
+                Ok(limits) => self.keep_plan(id, limits, true).await,
+                Err(problem) => {
+                    let plan = &mut self.harness_info_mut(id).plan;
+                    plan.reading = false;
+                    plan.problem = problem;
+                    self.emit_harnesses().await;
+                }
+            },
             AuxEvent::HarnessUpdateAvailable { id, available } => {
                 self.harness_info_mut(id).update_available = available;
                 self.emit_harnesses().await;

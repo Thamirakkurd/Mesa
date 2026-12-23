@@ -1,0 +1,228 @@
+//! How much of a Claude subscription is used: the 5 hours and the week.
+//!
+//! Claude Code says so after its answers (`rate_limit_event`), and when it is
+//! asked (`get_usage`), which takes no AI and counts for nothing. Google allows
+//! no app to ask `agy` for the same, so nothing here does.
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use mesa_proto::{HarnessId, PlanLimit};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::time::timeout;
+
+use super::run::{claude_args, exec_script};
+use crate::ci::rfc3339_to_ms;
+use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
+
+const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
+
+/// The limits in a `rate_limit_event`. Shares are 0 to 1, times are in seconds.
+pub(super) fn from_event(value: &Value) -> Vec<PlanLimit> {
+    let Some(info) = value.get("rate_limit_info") else {
+        return Vec::new();
+    };
+    if let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) {
+        let read = windows.iter().filter_map(|(key, one)| of_event(key, one));
+        return in_order(read.collect());
+    }
+    // Older ones only name the limit that is nearly used up.
+    let key = info.get("rateLimitType").and_then(Value::as_str);
+    in_order(
+        key.and_then(|key| of_event(key, info))
+            .into_iter()
+            .collect(),
+    )
+}
+
+fn of_event(key: &str, one: &Value) -> Option<PlanLimit> {
+    let resets_at = one.get("resetsAt").and_then(Value::as_f64).unwrap_or(0.0);
+    limit(
+        key,
+        one.get("utilization")?.as_f64()? * 100.0,
+        (resets_at * 1000.0) as u64,
+    )
+}
+
+/// The limits in the answer to `get_usage`. Shares are 0 to 100, times are text.
+fn from_answer(answer: &Value) -> Vec<PlanLimit> {
+    let Some(limits) = answer.get("rate_limits").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let read = limits.iter().filter_map(|(key, one)| {
+        let resets_at = one.get("resets_at").and_then(Value::as_str).unwrap_or("");
+        limit(
+            key,
+            one.get("utilization")?.as_f64()?,
+            rfc3339_to_ms(resets_at),
+        )
+    });
+    in_order(read.collect())
+}
+
+fn limit(key: &str, percent: f64, resets_at_ms: u64) -> Option<PlanLimit> {
+    // The other ones are money, and names inside Anthropic.
+    let known = key == "five_hour" || key.starts_with("seven_day");
+    known.then(|| PlanLimit {
+        key: key.to_owned(),
+        percent: percent.round().clamp(0.0, 100.0) as u8,
+        resets_at_ms,
+    })
+}
+
+fn in_order(mut limits: Vec<PlanLimit>) -> Vec<PlanLimit> {
+    limits.sort_by(|a, b| a.key.cmp(&b.key));
+    limits
+}
+
+/// Ask Claude. An empty answer: signed in with a key, and so without a plan.
+pub async fn read_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String> {
+    let options = LaunchOptions {
+        no_seccomp: false,
+        cols: 80,
+        rows: 24,
+        workspace: None,
+        guest_cwd: matches!(launcher, ShellLauncher::Proot { .. }).then(|| "/root".to_owned()),
+        exec: Some(GuestExec {
+            script: exec_script(HarnessId::Claude).to_owned(),
+            args: claude_args("", "", true, None),
+        }),
+        extra_env: Vec::new(),
+    };
+    let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
+    let mut child = plan
+        .into_tokio_command(&[])
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+    let ask = json!({
+        "type": "control_request",
+        "request_id": "plan",
+        "request": {"subtype": "get_usage", "skip_behaviors": true},
+    });
+    let asked = async {
+        stdin.write_all(format!("{ask}\n").as_bytes()).await.ok()?;
+        stdin.flush().await.ok()?;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let line = serde_json::from_str::<Value>(&line).unwrap_or_default();
+            if line["response"]["request_id"] == "plan" {
+                return Some(line["response"].clone());
+            }
+        }
+        None
+    };
+    let answer = timeout(ANSWERS_WITHIN, asked).await;
+    drop(stdin);
+    let _ = timeout(Duration::from_secs(3), child.wait()).await;
+    match answer {
+        Ok(Some(answer)) if answer["subtype"] == "success" => {
+            let answer = &answer["response"];
+            let limits = from_answer(answer);
+            if limits.is_empty() && answer["rate_limits_available"] == true {
+                return Err("Claude did not say. Send it a message, then it does.".to_owned());
+            }
+            Ok(limits)
+        }
+        Ok(Some(_)) => Err("This version of Claude cannot say it. Update it.".to_owned()),
+        Ok(None) => Err("Claude ended without an answer".to_owned()),
+        Err(_) => Err("Claude gave no answer".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::PlanLimit;
+    use serde_json::json;
+
+    use super::{from_answer, from_event};
+
+    fn limit(key: &str, percent: u8, resets_at_ms: u64) -> PlanLimit {
+        PlanLimit {
+            key: key.to_owned(),
+            percent,
+            resets_at_ms,
+        }
+    }
+
+    /// Both as Claude Code 2.1.357 sent them.
+    #[test]
+    fn both_reports_of_claude_say_the_same() {
+        let event = json!({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "resetsAt": 1798033124, "rateLimitType": "five_hour",
+            "overageStatus": "rejected", "isUsingOverage": false,
+            "unifiedWindows": {
+                "seven_day": {"utilization": 0.13, "resetsAt": 1798425924, "status": "allowed"},
+                "five_hour": {"utilization": 0.42, "resetsAt": 1798033124, "status": "allowed"},
+            },
+        }});
+        let expected = [
+            limit("five_hour", 42, 1_798_033_124_000),
+            limit("seven_day", 13, 1_798_425_924_000),
+        ];
+        assert_eq!(from_event(&event), expected);
+        let answer = json!({"subscription_type": "max", "rate_limits_available": true,
+            "rate_limits": {
+                "five_hour": {"utilization": 42, "resets_at": "2026-12-23T13:38:44.000Z"},
+                "seven_day": {"utilization": 13, "resets_at": "2026-12-28T02:45:24.000Z"},
+                "seven_day_opus": null,
+                "extra_usage": {"utilization": 3},
+            },
+        });
+        assert_eq!(from_answer(&answer), expected);
+    }
+
+    #[test]
+    fn a_warning_names_one_limit_and_a_key_has_none() {
+        let warning = json!({"rate_limit_info": {
+            "status": "allowed_warning", "resetsAt": 1700000000,
+            "utilization": 0.854, "rateLimitType": "seven_day_opus",
+        }});
+        assert_eq!(
+            from_event(&warning),
+            [limit("seven_day_opus", 85, 1_700_000_000_000)]
+        );
+        let quiet = json!({"rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour"}});
+        assert_eq!(from_event(&quiet), []);
+        assert_eq!(from_answer(&json!({"rate_limits": null})), []);
+    }
+
+    #[tokio::test]
+    async fn claude_is_asked_without_a_message() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().expect("folder");
+        let program = folder.path().join("claude");
+        let answers = |answer: &str| {
+            let script = format!(
+                "#!/bin/sh\nread -r asked\ncase \"$asked\" in *get_usage*) ;; *) exit 1 ;; esac\n\
+                 echo '{{\"type\":\"system\",\"subtype\":\"init\"}}'\necho '{answer}'\nread -r end\n"
+            );
+            std::fs::write(&program, script).expect("script");
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&program, mode).expect("mode");
+        };
+        let launcher = crate::shell::ShellLauncher::Direct {
+            program: program.clone(),
+            args: Vec::new(),
+        };
+        answers(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"plan","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":42,"resets_at":null}}}}}"#,
+        );
+        let read = super::read_plan(&launcher).await;
+        assert_eq!(read, Ok(vec![limit("five_hour", 42, 0)]));
+        answers(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"plan","response":{"rate_limits_available":false,"rate_limits":null}}}"#,
+        );
+        assert_eq!(super::read_plan(&launcher).await, Ok(Vec::new()));
+        answers(
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"plan","error":"Unsupported"}}"#,
+        );
+        assert!(super::read_plan(&launcher).await.is_err());
+    }
+}
