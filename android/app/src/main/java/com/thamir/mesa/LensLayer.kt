@@ -209,7 +209,9 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
         val paint = TextPaint(usual)
         paint.textSize = block.letterSize(paint, ctx.letters(16f))
         val how = if (block.centred) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
-        val built = LensBlock.layout(block.text, paint, block.view.width(), how, Int.MAX_VALUE)
+        val tight = LensBlock.layout(block.text, paint, block.view.width(), how, Int.MAX_VALUE)
+        val apart = max(0f, (block.view.height() - tight.height) / tight.lineCount.toFloat())
+        val built = LensBlock.layout(block.text, paint, block.view.width(), how, Int.MAX_VALUE, apart)
         val places = LensPatch.letters(built, block.text.length, block.view.left.toFloat(), block.view.top.toFloat())
         // It can only be too tall. The rest is not on the screen.
         places.forEachIndexed { i, place -> if (place != null && place.top > block.view.bottom) places[i] = null }

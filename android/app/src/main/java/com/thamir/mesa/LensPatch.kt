@@ -140,6 +140,9 @@ internal class LensPatch(
     private val left: Float
     private val top: Float
 
+    /** Extra space of a line. Half of it belongs above the letters. */
+    private var apart = 0f
+
     /** What it covers. */
     val place = RectF()
 
@@ -157,7 +160,11 @@ internal class LensPatch(
             built = paragraph(size, roomBelow(others))
             left = block.view.left.toFloat()
             // Of a text whose beginning was scrolled away, the end stays in its place.
-            top = if (block.begun) block.words.bottom - built.height.toFloat() else block.words.top.toFloat()
+            top = if (block.begun) {
+                block.words.bottom - built.height.toFloat()
+            } else {
+                block.words.top + apart / 2f
+            }
         }
         var first = Float.MAX_VALUE
         var last = 0f
@@ -186,7 +193,8 @@ internal class LensPatch(
         // The space between the lines that the page has, as far as there is room for it.
         val free = block.words.height() - spot.height
         if (block.begun || free <= spot.lineCount) return spot
-        return lay(width, spot.lineCount, min(free / spot.lineCount.toFloat(), paint.textSize * 0.4f))
+        apart = min(free / spot.lineCount.toFloat(), paint.textSize * 0.4f)
+        return lay(width, spot.lineCount, apart)
     }
 
     /** Longer words first become a little smaller, then go on below, and then really small. */
