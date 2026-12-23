@@ -6,8 +6,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      matrix: { part: [contact]
-        v: [main, design] }
+      matrix: { part: [contact], v: [main, design] }
     name: ${{ matrix.v }}
     env: { PART: "${{ matrix.part }}", V: "${{ matrix.v }}" }
     timeout-minutes: 110
@@ -30,7 +29,7 @@ jobs:
           ram-size: 4096M
           cores: 4
           disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
           script: bash smoke.sh
 
       - name: Hand over
