@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use mesa_core::assistant::commands::AssistantCmd;
-use mesa_core::assistant::{clock, compact, memory, ActionEdge, ElementNode};
+use mesa_core::assistant::{clock, compact, in_words, memory, ActionEdge, ElementNode};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 
@@ -683,6 +683,23 @@ impl Run {
         format!("Done: {}.", steps.join(", "))
     }
 
+    /// The newest steps in words for the user.
+    fn last_steps(&self) -> String {
+        const TOLD: usize = 3;
+        let from = self.actions.len().saturating_sub(TOLD);
+        let steps = self.actions[from..].iter().filter_map(|step| {
+            let step = step.trim_start_matches("Ran ").trim_end_matches('.');
+            let words = match step.split_once("\" into \"") {
+                Some((typed, _)) => in_words(&format!("{typed}\"")),
+                None => in_words(step),
+            }?;
+            let mut letters = words.chars();
+            let first = letters.next()?.to_lowercase();
+            Some(first.chain(letters).collect::<String>())
+        });
+        steps.collect::<Vec<_>>().join(", ")
+    }
+
     /// Stream one reply and run its steps as they arrive. An `early` reply was
     /// written while the user was still speaking.
     async fn ask(
@@ -853,10 +870,13 @@ impl Run {
         // `streak` counts repeats of an earlier turn, so add the first one.
         let identical = state.streak + 1;
         if identical >= STREAK_STOP {
-            let reason = match self.done_so_far().as_str() {
-                "" if self.problem.is_empty() => "Stuck repeating the same action.".to_owned(),
-                "" => format!("It did not work. {}", self.problem),
-                done => format!("Stuck, not finished. {done}"),
+            let steps = self.last_steps();
+            let reason = if !steps.is_empty() {
+                format!("I got stuck before it was done. My last steps: {steps}.")
+            } else if self.problem.is_empty() {
+                "I got stuck, and nothing is done yet.".to_owned()
+            } else {
+                format!("It did not work. {}", self.problem)
             };
             return Some(End::Stopped(reason));
         }

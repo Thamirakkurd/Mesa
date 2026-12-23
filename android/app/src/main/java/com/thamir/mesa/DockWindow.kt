@@ -1036,10 +1036,14 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                     if (up && (dy > ctx.dp(90f) || vy > ctx.dp(900f))) host.makeSmall() else refit()
                 }
                 Pull.PILL -> {
-                    // A quick flick up opens it. Anything slower has carried it somewhere.
+                    // A quick flick or a short pull straight up opens it. Anything else has
+                    // carried it somewhere.
                     val time = event.eventTime - event.downTime
                     val rise = max(-vy, -dy * 1000f / max(1L, time))
-                    if (up && time < FLICK_MS && rise > ctx.dp(500f) && rise > abs(vx) * 1.2f) {
+                    val flick = time < FLICK_MS && rise > ctx.dp(500f) && rise > abs(vx) * 1.2f
+                    val lift = time < LIFT_MS && -dy > ctx.dp(24f) && -dy < ctx.dp(LIFT) &&
+                        -dy > 2.5f * abs(event.rawX - downX)
+                    if (up && (flick || lift)) {
                         host.openPanel(listen = false)
                         return
                     }
@@ -1091,6 +1095,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         const val BLUR = 26f
         const val FADE = 18f
         const val FLICK_MS = 340L
+
+        /** A pull up that is longer or slower than this moves the button. */
+        const val LIFT = 150f
+        const val LIFT_MS = 700L
         const val TUCK_MS = 1100L
         const val LEAVE_MS = 420L
 

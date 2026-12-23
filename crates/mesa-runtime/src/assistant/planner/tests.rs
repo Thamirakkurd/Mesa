@@ -459,7 +459,7 @@ async fn identical_turns_stop_as_stuck() {
     let (events, status) = run(AssistantMode::Act, &device, &model).await;
     assert!(events
         .iter()
-        .any(|e| matches!(e, PlannerEvent::Finished(r) if r.contains("Stuck"))));
+        .any(|e| matches!(e, PlannerEvent::Finished(r) if r.contains("stuck"))));
     assert_eq!(status.label, "Stopped");
 }
 
