@@ -42,17 +42,6 @@ sh(f"am start -W -n {A}"); time.sleep(14); words("01_chat", "Clone my app")
 def write(text):
     box = [n for n in nodes() if n["c"] == "EditText"]; print("box", box[:1]); b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(2.5); sh("input text '" + text.replace(" ", "%s") + "'"); time.sleep(1)
 def send(): return tap("Send", wait=.6)
-# 1. work, talk to it, change the order
-write("Fix the login test"); send(); time.sleep(9); words("02_works")
-sh("input keyevent 4"); time.sleep(1.5); print([(n["t"][:50], n["b"]) for n in ui()][-24:])
-t = [n for n in ui() if re.search(r"\d+ of \d+|\d+/\d+", n["t"])]; print("card", t)
-if t: sh(f"input tap {t[-1]['x']} {t[-1]['y']}"); time.sleep(1.2)
-words("03_list", "Commit")
-write("Also make the error text shorter"); send(); words("04_waiting", "error text"); sh("input keyevent 4"); time.sleep(8); words("05_on_list", "on the list")
-g = [n for n in nodes() if n["t"] == "Move"]; print("grips", [(n["x"], n["y"]) for n in g])
-if len(g) > 1:
-    a, b = g[-1], g[0]; sh(f"input draganddrop {a['x']} {a['y']} {b['x']} {b['y']} 900"); time.sleep(.6); words("06_dragged")
-time.sleep(30); words("07_done")
 # 2. a picture without words, large, out of Mesa
 print(sh(f"am start -W -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM {pic} -n {A} --grant-read-uri-permission")[-120:]); time.sleep(7); words("10_shared", "drawing.png")
 send(); time.sleep(5); words("11_sent")
@@ -64,4 +53,16 @@ tap("Save to photos", wait=.8); keep("14_saved"); time.sleep(2); print("PHOTOS",
 size = [int(x) for x in re.findall(r"\d+", sh("wm size"))[:2]]; x, y = size[0] // 2, size[1] // 2
 sh(f"input tap {x} {y}; input tap {x} {y}"); time.sleep(1.2); keep("15_zoomed"); sh("input keyevent 4"); time.sleep(1.2); words("16_back", no=("Save to photos",))
 sh(f"am force-stop {P}"); time.sleep(2); sh(f"am start -W -n {A}"); time.sleep(14); keep("17_restart"); picture(); words("18_large_again", "Save to photos")
+sh(f"input keyevent 4"); time.sleep(1)
+# 1. work, talk to it, change the order
+write("Fix the login test"); send(); time.sleep(24); words("02_works")
+sh("input keyevent 4"); time.sleep(1.5); print([(n["t"][:50], n["b"]) for n in ui()][-24:])
+t = [n for n in ui() if re.search(r"\d+ of \d+|\d+/\d+", n["t"])]; print("card", t)
+if t: sh(f"input tap {t[-1]['x']} {t[-1]['y']}"); time.sleep(1.2)
+words("03_list", "Commit")
+write("Also make the error text shorter"); send(); words("04_waiting", "error text"); sh("input keyevent 4"); time.sleep(8); words("05_on_list", "on the list")
+g = [n for n in nodes() if n["t"] == "Move"]; print("grips", [(n["x"], n["y"]) for n in g])
+if len(g) > 1:
+    a, b = g[-1], g[0]; sh(f"input draganddrop {a['x']} {a['y']} {b['x']} {b['y']} 900"); time.sleep(.6); words("06_dragged")
+time.sleep(30); words("07_done")
 log(r"FATAL|Fatal signal|mesa-picture|mesa-page", 20, 200); ai.kill()
