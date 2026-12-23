@@ -60,7 +60,7 @@
 
   // The part of each landscape that suits a wide card.
   var CARD = {
-    plum: '0 376 400 170', desert: '0 276 400 170', river: '0 336 400 170', night: '0 420 400 170'
+    plum: '0 318 400 170', desert: '0 248 400 170', river: '0 310 400 170', night: '0 420 400 170'
   };
 
   var state = { choice: 'wallpaper', wallpaper: null };
