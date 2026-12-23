@@ -45,23 +45,31 @@ def write(text):
 def send(): return tap("Send", wait=.6)
 # 2. a picture without words, large, out of Mesa
 print(sh(f"am start -W -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM {pic} -n {A} --grant-read-uri-permission")[-120:]); time.sleep(7); words("10_shared", "drawing.png")
-send(); time.sleep(5); words("11_sent")
+sh("logcat -c"); send(); time.sleep(3); keep("11_sent")
+def state():
+    pid = sh(f"pidof {P}").split()[:1]; print("  PS", re.sub(r"\s+", " ", sh("ps -A -o PID,PPID,ETIME,WCHAN,ARGS | grep -iE 'proot|git |bash|sh -|mesa' | grep -v grep"))[:1500])
+    if pid: print("  THREADS", re.sub(r"\s+", " ", sh(f"for t in /proc/{pid[0]}/task/*; do echo $(cat $t/comm):$(cat $t/wchan):$(cut -d' ' -f3 $t/stat); done | sort | uniq -c | sort -rn | head -40"))[:1500])
+for i in range(12):
+    t = [n["t"] for n in ui()]; busy = any("Thinking" in x or x == "Stop" for x in t); print("AFTER", i, "busy" if busy else "done", flush=True)
+    if not busy: break
+    state(); time.sleep(8)
+words("11_answered"); print(sh("logcat -d -v time | grep -iE 'mesa|proot' | tail -60")[-6000:])
 def picture():
     f = [n for n in nodes() if "drawing" in n["t"]]; print("pictures", [(n["t"], n["c"], n["b"]) for n in f]); f and (sh(f"input tap {f[0]['x']} {f[0]['y']}"), time.sleep(2))
 picture(); words("12_large", "Copy picture", "Save to photos")
-sh("logcat -c"); tap("Copy picture", wait=.8); keep("13_copied"); time.sleep(1); print("CLIP", re.sub(r"\s+", " ", sh("dumpsys clipboard"))[:700]); print(sh(f"ls -la /data/data/{P}/files/clipboard"))
-tap("Save to photos", wait=.8); keep("14_saved"); time.sleep(2); print("PHOTOS", photos()); print(sh("ls -la /sdcard/Pictures/Mesa; md5sum /sdcard/Pictures/Mesa/* /sdcard/Pictures/drawing.png"))
+sh("logcat -c"); tap("Copy picture", wait=.3); keep("13_copied"); time.sleep(1); print("CLIP", re.sub(r"\s+", " ", sh("dumpsys clipboard"))[:700]); print(sh(f"ls -la /data/data/{P}/files/clipboard"))
+tap("Save to photos", wait=.3); keep("14_saved"); time.sleep(2); print(sh("logcat -d -v time | grep -iE 'toast|clip|mesa' | tail -30")[-3000:]); print("PHOTOS", photos()); print(sh("ls -la /sdcard/Pictures/Mesa; md5sum /sdcard/Pictures/Mesa/* /sdcard/Pictures/drawing.png"))
 size = [int(x) for x in re.findall(r"\d+", sh("wm size"))[:2]]; x, y = size[0] // 2, size[1] // 2
 sh(f"input tap {x} {y}; input tap {x} {y}"); time.sleep(1.2); keep("15_zoomed"); sh("input keyevent 4"); time.sleep(1.2); words("16_back", no=("Save to photos",))
 sh(f"am force-stop {P}"); time.sleep(2); sh(f"am start -W -n {A}"); time.sleep(14); keep("17_restart"); picture(); words("18_large_again", "Save to photos")
 sh(f"input keyevent 4"); time.sleep(1)
 # 1. work, talk to it, change the order
 write("Fix the login test"); send(); time.sleep(24); words("02_works")
-sh("input keyevent 4"); time.sleep(1.5); print([(n["t"][:50], n["b"]) for n in ui()][-24:])
+print([(n["t"][:50], n["b"]) for n in ui()][-24:])
 t = [n for n in ui() if re.search(r"\d+ of \d+|\d+/\d+", n["t"])]; print("card", t)
 if t: sh(f"input tap {t[-1]['x']} {t[-1]['y']}"); time.sleep(1.2)
 words("03_list", "Commit")
-write("Also make the error text shorter"); send(); words("04_waiting", "error text"); sh("input keyevent 4"); time.sleep(8); words("05_on_list", "on the list")
+write("Also make the error text shorter"); send(); words("04_waiting", "error text"); time.sleep(8); words("05_on_list", "on the list")
 g = [n for n in nodes() if n["t"] == "Move"]; print("grips", [(n["x"], n["y"]) for n in g])
 if len(g) > 1:
     a, b = g[-1], g[0]; sh(f"input draganddrop {a['x']} {a['y']} {b['x']} {b['y']} 900"); time.sleep(.6); words("06_dragged")
