@@ -279,6 +279,9 @@ fn build_guest_plan(
 ) -> io::Result<ExecPlan> {
     if let Some(host) = &o.workspace {
         let bind = scoped_workspace_bind(host, o.guest_cwd.as_deref());
+        if let Some((_, place)) = bind.rsplit_once(':') {
+            make_place(rootfs, place);
+        }
         push_args(&mut argv, &["-b", &bind])?;
     }
     let ubuntu = executable(&rootfs.join("usr/bin/bash"));
@@ -421,6 +424,25 @@ fn scoped_workspace_bind(host: &Path, guest_cwd: Option<&str>) -> String {
     format!("{}:/workspace", host.display())
 }
 
+/// The place where the workspace or a project shows up has to be a folder of Ubuntu, too.
+/// PRoot invents a missing one, but vroot looks for every part of a path and does not start.
+/// The empty places of other projects go away, so that a chat sees only its own.
+fn make_place(rootfs: &Path, place: &str) {
+    let here = rootfs.join(place.trim_start_matches('/'));
+    if rootfs.is_dir() && !here.is_dir() {
+        if let Err(err) = fs::create_dir_all(&here) {
+            log::warn!("no place for {place} in Ubuntu: {err}");
+        }
+    }
+    let others = fs::read_dir(rootfs.join("workspace"));
+    for other in others.into_iter().flatten().flatten() {
+        if other.path() != here {
+            // Fails when there is something in it, and that is right.
+            let _ = fs::remove_dir(other.path());
+        }
+    }
+}
+
 fn c_arg(value: &str) -> io::Result<CString> {
     c_bytes(value.as_bytes())
 }
@@ -472,6 +494,37 @@ mod tests {
         assert_eq!(bind(Some("/workspace/.mesa-worktrees/a")), whole);
         assert_eq!(bind(None), whole);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_has_its_place_in_ubuntu() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rootfs, projects) = (dir.path().join("ubuntu"), dir.path().join("workspace"));
+        fs::create_dir_all(projects.join("shop")).unwrap();
+        fs::create_dir_all(projects.join("game")).unwrap();
+        fs::create_dir_all(rootfs.join("workspace/full/of")).unwrap();
+        let mut launcher = proot().with_fast_layer(true);
+        if let ShellLauncher::Proot { rootfs: here, .. } = &mut launcher {
+            here.clone_from(&rootfs);
+        }
+        let places = || {
+            let all = fs::read_dir(rootfs.join("workspace")).unwrap();
+            let names = all.map(|one| one.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<String> = names.collect();
+            names.sort();
+            names
+        };
+        for project in ["shop", "game"] {
+            let opts = LaunchOptions {
+                workspace: Some(projects.clone()),
+                guest_cwd: Some(format!("/workspace/{project}")),
+                ..options(false)
+            };
+            build_exec_plan(&launcher, &opts).expect("a plan");
+            let mut wanted = [project.to_owned(), "full".to_owned()];
+            wanted.sort();
+            assert_eq!(places(), wanted);
+        }
     }
 
     fn make_exec(path: &Path) {
