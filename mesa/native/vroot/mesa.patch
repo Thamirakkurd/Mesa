@@ -1289,7 +1289,7 @@ index f37ca4a..e0447de 100644
      case __NR_faccessat2:
      case __NR_getcwd:
 diff --git a/src/vfs.c b/src/vfs.c
-index 6cfcf22..d8428b2 100644
+index 6cfcf22..457d606 100644
 --- a/src/vfs.c
 +++ b/src/vfs.c
 @@ -317,10 +317,11 @@ static int get_base_guest(int dirfd, char base_guest[VR_PATH_MAX], char scratch_
@@ -1316,7 +1316,27 @@ index 6cfcf22..d8428b2 100644
                          if (out_guest)
                              memcpy(out_guest, guest_in, clean_len + 1);
                          RET(0);
-@@ -625,7 +627,9 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
+@@ -498,6 +500,19 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
+             cur_glen += 1 + c_len;
+         }
+ 
++        /* As on Linux these lead to the program's open files. What is behind them may be a
++         * pipe, which has no path: never read them like links to a path. */
++        if (g_cfg.enable_dev && (!is_last || mode != VR_RES_NOFOLLOW || step_trailing_slash)) {
++            static const char *const std_name[] = { "/dev/stdin", "/dev/stdout", "/dev/stderr" };
++            if (vr_strcmp(cur_guest, "/dev/fd") == 0)
++                cur_glen = (size_t)vr_snprintf(cur_guest, VR_PATH_MAX, "/proc/%d/fd", sys_getpid());
++            for (int n = 0; n < 3; n++) {
++                if (vr_strcmp(cur_guest, std_name[n]) == 0)
++                    cur_glen = (size_t)vr_snprintf(cur_guest, VR_PATH_MAX, "/proc/%d/fd/%d",
++                                                   sys_getpid(), n);
++            }
++        }
++
+         if (g_cfg.enable_proc && vr_strncmp(cur_guest, "/proc/", 6) == 0) {
+             if (vr_strcmp(cur_guest, "/proc/self") == 0) {
+                 cur_glen = (size_t)vr_snprintf(cur_guest, VR_PATH_MAX, "/proc/%d", sys_getpid());
+@@ -625,7 +640,9 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
          RET(-ENAMETOOLONG);
  
      if (final_l2s)

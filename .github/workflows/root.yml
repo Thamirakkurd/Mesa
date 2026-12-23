@@ -3,10 +3,14 @@ on: { push: { branches: ["lab/root"] } }
 permissions: { contents: read }
 concurrency: { group: root-lab, cancel-in-progress: true }
 jobs:
-  check:
+  run:
+    strategy: { fail-fast: false, matrix: { what: [check, same, fresh] } }
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - run: bash mesa/scripts/check-vroot.sh out
+      - if: matrix.what == 'check'
+        run: bash mesa/scripts/check-vroot.sh out
+      - if: matrix.what != 'check'
+        run: bash dayrun.sh ${{ matrix.what }}

@@ -35,6 +35,7 @@ done
 mkdir -p "$guest"/{etc,tmp,var,root,dev,proc,sys,usr,work,test}
 for dir in bin sbin lib; do ln -s "usr/$dir" "$guest/$dir"; done
 cp -a /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group "$guest/etc/"
+echo mesa >"$guest/etc/hostname"
 echo GUEST_ROOT_OK >"$guest/etc/vroot_marker"
 echo "nameserver 127.0.0.1" >"$guest/etc/resolv.conf"
 cp "$root/native/vroot/guest.py" "$guest/root/"

@@ -215,8 +215,25 @@ def world():
     with open("/dev/shm/mesa-test", "w") as shared:
         shared.write("x")
     os.remove("/dev/shm/mesa-test")
-    said = subprocess.run(["bash", "-c", "cat <(echo from a pipe)"], capture_output=True, text=True)
-    assert said.stdout == "from a pipe\n", said
+    # What a shell command says, with a pipe behind its output and with a file.
+    for command, answer in {
+        "cat <(echo from a pipe)": "from a pipe",
+        "echo a | cat /dev/stdin; echo b > /dev/stdout; echo c > /dev/stderr": "a b c",
+        "echo d | tee /dev/stderr >/dev/null; echo e >&2; echo f > /dev/fd/2": "d e f",
+        "cat <<< g; cat << END\nh\nEND": "g h",
+        "diff <(echo same) <(echo same) && echo i": "i",
+        "exec 7< /etc/hostname; readlink /dev/fd/7": "/etc/hostname",
+        "cd /dev/fd && ls | grep -qx 0 && echo j": "j",
+    }.items():
+        said = subprocess.run(["bash", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert said.stdout.split() == answer.split(), (command, said)
+        with open(f"{W}/said", "w+") as into:
+            subprocess.run(["bash", "-c", command], stdout=into, stderr=subprocess.STDOUT)
+        # Two programs that open the same file by its name write over each other, as on Linux.
+        if "/dev/std" not in command and "/dev/fd/2" not in command:
+            with open(f"{W}/said") as back:
+                assert back.read().split() == answer.split(), command
+    os.remove(f"{W}/said")
 
 
 for name in sys.argv[1:]:

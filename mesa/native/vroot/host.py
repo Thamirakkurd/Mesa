@@ -76,7 +76,6 @@ check("a closed input ends cat", guest.communicate("hi", timeout=10)[0] == "hi" 
 def terminal():
     pid, fd = pty.fork()
     if pid == 0:
-        os.environ["PS1"] = "$ "
         os.execvp(BASE[0], BASE + ["/bin/bash", "--norc", "-i"])
     seen = ""
 
@@ -95,7 +94,7 @@ def terminal():
     def write(text):
         os.write(fd, text.encode())
 
-    check("terminal: a prompt", until("$ "), repr(seen))
+    check("terminal: a prompt", until("# "), repr(seen))
     write("tty; echo size $(stty size)\n")
     check("terminal: knows its terminal", until("/dev/pts/"), repr(seen))
     write(f"sleep {RUN}81\n")
