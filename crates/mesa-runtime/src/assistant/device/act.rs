@@ -62,6 +62,12 @@ impl PilotPlannerDevice {
                 Some(Ok(())) => return ExecOutcome::Executed,
                 // Repeating it could send, buy or delete something twice.
                 Some(Err(err)) if !err.may_retry() => return ExecOutcome::Failed(err.to_string()),
+                // The shell types where the cursor is, which may be another box.
+                Some(Err(err @ HandsError::Refused(_)))
+                    if matches!(cmd, AssistantCmd::TypeText { .. }) =>
+                {
+                    return ExecOutcome::Failed(err.to_string());
+                }
                 Some(Err(err)) if !self.has_shell() => return ExecOutcome::Failed(err.to_string()),
                 Some(Err(err)) => log::debug!("assistant: using the shell instead: {err}"),
                 None => {}

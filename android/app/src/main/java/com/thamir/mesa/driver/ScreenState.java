@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -32,6 +33,14 @@ public final class ScreenState {
     private static final int MAX_NODES = 400;
     private static final int MAX_DEPTH = 60;
     private static final int MAX_LABEL = 240;
+    /** Longest wait for a text box to take the cursor. */
+    private static final long FOCUS_MS = 700;
+    /** The same, when the screen shows a text box, so that waiting is worth it. */
+    private static final long FOCUS_BUSY_MS = 2_000;
+    /** The same, when a box was pressed and is still there: its app is slow. */
+    private static final long FOCUS_PRESSED_MS = 4_000;
+    /** Longest wait for typed text to appear. */
+    private static final long WRITTEN_MS = 1_000;
     private static final String SYSTEM_UI = "com.android.systemui";
     private static final String MESA = "com.thamir.mesa";
 
@@ -54,6 +63,13 @@ public final class ScreenState {
     private long version = 1L;
     private volatile String lastPackage = "";
     private volatile String lastClass = "";
+    /** The text boxes of the last look. */
+    private final List<AccessibilityNodeInfo> boxes = new ArrayList<>();
+    /** The one of them that was pressed since then. */
+    private AccessibilityNodeInfo pressed;
+    private boolean pressedAny;
+    /** The box that was written in last. */
+    private AccessibilityNodeInfo writing;
 
     public ScreenState(Source source) {
         this.source = source;
@@ -109,6 +125,7 @@ public final class ScreenState {
     public String dump(int displayId) throws Exception {
         long seen = version();
         source.refresh();
+        boxes.clear();
         JSONArray nodes = new JSONArray();
         Rect bounds = new Rect();
         Rect screen = new Rect();
@@ -223,7 +240,7 @@ public final class ScreenState {
         return false;
     }
 
-    private static void collect(
+    private void collect(
             AccessibilityNodeInfo node, Rect bounds, JSONArray out, int depth)
             throws Exception {
         if (node == null || depth > MAX_DEPTH || out.length() >= MAX_NODES || !node.isVisibleToUser()) {
@@ -259,6 +276,9 @@ public final class ScreenState {
             flag(obj, "pw", node.isPassword());
             // The words in the box are not something that was written into it.
             flag(obj, "hi", hint);
+            if (editable) {
+                boxes.add(node);
+            }
             obj.put("en", node.isEnabled());
             out.put(obj);
         }
@@ -293,25 +313,143 @@ public final class ScreenState {
         return text.substring(0, end);
     }
 
+    /** A finger came down here. What is typed next belongs in the box under it. */
+    public void onPress(int x, int y) {
+        pressed = null;
+        pressedAny = true;
+        Rect bounds = new Rect();
+        for (AccessibilityNodeInfo box : boxes) {
+            box.getBoundsInScreen(bounds);
+            if (bounds.contains(x, y)) {
+                pressed = box;
+            }
+        }
+    }
+
     /**
-     * Put text in the box that has the cursor. A box that was just tapped needs a
-     * moment to take focus, so this waits up to {@code timeoutMs} for one.
+     * The text box to write in: the one that was just pressed, or one that opened because
+     * of it, or else the one with the cursor. In a busy app the cursor stays in the old box
+     * for a while, and writing there would destroy what it holds.
      *
-     * @return false when no text box took the text
+     * @return null when no box can be seen, as in some games and web pages
+     * @throws IllegalStateException when the box that was pressed has gone
      */
-    public boolean setText(String text, int displayId, long timeoutMs) {
-        long deadline = SystemClock.uptimeMillis() + timeoutMs;
-        AccessibilityNodeInfo box = focusedBox(displayId);
-        while (box == null && SystemClock.uptimeMillis() < deadline) {
+    public AccessibilityNodeInfo awaitBox(int displayId) {
+        AccessibilityNodeInfo wanted = pressed;
+        boolean anyPress = pressedAny;
+        pressed = null;
+        pressedAny = false;
+        long started = SystemClock.uptimeMillis();
+        long limit = FOCUS_MS;
+        while (true) {
+            if (hasCursor(wanted)) {
+                return writing = wanted;
+            }
+            AccessibilityNodeInfo box = focusedBox(displayId);
+            if (box != null && !hasCursor(box)) {
+                // Android remembers the box that had the cursor a moment ago.
+                box = null;
+            }
+            if (box != null && !(anyPress && hadCursor(box))) {
+                return writing = box;
+            }
+            if (SystemClock.uptimeMillis() - started >= limit) {
+                if (wanted == null && box != null) {
+                    // What was pressed is no box, and the cursor stayed where it was.
+                    return writing = box;
+                }
+                if (limit == FOCUS_PRESSED_MS || (wanted == null
+                        && (limit == FOCUS_BUSY_MS || !hasBox(displayId)))) {
+                    return writing = wanted;
+                }
+                if (limit == FOCUS_BUSY_MS && !wanted.refresh()) {
+                    throw new IllegalStateException("the text box has gone");
+                }
+                limit = limit == FOCUS_MS ? FOCUS_BUSY_MS : FOCUS_PRESSED_MS;
+            }
             SystemClock.sleep(25);
-            box = focusedBox(displayId);
         }
-        if (box == null) {
-            return false;
-        }
+    }
+
+    /** Asks the app itself, not what is remembered. */
+    private static boolean hasCursor(AccessibilityNodeInfo box) {
+        return box != null && box.refresh() && box.isFocused();
+    }
+
+    /** Whether a box had the cursor before the last press. */
+    private boolean hadCursor(AccessibilityNodeInfo box) {
+        int known = boxes.indexOf(box);
+        return box.equals(writing) || (known >= 0 && boxes.get(known).isFocused());
+    }
+
+    /** Put text in a box, instead of what it holds. Some boxes refuse this. */
+    public static boolean write(AccessibilityNodeInfo box, String text) {
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         return box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+    }
+
+    /** Mark everything a box holds, so that what is typed next takes its place. */
+    public static void selectAll(AccessibilityNodeInfo box) {
+        Bundle args = new Bundle();
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, written(box).length());
+        box.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args);
+    }
+
+    /** What was written in a box. An empty one shows its hint as if it were text. */
+    public static String written(AccessibilityNodeInfo box) {
+        CharSequence text = box.getText();
+        return text == null || box.isShowingHintText() ? "" : text.toString();
+    }
+
+    /** Wait until a box no longer holds {@code before}. */
+    public static boolean awaitText(AccessibilityNodeInfo box, String before) {
+        long deadline = SystemClock.uptimeMillis() + WRITTEN_MS;
+        while (box.refresh()) {
+            if (!written(box).equals(before)) {
+                return true;
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                return false;
+            }
+            SystemClock.sleep(20);
+        }
+        // The app closed the box, as a search page does. Whether it took the text shows
+        // on the next look at the screen.
+        return true;
+    }
+
+    /** Whether a text box can be seen on this display, with or without the cursor. */
+    private boolean hasBox(int displayId) {
+        try {
+            List<AccessibilityWindowInfo> windows = source.windows(displayId);
+            for (int i = 0; windows != null && i < windows.size(); i++) {
+                AccessibilityWindowInfo win = windows.get(i);
+                if (win != null && win.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
+                        && hasBox(win.getRoot(), 0)) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // The window went away while it was being read.
+        }
+        return false;
+    }
+
+    private static boolean hasBox(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > MAX_DEPTH || !node.isVisibleToUser()) {
+            return false;
+        }
+        if (node.isEditable()) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (hasBox(node.getChild(i), depth + 1)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The text box with the cursor on this display, if there is one. */
