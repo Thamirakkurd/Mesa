@@ -118,6 +118,7 @@ impl Session {
         )
         .await;
         self.emit_tts_download().await;
+        self.emit_fast_ubuntu().await;
         let tts_list_json =
             serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
         self.emit_setting_patch("tts_installed_voices", tts_list_json)
@@ -310,6 +311,7 @@ impl Session {
                 self.harness_command(harness, op).await;
             }
             ClientBody::SetAppearance { mode } => self.set_appearance(mode).await,
+            ClientBody::SetFastUbuntu { enabled } => self.set_fast_ubuntu(enabled).await,
             command @ (ClientBody::CheckShizuku
             | ClientBody::StopPilot
             | ClientBody::TestBackgroundPilot

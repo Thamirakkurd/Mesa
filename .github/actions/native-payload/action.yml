@@ -1,6 +1,6 @@
 name: Native ARM64 payload
 description: >-
-  Collect the speech engine, AI engine and PRoot libraries, build
+  Collect the PRoot and vroot programs, build
   libmesa_daemon.so (arm64-v8a, 16 KB pages), gate ELF alignment and JNI symbols,
   stage everything into android/app/src/main/jniLibs and stamp a
   provenance-checked copy under payload/native. Runs in the native-payload lane
@@ -44,6 +44,15 @@ runs:
         build: bash scripts/build-proot.sh .proot-cache
         ndk-version: ${{ inputs.ndk-version }}
 
+    - name: vroot (16 KB)
+      uses: ./.github/actions/engine
+      with:
+        name: vroot
+        hash: ${{ hashFiles('scripts/build-vroot.sh', 'scripts/vroot-pins.env', 'native/vroot/mesa.patch') }}
+        path: .vroot-cache
+        build: bash scripts/build-vroot.sh .vroot-cache
+        ndk-version: ${{ inputs.ndk-version }}
+
     - name: Set up cargo-binstall
       uses: cargo-bins/cargo-binstall@main
 
@@ -51,7 +60,7 @@ runs:
       shell: bash
       run: |
         cargo binstall --no-confirm cargo-ndk@^3
-        bash scripts/ci-timing.sh mark "native: toolchain, NDK, PRoot, cargo-ndk"
+        bash scripts/ci-timing.sh mark "native: toolchain, NDK, PRoot, vroot, cargo-ndk"
 
     - name: Build native daemon (arm64-v8a, 16 KB pages)
       shell: bash
@@ -70,9 +79,9 @@ runs:
       shell: bash
       run: |
         libs=android/app/src/main/jniLibs/arm64-v8a
-        cp .proot-cache/libproot.so .proot-cache/libproot_loader.so "$libs/"
+        cp .proot-cache/{libproot,libproot_loader}.so .vroot-cache/libvroot.so "$libs/"
         bash scripts/check-elf-align.sh \
-          "$libs"/{libmesa_daemon,libproot,libproot_loader}.so
+          "$libs"/{libmesa_daemon,libproot,libproot_loader,libvroot}.so
         bash scripts/check-jni-symbols.sh "$libs/libmesa_daemon.so"
         # Stripped here, so packaging needs no NDK. JNI symbols are exported and stay.
         "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
@@ -80,6 +89,6 @@ runs:
         bash scripts/check-jni-symbols.sh "$libs/libmesa_daemon.so"
         rm -rf payload/native
         mkdir -p payload/native/arm64-v8a
-        cp "$libs"/{libmesa_daemon,libproot,libproot_loader}.so payload/native/arm64-v8a/
+        cp "$libs"/{libmesa_daemon,libproot,libproot_loader,libvroot}.so payload/native/arm64-v8a/
         bash scripts/payload-manifest.sh write payload/native native
         bash scripts/ci-timing.sh mark "native: stage and gate"

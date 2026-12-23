@@ -202,6 +202,7 @@ impl MesaDaemon {
         // of falling back to Alpine on every cold start.
         self.shared.activate_ubuntu_rootfs();
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+        let _ = self.cmd_tx.send(SessionCmd::TryFastUbuntu);
         // A persisted Ubuntu tree may only become reachable now.
         let _ = self.cmd_tx.send(SessionCmd::SyncMcp);
         // On device, top up the Ubuntu rootfs in the background when missing.

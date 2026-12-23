@@ -177,6 +177,7 @@ impl Session {
             }
             AuxEvent::Show(body) => self.emit(*body).await,
             AuxEvent::StorageCounted(report) => self.on_storage_counted(report).await,
+            AuxEvent::FastUbuntuTried(outcome) => self.on_fast_ubuntu_tried(outcome).await,
             AuxEvent::DevToolsProbed(tools) => {
                 self.on_devtool_result(tools).await;
             }

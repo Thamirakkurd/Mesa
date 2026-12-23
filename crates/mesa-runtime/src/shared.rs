@@ -211,6 +211,17 @@ impl Shared {
         *self.launcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(launcher);
     }
 
+    /// Start the guest's programs with the faster layer from now on, or with PRoot again.
+    /// Those that run already keep theirs.
+    pub fn set_fast_layer(&self, fast: bool) {
+        let mut guard = self.launcher.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(launcher) = guard.take() {
+            let launcher = launcher.with_fast_layer(fast);
+            self.pilot.set_guest_launcher(launcher.clone());
+            *guard = Some(launcher);
+        }
+    }
+
     /// Point the configured PRoot launcher at a fully staged Ubuntu rootfs.
     ///
     /// Alpine stays the default until the Ubuntu tree is complete and valid, so

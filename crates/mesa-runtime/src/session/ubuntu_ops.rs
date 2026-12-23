@@ -56,6 +56,7 @@ impl Session {
             if stage_changed {
                 // A fresh Ubuntu tree receives the registry immediately.
                 self.sync_mcp_configs().await;
+                self.try_fast_ubuntu(false).await;
             }
         }
         if stage_changed {

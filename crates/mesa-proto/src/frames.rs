@@ -762,6 +762,11 @@ pub enum ClientBody {
     Storage {
         clean: bool,
     },
+    /// Run Ubuntu's programs with the faster layer (vroot), or with PRoot. Mesa tries
+    /// it first. Persisted; the answer comes as the setting [`FastUbuntu::KEY`].
+    SetFastUbuntu {
+        enabled: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

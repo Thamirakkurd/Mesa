@@ -234,6 +234,7 @@ fn preflight_failure_reports_missing_proot() {
     daemon.configure_shell(ShellLauncher::Proot {
         proot: root.path().join("libproot.so"),
         loader: root.path().join("libproot_loader.so"),
+        vroot: None,
         rootfs: root.path().join("rootfs"),
         tmp_dir: root.path().join("proot-tmp"),
     });

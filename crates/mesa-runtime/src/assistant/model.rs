@@ -1209,6 +1209,7 @@ mod tests {
         let launcher = ShellLauncher::Proot {
             proot: "proot".into(),
             loader: "loader".into(),
+            vroot: None,
             rootfs: dir.path().to_path_buf(),
             tmp_dir: dir.path().to_path_buf(),
         };

@@ -10,7 +10,7 @@ use mesa_proto::{ResourcePart, StorageReport};
 
 use crate::devtools::WHISPER_MODELS_DIR;
 use crate::tts::TTS_VOICES_DIR;
-use crate::ubuntu::{ubuntu_archive, ubuntu_ready, ubuntu_rootfs_dir};
+use crate::ubuntu::{links, ubuntu_archive, ubuntu_ready, ubuntu_rootfs_dir};
 
 /// A phone whose storage is full to the last byte no longer works well.
 const SPARE: u64 = 500_000_000;
@@ -133,12 +133,10 @@ pub fn clean(data: &Path, all: bool) -> u64 {
     for path in leftovers(data, &running(), all) {
         let size = counter.count(&path);
         let gone = match path.is_dir() && !path.is_symlink() {
-            true => std::fs::remove_dir_all(&path),
-            false => std::fs::remove_file(&path),
+            true => links::remove_tree(&ubuntu_rootfs_dir(data), &path),
+            false => std::fs::remove_file(&path).map(|()| 0),
         };
-        if gone.is_ok() {
-            freed += size;
-        }
+        freed += gone.map_or(0, |linked| size + linked);
     }
     freed
 }

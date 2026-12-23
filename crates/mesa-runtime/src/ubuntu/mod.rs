@@ -6,6 +6,7 @@
 mod download;
 mod fixups;
 mod guest_net;
+pub mod links;
 mod state;
 
 use std::path::{Path, PathBuf};

@@ -181,6 +181,26 @@ fn SettingsLink(page: SettingsPage, #[props(default)] summary: String) -> Elemen
     }
 }
 
+/// What the switch does, or how it went.
+fn fast_ubuntu_note(state: &mesa_proto::FastUbuntu) -> String {
+    let seconds = |ms: u32| f64::from(ms) / 1000.0;
+    if state.trying {
+        "Mesa tries it on your phone…".to_owned()
+    } else if !state.problem.is_empty() {
+        format!("Not in use: {}. Ubuntu runs as before.", state.problem)
+    } else if state.active && state.proot_ms > 0 && state.fast_ms > 0 {
+        format!(
+            "On · a small test took {:.1} s before, now {:.1} s",
+            seconds(state.proot_ms),
+            seconds(state.fast_ms)
+        )
+    } else if state.active {
+        "On".to_owned()
+    } else {
+        "Commands and CLIs start faster. Mesa tries it on your phone first.".to_owned()
+    }
+}
+
 /// Only mount a password field for the provider the user chose.
 #[component]
 fn ProvidersPage(app: Signal<AppModel>) -> Element {
@@ -244,6 +264,18 @@ fn ProvidersPage(app: Signal<AppModel>) -> Element {
                     on_tap: move |_| nav.push(MenuRoute::Harness(id)),
                 }
             }
+            SwitchRow {
+                label: "Faster Ubuntu".to_owned(),
+                sub: fast_ubuntu_note(&model.fast_ubuntu),
+                on: model.fast_ubuntu.wanted,
+                on_toggle: {
+                    let enabled = !model.fast_ubuntu.wanted;
+                    move |_| bridge::send_body(ClientBody::SetFastUbuntu { enabled })
+                },
+            }
+        }
+        p { class: "kit-note",
+            "Faster Ubuntu uses vroot in place of PRoot. If something in Ubuntu fails, turn it off."
         }
         if let Some(models_notice) = notice.as_ref().filter(|n| n.scope == "models") {
             span {
@@ -1092,5 +1124,35 @@ fn default_base_url(provider_id: &str) -> &'static str {
         "gemini" => "https://generativelanguage.googleapis.com",
         "opencode" => "https://opencode.ai/zen/go",
         _ => "https://your-openai-compatible-endpoint/v1",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fast_ubuntu_note;
+    use mesa_proto::FastUbuntu;
+
+    #[test]
+    fn the_ubuntu_switch_says_how_it_went() {
+        let mut state = FastUbuntu {
+            wanted: true,
+            trying: true,
+            ..FastUbuntu::default()
+        };
+        assert_eq!(fast_ubuntu_note(&state), "Mesa tries it on your phone…");
+        state.trying = false;
+        state.problem = "Git doesn't work".to_owned();
+        assert_eq!(
+            fast_ubuntu_note(&state),
+            "Not in use: Git doesn't work. Ubuntu runs as before."
+        );
+        state.problem.clear();
+        state.active = true;
+        assert_eq!(fast_ubuntu_note(&state), "On");
+        (state.proot_ms, state.fast_ms) = (1240, 370);
+        assert_eq!(
+            fast_ubuntu_note(&state),
+            "On · a small test took 1.2 s before, now 0.4 s"
+        );
     }
 }

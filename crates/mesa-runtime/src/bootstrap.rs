@@ -103,6 +103,7 @@ pub fn bootstrap_shell(
     Ok(ShellLauncher::Proot {
         proot: dirs.proot(),
         loader: dirs.loader(),
+        vroot: None,
         rootfs: dirs.rootfs_dir(),
         tmp_dir,
     })
