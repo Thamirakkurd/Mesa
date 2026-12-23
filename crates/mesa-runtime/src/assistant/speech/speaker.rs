@@ -127,6 +127,14 @@ impl Ears {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = listen;
     }
 
+    /// Whether only one person gives commands.
+    pub fn is_one(&self) -> bool {
+        matches!(
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            Listen::Only(_)
+        )
+    }
+
     pub fn get(&self) -> Listen {
         self.0
             .lock()
