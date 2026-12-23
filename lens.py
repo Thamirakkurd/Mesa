@@ -8,16 +8,24 @@ def keep(name):
     except Exception: print("!! no picture", name); return
     im.resize((600, int(im.height * 600 / im.width))).save(f"out/{name}.jpg", quality=84); print("KEPT", name, flush=True)
 def film(name, s): return subprocess.Popen(["adb", "shell", f"screenrecord --size 540x1200 --bit-rate 5000000 --time-limit {s} /sdcard/{name}.mp4"])
-def where():
+def look_where():
     """Every button of Mesa's own windows, as the app itself knows them."""
-    adb("logcat", "-c"); sh(f"su 0 am startservice -n {P}/.MesaService --es lab_where 1"); time.sleep(0.9)
+    adb("logcat", "-c"); sh(f"su 0 am startservice -n {P}/.MesaService --es lab_where 1"); time.sleep(0.5)
     out = []
     for l in adb("logcat", "-d", "-s", "LAB", "-v", "raw").splitlines():
         f = l.split("\t")
         if len(f) == 4 and f[0] == "AT": out.append((f[1], int(f[2]), int(f[3])))
     return out
+def where():
+    """The same, once nothing moves any more. This emulator draws slowly."""
+    a = look_where()
+    for _ in range(14):
+        b = look_where()
+        if a == b and a: return a
+        a = b
+    return a
 def press(label, wait=1.2):
-    at = where(); f = [x for x in at if label.lower() in x[0].lower()]
+    at = where(); f = [x for x in at if label.lower() == x[0].lower()] or [x for x in at if label.lower() in x[0].lower()]
     if not f: print("!! no button", label, [x[0] for x in at][:30], flush=True); keep("missing_" + re.sub(r"\W", "", label)); return False
     sh(f"input tap {f[0][1]} {f[0][2]}"); print("PRESSED", f[0], flush=True); time.sleep(wait); return True
 def say(text): sh(f"su 0 am startservice -n {P}/.MesaService --es lab_task '{text}'")
@@ -38,7 +46,7 @@ if V == "a11y": sh(f"settings put secure enabled_accessibility_services {P}/{P}.
 else: exec(open("shizuku.py").read())
 print("make assistant", sh(f"cmd role add-role-holder --user 0 android.app.role.ASSISTANT {P}"), sh("cmd role get-role-holders android.app.role.ASSISTANT"), sh("settings get secure voice_interaction_service; settings get secure assistant; settings get secure voice_recognition_service"))
 sh(f"am start -W -n {P}/.MainActivity"); time.sleep(8); 
-if tap("Menu", wait=2) and tap("Mesa Assistant", wait=3): keep("01_sheet"); sh("input swipe 540 1900 540 700 300"); time.sleep(1.5); keep("01b_sheet"); show()
+if tap("Menu", wait=2, last=True) and tap("Mesa Assistant", wait=3): keep("01_sheet"); sh("input swipe 540 1900 540 700 300"); time.sleep(1.5); keep("01b_sheet"); show()
 sh('echo "chrome --disable-fre --no-first-run --no-default-browser-check" > /data/local/tmp/chrome-command-line'); sh("am set-debug-app --persistent com.android.chrome"); sh("pm grant com.android.chrome android.permission.POST_NOTIFICATIONS")
 sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:9100/news com.android.chrome"); time.sleep(12); keep("02_page")
 print("mesa", sh(f"pidof {P}"), "service", sh("dumpsys voiceinteraction | head -40"))

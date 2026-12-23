@@ -17,12 +17,10 @@ sh("input tap 540 260"); time.sleep(1.5); keep("23_outside");
 say("stop translating"); time.sleep(1); print("TOP", sh("dumpsys activity activities | grep -m1 topResumedActivity")); sh("input tap 540 260"); time.sleep(1); keep("24_after")
 sh("input keyevent 219"); time.sleep(1.5); press("Summarise", 1.2); keep("25_summary_begins"); time.sleep(3); keep("26_summary")
 sh("input tap 540 260"); time.sleep(1.2)
-sh("am start -W -a android.settings.SETTINGS"); time.sleep(4); sh("cmd uimode night yes"); time.sleep(3); sh("input keyevent 219"); time.sleep(1.5); press("Translate", 3.5); keep("27_settings_dark"); sh("input swipe 540 1700 540 900 350"); time.sleep(2.4); keep("28_settings_scrolled")
-press("Mesa Assistant.", 1.0); keep("29_pill"); 
-x = where(); 
-for b in x:
-    if b[0] == "To French" or b[0].startswith("To "): sh(f"input tap {b[1]} {b[2]}"); time.sleep(1.2); break
-keep("30_languages_again"); press("کوردی", 4); keep("31_kurdish")
+sh("am start -W -n com.google.android.deskclock/com.android.deskclock.DeskClock"); time.sleep(5); sh("cmd uimode night yes"); time.sleep(4); sh("input keyevent 219"); time.sleep(1.5); press("Translate", 4); keep("27_clock_dark"); where()
+press("To French", 1.2); keep("30_languages_again"); press("کوردی", 5); keep("31_kurdish"); press("Original", 1); keep("31b_original")
+say("show the original"); time.sleep(1)
+sh("am start -W -a android.intent.action.VIEW -t vnd.android.cursor.dir/contact"); time.sleep(4); sh("input keyevent 219"); time.sleep(1.5); press("Translate", 4); keep("28_contacts")
 say("show the original"); time.sleep(1); sh("cmd uimode night no"); sh("input keyevent 3"); time.sleep(2); keep("32_home")
 # Not running at all: the power button has to start everything.
 sh(f"am force-stop {P}"); time.sleep(4); print("ROLE AFTER STOP", sh("cmd role get-role-holders android.app.role.ASSISTANT"), "pid", sh(f"pidof {P}")); f = film("cold", 14); time.sleep(1.2); sh("input keyevent 219"); time.sleep(1); keep("33_cold_1s"); time.sleep(2); keep("34_cold_3s"); time.sleep(4); keep("35_cold_7s"); f.wait(); adb("pull", "/sdcard/cold.mp4", "cold.mp4")
