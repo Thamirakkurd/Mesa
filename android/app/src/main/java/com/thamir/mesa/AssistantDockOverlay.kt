@@ -116,9 +116,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     /** The upper edge of the keyboard on the screen, or 0 while there is none. */
     fun setKeyboard(edge: Int) {
         main.post {
-            if (window.keyboard == edge) return@post
-            window.keyboard = edge
-            window.refit()
+            window.keyboardAt(edge)
         }
     }
 
@@ -339,6 +337,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
                 working = busy && !paused && ask == null,
                 quiet = quiet,
                 strong = strong,
+                asks = ask != null,
             ),
         )
         window.refit()
@@ -380,6 +379,21 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         window.closePanel()
         shown = null
         render(now = true)
+    }
+
+    /** Whoever writes does not want to be overheard. */
+    override fun startTyping() {
+        if (mic && !busy()) toggleVoice()
+        window.startTyping()
+    }
+
+    /** The app is needed now, for the task and to watch it. */
+    override fun send(words: String) {
+        val text = words.trim()
+        if (text.isEmpty()) return
+        window.panel.field.text.clear()
+        makeSmall()
+        MesaNative.nativeAssistantText(text)
     }
 
     override fun toggleVoice() = action("assistant_toggle_mic")

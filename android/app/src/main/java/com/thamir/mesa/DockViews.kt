@@ -64,6 +64,23 @@ internal class VoiceShape(ctx: Context) : View(ctx) {
     private var spin = 0f
     private var last = 0L
 
+    /** The glass draws it now, on the way between the button and the panel. */
+    var lent = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /** Go on from where [other] is. */
+    fun like(other: VoiceShape) {
+        swell = other.swell
+        wanted = other.wanted
+        turn = other.turn
+        spin = other.spin
+        last = other.last
+    }
+
     /** The assistant is busy: the shape turns. */
     var working = false
         set(value) {
@@ -92,6 +109,10 @@ internal class VoiceShape(ctx: Context) : View(ctx) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (!lent) paint(canvas)
+    }
+
+    fun paint(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
         val frames = ((now - last).coerceIn(1L, 50L)) / FRAME_MS
         last = now

@@ -1,5 +1,6 @@
 package com.thamir.mesa
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
@@ -10,6 +11,7 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
@@ -28,6 +30,8 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
+import android.view.inputmethod.InputMethodManager
 import com.thamir.mesa.driver.ScreenState
 import android.widget.FrameLayout
 import kotlin.math.abs
@@ -63,6 +67,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     val panel = DockPanel(ctx, host)
     private val main = Handler(Looper.getMainLooper())
     private val manager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val keys = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val glass = Glass()
     private val seat = Holder()
     private val stage = Holder()
@@ -94,6 +99,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     private var down = false
     private var leaving = false
     private var visible = true
+
+    /** The user writes: the window has the keyboard, and the glass stays in the seat. */
+    private var typing = false
+    private var slide: ValueAnimator? = null
 
     /** Kept free at the bottom: the bar of Mesa's own page. */
     var lift = 0f
@@ -181,19 +190,45 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             window?.attributes = attributes
         }
 
+        /** Take the keyboard from the app below, or give it back. */
+        fun takeKeys(yes: Boolean) {
+            val attributes = window?.attributes ?: return
+            val quiet = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            attributes.flags = if (yes) attributes.flags and quiet.inv() else attributes.flags or quiet
+            attributes.softInputMode = if (yes) KEYS else WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+            window?.attributes = attributes
+        }
+
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            super.onWindowFocusChanged(hasFocus)
+            if (hasFocus && typing) keys.showSoftInput(panel.field, 0)
+        }
+
         fun seen(yes: Boolean) {
             window?.decorView?.visibility = if (yes) View.VISIBLE else View.GONE
         }
 
+        private var beside = false
+
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            // With the keyboard, the window also gets the touches beside it.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                beside = typing && !seatPlace.contains(event.rawX.toInt(), event.rawY.toInt())
+                if (beside) host.makeSmall()
+            }
+            if (beside) return true
             if (event.actionMasked != MotionEvent.ACTION_OUTSIDE) return super.dispatchTouchEvent(event)
             if (open && stand == Stand.SEATED) host.makeSmall()
             return true
         }
+
+        @Deprecated("Deprecated in Java")
+        override fun onBackPressed() = host.makeSmall()
     }
 
     fun hide() {
         if (!showing) return
+        stopTyping()
         leaving = true
         setBlur(null)
         host.covers(null)
@@ -222,6 +257,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     fun setVisible(show: Boolean) {
         if (seatWindow == null || visible == show) return
         visible = show
+        stopTyping()
         if (!show) sitAtOnce(glass.goal())
         seatWindow?.seen(show)
         report()
@@ -241,6 +277,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val place = RectF()
         if (open) panelPlace(place) else pillPlace(place)
         tucked?.let { if (!open) place.set(it) }
+        if (typing) return slideTo(place)
         if (visible) glass.moveTo(place) else sitAtOnce(place)
     }
 
@@ -251,11 +288,80 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val place = RectF()
         panelPlace(place)
         glass.unfold(place)
-        panel.arrive()
+    }
+
+    /**
+     * Write in the panel. The window takes the keyboard, and the glass must not go over to
+     * the stage: the text box would lose its cursor. The window itself moves instead.
+     */
+    fun startTyping() {
+        if (typing || !open || !showing || !visible) return
+        if (stand != Stand.SEATED || !glass.isStill()) sitAtOnce(glass.goal())
+        typing = true
+        seatWindow?.takeKeys(true)
+        panel.field.requestFocus()
+        keys.showSoftInput(panel.field, 0)
+    }
+
+    fun stopTyping() {
+        if (!typing) return
+        keys.hideSoftInputFromWindow(seat.windowToken, 0)
+        slide?.cancel()
+        typing = false
+        panel.field.clearFocus()
+        seatWindow?.takeKeys(false)
+        // It is on its way out, and nothing should wait for it.
+        keyboard = 0
+        glass.sit(RectF(seatPlace))
+    }
+
+    /** The upper edge of the keyboard, or 0. */
+    fun keyboardAt(edge: Int) {
+        if (keyboard == edge) return
+        val closed = typing && edge == 0
+        keyboard = edge
+        if (closed) stopTyping()
+        refit()
+    }
+
+    /** Move the window, and the glass with it. */
+    private fun slideTo(place: RectF) {
+        if (place == glass.goal()) return
+        slide?.cancel()
+        val to = Rect()
+        place.roundOut(to)
+        val from = Rect(to).apply { offsetTo(to.left, seatPlace.bottom - to.height()) }
+        glass.sit(place)
+        placeSeat(from)
+        slide = ValueAnimator.ofInt(from.top, to.top).apply {
+            duration = if (MesaLook.still) 0L else SLIDE_MS
+            interpolator = GLIDE
+            addUpdateListener {
+                val top = it.animatedValue as Int
+                placeSeat(Rect(to).apply { offsetTo(to.left, top) })
+                if (top == to.top) report()
+            }
+            start()
+        }
+    }
+
+    /** Where the keyboard is, as Android tells the window that has it. */
+    private fun watchKeyboard(insets: WindowInsets) {
+        if (!typing || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val covered = insets.getInsets(WindowInsets.Type.ime()).bottom
+        val seen = insets.isVisible(WindowInsets.Type.ime())
+        val at = IntArray(2)
+        seat.getLocationOnScreen(at)
+        val edge = at[1] + seat.height - covered
+        when {
+            seen && covered > 0 && abs(edge - keyboard) > ctx.dp(12f) -> main.post { if (typing) keyboardAt(edge) }
+            !seen && keyboard > 0 -> main.post { if (typing) keyboardAt(0) }
+        }
     }
 
     fun closePanel() {
         if (!open) return
+        stopTyping()
         open = false
         val place = RectF()
         pillPlace(place)
@@ -265,6 +371,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     /** Free the point [x], [y] at once: Mesa is about to press what lies there. */
     fun makeWay(x: Int, y: Int) {
         if (!showing || !visible) return
+        stopTyping()
         open = false
         val side = ctx.dp(68f)
         val rest = RectF()
@@ -552,6 +659,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         init {
             clipChildren = false
+            setOnApplyWindowInsetsListener { _, insets ->
+                watchKeyboard(insets)
+                insets
+            }
         }
 
         fun take() {
@@ -640,6 +751,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         private var afterwards: (() -> Unit)? = null
 
         private val at = IntArray(2)
+        private val spot = PointF()
         private val box = RectF()
         private val shape = Path()
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -676,6 +788,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         fun thicken() = clear.jump(0f)
 
+        fun isStill() = !moving && pull == Pull.NONE
+
         fun goal() = RectF(sides[0].goal, sides[1].goal, sides[2].goal, sides[3].goal)
 
         private fun set(place: RectF) {
@@ -702,7 +816,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         /** Only the pill or only the panel, whichever it is now. */
         private fun showOne() {
+            if (folding && !open) pill.shape.like(panel.shape)
             folding = false
+            pill.shape.lent = false
+            panel.shape.lent = false
             panelShare.jump(if (open) 100f else 0f)
             corner.jump(ctx.dp(if (open) PANEL_CORNER else PILL_CORNER))
             panel.visibility = if (open) VISIBLE else INVISIBLE
@@ -779,7 +896,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         fun unfold(place: RectF) {
             now(pillSpot)
             panelSpot.set(place)
-            folding = true
+            lend()
+            panel.shape.like(pill.shape)
             panelShare.goal = 100f
             panel.visibility = VISIBLE
             corner.goal = ctx.dp(PANEL_CORNER)
@@ -787,10 +905,17 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             aim(place)
         }
 
+        /** One shape travels, instead of one that goes and one that comes. */
+        private fun lend() {
+            folding = true
+            pill.shape.lent = true
+            panel.shape.lent = true
+        }
+
         fun fold(place: RectF) {
             now(panelSpot)
             pillSpot.set(place)
-            folding = true
+            lend()
             panelShare.goal = 0f
             pill.visibility = VISIBLE
             corner.goal = ctx.dp(PILL_CORNER)
@@ -909,22 +1034,42 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
         }
 
-        /** Where the contents of the pill are: they ride on the glass's left edge. */
-        private fun pillLeft() = if (folding) pillSpot.left else box.left
+        /** The contents of the pill ride on the glass's left edge, as those of the panel do. */
+        private fun pillLeft() = box.left
 
-        private fun pillTop(): Float {
-            val place = if (folding) pillSpot else box
-            return if (down) place.top else place.bottom - pill.height
+        private fun pillTop() = if (down || folding) box.top else box.bottom - pill.height
+
+        private fun panelLeft() = box.left
+
+        private fun panelTop() = box.top
+
+        /** The voice's shape between its place in the button and the one in the panel. */
+        private fun drawTraveller(canvas: Canvas) {
+            val way = panelSpot.height() - pillSpot.height()
+            val part = if (way < 1f) 1f else ((box.height() - pillSpot.height()) / way).coerceIn(0f, 1f)
+            val shape = panel.shape
+            panel.shapeSpot(spot)
+            val small = pill.shape
+            val x = small.left + small.width / 2f
+            val y = small.top + small.height / 2f
+            val size = (small.width + (shape.width - small.width) * part) / max(1, shape.width)
+            canvas.save()
+            canvas.translate(box.left + x + (spot.x - x) * part, box.top + y + (spot.y - y) * part)
+            canvas.scale(size, size)
+            canvas.translate(-shape.width / 2f, -shape.height / 2f)
+            shape.paint(canvas)
+            canvas.restore()
         }
-
-        private fun panelLeft() = if (folding) panelSpot.left else box.left
-
-        private fun panelTop() = if (folding) panelSpot.bottom - panel.height else box.top
 
         override fun dispatchDraw(canvas: Canvas) {
             step()
             now(box)
             getLocationOnScreen(at)
+            if (typing) {
+                // The window is moving with everything in it.
+                at[0] = box.left.toInt()
+                at[1] = box.top.toInt()
+            }
             val share = panelShare.at / 100f
             alpha = (there.at / 100f).coerceIn(0f, 1f)
             canvas.save()
@@ -947,12 +1092,13 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             }
             if (panel.visibility == VISIBLE && share > 0.02f) {
                 panel.alpha = (share * 3f - 0.55f).coerceIn(0f, 1f)
-                panel.follow(if (folding) panel.height.toFloat() else box.height())
+                panel.follow(box.height())
                 canvas.save()
                 canvas.translate(panelLeft(), panelTop())
                 drawChild(canvas, panel, time)
                 canvas.restore()
             }
+            if (folding) drawTraveller(canvas)
             canvas.restore()
             val half = line.strokeWidth / 2f
             box.inset(half, half)
@@ -1044,7 +1190,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         /** The finger may go anywhere: the stage takes the room for it. */
         private fun grab(how: Pull) {
+            if (typing) stopTyping()
             folding = false
+            pill.shape.lent = false
+            panel.shape.lent = false
             clear.goal = 0f
             val area = Rect(screen)
             if (how == Pull.PANEL) area.top = (from.top - ctx.dp(60f)).toInt().coerceAtLeast(screen.top)
@@ -1146,5 +1295,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         /** Frames until a window that was told to hide is surely gone. */
         const val FRAMES_TO_HIDE = 3
+        const val SLIDE_MS = 240L
+        const val KEYS = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        val GLIDE = PathInterpolator(0.2f, 0.7f, 0.1f, 1f)
     }
 }
