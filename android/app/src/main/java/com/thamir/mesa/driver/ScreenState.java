@@ -39,6 +39,8 @@ public final class ScreenState {
     private static final long FOCUS_MS = 700;
     /** The same, when the screen shows a text box, so that waiting is worth it. */
     private static final long FOCUS_BUSY_MS = 2_000;
+    /** The same, when a box was pressed and is still there: its app is slow. */
+    private static final long FOCUS_PRESSED_MS = 4_000;
     /** Longest wait for typed text to appear. */
     private static final long WRITTEN_MS = 1_000;
     private static final String SYSTEM_UI = "com.android.systemui";
@@ -438,13 +440,14 @@ public final class ScreenState {
                     // What was pressed is no box, and the cursor stayed where it was.
                     return writing = box;
                 }
-                if (limit == FOCUS_BUSY_MS || (wanted == null && !hasBox(displayId))) {
-                    if (wanted != null && !wanted.refresh()) {
-                        throw new IllegalStateException("the text box has gone");
-                    }
+                if (limit == FOCUS_PRESSED_MS || (wanted == null
+                        && (limit == FOCUS_BUSY_MS || !hasBox(displayId)))) {
                     return writing = wanted;
                 }
-                limit = FOCUS_BUSY_MS;
+                if (limit == FOCUS_BUSY_MS && !wanted.refresh()) {
+                    throw new IllegalStateException("the text box has gone");
+                }
+                limit = limit == FOCUS_MS ? FOCUS_BUSY_MS : FOCUS_PRESSED_MS;
             }
             SystemClock.sleep(25);
         }
