@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mesa_core::assistant::stroke::Stroke;
@@ -46,6 +47,20 @@ impl fmt::Display for HandsError {
             Self::Unanswered(reason) => write!(f, "{reason}; it may still have worked"),
         }
     }
+}
+
+/// What a command may take on top of the usual wait for an answer: the finger is down for
+/// the whole of `SWIPE x1 y1 x2 y2 <ms> <display>` and `TRACE <ms> <display> x y x y ...`,
+/// and `SET_TEXT` waits until a busy app has opened its text box.
+pub(super) fn extra_time(command: &str) -> Duration {
+    let mut parts = command.split(' ');
+    let ms = match parts.next() {
+        Some("SWIPE") => parts.nth(4),
+        Some("TRACE") => parts.next(),
+        Some("SET_TEXT") => Some("4000"),
+        _ => None,
+    };
+    Duration::from_millis(ms.and_then(|ms| ms.parse().ok()).unwrap_or(0))
 }
 
 /// Everything visible at one moment.
@@ -363,6 +378,13 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_touch_may_take_its_time() {
+        assert_eq!(extra_time("SWIPE 1 2 3 4 900 0").as_millis(), 900);
+        assert_eq!(extra_time("TRACE 1500 0 1 2 3 4").as_millis(), 1500);
+        assert_eq!(extra_time("TAP 1 2 0").as_millis(), 0);
+    }
 
     #[test]
     fn a_screen_is_read_and_numbered() {

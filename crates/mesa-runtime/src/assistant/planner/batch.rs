@@ -41,6 +41,10 @@ const MAX_LOOKS_DOWN: u8 = 4;
 const FIND_SCROLL_MS: u32 = 500;
 /// Readings to wait for a list to come to rest.
 const MAX_GLIDE_READS: usize = 25;
+/// How long an app may take to open after its icon on the home screen was pressed.
+const APP_TIMEOUT: Duration = Duration::from_secs(6);
+/// Told to a model that wants to write where nothing can be written.
+const NO_TEXT_BOX: &str = "There is no text box on this screen. Go to it first.";
 /// An `open` target longer than this is a sentence, not an app name.
 const MAX_OPEN_WORDS: usize = 6;
 
@@ -365,14 +369,19 @@ impl Batch {
                 }
                 let searches = || named(ctx, state, |screen| screen.search().cloned()).is_some();
                 match into {
-                    None if unseen && unfocused => Some(self.finish()),
+                    None if unseen && unfocused => {
+                        if lists_controls(state) {
+                            self.note.push_str(NO_TEXT_BOX);
+                            self.note.push('\n');
+                        }
+                        Some(self.finish())
+                    }
                     // Many apps have only a button that leads to their search box.
                     None if unfocused && state.on_phone() && searches() => {
                         self.search(ctx, state, text, on_event).await
                     }
                     None if unfocused && state.on_phone() && lists_controls(state) => {
-                        let reason = "There is no text box on this screen. Go to it first.";
-                        Some(self.replan(reason.to_owned(), on_event))
+                        Some(self.replan(NO_TEXT_BOX.to_owned(), on_event))
                     }
                     Some(element) => self.type_into(ctx, state, element, text, on_event).await,
                     None => {
@@ -1260,6 +1269,9 @@ impl Batch {
                 }
             }
         }
+        if taps(cmd) && at_home(state) {
+            changed |= self.app_opens(ctx, state, before).await;
+        }
         // Pressing the tab that is already open changes nothing, and that is fine.
         let name = target.filter(|_| taps(cmd)).map(label).unwrap_or_default();
         let open = |el: &&ElementNode| el.selected && !name.is_empty() && label(el) == name;
@@ -1276,6 +1288,32 @@ impl Batch {
                 .push_str("The screen did not change after the last action.\n");
         }
     }
+
+    /// Wait until the app whose icon was pressed covers the home screen. A model that is
+    /// asked before that sees the home screen, and presses the icon once more.
+    async fn app_opens(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        before: &[ElementNode],
+    ) -> bool {
+        let deadline = Instant::now() + APP_TIMEOUT;
+        let was = places(before);
+        while Instant::now() < deadline && !ctx.cancel.is_cancelled() {
+            // A folder opens on the home screen itself.
+            if self.refresh(ctx, state).await
+                && (!at_home(state) || places(state.grounder.elements()) != was)
+            {
+                return true;
+            }
+            tokio::time::sleep(FIND_PAUSE).await;
+        }
+        false
+    }
+}
+
+fn at_home(state: &PlannerState) -> bool {
+    compact::app_name(state.grounder.last_activity()) == "home screen"
 }
 
 /// Whether going back once may lead to a search field. Not from a page on which something

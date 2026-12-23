@@ -19,6 +19,7 @@ import android.os.SystemClock;
 import android.util.Base64;
 import android.view.InputDevice;
 import android.view.InputEvent;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -27,13 +28,11 @@ import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -66,8 +65,10 @@ import java.util.concurrent.TimeUnit;
 public final class Main {
     /** Longest wait for another screen reader to finish. */
     private static final long CONNECT_TIMEOUT_MS = 5_000;
-    /** Longest wait for a text box to take focus after a tap. */
-    private static final long FOCUS_TIMEOUT_MS = 700;
+    /** How long a page or game without a text box may take to read the clipboard. */
+    private static final long PASTE_MS = 400;
+    /** Longer text is pasted, since each key takes a few milliseconds. */
+    private static final int MAX_KEYS = 80;
     /** Distance between two touches of a drawn line, in pixels. */
     private static final double PATH_STEP_PX = 12;
     /** Least time between two change notices. */
@@ -386,7 +387,7 @@ public final class Main {
             case "KEY": {
                 int keyCode = Integer.parseInt(parts[1]);
                 int displayId = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
-                if (!mediaVolume(keyCode)) {
+                if (!mediaVolume(keyCode, displayId)) {
                     injectKey(keyCode, displayId);
                 }
                 writeLine(out, "OK");
@@ -397,11 +398,10 @@ public final class Main {
                 int displayId = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
                 byte[] raw = Base64.decode(b64, Base64.DEFAULT);
                 String text = new String(raw, StandardCharsets.UTF_8);
-                boolean ok = injectUnicodeText(text, displayId);
-                if (ok) {
+                if (type(text, displayId)) {
                     writeLine(out, "OK");
                 } else {
-                    writeLine(out, "ERR no focused text input accepted text");
+                    writeLine(out, "ERR no text box took the text");
                 }
                 break;
             }
@@ -442,6 +442,7 @@ public final class Main {
     }
 
     private void injectTap(float x, float y, int displayId) {
+        screen.onPress((int) x, (int) y);
         long downTime = SystemClock.uptimeMillis();
         touch(MotionEvent.ACTION_DOWN, downTime, x, y, displayId);
         SystemClock.sleep(16);
@@ -495,26 +496,47 @@ public final class Main {
     /**
      * Turn the sound of music and videos up or down. While nothing plays, Android answers the
      * first press of such a key with the slider alone, and the volume stays as it was.
+     *
+     * @return false when this is no volume key, or Android does not say how loud it is
      */
-    private static boolean mediaVolume(int keyCode) {
-        String way = keyCode == KeyEvent.KEYCODE_VOLUME_UP ? "raise"
-                : keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ? "lower" : null;
-        if (way == null) {
+    private boolean mediaVolume(int keyCode, int displayId) {
+        int way = keyCode == KeyEvent.KEYCODE_VOLUME_UP ? AudioManager.ADJUST_RAISE
+                : keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ? AudioManager.ADJUST_LOWER : 0;
+        Object audio = way == 0 ? null : service("audio", "android.media.IAudioService$Stub");
+        int before = audio == null ? -1 : musicVolume(audio);
+        if (before < 0) {
             return false;
         }
         try {
-            Process process = new ProcessBuilder("cmd", "media_session", "volume", "--show",
-                    "--stream", String.valueOf(AudioManager.STREAM_MUSIC), "--adj", way)
-                    .redirectErrorStream(true).start();
-            BufferedReader said = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
-            boolean refused = false;
-            for (String line = said.readLine(); line != null; line = said.readLine()) {
-                refused |= line.contains("rror") || line.contains("nknown");
+            audio.getClass().getMethod("adjustStreamVolume",
+                    int.class, int.class, int.class, String.class).invoke(audio,
+                    AudioManager.STREAM_MUSIC, way, AudioManager.FLAG_SHOW_UI, "com.android.shell");
+        } catch (Throwable ignored) {
+            // The key itself does it below.
+        }
+        for (int press = 0; press < 2 && !volumeMoved(audio, before); press++) {
+            injectKey(keyCode, displayId);
+        }
+        return true;
+    }
+
+    private static boolean volumeMoved(Object audio, int before) {
+        for (int look = 0; look < 8; look++) {
+            if (musicVolume(audio) != before) {
+                return true;
             }
-            return process.waitFor() == 0 && !refused;
-        } catch (IOException | InterruptedException e) {
-            return false;
+            SystemClock.sleep(25);
+        }
+        return false;
+    }
+
+    /** How loud music and videos are, or -1 when Android does not say. */
+    private static int musicVolume(Object audio) {
+        try {
+            return (Integer) audio.getClass().getMethod("getStreamVolume", int.class)
+                    .invoke(audio, AudioManager.STREAM_MUSIC);
+        } catch (Throwable ignored) {
+            return -1;
         }
     }
 
@@ -593,14 +615,43 @@ public final class Main {
         return false;
     }
 
-    private boolean injectUnicodeText(String text, int displayId) {
-        // 1. Set the text directly (~5 ms, any language).
-        if (screen.setText(text, displayId, FOCUS_TIMEOUT_MS)) {
+    /** Write text in the box with the cursor, in place of what it holds. */
+    private boolean type(String text, int displayId) {
+        AccessibilityNodeInfo box = screen.awaitBox(displayId);
+        // Direct: about 5 ms, any language.
+        if (box != null && ScreenState.write(box, text)) {
             return true;
         }
-        // 2. Some web pages and games show no text box. Paste, then give the user their
-        // own clipboard back.
-        Object clipboard = clipboardService();
+        // Some boxes refuse that, and some web pages and games show no box at all. Keys go
+        // where the cursor is, so it must be in the right box.
+        String before = "";
+        if (box != null) {
+            if (!box.isFocused()) {
+                return false;
+            }
+            before = ScreenState.written(box);
+            ScreenState.selectAll(box);
+        }
+        KeyEvent[] keys = keysFor(text);
+        if (keys == null) {
+            return paste(text, box, before, displayId);
+        }
+        for (KeyEvent key : keys) {
+            injectEvent(KeyEvent.changeTimeRepeat(key, SystemClock.uptimeMillis(), 0), displayId);
+        }
+        return box == null || ScreenState.awaitText(box, before, text);
+    }
+
+    /** The key presses that write a short line, or null when there are none for it. */
+    private static KeyEvent[] keysFor(String text) {
+        // A line break would press Enter, and that sends a message.
+        return text.length() > MAX_KEYS || text.indexOf('\n') >= 0 ? null
+                : KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
+    }
+
+    /** For what no key can write. The user gets their own clipboard back. */
+    private boolean paste(String text, AccessibilityNodeInfo box, String before, int displayId) {
+        Object clipboard = service("clipboard", "android.content.IClipboard$Stub");
         if (clipboard == null) {
             return false;
         }
@@ -610,22 +661,29 @@ public final class Main {
         }
         SystemClock.sleep(15);
         injectKey(KeyEvent.KEYCODE_PASTE, displayId);
-        SystemClock.sleep(120);
+        // The app reads the clipboard when it gets to it, so it must still be there then.
+        boolean written = true;
+        if (box == null) {
+            SystemClock.sleep(PASTE_MS);
+        } else {
+            written = ScreenState.awaitText(box, before, text);
+        }
         ClipData restored = previous instanceof ClipData
                 ? (ClipData) previous
                 : ClipData.newPlainText("", "");
         callClipboard(clipboard, "setPrimaryClip", restored);
-        return true;
+        return written;
     }
 
-    private static Object clipboardService() {
+    /** One of Android's own services, or null when it cannot be reached. */
+    private static Object service(String name, String stubClass) {
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
-            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "clipboard");
+            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, name);
             if (binder == null) {
                 return null;
             }
-            Class<?> stub = Class.forName("android.content.IClipboard$Stub");
+            Class<?> stub = Class.forName(stubClass);
             return stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
         } catch (Throwable ignored) {
             return null;

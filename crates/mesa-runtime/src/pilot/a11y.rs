@@ -14,12 +14,12 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 use super::changes::ScreenChanges;
-use super::hands::HandsError;
+use super::hands::{extra_time, HandsError};
 use super::PilotService;
 
 /// Host request that carries one command to the service.
 const HOST_REQUEST: &str = "a11y";
-/// Longest wait for an answer. A drag takes its own duration on top.
+/// Longest wait for an answer. Some commands get [`extra_time`].
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
@@ -74,12 +74,7 @@ impl Service {
         self.waiting().insert(id, answer);
         let _forget = Forget(self, id);
         send(&format!("{id}\t{command}"));
-        let held: u64 = command
-            .strip_prefix("SWIPE ")
-            .and_then(|rest| rest.split(' ').nth(4))
-            .and_then(|ms| ms.parse().ok())
-            .unwrap_or(0);
-        match tokio::time::timeout(ANSWER_TIMEOUT + Duration::from_millis(held), answered).await {
+        match tokio::time::timeout(ANSWER_TIMEOUT + extra_time(command), answered).await {
             Ok(Ok(text)) => Ok(text),
             _ => Err(HandsError::Unanswered(
                 "the accessibility service did not answer".to_owned(),

@@ -136,7 +136,10 @@ class MesaAccessibilityService : AccessibilityService() {
 
     private fun run(parts: List<String>): String = when (parts[0]) {
         "TREE" -> "TREE " + screen.dump(0)
-        "TAP" -> touch(point(parts, 1), TAP_MS)
+        "TAP" -> {
+            screen.onPress(parts[1].toFloat().toInt(), parts[2].toFloat().toInt())
+            touch(point(parts, 1), TAP_MS)
+        }
         "DOUBLE_TAP" -> {
             val spot = Path().apply { moveTo(parts[1].toFloat(), parts[2].toFloat()) }
             gesture(
@@ -164,7 +167,8 @@ class MesaAccessibilityService : AccessibilityService() {
         "KEY" -> key(parts[1].toInt())
         "SET_TEXT" -> {
             val text = String(Base64.decode(parts[1], Base64.DEFAULT), Charsets.UTF_8)
-            done(screen.setText(text, 0, FOCUS_TIMEOUT_MS), "no text box has the cursor")
+            val box = screen.awaitBox(0)
+            done(box != null && ScreenState.write(box, text), "no text box took the text")
         }
         "OPEN" -> {
             val intent = packageManager.getLaunchIntentForPackage(parts[1])
@@ -265,23 +269,19 @@ class MesaAccessibilityService : AccessibilityService() {
         ) {
             return true
         }
-        return box.isMultiLine && screen.setText("${typed(box)}\n", 0, 0)
+        return box.isMultiLine && ScreenState.write(box, "${ScreenState.written(box)}\n")
     }
 
     private fun deleteLast(): Boolean {
         val box = screen.focusedBox(0) ?: return false
-        val text = typed(box)
+        val text = ScreenState.written(box)
         if (text.isEmpty()) return true
         // Remove one visible character, also when it is an emoji of several parts.
         val edges = java.text.BreakIterator.getCharacterInstance()
         edges.setText(text)
         edges.last()
-        return screen.setText(text.substring(0, edges.previous().coerceAtLeast(0)), 0, 0)
+        return ScreenState.write(box, text.substring(0, edges.previous().coerceAtLeast(0)))
     }
-
-    /** What the user typed. An empty box shows its hint as if it were text. */
-    private fun typed(box: AccessibilityNodeInfo): String =
-        if (box.isShowingHintText) "" else box.text?.toString().orEmpty()
 
     private fun open(intent: Intent): String {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -362,7 +362,6 @@ class MesaAccessibilityService : AccessibilityService() {
         private const val TAP_MS = 40L
         private const val DOUBLE_TAP_GAP_MS = 120L
         private const val GESTURE_GRACE_MS = 1_500L
-        private const val FOCUS_TIMEOUT_MS = 700L
         private const val NOTICE_GAP_MS = 12L
         private const val IDLE_AFTER_MS = 30_000L
         private const val IDLE_EVENT_GAP_MS = 100L

@@ -1084,7 +1084,13 @@ struct ScriptedPhone {
     executed: StdMutex<Vec<String>>,
     confirms: StdMutex<Vec<String>>,
     pictures: AtomicU64,
+    /// How many looks after a step still show the screen before it.
+    lag: usize,
+    old: StdMutex<(usize, Option<Front>)>,
 }
+
+/// The app in front and its controls.
+type Front = (String, Vec<ElementNode>);
 
 impl ScriptedPhone {
     fn new(screens: impl IntoIterator<Item = (&'static str, Vec<ElementNode>)>) -> Self {
@@ -1098,10 +1104,17 @@ impl ScriptedPhone {
             executed: StdMutex::new(Vec::new()),
             confirms: StdMutex::new(Vec::new()),
             pictures: AtomicU64::new(0),
+            lag: 0,
+            old: StdMutex::default(),
         }
     }
 
-    fn front(&self) -> (String, Vec<ElementNode>) {
+    fn front(&self) -> Front {
+        let mut old = self.old.lock().unwrap();
+        if let (looks @ 1.., Some(screen)) = &mut *old {
+            *looks -= 1;
+            return screen.clone();
+        }
         self.screens.lock().unwrap().front().cloned().unwrap()
     }
 }
@@ -1119,7 +1132,7 @@ impl PlannerDevice for ScriptedPhone {
         self.executed.lock().unwrap().push(cmd.to_canonical());
         let mut screens = self.screens.lock().unwrap();
         if screens.len() > 1 {
-            screens.pop_front();
+            *self.old.lock().unwrap() = (self.lag, screens.pop_front());
         }
         Box::pin(async { ExecOutcome::Executed })
     }
@@ -2572,6 +2585,39 @@ async fn a_number_is_typed_on_the_keys_of_a_dial_pad() {
         *phone.executed.lock().unwrap(),
         ["tap 100 200", "tap 100 100", "tap 100 500"]
     );
+}
+
+/// The first start of an app takes seconds, and until then the home screen is still there.
+#[tokio::test]
+async fn a_pressed_icon_gets_time_to_open_its_app() {
+    let mut phone = ScriptedPhone::new([
+        ("com.launcher/.Home", vec![node(1, "Button", "Chrome")]),
+        (
+            "com.android.chrome/.Main",
+            vec![node(1, "Button", "New tab")],
+        ),
+    ]);
+    phone.lag = 9;
+    let model = MockModel::new(["tap \"Chrome\"", "done \"Here it is.\""]);
+    run_on(&phone, &model, &mut on_phone(), "show my tabs in chrome").await;
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("Screen: chrome"), "{}", prompts[1]);
+}
+
+/// A model that wants to write must hear that there is nothing to write in, or it does the
+/// same again.
+#[tokio::test]
+async fn a_page_without_a_text_box_is_mentioned() {
+    let page = ["Edit contact", "Call", "Share contact"];
+    let page = (1..).zip(page).map(|(id, name)| node(id, "Button", name));
+    let phone = ScriptedPhone::new([
+        ("com.contacts/.List", vec![node(1, "Button", "Sara")]),
+        ("com.contacts/.Person", page.collect()),
+    ]);
+    let model = MockModel::new(["tap \"Sara\"\ntype \"104\"", "done \"Stopped.\""]);
+    run_on(&phone, &model, &mut on_phone(), "change her number to 104").await;
+    let prompts = model.prompts.lock().unwrap();
+    assert!(prompts[1].contains("no text box"), "{}", prompts[1]);
 }
 
 /// YouTube was still opening its keyboard when Enter came, and only offered suggestions.
