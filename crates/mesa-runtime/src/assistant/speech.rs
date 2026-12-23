@@ -708,7 +708,8 @@ impl Reporter {
 }
 
 fn failure(_: std::io::Error) -> String {
-    "The English recognizer stopped. Retry or reinstall it in Voice & safety.".into()
+    "The English recognizer stopped. Try again, or reinstall it in Settings, under Voice input."
+        .into()
 }
 
 /// Cancel-safe frame reader preserving partial header/body bytes across

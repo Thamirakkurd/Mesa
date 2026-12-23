@@ -328,6 +328,8 @@ impl Session {
             | ClientBody::UpdateSkill { .. }
             | ClientBody::UninstallSkill { .. }
             | ClientBody::InspectSkill { .. }) => self.on_skill_command(command).await,
+            ClientBody::Resources { free } => self.on_resources(free).await,
+            ClientBody::Storage { clean } => self.on_storage(clean).await,
             command @ (ClientBody::RefreshDevTools | ClientBody::InstallDevTool { .. }) => {
                 self.on_devtools_command(command).await;
             }

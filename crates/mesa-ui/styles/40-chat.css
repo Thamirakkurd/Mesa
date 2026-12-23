@@ -148,11 +148,9 @@
 }
 
 .msg-user-text.folded {
-  display: -webkit-box;
+  max-height: 10lh;
   overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 10;
-  mask-image: linear-gradient(#000 calc(100% - 3lh), #0006);
+  mask-image: linear-gradient(#000 calc(100% - 3lh), #0004);
 }
 
 .msg-fold {

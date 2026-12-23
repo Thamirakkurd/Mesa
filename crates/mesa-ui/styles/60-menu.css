@@ -532,6 +532,40 @@
   transition: width 0.6s var(--glide);
 }
 
+/* What Mesa takes of the memory or the storage, and what is left. */
+.taken-words {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--soft);
+}
+
+.taken-mesa {
+  color: var(--on);
+  font: 800 34px/1 var(--sans);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.taken-track {
+  display: flex;
+  gap: 2px;
+}
+
+.taken-track span:first-child {
+  min-width: 10px;
+}
+
+.taken-track .others {
+  background: var(--soft);
+  opacity: 0.45;
+}
+
+.taken-free {
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
 /* Models on the phone. */
 .engine-info {
   display: grid;

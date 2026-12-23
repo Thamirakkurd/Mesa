@@ -276,7 +276,7 @@ impl super::Session {
             return;
         }
         let npu = !self.assistant.npu_paused;
-        if opened && (npu || !crate::local_llm::has_room(SPEECH_MB)) {
+        if opened && (npu || !crate::resources::memory::has_room(SPEECH_MB)) {
             return;
         }
         self.assistant.speech_pool.prewarm(

@@ -155,7 +155,7 @@ impl Session {
                     screen: false,
                 }));
             }
-            let _guard = shared_jobs.lock().await;
+            let _guard = shared_jobs.lock_for_install().await;
             let _ = harness::install(id, &launcher, tx).await;
         });
     }
@@ -203,7 +203,7 @@ impl Session {
                     screen: false,
                 }));
             }
-            let _guard = shared_jobs.lock().await;
+            let _guard = shared_jobs.lock_for_install().await;
             let _ = harness::update(id, &launcher, tx, kind).await;
         });
     }

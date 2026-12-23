@@ -60,12 +60,7 @@ impl AppModel {
         }
     }
 
-    /// Whether the selected voice engine is local Whisper.
-    pub fn voice_engine_is_whisper(&self) -> bool {
-        mesa_proto::normalize_voice_engine(&self.voice_engine) == mesa_proto::VOICE_ENGINE_WHISPER
-    }
-
-    /// Adopt and persist a voice engine selection (`speech` | `whisper`).
+    /// Adopt and persist a voice engine selection (`phone` | `speech` | `whisper`).
     pub fn set_voice_engine(&mut self, engine: &str) {
         let normalized = mesa_proto::normalize_voice_engine(engine);
         self.voice_engine = normalized.clone();

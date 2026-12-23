@@ -14,6 +14,7 @@ use crate::bridge;
 use crate::format::format_size;
 use crate::model::AppModel;
 use crate::ui::kit::parts::Segmented;
+use crate::ui::menu::storage::FreeStorage;
 
 /// Remember one changed setting.
 fn change(tuning: &LocalTuning, edit: impl FnOnce(&mut LocalTuning)) {
@@ -113,6 +114,7 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
                 InstalledModels { status: status.clone(), busy, pending_delete }
             }
             div { class: "local-tab", hidden: tab() != 1,
+                FreeStorage { app }
                 Downloads { status: status.clone() }
             }
             div { class: "local-tab local-tuning", hidden: tab() != 2,

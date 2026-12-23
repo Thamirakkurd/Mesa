@@ -52,6 +52,7 @@ pub enum SettingsPage {
     Agent,
     PhoneControl,
     Voice,
+    Storage,
     Usage,
     Updates,
     Local,
@@ -63,12 +64,13 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Main categories, in list order.
-    pub const ALL: [SettingsPage; 7] = [
+    pub const ALL: [SettingsPage; 8] = [
         SettingsPage::Providers,
         SettingsPage::Agent,
         SettingsPage::Appearance,
         SettingsPage::PhoneControl,
         SettingsPage::Voice,
+        SettingsPage::Storage,
         SettingsPage::Usage,
         SettingsPage::Updates,
     ];
@@ -88,6 +90,7 @@ impl SettingsPage {
             SettingsPage::Agent => "Agent",
             SettingsPage::PhoneControl => "Phone control",
             SettingsPage::Voice => "Voice",
+            SettingsPage::Storage => "Storage & memory",
             SettingsPage::Usage => "Usage",
             SettingsPage::Updates => "Updates",
             SettingsPage::Local => "Local models",
@@ -106,6 +109,7 @@ impl SettingsPage {
             SettingsPage::PhoneControl => IconName::Phone,
             SettingsPage::Voice | SettingsPage::VoiceInput => IconName::Mic,
             SettingsPage::VoiceOutput => IconName::VoiceWave,
+            SettingsPage::Storage => IconName::Drive,
             SettingsPage::Usage | SettingsPage::Quota => IconName::Chart,
             SettingsPage::Updates => IconName::Download,
             SettingsPage::QuotaHistory => IconName::Commit,
@@ -120,10 +124,11 @@ impl SettingsPage {
             SettingsPage::Agent => "Tool loop, auto-commit and quota saver",
             SettingsPage::PhoneControl => "Shizuku and mesa-pilot",
             SettingsPage::Voice => "Dictation, speech and offline voices",
+            SettingsPage::Storage => "What Mesa takes, and cleaning up",
             SettingsPage::Usage => "Tokens and cost",
             SettingsPage::Updates => "Install a new build",
             SettingsPage::Local => "GGUF files, downloads and llama.cpp settings",
-            SettingsPage::VoiceInput => "Android Speech, Whisper models and custom STT",
+            SettingsPage::VoiceInput => "On this phone, Android Speech or Whisper",
             SettingsPage::VoiceOutput => "Android TTS, Piper and Kokoro voices",
             SettingsPage::Quota => "Caching, screenshots and tool output",
             SettingsPage::QuotaHistory => "Tool history, turn limits and commit messages",

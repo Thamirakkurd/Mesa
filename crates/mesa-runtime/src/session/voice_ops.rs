@@ -25,13 +25,15 @@ use super::{AuxEvent, Session};
 use crate::assistant::packs;
 use crate::conv_writer::ConvCmd;
 use crate::devtools;
+use crate::resources::storage::{check_room, labelled_mb};
 use crate::shell::ShellLauncher;
 
 /// Characters kept per relayed transcript fragment.
 const MAX_TRANSCRIPT_CHARS: usize = 4096;
 
-/// Where the choice is stored. An older one, "voice_engine", was for the chat only.
+/// Where the choice is stored. The older one was for the chat only.
 const VOICE_ENGINE_KEY: &str = "voice_engine_for_all";
+const CHAT_VOICE_ENGINE_KEY: &str = "voice_engine";
 
 const DETECT_TIMEOUT: Duration = Duration::from_secs(20);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -80,28 +82,18 @@ impl Session {
 
     /// Load the persisted voice engine once on cold start (default speech).
     pub(super) async fn load_voice_engine(&mut self) {
-        let (reply, receiver) = oneshot::channel();
-        self.conv(ConvCmd::GetMeta {
-            key: VOICE_ENGINE_KEY.to_owned(),
-            reply,
-        });
-        match receiver.await {
-            Ok(Ok(Some(value))) => self.voice.engine = normalize_voice_engine(&value),
+        let on_phone = packs::installed(self.shared.data_dir(), false);
+        let choice = match self.stored(VOICE_ENGINE_KEY).await {
+            Some(choice) => Some(choice),
             // Nobody has chosen since the assistant and the chat share one setting. Whoever
             // has the model for the assistant gets it for the chat, too.
-            Ok(Ok(None)) if packs::installed(self.shared.data_dir(), false) => {
-                self.voice.engine = VOICE_ENGINE_PHONE.to_owned();
-            }
-            Ok(Ok(None)) => {}
-            Ok(Err(err)) => log::error!("voice engine load failed: {err}"),
-            Err(_) => log::error!("voice engine receiver was dropped"),
+            None if on_phone => Some(VOICE_ENGINE_PHONE.to_owned()),
+            None => self.stored(CHAT_VOICE_ENGINE_KEY).await,
+        };
+        if let Some(choice) = choice {
+            self.voice.engine = normalize_voice_engine(&choice);
         }
-        let (model_reply, model_rx) = oneshot::channel();
-        self.conv(ConvCmd::GetMeta {
-            key: "voice_whisper_model".to_owned(),
-            reply: model_reply,
-        });
-        if let Ok(Ok(Some(value))) = model_rx.await {
+        if let Some(value) = self.stored("voice_whisper_model").await {
             let trimmed = value.trim();
             if devtools::WHISPER_MODELS
                 .iter()
@@ -112,23 +104,29 @@ impl Session {
                 self.voice.whisper_model = file;
             }
         }
-        let (tts_eng_reply, tts_eng_rx) = oneshot::channel();
-        self.conv(ConvCmd::GetMeta {
-            key: "tts_engine".to_owned(),
-            reply: tts_eng_reply,
-        });
-        if let Ok(Ok(Some(value))) = tts_eng_rx.await {
+        if let Some(value) = self.stored("tts_engine").await {
             self.voice.tts_engine = crate::tts::normalize_tts_engine(&value);
         }
-        let (tts_voice_reply, tts_voice_rx) = oneshot::channel();
-        self.conv(ConvCmd::GetMeta {
-            key: "tts_voice".to_owned(),
-            reply: tts_voice_reply,
-        });
-        if let Ok(Ok(Some(value))) = tts_voice_rx.await {
+        if let Some(value) = self.stored("tts_voice").await {
             if let Some(clean) = crate::tts::sanitize_voice_id(&value) {
                 self.voice.tts_voice = clean;
             }
+        }
+    }
+
+    async fn stored(&self, key: &str) -> Option<String> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: key.to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(value)) => value,
+            Ok(Err(err)) => {
+                log::error!("{key} load failed: {err}");
+                None
+            }
+            Err(_) => None,
         }
     }
 
@@ -224,6 +222,12 @@ impl Session {
                 .await;
             return;
         };
+        if !self
+            .has_storage(200 + labelled_mb(spec.size_label), "voice")
+            .await
+        {
+            return;
+        }
         self.voice.whisper_installing = true;
         self.voice.whisper_model = spec.id.to_owned();
         self.emit_setting_patch("voice_whisper_installing", "true".to_owned())
@@ -245,7 +249,7 @@ impl Session {
         let model_id = spec.id.to_owned();
         let script = devtools::whisper_install_model_script(&model_id);
         tokio::spawn(async move {
-            let _guard = jobs.lock().await;
+            let _guard = jobs.lock_for_install().await;
             let result = match guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None).await {
                 Some((stdout, stderr)) => {
                     if String::from_utf8_lossy(&stdout).contains(devtools::WHISPER_INSTALL_SENTINEL)
@@ -286,7 +290,7 @@ impl Session {
         let jobs = self.shared.guest_jobs();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            let _guard = jobs.lock().await;
+            let _guard = jobs.lock_for_install().await;
             let result = match guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None).await {
                 Some((stdout, stderr)) => {
                     if String::from_utf8_lossy(&stdout).contains(devtools::WHISPER_INSTALL_SENTINEL)
@@ -451,6 +455,16 @@ impl Session {
             self.emit_tts_download().await;
             return;
         };
+        // The archive and what comes out of it are there at the same time.
+        let voice = crate::tts::TTS_VOICES
+            .iter()
+            .find(|spec| spec.id == voice_id);
+        let megabytes = 3 * voice.map_or(100, |spec| labelled_mb(spec.size_label));
+        if let Err(problem) = check_room(self.shared.data_dir(), megabytes * 1_000_000) {
+            self.voice.tts_error = problem;
+            self.emit_tts_download().await;
+            return;
+        }
         self.voice.tts_neural_installing = true;
         self.emit_tts_download().await;
         self.emit_setting_patch("tts_neural_installing", "true".to_owned())
@@ -460,7 +474,7 @@ impl Session {
         let jobs = self.shared.guest_jobs();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            let _guard = jobs.lock().await;
+            let _guard = jobs.lock_for_install().await;
             let result = match guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None).await {
                 Some((stdout, stderr)) => {
                     if String::from_utf8_lossy(&stdout).contains(crate::tts::TTS_INSTALL_SENTINEL) {

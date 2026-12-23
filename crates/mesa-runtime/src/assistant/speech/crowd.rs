@@ -109,3 +109,63 @@ impl Crowd {
         self.jump = 0;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TELEVISION: f32 = 0.02;
+    const OWNER: f32 = 0.06;
+
+    /// What is heard after so long at one level.
+    fn after(crowd: &mut Crowd, level: f32, ms: usize, open: bool) -> Vec<Heard> {
+        let frames = 0..ms / FRAME_MS;
+        frames.map(|_| crowd.hear(level, open)).collect()
+    }
+
+    #[test]
+    fn in_a_quiet_room_every_voice_counts() {
+        let mut crowd = Crowd::default();
+        after(&mut crowd, 0.001, 3000, false);
+        let heard = after(&mut crowd, TELEVISION, 200, false);
+        assert_eq!(heard.last(), Some(&Heard::Voice));
+    }
+
+    #[test]
+    fn the_owner_stands_out_from_others_and_ends_when_only_they_are_left() {
+        let mut crowd = Crowd::default();
+        after(&mut crowd, TELEVISION, 4000, false);
+        assert_eq!(crowd.hear(TELEVISION, false), Heard::Others);
+        let begins = after(&mut crowd, OWNER, 100, false);
+        assert_eq!(begins.last(), Some(&Heard::Voice));
+        let speaks = after(&mut crowd, OWNER, 800, true);
+        assert!(speaks.iter().all(|heard| *heard == Heard::Voice));
+        // The others go on without a pause, and yet the command is over.
+        let rest = after(&mut crowd, TELEVISION, 200, true);
+        assert_eq!(rest.last(), Some(&Heard::Others));
+    }
+
+    #[test]
+    fn a_louder_voice_over_another_begins_anew() {
+        let mut crowd = Crowd::default();
+        let first = after(&mut crowd, TELEVISION, 1000, true);
+        assert!(!first.contains(&Heard::Louder));
+        let over_it = after(&mut crowd, OWNER, 200, true);
+        assert_eq!(over_it.iter().filter(|h| **h == Heard::Louder).count(), 1);
+        // From then on, the first voice is one of the others.
+        crowd.begin_again();
+        assert_eq!(
+            after(&mut crowd, TELEVISION, 200, false).last(),
+            Some(&Heard::Others)
+        );
+    }
+
+    #[test]
+    fn a_word_that_gets_louder_is_still_the_same_voice() {
+        let mut crowd = Crowd::default();
+        after(&mut crowd, 0.001, 1000, false);
+        let mut heard = after(&mut crowd, 0.03, 200, true);
+        heard.extend(after(&mut crowd, 0.08, 400, true));
+        assert!(heard.iter().all(|heard| *heard == Heard::Voice));
+    }
+}

@@ -8,6 +8,7 @@ use mesa_proto::{AssistantSettings, DaemonBody};
 use super::dictation::Purpose;
 
 const GETTING_READY: &str = "Getting ready… Please wait a moment.";
+const LEARN_AGAIN: &str = "Mesa now tells voices apart much better, and has to learn yours once more. Until then, it listens to everyone.";
 
 impl super::Session {
     /// Begin to teach Mesa a voice, or stop doing so.
@@ -152,6 +153,7 @@ impl super::Session {
         let note = match self.assistant.lessons.as_ref() {
             Some(_) if self.assistant.speech_busy => self.assistant.speech_note.clone(),
             Some(lessons) => lessons.note.clone(),
+            None if packs::knew_the_owner(self.shared.data_dir()) => LEARN_AGAIN.to_owned(),
             None => String::new(),
         };
         self.emit_voice_note(note).await;

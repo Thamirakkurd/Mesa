@@ -41,7 +41,7 @@ pub fn ubuntu_ready(data_dir: &Path) -> bool {
 }
 
 /// Final archive name; the real upstream filename is read from `SHA256SUMS`.
-fn archive_path(data_dir: &Path) -> PathBuf {
+pub fn ubuntu_archive(data_dir: &Path) -> PathBuf {
     data_dir.join("ubuntu-base-arm64.tar.gz")
 }
 
@@ -81,7 +81,7 @@ where
     F: FnMut(RootfsProgress) + Send,
 {
     let rootfs = ubuntu_rootfs_dir(data_dir);
-    let archive = archive_path(data_dir);
+    let archive = ubuntu_archive(data_dir);
     let current = fs_version(&rootfs).unwrap_or_default();
     if !force && rootfs_installed(&rootfs, &current) && validate_ubuntu_rootfs(&rootfs).is_ok() {
         ensure_guest_network(&rootfs);
@@ -187,14 +187,14 @@ pub fn failed_progress(reason: &str) -> RootfsProgress {
 mod tests {
     use std::path::Path;
 
-    use super::{archive_path, ubuntu_rootfs_dir, version_from_file};
+    use super::{ubuntu_archive, ubuntu_rootfs_dir, version_from_file};
 
     #[test]
     fn paths_and_versions_are_stable() {
         let data = Path::new("/data/user/0/com.thamir.mesa/files");
         assert_eq!(ubuntu_rootfs_dir(data), data.join("ubuntu"));
         assert_eq!(
-            archive_path(data).file_name().unwrap(),
+            ubuntu_archive(data).file_name().unwrap(),
             "ubuntu-base-arm64.tar.gz"
         );
         assert_eq!(

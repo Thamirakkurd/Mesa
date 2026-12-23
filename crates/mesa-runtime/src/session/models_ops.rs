@@ -175,6 +175,8 @@ impl Session {
             AuxEvent::McpTestResult(result) => {
                 self.emit(DaemonBody::McpTestResult(result)).await;
             }
+            AuxEvent::Show(body) => self.emit(*body).await,
+            AuxEvent::StorageCounted(report) => self.on_storage_counted(report).await,
             AuxEvent::DevToolsProbed(tools) => {
                 self.on_devtool_result(tools).await;
             }

@@ -11,6 +11,8 @@ use mesa_proto::{LocalModelInfo, LOCAL_MODEL_PRESETS};
 use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
 
+use crate::resources::storage::check_room;
+
 /// SHA-256 of the two ggml-org/SmolVLM-500M-Instruct-GGUF Q8_0 files.
 fn model_digest(url: &str) -> Option<&'static str> {
     if url == mesa_proto::reader_url(false) {
@@ -246,6 +248,7 @@ where
         .content_length()
         .map(|remaining| offset.saturating_add(remaining))
         .unwrap_or(0);
+    check_room(models_dir, total.saturating_sub(offset))?;
     // Async file I/O: a multi-GB download written with blocking std::fs
     // calls would starve the two Tokio worker threads (chat/PTY) for its
     // whole duration.

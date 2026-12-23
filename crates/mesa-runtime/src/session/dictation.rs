@@ -141,7 +141,10 @@ impl Session {
 
     pub(super) fn hear_dictation(&mut self, pcm: Vec<u8>) {
         let dictation = self.voice.dictation.as_ref();
-        if let Some(mic) = dictation.filter(|d| !d.closing).and_then(|d| d.mic.as_ref()) {
+        if let Some(mic) = dictation
+            .filter(|d| !d.closing)
+            .and_then(|d| d.mic.as_ref())
+        {
             // A full queue loses 20 ms. The next words matter more than a message about it.
             let _ = mic.feed(pcm, false);
         }

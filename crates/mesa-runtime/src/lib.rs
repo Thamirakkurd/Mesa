@@ -31,6 +31,7 @@ pub mod procmon;
 pub mod project_import;
 pub mod provider;
 pub mod pty;
+pub mod resources;
 pub mod rootfs;
 pub mod sectioned;
 pub mod session;
