@@ -643,9 +643,16 @@ impl Session {
         let message_id = self.message_of(run_id.clone(), generation_id);
         let mut cli_session = None;
         let mut tool_call_event = false;
-        if let GenEventKind::Plan(limits) = kind {
-            return self.keep_plan(HarnessId::Claude, limits, false).await;
-        }
+        let kind = match kind {
+            GenEventKind::Plan(limits) => {
+                return self.keep_plan(HarnessId::Claude, limits, false).await;
+            }
+            GenEventKind::TryingAgain(reason) => {
+                let text = format!("No answer yet: {reason}. Trying again…");
+                return self.emit_notice("chat", false, text).await;
+            }
+            kind => kind,
+        };
         let mut cli_started = false;
         let mut read = None;
         let mut ready = false;
@@ -703,7 +710,7 @@ impl Session {
                     None
                 }
                 // Handled above: it belongs to no answer.
-                GenEventKind::Plan(_) => None,
+                GenEventKind::Plan(_) | GenEventKind::TryingAgain(_) => None,
                 GenEventKind::Steerable => {
                     gen.steerable = true;
                     ready = true;

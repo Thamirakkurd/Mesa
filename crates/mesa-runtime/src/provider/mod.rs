@@ -181,9 +181,14 @@ pub(crate) fn multimodal_parts(
             attachment.mime.clone()
         };
         if mime.starts_with("image/") {
-            match read_bounded(attachment) {
-                Some(bytes) => parts.images.push((mime, STANDARD.encode(bytes))),
-                None => push_note(&mut parts, attachment, "could not be read"),
+            let small = std::fs::read(crate::attachments::sent_copy(&attachment.local_path)).ok();
+            if let Some(bytes) = small {
+                let jpeg = "image/jpeg".to_owned();
+                parts.images.push((jpeg, STANDARD.encode(bytes)));
+            } else if let Some(bytes) = read_bounded(attachment) {
+                parts.images.push((mime, STANDARD.encode(bytes)));
+            } else {
+                push_note(&mut parts, attachment, "could not be read");
             }
         } else if mime.starts_with("video/") {
             collect_video(&mut parts, provider_id, model_id, attachment, &mime);

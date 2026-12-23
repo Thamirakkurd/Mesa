@@ -40,6 +40,14 @@ pub const RETRY_BACKOFF: [Duration; 4] = [
     Duration::from_secs(6),
 ];
 
+/// How long to wait after this failure. A broken connection is worth one more try at once.
+pub fn wait_before(retries: usize, message: &str) -> Duration {
+    if retries == 0 && !message.starts_with("HTTP ") {
+        return Duration::ZERO;
+    }
+    RETRY_BACKOFF[retries]
+}
+
 /// Whether `failure` is worth retrying: a transient HTTP status (`408`, `500`,
 /// `502..=504`, never `429`) or a status-0 transport failure caused by a
 /// connect, timeout, DNS, TLS, or dropped connection / `SendRequest` error.
@@ -265,7 +273,9 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    use super::{build_client, describe_chain, is_transient, HttpFailure, RETRY_BACKOFF};
+    use super::{
+        build_client, describe_chain, is_transient, wait_before, HttpFailure, RETRY_BACKOFF,
+    };
 
     fn failure(status: u16, message: &str) -> HttpFailure {
         HttpFailure {
@@ -346,6 +356,13 @@ mod tests {
                 Duration::from_secs(6),
             ]
         );
+    }
+
+    #[test]
+    fn a_broken_connection_is_tried_again_at_once_and_a_busy_service_is_not() {
+        assert_eq!(wait_before(0, "connection reset"), Duration::ZERO);
+        assert_eq!(wait_before(1, "connection reset"), RETRY_BACKOFF[1]);
+        assert_eq!(wait_before(0, "HTTP 503 busy"), RETRY_BACKOFF[0]);
     }
 
     #[test]

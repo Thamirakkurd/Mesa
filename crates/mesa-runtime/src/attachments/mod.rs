@@ -6,11 +6,14 @@
 
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, ExtendedColorType, ImageFormat};
+use image::{
+    codecs::jpeg::JpegEncoder, imageops::FilterType, metadata::Orientation, DynamicImage,
+    ImageDecoder, ImageReader,
+};
 use serde::{Deserialize, Serialize};
 
 pub mod page;
@@ -25,6 +28,11 @@ pub use video::{
 /// Hard cap for one staged attachment (100 MiB).
 pub const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
 
+/// The longest side of a picture that goes to a model. They look at no more than this.
+const SENT_EDGE: u32 = 2048;
+const SENT_QUALITY: u8 = 85;
+/// A smaller file is sent as it is.
+const SENT_AS_IS_BYTES: usize = 600 * 1024;
 const THUMBNAIL_WIDTH: u32 = 320;
 const THUMBNAIL_QUALITY: u8 = 65;
 const NAME_MAX_CHARS: usize = 96;
@@ -298,7 +306,7 @@ fn store_attachment(
     fs::write(&destination, &bytes)
         .map_err(|err| format!("cannot write {}: {err}", destination.display()))?;
     let thumbnail = if matches!(kind, AttachmentKind::Image | AttachmentKind::Screenshot) {
-        thumbnail_base64(&bytes)
+        prepare_picture(&bytes, &destination)
     } else {
         String::new()
     };
@@ -319,34 +327,55 @@ fn store_attachment(
     })
 }
 
-fn thumbnail_base64(bytes: &[u8]) -> String {
-    let decoded = image::load_from_memory_with_format(bytes, ImageFormat::Png)
-        .or_else(|_| image::load_from_memory_with_format(bytes, ImageFormat::Jpeg));
-    let Ok(decoded) = decoded else {
+/// The smaller copy of a staged picture, for sending. A phone's photo has several MB, and
+/// that takes seconds on a mobile network.
+pub(crate) fn sent_copy(local_path: &str) -> PathBuf {
+    PathBuf::from(format!("{local_path}.sent.jpg"))
+}
+
+/// Keep a smaller copy for sending if the picture is large. The answer is its thumbnail.
+fn prepare_picture(bytes: &[u8], destination: &Path) -> String {
+    let Some(mut picture) = decode_upright(bytes) else {
         return String::new();
     };
-    let (width, height) = (decoded.width(), decoded.height());
-    let (target_width, target_height) = thumbnail_size(width, height);
-    let scaled = if (target_width, target_height) == (width, height) {
-        decoded
-    } else {
-        decoded.resize_exact(target_width, target_height, FilterType::Triangle)
-    };
-    let rgb = scaled.to_rgb8();
-    let mut jpeg: Vec<u8> = Vec::new();
-    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, THUMBNAIL_QUALITY);
-    if encoder
-        .encode(
-            rgb.as_raw(),
-            target_width,
-            target_height,
-            ExtendedColorType::Rgb8,
-        )
-        .is_err()
-    {
-        return String::new();
+    if bytes.len() > SENT_AS_IS_BYTES && !see_through(&picture) {
+        if picture.width().max(picture.height()) > SENT_EDGE {
+            picture = picture.resize(SENT_EDGE, SENT_EDGE, FilterType::Triangle);
+        }
+        let small = jpeg(&picture, SENT_QUALITY).filter(|small| small.len() < bytes.len());
+        if let Some(small) = small {
+            if let Err(err) = fs::write(sent_copy(&destination.to_string_lossy()), small) {
+                log::warn!("cannot keep the smaller picture: {err}");
+            }
+        }
     }
-    STANDARD.encode(&jpeg)
+    let (width, height) = thumbnail_size(picture.width(), picture.height());
+    if (width, height) != (picture.width(), picture.height()) {
+        picture = picture.resize_exact(width, height, FilterType::Triangle);
+    }
+    jpeg(&picture, THUMBNAIL_QUALITY).map_or_else(String::new, |small| STANDARD.encode(small))
+}
+
+/// Cameras store a photo as the sensor saw it, and beside it how to turn it.
+fn decode_upright(bytes: &[u8]) -> Option<DynamicImage> {
+    let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format();
+    let mut decoder = reader.ok()?.into_decoder().ok()?;
+    let turned = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+    picture.apply_orientation(turned);
+    Some(picture)
+}
+
+/// Whether something shows through it. A JPEG cannot keep that.
+fn see_through(picture: &DynamicImage) -> bool {
+    picture.color().has_alpha() && picture.to_rgba8().pixels().any(|dot| dot.0[3] < u8::MAX)
+}
+
+fn jpeg(picture: &DynamicImage, quality: u8) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
+    picture.to_rgb8().write_with_encoder(encoder).ok()?;
+    Some(bytes)
 }
 
 fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
@@ -362,12 +391,13 @@ fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
 mod tests {
     use std::fs;
 
-    use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder, Rgb, RgbImage};
+    use image::codecs::{jpeg::JpegEncoder, png::PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage};
     use tempfile::tempdir;
 
     use super::{
-        attachments_dir, ensure_git_exclude, guest_path_for, sanitize_name, stage_bytes,
-        with_mime_extension, AttachmentKind,
+        attachments_dir, ensure_git_exclude, guest_path_for, sanitize_name, sent_copy, stage_bytes,
+        with_mime_extension, AttachmentKind, SENT_AS_IS_BYTES,
     };
 
     fn png_bytes() -> Vec<u8> {
@@ -457,6 +487,61 @@ mod tests {
             root.join("att-1-photo.png").to_string_lossy()
         );
         assert!(root.join("att-1-photo.png").is_file());
+    }
+
+    /// A photo that is stored lying on its side, as cameras do. Its left half is noise.
+    fn large_photo() -> Vec<u8> {
+        let photo = RgbImage::from_fn(3000, 2000, |x, y| {
+            let noise = (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)) as u8;
+            Rgb(if x < 1500 { [noise; 3] } else { [250, 0, 0] })
+        });
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 92);
+        // One EXIF entry: orientation 6, a quarter turn to the right.
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0".to_vec();
+        exif.extend([0; 4]);
+        encoder.set_exif_metadata(exif).expect("exif");
+        photo.write_with_encoder(encoder).expect("jpeg encodes");
+        bytes
+    }
+
+    #[test]
+    fn a_large_photo_gets_a_smaller_upright_copy_for_sending() {
+        let dir = tempdir().expect("tempdir");
+        let photo = large_photo();
+        assert!(photo.len() > SENT_AS_IS_BYTES);
+        let staged = stage_bytes(
+            dir.path(),
+            "cat.jpg",
+            "image/jpeg".to_owned(),
+            photo,
+            "att-1",
+        )
+        .expect("staged");
+        let small = fs::read(sent_copy(&staged.local_path)).expect("a smaller copy");
+        assert!(
+            small.len() as u64 * 2 < staged.size_bytes,
+            "{}",
+            small.len()
+        );
+        let small = image::load_from_memory(&small)
+            .expect("a picture")
+            .to_rgb8();
+        assert_eq!(small.dimensions(), (1365, 2048));
+        // The red half is at the bottom after the turn.
+        let red = small.get_pixel(700, 1900).0;
+        assert!(red[0] > 200 && red[1] < 60, "{red:?}");
+        assert!(!staged.thumbnail.is_empty());
+
+        let little = stage_bytes(
+            dir.path(),
+            "a.png",
+            "image/png".to_owned(),
+            png_bytes(),
+            "b",
+        )
+        .expect("staged");
+        assert!(!sent_copy(&little.local_path).exists());
     }
 
     #[test]

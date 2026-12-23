@@ -79,6 +79,8 @@ pub enum GenEventKind {
     CliSession(String),
     /// How much of the subscription is used.
     Plan(Vec<PlanLimit>),
+    /// The service did not answer, for this reason. It is asked again.
+    TryingAgain(String),
     /// This run takes words of the user while it works (see [`crate::harness::Steer`]).
     Steerable,
     /// The CLI of this run stays open after its answer, for the next message of the chat.
@@ -726,7 +728,8 @@ async fn stream_turn(
         .build_request(&routed)
         .map_err(|err| Failure::Error(err.to_string()))?;
     apply_gateway_headers(&mut spec, request);
-    retry_turn(token, client, &mut |active_client| {
+    let tell = |reason| sink.send(GenEventKind::TryingAgain(reason));
+    retry_turn(token, client, &tell, &mut |active_client| {
         let active_client = active_client.clone();
         let adapter = adapter.as_ref();
         let spec = &spec;
@@ -768,6 +771,7 @@ async fn stream_turn(
 async fn retry_turn<F, Fut>(
     token: &CancellationToken,
     client: &mut reqwest::Client,
+    tell: &(dyn Fn(String) + Sync),
     attempt: &mut F,
 ) -> Result<CollectedTurn, Failure>
 where
@@ -787,9 +791,12 @@ where
                     "connection lost after retries: {last_err}"
                 )));
             }
-            Err(RetryOutcome::Transient(_)) => {
-                let delay = http::RETRY_BACKOFF[retries];
+            Err(RetryOutcome::Transient(reason)) => {
+                let delay = http::wait_before(retries, &reason);
                 retries += 1;
+                if !delay.is_zero() {
+                    tell(reason);
+                }
                 *client = http::build_client();
                 tokio::select! {
                     biased;
