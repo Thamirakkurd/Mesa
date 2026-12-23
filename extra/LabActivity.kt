@@ -114,8 +114,8 @@ class LabActivity : Activity() {
         at(2500) { dock.makeSmall() }
         at(5000) { status("Thinking"); dock.say("step\t0\tScroll down") }
         at(900) { dock.moveAside("900\t2100") }
-        at(2500) { dock.setKeyboard("1500") }
-        at(2500) { dock.setKeyboard("0"); status("Listening") }
+        at(2500) { dock.setKeyboard(1500) }
+        at(2500) { dock.setKeyboard(0); status("Listening") }
         at(1500) { status("Ready", mic = false, error = "The model stopped. Try again.") }
         at(3000) { dock.hide() }
     }
