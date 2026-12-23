@@ -408,7 +408,10 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             "No" -> answer(false)
             "Stop" -> stopTask()
             "Pause" -> action("assistant_pause")
-            "Continue" -> action("assistant_continue")
+            "Continue" -> {
+                action("assistant_continue")
+                makeSmall()
+            }
             "Turn off" -> turnOff()
             "Mute", "Talk" -> toggleVoice()
         }
@@ -432,6 +435,9 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             }
         }
     }
+
+    /** While it is open, Mesa keeps its hands off what lies under it. */
+    override fun opened(open: Boolean) = action(if (open) "dock_open" else "dock_closed")
 
     override fun covers(place: Rect?) {
         val sides = place?.let { "${it.left}\t${it.top}\t${it.right}\t${it.bottom}" }.orEmpty()
