@@ -24,9 +24,11 @@ sh("am start -W -a android.intent.action.VIEW -t vnd.android.cursor.dir/contact"
 say("show the original"); time.sleep(1); sh("cmd uimode night no"); sh("input keyevent 3"); time.sleep(2); keep("32_home")
 # Going to another app and back.
 sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:9100/news com.android.chrome"); time.sleep(4); say("translate this to French"); time.sleep(5); keep("40_before"); sh("input keyevent 3"); time.sleep(0.8); keep("41a_home_at_once"); time.sleep(2); keep("41_home"); sh("am start -W -n com.android.chrome/com.google.android.apps.chrome.Main"); time.sleep(4); keep("42_back"); say("stop translating"); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
+print("CRASHES"); log(r"FATAL EXCEPTION|panicked", 40, 200)
 print("READS"); log(r"lens: ", 60, 160)
 # Not running at all: the power button has to start everything.
 sh(f"am force-stop {P}"); time.sleep(4); print("ROLE AFTER STOP", sh("cmd role get-role-holders android.app.role.ASSISTANT"), "pid", sh(f"pidof {P}")); f = film("cold", 14); time.sleep(1.2); sh("input keyevent 219"); time.sleep(1); keep("33_cold_1s"); time.sleep(2); keep("34_cold_3s"); time.sleep(4); keep("35_cold_7s"); f.wait(); adb("pull", "/sdcard/cold.mp4", "cold.mp4")
 
 sh(f"am force-stop {P}"); time.sleep(5); print("POWER", sh("settings put global power_button_long_press 5; settings get global power_button_long_press")); sh("input keyevent --longpress 26"); time.sleep(9); keep("36_power")
+print("CRASHES"); log(r"FATAL EXCEPTION|panicked", 40, 200)
 print("READS"); log(r"lens: ", 60, 160)
