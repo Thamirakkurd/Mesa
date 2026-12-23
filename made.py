@@ -48,7 +48,7 @@ def touch(label, wait=2, last=False):
     f = [n for n in ui() if label.lower() in n["t"].lower()]; print("touch", label, [(n["t"][:50], n["c"], n["b"]) for n in f][:5], flush=True)
     if f: n = f[-1 if last else 0]; sh(f"input tap {n['x']} {n['y']}"); time.sleep(wait)
 calm(); touch("demo_gameplay_akre.jpg", last=True); words("04_link", "Save to photos", "Copy picture", no=("Webpage not available",)); touch("Save to photos", 3); keep("05_saved"); print("PHOTOS", sh("ls -la /sdcard/Pictures/Mesa")); touch("Close", 2)
-sh("input swipe 540 1700 540 900 300"); time.sleep(2); calm(); [keep(f"06_down{i}") for i in range(6)]
-touch("clip.mp4", 3, last=True); words("08_video", "Save to photos"); keep("08_video2"); touch("Save to photos", 3); print("MOVIES", sh("ls -la /sdcard/Movies/Mesa")); touch("Close", 2)
+[sh("input swipe 540 1250 540 450 300") or time.sleep(1.5) for _ in range(3)]; calm(); [keep(f"06_down{i}") for i in range(6)]
+touch("clip.mp4", 3); words("08_video", "Save to photos"); keep("08_video2"); touch("Save to photos", 3); print("MOVIES", sh("ls -la /sdcard/Movies/Mesa")); touch("Close", 2)
 touch("plan.md", 3); words("09_plan", "plan.md"); 
 sh(f"am start -W -n {A}"); time.sleep(1); print(sh("logcat -d -v time | grep -E '/mesa|FATAL|chromium' | tail -40")[-5000:])
