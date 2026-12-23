@@ -924,6 +924,14 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             into.set(sides[0].at, sides[1].at, sides[2].at, sides[3].at)
         }
 
+        /**
+         * Where it is drawn. A finger may be quicker than the stage. The seat has no room to
+         * follow it, so until then the glass waits there, whole.
+         */
+        private fun shown(into: RectF) {
+            if (parent === seat && stand == Stand.TO_STAGE) into.set(seatPlace) else now(into)
+        }
+
         /** The whole pixels it covers at this moment. */
         fun here(into: Rect) {
             now(box)
@@ -1122,7 +1130,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         private fun findPatch(holder: Holder) {
-            now(box)
+            if (holder === seat) shown(box) else now(box)
             holder.getLocationOnScreen(at)
             if (typing) {
                 // The window is moving with everything in it.
@@ -1211,7 +1219,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         override fun dispatchDraw(canvas: Canvas) {
-            now(box)
+            shown(box)
             val share = panelShare.at / 100f
             alpha = (there.at / 100f).coerceIn(0f, 1f)
             canvas.save()
