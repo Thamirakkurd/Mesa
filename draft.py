@@ -40,11 +40,13 @@ def inside(label):
     f = [n for n in ui() if label.lower() in n["t"].lower()]; print("inside", label, [(n["t"][:40], n["b"]) for n in f][:4]); f and (sh(f"input tap {f[-1]['x']} {f[-1]['y']}"), time.sleep(1.6))
 inside("Settings"); words("05_settings", "Appearance"); inside("Appearance"); words("06_appearance", "Brightness"); inside("Dark"); inside("Desert"); keep("07_dark_desert")
 inside("Back"); inside("Back"); keep("08_home")
-box = [n for n in nodes() if n["c"] == "EditText"]; print("boxes", [(n["t"][:30], n["b"]) for n in box]); b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(2.5); sh("input text 'Make%sthe%schosen%stab%sorange'"); time.sleep(4); keep("09_typed")
+box = [n for n in nodes() if n["c"] == "EditText"]; print("boxes", [(n["t"][:30], n["b"]) for n in box]); b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(2.5); 
+for w in ("Make", "the", "chosen", "tab", "orange"): sh(f"input text '{w}%s'"); time.sleep(2.5)
+keep("09_typed"); print("typed", [n["t"][:60] for n in nodes() if n["c"] == "EditText"])
 tap("Send", wait=1); keep("10_sent")
 for i in range(14):
     t = [n["t"] for n in ui()]
     if any("orange now" in x for x in t): print("answered", i); break
     time.sleep(2)
-words("11_changed", "Your assistant", "Show the code"); inside("Projects"); keep("12_seen"); sh("input keyevent 4"); time.sleep(1.5); words("13_back", "Ask Mesa", no=("Ask for a change",))
-print(sh("logcat -d -v time | grep -E '/mesa  |FATAL|chromium' | tail -40")[-6000:]); ai.kill()
+words("11_changed", "Your assistant", "Show the code", "Undo"); sh("input keyevent 4"); time.sleep(1.5); inside("View all"); keep("12_seen"); inside("Back"); keep("12_tab"); sh("input keyevent 4"); time.sleep(1.5); words("13_back", "Ask Mesa", no=("Ask for a change",))
+print(sh("logcat -d -v time | grep -E '/mesa  |FATAL' | tail -25")[-4000:]); ai.kill()
