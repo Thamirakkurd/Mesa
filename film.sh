@@ -22,7 +22,7 @@ film() { # name seconds extras...
 [ -f only_touch ] || film slow 42 --es theme light --es play moves
 adb shell settings put secure show_ime_with_hard_keyboard 1
 cat > type.sh <<'T'
-sleep 5
+sleep 9
 w() { log -t DOCK "TOUCH $1"; }
 w open; input tap 960 2060; sleep 4; screencap -p /sdcard/t0.png
 w field; input tap 400 2051; sleep 5; dumpsys window | grep -E "mCurrentFocus|mInputMethodTarget|imeInputTarget" | head -4 | log -t DOCK
@@ -35,11 +35,12 @@ w fieldthird; input tap 400 2051; sleep 4; screencap -p /sdcard/t4.png
 w beside; input tap 500 300; sleep 4; screencap -p /sdcard/t5.png; dumpsys window | grep -E "mCurrentFocus" | head -2 | log -t DOCK
 T
 adb push type.sh /data/local/tmp/type.sh; (sleep 6; adb shell sh /data/local/tmp/type.sh) &
-film type 58 --es theme light --es play touch
+film type 64 --es theme light --es play touch
 cat > touch.sh <<'T'
 sleep 5
 w() { log -t DOCK "TOUCH $1"; }
-w tap; input tap 960 2000; sleep 5
+w tap; input tap 960 2000; w early; input tap 87 2235; sleep 6
+w tapagain; input tap 960 2060; sleep 5
 w outside; input tap 500 600; sleep 5
 w flick; input swipe 960 2000 950 1700 120; sleep 5
 w pulldown; input swipe 540 1900 540 2300 200; sleep 5
@@ -49,7 +50,7 @@ w small; input tap 110 2235; sleep 5
 w hold; input swipe 120 900 120 900 1200; sleep 3
 T
 adb push touch.sh /data/local/tmp/touch.sh; (sleep 6; adb shell sh /data/local/tmp/touch.sh) &
-film touch 50 --es theme dark --es play touch
+film touch 62 --es theme dark --es play touch
 for i in 0 1 2 3 4 5; do adb pull /sdcard/t$i.png out/ >/dev/null; done
 adb shell screencap -p /sdcard/a.png; adb pull /sdcard/a.png out/end.png
 ls -la out

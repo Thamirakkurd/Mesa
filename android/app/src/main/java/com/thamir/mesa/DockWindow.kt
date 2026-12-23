@@ -236,8 +236,6 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             return can
         }
 
-        fun noFrost() = frost(Rect(), 0f, 0f)
-
         /** Take the keyboard from the app below, or give it back. */
         fun takeKeys(yes: Boolean) {
             val attributes = window?.attributes ?: return
@@ -651,13 +649,15 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 seat.postOnAnimation(::look)
                 return
             }
-            stand = Stand.TO_SEAT
-            handOver(stage, seat, early = false) {
-                stand = Stand.SEATED
-                changing = false
-                clearStage()
-                glass.seated()
-                report()
+            afterFrame(seat, { mine == turn }) {
+                stand = Stand.TO_SEAT
+                handOver(stage, seat, early = false) {
+                    stand = Stand.SEATED
+                    changing = false
+                    clearStage()
+                    glass.seated()
+                    report()
+                }
             }
         }
         look()
@@ -804,7 +804,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             viewTreeObserver.addOnPreDrawListener {
-                if (!frozen) if (glass.parent === this) glass.prepare(this) else pane?.noFrost()
+                if (!frozen) {
+                    if (glass.parent === this) glass.prepare(this) else glass.expect(this)
+                }
                 !frozen
             }
         }
@@ -1102,8 +1104,26 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         /** Everything for the next picture in [holder]. The blur has to know before it is drawn. */
         fun prepare(holder: Holder) {
             step()
+            findPatch(holder)
+            val had = blurred
+            blurred = holder.pane?.frost(patch, roundNow(), there.at / 100f) == true
+            if (had != blurred) invalidate()
+        }
+
+        /**
+         * The same for a window that has no glass. Android learns the place of a blur beside the
+         * drawing, now and then a picture late. The window that gets the glass next has one
+         * already in the right place, too faint to be seen.
+         */
+        fun expect(holder: Holder) {
+            val next = if (holder === stage) stand != Stand.MOVING else stand == Stand.SEAT_READY
+            if (next) findPatch(holder) else patch.setEmpty()
+            holder.pane?.frost(patch, roundNow(), if (next) FAINT else 0f)
+        }
+
+        private fun findPatch(holder: Holder) {
             now(box)
-            getLocationOnScreen(at)
+            holder.getLocationOnScreen(at)
             if (typing) {
                 // The window is moving with everything in it.
                 at[0] = box.left.toInt()
@@ -1111,9 +1131,6 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             }
             box.offset(-at[0].toFloat(), -at[1].toFloat())
             box.round(patch)
-            val had = blurred
-            blurred = holder.pane?.frost(patch, roundNow(), there.at / 100f) == true
-            if (had != blurred) invalidate()
         }
 
         private fun roundNow() = min(corner.at, min(box.width(), box.height()) / 2f)
@@ -1422,6 +1439,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         /** Frames until a window that was told to hide is surely gone. */
         const val FRAMES_TO_HIDE = 3
+
+        /** One step above nothing. */
+        const val FAINT = 0.004f
         const val SLIDE_MS = 240L
         const val KEYS = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
