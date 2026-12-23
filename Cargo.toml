@@ -1,0 +1,8 @@
+[package]
+name = "drawlab"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+mesa-draw = { path = "draw" }
+[profile.dev]
+opt-level = 1
