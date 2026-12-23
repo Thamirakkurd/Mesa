@@ -55,7 +55,7 @@ index 45417a6..a732711 100644
  #define PR_GET_SECCOMP          21
  #define PR_SET_SECCOMP          22
 diff --git a/include/vroot.h b/include/vroot.h
-index b88c2ae..197b664 100644
+index b88c2ae..d9f2d3a 100644
 --- a/include/vroot.h
 +++ b/include/vroot.h
 @@ -109,6 +109,10 @@ void vr_proc_arm_dontfork(void);
@@ -69,7 +69,7 @@ index b88c2ae..197b664 100644
  int  vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode,
                         char out_host[VR_PATH_MAX], char out_guest[VR_PATH_MAX]);
  int  vr_detranslate_path(const char *host_path, char out_guest[VR_PATH_MAX]);
-@@ -120,11 +124,18 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
+@@ -120,11 +124,20 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
  
  /* l2s.c */
  bool vr_is_l2s_target(const char *link_target);
@@ -82,6 +82,8 @@ index b88c2ae..197b664 100644
 +                           uint32_t *count_out);
 +uint32_t vr_l2s_backing_count(const char *host_path);
 +bool vr_l2s_is_internal(const char *host_path);
++/* How often to look again while other programs keep changing the same file's names. */
++#define VR_L2S_LOOKS 100
 +bool vr_l2s_settle(const char *backing_host);
 +long vr_l2s_getdents(int fd, void *buf, size_t size);
 +long vr_l2s_rmdir(const char *host_path);
@@ -1174,7 +1176,7 @@ index 3afb9ac..db96ead 100644
      __NR_execve,
      __NR_execveat,
 diff --git a/src/trap.c b/src/trap.c
-index f37ca4a..6000c14 100644
+index f37ca4a..e0ea432 100644
 --- a/src/trap.c
 +++ b/src/trap.c
 @@ -162,6 +162,7 @@ static bool is_plain_leaf_name(const char *s) {
@@ -1209,7 +1211,7 @@ index f37ca4a..6000c14 100644
      }
  
      long r = vr_retry_with_dac_override(host_path, false, cb_openat, &octx);
-+    bool look_again = chained && r == -ENOENT && ++looks < 4 && vr_l2s_settle(host_path);
++    bool look_again = chained && r == -ENOENT && ++looks < VR_L2S_LOOKS && vr_l2s_settle(host_path);
 +    if (chained && r >= 0)
 +        vr_l2s_remember_fd((int)r, guest_canon);
      vr_arena_release(ar);
@@ -1227,7 +1229,7 @@ index f37ca4a..6000c14 100644
 -        vr_arena_release(ar);
 -        return rc;
 +    long r = -ENOENT;
-+    for (int look = 0; look < 4; look++) {
++    for (int look = 0; look < VR_L2S_LOOKS; look++) {
 +        int rc = vr_translate_path(dfd, gpath, rmode, host_path, guest_canon);
 +        if (rc < 0) {
 +            vr_arena_release(ar);
@@ -1251,7 +1253,7 @@ index f37ca4a..6000c14 100644
 -        vr_arena_release(ar);
 -        return rc;
 +    long r = -ENOENT;
-+    for (int look = 0; look < 4; look++) {
++    for (int look = 0; look < VR_L2S_LOOKS; look++) {
 +        int rc = vr_translate_path(dfd, gpath, rmode, host_path, guest_canon);
 +        if (rc < 0) {
 +            vr_arena_release(ar);
@@ -1355,7 +1357,7 @@ index f37ca4a..6000c14 100644
  out:
      #undef OUT
 +    /* Another program gave the linked file its next name in the meantime. */
-+    if (ret == -ENOENT && looks++ < 4 && vr_l2s_settle(host1))
++    if (ret == -ENOENT && looks++ < VR_L2S_LOOKS && vr_l2s_settle(host1))
 +        goto again;
      vr_arena_release(ar);
      return ret;

@@ -205,8 +205,8 @@ def args():
     os.chmod(f"{W}/count", 0o755)
     said = subprocess.run([f"{W}/count"] + ["x"] * 50000, capture_output=True, text=True)
     assert said.stdout == "50001\n", said
-    many = {f"V{n}": "1" for n in range(20000)}
-    said = subprocess.run(["python3", "-c", "import os; print(sum(k[0] == 'V' for k in os.environ))"],
+    many = {f"MANY{n}": "1" for n in range(20000)}
+    said = subprocess.run(["python3", "-c", "import os; print(sum(k[:4] == 'MANY' for k in os.environ))"],
                           env={**os.environ, **many}, capture_output=True, text=True)
     assert said.stdout == "20000\n", said
     try:
