@@ -496,6 +496,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             }
             stageLeaves = false
             if (stageWanted) toStage(Rect(needed)) else then()
+            glass.invalidate()
         }
         seat.postOnAnimation(::next)
     }
@@ -865,7 +866,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             val seconds = if (last == 0L) 0.008f else (time - last) / LabPace.by
             last = time
             // While the windows change over, the glass is a still picture.
-            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE || changing || (stageLeaves && stageWanted)) {
+            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE || changing || stageLeaves) {
                 last = 0L
                 return
             }
