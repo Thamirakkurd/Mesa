@@ -106,6 +106,8 @@ pub struct PilotService {
     pub(crate) own_sheet: AtomicBool,
     /// Where Mesa's floating button takes touches: left, top, right and bottom.
     dock: Mutex<Option<[i32; 4]>>,
+    /// When the user last touched the floating panel. Nothing: it is not open.
+    dock_used: Mutex<Option<std::time::Instant>>,
     data_dir: PathBuf,
     app_id: Mutex<String>,
     runner: Arc<dyn RishRunner>,
@@ -284,6 +286,7 @@ impl PilotService {
         Self {
             own_sheet: AtomicBool::new(false),
             dock: Mutex::new(None),
+            dock_used: Mutex::new(None),
             data_dir: data_dir.to_path_buf(),
             app_id: Mutex::new(app_id.to_owned()),
             runner,
@@ -680,11 +683,28 @@ impl PilotService {
         *self.dock.lock().unwrap_or_else(PoisonError::into_inner) = sides.try_into().ok();
     }
 
-    fn dock_covers(&self, x: i32, y: i32) -> bool {
-        let dock = self.dock.lock().unwrap_or_else(PoisonError::into_inner);
-        dock.is_some_and(|[left, top, right, bottom]| {
-            (left..right).contains(&x) && (top..bottom).contains(&y)
+    /// The user has opened or touched the floating panel, or closed it.
+    pub(crate) fn dock_opened(&self, open: bool) {
+        *self.dock_used() = open.then(std::time::Instant::now);
+    }
+
+    fn dock_used(&self) -> std::sync::MutexGuard<'_, Option<std::time::Instant>> {
+        self.dock_used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The upper edge of Mesa's floating button or panel, if it covers this point.
+    pub(crate) fn dock_over(&self, x: i32, y: i32) -> Option<i32> {
+        let dock = *self.dock.lock().unwrap_or_else(PoisonError::into_inner);
+        dock.filter(|[left, top, right, bottom]| {
+            (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
         })
+        .map(|[_, top, _, _]| top)
+    }
+
+    fn dock_covers(&self, x: i32, y: i32) -> bool {
+        self.dock_over(x, y).is_some()
     }
 
     /// Move Mesa's own floating button away before touching what is under it. It would
@@ -692,10 +712,16 @@ impl PilotService {
     pub(crate) async fn uncover(&self, x: i32, y: i32) {
         const LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
         const PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+        /// So long after a touch the open panel is the user's. Then the work goes on.
+        const USERS: std::time::Duration = std::time::Duration::from_secs(6);
         /// Android passes on touches by the old place for a few frames.
         const SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
         if !self.dock_covers(x, y) {
             return;
+        }
+        // It must not vanish under a finger that is on its way to "Pause".
+        while self.dock_covers(x, y) && self.dock_used().is_some_and(|at| at.elapsed() < USERS) {
+            tokio::time::sleep(PAUSE).await;
         }
         self.emit_host_request("assistant_dock_aside", &format!("{x}\t{y}"));
         let began = std::time::Instant::now();

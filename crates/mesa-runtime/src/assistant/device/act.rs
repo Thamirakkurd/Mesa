@@ -13,6 +13,8 @@ use crate::pilot::input;
 
 /// How long the finger is down for one scroll.
 const SCROLL_MS: u32 = 280;
+/// The same for a short one. A quick finger would give the page a swing.
+const SHORT_SCROLL_MS: u32 = 550;
 
 impl PilotPlannerDevice {
     pub(super) async fn act(&self, cmd: AssistantCmd) -> ExecOutcome {
@@ -181,6 +183,8 @@ impl PilotPlannerDevice {
         } else {
             0.0
         };
+        let size = self.size();
+        let mut above = None;
         let (from, to, ms) = match *cmd {
             AssistantCmd::LongPress { x, y, duration_ms } => ((x, y), (x, y), duration_ms),
             AssistantCmd::Swipe {
@@ -190,15 +194,22 @@ impl PilotPlannerDevice {
                 y2,
                 duration_ms,
             } => ((x1, y1), (x2, y2), duration_ms),
-            AssistantCmd::Scroll { x, y, dx, dy } => ((x, y), (x - dx, y - dy), SCROLL_MS),
+            AssistantCmd::Scroll { x, y, dx, dy } => {
+                let short = size.is_some_and(|(_, height)| dx == 0 && dy.abs() < height / 4);
+                let ms = if short { SHORT_SCROLL_MS } else { SCROLL_MS };
+                if self.display.is_none() && dx == 0 {
+                    above = self.pilot.dock_over(x, y);
+                }
+                ((x, y), (x - dx, y - dy), ms)
+            }
             _ => return None,
         };
-        let size = self.size();
-        Some(Drag {
+        let drag = Drag {
             from: inside(from, size, margin),
             to: inside(to, size, margin),
             ms,
-        })
+        };
+        Some(above.and_then(|top| drag.above(top)).unwrap_or(drag))
     }
 }
 
@@ -207,6 +218,25 @@ struct Drag {
     from: (i32, i32),
     to: (i32, i32),
     ms: u32,
+}
+
+impl Drag {
+    /// The same way up the screen, but above Mesa's own panel, whose upper edge is `top`:
+    /// the user can go on reading it, and press "Pause". `None` if there is no room.
+    fn above(&self, top: i32) -> Option<Self> {
+        /// Between the finger and the panel.
+        const GAP: i32 = 24;
+        /// The notifications come down from the uppermost part of the screen.
+        const CLEAR: i32 = 180;
+        let way = self.from.1 - self.to.1;
+        let start = top - GAP;
+        let end = (start - way).max(CLEAR);
+        (way > 0 && (start - end) * 2 >= way).then_some(Self {
+            from: (self.from.0, start),
+            to: (self.to.0, end),
+            ms: self.ms,
+        })
+    }
 }
 
 /// Move a point onto the screen, at least `margin` (a share of its size) from the edge.
@@ -224,6 +254,21 @@ fn inside((x, y): (i32, i32), size: Option<(i32, i32)>, margin: f32) -> (i32, i3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolls_go_above_an_open_panel() {
+        let drag = |from: i32, to: i32| Drag {
+            from: (540, from),
+            to: (540, to),
+            ms: 280,
+        };
+        // The panel covers the lower quarter, and then the lower half.
+        assert_eq!(drag(1690, 640).above(1600), Some(drag(1576, 526)));
+        assert_eq!(drag(1690, 640).above(1100), Some(drag(1076, 180)));
+        // No room is left, or the finger only ends on the panel.
+        assert_eq!(drag(1690, 640).above(600), None);
+        assert_eq!(drag(640, 1690).above(600), None);
+    }
 
     #[test]
     fn scrolls_stay_clear_of_the_edges() {

@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::draw::DrawBudget;
-use mesa_core::assistant::{compact, memory, ActionEdge, ElementNode};
+use mesa_core::assistant::{compact, memory, scroll, ActionEdge, ElementNode};
 use mesa_proto::{AssistantDrawItem, AssistantMode, AssistantStatus};
 use tokio_util::sync::CancellationToken;
 
@@ -408,6 +408,8 @@ pub struct PlannerState {
     searched: Option<String>,
     /// What was done while the user was still speaking.
     early: Option<ahead::Early>,
+    /// Which way the last task went, if all it did was to scroll.
+    scrolled: Option<scroll::Way>,
     /// The app that was open last. "Play it" from Mesa's own sheet is about that one.
     last_app: String,
 }
@@ -539,7 +541,11 @@ impl PlannerState {
     }
 
     /// "Turn it off again" with the name of what the last task turned on.
+    /// "More" with the way of the last scrolling.
     fn spelled_out(&self, task: &str) -> Option<String> {
+        if let Some(wish) = scroll::wish(task, self.scrolled).filter(|_| self.on_phone()) {
+            return Some(wish.to_string());
+        }
         let last = self.history.iter().rev().find(|turn| turn.is_user)?;
         compact::spelled_out(task, &last.text).filter(|_| self.on_phone())
     }

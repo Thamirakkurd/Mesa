@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use mesa_core::assistant::commands::AssistantCmd;
-use mesa_core::assistant::{clock, compact, in_words, memory, ActionEdge, ElementNode};
+use mesa_core::assistant::{clock, compact, in_words, memory, scroll, ActionEdge, ElementNode};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 
@@ -69,6 +69,7 @@ pub async fn run_planner(
     }
     let meant = state.spelled_out(task);
     let task = meant.as_deref().unwrap_or(task);
+    state.scrolled = scroll::wish(task, None).map(|wish| wish.way);
     let mut run = Run {
         task: task.to_owned(),
         goal: memory::normalize_goal_template(task),

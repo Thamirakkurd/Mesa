@@ -317,7 +317,8 @@ impl super::Session {
                     let steering = crate::assistant::control::parse(&text);
                     if self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking {
                         // No voice approvals and no commands from our own speaker.
-                        if steering != Some(crate::assistant::control::Control::Stop) {
+                        use crate::assistant::control::Control::{Halt, Stop};
+                        if !matches!(steering, Some(Stop | Halt)) {
                             return;
                         }
                     }
@@ -526,9 +527,8 @@ impl super::Session {
                 self.emit_assistant_draw(items).await;
             }
             AssistantWorkerEvent::VoiceTranscribed { text, .. } => {
-                let about_app =
-                    crate::assistant::control::means_the_app(&text) && self.assistant.is_idle();
-                if mesa_core::assistant::safety::is_spoken_stop(&text) && !about_app {
+                let planner = self.assistant.settings.backend == AssistantBackendKind::Planner;
+                if mesa_core::assistant::safety::is_spoken_stop(&text) && !planner {
                     self.apply_user_stop().await;
                 } else {
                     self.send_assistant_text(text).await;
@@ -971,9 +971,22 @@ impl super::Session {
         if crate::assistant::control::means_the_app(text) && self.assistant.is_idle() {
             return false;
         }
-        if command == Control::Stop {
-            self.apply_user_stop().await;
-            return true;
+        match command {
+            Control::Stop if self.assistant.is_idle() => {
+                self.apply_user_stop().await;
+                return true;
+            }
+            Control::Halt if self.assistant.is_idle() => {
+                self.emit_assistant_transcript("system", "Nothing is running.".to_owned(), true)
+                    .await;
+                return true;
+            }
+            // The page stays as it is, and Mesa goes on listening.
+            Control::Stop | Control::Halt => {
+                self.cancel_assistant_task().await;
+                return true;
+            }
+            _ => {}
         }
         if self.assistant.pending_confirm.is_some() {
             return true;
@@ -1029,6 +1042,29 @@ impl super::Session {
         true
     }
 
+    /// "Scroll up" after a pause means just that: what was paused is over. Other words may be
+    /// meant for somebody else in the room, for whom Mesa was paused.
+    fn leave_paused_task(&mut self, text: &str) -> bool {
+        use mesa_core::assistant::{compact, scroll};
+        let wish = scroll::wish(text, Some(scroll::Way::Down)).is_some();
+        let Some(run) = self.assistant.active_run.as_mut() else {
+            return false;
+        };
+        if !wish && !compact::is_command(text) && !text.starts_with('/') {
+            return false;
+        }
+        run.ring.set_privacy_hold(None);
+        run.playback.replace(&run.cancel);
+        run.resume_thinking = false;
+        let ready = if self.assistant.voice_continuous {
+            AssistantLifecycleState::Listening
+        } else {
+            AssistantLifecycleState::Ready
+        };
+        self.assistant.transition(ready, Some(String::new()), None);
+        true
+    }
+
     /// Stop what the assistant is doing now, and stay ready for something else.
     pub(super) async fn cancel_assistant_task(&mut self) {
         if self.assistant.settings.backend != AssistantBackendKind::Planner {
@@ -1080,10 +1116,13 @@ impl super::Session {
                 .as_ref()
                 .is_some_and(|r| *r.playback.paused.borrow())
         {
+            if self.leave_paused_task(&text) {
+                return Box::pin(self.send_assistant_text(text)).await;
+            }
             self.rearm_legacy_voice();
             self.emit_assistant_transcript(
                 "system",
-                "Say “continue” or begin a correction with “actually”.".to_owned(),
+                "Paused. Say “continue”, or what to do instead.".to_owned(),
                 true,
             )
             .await;

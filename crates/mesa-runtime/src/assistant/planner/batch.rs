@@ -14,6 +14,7 @@ use mesa_core::assistant::compact::SwitchCheck;
 use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::intents::settings_page;
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
+use mesa_core::assistant::scroll::{self, Far, Scroll, Way};
 use mesa_core::assistant::{aim, compact, memory, som, ActionEdge, ElementNode};
 use mesa_proto::AssistantMode;
 use tokio::sync::mpsc;
@@ -39,6 +40,11 @@ const MAX_FIND_SCROLLS: usize = 8;
 const MAX_LOOKS_DOWN: u8 = 4;
 /// Slow enough that the list does not fly past rows nobody has read.
 const FIND_SCROLL_MS: u32 = 500;
+/// How much of the screen one scroll moves, and what "a little" is.
+const PAGE_SCROLL: f32 = 0.45;
+const LITTLE_SCROLL: f32 = 0.17;
+/// Most scrolls for "to the bottom". A feed has none.
+const MAX_SCROLLS: u32 = 60;
 /// Readings to wait for a list to come to rest.
 const MAX_GLIDE_READS: usize = 25;
 /// How long an app may take to open after its icon on the home screen was pressed.
@@ -133,12 +139,6 @@ pub async fn run_commands(
             report
         }
     }
-}
-
-/// Which way to move along a list.
-enum Way {
-    Down,
-    Up,
 }
 
 /// Steps whose effect never shows in the control list. The next stroke of a drawing need
@@ -403,8 +403,54 @@ impl Batch {
                 let cmd = AssistantCmd::PressKey { key };
                 self.act(ctx, state, cmd, None, on_event).await
             }
+            AssistantCmd::Scroll { .. } if state.on_phone() => {
+                match scroll::wish(&self.task, None) {
+                    Some(wish) => self.scroll(ctx, state, wish, on_event).await,
+                    None => self.act(ctx, state, cmd, None, on_event).await,
+                }
+            }
             cmd => self.act(ctx, state, cmd, None, on_event).await,
         }
+    }
+
+    /// As far and as often as the user said, and no further.
+    async fn scroll(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        wish: Scroll,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
+        let (width, height) = ctx.size();
+        let down = wish.way == Way::Down;
+        let (share, times) = match wish.far {
+            Far::Little => (LITTLE_SCROLL, 1),
+            Far::Pages(pages) => (PAGE_SCROLL, pages),
+            Far::On => (PAGE_SCROLL, MAX_SCROLLS),
+        };
+        let dy = (height as f32 * share) as i32 * if down { 1 } else { -1 };
+        let steps = self.done.len();
+        for _ in 0..times {
+            let step = AssistantCmd::Scroll {
+                x: width / 2,
+                y: (height + dy) / 2,
+                dx: 0,
+                dy,
+            };
+            let before = places(state.grounder.elements());
+            let end = self.act(ctx, state, step, None, on_event).await;
+            if end.is_some() || times == 1 {
+                self.done.truncate(steps + 1);
+                return end;
+            }
+            // At the end of the page, everything stays where it is.
+            self.refresh(ctx, state).await;
+            if self.no_change || places(state.grounder.elements()) == before {
+                break;
+            }
+        }
+        self.done.truncate(steps + 1);
+        None
     }
 
     /// Write a number on a page that has keys for it instead of a text box.
