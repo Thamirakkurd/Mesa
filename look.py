@@ -24,7 +24,9 @@ show(); keep("02_first")
 def trouble(): log(r"FATAL|Fatal signal|AndroidRuntime|lowmemorykiller|SurfaceFlinger.*(abort|F )|am_crash|has died|Zygote", 40, 260)
 def go(label, name, wait=2.5, **k):
     ok = tap(label, wait=wait, **k); keep(name); return ok
-go("Files", "03_files"); go("Terminal", "04_terminal", wait=9); keep("04b_terminal"); trouble(); go("Menu", "05_menu"); go("Mesa Assistant", "06_assistant", wait=4); show()
+go("Files", "03_files")
+if os.environ["ORDER"] == "terminal": go("Terminal", "04_terminal", wait=9); keep("04b_terminal")
+go("Menu", "05_menu"); go("Mesa Assistant", "06_assistant", wait=4); show()
 sh("input keyevent 4"); time.sleep(2); keep("07_back")
 go("Settings", "08_settings"); go("Appearance", "09_appearance"); show()
 go("Light", "10_light", exact=True); go("River", "11_river"); sh("input keyevent 4"); time.sleep(1.5); sh("input keyevent 4"); time.sleep(1.5); keep("12_menu_light")
