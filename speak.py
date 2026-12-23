@@ -25,15 +25,10 @@ def rss(pid): return int(re.search(r"VmHWM:\s+(\d+)", open(f"/proc/{pid}/status"
 def report(name, rows, memory):
     took, long, bad, n = (sum(r[i] for r in rows) for i in range(4))
     print(f"RESULT {name:34} | {took / long:.2f} s of work for 1 s of speech | first sound {np.median([r[4] for r in rows]) * 1000:.0f} ms | wrong words {bad} of {n} | memory {memory} MB", flush=True)
-def sherpa(name, model, threads, sid=0):
-    t = sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(num_threads=threads, **model))); t.generate("Hello.", sid=sid); rows = []
-    for i, text in enumerate(TEXTS):
-        first = []; b = time.time(); a = t.generate(text, sid=sid, callback=lambda s, p: first.append(time.time() - b) or 1); d = time.time() - b
-        x = np.array(a.samples, "float32"); sf.write(f"out/{name.split()[0].strip(",").lower()}_{i + 1}.wav", x, a.sample_rate); h = hear(x, a.sample_rate); rows.append((d, len(x) / a.sample_rate, wrong(text, h), len(words(text)), first[0] if first else d))
-    report(name, rows, "-")
-for th in (4, 2):
-    P = "vits-piper-en_US-lessac-medium"; sherpa(f"Piper, {th} cores", dict(vits=sherpa_onnx.OfflineTtsVitsModelConfig(model=P + "/en_US-lessac-medium.onnx", tokens=P + "/tokens.txt", data_dir=P + "/espeak-ng-data")), th)
-    K = "kokoro-int8-multi-lang-v1_0"; m = glob.glob(K + "/model*.onnx")[0]; sherpa(f"Kokoro, {th} cores", dict(kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(model=m, voices=K + "/voices.bin", tokens=K + "/tokens.txt", data_dir=K + "/espeak-ng-data", lexicon=K + "/lexicon-us-en.txt")), th, 3)
+for name, rows in json.load(open("/tmp/old.json")).items():
+    out = []
+    for f, d, first, text in rows: x, r = sf.read(f, dtype="float32"); out.append((d, len(x) / r, wrong(text, hear(x, r)), len(words(text)), first))
+    report(name, out, "-")
 Z = "z/servers/ggml"
 def post(port, body):
     b = time.time(); first = None; data = b""

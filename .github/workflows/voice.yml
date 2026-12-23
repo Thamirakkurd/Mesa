@@ -22,6 +22,8 @@ jobs:
           ls -la gguf
       - run: |
           B=https://github.com/k2-fsa/sherpa-onnx/releases/download
-          for A in tts-models/vits-piper-en_US-lessac-medium tts-models/kokoro-int8-multi-lang-v1_0 asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25; do curl -fLsS --retry 4 $B/$A.tar.bz2 | tar -xj; done; ls; python3 speak.py
+          for A in tts-models/vits-piper-en_US-lessac-medium tts-models/kokoro-int8-multi-lang-v1_0 asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25; do curl -fLsS --retry 4 $B/$A.tar.bz2 | tar -xj; done; ls
+          python3 -m venv /tmp/old && /tmp/old/bin/pip install -q sherpa-onnx==1.12.23 numpy && /tmp/old/bin/python old.py
+          python3 speak.py
       - run: |
           cd out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Samples" && git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/zonos-out
