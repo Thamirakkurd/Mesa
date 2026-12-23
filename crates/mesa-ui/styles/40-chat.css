@@ -396,10 +396,15 @@
   scrollbar-width: none;
 }
 
+/* Words stay whole. A table with much in it is up to half as wide again as the answer and can
+   be moved sideways, instead of standing in columns of three letters. */
 .md table {
+  width: max-content;
   min-width: 100%;
+  max-width: 150%;
   border-collapse: collapse;
   font: var(--t-sub);
+  overflow-wrap: break-word;
 }
 
 .md :is(th, td) {

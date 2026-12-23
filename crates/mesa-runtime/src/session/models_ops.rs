@@ -291,6 +291,7 @@ impl Session {
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }
             | AuxEvent::HarnessLoginFinished { .. }
+            | AuxEvent::HarnessProbed { .. }
             | AuxEvent::HarnessModelsDiscovered { .. }
             | AuxEvent::HarnessPlan { .. }
             | AuxEvent::HarnessUpdateAvailable { .. }) => {

@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
 use super::login_driver::LoginDriver;
-use crate::harness::auth::{is_signed_in, mark_verified};
+use crate::harness::auth::{credentials_written, is_signed_in, mark_verified};
 use crate::harness::spec::login_script;
 use crate::session::AuxEvent;
 use crate::shell::{default_reap_mode, GuestExec, LaunchOptions, ShellLauncher, ShellSession};
@@ -24,6 +24,8 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 pub enum LoginCommand {
     SubmitCode(String),
     SendKey(HarnessKey),
+    /// The user says that it is done: believe the credentials on the disk.
+    Check,
     Cancel,
 }
 
@@ -39,7 +41,7 @@ pub(crate) fn start_login(
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
     let rootfs = rootfs.to_path_buf();
     let data_dir = data_dir.to_path_buf();
-    let mut driver = LoginDriver::new(id, tx);
+    let mut driver = LoginDriver::new(id, tx, credentials_written(id, &rootfs));
     tokio::spawn(async move {
         let timeout = tokio::time::sleep(LOGIN_TIMEOUT);
         tokio::pin!(timeout);
@@ -63,6 +65,12 @@ pub(crate) fn start_login(
                     }
                     Some(LoginCommand::SendKey(key)) => {
                         let _ = session.write_input(key_bytes(key));
+                    }
+                    Some(LoginCommand::Check) => {
+                        if is_signed_in(id, &rootfs, &data_dir) {
+                            completed = true;
+                            break;
+                        }
                     }
                     Some(LoginCommand::Cancel) | None => break,
                 },

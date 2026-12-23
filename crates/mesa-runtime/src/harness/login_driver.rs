@@ -6,11 +6,12 @@
 //! is the event channel and the `ShellSession` keystroke sink.
 
 use std::path::Path;
+use std::time::SystemTime;
 
 use mesa_proto::{HarnessId, HarnessLog};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::auth::is_signed_in;
+use super::auth::{credentials_written, is_signed_in};
 use super::oauth_url::LoginUrlScanner;
 use super::screen::VirtualScreen;
 use super::spec::login_url_prefixes;
@@ -29,6 +30,11 @@ const ACTION_GAP_TICKS: u32 = 6;
 const DISK_CHECK_TICKS: u32 = 4;
 /// Consecutive confirming checks before a login is declared complete.
 const DISK_HITS_REQUIRED: u8 = 2;
+/// After so many unchanged ticks (20 s) a question of the CLI that Mesa cannot answer no
+/// longer holds up a sign-in that is already on the disk.
+const STUCK_TICKS: u32 = 80;
+/// A line of dashes as wide as the PTY would fill half a phone.
+const RULE_WIDTH: usize = 32;
 
 /// Owns the scanners, screen and wizard for a single login session.
 pub(super) struct LoginDriver {
@@ -45,10 +51,16 @@ pub(super) struct LoginDriver {
     tick: u32,
     oauth_passed: bool,
     disk_hits: u8,
+    /// When the credentials from before this login were written.
+    old_credentials: Option<SystemTime>,
 }
 
 impl LoginDriver {
-    pub(super) fn new(id: HarnessId, tx: UnboundedSender<AuxEvent>) -> Self {
+    pub(super) fn new(
+        id: HarnessId,
+        tx: UnboundedSender<AuxEvent>,
+        old_credentials: Option<SystemTime>,
+    ) -> Self {
         Self {
             id,
             tx,
@@ -62,6 +74,7 @@ impl LoginDriver {
             tick: 0,
             oauth_passed: false,
             disk_hits: 0,
+            old_credentials,
         }
     }
 
@@ -104,7 +117,7 @@ impl LoginDriver {
             self.stable_ticks = self.stable_ticks.saturating_add(1);
             return None;
         }
-        self.log(true, &frame);
+        self.log(true, &shorten_rules(&frame));
         self.last_frame = frame.clone();
         self.stable_ticks = 0;
         self.acted_ticks = None;
@@ -140,15 +153,22 @@ impl LoginDriver {
         if !self.tick.is_multiple_of(DISK_CHECK_TICKS) {
             return false;
         }
-        let signed = self.oauth_passed
-            && !self.wizard.prompt_visible(frame)
-            && is_signed_in(self.id, rootfs, data_dir);
+        let waits = self.wizard.prompt_visible(frame) && self.stable_ticks < STUCK_TICKS;
+        let signed = self.oauth_passed && !waits && self.is_signed_in_now(rootfs, data_dir);
         self.disk_hits = if signed {
             self.disk_hits.saturating_add(1)
         } else {
             0
         };
         self.disk_hits >= DISK_HITS_REQUIRED
+    }
+
+    /// Signed in by this login: credentials that were there before prove nothing.
+    fn is_signed_in_now(&self, rootfs: &Path, data_dir: &Path) -> bool {
+        match credentials_written(self.id, rootfs) {
+            Some(written) => self.old_credentials.is_none_or(|old| written > old),
+            None => is_signed_in(self.id, rootfs, data_dir),
+        }
     }
 
     /// Decode one PTY chunk, carrying an incomplete trailing UTF-8 scalar.
@@ -189,6 +209,19 @@ impl LoginDriver {
     }
 }
 
+/// Cut long lines of dashes.
+fn shorten_rules(frame: &str) -> String {
+    let is_rule = |line: &str| {
+        line.chars().count() > RULE_WIDTH
+            && line.chars().all(|c| matches!(c, '-' | '─' | '━' | '═'))
+    };
+    let lines = frame.lines().map(|line| match is_rule(line.trim()) {
+        true => line.trim().chars().take(RULE_WIDTH).collect(),
+        false => line.to_owned(),
+    });
+    lines.collect::<Vec<String>>().join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use mesa_proto::HarnessId;
@@ -199,7 +232,7 @@ mod tests {
 
     fn driver() -> (LoginDriver, mpsc::UnboundedReceiver<AuxEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (LoginDriver::new(HarnessId::Agy, tx), rx)
+        (LoginDriver::new(HarnessId::Agy, tx, None), rx)
     }
 
     fn frames(rx: &mut mpsc::UnboundedReceiver<AuxEvent>) -> Vec<String> {
@@ -231,6 +264,49 @@ mod tests {
             Some("new prompt\n> Confirm")
         );
         assert_eq!(frames(&mut rx), vec!["new prompt\n> Confirm"]);
+    }
+
+    #[test]
+    fn long_rules_are_cut() {
+        let frame = format!("Terms\n{}\n  - a point\n{}", "-".repeat(300), "─".repeat(8));
+        let cut = super::shorten_rules(&frame);
+        assert_eq!(
+            cut,
+            format!("Terms\n{}\n  - a point\n{}", "-".repeat(32), "─".repeat(8))
+        );
+    }
+
+    #[test]
+    fn a_question_does_not_hold_up_a_sign_in_that_is_done() {
+        let rootfs = tempfile::tempdir().expect("rootfs");
+        let data = tempfile::tempdir().expect("data");
+        let dir = rootfs.path().join("root/.gemini");
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::fs::write(dir.join("oauth_creds.json"), "{\"a\":1}").expect("old credentials");
+        let old = super::credentials_written(HarnessId::Agy, rootfs.path());
+        assert!(old.is_some());
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut driver = LoginDriver::new(HarnessId::Agy, tx, old);
+        driver.note_code_submitted();
+        let question = "Terms of Service & Data Use\n  Something new";
+        let check = |driver: &mut LoginDriver| {
+            driver.tick = 4;
+            driver.check_disk(question, rootfs.path(), data.path())
+                || driver.check_disk(question, rootfs.path(), data.path())
+        };
+        // Credentials from before this login prove nothing.
+        driver.stable_ticks = super::STUCK_TICKS;
+        assert!(!check(&mut driver));
+        let new = old.expect("time") + std::time::Duration::from_secs(5);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join("oauth_creds.json"));
+        file.expect("file").set_modified(new).expect("time");
+        driver.stable_ticks = 3;
+        assert!(!check(&mut driver));
+        driver.stable_ticks = super::STUCK_TICKS;
+        assert!(check(&mut driver));
     }
 
     #[test]
