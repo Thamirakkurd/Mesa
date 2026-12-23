@@ -2589,7 +2589,7 @@ async fn a_number_is_typed_on_the_keys_of_a_dial_pad() {
 
 /// The first start of an app takes seconds, and until then the home screen is still there.
 #[tokio::test]
-async fn an_app_that_opens_slowly_is_waited_for() {
+async fn a_pressed_icon_gets_time_to_open_its_app() {
     let mut phone = ScriptedPhone::new([
         ("com.launcher/.Home", vec![node(1, "Button", "Chrome")]),
         (
