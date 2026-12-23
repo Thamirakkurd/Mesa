@@ -11,6 +11,7 @@ jobs:
       matrix:
         include:
           - { v: old, gpu: swangle_indirect, order: terminal }
+          - { v: new, gpu: swangle_indirect, order: terminal }
     name: ${{ matrix.v }}
     env: { V: "${{ matrix.v }}", ORDER: "${{ matrix.order }}" }
     steps:
