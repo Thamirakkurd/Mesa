@@ -13,6 +13,7 @@ jobs:
           rustup toolchain install 1.91.0 --profile minimal && rustup default 1.91.0
           printf '\n#[cfg(test)]\n#[path = "speech_lab.rs"]\nmod lab;\n' >> crates/mesa-runtime/src/assistant/speech.rs
           cp lab/speech_lab.rs crates/mesa-runtime/src/assistant/
+          python3 lab/peek.py
           mkdir out && cargo test -p mesa-runtime --lib --no-run --message-format=json 2>err.txt | python3 -c "
           import sys, json, shutil
           for l in sys.stdin:

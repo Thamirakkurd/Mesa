@@ -244,11 +244,13 @@ fn ComposerActions(
             "Stop voice input",
             IconName::VoiceWave,
         )
-    } else if blank && !has_attachments {
+    } else if !sendable {
         ("round-btn ghost", "Voice input", IconName::Mic)
     } else {
         ("round-btn", "Send", IconName::ArrowUp)
     };
+    // What was said is added to the text, so there may be more to say.
+    let more_to_say = sendable && !generating && !listening;
     rsx! {
         if generating && !run_live {
             button {
@@ -266,6 +268,15 @@ fn ComposerActions(
                 disabled: !sendable,
                 onclick: move |_| steer_message(app),
                 "Steer"
+            }
+        }
+        if more_to_say {
+            button {
+                class: "round-btn ghost",
+                r#type: "button",
+                title: "Add by voice",
+                onclick: move |_| toggle_voice(app),
+                Icon { name: IconName::Mic, size: 24 }
             }
         }
         button {

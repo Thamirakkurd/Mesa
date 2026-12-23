@@ -124,6 +124,8 @@
   display: flex;
   flex-direction: column;
   margin-bottom: 22px;
+  /* Below the buttons at the top. */
+  scroll-margin-top: calc(var(--top, 0px) + 84px);
 }
 
 .msg-user {
@@ -143,6 +145,32 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   transform-origin: 100% 100%;
+}
+
+.msg-user-text.folded {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 10;
+  mask-image: linear-gradient(#000 calc(100% - 3lh), #0006);
+}
+
+.msg-fold {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  margin: 2px 0 -10px;
+  color: inherit;
+  font-weight: 700;
+}
+
+.msg-fold .icon {
+  transition: rotate 0.4s var(--spring);
+}
+
+.msg-fold[aria-expanded="true"] .icon {
+  rotate: 180deg;
 }
 
 /* Only a message that was just sent flies in; opening a chat does not replay them. */
