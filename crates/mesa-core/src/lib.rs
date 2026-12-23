@@ -17,7 +17,6 @@ mod proc_event;
 mod run;
 mod sqlite;
 mod store;
-pub mod ui_draft;
 
 pub use backend::{AgentBackend, AgentEvent, BackendError, EventStream, RunHandle, RunRequest};
 pub use clock::now_ms;

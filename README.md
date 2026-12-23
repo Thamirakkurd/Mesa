@@ -11,6 +11,9 @@ on one phone.
 - **Assistant** that listens, talks, sees the screen and can work in other apps, when you
   allow it. As your phone's digital assistant, it opens with the power button and can
   translate, mark, summarise and explain what is on the screen.
+- **Draft UI** shows the app of a project as a design that you can touch. Mesa draws it from
+  the code itself, without a model. Ask for a change, and the code and the design change
+  together. It reads apps made with Dioxus; other languages come later.
 - **Ubuntu 24.04** inside the app, without root: a terminal, Git, Node.js and your projects.
 
 It needs a 64-bit ARM phone with Android 10 or later. The engine is written in Rust, the

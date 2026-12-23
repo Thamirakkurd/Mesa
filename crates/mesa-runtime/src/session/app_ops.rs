@@ -81,7 +81,6 @@ impl Session {
             voice_engine: self.voice.engine.clone(),
             local_llm,
             voice_whisper_available: self.voice.whisper_available,
-            ui_drafts: self.ui_draft.snapshot_list(),
             assistant: self.assistant_status(),
             assistant_settings: self.assistant.settings.clone(),
         };
@@ -438,7 +437,11 @@ impl Session {
             | ClientBody::ClearSessionPermissions { .. }) => {
                 self.on_permission_command(command).await;
             }
-            c if super::ui_draft_ops::is_ui_draft_command(&c) => self.on_ui_draft_command(c).await,
+            command @ (ClientBody::OpenDraft { .. }
+            | ClientBody::CloseDraft
+            | ClientBody::TouchDraft { .. }
+            | ClientBody::SeeDraft(_)
+            | ClientBody::LoadDraftCode) => self.on_draft_command(command).await,
             other => self.on_conversation_command(other).await,
         }
     }

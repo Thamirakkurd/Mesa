@@ -280,13 +280,7 @@ impl Session {
             AuxEvent::LocalPorts(ports) => {
                 self.emit(DaemonBody::LocalPorts(ports)).await;
             }
-            event @ (AuxEvent::UiDraftWatch { .. }
-            | AuxEvent::UiDraftProgress { .. }
-            | AuxEvent::UiDraftDioxusReady { .. }
-            | AuxEvent::UiDraftBuildDone { .. }
-            | AuxEvent::UiDraftToolchainProbed { .. }) => {
-                self.on_ui_draft_aux(event).await;
-            }
+            AuxEvent::Draft(number, view) => self.on_draft_drawn(number, view).await,
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

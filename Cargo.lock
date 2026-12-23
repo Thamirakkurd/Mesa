@@ -2059,6 +2059,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesa-draw"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "mesa-proto"
 version = "0.1.0"
 dependencies = [
@@ -2081,6 +2088,7 @@ dependencies = [
  "libc",
  "log",
  "mesa-core",
+ "mesa-draw",
  "mesa-proto",
  "reqwest",
  "rustls",

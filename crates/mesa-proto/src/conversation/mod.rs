@@ -6,6 +6,7 @@
 //! non-secret `has_api_key` status flag.
 
 mod assistant;
+mod draft;
 mod files;
 mod git;
 mod harness;
@@ -19,12 +20,12 @@ mod settings;
 mod stream;
 mod system;
 mod table;
-mod ui_draft;
 
 #[cfg(test)]
 mod tests;
 
 pub use assistant::*;
+pub use draft::*;
 pub use files::*;
 pub use git::*;
 pub use harness::*;
@@ -38,4 +39,3 @@ pub use settings::*;
 pub use stream::*;
 pub use system::*;
 pub use table::*;
-pub use ui_draft::*;

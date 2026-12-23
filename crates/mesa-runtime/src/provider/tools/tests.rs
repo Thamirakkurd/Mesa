@@ -55,7 +55,6 @@ fn read_only_schema_omits_mutating_tools_in_every_dialect() {
                 "read_file",
                 "grep_search",
                 "video_frames",
-                "draft_status",
                 "update_steps",
             ],
             "{dialect:?}"
@@ -68,7 +67,6 @@ fn read_only_schema_omits_mutating_tools_in_every_dialect() {
                 "read_file",
                 "grep_search",
                 "video_frames",
-                "draft_status",
                 "update_steps",
                 "write_file",
                 "edit_file",
@@ -128,22 +126,37 @@ fn read_only_turns_hide_mutating_pilot_mcp_tools() {
 }
 
 #[test]
+fn a_change_in_draft_ui_gets_only_the_file_tools() {
+    let mut set = ToolSet::writable();
+    set.files_only = true;
+    let offered = names(&tool_schemas(&set, Dialect::Anthropic), Dialect::Anthropic);
+    let wanted = [
+        "list_dir",
+        "read_file",
+        "grep_search",
+        "write_file",
+        "edit_file",
+    ];
+    assert_eq!(offered, wanted);
+}
+
+#[test]
 fn schema_shapes_match_each_dialect_and_include_mcp_tools() {
     let mut set = ToolSet::writable();
     set.mcp.push(pilot_def());
     let anthropic = tool_schemas(&set, Dialect::Anthropic);
     assert_eq!(anthropic[0]["input_schema"]["type"], "object");
-    assert_eq!(anthropic[9]["name"], "tap");
+    assert_eq!(anthropic[8]["name"], "tap");
     let openai = tool_schemas(&set, Dialect::OpenAi);
     assert_eq!(openai[0]["type"], "function");
     assert_eq!(openai[0]["function"]["parameters"]["type"], "object");
-    assert_eq!(openai[9]["function"]["name"], "tap");
+    assert_eq!(openai[8]["function"]["name"], "tap");
     let gemini = tool_schemas(&set, Dialect::Gemini);
     assert_eq!(
         gemini[0]["function_declarations"][0]["parameters"]["type"],
         "OBJECT"
     );
-    assert_eq!(gemini[0]["function_declarations"][9]["name"], "tap");
+    assert_eq!(gemini[0]["function_declarations"][8]["name"], "tap");
     // Gemini rejects `additionalProperties` anywhere in parameters.
     assert_no_additional_properties(&gemini);
 }
@@ -208,7 +221,6 @@ fn mcp_tools_sort_by_name_after_the_builtins() {
             "read_file",
             "grep_search",
             "video_frames",
-            "draft_status",
             "update_steps",
             "alpha",
             "mid",

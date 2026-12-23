@@ -13,7 +13,7 @@
   flex: 1 1 auto;
 }
 
-:is(.git-output, .draft-log, .devtools-log pre, .preview-console, .code-box, .diff-pre, .perm-command, .perm-preview) {
+:is(.git-output, .devtools-log pre, .preview-console, .code-box, .diff-pre, .perm-command, .perm-preview) {
   max-height: 42vh;
   margin: 10px 0;
   padding: 14px 16px;
@@ -374,8 +374,7 @@ button.tl-step:active {
 .mcp-row,
 .skill-row,
 .ci-run,
-.git-row,
-.draft-rev-row {
+.git-row {
   margin-bottom: 4px;
   padding: 14px 16px;
   border-radius: 20px;
@@ -384,8 +383,7 @@ button.tl-step:active {
 
 .backup-row,
 .devtool-row,
-.skill-row,
-.draft-rev-row {
+.skill-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -402,9 +400,7 @@ button.tl-step:active {
 
 :is(.backup-row, .devtool-row, .skill-row) strong,
 .mcp-name,
-.ci-run-name,
-.draft-fw,
-.draft-stage {
+.ci-run-name {
   font: var(--t-row);
 }
 
@@ -466,7 +462,6 @@ button.tl-step:active {
 
 .mcp-row-head,
 .ci-run-head,
-.draft-card-head,
 .mcp-entries-head {
   display: flex;
   flex-wrap: wrap;
@@ -489,8 +484,6 @@ button.tl-step:active {
 
 .mcp-row-actions,
 .skill-actions,
-.draft-actions,
-.draft-chips,
 .preview-ports,
 .git-projects {
   display: flex;
@@ -500,8 +493,7 @@ button.tl-step:active {
   margin-top: 10px;
 }
 
-.mcp-toggle,
-.draft-check {
+.mcp-toggle {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -611,10 +603,6 @@ button.tl-step:active {
 .sheet .diag-section {
   padding: 0;
   background: none;
-}
-
-.sheet .draft-card {
-  background: var(--glass-in);
 }
 
 .sheet .menu-group > :is(.text-input, .btn, .row, .menu-note) {

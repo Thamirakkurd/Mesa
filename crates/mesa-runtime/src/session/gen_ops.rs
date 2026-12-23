@@ -34,6 +34,10 @@ use crate::provider::{
 /// How many pictures of earlier messages a service gets again.
 const PICTURES_AGAIN: usize = 4;
 
+/// So many messages go with a question in Draft UI: the last two with their answers, itself,
+/// and the empty answer below it.
+const DRAFT_HISTORY: usize = 6;
+
 /// How long what was seen of a project stays true, and when to look again before a question.
 const LOOK_LASTS: std::time::Duration = std::time::Duration::from_secs(60);
 const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
@@ -149,8 +153,9 @@ impl Session {
                 extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
             });
         }
-        // Models on the phone are slower with every word before the question.
-        if !crate::provider::is_local_provider(&provider_id) {
+        // Models on the phone are slower with every word before the question, and a change in
+        // Draft UI needs none of this.
+        if !crate::provider::is_local_provider(&provider_id) && self.draft.is_none() {
             let hint = match tool_set {
                 Some(_) => format!("{LIVE_HINT}\n{WORK_HINT}"),
                 None => LIVE_HINT.to_owned(),
@@ -386,7 +391,12 @@ impl Session {
         provider_id: &str,
         assistant_id: &str,
     ) -> (Vec<ChatTurn>, String, String) {
-        let ctx = self.load_generation_context(session_id, provider_id).await;
+        let mut ctx = self.load_generation_context(session_id, provider_id).await;
+        let draft = self.draft_note().await;
+        if draft.is_some() {
+            // A wish is about the app as it is now. The long talk before it only costs tokens.
+            forget_all_but(&mut ctx.history, DRAFT_HISTORY);
+        }
         let files = read_files(ctx.files);
         let mut turns = Self::turns_with_files(ctx.history, &files, provider_id, assistant_id);
         // Include recent Orchestrator runs in this session so switching from
@@ -405,6 +415,10 @@ impl Session {
         {
             let expanded = self.skill_prompt(&last.content, &ctx.skills);
             last.content = expanded;
+            if let Some(note) = draft {
+                last.content.push_str("\n\n");
+                last.content.push_str(note);
+            }
         }
         // Quota Saver replay: digest stale tool results and prune older
         // history images in this copy only; persisted rows are untouched.
@@ -432,29 +446,13 @@ impl Session {
             .projects
             .into_iter()
             .find(|project| project.id == project_id)?;
-        let mut root_path = project.root_path.trim().trim_matches('/').to_owned();
+        let root_path = project.root_path.trim().trim_matches('/').to_owned();
         let ctx = self.look_at(&project).await?;
         // Pilot CI tools default to this project's origin remote; the
         // contract rides along when pilot is enabled or GitHub connected.
         self.shared.pilot().set_default_repo(&ctx.remote);
         let github_connected = self.shared.has_provider_key("git_pat");
-        let mut block = render_workspace_block(&ctx, pilot_enabled, github_connected);
-        if let Some(draft_root) = self.ui_draft.active_guest_root_for(&project_id) {
-            let fw = self
-                .ui_draft
-                .active
-                .as_ref()
-                .map(|d| d.framework.label())
-                .unwrap_or("UI");
-            root_path = draft_root;
-            block.push_str(&format!(
-                "\n\n[Draft UI mode active]\n\
-                 - You are editing an isolated UI draft in /workspace/{root_path} (framework: {fw}).\n\
-                 - Focus on UI changes only; the preview updates automatically.\n\
-                 - Never edit Mesa's preview harness files listed in .mesa-harness.json.\n\
-                 - Call `draft_status` to check build errors and current revision cheaply."
-            ));
-        }
+        let block = render_workspace_block(&ctx, pilot_enabled, github_connected);
         Some(WorkspaceTurn {
             block,
             root_path,
@@ -476,7 +474,8 @@ impl Session {
         };
         set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
         set.gen_tag = Some(gen_tag.to_owned());
-        if pilot_enabled && self.shared.pilot().status().state.connected() {
+        set.files_only = self.draft.is_some();
+        if pilot_enabled && !set.files_only && self.shared.pilot().status().state.connected() {
             set.mcp = pilot_mcp_defs();
         }
         set
@@ -1379,6 +1378,15 @@ impl Session {
             self.http = Some(build_client());
         }
         self.http.clone().expect("http client is initialized")
+    }
+}
+
+/// Keep the last `count` messages, and of those only the words.
+fn forget_all_but(history: &mut Vec<ChatMessage>, count: usize) {
+    history.drain(..history.len().saturating_sub(count));
+    for message in history {
+        message.tool_trace.clear();
+        message.thinking_steps.clear();
     }
 }
 

@@ -49,6 +49,7 @@ if ! grep -q 'mesa-bridge.js' "$INDEX"; then
     <script src="/assets/static/mesa-scene.js"></script>
     <script src="/assets/static/mesa-motion.js"></script>
     <script src="/assets/static/mesa-live.js"></script>
+    <script src="/assets/static/mesa-draft.js"></script>
 EOF
   # Inject immediately after the <head> tag, even in a minified single-line
   # document; sed's `r` would append after the whole line instead.

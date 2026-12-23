@@ -404,22 +404,14 @@ pub fn is_reserved_env_key(key: &str) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
-/// Bind-mount only the active project folder (`/workspace/<project>`) or
-/// isolated Draft UI folder (`/workspace/.mesa-drafts/<project>`) when
-/// `guest_cwd` names one existing directory, so a chat cannot read or modify
+/// Bind-mount only the active project folder (`/workspace/<project>`) when
+/// `guest_cwd` names an existing one, so a chat cannot read or modify
 /// sibling projects. Other hidden `.mesa-*` paths (Orchestrator worktrees)
 /// keep the full `/workspace` mount so git worktree links resolve.
 fn scoped_workspace_bind(host: &Path, guest_cwd: Option<&str>) -> String {
     if let Some(rel) = guest_cwd.and_then(|cwd| cwd.strip_prefix("/workspace/")) {
         let rel = rel.trim_matches('/');
-        if let Some(draft) = rel.strip_prefix(".mesa-drafts/") {
-            if !draft.is_empty() && !draft.contains('/') && !draft.starts_with('.') {
-                let draft_dir = host.join(".mesa-drafts").join(draft);
-                if draft_dir.is_dir() {
-                    return format!("{}:/workspace/.mesa-drafts/{draft}", draft_dir.display());
-                }
-            }
-        } else if !rel.is_empty() && !rel.contains('/') && !rel.starts_with('.') {
+        if !rel.is_empty() && !rel.contains('/') && !rel.starts_with('.') {
             let project_dir = host.join(rel);
             if project_dir.is_dir() {
                 return format!("{}:/workspace/{rel}", project_dir.display());
@@ -466,16 +458,19 @@ mod tests {
     };
 
     #[test]
-    fn scoped_workspace_bind_isolates_mesa_drafts() {
-        let root = std::env::temp_dir().join(format!("mesa-draft-bind-{}", std::process::id()));
-        let draft = root.join(".mesa-drafts").join("demo");
+    fn a_chat_sees_only_its_own_project() {
+        let root = std::env::temp_dir().join(format!("mesa-bind-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&draft).unwrap();
-        let bind = scoped_workspace_bind(&root, Some("/workspace/.mesa-drafts/demo"));
+        fs::create_dir_all(root.join("shop")).unwrap();
+        let bind = |cwd| scoped_workspace_bind(&root, cwd);
+        let whole = format!("{}:/workspace", root.display());
         assert_eq!(
-            bind,
-            format!("{}:/workspace/.mesa-drafts/demo", draft.display())
+            bind(Some("/workspace/shop")),
+            format!("{}/shop:/workspace/shop", root.display())
         );
+        assert_eq!(bind(Some("/workspace/gone")), whole);
+        assert_eq!(bind(Some("/workspace/.mesa-worktrees/a")), whole);
+        assert_eq!(bind(None), whole);
         let _ = fs::remove_dir_all(&root);
     }
 

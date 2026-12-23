@@ -1,32 +1,13 @@
 'use strict';
 
-// Live blocks with the real style sheets, in the Chrome that GitHub's image ships.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const fs = require('node:fs');
-const http = require('node:http');
-const os = require('node:os');
-const path = require('node:path');
-
-const styles = path.resolve(__dirname, '../../styles');
-const css = fs.readdirSync(styles).filter((name) => name.endsWith('.css')).sort()
-  .map((name) => fs.readFileSync(path.join(styles, name), 'utf8')).join('\n');
-const script = (name) => fs.readFileSync(path.resolve(__dirname, '../../static', name), 'utf8');
+const { inChrome, script } = require('./page.js');
 
 // Runs in the page, before the check.
 function tools() {
   window.said = [];
   window.onMesaLive = (...what) => window.said.push(what);
-  window.check = (ok, reason) => { if (!ok) throw new Error(reason); };
-  window.until = async (ready, reason) => {
-    for (let i = 0; i < 300; i += 1) {
-      const value = ready();
-      if (value) return value;
-      await new Promise((next) => setTimeout(next, 50));
-    }
-    throw new Error('Never happened: ' + reason);
-  };
   window.block = (title, code, writing) => {
     const made = document.createElement('div');
     made.className = 'live-block' + (writing ? ' writing' : '');
@@ -44,56 +25,14 @@ function tools() {
   };
 }
 
-/* The frames need real time, so the page tells this little server when it is done. */
-async function inChrome(check, before = '') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mesa-live-'));
-  const page = `<!doctype html><html data-theme="dark" data-motion="full">
-    <style>${css}</style><body><div class="md" style="width:360px"></div>
-    <script>(${tools.toString()})();${before}</script>
-    <script>${script('mesa-live.js')}</script><script>
-      (${check.toString()})().then(() => 'verified', (error) => String(error))
-        .then((body) => fetch('/result', { method: 'POST', body }));
-    </script></body></html>`;
-  let chrome;
-  const server = http.createServer();
-  try {
-    const result = await new Promise((resolve, reject) => {
-      server.on('request', (request, response) => {
-        if (request.url !== '/result') {
-          response.writeHead(request.url === '/' ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
-          response.end(request.url === '/' ? page : '');
-          return;
-        }
-        let body = '';
-        request.on('data', (part) => { body += part; });
-        request.on('end', () => { response.end(); resolve(body); });
-      });
-      server.listen(0, '127.0.0.1', () => {
-        chrome = spawn('google-chrome', [
-          '--headless', '--no-sandbox', '--disable-background-networking', '--no-first-run',
-          '--no-proxy-server', '--window-size=400,800', '--remote-debugging-port=0',
-          '--user-data-dir=' + path.join(dir, 'profile'), `http://127.0.0.1:${server.address().port}/`
-        ], { stdio: 'ignore', detached: true });
-        chrome.on('error', reject);
-      });
-      setTimeout(() => reject(new Error('Chrome did not answer')), 45000).unref();
-    });
-    assert.equal(result, 'verified');
-  } finally {
-    if (chrome) {
-      const gone = new Promise((next) => chrome.on('exit', next));
-      // Its helpers write into the folder too.
-      process.kill(-chrome.pid, 'SIGKILL');
-      await gone;
-    }
-    server.close();
-    server.closeAllConnections();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  }
-}
+const live = (before = '') => ({
+  body: '<div class="md" style="width:360px"></div>',
+  scripts: ['mesa-live.js'],
+  before: `(${tools.toString()})();${before}`
+});
 
 test('A live block runs, grows to its height, and is offered for more', async () => {
-  await inChrome(async function () {
+  await inChrome(live(), async function () {
     const code = '<div style="height:200px" id="a">x</div><script>' +
       'document.addEventListener("DOMContentLoaded",()=>{document.getElementById("a").style.height="240px"});<\/script>';
     const made = block('Start button', code);
@@ -111,7 +50,7 @@ test('A live block runs, grows to its height, and is offered for more', async ()
 });
 
 test('The frame has no way to Mesa, to storage or to the network', async () => {
-  await inChrome(async function () {
+  await inChrome(live(), async function () {
     localStorage.setItem('secret', 'x');
     window.addEventListener('message', (event) => { if (event.data.child) window.child = true; });
     const made = block('Locked', `<script>
@@ -148,7 +87,7 @@ test('The frame has no way to Mesa, to storage or to the network', async () => {
 });
 
 test('What is still written is shown without its scripts, and then runs', async () => {
-  await inChrome(async function () {
+  await inChrome(live(), async function () {
     const made = block('Dr', '<p>one</p><script>throw new Error("too early")<\/script>', true);
     made.dataset.title = 'Draft';
     const room = await until(() => made.querySelector('.live-room'), 'the card');
@@ -168,7 +107,7 @@ test('What is still written is shown without its scripts, and then runs', async 
 
 test('A fault is told and can be sent back; a block that froze the page waits', async () => {
   const frozen = '<p>frozen</p>';
-  await inChrome(async function () {
+  await inChrome(live(`localStorage.setItem('mesa.live.running', sum(${JSON.stringify(frozen)}));`), async function () {
     const bad = block('Broken', '<script>nothing.here()<\/script>');
     await until(() => !(bad.querySelector('.live-note') || { hidden: true }).hidden, 'the fault');
     bad.querySelector('.live-help').click();
@@ -179,7 +118,7 @@ test('A fault is told and can be sent back; a block that froze the page waits', 
     waits.querySelector('.live-help').click();
     await until(() => waits.classList.contains('runs'), 'it runs when asked');
     check(!localStorage.getItem('mesa.live.running'), 'The mark stays');
-  }, `localStorage.setItem('mesa.live.running', sum(${JSON.stringify(frozen)}));`);
+  });
 });
 
 test('A frame cannot pass for Android', () => {

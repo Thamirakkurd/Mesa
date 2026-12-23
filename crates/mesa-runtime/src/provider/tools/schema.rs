@@ -3,7 +3,7 @@
 use super::*;
 
 /// Read-only builtin contracts in schema order (always offered).
-pub(super) fn read_only_contracts() -> [ToolContract; 6] {
+pub(super) fn read_only_contracts() -> [ToolContract; 5] {
     [
         ToolContract {
             name: "list_dir",
@@ -67,15 +67,6 @@ pub(super) fn read_only_contracts() -> [ToolContract; 6] {
             name: video_tool::NAME,
             description: video_tool::DESCRIPTION,
             parameters: video_tool::parameters(),
-        },
-        ToolContract {
-            name: "draft_status",
-            description: "Return compact Draft UI build status, first compiler/logcat errors, and current revision.",
-            parameters: json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false,
-            }),
         },
         ToolContract {
             name: STEPS_TOOL,
@@ -176,6 +167,15 @@ pub(super) fn mutating_contracts() -> [ToolContract; 3] {
     ]
 }
 
+/// What is left of the builtins for [`ToolSet::files_only`].
+const FILE_TOOLS: [&str; 5] = [
+    "list_dir",
+    "read_file",
+    "grep_search",
+    "write_file",
+    "edit_file",
+];
+
 /// Every `(name, description, schema)` pair a set offers, builtins first.
 ///
 /// Mutating builtins appear only when `set.read_only` is false; enabled MCP
@@ -184,6 +184,9 @@ pub(super) fn offered_tools(set: &ToolSet) -> Vec<(String, String, Value)> {
     let mut contracts: Vec<ToolContract> = read_only_contracts().into_iter().collect();
     if !set.read_only {
         contracts.extend(mutating_contracts());
+    }
+    if set.files_only {
+        contracts.retain(|tool| FILE_TOOLS.contains(&tool.name));
     }
     let mut out: Vec<(String, String, Value)> = contracts
         .into_iter()

@@ -234,19 +234,6 @@ impl Session {
         if delete_files {
             let workspace = self.shared.workspace_root();
             let target = workspace.join(&project.root_path);
-            // The project's Draft UI folder lives under the hidden
-            // `.mesa-drafts/` tree, outside the project itself, so deleting
-            // the project folder would leave an orphaned copy behind.
-            let draft_root = project.root_path.clone();
-            let draft_workspace = workspace.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Ok(dir) =
-                    crate::ui_draft::workspace::draft_root(&draft_workspace, &draft_root)
-                {
-                    let _ = crate::ui_draft::workspace::discard_draft(&dir);
-                }
-            })
-            .await;
             let ubuntu = crate::ubuntu::ubuntu_rootfs_dir(self.shared.data_dir());
             let remove = move || remove_project_dir(&workspace, &target, &ubuntu);
             match tokio::task::spawn_blocking(remove).await {

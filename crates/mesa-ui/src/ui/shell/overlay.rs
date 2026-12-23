@@ -22,7 +22,6 @@ pub enum Overlay {
     Ci,
     NewProject,
     Preview,
-    UiDraft,
     Steps,
     Assistant,
     /// A live block over the whole screen.

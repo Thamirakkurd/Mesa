@@ -13,7 +13,7 @@
 //! V19 adds `ON DELETE CASCADE` to the sectioned/table run tables and the
 //! Draft UI state table, and V20 rebuilds `ui_draft_revisions` with a
 //! cascading foreign key to `ui_drafts`. V23 keeps the files that were sent
-//! with a message.
+//! with a message, and V24 removes the two tables of the old Draft UI.
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -22,13 +22,14 @@ use crate::error::StoreError;
 use super::schema::{
     MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V14,
     MIGRATION_V15, MIGRATION_V16, MIGRATION_V17, MIGRATION_V18, MIGRATION_V19, MIGRATION_V2,
-    MIGRATION_V20, MIGRATION_V21, MIGRATION_V22, MIGRATION_V23, MIGRATION_V3, MIGRATION_V4,
-    MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9, UPSERT_META,
+    MIGRATION_V20, MIGRATION_V21, MIGRATION_V22, MIGRATION_V23, MIGRATION_V24, MIGRATION_V3,
+    MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9,
+    UPSERT_META,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// `app_meta` key recording whether the V17 FTS5 index was created.
 const FTS_AVAILABLE_KEY: &str = "fts_available";
@@ -72,6 +73,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (21_i64, MIGRATION_V21),
         (22_i64, MIGRATION_V22),
         (23_i64, MIGRATION_V23),
+        (24_i64, MIGRATION_V24),
     ] {
         if user_version(conn)? < version {
             // V12 rebuilds `sessions`, which `messages` references: disabling
@@ -493,7 +495,7 @@ mod tests {
 
     /// V19 rebuilds the run tables with `ON DELETE CASCADE` while
     /// preserving every row, and deleting a session/project then removes
-    /// its sectioned/table runs and Draft state instead of orphaning them.
+    /// its sectioned/table runs instead of orphaning them.
     #[test]
     fn v19_cascades_run_tables_and_preserves_rows() {
         let conn = Connection::open_in_memory().expect("conn");
@@ -513,10 +515,7 @@ mod tests {
              read_only_ctx,cross_critique,status,synthesis,created_at_ms) \
              VALUES('t1','s1','ask','','',1,0,'complete','synth',2); \
              INSERT INTO table_seats(id,run_id,session_id,seat_index,provider_id,model_id,round,content,created_at_ms) \
-             VALUES('seat1','t1','s1',1,'anthropic','m',1,'answer',3); \
-             INSERT INTO ui_drafts(project_id,framework,status,active_engine,current_rev,\
-             last_build_ok,last_build_ms,last_error,updated_at_ms) \
-             VALUES('p1','react','ok','live',2,1,10,'',5);",
+             VALUES('seat1','t1','s1',1,'anthropic','m',1,'answer',3);",
         )
         .expect("seed");
 
@@ -528,8 +527,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "OFF")
             .expect("fk off for rewind");
         conn.execute_batch(
-            "DROP TABLE ui_drafts; \
-             CREATE TABLE ui_drafts (project_id TEXT PRIMARY KEY, \
+            "CREATE TABLE ui_drafts (project_id TEXT PRIMARY KEY, \
              framework TEXT NOT NULL DEFAULT 'unsupported', \
              status TEXT NOT NULL DEFAULT 'idle', \
              active_engine TEXT NOT NULL DEFAULT 'live', \
@@ -538,7 +536,9 @@ mod tests {
              last_build_ms INTEGER NOT NULL DEFAULT 0, \
              last_error TEXT NOT NULL DEFAULT '', \
              updated_at_ms INTEGER NOT NULL DEFAULT 0); \
-             INSERT INTO ui_drafts VALUES('p1','react','ok','live',2,1,10,'',5); \
+             CREATE TABLE ui_draft_revisions (project_id TEXT NOT NULL, rev INTEGER NOT NULL, \
+             summary TEXT, session_id TEXT, message_id TEXT, files_changed INTEGER, \
+             insertions INTEGER, deletions INTEGER, screenshot_path TEXT, created_at_ms INTEGER); \
              DROP TABLE sectioned_runs; \
              CREATE TABLE sectioned_runs (id TEXT PRIMARY KEY, \
              session_id TEXT NOT NULL, prompt TEXT NOT NULL, \
@@ -567,17 +567,16 @@ mod tests {
             .query_row(
                 "SELECT (SELECT count(*) FROM sectioned_runs) \
                  + (SELECT count(*) FROM table_runs) \
-                 + (SELECT count(*) FROM ui_drafts) \
                  + (SELECT count(*) FROM sections) \
                  + (SELECT count(*) FROM table_seats)",
                 [],
                 |row| row.get(0),
             )
             .expect("rows preserved");
-        assert_eq!(kept, 5);
+        assert_eq!(kept, 4);
 
         // Delete the session: runs cascade, and their seats cascade with
-        // them; the project-scoped Draft row is untouched.
+        // them.
         conn.execute("DELETE FROM sessions WHERE id='s1'", [])
             .expect("delete session");
         let left: i64 = conn
@@ -591,11 +590,14 @@ mod tests {
             )
             .expect("session children gone");
         assert_eq!(left, 0);
-        conn.execute("DELETE FROM projects WHERE id='p1'", [])
-            .expect("delete project");
-        let left: i64 = conn
-            .query_row("SELECT count(*) FROM ui_drafts", [], |row| row.get(0))
-            .expect("draft gone");
-        assert_eq!(left, 0);
+        // V24 has removed the tables of the old Draft UI.
+        let old: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name LIKE 'ui_draft%'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("schema read");
+        assert_eq!(old, 0);
     }
 }

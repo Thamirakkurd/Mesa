@@ -60,8 +60,14 @@ pub enum IconName {
     Drop,
     Drive,
     Link,
+    Layout,
+    Undo,
 }
 
+const LAYOUT: &str =
+    r#"<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 9.5h16M10 9.5V20"/>"#;
+const UNDO: &str =
+    r#"<path d="M8.500 13.500L4 9l4.500-4.500M4 9h10.500a5.500 5.500 0 0 1 0 11H12"/>"#;
 const CHART: &str = r#"<path d="M5 20v-8M12 20V4M19 20v-5"/>"#;
 const CHIP: &str = r#"<rect x="7" y="7" width="10" height="10" rx="2.5"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/>"#;
 const LINK: &str = r#"<path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/>"#;
@@ -165,13 +171,17 @@ impl IconName {
             IconName::Drop => DROP,
             IconName::Drive => DRIVE,
             IconName::Link => LINK,
+            IconName::Layout => LAYOUT,
+            IconName::Undo => UNDO,
         }
     }
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 42] = [
+    const ALL: [IconName; 44] = [
         IconName::Link,
+        IconName::Layout,
+        IconName::Undo,
         IconName::Chart,
         IconName::Chip,
         IconName::Drop,

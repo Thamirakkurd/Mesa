@@ -298,7 +298,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Ask the page to pop its own UI first. A 400 ms watchdog falls back to
+     * Ask the page to pop its own UI first. A watchdog falls back to
      * the default back behaviour if the page never answers (hung renderer,
      * missing `mesaBack`), and nothing runs once the Activity is going away.
      */
@@ -1030,7 +1030,7 @@ class MainActivity : ComponentActivity() {
         private const val MAX_PICKS = 10
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_ORIGIN = "https://appassets.androidplatform.net/"
-        private const val BACK_WATCHDOG_MS = 400L
+        private const val BACK_WATCHDOG_MS = 1_500L
         private const val SILENT_TIMES = 2
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1

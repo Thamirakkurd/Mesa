@@ -102,7 +102,10 @@ impl Session {
         };
         // Chips claimed for this turn must not leak into the next one.
         let attachments = std::mem::take(&mut self.pending_turn_attachments);
-        let prompt = self.harness_prompt(text, &attachments).await;
+        let mut prompt = self.harness_prompt(text, &attachments).await;
+        if let Some(note) = self.draft_note().await {
+            prompt = format!("{prompt}\n\n{note}");
+        }
         let info = &self.harnesses[index(harness)];
         let not_installed =
             !info.accepts_turns() && (!info.installed || info.state == HarnessState::NotInstalled);
@@ -154,17 +157,10 @@ impl Session {
         } else {
             (with_hints(with(fresh)), None)
         };
-        let active_proj = self.active_project_id().await;
-        let guest_cwd = if let Some(draft_root) = active_proj
-            .as_deref()
-            .and_then(|id| self.ui_draft.active_guest_root_for(id))
-        {
-            Some(format!("/workspace/{draft_root}"))
-        } else {
-            self.active_project_dir()
-                .await
-                .map(|dir| format!("/workspace/{dir}"))
-        };
+        let guest_cwd = self
+            .active_project_dir()
+            .await
+            .map(|dir| format!("/workspace/{dir}"));
         let Some(launcher) = self.shared.launcher() else {
             self.fail_without_key(
                 assistant_id,

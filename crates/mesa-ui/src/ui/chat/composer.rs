@@ -2,14 +2,14 @@
 //! chips, and one round button that is mic, send or stop depending on the moment.
 
 use dioxus::prelude::*;
-use mesa_proto::{AttachmentSummary, ClientBody, Notice, OrchestratorPipeline, UiDraftStatus};
+use mesa_proto::{AttachmentSummary, ClientBody, Notice, OrchestratorPipeline};
 
 use crate::bridge;
 use crate::model::{ActiveStreamState, AppModel, ComposerMode};
 use crate::ui::chat::picture_view::{is_picture, open_picture};
 use crate::ui::chat::work_list::WorkListCard;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::{ActionRow, PopAnchor, PopGap, Popover, Press};
+use crate::ui::kit::{ActionRow, PopAnchor, Popover, Press};
 use crate::ui::shell::nav::{use_back_layer, Nav};
 use crate::ui::shell::overlay::Overlay;
 
@@ -76,10 +76,18 @@ pub fn Composer(
     mut app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
+    /// It stands below Draft UI, small, and always asks one model.
+    #[props(default)]
+    draft: bool,
 ) -> Element {
     let attach_open = use_signal(|| false);
-    let mode = app.read().composer_mode();
+    let mode = if draft {
+        ComposerMode::Single
+    } else {
+        app.read().composer_mode()
+    };
     let placeholder = match mode {
+        _ if draft => "Ask for a change",
         ComposerMode::Table => "Ask the table",
         ComposerMode::Orchestrator => "Ask the orchestrator",
         ComposerMode::Single => "Ask Mesa",
@@ -106,7 +114,11 @@ pub fn Composer(
     // A table hears one question at a time. Everything else can be talked to while it works.
     let talks = generating && app.read().running_table_run_id().is_none();
     let idle = blank && attachments.is_empty() && !generating && !listening;
-    let class = if idle { "composer idle" } else { "composer" };
+    let class = match (draft, idle) {
+        (true, _) => "composer slim",
+        (false, true) => "composer idle",
+        (false, false) => "composer",
+    };
     rsx! {
         div { class: "{class}",
             if talks {
@@ -150,12 +162,14 @@ pub fn Composer(
                 },
             }
             div { class: "composer-row",
-                AttachmentMenu { app, open: attach_open, overlay }
-                ModelChips { app, overlay, mode, locked: talks }
+                AttachmentMenu { app, open: attach_open }
+                if !draft {
+                    ModelChips { app, overlay, mode, locked: talks }
+                }
                 if talks {
                     TalkActions { app, listening }
                 } else {
-                    ComposerActions { app, overlay, generating, blank, listening }
+                    ComposerActions { app, overlay, mode, generating, blank, listening }
                 }
             }
         }
@@ -173,19 +187,9 @@ fn ModelChips(
     /// A model works. It cannot change in the middle.
     locked: bool,
 ) -> Element {
-    let (label, draft_project) = {
-        let model = app.read();
-        let label = match mode {
-            ComposerMode::Single => compact_model_label(&model.selection_label()),
-            other => other.segment().to_owned(),
-        };
-        let draft_project = model
-            .active_project_id
-            .as_deref()
-            .and_then(|pid| model.ui_draft.by_project.get(pid))
-            .filter(|info| info.status != UiDraftStatus::Idle)
-            .map(|_| model.active_project_name());
-        (label, draft_project)
+    let label = match mode {
+        ComposerMode::Single => compact_model_label(&app.read().selection_label()),
+        other => other.segment().to_owned(),
     };
     let chip_class = if mode == ComposerMode::Orchestrator {
         "chip model-chip orchestrator"
@@ -225,16 +229,6 @@ fn ModelChips(
                     if let Some(cycles) = auto_fix {
                         span { "Auto-fix {cycles}" }
                     }
-                }
-            }
-            if let Some(project_name) = draft_project {
-                button {
-                    class: "chip active",
-                    r#type: "button",
-                    title: "Draft UI mode active — chat edits go to the draft",
-                    onclick: move |_| overlay.set(Overlay::UiDraft),
-                    Icon { name: IconName::Phone, size: 13 }
-                    span { class: "chip-label", "Draft UI · {project_name}" }
                 }
             }
         }
@@ -282,6 +276,7 @@ fn TalkActions(app: Signal<AppModel>, listening: bool) -> Element {
 fn ComposerActions(
     app: Signal<AppModel>,
     overlay: Signal<Overlay>,
+    mode: ComposerMode,
     generating: bool,
     blank: bool,
     listening: bool,
@@ -335,7 +330,7 @@ fn ComposerActions(
                 {
                     toggle_voice(app);
                 } else {
-                    submit_message(app, overlay);
+                    submit_message(app, overlay, mode);
                 }
             },
             Icon { name: icon, size: 24 }
@@ -518,11 +513,7 @@ fn RecentMediaRow(mut app: Signal<AppModel>, items: Vec<mesa_proto::RecentMediaI
 /// composer). Closes on pick, on an outside tap and when the textarea
 /// regains focus.
 #[component]
-fn AttachmentMenu(
-    mut app: Signal<AppModel>,
-    mut open: Signal<bool>,
-    mut overlay: Signal<Overlay>,
-) -> Element {
+fn AttachmentMenu(mut app: Signal<AppModel>, mut open: Signal<bool>) -> Element {
     let recent = app.read().recent_media.clone();
     let close = use_callback(move |()| open.set(false));
     use_back_layer(open(), close);
@@ -570,20 +561,6 @@ fn AttachmentMenu(
                         bridge::send_body(ClientBody::CaptureScreenAttachment);
                     },
                 }
-                if let Some(pid) = app.read().active_project_id.clone() {
-                    PopGap {}
-                    ActionRow {
-                        label: "Draft UI".to_owned(),
-                        danger: false,
-                        on_tap: move |_| {
-                            open.set(false);
-                            bridge::send_body(ClientBody::DetectUiDraft {
-                                project_id: pid.clone(),
-                            });
-                            overlay.set(Overlay::UiDraft);
-                        },
-                    }
-                }
             }
         }
     }
@@ -629,12 +606,9 @@ fn cancel_generation(app: Signal<AppModel>) {
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 
-fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
+fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: ComposerMode) {
     // Send follows the pill mode: Orchestrator and Table runs consume the
     // draft as their prompt; Single Agent sends a plain chat turn below.
-    // The mode is copied out first: matching on the read guard would keep
-    // it borrowed while the arms take a write lock and panic.
-    let mode = app.read().composer_mode();
     // Orchestrator Mode always starts an Orchestrator run — never a plain
     // chat turn on the top picker. The daemon resolves every role
     // (Planner/Executor/Reviewer/Fixer) from the persisted role routing

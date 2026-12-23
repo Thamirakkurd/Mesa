@@ -195,11 +195,12 @@
     '.stage{display:grid;align-content:safe center;min-height:100vh}' +
     '.still *,.still ::before,.still ::after{animation-duration:1ms!important;' +
     'animation-iteration-count:1!important;transition-duration:1ms!important}';
-  function shell() {
+  function shell(base, more) {
     return '<!doctype html><html><head><meta charset="utf-8">' +
       '<meta http-equiv="Content-Security-Policy" content="' + RULES + '">' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<style>' + BASE + '</style><script>(' + inside.toString() + ')();</' + 'script></head><body></body></html>';
+      '<style>' + (base || BASE) + '</style><script>(' + inside.toString() + ')();' +
+      (more ? '(' + more.toString() + ')();' : '') + '</' + 'script></head><body></body></html>';
   }
 
   /* ---- Mesa's side ------------------------------------------------------ */
@@ -249,7 +250,9 @@
   }
 
   /* One frame. `host` is where it lives, `code()` what it shows, `draft()` whether that is
-     still being written. */
+     still being written. `events` can bring styles of its own (`base`), a second script for
+     the frame (`more`), someone who hears what that one says (`hears`), and colours of its own
+     (`plain`). */
   function Room(host, code, draft, events) {
     this.host = host;
     this.code = code;
@@ -263,7 +266,7 @@
     var frame = document.createElement('iframe');
     frame.setAttribute('sandbox', 'allow-scripts allow-forms');
     frame.setAttribute('title', this.events.title);
-    frame.srcdoc = shell();
+    frame.srcdoc = shell(this.events.base, this.events.more);
     this.frame = frame;
     this.ready = false;
     rooms.add(this);
@@ -282,7 +285,7 @@
     if (this.frame && this.frame.contentWindow) { this.frame.contentWindow.postMessage(message, '*'); }
   };
   Room.prototype.fill = function () {
-    if (!this.ready) { return; }
+    if (!this.ready || !this.code) { return; }
     var code = this.code();
     if (this.draft()) { this.say({ draft: code }); return; }
     mark(code);
@@ -291,8 +294,9 @@
   Room.prototype.hear = function (message) {
     if (message.live === 'ready') {
       this.ready = true;
-      this.say(look(this.events.stage));
+      if (!this.events.plain) { this.say(look(this.events.stage)); }
       this.fill();
+      if (this.events.ready) { this.events.ready(); }
     } else if (message.live === 'runs') {
       take(RUNNING);
       this.events.runs();
@@ -300,6 +304,8 @@
       this.events.size(Number(message.height) || 0);
     } else if (message.live === 'fault') {
       this.events.fault(String(message.text || '').slice(0, 300));
+    } else if (message.live === 'more' && this.events.hears) {
+      this.events.hears(message);
     }
   };
 
@@ -320,7 +326,9 @@
   new MutationObserver(function () {
     window.clearTimeout(looking);
     looking = window.setTimeout(function () {
-      rooms.forEach(function (room) { room.say(look(room.events.stage)); });
+      rooms.forEach(function (room) {
+        if (!room.events.plain) { room.say(look(room.events.stage)); }
+      });
     }, 60);
   }).observe(document.documentElement, {
     attributes: true, attributeFilter: ['data-theme', 'data-motion', 'style']
@@ -531,5 +539,5 @@
     staged = null;
   }
 
-  window.mesaLive = { stage: stage, unstage: unstage };
+  window.mesaLive = { stage: stage, unstage: unstage, Room: Room };
 }());

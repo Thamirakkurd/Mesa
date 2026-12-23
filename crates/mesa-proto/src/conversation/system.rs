@@ -6,7 +6,7 @@ use super::{
     AppearanceMode, AssistantSettings, AssistantStatus, CatalogSkill, ChatMessage, DevToolInfo,
     HarnessInfo, LocalSpeed, LocalTuning, McpServerConfig, PermissionPrompt, ProjectSummary,
     ProviderInfo, RootfsProgress, SectionedRunSummary, SectionedSettings, SessionSummary,
-    SkillSummary, TableRunSummary, UiDraftInfo,
+    SkillSummary, TableRunSummary,
 };
 use crate::frames::ProcHealth;
 
@@ -133,6 +133,9 @@ pub struct TurnCheckpointSummary {
     pub deletions: u32,
     pub auto_commit_sha: String,
     pub reverted: bool,
+    /// The paths of the changed files. Empty after a restart.
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 /// One file's bounded unified diff for the mobile diff sheet.
@@ -386,9 +389,6 @@ pub struct AppSnapshot {
     /// (Settings → Usage & Quota toggle; default on).
     #[serde(default = "default_true")]
     pub usage_footer: bool,
-    /// Non-secret Draft UI state rows for projects with an active or saved draft.
-    #[serde(default)]
-    pub ui_drafts: Vec<UiDraftInfo>,
     /// Live assistant (Skydive) state; non-secret.
     #[serde(default)]
     pub assistant: AssistantStatus,
@@ -437,7 +437,6 @@ impl Default for AppSnapshot {
             local_llm: LocalLlmStatus::default(),
             pending_permissions: Vec::new(),
             usage_footer: true,
-            ui_drafts: Vec::new(),
             assistant: AssistantStatus::default(),
             assistant_settings: AssistantSettings::default(),
         }

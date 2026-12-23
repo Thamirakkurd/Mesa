@@ -6,6 +6,7 @@ use mesa_proto::{ClientBody, SessionSummary};
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::draft::open_draft;
 use crate::ui::kit::sheet::{SheetFrame, SheetSize};
 use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, PopGap, Popover};
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, View};
@@ -213,11 +214,8 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
                 label: "Draft UI".to_owned(),
                 danger: false,
                 on_tap: move |_| {
-                    if let Some(pid) = app.read().active_project_id.clone() {
-                        bridge::send_body(ClientBody::DetectUiDraft { project_id: pid });
-                    }
                     close_popup(nav);
-                    overlay.set(Overlay::UiDraft);
+                    open_draft(app, nav);
                 },
             }
         }
@@ -449,11 +447,8 @@ fn ProjectActions(
                 danger: false,
                 on_tap: move |_| {
                     app.read().switch_project(&draft_id);
-                    bridge::send_body(ClientBody::DetectUiDraft {
-                        project_id: draft_id.clone(),
-                    });
                     close_action(nav);
-                    overlay.set(Overlay::UiDraft);
+                    open_draft(app, nav);
                 },
             }
             ActionRow {

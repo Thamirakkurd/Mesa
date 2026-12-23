@@ -9,16 +9,16 @@ use std::collections::{HashMap, HashSet};
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
-    DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep, FastUbuntu, FileContent,
-    FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId,
-    HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
-    MessageStatus, MessageUsage, Notice, PermissionDecision, PermissionPrompt, PilotSelfTestReport,
-    PilotStatus, PlanUsage, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
-    ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary,
-    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport,
-    StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef,
-    TableStart, TableSynthesis, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary,
-    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
+    DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep, DraftCode, FastUbuntu,
+    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
+    HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
+    MessagePage, MessageStatus, MessageUsage, NoDraft, Notice, PermissionDecision,
+    PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanUsage, ProjectSummary, ProviderInfo,
+    QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
+    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    SkillSummary, StorageReport, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary,
+    TableSeatDelta, TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ThinkingStep,
+    ToolCallDelta, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -34,7 +34,6 @@ mod permissions;
 mod pilot;
 mod selection;
 mod table;
-pub mod ui_draft;
 mod usage;
 pub use table::{seat_value, table_status_settled};
 pub use usage::{compact_tokens, usage_bucket_line, usage_footer_text};
@@ -158,6 +157,19 @@ impl StreamingMessage {
             upsert_tool_call(&self.doc, &mut self.tool_trace, &mut self.tool_marks, call);
         }
     }
+}
+
+/// How far Draft UI is. The drawing itself is only in the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DraftNow {
+    #[default]
+    Closed,
+    Reading,
+    Nothing(NoDraft),
+    Shown {
+        /// Lines of the code that were not understood.
+        unclear: Vec<String>,
+    },
 }
 
 /// Every in-flight assistant turn, keyed by message id. Lives in its own
@@ -443,8 +455,11 @@ pub struct AppModel {
     pub permission_answers: std::collections::HashMap<String, Vec<String>>,
     /// Deny-note draft for the front prompt.
     pub permission_note: String,
-    /// Phase 5 Draft UI state across projects.
-    pub ui_draft: ui_draft::UiDraftUiState,
+    /// What Draft UI shows, and the code of it.
+    pub draft_now: DraftNow,
+    pub draft_code: Vec<DraftCode>,
+    /// The answer that Draft UI shows no more, because the user goes on with the drawing.
+    pub draft_read: Option<String>,
     /// Pending jump-to-message target `(session_id, message_id)`; the chat
     /// pane scrolls (paging older messages in) until the row exists.
     pub scroll_target: Option<(String, String)>,
@@ -575,7 +590,6 @@ impl AppModel {
         self.voice_whisper_available = snapshot.voice_whisper_available;
         self.voice_whisper_installing = false;
         self.local_llm = snapshot.local_llm;
-        self.ui_draft.apply_snapshot(snapshot.ui_drafts);
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();

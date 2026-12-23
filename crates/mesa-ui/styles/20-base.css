@@ -741,7 +741,6 @@ input[type="checkbox"]:checked::before {
 /* Progress: a wave runs along the part that is done. */
 .update-progress,
 .progress,
-.draft-progress,
 .run-rule {
   position: relative;
   width: 100%;
@@ -753,7 +752,6 @@ input[type="checkbox"]:checked::before {
 
 .update-progress-fill,
 .progress-fill,
-.draft-progress-fill,
 .run-rule-fill {
   position: relative;
   height: 100%;

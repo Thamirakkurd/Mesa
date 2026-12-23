@@ -13,6 +13,7 @@ mod backup_ops;
 mod checkpoint_ops;
 mod ci_ops;
 mod dictation;
+mod draft_ops;
 mod fast_ubuntu;
 mod files_ops;
 mod frame_stats;
@@ -44,7 +45,6 @@ mod skill_ops;
 mod table_ops;
 mod tools_ops;
 mod ubuntu_ops;
-mod ui_draft_ops;
 mod update_ops;
 mod voice_ops;
 
@@ -241,8 +241,9 @@ pub struct Session {
     github_username: String,
     /// Shizuku/`mesa-pilot` bridge session state (see [`PilotSessionState`]).
     pilot: PilotSessionState,
-    /// Phase 5 Draft UI session state (at most one active draft at a time).
-    ui_draft: ui_draft_ops::UiDraftSessionState,
+    /// The app that Draft UI shows, and how many were opened.
+    draft: Option<crate::draft::Drawing>,
+    draft_number: u32,
     /// Assistant (Skydive) settings, status and the running task's cancel handle.
     assistant: assistant_ops::AssistantActor,
     /// Bounded producer half for Assistant worker events.
@@ -690,37 +691,8 @@ pub(crate) enum AuxEvent {
     DeviceSelfTestComplete,
     /// Background local-port discovery finished (Preview port picker).
     LocalPorts(Vec<u16>),
-    /// Settled file edits detected by the Draft UI mtime watcher.
-    UiDraftWatch {
-        project_id: String,
-        action: mesa_core::ui_draft::DraftAction,
-    },
-    /// Progress update from a background Draft UI toolchain/build task.
-    UiDraftProgress {
-        project_id: String,
-        stage: mesa_proto::UiDraftStage,
-        pct: u8,
-        line: String,
-    },
-    /// `dx serve` reported it is listening on a local loopback port.
-    UiDraftDioxusReady {
-        project_id: String,
-        port: u16,
-    },
-    /// Background Kotlin real-render build + capture finished.
-    UiDraftBuildDone {
-        project_id: String,
-        ok: bool,
-        elapsed_ms: u64,
-        error: String,
-        screenshot_jpg: Option<Vec<u8>>,
-    },
-    /// Fast PRoot probe reporting whether the Draft UI toolchain is installed.
-    UiDraftToolchainProbed {
-        project_id: String,
-        installed: bool,
-        detail: String,
-    },
+    /// The drawing with this number shows something new.
+    Draft(u32, mesa_proto::DraftView),
 }
 
 /// What a question tells a model about the project, collected before it is asked.
@@ -993,7 +965,8 @@ impl Session {
                 active: pilot_active,
                 ..PilotSessionState::default()
             },
-            ui_draft: ui_draft_ops::UiDraftSessionState::default(),
+            draft: None,
+            draft_number: 0,
             assistant: assistant_ops::AssistantActor::default(),
             assistant_worker_tx,
             assistant_worker_rx: Some(assistant_worker_rx),
@@ -1157,7 +1130,7 @@ impl Session {
                         self.table.reset();
                         self.pilot.reset();
                         self.device_selftest.reset();
-                        self.ui_draft.stop_runtime();
+                        self.draft = None;
                         self.stop_shell("daemon shutdown").await;
                         break;
                     }
@@ -1272,8 +1245,6 @@ impl Session {
         self.sync_skill_configs().await;
         // Populate the developer-tools panel from the guest on cold start.
         self.refresh_dev_tools().await;
-        // Restore persisted Draft UI metadata from Schema V18.
-        self.restore_persisted_ui_draft().await;
         // The Whisper toggle exists only when the guest has `whisper-cli`.
         self.refresh_whisper_detection();
         // Probe installed `sherpa-onnx` Neural TTS voices (Piper / Kokoro).

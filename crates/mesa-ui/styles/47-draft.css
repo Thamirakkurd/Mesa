@@ -1,0 +1,162 @@
+/* Draft UI: the app of a project as a drawing, with the text box below it. */
+.draft-btn .icon {
+  color: var(--p);
+}
+
+.draft-view {
+  position: fixed;
+  z-index: 25;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+  animation: rise 0.42s var(--spring);
+}
+
+/* Here are no tabs that go away below the text box when the keyboard comes. */
+.draft-view .dock:has(> .dock-bar > .composer) {
+  translate: 0 calc(-1 * max(0px, var(--ime) - var(--sab)));
+}
+
+/* It can lie over the drawing, whose colours are others. */
+.draft-view .dock-bar::before {
+  background: var(--s1);
+  backdrop-filter: none;
+}
+
+/* The keyboard lies over it, so that the app does not change its size with every word. */
+.draft-stage {
+  position: absolute;
+  top: calc(var(--sat) + 72px);
+  right: 14px;
+  bottom: calc(var(--sab) + 90px);
+  left: 14px;
+  overflow: hidden;
+  border-radius: 28px;
+  background: var(--s1);
+  contain: strict;
+}
+
+.draft-stage.hidden {
+  visibility: hidden;
+}
+
+/* As wide as on the phone, and made smaller by `mesa-draft.js`. */
+.draft-stage iframe {
+  display: block;
+  border: 0;
+  opacity: 0;
+  transform-origin: 0 0;
+  transition: opacity 0.18s;
+}
+
+.draft-stage iframe.runs {
+  opacity: 1;
+}
+
+.draft-note {
+  position: absolute;
+  top: 38%;
+  right: 32px;
+  left: 32px;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  color: var(--soft);
+  text-align: center;
+}
+
+.draft-note strong {
+  color: var(--on);
+  font: var(--t-head);
+}
+
+.draft-note .btn {
+  margin-top: 10px;
+}
+
+.draft-wait .icon {
+  color: var(--p);
+  animation: spin 0.9s linear infinite;
+}
+
+/* ---- the answer ---- */
+.draft-answer {
+  margin: 0 4px 8px;
+  padding: 12px 18px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--s1);
+  animation: rise 0.36s var(--spring);
+}
+
+.draft-answer p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.draft-answer .text-btn {
+  margin: 4px 0 -4px -10px;
+}
+
+.draft-facts {
+  margin-top: 4px !important;
+  color: var(--soft);
+  font: 400 13px/1.4 var(--mono);
+}
+
+.draft-thinks {
+  color: var(--soft);
+}
+
+/* ---- the code ---- */
+.draft-code {
+  position: absolute;
+  top: calc(var(--sat) + 72px);
+  right: 14px;
+  bottom: calc(max(var(--sab), var(--ime)) + 90px);
+  left: 14px;
+  padding: 8px 14px 20px;
+  overflow: hidden auto;
+  border-radius: 28px;
+  background: var(--s1);
+  animation: rise 0.36s var(--spring);
+}
+
+.draft-place {
+  display: block;
+  color: var(--soft);
+  font: 400 12px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+/* ---- the text box in one row ---- */
+.composer.slim {
+  flex-flow: row wrap;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.composer.slim > * {
+  flex: 0 0 100%;
+}
+
+.composer.slim > .composer-input {
+  flex: 1 1 0;
+  order: 1;
+  width: auto;
+  min-width: 0;
+  padding: 11px 6px;
+}
+
+.composer.slim > .composer-row {
+  display: contents;
+}
+
+.composer.slim .round-btn {
+  flex: none;
+  order: 2;
+}
+
+.composer.slim .attach-btn {
+  order: 0;
+}

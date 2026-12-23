@@ -5,7 +5,6 @@ mod before_turn;
 pub mod checkpoint;
 mod command;
 mod parse;
-pub(crate) mod ref_session;
 
 pub use auth_env::{ensure_askpass, github_env};
 pub use before_turn::{BeforeTurn, PendingCheckpoint};
