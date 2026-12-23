@@ -1,5 +1,5 @@
 name: Typing
-on: { push: { branches: ["lab/typing"] } }
+on: { push: { branches: ["lab/volume"] } }
 permissions: { contents: read }
 jobs:
   typing:
@@ -20,4 +20,4 @@ jobs:
           profile: pixel_6
           ram-size: 4096M
           emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
-          script: python3 -u t.py
+          script: python3 -u vol.py
