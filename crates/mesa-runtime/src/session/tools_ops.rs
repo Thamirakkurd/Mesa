@@ -130,6 +130,17 @@ pub(super) async fn guest_output_full(
     timeout: Duration,
     workspace: Option<std::path::PathBuf>,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
+    guest_output_in(launcher, script, timeout, workspace, "/root").await
+}
+
+/// Like [`guest_output_full`], started in the folder `cwd` of the guest.
+pub(super) async fn guest_output_in(
+    launcher: &ShellLauncher,
+    script: &str,
+    timeout: Duration,
+    workspace: Option<std::path::PathBuf>,
+    cwd: &str,
+) -> Option<(Vec<u8>, Vec<u8>)> {
     let plan = build_exec_plan(
         launcher,
         &LaunchOptions {
@@ -137,7 +148,7 @@ pub(super) async fn guest_output_full(
             cols: 80,
             rows: 24,
             workspace,
-            guest_cwd: Some("/root".to_owned()),
+            guest_cwd: Some(cwd.to_owned()),
             exec: Some(GuestExec {
                 script: script.to_owned(),
                 args: Vec::new(),

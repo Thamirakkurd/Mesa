@@ -20,6 +20,7 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -739,9 +740,10 @@ class MainActivity : ComponentActivity() {
             }
 
             /**
-             * Asset links stay in this WebView. Only https, mailto and a
-             * sanitised `intent:` VIEW link may leave it; everything else
-             * (http, file, javascript, content, custom schemes) is blocked.
+             * The page is never replaced. A path that an answer names, such as
+             * `/root/picture.jpg`, would look like an address of the page's own host. Only
+             * https, mailto and a sanitised `intent:` VIEW link open something, outside;
+             * everything else (http, file, javascript, content, custom schemes) is blocked.
              */
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
@@ -750,7 +752,7 @@ class MainActivity : ComponentActivity() {
                 val url = request.url
                 // A frame with a live block stays what it is: an address could carry words out.
                 if (!request.isForMainFrame) return true
-                if (url.host == ASSET_HOST) return false
+                if (url.host == ASSET_HOST) return url.toString() != APP_URL
                 val launch = when (url.scheme) {
                     "https" -> Intent(Intent.ACTION_VIEW, url)
                     "mailto" -> Intent(Intent.ACTION_SENDTO, url)
@@ -767,6 +769,18 @@ class MainActivity : ComponentActivity() {
                     Log.w(TAG, "external link ignored: ${err.javaClass.simpleName}")
                 }
                 return true
+            }
+
+            /** Whatever put a page that is not there in the place of Mesa: start Mesa again. */
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError,
+            ) {
+                if (request.isForMainFrame && request.url.toString() != APP_URL) {
+                    Log.w(TAG, "the page was lost: ${error.errorCode}")
+                    view.post { if (webView === view) recover(view) }
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {

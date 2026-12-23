@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mesa_proto::FastUbuntu;
 use tokio::sync::oneshot;
 
-use super::tools_ops::guest_output_full;
+use super::tools_ops::{guest_output_full, guest_output_in};
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::shell::launch::prepare_launch;
@@ -140,6 +140,7 @@ async fn try_layer(launcher: &ShellLauncher, measure: bool) -> Result<Option<(u3
     if !String::from_utf8_lossy(&said).contains("MESA_TRY_OK") {
         return Err(reason(&String::from_utf8_lossy(&wrong)));
     }
+    start_in_project(&fast).await?;
     if !measure {
         return Ok(None);
     }
@@ -147,6 +148,24 @@ async fn try_layer(launcher: &ShellLauncher, measure: bool) -> Result<Option<(u3
     // The first round fills the phone's file cache, so both find the same.
     job_ms(&fast).await;
     Ok(Some((job_ms(&proot).await, job_ms(&fast).await)))
+}
+
+/// A chat with a project starts in the folder of the project, which is not one of Ubuntu.
+async fn start_in_project(layer: &ShellLauncher) -> Result<(), String> {
+    let ShellLauncher::Proot { tmp_dir, .. } = layer else {
+        return Ok(());
+    };
+    let projects = tmp_dir.join("try");
+    std::fs::create_dir_all(projects.join("mesa-try")).map_err(|err| err.to_string())?;
+    let place = "/workspace/mesa-try";
+    let script = "echo MESA_TRY_OK";
+    let (said, wrong) = guest_output_in(layer, script, TRY_TIMEOUT, Some(projects), place)
+        .await
+        .ok_or("A project didn't answer")?;
+    if String::from_utf8_lossy(&said).contains("MESA_TRY_OK") {
+        return Ok(());
+    }
+    Err(reason(&String::from_utf8_lossy(&wrong)))
 }
 
 /// 0 when the job didn't end.
@@ -224,6 +243,21 @@ exec "$@""#;
         fs::remove_file(dir.path().join("libvroot.so")).unwrap();
         let wrong = try_layer(&launcher, true).await.unwrap_err();
         assert!(wrong.contains("missing libvroot.so"), "{wrong}");
+    }
+
+    #[tokio::test]
+    async fn a_layer_has_to_start_in_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let picky = STAND_IN.replace(
+            "while",
+            r#"case "$*" in *"-w /workspace"*) echo "vroot: invalid working directory" >&2; exit 1;; esac
+while"#,
+        );
+        let launcher = guest(dir.path(), &picky);
+        assert_eq!(
+            try_layer(&launcher, false).await,
+            Err("vroot: invalid working directory".to_owned())
+        );
     }
 
     #[test]

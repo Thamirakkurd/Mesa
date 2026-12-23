@@ -61,6 +61,13 @@ part() {
     part "vroot goes on with them" "${with_vroot[@]}" /usr/bin/python3 /root/guest.py go_on
     part "PRoot goes on again" "${with_proot[@]}" /usr/bin/python3 /root/guest.py back
     part "vroot" "${with_vroot[@]}" /usr/bin/python3 /root/guest.py world links args race
+    # A chat with a project: the folder of the project stands at a place that Mesa made.
+    mkdir -p "$guest/workspace/shop" "$work/shop"
+    echo sold >"$work/shop/list"
+    part "a project" "${with_vroot[@]}" -b "$work/shop:/workspace/shop" -w /workspace/shop \
+        /bin/sh -c '[ "$(pwd)" = /workspace/shop ] && [ "$(cat list)" = sold ] &&
+            [ "$(ls /workspace)" = shop ] && echo new >made || echo "  FAILED"'
+    [ "$(cat "$work/shop/made")" = new ] || echo "  FAILED"
     echo "== nothing is left of the links"
     find "$guest/.l2s" "$guest/work" -mindepth 1 | tee "$work/left"
     [ ! -s "$work/left" ] || echo "  FAILED"
