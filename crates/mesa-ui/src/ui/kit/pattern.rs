@@ -69,8 +69,13 @@ fn markup(spec: Layout) -> String {
         dune,
     } = spec;
     let top = 50 - table_h;
-    let (left, right) = (table_x.saturating_sub(7), table_x + table_w);
+    // The mountain's sides run on behind the nearest dune, so its foot never shows.
+    let foot = 7 * (table_h + 12) / table_h;
+    let (left, right) = (table_x as i32 - foot as i32, table_x + table_w + foot);
     let shape = |fill: &str, path: String| format!(r#"<path d="{path}" style="fill:{fill}"/>"#);
+    // Both dunes go on past the left and right edges, for boxes wider than the picture.
+    let far = (46 + dune / 4, 36 + dune);
+    let near = (58, 48 + dune / 2);
     let body = [
         format!(
             r#"<circle cx="{sun_x}" cy="{sun_y}" r="{sun_r}" style="fill:{}"/>"#,
@@ -78,27 +83,31 @@ fn markup(spec: Layout) -> String {
         ),
         shape(
             &colour(0.5, 0.13, turn),
-            format!("M{left} 50 L{table_x} {top} H{right} L{} 50Z", right + 7),
+            format!(
+                "M{left} 62 L{table_x} {top} H{} L{right} 62Z",
+                table_x + table_w
+            ),
         ),
         shape(
             &colour(0.4, 0.11, turn - 8),
             format!(
-                "M0 {} Q50 {} 92 48 T160 44 V{H} H0Z",
-                46 + dune / 4,
-                36 + dune
+                "M-100 {0} Q-50 {1} 0 {0} T92 48 T160 44 T280 48 V{H} H-100Z",
+                far.0,
+                2 * far.0 - far.1
             ),
         ),
         shape(
             &colour(0.28, 0.08, turn - 18),
             format!(
-                "M0 58 Q46 {} 88 56 T160 {} V{H} H0Z",
-                48 + dune / 2,
+                "M-92 {0} Q-46 {1} 0 {0} T88 56 T160 {2} T280 56 V{H} H-92Z",
+                near.0,
+                2 * near.0 - near.1,
                 52 + dune / 3
             ),
         ),
     ];
     format!(
-        r#"<svg viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMax slice" aria-hidden="true" style="background:linear-gradient({},{})">{}</svg>"#,
+        r#"<svg viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMax meet" aria-hidden="true" style="overflow:visible;background:linear-gradient({},{})">{}</svg>"#,
         colour(0.7, 0.13, turn + 12),
         colour(0.9, 0.08, turn + 50),
         body.concat()
