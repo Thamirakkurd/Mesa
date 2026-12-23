@@ -4,9 +4,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser, ThinkingBlock,
+    extract_error_message, join_url, parts_of, token_u32, tool_schemas, validate_request, ChatTurn,
+    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
+    SseEvent, StreamEvent, StreamParser, ThinkingBlock,
 };
 
 const BUDGET_LOW: u32 = 2048;
@@ -234,8 +234,6 @@ fn collect_turns(
     flatten_unsigned_history: bool,
     screen: Option<&[u8]>,
 ) -> (String, Vec<Value>) {
-    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments)
-        .with_screen(screen);
     let mut system = String::new();
     let mut messages = Vec::new();
     let mut flatten_next_tool_results = false;
@@ -285,13 +283,9 @@ fn collect_turns(
             continue;
         }
         flatten_next_tool_results = false;
-        let is_last_user = Some(index) == last_user;
-        let text = if is_last_user && !parts.note.is_empty() {
-            format!("{}\n\n{}", turn.content, parts.note)
-        } else {
-            turn.content.clone()
-        };
-        if is_last_user && parts.has_binary() {
+        let parts = parts_of(request, turn, Some(index) == last_user, screen);
+        let text = parts.words(&turn.content);
+        if parts.has_binary() {
             let mut merged_text = text;
             if let Some(last) = messages.last() {
                 if last.get("role").and_then(Value::as_str) == Some("user") {

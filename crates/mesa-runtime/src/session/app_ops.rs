@@ -512,6 +512,7 @@ impl Session {
             | ClientBody::ForkSession { .. }
             | ClientBody::ExportSession { .. }
             | ClientBody::SaveLive { .. }
+            | ClientBody::Typing { .. }
             | ClientBody::RequestUsageSummary
             | ClientBody::SetUsageFooter { .. }) => {
                 self.on_history_command(command).await;

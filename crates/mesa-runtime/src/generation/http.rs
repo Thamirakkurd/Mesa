@@ -40,6 +40,14 @@ pub const RETRY_BACKOFF: [Duration; 4] = [
     Duration::from_secs(6),
 ];
 
+/// How long to wait after this failure. A broken connection is worth one more try at once.
+pub fn wait_before(retries: usize, message: &str) -> Duration {
+    if retries == 0 && !message.starts_with("HTTP ") {
+        return Duration::ZERO;
+    }
+    RETRY_BACKOFF[retries]
+}
+
 /// Whether `failure` is worth retrying: a transient HTTP status (`408`, `500`,
 /// `502..=504`, never `429`) or a status-0 transport failure caused by a
 /// connect, timeout, DNS, TLS, or dropped connection / `SendRequest` error.
@@ -263,7 +271,11 @@ mod tests {
     use std::fmt;
     use std::time::Duration;
 
-    use super::{describe_chain, is_transient, HttpFailure, RETRY_BACKOFF};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::{
+        build_client, describe_chain, is_transient, wait_before, HttpFailure, RETRY_BACKOFF,
+    };
 
     fn failure(status: u16, message: &str) -> HttpFailure {
         HttpFailure {
@@ -271,6 +283,35 @@ mod tests {
             body: String::new(),
             message: message.to_owned(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_connection_made_ahead_is_used_by_the_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free port");
+        let base = format!("http://{}", listener.local_addr().expect("its address"));
+        // This server takes one connection and never a second.
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("one connection");
+            let mut bytes = [0; 4096];
+            while stream.read(&mut bytes).await.is_ok_and(|count| count > 0) {
+                let answer = if bytes.starts_with(b"HEAD") {
+                    "HTTP/1.1 404 Not Found\r\ncontent-length: 1600\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi"
+                };
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        let client = build_client();
+        client.head(&base).send().await.expect("an open line");
+        let message = client
+            .post(&base)
+            .body("hello")
+            .timeout(Duration::from_secs(5));
+        let answer = message.send().await.expect("an answer on the same line");
+        assert_eq!(answer.text().await.expect("its text"), "hi");
     }
 
     #[test]
@@ -315,6 +356,13 @@ mod tests {
                 Duration::from_secs(6),
             ]
         );
+    }
+
+    #[test]
+    fn a_broken_connection_is_tried_again_at_once_and_a_busy_service_is_not() {
+        assert_eq!(wait_before(0, "connection reset"), Duration::ZERO);
+        assert_eq!(wait_before(1, "connection reset"), RETRY_BACKOFF[1]);
+        assert_eq!(wait_before(0, "HTTP 503 busy"), RETRY_BACKOFF[0]);
     }
 
     #[test]

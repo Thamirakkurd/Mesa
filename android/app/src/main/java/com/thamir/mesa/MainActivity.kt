@@ -335,6 +335,8 @@ class MainActivity : ComponentActivity() {
         backCallback.isEnabled = was
     }
 
+    private val awake = PageAwake(this) { webView.takeIf { backCallback.isEnabled } }
+
     /** The page changed its look, or the phone has a new wallpaper. */
     private val onLook = {
         root.setBackgroundColor(MesaLook.palette(this).bg)
@@ -918,7 +920,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         AssistantDockOverlay.get(this).setMesaInFront(false)
+        awake.away()
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Also after a look at the recent apps, where Mesa may never have stopped.
+        if (hasFocus) awake.back()
     }
 
     override fun onResume() {
@@ -935,6 +944,7 @@ class MainActivity : ComponentActivity() {
         // when the hint is already applied (see applyHighRefreshRate).
         applyHighRefreshRate()
         reportHost(true)
+        awake.back()
     }
 
     /**

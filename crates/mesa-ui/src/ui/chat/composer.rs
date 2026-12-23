@@ -15,6 +15,8 @@ use crate::ui::shell::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
+/// The engine keeps an unused connection for 15 s.
+const LINE_STAYS_OPEN_MS: f64 = 12_000.0;
 
 /// Attachments cannot ride Orchestrator/Table runs (no wire field for them).
 const NO_RUN_ATTACHMENTS: &str = "Attachments aren't supported in Orchestrator/Table yet";
@@ -88,6 +90,7 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     // Android Back dismisses the picker for the current text only; typing
     // anything changes the text and brings completions back.
     let slash_dismissed = use_signal(|| None::<String>);
+    let mut told_typing = use_signal(|| 0.0);
     let matches = if slash_dismissed().as_deref() == Some(text.as_str()) {
         Vec::new()
     } else {
@@ -139,6 +142,11 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 oninput: move |event| {
                     app.write().draft = event.value();
                     bridge::autosize_textarea(INPUT_ID);
+                    let now = js_sys::Date::now();
+                    if now - *told_typing.peek() > LINE_STAYS_OPEN_MS {
+                        told_typing.set(now);
+                        app.peek().typing();
+                    }
                 },
             }
             div { class: "composer-row",

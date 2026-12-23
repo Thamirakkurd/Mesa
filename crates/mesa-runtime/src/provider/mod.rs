@@ -108,6 +108,9 @@ pub struct ChatTurn {
     /// `ChatTurn` is never (de)serialised, so no `#[serde(default)]` is
     /// needed — every construction goes through [`ChatTurn::new`].
     pub thinking_blocks: Vec<ThinkingBlock>,
+    /// The pictures that came with these words, if the turn is an earlier one. Those of the
+    /// newest words are in the request.
+    pub files: Vec<StagedAttachment>,
 }
 
 impl ChatTurn {
@@ -118,6 +121,7 @@ impl ChatTurn {
             tool_calls: Vec::new(),
             tool_results: Vec::new(),
             thinking_blocks: Vec::new(),
+            files: Vec::new(),
         }
     }
 
@@ -146,6 +150,14 @@ impl MultimodalParts {
         self
     }
 
+    /// `words` with the note about files that the service cannot take.
+    pub(crate) fn words(&self, words: &str) -> String {
+        if self.note.is_empty() {
+            return words.to_owned();
+        }
+        format!("{words}\n\n{}", self.note)
+    }
+
     pub(crate) fn has_binary(&self) -> bool {
         !self.images.is_empty() || !self.videos.is_empty()
     }
@@ -157,6 +169,22 @@ const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 /// silently truncated a single video to 4 frames. Count attachments, not
 /// parts, against this budget so one video's full frame set survives.
 const MAX_BINARY_INPUTS: usize = 16;
+
+/// What goes with the words of `turn`: the pictures it came with, and for the newest words of
+/// the user (`newest`) also the files of the request and the picture of the screen.
+pub(crate) fn parts_of(
+    request: &GenerationRequest,
+    turn: &ChatTurn,
+    newest: bool,
+    screen: Option<&[u8]>,
+) -> MultimodalParts {
+    let mut files = turn.files.clone();
+    if newest {
+        files.extend(request.attachments.iter().cloned());
+    }
+    multimodal_parts(&request.provider_id, &request.model, &files)
+        .with_screen(screen.filter(|_| newest))
+}
 
 /// Read staged attachments into provider-neutral, base64-encoded parts.
 ///
@@ -181,9 +209,14 @@ pub(crate) fn multimodal_parts(
             attachment.mime.clone()
         };
         if mime.starts_with("image/") {
-            match read_bounded(attachment) {
-                Some(bytes) => parts.images.push((mime, STANDARD.encode(bytes))),
-                None => push_note(&mut parts, attachment, "could not be read"),
+            let small = std::fs::read(crate::attachments::sent_copy(&attachment.local_path)).ok();
+            if let Some(bytes) = small {
+                let jpeg = "image/jpeg".to_owned();
+                parts.images.push((jpeg, STANDARD.encode(bytes)));
+            } else if let Some(bytes) = read_bounded(attachment) {
+                parts.images.push((mime, STANDARD.encode(bytes)));
+            } else {
+                push_note(&mut parts, attachment, "could not be read");
             }
         } else if mime.starts_with("video/") {
             collect_video(&mut parts, provider_id, model_id, attachment, &mime);
@@ -367,6 +400,7 @@ pub fn normalize_turns(turns: Vec<ChatTurn>) -> Vec<ChatTurn> {
             if last.role == turn.role && !last.has_tool_data() && !turn.has_tool_data() {
                 last.content.push_str("\n\n");
                 last.content.push_str(&turn.content);
+                last.files.extend(turn.files);
                 continue;
             }
         }

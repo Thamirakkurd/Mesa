@@ -8,9 +8,9 @@ use serde_json::{json, Value};
 use crate::attachments::video::inline_payload_fits;
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, join_url, parts_of, token_u32, tool_schemas, validate_request, ChatTurn,
+    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
+    SseEvent, StreamEvent, StreamParser,
 };
 
 const BUDGET_LOW: u32 = 1024;
@@ -80,14 +80,25 @@ fn thinks_in_levels(model: &str) -> bool {
     !normalized_gemini_model(model).starts_with("gemini-2")
 }
 
+/// Whether the model knows the level "minimal", which is as good as no thinking.
+/// The others answer it with an error (Google's table of thinking levels).
+fn can_think_least(model: &str) -> bool {
+    let id = normalized_gemini_model(model);
+    id.contains("flash-lite")
+        || ["gemini-3-flash", "gemini-3.5-flash", "gemini-3.6-flash"]
+            .iter()
+            .any(|start| id.starts_with(start))
+}
+
 /// The `thinkingConfig` for this model, or `None` to say nothing about it.
 fn thinking_config(level: ThinkingLevel, model: &str) -> Option<Value> {
     if !gemini_model_supports_thinking(model) {
         return None;
     }
     if thinks_in_levels(model) {
-        // These cannot stop thinking. "Low" is the least that all of them know.
+        // These never stop completely. "Low" is the least that all of them know.
         let level = match level {
+            ThinkingLevel::Off if can_think_least(model) => "minimal",
             ThinkingLevel::Off | ThinkingLevel::Low => "low",
             ThinkingLevel::Medium => "medium",
             ThinkingLevel::High | ThinkingLevel::XHigh => "high",
@@ -159,8 +170,6 @@ fn contents(
     request: &GenerationRequest,
     screen: Option<&[u8]>,
 ) -> (Vec<Value>, String) {
-    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments)
-        .with_screen(screen);
     let mut contents = Vec::new();
     let mut system = String::new();
     // Attachments belong to the real prompt turn, never to a later
@@ -211,28 +220,23 @@ fn contents(
         } else {
             "model"
         };
-        let text = if index == last && !parts.note.is_empty() {
-            format!("{}\n\n{}", turn.content, parts.note)
-        } else {
-            turn.content.clone()
-        };
+        let parts = parts_of(request, turn, index == last, screen);
+        let text = parts.words(&turn.content);
         let mut message_parts = vec![json!({ "text": text })];
-        if index == last {
-            for (mime, data) in &parts.images {
-                message_parts.push(json!({
-                    "inline_data": { "mime_type": mime, "data": data }
-                }));
+        for (mime, data) in &parts.images {
+            message_parts.push(json!({
+                "inline_data": { "mime_type": mime, "data": data }
+            }));
+        }
+        for (mime, data) in &parts.videos {
+            // Defense in depth: never inline a base64 payload above the
+            // provider's ceiling, even if an upstream caller changed.
+            if !inline_payload_fits(data.len()) {
+                continue;
             }
-            for (mime, data) in &parts.videos {
-                // Defense in depth: never inline a base64 payload above the
-                // provider's ceiling, even if an upstream caller changed.
-                if !inline_payload_fits(data.len()) {
-                    continue;
-                }
-                message_parts.push(json!({
-                    "inline_data": { "mime_type": mime, "data": data }
-                }));
-            }
+            message_parts.push(json!({
+                "inline_data": { "mime_type": mime, "data": data }
+            }));
         }
         contents.push(json!({ "role": role, "parts": message_parts }));
     }
@@ -698,7 +702,6 @@ mod tests {
             "models/gemini-3.5-flash-lite",
         ] {
             for (level, name) in [
-                (ThinkingLevel::Off, "low"),
                 (ThinkingLevel::Low, "low"),
                 (ThinkingLevel::Medium, "medium"),
                 (ThinkingLevel::XHigh, "high"),
@@ -707,6 +710,23 @@ mod tests {
                 assert_eq!(config["thinkingLevel"], name, "{model}");
                 assert!(config.get("thinkingBudget").is_none(), "{model}");
             }
+        }
+    }
+
+    #[test]
+    fn off_is_the_least_that_a_model_knows() {
+        for (model, name) in [
+            ("models/gemini-3.5-flash-lite", "minimal"),
+            ("gemini-flash-lite-latest", "minimal"),
+            ("gemini-3-flash-preview", "minimal"),
+            ("gemini-3.6-flash", "minimal"),
+            ("gemini-3.8-flash", "low"),
+            ("gemini-flash-latest", "low"),
+            ("gemini-4-argon", "low"),
+            ("gemini-3.1-pro-preview", "low"),
+        ] {
+            let config = thinking_config(ThinkingLevel::Off, model).expect("it thinks");
+            assert_eq!(config["thinkingLevel"], name, "{model}");
         }
     }
 

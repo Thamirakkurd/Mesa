@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::video_tool;
 use crate::files::tree::{safe_join, MAX_LISTING_ENTRIES};
-use crate::git::strip_exit_marker;
+use crate::git::read_guest_output;
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
 use crate::util::args::{optional_str, required_str};
 use crate::util::shell::shell_quote;
@@ -453,9 +453,7 @@ async fn run_command_guarded(
         let _ = child.wait().await;
     }
     let (stdout, stderr) = collect_drain(out_buf, out_task, err_buf, err_task).await;
-    let mut combined = String::from_utf8_lossy(&stdout).into_owned();
-    combined.push_str(&String::from_utf8_lossy(&stderr));
-    let (clean, code) = strip_exit_marker(&combined);
+    let (clean, code) = read_guest_output(&stdout, &stderr);
     match outcome {
         RunOutcome::Completed if code == Some(0) => ok(call, clean),
         RunOutcome::Completed => err(call, exit_error_text(code, &clean)),

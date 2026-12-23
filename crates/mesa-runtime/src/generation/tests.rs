@@ -45,25 +45,26 @@ async fn pre_output_transient_failure_retries_once_and_succeeds() {
     let token = CancellationToken::new();
     let mut client = super::build_client();
     let mut attempts = 0usize;
-    let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut client, &mut |_| {
-        attempts += 1;
-        let outcome = if attempts == 1 {
-            Err(RetryOutcome::Transient(
-                "error sending request: connection reset by peer".to_owned(),
-            ))
-        } else {
-            Ok(CollectedTurn {
-                text: "ok".to_owned(),
-                tool_calls: Vec::new(),
-                thinking_blocks: Vec::new(),
-                finish_reason: None,
-                usage: CollectedUsage::default(),
-                emitted_thinking: false,
-            })
-        };
-        std::future::ready(outcome)
-    })
-    .await;
+    let result: Result<CollectedTurn, Failure> =
+        retry_turn(&token, &mut client, &|_| {}, &mut |_| {
+            attempts += 1;
+            let outcome = if attempts == 1 {
+                Err(RetryOutcome::Transient(
+                    "error sending request: connection reset by peer".to_owned(),
+                ))
+            } else {
+                Ok(CollectedTurn {
+                    text: "ok".to_owned(),
+                    tool_calls: Vec::new(),
+                    thinking_blocks: Vec::new(),
+                    finish_reason: None,
+                    usage: CollectedUsage::default(),
+                    emitted_thinking: false,
+                })
+            };
+            std::future::ready(outcome)
+        })
+        .await;
     assert_eq!(attempts, 2, "transient pre-output failure must retry once");
     assert_eq!(result.expect("second attempt succeeds").text, "ok");
 }
@@ -73,13 +74,14 @@ async fn fatal_failure_is_not_retried() {
     let token = CancellationToken::new();
     let mut client = super::build_client();
     let mut attempts = 0usize;
-    let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut client, &mut |_| {
-        attempts += 1;
-        std::future::ready(Err(RetryOutcome::Fatal(Failure::Error(
-            "non-transient".to_owned(),
-        ))))
-    })
-    .await;
+    let result: Result<CollectedTurn, Failure> =
+        retry_turn(&token, &mut client, &|_| {}, &mut |_| {
+            attempts += 1;
+            std::future::ready(Err(RetryOutcome::Fatal(Failure::Error(
+                "non-transient".to_owned(),
+            ))))
+        })
+        .await;
     assert_eq!(attempts, 1);
     assert!(result.is_err());
 }

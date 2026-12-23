@@ -774,6 +774,10 @@ pub enum ClientBody {
         title: String,
         code: String,
     },
+    /// The user is writing to a model of this service. Its connection can be made now.
+    Typing {
+        provider_id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

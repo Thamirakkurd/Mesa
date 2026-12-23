@@ -695,6 +695,21 @@ input[type="checkbox"]:checked::before {
   display: flex;
 }
 
+/* Effort: the name and the level on one line, the levels below it. */
+.kit-row.effort {
+  display: grid;
+  grid-template-columns: 1fr auto;
+}
+
+.effort .kit-dots {
+  grid-column: 1 / -1;
+  justify-content: space-between;
+}
+
+.effort .kit-row-value {
+  max-width: none;
+}
+
 .kit-dot {
   display: grid;
   place-items: center;

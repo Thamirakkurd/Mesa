@@ -9,7 +9,7 @@ use std::path::Path;
 use mesa_proto::{GitOp, GitResult};
 
 use super::auth_env::github_env;
-use super::parse::{error_detail, strip_exit_marker};
+use super::parse::{error_detail, read_guest_output};
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
 use crate::util::shell::shell_quote;
 
@@ -239,9 +239,7 @@ pub fn run_git(
         command.env("GIT_CONFIG_VALUE_0", value);
     }
     let output = command.output().map_err(|err| err.to_string())?;
-    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
-    combined.push_str(&String::from_utf8_lossy(&output.stderr));
-    let (clean, code) = strip_exit_marker(&combined);
+    let (clean, code) = read_guest_output(&output.stdout, &output.stderr);
     let ok = code == Some(0);
     let text = if ok {
         shorten_lines(&clean)

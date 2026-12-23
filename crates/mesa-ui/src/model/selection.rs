@@ -220,6 +220,13 @@ impl AppModel {
         }
     }
 
+    /// The user is writing. Have the way to the service open before the message is sent.
+    pub fn typing(&self) {
+        bridge::send_body(ClientBody::Typing {
+            provider_id: self.selection.provider_id.clone(),
+        });
+    }
+
     /// Persist a thinking preference and mirror it onto the active session.
     pub fn set_thinking(&mut self, level: ThinkingLevel) {
         self.thinking = level;

@@ -9,9 +9,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser, ThinkingBlock, ToolResultData,
+    extract_error_message, join_url, parts_of, token_u32, tool_schemas, validate_request, ChatTurn,
+    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
+    SseEvent, StreamEvent, StreamParser, ThinkingBlock, ToolResultData,
 };
 
 const HOST: &str = "api.openai.com";
@@ -89,8 +89,6 @@ fn answer(turn: &ChatTurn, out: &mut Vec<Value>) {
 }
 
 fn input(request: &GenerationRequest, screen: Option<&[u8]>) -> Vec<Value> {
-    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments)
-        .with_screen(screen);
     // Attachments belong to what the user wrote, not to the tool results after it.
     let last = request
         .turns
@@ -106,18 +104,14 @@ fn input(request: &GenerationRequest, screen: Option<&[u8]>) -> Vec<Value> {
             answer(turn, &mut out);
             continue;
         }
-        let newest = Some(index) == last;
-        let text = match newest && !parts.note.is_empty() {
-            true => format!("{}\n\n{}", turn.content, parts.note),
-            false => turn.content.clone(),
-        };
-        let content = match newest && !parts.images.is_empty() {
-            true => {
-                let mut content = vec![json!({"type": "input_text", "text": text})];
-                content.extend(parts.images.iter().map(|(mime, data)| image(mime, data)));
-                Value::Array(content)
-            }
-            false => json!(text),
+        let parts = parts_of(request, turn, Some(index) == last, screen);
+        let text = parts.words(&turn.content);
+        let content = if parts.images.is_empty() {
+            json!(text)
+        } else {
+            let mut content = vec![json!({"type": "input_text", "text": text})];
+            content.extend(parts.images.iter().map(|(mime, data)| image(mime, data)));
+            Value::Array(content)
         };
         out.push(json!({"role": turn.role.as_str(), "content": content}));
     }

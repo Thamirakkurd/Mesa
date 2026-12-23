@@ -7,9 +7,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, join_url, parts_of, token_u32, tool_schemas, validate_request, ChatTurn,
+    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
+    SseEvent, StreamEvent, StreamParser,
 };
 
 /// Adapter for `POST /chat/completions` on any compatible endpoint.
@@ -92,8 +92,6 @@ fn message_values(
     request: &GenerationRequest,
     screen: Option<&[u8]>,
 ) -> Vec<Value> {
-    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments)
-        .with_screen(screen);
     // Attachments belong to the real prompt turn, never to a later
     // tool-result turn (also role User) appended by the tool loop.
     let last = turns
@@ -133,12 +131,9 @@ fn message_values(
             }));
             continue;
         }
-        let text = if index == last && !parts.note.is_empty() {
-            format!("{}\n\n{}", turn.content, parts.note)
-        } else {
-            turn.content.clone()
-        };
-        if index == last && !parts.images.is_empty() {
+        let parts = parts_of(request, turn, index == last, screen);
+        let text = parts.words(&turn.content);
+        if !parts.images.is_empty() {
             let mut content = vec![json!({ "type": "text", "text": text })];
             for (mime, data) in &parts.images {
                 content.push(json!({

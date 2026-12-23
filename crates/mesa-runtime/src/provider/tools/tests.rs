@@ -685,6 +685,19 @@ async fn async_run_command_returns_output_and_exit_codes() {
     assert!(!ran.is_error, "{}", ran.content);
     assert!(ran.content.contains("hello-async"), "{}", ran.content);
 
+    let warned = run_command_async(
+        &call(
+            "run_command",
+            json!({ "command": "echo built; echo careful >&2" }),
+        ),
+        &set,
+        Some(&workspace),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(!warned.is_error, "{}", warned.content);
+    assert_eq!(warned.content, "built\ncareful");
+
     let failed = run_command_async(
         &call("run_command", json!({ "command": "echo oops; exit 3" })),
         &set,

@@ -45,6 +45,7 @@
     msgPerSec: 0,
     ptyBytesPerSec: 0,
     pinned: {},
+    gliding: null,
     ctrlArmed: false,
     imeAnimating: false,
     appearance: 'light'
@@ -718,6 +719,10 @@
 
   /* ---- chat scroll pinning --------------------------------------------- */
 
+  function showArrow(el, away) {
+    if (el.parentElement) el.parentElement.dataset.scrolledUp = away ? '1' : '0';
+  }
+
   function installChatScroll(id) {
     var el = document.getElementById(id);
     if (!el) return null;
@@ -727,12 +732,17 @@
       // A freshly mounted scroller is a new session view: start pinned to the
       // bottom with the down-arrow pill hidden, whatever the old one did.
       state.pinned[id] = true;
-      if (el.parentElement) el.parentElement.dataset.scrolledUp = '0';
+      showArrow(el, false);
       el.addEventListener('scroll', function () {
         state.pinned[id] = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-        if (el.parentElement) {
-          el.parentElement.dataset.scrolledUp = state.pinned[id] ? '0' : '1';
-        }
+        showArrow(el, !state.pinned[id] && !state.gliding);
+      });
+      ['pointerdown', 'wheel'].forEach(function (kind) {
+        el.addEventListener(kind, function () {
+          if (!state.gliding) return;
+          state.gliding = null;
+          showArrow(el, !state.pinned[id]);
+        }, { passive: true });
       });
     }
     return el;
@@ -758,10 +768,10 @@
         // place, so re-pin instead of stranding the view mid-history.
         if (state.pinned[id] === false && lastHeights[id] - height > 400) {
           state.pinned[id] = true;
-          if (el.parentElement) el.parentElement.dataset.scrolledUp = '0';
+          showArrow(el, false);
         }
         lastHeights[id] = height;
-        if (state.pinned[id] !== false) {
+        if (state.pinned[id] !== false && !state.gliding) {
           el.scrollTop = height;
         }
       }
@@ -778,20 +788,37 @@
     }
   }
 
+  // Glide to the newest message. A long way is cut to its last part, so that it always takes
+  // about the same time. A finger on the chat stops it.
+  var GLIDE_SCREENS = 3;
+  var GLIDE_MS = 520;
+
+  function endOf(el) { return el.scrollHeight - el.clientHeight; }
+
   function scrollChatToBottom(id) {
     var el = installChatScroll(id);
     state.pinned[id] = true;
     if (!el) return;
-    if (el.parentElement) el.parentElement.dataset.scrolledUp = '0';
-    el.scrollTop = el.scrollHeight;
-    // A fling still in flight can overwrite the first write: set it again on
-    // the next frame, which cancels the momentum.
-    window.requestAnimationFrame(function () {
-      var again = document.getElementById(id);
-      if (again && state.pinned[id] !== false) {
-        again.scrollTop = again.scrollHeight;
+    showArrow(el, false);
+    var still = document.documentElement.dataset.motion === 'reduced';
+    var from = Math.max(el.scrollTop, endOf(el) - GLIDE_SCREENS * el.clientHeight);
+    var begin = 0;
+    // Written on every frame, which also ends a fling that is still going.
+    function step(now) {
+      if (state.gliding !== step) return;
+      begin = begin || now;
+      var share = still ? 1 : Math.min(1, (now - begin) / GLIDE_MS);
+      var end = endOf(el);
+      el.scrollTop = from + (end - from) * (1 - Math.pow(1 - share, 4));
+      if (share < 1 && el.isConnected) {
+        window.requestAnimationFrame(step);
+        return;
       }
-    });
+      state.gliding = null;
+      state.pinned[id] = true;
+    }
+    state.gliding = step;
+    window.requestAnimationFrame(step);
   }
 
   function scrollToMessage(id) {

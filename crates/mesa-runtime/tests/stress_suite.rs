@@ -249,9 +249,13 @@ impl Harness {
 }
 
 fn configure_custom(harness: &mut Harness, mock: &MockHttp) {
+    configure_provider(harness, mock, "custom");
+}
+
+fn configure_provider(harness: &mut Harness, mock: &MockHttp, id: &str) {
     let base_url = mock.url("/v1");
     harness.send(ClientBody::SaveProviderConfig {
-        provider_id: "custom".to_owned(),
+        provider_id: id.to_owned(),
         base_url: base_url.clone(),
         default_model: "m".to_owned(),
         custom_models: Vec::new(),
@@ -265,25 +269,23 @@ fn configure_custom(harness: &mut Harness, mock: &MockHttp) {
         wait_for(
             || {
                 harness
-                    .latest_provider("custom")
+                    .latest_provider(id)
                     .is_some_and(|info| info.config.base_url == base_url)
             },
             WAIT,
         ),
-        "custom provider config applied"
+        "the provider config applied"
     );
-    assert!(harness.daemon.set_provider_key("custom", "stress-key"));
+    assert!(harness.daemon.set_provider_key(id, "stress-key"));
     assert!(
         harness
             .wait_snapshot_where(|s| {
                 s.providers.iter().any(|p| {
-                    p.config.provider_id == "custom"
-                        && p.config.base_url == base_url
-                        && p.has_api_key
+                    p.config.provider_id == id && p.config.base_url == base_url && p.has_api_key
                 })
             })
             .is_some(),
-        "custom provider published"
+        "the provider published"
     );
 }
 
@@ -1759,6 +1761,94 @@ fn created_session_id(harness: &Harness) -> String {
             _ => None,
         })
         .expect("a created message carries the session id")
+}
+
+/// Pick a picture as the user does, and give the id of its chip.
+fn attach_picture(harness: &mut Harness, name: &str) -> String {
+    // The smallest PNG there is: one dot.
+    const DOT: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, b'I', b'D',
+        b'A', b'T', 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 5, 0, 1, 0xff, 0x56, 0xc7,
+        0x2f, 0x0d, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    harness.send(ClientBody::PickFile);
+    let asked = |harness: &Harness| {
+        let mut requests = harness.transport.host_requests().into_iter();
+        requests.find_map(|(kind, id)| (kind == "pick_file").then_some(id))
+    };
+    assert!(
+        wait_for(|| asked(harness).is_some(), WAIT),
+        "Android is asked for a file"
+    );
+    let file = harness.data_dir().join(name);
+    std::fs::write(&file, DOT).expect("a picture");
+    harness.daemon.report_file_picked(
+        asked(harness).expect("its id"),
+        file.to_string_lossy().into_owned(),
+        name.to_owned(),
+        "image/png".to_owned(),
+    );
+    let chip = |harness: &Harness| {
+        harness
+            .bodies()
+            .into_iter()
+            .rev()
+            .find_map(|body| match body {
+                DaemonBody::AttachmentsUpdated { items } => {
+                    items.first().map(|item| item.id.clone())
+                }
+                _ => None,
+            })
+    };
+    assert!(
+        wait_for(|| chip(harness).is_some(), WAIT),
+        "the picture is attached"
+    );
+    chip(harness).expect("its chip")
+}
+
+#[test]
+fn a_picture_without_words_is_sent_and_the_next_question_can_be_about_it() {
+    let answers = ["A cat.", "Blue and gold."];
+    let answers = answers.map(|text| MockResponse::sse(&support::openai_text_sse(text)));
+    let mock = MockHttp::scripted(answers.into());
+    let mut harness = Harness::start("picture.sqlite3");
+    harness.attach();
+    configure_provider(&mut harness, &mock, "openai");
+    let picture = attach_picture(&mut harness, "cat.png");
+    let turn = |session_id: String, text: &str, ids: Vec<String>| ClientBody::SendTurn {
+        session_id,
+        text: text.to_owned(),
+        provider_id: "openai".to_owned(),
+        model_id: "m".to_owned(),
+        thinking_level: ThinkingLevel::Off,
+        attachment_ids: ids,
+    };
+    harness.send(turn(String::new(), "", vec![picture]));
+    assert!(mock.wait_for_requests(1, WAIT), "the lone picture is sent");
+    let done = |harness: &Harness| harness.finished().len();
+    assert!(wait_for(|| done(&harness) == 1, WAIT));
+    let session_id = created_session_id(&harness);
+    harness.send(turn(session_id, "What colour are its eyes?", Vec::new()));
+    assert!(wait_for(|| done(&harness) == 2, WAIT));
+
+    let bodies = mock.bodies_json_to("/v1/chat/completions");
+    let pictures = |body: &Value| {
+        let messages = body["messages"].as_array().expect("messages");
+        let parts = messages
+            .iter()
+            .filter_map(|message| message["content"].as_array());
+        parts
+            .flatten()
+            .filter(|part| part["type"] == "image_url")
+            .count()
+    };
+    assert_eq!(bodies.iter().map(pictures).collect::<Vec<_>>(), [1, 1]);
+    let text = bodies[1].to_string();
+    assert!(text.contains("Sent without words: cat.png"), "{text}");
+    assert!(text.contains("What colour are its eyes?"), "{text}");
+    harness.daemon.shutdown();
 }
 
 #[test]
