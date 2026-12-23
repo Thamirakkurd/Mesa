@@ -67,11 +67,6 @@ class MesaAccessibilityService : AccessibilityService() {
     private var keyboard = 0
     private val sendNotice = Runnable {
         noticePending = false
-        val moves = screen.moves()
-        if (moves != moved) {
-            moved = moves
-            MesaNative.nativePilotAction("a11y_moved\t$moves")
-        }
         MesaNative.nativePilotAction("a11y_changed\t${screen.version()}")
         val edge = screen.keyboard()
         if (edge != keyboard) {
@@ -88,7 +83,14 @@ class MesaAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         screen.onEvent(event)
-        if (listening && !noticePending) {
+        if (!listening) return
+        // Not on the thread of the other notices, which may be reading a page for seconds.
+        val moves = screen.moves()
+        if (moves != moved) {
+            moved = moves
+            MesaNative.nativePilotAction("a11y_moved\t$moves")
+        }
+        if (!noticePending) {
             noticePending = true
             handler.postDelayed(sendNotice, NOTICE_GAP_MS)
         }

@@ -8,6 +8,7 @@ pub mod page;
 pub mod translate;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +44,9 @@ const AWAY: Duration = Duration::from_secs(45);
 /// may tell about its texts only a little at a time.
 const LOOKS_AFTER: u8 = 2;
 const LOOK_AFTER: Duration = Duration::from_millis(1500);
+/// An app can seem to have no words for a moment: Chrome forgets them after some seconds in
+/// which nobody asked. Believe it only after this many looks.
+const EMPTY_LOOKS: u8 = 5;
 /// How often a text is asked for before it stays as it is.
 const TRIES: u8 = 2;
 /// Pause after a service said that it has too much to do.
@@ -120,13 +124,13 @@ impl Link {
     /// own panel may still be on its way out.
     async fn read(&self, letters: bool) -> Result<Page, String> {
         let until = Instant::now() + HELPER_WAIT;
+        let mut empty = 0;
         loop {
-            let error = match self.look(letters).await {
-                Ok(page) => return Ok(page),
-                Err(error) => error,
-            };
-            if Instant::now() >= until {
-                return Err(error);
+            let read = self.look(letters).await;
+            match &read {
+                Ok(page) if page.blocks.is_empty() && empty < EMPTY_LOOKS => empty += 1,
+                Err(_) if Instant::now() < until => {}
+                _ => return read,
             }
             sleep(Duration::from_millis(150)).await;
         }
@@ -191,6 +195,8 @@ struct Translation {
     app: String,
     page: Page,
     shown: String,
+    /// The patches were taken away because something moved.
+    hidden: Arc<AtomicBool>,
     /// It cannot go on.
     error: String,
     /// The last request failed, but others did not.
@@ -221,6 +227,7 @@ pub async fn translate(
         app: String::new(),
         page: Page::default(),
         shown: String::new(),
+        hidden: Arc::default(),
         error: String::new(),
         problem: String::new(),
         pieces,
@@ -228,18 +235,19 @@ pub async fn translate(
         room: Arc::new(Semaphore::new(at_once.max(1))),
     };
     let pilot = Arc::clone(&work.link.pilot);
+    let hidden = Arc::clone(&work.hidden);
     let error = tokio::select! {
         biased;
         () = stop.cancelled() => return,
         error = work.follow(&mut found) => error,
-        () = hide_when_moving(&pilot) => return,
+        () = hide_when_moving(&pilot, &hidden) => return,
     };
     work.link.tell(News::Ended { error }).await;
 }
 
 /// Take the patches away as soon as the page moves. Reading a page can take a while, above all
 /// that of an app that is just being left, so this does not wait for it.
-async fn hide_when_moving(pilot: &PilotService) {
+async fn hide_when_moving(pilot: &PilotService, hidden: &AtomicBool) {
     loop {
         let Some(mut moves) = pilot.hands().map(|hands| hands.changes().moves()) else {
             sleep(COVERED_PAUSE).await;
@@ -247,6 +255,7 @@ async fn hide_when_moving(pilot: &PilotService) {
         };
         // From time to time ask for the helper again: it can be another one now.
         while let Ok(Ok(())) = timeout(LOOK_EVERY, moves.changed()).await {
+            hidden.store(true, Ordering::Relaxed);
             pilot.emit_host_request("lens_moving", "");
             sleep(STILL / 2).await;
         }
@@ -262,6 +271,7 @@ impl Translation {
         pilot.emit_host_request("lens_show", &self.shown);
         let mut away_since: Option<Instant> = None;
         let mut looks = LOOKS_AFTER;
+        let mut empty = 0;
         loop {
             let looked = Instant::now();
             // Taken before the look, so that nothing that happens meanwhile is missed.
@@ -269,7 +279,7 @@ impl Translation {
                 let changes = hands.changes();
                 (changes.mark(), changes.moves())
             });
-            self.page = match self.link.look(false).await {
+            let page = match self.link.look(false).await {
                 Ok(page) => page,
                 // The user writes or marks words. The page under it stays as it is.
                 Err(error) if error == COVERED => {
@@ -283,9 +293,17 @@ impl Translation {
             };
             log::debug!(
                 "lens: {} texts read in {:?}",
-                self.page.blocks.len(),
+                page.blocks.len(),
                 looked.elapsed()
             );
+            let same_app = self.app.is_empty() || page.app == self.app;
+            if page.blocks.is_empty() && same_app && empty < EMPTY_LOOKS {
+                empty += 1;
+                sleep(COVERED_PAUSE).await;
+                continue;
+            }
+            empty = 0;
+            self.page = page;
             let Some((mark, mut moves)) = marks else {
                 // The helper has only just started.
                 continue;
@@ -302,6 +320,9 @@ impl Translation {
             // It moved while it was being read, so nothing is where it was.
             let mut moving = moves.has_changed().unwrap_or(false);
             if !moving {
+                if self.hidden.swap(false, Ordering::Relaxed) {
+                    self.shown.clear();
+                }
                 self.show();
             }
             let mut look_at = moving.then(|| Instant::now() + STILL);
@@ -688,6 +709,7 @@ mod tests {
             app: String::new(),
             page: Page::default(),
             shown: String::new(),
+            hidden: Arc::default(),
             error: String::new(),
             problem: String::new(),
             pieces,
