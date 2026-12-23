@@ -811,6 +811,17 @@
     });
   }
 
+  /* A list that grows at its end: go along, unless the user has scrolled away from it. */
+  function followEnd(id, always) {
+    window.requestAnimationFrame(function () {
+      var el = document.getElementById(id);
+      if (!el) return;
+      var below = el.scrollHeight - el.clientHeight - el.scrollTop;
+      if (always) el.scrollTop = el.scrollHeight;
+      else if (below < 180) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    });
+  }
+
   var repinScheduled = false;
 
   function repinChat() {
@@ -1062,6 +1073,7 @@
     scrollChatToBottom: scrollChatToBottom,
     scrollToMessage: scrollToMessage,
     showStart: showStart,
+    followEnd: followEnd,
     copyText: copyText,
     focusSelectable: focusSelectable,
     selectAllIn: selectAllIn,

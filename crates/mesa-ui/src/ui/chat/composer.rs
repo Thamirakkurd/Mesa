@@ -97,6 +97,11 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     let attachments = app.read().attachments.clone();
     let listening = app.read().voice_listening;
     let voice_partial = app.read().voice_partial.clone();
+    // Only a plain answer takes more words while it runs, not an Orchestrator or Table run.
+    let adds = generating && !(blank && attachments.is_empty()) && {
+        let model = app.read();
+        model.running_sectioned_run_id().is_none() && model.running_table_run_id().is_none()
+    };
     let idle = blank && queue.is_empty() && attachments.is_empty() && !generating && !listening;
     let class = if idle { "composer idle" } else { "composer" };
     rsx! {
@@ -138,7 +143,11 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
             }
             div { class: "composer-row",
                 AttachmentMenu { app, open: attach_open, overlay }
-                ModelChips { app, overlay, mode }
+                if adds {
+                    WhileRunning { app }
+                } else {
+                    ModelChips { app, overlay, mode }
+                }
                 ComposerActions { app, overlay, generating, blank, listening }
             }
         }
@@ -217,7 +226,31 @@ fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: Compose
     }
 }
 
-/// Queue/Steer while generating, then the round mic / send / stop button.
+/// What to do with words written while an answer runs. This takes the place of the model
+/// pill: the model cannot change in the middle of an answer.
+#[component]
+fn WhileRunning(app: Signal<AppModel>) -> Element {
+    rsx! {
+        div { class: "composer-chips",
+            button {
+                class: "chip",
+                r#type: "button",
+                title: "Queue for after this turn",
+                onclick: move |_| queue_message(app),
+                "Queue"
+            }
+            button {
+                class: "chip",
+                r#type: "button",
+                title: "Send as steering instruction",
+                onclick: move |_| steer_message(app),
+                "Steer"
+            }
+        }
+    }
+}
+
+/// The microphone, and the round send or stop button.
 #[component]
 fn ComposerActions(
     app: Signal<AppModel>,
@@ -230,12 +263,6 @@ fn ComposerActions(
     // text with staged attachments is a Send, not a voice-input trigger.
     let has_attachments = !app.read().attachments.is_empty();
     let sendable = !blank || has_attachments;
-    // Queue and Steer only target a Single-mode generation; a live
-    // Orchestrator or Table run offers just Stop.
-    let run_live = {
-        let model = app.read();
-        model.running_sectioned_run_id().is_some() || model.running_table_run_id().is_some()
-    };
     let (class, title, icon) = if generating {
         ("round-btn stop", "Stop", IconName::Stop)
     } else if listening {
@@ -249,34 +276,24 @@ fn ComposerActions(
     } else {
         ("round-btn", "Send", IconName::ArrowUp)
     };
-    // What was said is added to the text, so there may be more to say.
-    let more_to_say = sendable && !generating && !listening;
+    // What was said is added to the text, so there may be more to say. While an answer runs,
+    // the round button stops it, and the microphone keeps a place of its own.
+    let own_mic = generating || (sendable && !listening);
     rsx! {
-        if generating && !run_live {
+        if own_mic {
             button {
-                class: "chip",
+                class: if listening { "round-btn listening" } else { "round-btn ghost" },
                 r#type: "button",
-                title: "Queue for after this turn",
-                disabled: !sendable,
-                onclick: move |_| queue_message(app),
-                "Queue"
-            }
-            button {
-                class: "chip",
-                r#type: "button",
-                title: "Send as steering instruction",
-                disabled: !sendable,
-                onclick: move |_| steer_message(app),
-                "Steer"
-            }
-        }
-        if more_to_say {
-            button {
-                class: "round-btn ghost",
-                r#type: "button",
-                title: "Add by voice",
+                title: match (listening, sendable) {
+                    (true, _) => "Stop voice input",
+                    (false, true) => "Add by voice",
+                    (false, false) => "Voice input",
+                },
                 onclick: move |_| toggle_voice(app),
-                Icon { name: IconName::Mic, size: 24 }
+                Icon {
+                    name: if listening { IconName::VoiceWave } else { IconName::Mic },
+                    size: 24,
+                }
             }
         }
         button {
