@@ -49,8 +49,7 @@ def show_chat(sid):
     sh(f"am force-stop {P}"); time.sleep(1.5); c.execute("insert or replace into app_meta(key,value) values('active_session_id',?)", (sid,)); c.commit(); c.execute("pragma wal_checkpoint(truncate)")
     adb("push", "db", db); sh(f"rm -f {db}-wal {db}-shm; chown $(stat -c %u:%g $(dirname {db})) {db}; restorecon {db}"); sh(f"am start -W -n {A}"); time.sleep(9)
 chat("ses_good", "Start button", f"Tap them:\n\n{F}live Start button\n{GOOD}\n{F}\n\nIt works."); chat("ses_spy", "Spy", f"{F}live Spy\n{SPY}\n{F}"); chat("ses_loop", "Loop", f"Careful:\n\n{F}live Endless\n{LOOP}\n{F}"); c.commit()
-show_chat("ses_good"); words("10_live", "Springy", "Start button")
-f = [n for n in ui() if n["t"] == "Springy"]
-if f: sh(f"input swipe {f[0]['x']} {f[0]['y']} {f[0]['x']} {f[0]['y']} 1200 &"); time.sleep(0.5); keep("11_pressed"); time.sleep(1.5)
-sh("input tap 710 1257"); time.sleep(2.5); keep("13_large"); sh("input tap 540 2230"); time.sleep(1.2); keep("13b_keyboard"); time.sleep(4); keep("13c_keyboard"); sh("input text Blue"); time.sleep(1); keep("13d_typed"); sh("input keyevent 4"); time.sleep(1.5); sh("input keyevent 4"); time.sleep(1.5); keep("14_back")
-log(r"FATAL|Fatal signal|InsetsBridge", 20, 200)
+show_chat("ses_good"); sh("input tap 710 1257"); time.sleep(2.5); sh("input tap 540 2230"); time.sleep(6); keep("13c_keyboard"); sh("input keyevent 4"); time.sleep(1.5); sh("input keyevent 4"); time.sleep(1.5); keep("14_back")
+sh("input tap 400 1945"); time.sleep(5); keep("15_chat_keyboard"); sh("input text Hello"); time.sleep(1); keep("16_chat_typed"); sh("input keyevent 4"); time.sleep(2); keep("17_down")
+sh("cmd overlay enable com.android.internal.systemui.navbar.threebutton"); time.sleep(4); sh("input tap 400 1900"); time.sleep(5); keep("18_three_buttons")
+log(r"FATAL|Fatal signal", 20, 200)
