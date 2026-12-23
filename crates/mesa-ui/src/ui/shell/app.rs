@@ -13,11 +13,12 @@ use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
-use crate::model::{table_status_settled, ActiveStreamState, AppModel};
+use crate::model::{table_status_settled, ActiveStreamState, AppModel, LargePicture};
 use crate::state::Telemetry as TelemetryState;
 use crate::ui::chat::chat_pane::ChatPane;
 use crate::ui::chat::composer::{autosize_composer, Composer};
 use crate::ui::chat::live_view::{install_live_handler, LiveView};
+use crate::ui::chat::picture_view::PictureView;
 use crate::ui::chat::select_text::SelectTextHost;
 use crate::ui::chat::steps_sheet::StepsSheet;
 use crate::ui::files::files_view::{parent_rel, FilesView};
@@ -83,6 +84,7 @@ pub fn App() -> Element {
     let action = use_signal(|| None);
     let steps = use_signal(|| None);
     let live = use_signal(|| None);
+    let picture = use_signal(|| None);
     let history = use_signal(Vec::new);
     let from = use_signal(|| View::Chat);
     let layers = use_signal(Vec::new);
@@ -93,6 +95,7 @@ pub fn App() -> Element {
         action,
         steps,
         live,
+        picture,
         history,
         from,
         layers,
@@ -262,6 +265,7 @@ fn sheet_for(
         Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },
         Overlay::Assistant => rsx! { AssistantSheet { app, overlay } },
         Overlay::Live => rsx! { LiveView { app, overlay } },
+        Overlay::Picture => rsx! { PictureView { app, overlay } },
         Overlay::None => rsx! {},
     }
 }
@@ -478,7 +482,18 @@ fn apply_stream_delta(delta: StreamDelta, stores: &mut Stores) {
             })
             .cloned()
     };
-    stores.stream.write().apply_delta(delta, seed.as_ref());
+    let id = delta.message_id.clone();
+    let mut stream = stores.stream.write();
+    stream.apply_delta(delta, seed.as_ref());
+    if stream.is_first_word(&id) {
+        let app = stores.app.peek();
+        let row = app.messages.iter().find(|view| view.msg.id == id);
+        // The row was made when the message was sent, on this phone's clock.
+        if let Some(asked_ms) = row.map(|view| view.msg.created_at_ms as f64) {
+            let waited = (js_sys::Date::now() - asked_ms).max(0.0);
+            stream.first_words.insert(id, waited as u32);
+        }
+    }
 }
 
 fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
@@ -549,6 +564,10 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         }
         DaemonBody::AttachmentsUpdated { items } => {
             stores.app.write().apply_attachments(items);
+        }
+        DaemonBody::SentFiles { messages } => stores.app.write().apply_sent_files(messages),
+        DaemonBody::Picture { id, mime, data } => {
+            stores.app.write().picture = Some(LargePicture { id, mime, data });
         }
         DaemonBody::RecentMedia { items, denied } => {
             stores.app.write().apply_recent_media(items, denied);

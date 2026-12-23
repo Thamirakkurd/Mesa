@@ -172,7 +172,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 22);
+    assert_eq!(SCHEMA_VERSION, 23);
 }
 
 #[test]
@@ -835,7 +835,7 @@ fn schema_is_v17_and_search_tracks_updates_and_deletes() {
     use mesa_core::MessageRole;
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 22);
+    assert_eq!(SCHEMA_VERSION, 23);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     store
         .create_session(&hist_session("s-search", "Parser work", 10))
@@ -1179,7 +1179,7 @@ CREATE INDEX IF NOT EXISTS proc_events_kind ON proc_events(kind, id);
     }
     let mut store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 22);
+    assert_eq!(SCHEMA_VERSION, 23);
     // V1 history survives untouched (the tables are never rewritten).
     assert_eq!(
         store.debug_event_kinds(7).unwrap(),
@@ -1270,7 +1270,7 @@ fn v19_to_v20_keeps_draft_revisions_and_adds_cascade() {
     }
     let store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 22);
+    assert_eq!(SCHEMA_VERSION, 23);
     let revs = store.list_ui_draft_revisions("p1").unwrap();
     assert_eq!(revs.len(), 2);
     assert_eq!(revs[0].rev, 1);

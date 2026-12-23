@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::picture_ops::{read_files, FilesByMessage};
 use super::{LiveGen, OpenCli, PendingStreamChunk, Session};
 use crate::attachments::{self, StagedAttachment};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
@@ -27,9 +28,6 @@ use crate::provider::{
     compact_history, normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ParsedToolCall,
     ToolResultData, ToolSet, ToolWorkspace,
 };
-
-/// Messages of which the files are kept. Older ones are left with their file names.
-const KEPT_FILES: usize = 24;
 
 /// How many pictures of earlier messages a service gets again.
 const PICTURES_AGAIN: usize = 4;
@@ -315,31 +313,19 @@ impl Session {
             usage_cost_micro_usd: 0,
             usage_billing: String::new(),
         };
-        self.keep_files(&user.id);
         self.conv(ConvCmd::InsertMessage(user.clone()));
+        self.keep_files(&user.id).await;
         self.conv(ConvCmd::InsertMessage(assistant.clone()));
         self.emit(DaemonBody::MessageCreated(user)).await;
         self.emit(DaemonBody::MessageCreated(assistant)).await;
         assistant_id
     }
 
-    /// Keep the files that go with the message `id`. A later question can be about them too.
-    fn keep_files(&mut self, id: &str) {
-        if self.pending_turn_attachments.is_empty() {
-            return;
-        }
-        if self.sent_files.len() >= KEPT_FILES {
-            self.sent_files.remove(0);
-        }
-        let files = self.pending_turn_attachments.clone();
-        self.sent_files.push((id.to_owned(), files));
-    }
-
     /// The chat as a service gets it, without the answer `assistant_id` that is to come. The
     /// words of text files stand below the message they came with, and pictures go with it.
     fn turns_with_files(
-        &self,
         history: Vec<ChatMessage>,
+        files: &FilesByMessage,
         provider_id: &str,
         assistant_id: &str,
     ) -> Vec<ChatTurn> {
@@ -359,7 +345,7 @@ impl Session {
             if message.id == assistant_id || message.status == MessageStatus::Streaming {
                 continue;
             }
-            let kept = self.sent_files.iter().find(|(id, _)| *id == message.id);
+            let kept = files.iter().find(|(id, _)| *id == message.id);
             let files = kept.map_or(&[][..], |(_, files)| files);
             message.content = words_for_model(&message, files, most);
             if message.content.trim().is_empty() && message.tool_trace.is_empty() {
@@ -385,7 +371,8 @@ impl Session {
         assistant_id: &str,
     ) -> (Vec<ChatTurn>, String, String) {
         let ctx = self.load_generation_context(session_id, provider_id).await;
-        let mut turns = self.turns_with_files(ctx.history, provider_id, assistant_id);
+        let files = read_files(ctx.files);
+        let mut turns = Self::turns_with_files(ctx.history, &files, provider_id, assistant_id);
         // Include recent Orchestrator runs in this session so switching from
         // Orchestrator back to Single API mode retains full context.
         let runs = self.load_session_runs(session_id).await;
@@ -1277,6 +1264,7 @@ impl Session {
                 history: Vec::new(),
                 provider: None,
                 skills: Vec::new(),
+                files: Vec::new(),
             },
         }
     }

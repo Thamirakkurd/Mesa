@@ -7,14 +7,15 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, live_title, ClientBody, HarnessId, HarnessOp, MessageRole,
-    MessageStatus, ToolCallDelta, TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
+    auth_required_harness, live_title, AttachmentSummary, ClientBody, HarnessId, HarnessOp,
+    MessageRole, MessageStatus, ToolCallDelta, TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
 use crate::bridge;
 use crate::chat::{Block, TailView};
 use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::copy::{open_source_select, CopyButton, CopySource, SelectTextButton};
+use crate::ui::chat::picture_view::{is_picture, open_picture};
 use crate::ui::chat::step_facts::Step;
 use crate::ui::chat::steps::{live_activity, step_summary, StepLine};
 use crate::ui::kit::icons::{Icon, IconName};
@@ -85,7 +86,15 @@ pub fn MessageRow(
         let claude = HarnessId::parse(&app.selection.provider_id) == Some(HarnessId::Claude);
         let info = app.harnesses.get(&HarnessId::Claude);
         let plan = info.filter(|_| is_last && claude).map(|cli| &cli.plan);
-        crate::model::usage_footer_text(&view.msg, plan, js_sys::Date::now() as u64)
+        let used = crate::model::usage_footer_text(&view.msg, plan, js_sys::Date::now() as u64);
+        let waited = stream.peek().first_words.get(&view.msg.id).copied();
+        match (used, waited) {
+            (Some(used), Some(ms)) => Some(format!(
+                "First word after {:.1} s · {used}",
+                f64::from(ms) / 1000.0
+            )),
+            (used, _) => used,
+        }
     } else {
         None
     };
@@ -96,7 +105,8 @@ pub fn MessageRow(
                 UserBubble {
                     app,
                     stream,
-                    thumbs: sent_tiles(&app.read().sent_thumbs, &view.msg.attachment_names),
+                    overlay,
+                    files: sent_files(&app.read(), &view),
                     view: view.clone(),
                 }
             } else {
@@ -141,10 +151,14 @@ fn without_gaps(text: &str) -> String {
 fn UserBubble(
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
+    overlay: Signal<Overlay>,
     view: MessageView,
-    thumbs: Vec<(String, String)>,
+    files: Vec<AttachmentSummary>,
 ) -> Element {
-    let count = thumbs.len().min(4);
+    let nav = use_context::<Nav>();
+    let count = files.len().min(4);
+    let picture = files.iter().find(|file| is_picture(file));
+    let picture = picture.map(|file| file.id.clone());
     let source = CopySource::Message(view.msg.id.clone());
     let has_text = !view.msg.content.trim().is_empty();
     let press_source = source.clone();
@@ -155,20 +169,25 @@ fn UserBubble(
     let row = format!("msg-{}", view.msg.id);
     rsx! {
         div { class: "msg-user",
-            if !thumbs.is_empty() {
+            if !files.is_empty() {
                 div { class: "msg-attachments n{count}",
-                    for (name, thumb) in thumbs {
-                        if thumb.is_empty() {
+                    for file in files {
+                        if file.thumbnail.is_empty() {
                             div { class: "sent-file",
                                 Icon { name: IconName::File, size: 18 }
-                                span { class: "att-ext", "{crate::ui::chat::composer::file_type(&name)}" }
-                                span { class: "att-name", "{name}" }
+                                span { class: "att-ext", "{crate::ui::chat::composer::file_type(&file.name)}" }
+                                span { class: "att-name", "{file.name}" }
                             }
                         } else {
                             img {
                                 class: "sent-img",
-                                alt: "{name}",
-                                src: "data:image/jpeg;base64,{thumb}",
+                                alt: "{file.name}",
+                                src: "data:image/jpeg;base64,{file.thumbnail}",
+                                onclick: move |_| {
+                                    if is_picture(&file) {
+                                        open_picture(app, nav, overlay, file.clone());
+                                    }
+                                },
                             }
                         }
                     }
@@ -208,7 +227,7 @@ fn UserBubble(
                     }
                 }
             }
-            if has_text {
+            if has_text || picture.is_some() {
                 div { class: "msg-actions",
                     CopyButton {
                         app,
@@ -216,23 +235,28 @@ fn UserBubble(
                         source: source.clone(),
                         label: "Copy message".to_owned(),
                         what: "message".to_owned(),
+                        picture,
                     }
-                    SelectTextButton { app, stream, source, what: "message".to_owned() }
+                    if has_text {
+                        SelectTextButton { app, stream, source, what: "message".to_owned() }
+                    }
                 }
             }
         }
     }
 }
 
-/// Each attachment name with its thumbnail when it was sent this run.
-fn sent_tiles(
-    thumbs: &std::collections::HashMap<String, String>,
-    names: &[String],
-) -> Vec<(String, String)> {
-    names
-        .iter()
-        .map(|name| (name.clone(), thumbs.get(name).cloned().unwrap_or_default()))
-        .collect()
+/// The files that went with a message. Of messages from older versions only the names are left.
+fn sent_files(app: &AppModel, view: &MessageView) -> Vec<AttachmentSummary> {
+    if let Some(files) = app.sent_files.get(&view.msg.id) {
+        return files.clone();
+    }
+    let names = view.msg.attachment_names.iter();
+    let named = names.map(|name| AttachmentSummary {
+        name: name.clone(),
+        ..AttachmentSummary::default()
+    });
+    named.collect()
 }
 
 /// A streaming row renders its live tail from the stream signal; this

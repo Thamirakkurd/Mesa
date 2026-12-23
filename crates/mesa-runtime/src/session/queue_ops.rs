@@ -406,14 +406,7 @@ impl Session {
         let items = self
             .attachments
             .iter()
-            .map(|row| mesa_proto::AttachmentSummary {
-                id: row.id.clone(),
-                name: row.name.clone(),
-                kind: row.kind.as_str().to_owned(),
-                size_bytes: row.size_bytes,
-                thumbnail: row.thumbnail.clone(),
-                detail: row.detail.clone(),
-            })
+            .map(super::picture_ops::summary)
             .collect();
         self.emit(DaemonBody::AttachmentsUpdated { items }).await;
     }

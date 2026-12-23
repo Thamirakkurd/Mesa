@@ -15,8 +15,8 @@ use crate::ids::new_id;
 
 use super::messages::{decode_message, message_row};
 use super::schema::{
-    INSERT_FORK_MESSAGE, INSERT_SESSION, SELECT_FORK_CHECKPOINTS, SELECT_FORK_MESSAGES,
-    SELECT_FTS_HITS, SELECT_MESSAGE_FOR_FORK, UPSERT_CHECKPOINT,
+    COPY_MESSAGE_FILES, INSERT_FORK_MESSAGE, INSERT_SESSION, SELECT_FORK_CHECKPOINTS,
+    SELECT_FORK_MESSAGES, SELECT_FTS_HITS, SELECT_MESSAGE_FOR_FORK, UPSERT_CHECKPOINT,
 };
 use super::SqliteStore;
 
@@ -387,6 +387,7 @@ impl SqliteStore {
             }
         }
         for (old_id, fresh_id) in &id_map {
+            tx.execute(COPY_MESSAGE_FILES, params![fresh_id, old_id])?;
             let checkpoint: Option<CheckpointRow> = tx
                 .query_row(SELECT_FORK_CHECKPOINTS, params![old_id.as_str()], |row| {
                     Ok((

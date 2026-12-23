@@ -14,7 +14,7 @@ use crate::conversation::{
     McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, PermissionDecision,
     PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
     RecentMediaItem, ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    SectionedRunSummary, SectionedSettings, SentFiles, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StorageReport, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
     TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
     UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport, UiFramework,
@@ -778,6 +778,22 @@ pub enum ClientBody {
     Typing {
         provider_id: String,
     },
+    /// The chat is open: show the files that went with its messages.
+    ShowFiles {
+        session_id: String,
+    },
+    /// Show one picture large. It is attached, or was sent in this chat.
+    OpenPicture {
+        session_id: String,
+        id: String,
+    },
+    /// Copy one picture together with `words`, or save it to the phone's photos.
+    TakePicture {
+        session_id: String,
+        id: String,
+        words: String,
+        save: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -1016,6 +1032,16 @@ pub enum DaemonBody {
     /// text box. Files come as attachments.
     Shared {
         text: String,
+    },
+    /// The files that went with messages, to show them there.
+    SentFiles {
+        messages: Vec<SentFiles>,
+    },
+    /// The large picture that was asked for, as base64. `data` is empty when its file is gone.
+    Picture {
+        id: String,
+        mime: String,
+        data: String,
     },
 }
 

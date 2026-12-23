@@ -370,3 +370,93 @@
     }());
   };
 }());
+
+// A picture over the whole screen: two fingers zoom it, two taps too, one finger moves it, and
+// a pull down closes it.
+(function pictures() {
+  'use strict';
+  var MOST = 6;
+  var CLOSE_PX = 110;
+  var TWICE_MS = 280;
+
+  window.mesaPicture = function (id) {
+    var view = document.getElementById(id);
+    var picture = view && view.querySelector('.picture');
+    if (!picture || view.dataset.ready) { return; }
+    view.dataset.ready = '1';
+    var fingers = new Map();
+    var at = { x: 0, y: 0, zoom: 1 };
+    var before = null;
+    var tapped = 0;
+    var moved = false;
+
+    function show(springs) {
+      picture.style.transition = springs ? 'translate .35s var(--spring), scale .35s var(--spring)' : 'none';
+      picture.style.translate = at.x + 'px ' + at.y + 'px';
+      picture.style.scale = String(at.zoom);
+      view.style.setProperty('--gone', at.zoom === 1 ? Math.min(1, Math.max(0, at.y) / 400) : 0);
+    }
+    // The picture never leaves an empty edge when it is larger than the screen.
+    function hold() {
+      var x = Math.max(0, (picture.offsetWidth * at.zoom - view.clientWidth) / 2);
+      var y = Math.max(0, (picture.offsetHeight * at.zoom - view.clientHeight) / 2);
+      at.x = Math.max(-x, Math.min(x, at.x));
+      at.y = Math.max(-y, Math.min(y, at.y));
+    }
+    function middle() {
+      var all = Array.from(fingers.values());
+      var one = all[0];
+      var two = all[1] || one;
+      return {
+        x: (one.x + two.x) / 2 - view.clientWidth / 2,
+        y: (one.y + two.y) / 2 - view.clientHeight / 2,
+        wide: Math.hypot(one.x - two.x, one.y - two.y), count: all.length
+      };
+    }
+    function zoomAt(point, zoom) {
+      zoom = Math.max(1, Math.min(MOST, zoom));
+      at.x = point.x - (point.x - at.x) * zoom / at.zoom;
+      at.y = point.y - (point.y - at.y) * zoom / at.zoom;
+      at.zoom = zoom;
+    }
+
+    view.addEventListener('pointerdown', function (event) {
+      if (event.target.closest('button')) { return; }
+      fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (fingers.size === 1) { moved = false; }
+      before = middle();
+    });
+    view.addEventListener('pointermove', function (event) {
+      var finger = fingers.get(event.pointerId);
+      if (!finger) { return; }
+      moved = moved || Math.hypot(event.clientX - finger.x, event.clientY - finger.y) > 6;
+      finger.x = event.clientX;
+      finger.y = event.clientY;
+      if (!moved) { return; }
+      var now = middle();
+      if (now.count > 1 && before.wide > 0) { zoomAt(before, at.zoom * now.wide / before.wide); }
+      at.x += now.x - before.x;
+      at.y += now.y - before.y;
+      if (at.zoom === 1) { at.x = 0; }
+      before = now;
+      show(false);
+    });
+    function up(event) {
+      if (!fingers.delete(event.pointerId)) { return; }
+      if (fingers.size) { before = middle(); return; }
+      if (at.zoom === 1 && at.y > CLOSE_PX && event.type === 'pointerup') {
+        view.querySelector('.away').click();
+        return;
+      }
+      if (!moved && event.type === 'pointerup') {
+        var twice = event.timeStamp - tapped < TWICE_MS;
+        tapped = twice ? 0 : event.timeStamp;
+        if (twice) { zoomAt(before, at.zoom > 1 ? 1 : 2.5); }
+      }
+      hold();
+      show(true);
+    }
+    view.addEventListener('pointerup', up);
+    view.addEventListener('pointercancel', up);
+  };
+}());

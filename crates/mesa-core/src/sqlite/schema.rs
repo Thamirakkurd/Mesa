@@ -987,3 +987,29 @@ CREATE TABLE IF NOT EXISTS assistant_action_edges (
 CREATE INDEX IF NOT EXISTS idx_assistant_action_edges_lookup
   ON assistant_action_edges(package, screen_sig, success_count DESC);
 "#;
+
+/// Idempotent V23 migration: the files that were sent with a message, as JSON.
+pub const MIGRATION_V23: &str = r#"
+CREATE TABLE IF NOT EXISTS message_files(
+  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  files TEXT NOT NULL
+);
+"#;
+
+pub const UPSERT_MESSAGE_FILES: &str = concat!(
+    "INSERT INTO message_files(message_id,files) VALUES(?1,?2) ",
+    "ON CONFLICT(message_id) DO UPDATE SET files=excluded.files",
+);
+
+/// The copy of a message in a fork has the same files.
+pub const COPY_MESSAGE_FILES: &str = concat!(
+    "INSERT INTO message_files(message_id,files) ",
+    "SELECT ?1, files FROM message_files WHERE message_id=?2",
+);
+
+/// The newest messages first.
+pub const SELECT_MESSAGE_FILES: &str = concat!(
+    "SELECT f.message_id, f.files FROM message_files f ",
+    "JOIN messages m ON m.id = f.message_id ",
+    "WHERE m.session_id = ?1 ORDER BY m.created_at_ms DESC, m.rowid DESC LIMIT ?2",
+);

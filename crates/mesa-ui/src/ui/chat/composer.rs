@@ -8,9 +8,10 @@ use mesa_proto::{
 
 use crate::bridge;
 use crate::model::{AppModel, ComposerMode};
+use crate::ui::chat::picture_view::{is_picture, open_picture};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::{ActionRow, PopAnchor, PopGap, Popover, Press};
-use crate::ui::shell::nav::use_back_layer;
+use crate::ui::shell::nav::{use_back_layer, Nav};
 use crate::ui::shell::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
@@ -113,7 +114,7 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 QueueStrip { items: queue }
             }
             if !attachments.is_empty() {
-                AttachmentStrip { items: attachments }
+                AttachmentStrip { app, overlay, items: attachments }
             }
             if !matches.is_empty() {
                 SlashPicker { matches, slash, app, dismissed: slash_dismissed }
@@ -372,7 +373,12 @@ fn SlashPicker(
 /// Staged attachments as big tiles: pictures fill their tile, videos keep a
 /// length badge, other files show their type. The ✕ removes one.
 #[component]
-fn AttachmentStrip(items: Vec<AttachmentSummary>) -> Element {
+fn AttachmentStrip(
+    app: Signal<AppModel>,
+    overlay: Signal<Overlay>,
+    items: Vec<AttachmentSummary>,
+) -> Element {
+    let nav = use_context::<Nav>();
     rsx! {
         div { class: "attachment-strip",
             for item in items {
@@ -396,6 +402,14 @@ fn AttachmentStrip(items: Vec<AttachmentSummary>) -> Element {
                             class: "att-img",
                             alt: "{item.name}",
                             src: "data:image/jpeg;base64,{item.thumbnail}",
+                            onclick: {
+                                let file = item.clone();
+                                move |_| {
+                                    if is_picture(&file) {
+                                        open_picture(app, nav, overlay, file.clone());
+                                    }
+                                }
+                            },
                         }
                     }
                     if item.kind == "video" {

@@ -92,6 +92,11 @@ pub fn ChatPane(
     let keyed = state.providers.iter().any(|provider| provider.has_api_key)
         || state.harnesses.values().any(|info| info.accepts_turns());
     let session_id = state.active_session_id.clone().unwrap_or_default();
+    use_effect(use_reactive!(|session_id| {
+        if !session_id.is_empty() {
+            bridge::send_body(ClientBody::ShowFiles { session_id });
+        }
+    }));
     let depth = usize::from(!session_id.is_empty());
     let first_id = state.messages.first().map(|view| view.msg.id.clone());
     let rows = chat_items(&state);

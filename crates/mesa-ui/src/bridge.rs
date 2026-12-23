@@ -34,6 +34,8 @@ extern "C" {
     fn js_live_stage(id: &str, code: &str);
     #[wasm_bindgen(js_namespace = mesaLive, js_name = unstage)]
     fn js_live_unstage();
+    #[wasm_bindgen(js_name = mesaPicture)]
+    fn js_picture_view(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge)]
     fn send(bytes: &[u8]);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = onControl)]
@@ -293,7 +295,12 @@ pub fn live_unstage() {
     js_live_unstage();
 }
 
-/// Pin a chat scroller and jump it to the newest message.
+/// Let two fingers zoom the picture in the element `id`, and a pull down close it.
+pub fn picture_view(id: &str) {
+    js_picture_view(id);
+}
+
+/// Pin a chat scroller and glide to the newest message.
 pub fn scroll_chat_to_bottom(id: &str) {
     js_scroll_chat_to_bottom(id);
 }

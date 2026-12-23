@@ -508,6 +508,12 @@ impl Session {
                 self.on_local_llm_command(command).await;
                 Ok(())
             }
+            command @ (ClientBody::ShowFiles { .. }
+            | ClientBody::OpenPicture { .. }
+            | ClientBody::TakePicture { .. }) => {
+                self.on_picture_command(command).await;
+                Ok(())
+            }
             command @ (ClientBody::SearchSessions { .. }
             | ClientBody::ForkSession { .. }
             | ClientBody::ExportSession { .. }
