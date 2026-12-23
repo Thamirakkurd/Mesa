@@ -19,6 +19,7 @@ import android.os.SystemClock;
 import android.util.Base64;
 import android.view.InputDevice;
 import android.view.InputEvent;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -66,8 +67,10 @@ import java.util.concurrent.TimeUnit;
 public final class Main {
     /** Longest wait for another screen reader to finish. */
     private static final long CONNECT_TIMEOUT_MS = 5_000;
-    /** Longest wait for a text box to take focus after a tap. */
-    private static final long FOCUS_TIMEOUT_MS = 700;
+    /** How long a page or game without a text box may take to read the clipboard. */
+    private static final long PASTE_MS = 400;
+    /** Longer text is pasted, since each key takes a few milliseconds. */
+    private static final int MAX_KEYS = 80;
     /** Distance between two touches of a drawn line, in pixels. */
     private static final double PATH_STEP_PX = 12;
     /** Least time between two change notices. */
@@ -324,8 +327,14 @@ public final class Main {
     private void announce(Socket socket) throws Exception {
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         long sent = 0;
+        int keyboard = 0;
         while (true) {
             long current = screen.waitForChange(sent, 10_000);
+            int edge = screen.keyboard();
+            if (edge != keyboard) {
+                keyboard = edge;
+                writeLine(out, "K " + edge);
+            }
             // Also written on a timeout, so a dead connection is noticed.
             writeLine(out, "V " + current);
             sent = current;
@@ -397,11 +406,10 @@ public final class Main {
                 int displayId = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
                 byte[] raw = Base64.decode(b64, Base64.DEFAULT);
                 String text = new String(raw, StandardCharsets.UTF_8);
-                boolean ok = injectUnicodeText(text, displayId);
-                if (ok) {
+                if (type(text, displayId)) {
                     writeLine(out, "OK");
                 } else {
-                    writeLine(out, "ERR no focused text input accepted text");
+                    writeLine(out, "ERR no text box took the text");
                 }
                 break;
             }
@@ -442,6 +450,7 @@ public final class Main {
     }
 
     private void injectTap(float x, float y, int displayId) {
+        screen.onPress((int) x, (int) y);
         long downTime = SystemClock.uptimeMillis();
         touch(MotionEvent.ACTION_DOWN, downTime, x, y, displayId);
         SystemClock.sleep(16);
@@ -593,13 +602,42 @@ public final class Main {
         return false;
     }
 
-    private boolean injectUnicodeText(String text, int displayId) {
-        // 1. Set the text directly (~5 ms, any language).
-        if (screen.setText(text, displayId, FOCUS_TIMEOUT_MS)) {
+    /** Write text in the box with the cursor, in place of what it holds. */
+    private boolean type(String text, int displayId) {
+        AccessibilityNodeInfo box = screen.awaitBox(displayId);
+        // Direct: about 5 ms, any language.
+        if (box != null && ScreenState.write(box, text)) {
             return true;
         }
-        // 2. Some web pages and games show no text box. Paste, then give the user their
-        // own clipboard back.
+        // Some boxes refuse that, and some web pages and games show no box at all. Keys go
+        // where the cursor is, so it must be in the right box.
+        String before = "";
+        if (box != null) {
+            if (!box.isFocused()) {
+                return false;
+            }
+            before = ScreenState.written(box);
+            ScreenState.selectAll(box);
+        }
+        KeyEvent[] keys = keysFor(text);
+        if (keys == null) {
+            return paste(text, box, before, displayId);
+        }
+        for (KeyEvent key : keys) {
+            injectEvent(KeyEvent.changeTimeRepeat(key, SystemClock.uptimeMillis(), 0), displayId);
+        }
+        return box == null || ScreenState.awaitText(box, before);
+    }
+
+    /** The key presses that write a short line, or null when there are none for it. */
+    private static KeyEvent[] keysFor(String text) {
+        // A line break would press Enter, and that sends a message.
+        return text.length() > MAX_KEYS || text.indexOf('\n') >= 0 ? null
+                : KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
+    }
+
+    /** For what no key can write. The user gets their own clipboard back. */
+    private boolean paste(String text, AccessibilityNodeInfo box, String before, int displayId) {
         Object clipboard = clipboardService();
         if (clipboard == null) {
             return false;
@@ -610,12 +648,18 @@ public final class Main {
         }
         SystemClock.sleep(15);
         injectKey(KeyEvent.KEYCODE_PASTE, displayId);
-        SystemClock.sleep(120);
+        // The app reads the clipboard when it gets to it, so it must still be there then.
+        boolean written = true;
+        if (box == null) {
+            SystemClock.sleep(PASTE_MS);
+        } else {
+            written = ScreenState.awaitText(box, before);
+        }
         ClipData restored = previous instanceof ClipData
                 ? (ClipData) previous
                 : ClipData.newPlainText("", "");
         callClipboard(clipboard, "setPrimaryClip", restored);
-        return true;
+        return written;
     }
 
     private static Object clipboardService() {

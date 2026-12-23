@@ -307,7 +307,7 @@ class MesaService : Service() {
             "assistant_dock_show" -> AssistantDockOverlay.get(this).show()
             "assistant_dock_hide" -> AssistantDockOverlay.get(this).hide()
             "assistant_dock_aside" -> AssistantDockOverlay.get(this).moveAside(payload)
-            "assistant_dock_keyboard" -> AssistantDockOverlay.get(this).setKeyboard(payload)
+            "assistant_dock_keyboard" -> AssistantDockOverlay.get(this).setKeyboard(payload.toIntOrNull() ?: 0)
             "assistant_say" -> AssistantDockOverlay.get(this).say(payload)
             "assistant_dock_sheet" -> AssistantDockOverlay.get(this).setSheetOpen(payload == "1")
             "assistant_confirm" -> {

@@ -57,8 +57,6 @@ pub struct Screen {
     pub height: i32,
     /// Only a hint in a bubble can be read, because it covers the page.
     pub tip: bool,
-    /// Upper edge of the open keyboard, or 0.
-    pub keyboard: i32,
     pub elements: Vec<UiElement>,
 }
 
@@ -279,8 +277,6 @@ struct RawScreen {
     #[serde(default)]
     tip: bool,
     #[serde(default)]
-    ime: i32,
-    #[serde(default)]
     nodes: Vec<RawNode>,
 }
 
@@ -360,7 +356,6 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
         width: raw.w,
         height: raw.h,
         tip: raw.tip,
-        keyboard: raw.ime,
         elements: ui_tree::filter_and_number_elements(elements, raw.w, raw.h),
     })
 }
@@ -368,13 +363,6 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_open_keyboard_is_reported() {
-        let top = |json| parse_screen(json).expect("a screen").keyboard;
-        assert_eq!(top(r#"{"w": 1080, "h": 2400, "ime": 1500}"#), 1500);
-        assert_eq!(top(r#"{"w": 1080, "h": 2400}"#), 0);
-    }
 
     #[test]
     fn a_screen_is_read_and_numbered() {

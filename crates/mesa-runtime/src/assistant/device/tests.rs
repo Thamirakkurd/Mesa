@@ -110,24 +110,6 @@ async fn mesas_own_button_moves_away_before_a_touch() {
     assert_eq!(asked.lock().expect("asked").len(), 1, "it is gone");
 }
 
-/// The floating assistant stands above an open keyboard, and hears of it only once.
-#[tokio::test]
-async fn the_dock_hears_when_the_keyboard_opens_and_closes() {
-    let (device, _runner, _dir) = rig();
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let sink_heard = heard.clone();
-    let sink = move |kind: &str, top: &str| {
-        if kind == "assistant_dock_keyboard" {
-            sink_heard.lock().expect("heard").push(top.to_owned());
-        }
-    };
-    device.pilot.set_host_request_sink(Some(Arc::new(sink)));
-    for top in [0, 1500, 1500, 0] {
-        device.pilot.keyboard_at(top);
-    }
-    assert_eq!(*heard.lock().expect("heard"), ["1500", "0"]);
-}
-
 #[tokio::test]
 async fn act_mode_resolves_youtube_and_launches_it() {
     let (device, runner, _dir) = rig();

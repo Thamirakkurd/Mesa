@@ -31,7 +31,7 @@ pub mod ui_tree;
 pub mod vision;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -106,8 +106,6 @@ pub struct PilotService {
     pub(crate) own_sheet: AtomicBool,
     /// Where Mesa's floating button takes touches: left, top, right and bottom.
     dock: Mutex<Option<[i32; 4]>>,
-    /// Upper edge of the keyboard, or 0. The floating assistant stands above it.
-    keyboard: AtomicI32,
     data_dir: PathBuf,
     app_id: Mutex<String>,
     runner: Arc<dyn RishRunner>,
@@ -286,7 +284,6 @@ impl PilotService {
         Self {
             own_sheet: AtomicBool::new(false),
             dock: Mutex::new(None),
-            keyboard: AtomicI32::new(0),
             data_dir: data_dir.to_path_buf(),
             app_id: Mutex::new(app_id.to_owned()),
             runner,
@@ -667,6 +664,7 @@ impl PilotService {
     /// Install the direct host-request sink (overlay hide/show). Passing
     /// `None` detaches it.
     pub fn set_host_request_sink(&self, sink: Option<HostRequestSink>) {
+        self.driver.set_host_request_sink(sink.clone());
         *self
             .host_sink
             .lock()
@@ -680,13 +678,6 @@ impl PilotService {
             .filter_map(|side| side.parse().ok())
             .collect();
         *self.dock.lock().unwrap_or_else(PoisonError::into_inner) = sides.try_into().ok();
-    }
-
-    /// The keyboard opened, closed or changed its height.
-    pub(crate) fn keyboard_at(&self, top: i32) {
-        if self.keyboard.swap(top, Ordering::Relaxed) != top {
-            self.emit_host_request("assistant_dock_keyboard", &top.to_string());
-        }
     }
 
     fn dock_covers(&self, x: i32, y: i32) -> bool {
