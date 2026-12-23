@@ -64,7 +64,7 @@
   --bad-c: oklch(0.36 0.1 25);
   --on-bad-c: oklch(0.94 0.04 25);
   --good: oklch(0.83 0.13 150);
-  --scrim: oklch(0.1 0.02 var(--h) / 0.5);
+  --scrim: oklch(0.12 calc(0.04 * var(--c)) var(--h) / 0.55);
   --shade: 0 10px 30px oklch(0.08 0.02 var(--h) / 0.32);
   --edge: inset 0 0 0 1px var(--glass-line);
   --veil: 0.945;
@@ -126,7 +126,7 @@
   --bad-c: oklch(0.91 0.05 25);
   --on-bad-c: oklch(0.35 0.12 25);
   --good: oklch(0.46 0.12 150);
-  --scrim: oklch(0.2 0.03 var(--h) / 0.34);
+  --scrim: oklch(0.4 calc(0.08 * var(--c)) var(--h) / 0.38);
   --shade: 0 10px 28px oklch(0.3 0.05 var(--h) / 0.16);
   --edge: inset 0 0 0 1px var(--glass-line), 0 3px 12px oklch(0.35 0.06 var(--h) / 0.13);
   --veil: 0.97;

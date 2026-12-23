@@ -26,6 +26,11 @@
   color: var(--on-p);
 }
 
+/* The microphone lies on the shape, not below it. */
+.voice-shape > * {
+  grid-area: 1 / 1;
+}
+
 .voice-shape > span:first-child > svg {
   position: absolute;
   inset: -3px;
@@ -148,6 +153,15 @@
   outline: 0;
   background: none;
   font: 400 17px/1.4 var(--sans);
+}
+
+/* The whole field is marked, not a box inside it. */
+.assistant-task .assistant-task-input:focus {
+  box-shadow: none;
+}
+
+.assistant-task:focus-within {
+  box-shadow: inset 0 0 0 2px var(--p);
 }
 
 .assistant-send {

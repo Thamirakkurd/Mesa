@@ -401,6 +401,7 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
             model.is_generating(),
         )
     };
+    let elsewhere = app.read().sessions.len() > sessions.len();
     let total = sessions.len();
     let limit = if show_all() { usize::MAX } else { RECENT_LIMIT };
     let (now, offset) = clock();
@@ -413,7 +414,13 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
             }
         }
         if items.is_empty() {
-            p { class: "empty-note", "No chats yet." }
+            p { class: "empty-note",
+                if elsewhere {
+                    "No chats in this project yet. Open another project to see its chats."
+                } else {
+                    "No chats yet."
+                }
+            }
         }
         div { class: "kit-group recents-paper",
         for item in items {

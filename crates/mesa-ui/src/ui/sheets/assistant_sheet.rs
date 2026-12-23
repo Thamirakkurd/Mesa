@@ -605,6 +605,9 @@ fn VoiceLesson(app: Signal<AppModel>) -> Element {
             strong { "Read this aloud · {state.lesson} of {state.lessons}" }
             p { class: "assistant-lesson", "“{state.lesson_sentence}”" }
             span { role: "status", "{state.lesson_note}" }
+            if !state.draft_speech.is_empty() {
+                p { class: "assistant-caption", "I hear: {state.draft_speech}" }
+            }
             button {
                 r#type: "button",
                 class: "btn",
@@ -622,6 +625,11 @@ fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
     let state = &model.assistant;
     let locked = state.speech_busy || state.speech_testing || state.saving;
     let teach = move |()| bridge::send_body(ClientBody::TeachVoice { cancel: false });
+    // What Mesa downloads for it, or why that failed, stands where it was asked for.
+    let about = |usual: &str| match state.lesson_note.as_str() {
+        "" => usual.to_owned(),
+        note => note.to_owned(),
+    };
     rsx! {
         if state.voice_known {
             SwitchRow {
@@ -634,7 +642,7 @@ fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
             }
             ActionRow {
                 label: "My voice",
-                sub: "Learned on this phone, and stays on it.",
+                sub: about("Learned on this phone, and stays on it."),
                 action: "Teach again",
                 disabled: locked,
                 on_tap: teach,
@@ -642,7 +650,7 @@ fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
         } else {
             ActionRow {
                 label: "Only my voice",
-                sub: "Ignore everyone else. Mesa has to learn your voice first.",
+                sub: about("Ignore everyone else. Mesa has to learn your voice first."),
                 action: "Teach",
                 disabled: locked,
                 on_tap: teach,
@@ -655,7 +663,7 @@ fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
 #[component]
 fn ActionRow(
     label: &'static str,
-    sub: &'static str,
+    sub: String,
     action: &'static str,
     disabled: bool,
     on_tap: EventHandler<()>,

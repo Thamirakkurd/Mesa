@@ -4,10 +4,18 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.PointF
+import android.os.Build
+import android.text.Editable
+import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -31,6 +39,8 @@ internal class PanelState(
     val working: Boolean,
     val quiet: String?,
     val strong: String,
+    /** It waits for a yes, so nothing else is asked. */
+    val asks: Boolean,
 )
 
 /** The larger assistant, almost half a screen tall. */
@@ -39,6 +49,8 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
     /** What the user can do here. The two buttons change their meaning with their words. */
     interface Actions {
         fun makeSmall()
+        fun startTyping()
+        fun send(words: String)
         fun toggleVoice()
         fun press(word: String)
     }
@@ -57,6 +69,10 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         }
     }
     private val rows = List(STEPS) { StepRow(ctx) }
+    private val head = LinearLayout(ctx)
+    private val typing = LinearLayout(ctx)
+    val field = EditText(ctx)
+    private val send = IconButton(ctx, R.drawable.ic_dock_send, 0.46f)
     private val end = LinearLayout(ctx)
     private val small = IconButton(ctx, R.drawable.ic_dock_down, 0.44f)
     private val quiet = WordButton(ctx, strong = false)
@@ -74,11 +90,11 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         val names = LinearLayout(ctx).apply { orientation = VERTICAL }
         names.addView(title, wide())
         names.addView(note, wide())
-        val top = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.gravity = Gravity.CENTER_VERTICAL
         val round = ctx.dpi(64f)
-        top.addView(shape, LayoutParams(round, round))
-        top.addView(names, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ctx.dpi(14f) })
-        addView(top, below(8f))
+        head.addView(shape, LayoutParams(round, round))
+        head.addView(names, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ctx.dpi(14f) })
+        addView(head, below(8f))
 
         said.setPadding(ctx.dpi(6f), 0, ctx.dpi(6f), 0)
         said.addView(heard, wide())
@@ -90,11 +106,14 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
 
         rows.forEachIndexed { i, row -> addView(row, below(if (i == 0) 10f else 3f)) }
 
+        setUpField()
+        addView(typing, below(12f))
+
         val tall = ctx.dpi(54f)
         end.addView(small, LayoutParams(tall, tall))
         end.addView(quiet, LayoutParams(0, tall, 1f).apply { marginStart = ctx.dpi(8f) })
         end.addView(strong, LayoutParams(0, tall, 1f).apply { marginStart = ctx.dpi(8f) })
-        addView(end, below(12f))
+        addView(end, below(8f))
 
         title.lines = 1
         note.lines = 1
@@ -111,6 +130,44 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         answer.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
 
+    /** Writing instead of speaking. */
+    private fun setUpField() {
+        typing.gravity = Gravity.CENTER_VERTICAL
+        typing.addView(field, LayoutParams(0, ctx.dpi(52f), 1f))
+        val side = ctx.dpi(44f)
+        typing.addView(send, LayoutParams(side, side).apply { marginEnd = ctx.dpi(4f) })
+        field.background = null
+        field.setPadding(ctx.dpi(20f), 0, ctx.dpi(8f), 0)
+        field.typeface = MesaLook.face(ctx, 400)
+        field.hint = "Type a task or a question"
+        field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+            InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+        field.imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        field.setOnEditorActionListener { _, _, _ ->
+            on.send(field.text.toString())
+            true
+        }
+        field.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, at: Int, before: Int, after: Int) = Unit
+            override fun onTextChanged(text: CharSequence?, at: Int, before: Int, after: Int) = Unit
+            override fun afterTextChanged(text: Editable?) = showSend()
+        })
+        // The window can only take the keyboard once it was asked to.
+        field.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_UP) on.startTyping()
+            false
+        }
+        send.contentDescription = "Send"
+        send.setOnClickListener { on.send(field.text.toString()) }
+        showSend()
+    }
+
+    private fun showSend() {
+        val ready = field.text.isNotBlank()
+        send.alpha = if (ready) 1f else 0f
+        send.isEnabled = ready
+    }
+
     private fun wide() = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 
     private fun below(space: Float) = wide().apply { topMargin = ctx.dpi(space) }
@@ -124,6 +181,15 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         note.tint(next.soft)
         heard.tint(next.on)
         answer.tint(if (wrong) next.bad else next.soft)
+        typing.background = round(next.glassIn, ctx.dp(26f))
+        field.setTextColor(next.on)
+        field.setHintTextColor(next.soft)
+        field.highlightColor = next.p and 0x00FFFFFF or 0x55000000
+        field.setTextSize(TypedValue.COMPLEX_UNIT_PX, ctx.letters(17f))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            field.textCursorDrawable = round(next.p, ctx.dp(1f)).apply { setSize(ctx.dpi(2f), ctx.dpi(22f)) }
+        }
+        send.look(next.p, next.onP)
         small.look(next.glassIn, next.on)
         quiet.look(next)
         strong.look(next)
@@ -149,7 +215,13 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         quiet.visibility = if (state.quiet == null) GONE else VISIBLE
         quiet.text = state.quiet.orEmpty()
         strong.text = state.strong
+        typing.visibility = if (state.asks) GONE else VISIBLE
         shape.working = state.working
+    }
+
+    /** The middle of the voice's shape, from the panel's upper left corner. */
+    fun shapeSpot(into: PointF) {
+        into.set(head.left + shape.left + shape.width / 2f, head.top + shape.top + shape.height / 2f)
     }
 
     /** Its height at [width], but never more than [most]. */
@@ -169,35 +241,27 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
     private var behind = 0f
 
     /**
-     * The glass is on its way to this height. The title rides on its upper edge and the
-     * buttons on its lower one; a line in between appears once there is room for it.
+     * The glass is on its way to this height. The title rides on its upper edge, the field and
+     * the buttons on its lower one. Everything appears once there is room for it.
      */
     fun follow(glassHeight: Float) {
         val now = glassHeight - height
         if (now == behind) return
         behind = now
+        val low = (if (typing.visibility == VISIBLE) typing.top else end.top) + now
+        typing.translationY = now
         end.translationY = now
-        for (row in rows) {
-            val hidden = (row.bottom - (end.top + now)) / max(1, row.height)
-            row.alpha = (1f - hidden).coerceIn(0f, 1f)
+        typing.alpha = roomFor(typing, head.bottom - now)
+        end.alpha = roomFor(end, head.bottom - now)
+        for (part in rows + scroll) {
+            val hidden = (part.bottom - low) / max(1, part.height)
+            part.alpha = (1f - hidden).coerceIn(0f, 1f)
         }
     }
 
-    /** Let the parts rise one after the other while the glass opens. */
-    fun arrive() {
-        if (MesaLook.still) return
-        for (i in 0 until childCount) {
-            val part = getChildAt(i)
-            part.animate().cancel()
-            part.alpha = 0f
-            part.translationY = ctx.dp(18f)
-            part.animate().alpha(1f).translationY(0f)
-                .setStartDelay(24L * i)
-                .setDuration(380L)
-                .setInterpolator(GLIDE)
-                .start()
-        }
-    }
+    /** How much of a part of the lower edge can be seen below [y]. */
+    private fun roomFor(part: View, y: Float): Float =
+        ((part.top - y) / ctx.dp(24f) + 1f).coerceIn(0f, 1f)
 
     /** A line for one step: an arrow that turns while it is being done, then a tick. */
     private class StepRow(private val ctx: Context) : LinearLayout(ctx) {
@@ -289,8 +353,6 @@ internal class DockPanel(private val ctx: Context, private val on: Actions) : Li
         const val MANY = 200
         const val WORD_APART = 34L
 
-        /** The page's `--glide`: quick at first, then it settles without passing its end. */
-        val GLIDE = android.view.animation.PathInterpolator(0.2f, 0.7f, 0.1f, 1f)
         val BOUNCE = android.view.animation.OvershootInterpolator(1.6f)
     }
 }

@@ -220,8 +220,12 @@ impl super::Session {
             }
             self.assistant.speech_busy = busy;
             self.assistant.speech_note = note;
-            if !busy && self.assistant.lessons.is_some() {
-                self.begin_lessons().await;
+            if self.assistant.lessons.is_some() {
+                if busy {
+                    self.emit_owner_voice().await;
+                } else {
+                    self.begin_lessons().await;
+                }
             }
             self.emit_speech_pack().await;
             return;
@@ -261,6 +265,7 @@ impl super::Session {
                 }
                 self.assistant.speech_note = text;
                 self.emit_speech_pack().await;
+                self.ready_for_lesson().await;
             }
             AssistantWorkerEvent::Lesson { text, sample, .. } => {
                 self.hear_lesson(&text, sample).await;

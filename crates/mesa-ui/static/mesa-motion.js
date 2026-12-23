@@ -267,23 +267,31 @@
 }());
 
 // A sheet is as tall as its page. When another page makes it taller or shorter, its upper
-// edge glides there instead of jumping.
+// edge glides there and its lower edge stays where it is.
 (function sheetHeights() {
   'use strict';
   var known = new Map();
+  var moving = new WeakSet();
   var glide = new ResizeObserver(function (entries) {
     entries.forEach(function (entry) {
       var sheet = entry.target;
+      if (!sheet.isConnected) { glide.unobserve(sheet); known.delete(sheet); return; }
+      // These sizes come from the movement itself.
+      if (moving.has(sheet)) { return; }
       var now = sheet.offsetHeight;
       var before = known.get(sheet);
-      if (!sheet.isConnected) { glide.unobserve(sheet); known.delete(sheet); return; }
       known.set(sheet, now);
       var typing = document.documentElement.dataset.ime === 'open';
       if (before === undefined || Math.abs(now - before) < 24 || typing ||
           document.documentElement.dataset.motion === 'reduced') { return; }
-      var easing = getComputedStyle(document.documentElement).getPropertyValue('--spring').trim();
-      sheet.animate([{ translate: '0 ' + (now - before) + 'px' }, { translate: '0 0' }],
-        { duration: 520, easing: easing || 'ease-out' });
+      var easing = getComputedStyle(document.documentElement).getPropertyValue('--glide').trim();
+      moving.add(sheet);
+      var way = sheet.animate([{ height: before + 'px' }, { height: now + 'px' }],
+        { duration: 380, easing: easing || 'ease-out' });
+      way.onfinish = way.oncancel = function () {
+        moving.delete(sheet);
+        known.set(sheet, sheet.offsetHeight);
+      };
     });
   });
   new MutationObserver(function (records) {

@@ -47,6 +47,7 @@
     },
     night: {
       hue: 268,
+      lights: 2,
       sky: [[0.167, 0.05, 5, 0], [0.312, 0.107, 1, 40], [0.527, 0.128, 5, 68], [0.721, 0.085, 25, 82]],
       shapes: [
         [[0.958, 0.02, 12], 'M300 132a38 38 0 1 0 38 38a30 30 0 0 1-38-38'],
@@ -73,8 +74,9 @@
   function art(name, box) {
     var scene = SCENES[name] || SCENES.plum;
     var sky = scene.sky.map(function (stop) { return colour(stop) + ' ' + stop[3] + '%'; });
-    var shapes = scene.shapes.map(function (shape) {
-      return '<path d="' + shape[1] + '" style="fill:' + colour(shape[0]) + '"/>';
+    var shapes = scene.shapes.map(function (shape, i) {
+      var light = i < (scene.lights || 1) ? ' class="light"' : '';
+      return '<path' + light + ' d="' + shape[1] + '" style="fill:' + colour(shape[0]) + '"/>';
     });
     return '<svg viewBox="' + (box || '0 0 400 860') + '" preserveAspectRatio="xMidYMid slice" ' +
       'aria-hidden="true" style="background:linear-gradient(' + sky.join(',') + ')">' +

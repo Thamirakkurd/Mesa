@@ -70,22 +70,30 @@
 }
 
 /* ---- tabs ---- */
+/* Two pages with words must never be readable at once: the old one is gone before the new
+   one can be seen. */
 @keyframes tab-in-right {
   from {
-    opacity: 0;
     translate: 34px 0;
   }
-  40% {
+  from,
+  16% {
+    opacity: 0;
+  }
+  46% {
     opacity: 1;
   }
 }
 
 @keyframes tab-in-left {
   from {
-    opacity: 0;
     translate: -34px 0;
   }
-  40% {
+  from,
+  16% {
+    opacity: 0;
+  }
+  46% {
     opacity: 1;
   }
 }
@@ -111,7 +119,7 @@
 .leave-left,
 .leave-right {
   pointer-events: none;
-  animation: tab-out 0.14s ease-out both;
+  animation: tab-out 0.09s ease-out both;
 }
 
 .leave-right {
@@ -158,10 +166,13 @@
 /* ---- pages of a stack ---- */
 @keyframes page-open {
   from {
-    opacity: 0;
     translate: 56px 0;
   }
-  45% {
+  from,
+  17% {
+    opacity: 0;
+  }
+  48% {
     opacity: 1;
   }
 }
@@ -175,8 +186,11 @@
 
 @keyframes page-return {
   from {
-    opacity: 0;
     translate: -28px 0;
+  }
+  from,
+  18% {
+    opacity: 0;
   }
   50% {
     opacity: 1;
@@ -200,12 +214,12 @@
 
 .stack-exit {
   pointer-events: none;
-  animation: page-exit 0.18s ease-in both;
+  animation: page-exit 0.1s ease-out both;
 }
 
 .stack-recede {
   pointer-events: none;
-  animation: page-recede 0.16s ease-out both;
+  animation: page-recede 0.09s ease-out both;
 }
 
 .stack-hidden {

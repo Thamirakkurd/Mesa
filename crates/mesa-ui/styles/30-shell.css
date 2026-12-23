@@ -20,6 +20,15 @@
   scale: 1.07;
 }
 
+/* Sun, moon and stars are for the home page. Behind words they would only look like a stain. */
+#scene .light {
+  transition: opacity 0.35s;
+}
+
+:root:not([data-home="1"]) #scene .light {
+  opacity: 0;
+}
+
 /* Light glass over a dark landscape must stay light, or its words are hard to read. */
 :root[data-theme="light"][data-home="1"] {
   --glass: oklch(0.97 calc(0.03 * var(--c)) var(--h) / 0.84);
@@ -554,6 +563,16 @@ button.head-title:active {
 /* They float, tint what is behind them, and can be pulled away. */
 .scrim {
   z-index: 29;
+}
+
+/* What lies behind a sheet steps back, so that nothing of it shows beside or through it. */
+.stage,
+.dock {
+  transition: opacity 0.28s;
+}
+
+:root:has(.scrim:not(.leaving, .action-scrim)) :is(.stage, .dock) {
+  opacity: 0.25;
 }
 
 .sheet {
