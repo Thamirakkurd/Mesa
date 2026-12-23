@@ -39,6 +39,10 @@ const COVERED_PAUSE: Duration = Duration::from_millis(400);
 /// A translation belongs to the app it was asked for in. It waits this long for the user to
 /// come back from another one.
 const AWAY: Duration = Duration::from_secs(45);
+/// After a movement, look again this often and this soon, even if nothing is reported: a page
+/// may tell about its texts only a little at a time.
+const LOOKS_AFTER: u8 = 2;
+const LOOK_AFTER: Duration = Duration::from_millis(1500);
 /// How often a text is asked for before it stays as it is.
 const TRIES: u8 = 2;
 /// Pause after a service said that it has too much to do.
@@ -223,12 +227,30 @@ pub async fn translate(
         asked: JoinSet::new(),
         room: Arc::new(Semaphore::new(at_once.max(1))),
     };
+    let pilot = Arc::clone(&work.link.pilot);
     let error = tokio::select! {
         biased;
         () = stop.cancelled() => return,
         error = work.follow(&mut found) => error,
+        () = hide_when_moving(&pilot) => return,
     };
     work.link.tell(News::Ended { error }).await;
+}
+
+/// Take the patches away as soon as the page moves. Reading a page can take a while, above all
+/// that of an app that is just being left, so this does not wait for it.
+async fn hide_when_moving(pilot: &PilotService) {
+    loop {
+        let Some(mut moves) = pilot.hands().map(|hands| hands.changes().moves()) else {
+            sleep(COVERED_PAUSE).await;
+            continue;
+        };
+        // From time to time ask for the helper again: it can be another one now.
+        while let Ok(Ok(())) = timeout(LOOK_EVERY, moves.changed()).await {
+            pilot.emit_host_request("lens_moving", "");
+            sleep(STILL / 2).await;
+        }
+    }
 }
 
 impl Translation {
@@ -239,6 +261,7 @@ impl Translation {
         self.shown = self.payload(true);
         pilot.emit_host_request("lens_show", &self.shown);
         let mut away_since: Option<Instant> = None;
+        let mut looks = LOOKS_AFTER;
         loop {
             let looked = Instant::now();
             // Taken before the look, so that nothing that happens meanwhile is missed.
@@ -276,14 +299,18 @@ impl Translation {
                 away_since = None;
             }
             self.ask_for_missing();
-            self.show();
-            let mut moving = false;
-            let mut look_at: Option<Instant> = None;
-            let longest = if away_since.is_some() {
-                LOOK_EVERY / 2
-            } else {
-                LOOK_EVERY
+            // It moved while it was being read, so nothing is where it was.
+            let mut moving = moves.has_changed().unwrap_or(false);
+            if !moving {
+                self.show();
+            }
+            let mut look_at = moving.then(|| Instant::now() + STILL);
+            let longest = match (looks, &away_since) {
+                (1.., _) => LOOK_AFTER,
+                (0, Some(_)) => LOOK_EVERY / 2,
+                (0, None) => LOOK_EVERY,
             };
+            looks = looks.saturating_sub(1);
             loop {
                 let Some(hands) = pilot.hands() else { break };
                 let (changes, at) = (hands.changes(), look_at);
@@ -297,10 +324,7 @@ impl Translation {
                 tokio::select! {
                     biased;
                     _ = moves.changed() => {
-                        if !moving {
-                            moving = true;
-                            self.link.pilot.emit_host_request("lens_moving", "");
-                        }
+                        moving = true;
                         look_at = Some(Instant::now() + STILL);
                     }
                     piece = found.recv() => {
@@ -328,6 +352,7 @@ impl Translation {
             if moving {
                 // The patches are hidden, and the next ones must be shown in any case.
                 self.shown.clear();
+                looks = LOOKS_AFTER;
             }
         }
     }

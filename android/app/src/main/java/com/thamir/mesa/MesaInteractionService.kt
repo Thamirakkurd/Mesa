@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -84,6 +85,7 @@ internal class MesaSession(ctx: Context) : VoiceInteractionSession(ctx) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         ClearPane.session = this
+        window.window?.let(::matchBars)
         hold()
         if (args?.getBoolean(PANE) == true) return
         AssistantStart.open(context)
@@ -91,11 +93,15 @@ internal class MesaSession(ctx: Context) : VoiceInteractionSession(ctx) {
         if (ClearPane.view == null) main.postDelayed({ if (ClearPane.view == null) hide() }, STAY_MS)
     }
 
-    /**
-     * Android lets an assistant that fills the screen decide about the colours of the clock
-     * and the navigation bar. This one has nothing to say about the page, so it has a size of
-     * its own, which is that of the screen.
-     */
+    /** Android asks the assistant for the colour of the clock, although an app is below it. */
+    private fun matchBars(pane: Window) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        pane.insetsController?.setSystemBarsAppearance(if (context.isNight()) 0 else both, both)
+    }
+
+    /** A window over the whole screen with nothing of its own to see. */
     private fun clear(pane: Window) {
         val manager = context.getSystemService(WindowManager::class.java)
         val screen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

@@ -101,6 +101,7 @@ public final class ScreenState {
             return;
         }
         CharSequence owner = event.getPackageName();
+        boolean moved = event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED;
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             if (isOwn(event.getWindowId())) {
                 return;
@@ -114,6 +115,11 @@ public final class ScreenState {
                     && (cls == null || !cls.toString().endsWith("Activity"))) {
                 return;
             }
+            // A keyboard is no page, and the app under it stays where it is.
+            if (cls != null && cls.toString().startsWith("android.inputmethodservice.")) {
+                return;
+            }
+            moved = true;
             // Toasts, menus and dialogs also raise this event with a widget class.
             if (owner != null && owner.length() > 0 && cls != null && cls.length() > 0
                     && !cls.toString().startsWith("android.widget.")) {
@@ -127,8 +133,7 @@ public final class ScreenState {
         }
         synchronized (lock) {
             version++;
-            if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED
-                    || event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (moved) {
                 moves++;
             }
             lock.notifyAll();

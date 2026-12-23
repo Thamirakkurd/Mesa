@@ -41,7 +41,7 @@ internal class LensBlock(from: JSONObject) {
 
     /** One line, such as a title or the word on a button. */
     fun single(size: Float): Boolean =
-        button || if (lines > 0) lines == 1 && !cut && !begun else words.height() < size * 2f
+        button || !cut && !begun && if (lines > 0) lines == 1 else words.height() < size * 2f
 
     /**
      * The size of its letters. Apps tell the height of a line, which can have any space around
