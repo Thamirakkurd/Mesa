@@ -13,8 +13,9 @@ def words(name, *wanted, no=()):
     keep(name); t = " | ".join(n["t"][:90] for n in ui()); print("UI:", t[:1100])
     for w in wanted: print("  ok " if w.lower() in t.lower() else "  !! MISSING", w, flush=True)
     for w in no: print("  !! STILL THERE" if w.lower() in t.lower() else "  ok, not there:", w, flush=True)
-ai = subprocess.Popen(["python3", "ai.py"])
-apk = glob.glob("apk/*.apk")[0]; print(adb("install", "-r", "-g", apk, t=300)); adb("root"); time.sleep(3); adb("wait-for-device"); time.sleep(30)
+import atexit
+ai = subprocess.Popen(["python3", "ai.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); atexit.register(ai.kill)
+apk = glob.glob("apk/*.apk")[0]; print(adb("install", "-r", "-g", apk, t=300)); adb("root"); time.sleep(3); adb("wait-for-device"); sh("settings put global hide_error_dialogs 1"); time.sleep(45)
 print(sh("settings get global window_animation_scale"), adb("reverse", "tcp:9100", "tcp:9100"))
 im = Image.new("RGB", (1200, 900), (40, 120, 220))
 from PIL import ImageDraw
@@ -40,7 +41,7 @@ for k, v in (("active_session_id", "ses_work"), ("active_project_id", pid)): c.e
 c.commit(); c.execute("pragma wal_checkpoint(truncate)"); adb("push", "db", db); sh(f"rm -f {db}-wal {db}-shm; chown $(stat -c %u:%g $(dirname {db})) {db}; restorecon {db}")
 sh(f"am start -W -n {A}"); time.sleep(14); words("01_chat", "Clone my app")
 def write(text):
-    box = [n for n in nodes() if n["c"] == "EditText"]; print("box", box[:1]); b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(2.5); sh("input text '" + text.replace(" ", "%s") + "'"); time.sleep(1)
+    box = [n for n in nodes() if n["c"] == "EditText"]; print("box", box[:1]); b = box[-1] if box else {"x": 400, "y": 1945}; sh(f"input tap {b['x']} {b['y']}"); time.sleep(2.5); sh("input text '" + text.replace(" ", "%s") + "'"); time.sleep(1)
 def send(): return tap("Send", wait=.6)
 # 2. a picture without words, large, out of Mesa
 print(sh(f"am start -W -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM {pic} -n {A} --grant-read-uri-permission")[-120:]); time.sleep(7); words("10_shared", "drawing.png")
