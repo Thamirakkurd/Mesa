@@ -81,6 +81,11 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     private val needed = Rect()
     private var changing = false
 
+    /** The stage was told to hide and may still be seen, and whether it is needed again. */
+    private var stageLeaves = false
+    private var stageWanted = false
+    private var leaves = 0
+
     /** The side it lives on, and how far its lower edge is from the bottom of the screen. */
     private var atRight = true
     private var above = 0f
@@ -197,6 +202,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
     private fun remove() {
         turn++
+        leaves++
+        stageLeaves = false
         changing = false
         leaving = false
         open = false
@@ -394,6 +401,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         needed.set(area)
         when (stand) {
             Stand.SEATED -> {
+                if (stageLeaves) {
+                    stageWanted = true
+                    return
+                }
                 stand = Stand.TO_STAGE
                 // The picture in the seat must not shine through the new one.
                 glass.thicken()
@@ -458,14 +469,35 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             stage.frozen = true
             seat.take()
             afterFrame(seat) {
-                stageWindow?.seen(false)
+                clearStage { glass.seated() }
                 stand = Stand.SEATED
                 changing = false
                 report()
-                glass.seated()
             }
         }
         look()
+    }
+
+    /**
+     * Hide the stage. Android shows it for a frame or two longer, and moved in that time it
+     * would show its old picture in the new place.
+     */
+    private fun clearStage(then: () -> Unit) {
+        stageWindow?.seen(false)
+        stageLeaves = true
+        stageWanted = false
+        val mine = ++leaves
+        var frames = 0
+        fun next() {
+            if (mine != leaves) return
+            if (++frames < FRAMES_TO_HIDE) {
+                seat.postOnAnimation(::next)
+                return
+            }
+            stageLeaves = false
+            if (stageWanted) toStage(Rect(needed)) else then()
+        }
+        seat.postOnAnimation(::next)
     }
 
     /** Without a movement: the glass is in its seat at [place]. */
@@ -478,9 +510,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         placeSeat(whole)
         seat.frozen = false
         seat.take()
-        stageWindow?.seen(false)
         setBlur(null)
         stand = Stand.SEATED
+        clearStage {}
         report()
     }
 
@@ -601,6 +633,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         private var pillWidth = 0
         private var pillHeight = 0
         private var folding = false
+        private var arriving = false
         private var moving = false
         private var last = 0L
         private var afterwards: (() -> Unit)? = null
@@ -677,6 +710,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         /** It grows out of its lower corner when it first appears. */
         fun arrive() {
+            arriving = true
             val place = goal()
             there.jump(0f)
             there.goal = 100f
@@ -786,7 +820,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
          */
         private fun room(place: RectF): Rect {
             // On its way back to the button nothing follows, and the app below wants its touches.
-            if (place.width() <= ctx.dp(70f)) {
+            // While it still appears, somebody may already be speaking.
+            if (place.width() <= ctx.dp(70f) && !arriving) {
                 val way = Rect()
                 RectF(box).apply { union(place) }.roundOut(way)
                 way.inset(-ctx.dpi(48f), -ctx.dpi(48f))
@@ -817,6 +852,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 aim(goal())
                 return
             }
+            arriving = false
+            if (all.any { !it.resting }) postInvalidateOnAnimation()
             if (!canBlur()) return
             setBlur(corner.at)
             clear.goal = 100f
@@ -828,7 +865,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             val seconds = if (last == 0L) 0.008f else (time - last) / LabPace.by
             last = time
             // While the windows change over, the glass is a still picture.
-            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE || changing) {
+            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE || changing || (stageLeaves && stageWanted)) {
                 last = 0L
                 return
             }
@@ -1105,5 +1142,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         /** Frames to wait for Android to put the empty seat into its place. */
         const val MOST_TRIES = 12
         const val FRAME_LIMIT_MS = 200L
+
+        /** Frames until a window that was told to hide is surely gone. */
+        const val FRAMES_TO_HIDE = 3
     }
 }
