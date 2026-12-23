@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
-use mesa_proto::AttachmentSummary;
+use mesa_proto::{AttachmentSummary, HarnessId};
 
 use crate::bridge;
 use crate::model::AppModel;
@@ -152,7 +152,16 @@ pub enum MenuRoute {
     Settings,
     Page(SettingsPage),
     Provider(String),
-    Harness(mesa_proto::HarnessId),
+    Cli(HarnessId, CliPart),
+}
+
+/// The pages of one command-line assistant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliPart {
+    Home,
+    Rights,
+    Model,
+    Log,
 }
 
 impl MenuRoute {
@@ -162,7 +171,7 @@ impl MenuRoute {
             Self::Projects => "projects",
             Self::Tools => "tools",
             Self::Settings => "settings",
-            Self::Page(_) | Self::Provider(_) | Self::Harness(_) => "detail",
+            Self::Page(_) | Self::Provider(_) | Self::Cli(..) => "detail",
         }
     }
 
@@ -174,7 +183,10 @@ impl MenuRoute {
             Self::Settings => "Settings",
             Self::Page(page) => page.title(),
             Self::Provider(_) => "API provider",
-            Self::Harness(_) => "CLI settings",
+            Self::Cli(id, CliPart::Home) => id.name(),
+            Self::Cli(_, CliPart::Rights) => "What it may do",
+            Self::Cli(_, CliPart::Model) => "Model",
+            Self::Cli(_, CliPart::Log) => "Setup log",
         }
     }
 }
@@ -320,6 +332,12 @@ impl Nav {
             MenuRoute::Page(page),
         ]);
         self.select(app, View::Menu);
+    }
+
+    /// Deep link: open the page of one command-line assistant.
+    pub fn open_cli(self, app: Signal<AppModel>, id: HarnessId) {
+        self.open_settings(app, SettingsPage::Providers);
+        self.push(MenuRoute::Cli(id, CliPart::Home));
     }
 
     /// Pop one Menu page; `false` when already on the Home page.

@@ -676,9 +676,9 @@ fn ReplyNotes(app: Signal<AppModel>, view: MessageView, is_last: bool) -> Elemen
                                 harness,
                                 op: HarnessOp::StartLogin,
                             });
-                            nav.open_settings(app, SettingsPage::Providers);
+                            nav.open_cli(app, harness);
                         },
-                        "Re-authenticate"
+                        "Sign in again"
                     }
                 }
             }

@@ -1434,7 +1434,7 @@ fn classify(id: HarnessId, outcome: &Outcome, stderr: &str) -> (MessageStatus, O
         return (
             MessageStatus::Error,
             Some(format!(
-                "{}{} CLI sign-in expired; use Re-authenticate.",
+                "{}{} CLI sign-in expired. Sign in again.",
                 AUTH_REQUIRED_PREFIX,
                 id.as_str()
             )),

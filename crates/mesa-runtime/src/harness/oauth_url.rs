@@ -100,7 +100,8 @@ fn prefix_pos(line: &str, prefixes: &[&str]) -> Option<usize> {
 ///
 /// Only lines before the final element of the `'\n'` split are complete; the
 /// final element is the line currently being typed and never terminates a URL.
-fn stitch_wrapped_url(clean: &str, prefixes: &[&str]) -> Option<String> {
+/// `old` is the one of the last try and does not count.
+fn stitch_wrapped_url(clean: &str, prefixes: &[&str], old: Option<&str>) -> Option<String> {
     let lines: Vec<&str> = clean.split('\n').collect();
     let complete = lines.len().saturating_sub(1);
     for (index, line) in lines[..complete].iter().enumerate() {
@@ -115,20 +116,29 @@ fn stitch_wrapped_url(clean: &str, prefixes: &[&str]) -> Option<String> {
             .map(char::len_utf8)
             .sum();
         if head_len < tail.len() {
-            return validate_login_url(&tail[..head_len], prefixes);
+            match validate_login_url(&tail[..head_len], prefixes) {
+                Some(url) if Some(url.as_str()) == old => continue,
+                found => return found,
+            }
         }
         let mut candidate = String::from(tail);
         let mut cursor = index + 1;
-        while cursor < complete {
+        let ends = loop {
+            if cursor >= complete {
+                // No complete terminator yet — the wrapped URL is still arriving.
+                return None;
+            }
             let next = trim_frame(lines[cursor]);
             if next.is_empty() || !next.chars().all(is_url_char) {
-                return validate_login_url(&candidate, prefixes);
+                break validate_login_url(&candidate, prefixes);
             }
             candidate.push_str(next);
             cursor += 1;
+        };
+        match ends {
+            Some(url) if Some(url.as_str()) == old => continue,
+            found => return found,
         }
-        // No complete terminator yet — the wrapped URL is still arriving.
-        return None;
     }
     None
 }
@@ -138,6 +148,8 @@ pub struct LoginUrlScanner {
     prefixes: &'static [&'static str],
     raw: String,
     found: bool,
+    /// The address of the last try.
+    last: Option<String>,
 }
 
 impl LoginUrlScanner {
@@ -146,7 +158,14 @@ impl LoginUrlScanner {
             prefixes,
             raw: String::new(),
             found: false,
+            last: None,
         }
+    }
+
+    /// Look for a new address: after a wrong code the CLI starts again with another one.
+    pub fn look_again(&mut self) {
+        self.raw.clear();
+        self.found = false;
     }
 
     /// Feed one decoded chunk, returning the first valid URL at most once.
@@ -154,6 +173,13 @@ impl LoginUrlScanner {
         if self.found {
             return None;
         }
+        let url = self.scan(chunk)?;
+        self.found = true;
+        self.last = Some(url.clone());
+        Some(url)
+    }
+
+    fn scan(&mut self, chunk: &str) -> Option<String> {
         self.raw.push_str(chunk);
         if self.raw.len() > SCAN_LIMIT {
             let mut cut = self.raw.len() - SCAN_LIMIT;
@@ -162,17 +188,15 @@ impl LoginUrlScanner {
             }
             self.raw.drain(..cut);
         }
-        for uri in osc8_urls(&self.raw) {
-            if let Some(url) = validate_login_url(&uri, self.prefixes) {
-                self.found = true;
-                return Some(url);
-            }
-        }
-        if let Some(url) = stitch_wrapped_url(&strip_ansi(&self.raw), self.prefixes) {
-            self.found = true;
-            return Some(url);
-        }
-        None
+        let old = self.last.as_deref();
+        let linked = osc8_urls(&self.raw);
+        let mut linked = linked
+            .iter()
+            .filter_map(|uri| validate_login_url(uri, self.prefixes))
+            .filter(|url| Some(url.as_str()) != old);
+        linked
+            .next()
+            .or_else(|| stitch_wrapped_url(&strip_ansi(&self.raw), self.prefixes, old))
     }
 }
 
@@ -269,10 +293,26 @@ mod tests {
     }
 
     #[test]
+    fn a_second_try_has_a_new_address() {
+        let address = |state: &str| {
+            format!("https://claude.ai/oauth/authorize?code=true&client_id=abc&state={state}")
+        };
+        let mut scanner = LoginUrlScanner::new(CLAUDE);
+        let first = format!("{}\r\n\r\nPaste code here\r\n", address("one"));
+        assert_eq!(scanner.push(&first), Some(address("one")));
+        assert_eq!(scanner.push(&address("two")), None);
+        scanner.look_again();
+        // The old screen is drawn once more, then the CLI starts again.
+        assert_eq!(scanner.push(&first), None);
+        let second = format!("{}\r\n\r\nPaste code here\r\n", address("two"));
+        assert_eq!(scanner.push(&second), Some(address("two")));
+    }
+
+    #[test]
     fn rejects_embedded_prefixes_and_non_https_schemes() {
         let evil = "https://evil.example/?u=https://accounts.google.com/o/oauth2";
         assert_eq!(validate_login_url(evil, AGY), None);
-        assert_eq!(stitch_wrapped_url(&format!("{evil}\n\n"), AGY), None);
+        assert_eq!(stitch_wrapped_url(&format!("{evil}\n\n"), AGY, None), None);
         assert_eq!(
             validate_login_url(
                 "http://accounts.google.com/o/oauth2",

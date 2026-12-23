@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mesa_proto::{DaemonBody, HarnessId, HarnessState};
+use mesa_proto::{DaemonBody, HarnessId, HarnessInfo, HarnessState, LoginStep};
 
 use super::harness_ops::{harness_bin, harness_installed_at};
 use super::{AuxEvent, Session};
@@ -21,6 +21,13 @@ fn version_file(data_dir: &Path, id: HarnessId) -> PathBuf {
     data_dir
         .join("harness")
         .join(format!("{}.version", id.as_str()))
+}
+
+/// Nothing of a sign-in stays behind.
+pub(super) fn end_login(info: &mut HarnessInfo) {
+    info.login = LoginStep::default();
+    info.login_url.clear();
+    info.question.clear();
 }
 
 /// Resolve the visible auth state from the available signals.
@@ -36,22 +43,13 @@ pub(super) fn resolve_auth(
     if status == Some(true) {
         (HarnessState::Ready, "Ready · Signed in")
     } else if auth_failed {
-        (
-            HarnessState::SignedOut,
-            "Sign-in required again · still selectable",
-        )
+        (HarnessState::SignedOut, "It asks for a new sign-in")
     } else if on_disk {
         (HarnessState::Ready, "Ready · Signed in")
     } else if status == Some(false) {
-        (
-            HarnessState::SignedOut,
-            "CLI reports signed out · still selectable",
-        )
+        (HarnessState::SignedOut, "")
     } else {
-        (
-            HarnessState::Unverified,
-            "Installed · sign-in not detected on disk (unverified)",
-        )
+        (HarnessState::Unverified, "")
     }
 }
 
@@ -145,7 +143,7 @@ impl Session {
         if !installed {
             if info.state != HarnessState::Installing {
                 info.state = HarnessState::NotInstalled;
-                info.message = "CLI not installed".to_owned();
+                info.message.clear();
             }
             return;
         }
@@ -169,10 +167,8 @@ impl Session {
         harness::clear_verified(&data_dir, id);
         let info = self.harness_info_mut(id);
         info.state = HarnessState::SignedOut;
-        info.awaiting_code = false;
-        info.login_url_ready = false;
-        info.login_url.clear();
-        info.message = "Sign-in required again · still selectable".to_owned();
+        end_login(info);
+        info.message = "It asks for a new sign-in".to_owned();
         self.emit_harnesses().await;
     }
 
@@ -200,9 +196,13 @@ impl Session {
                 self.harness_urls.insert(id, url.clone());
                 let info = self.harness_info_mut(id);
                 info.login_url = url;
-                info.login_url_ready = true;
-                info.awaiting_code = true;
-                info.message = "Open the sign-in page, then paste the confirmation code".to_owned();
+                info.login = LoginStep::Page;
+                info.question.clear();
+                info.message.clear();
+                self.emit_harnesses().await;
+            }
+            AuxEvent::HarnessAsks { id, question } => {
+                self.harness_info_mut(id).question = question;
                 self.emit_harnesses().await;
             }
             AuxEvent::HarnessProbed {
@@ -238,9 +238,7 @@ impl Session {
                     self.harness_auth_failed.remove(&id);
                 }
                 let info = self.harness_info_mut(id);
-                info.login_url_ready = false;
-                info.login_url.clear();
-                info.awaiting_code = false;
+                end_login(info);
                 if signed_in {
                     info.state = HarnessState::Ready;
                     info.message = "Ready · Signed in".to_owned();
@@ -305,7 +303,7 @@ mod tests {
             for status in [None, Some(false)] {
                 let (state, message) = resolve_auth(on_disk, status, true);
                 assert_eq!(state, HarnessState::SignedOut);
-                assert_eq!(message, "Sign-in required again · still selectable");
+                assert_eq!(message, "It asks for a new sign-in");
             }
         }
     }
@@ -323,16 +321,13 @@ mod tests {
     fn negative_status_is_signed_out_but_selectable() {
         let (state, message) = resolve_auth(false, Some(false), false);
         assert_eq!(state, HarnessState::SignedOut);
-        assert_eq!(message, "CLI reports signed out · still selectable");
+        assert_eq!(message, "");
     }
 
     #[test]
     fn no_signal_is_unverified_but_installed() {
         let (state, message) = resolve_auth(false, None, false);
         assert_eq!(state, HarnessState::Unverified);
-        assert_eq!(
-            message,
-            "Installed · sign-in not detected on disk (unverified)"
-        );
+        assert_eq!(message, "");
     }
 }

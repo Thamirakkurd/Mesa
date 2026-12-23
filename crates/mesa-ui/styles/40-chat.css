@@ -477,7 +477,6 @@
 .code-box,
 .changelog pre,
 .diagnostic-details pre,
-.harness-log-pre,
 .git-output,
 .devtools-log,
 .preview-console,
@@ -623,8 +622,7 @@
 }
 
 .diagnostic-details summary,
-.changelog summary,
-.harness-log summary {
+.changelog summary {
   min-height: 44px;
   padding: 10px 0;
   font: 600 15px/1.5 var(--sans);

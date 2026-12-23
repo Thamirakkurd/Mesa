@@ -14,11 +14,12 @@ use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{
     FieldLabel, Group, GroupNote, Row, RowEnd, RowTone, Segmented, StepRow, SwitchRow,
 };
+use crate::ui::menu::cli::about;
 use crate::ui::menu::local_llm_card::LocalLlmCard;
 use crate::ui::menu::storage::{FreeStorage, StoragePage};
 use crate::ui::menu::updates::UpdatesCard;
 use crate::ui::menu::voice_input::{voice_input_summary, VoiceInput};
-use crate::ui::shell::nav::{MenuRoute, Nav, SettingsPage};
+use crate::ui::shell::nav::{CliPart, MenuRoute, Nav, SettingsPage};
 
 /// One Settings page: the panels that used to share a single long sheet,
 /// regrouped by topic.
@@ -248,20 +249,13 @@ fn ProvidersPage(app: Signal<AppModel>) -> Element {
         p { class: "kit-note", "Mesa stores keys in AndroidKeyStore." }
         FieldLabel { text: "Command line · Ubuntu".to_owned() }
         Group {
-            for (id, name) in [
-                (HarnessId::Agy, "Antigravity"),
-                (HarnessId::Claude, "Claude Code"),
-                (HarnessId::Deepseek, "DeepSeek"),
-            ] {
+            for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
                 Row {
                     key: "{id.as_str()}",
-                    label: name.to_owned(),
-                    sub: model.harnesses.get(&id).map_or_else(
-                        || "Set up".to_owned(),
-                        |info| format!("{} · {}", id.as_str(), info.state.as_str()),
-                    ),
+                    label: id.name().to_owned(),
+                    sub: model.harnesses.get(&id).map_or_else(|| "Set up".to_owned(), about),
                     end: RowEnd::Chevron,
-                    on_tap: move |_| nav.push(MenuRoute::Harness(id)),
+                    on_tap: move |_| nav.push(MenuRoute::Cli(id, CliPart::Home)),
                 }
             }
             SwitchRow {

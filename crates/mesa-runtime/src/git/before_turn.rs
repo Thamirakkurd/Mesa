@@ -7,6 +7,8 @@ use tokio::sync::watch;
 
 /// Longest wait of those who hold up everything else.
 const SOON: Duration = Duration::from_secs(20);
+/// Longest wait of a change. After it the turn goes on, and cannot be undone.
+const LONGEST: Duration = Duration::from_secs(120);
 
 /// The state of a project before a turn changes its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,17 +35,19 @@ impl BeforeTurn {
 
     /// Wait until it is taken. `None`: git could not do it.
     pub async fn taken(&self) -> Option<PendingCheckpoint> {
-        let mut taken = self.0.clone();
-        let found = taken.wait_for(Option::is_some).await.ok()?;
-        found.clone().flatten()
+        self.taken_within(LONGEST).await
     }
 
     /// Like [`Self::taken`], but give up when git seems to be stuck.
     pub async fn taken_soon(&self) -> Option<PendingCheckpoint> {
-        tokio::time::timeout(SOON, self.taken())
-            .await
-            .ok()
-            .flatten()
+        self.taken_within(SOON).await
+    }
+
+    async fn taken_within(&self, limit: Duration) -> Option<PendingCheckpoint> {
+        let mut taken = self.0.clone();
+        let found = tokio::time::timeout(limit, taken.wait_for(Option::is_some));
+        let found = found.await.ok()?.ok()?;
+        found.clone().flatten()
     }
 }
 
