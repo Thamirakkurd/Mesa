@@ -349,3 +349,24 @@
     }
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-chat'], subtree: true });
 }());
+
+// The app calls this when the user comes back to it. Android may have thrown the drawn page away
+// meanwhile, and a page that changes nothing sends no new one: so change what nobody can see.
+(function drawAgain() {
+  'use strict';
+  var dot = null;
+  window.mesaDrawAgain = function () {
+    if (!dot || !dot.isConnected) {
+      dot = document.createElement('i');
+      dot.setAttribute('aria-hidden', 'true');
+      dot.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;background:currentColor;opacity:0.01';
+      document.body.append(dot);
+    }
+    var left = 4;
+    (function step() {
+      dot.style.opacity = left % 2 ? '0.02' : '0.01';
+      left -= 1;
+      if (left > 0) { window.requestAnimationFrame(step); }
+    }());
+  };
+}());
