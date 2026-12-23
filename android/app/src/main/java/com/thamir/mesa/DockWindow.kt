@@ -15,6 +15,8 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -34,6 +36,7 @@ import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
 import com.thamir.mesa.driver.ScreenState
 import android.widget.FrameLayout
+import android.window.SurfaceSyncGroup
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -46,8 +49,9 @@ import kotlin.math.roundToInt
  * exactly its size: every touch beside it belongs to the app below, and Android can blur
  * what is behind it. A window that changes its size every frame stutters, so for a movement
  * the glass goes over to the *stage*, a larger window with room for the whole way, and moves
- * inside it on the graphics chip. A window lets go of the glass only when the other one has
- * it on the screen, so nothing flickers in between.
+ * inside it on the graphics chip. The blur is a patch in the window that follows the glass.
+ * One window gets the glass in the same picture in which the other lets go of it, so nothing
+ * flickers in between.
  */
 internal class DockWindow(private val ctx: Context, private val host: Host) {
     /** What the window tells. */
@@ -86,10 +90,14 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     private val needed = Rect()
     private var changing = false
 
-    /** The stage was told to hide and may still be seen, and whether it is needed again. */
+    /** The stage is on the screen and can take the glass. */
+    private var stageUp = false
+
+    /** The stage was told to hide and may still be seen. */
     private var stageLeaves = false
-    private var stageWanted = false
-    private var leaves = 0
+
+    /** Counts what the stage was told: what an older order still had to do is void. */
+    private var orders = 0
 
     /** The side it lives on, and how far its lower edge is from the bottom of the screen. */
     private var atRight = true
@@ -141,6 +149,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         pillPlace(place)
         place.roundOut(seatPlace)
         stagePlace.set(seatPlace)
+        stageUp = false
         val first = Pane(seat, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, seatPlace)
         val second = Pane(stage, 0, stagePlace)
         try {
@@ -169,6 +178,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
      * from the app that Mesa works in.
      */
     private inner class Pane(holder: Holder, flags: Int, place: Rect) : Dialog(ctx, R.style.Theme_Mesa_Dock) {
+        private val edge = Edge()
+
         init {
             setTitle(ScreenState.OWN_GLASS)
             setCanceledOnTouchOutside(false)
@@ -177,8 +188,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 addFlags(FLAGS or flags)
                 clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setDecorFitsSystemWindows(false)
-                setBackgroundDrawable(Edge(0f))
+                setBackgroundDrawable(edge)
             }
+            holder.pane = this
             holder.leaveParent()
             setContentView(holder, ViewGroup.LayoutParams(MATCH, MATCH))
             put(place)
@@ -188,6 +200,32 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             val attributes = window?.attributes ?: return
             put(attributes, place)
             window?.attributes = attributes
+        }
+
+        /**
+         * Blur what is behind [place] of this window, as strongly as [share] says. False: it
+         * cannot be done. Android blurs the whole window behind its background, which has the
+         * blur as its lowest layer. That layer follows the glass here, picture by picture.
+         */
+        fun frost(place: Rect, round: Float, share: Float): Boolean {
+            if (!canBlur()) return false
+            val decor = window?.decorView ?: return false
+            var back = decor.background
+            if (back is DrawableWrapper) back = back.drawable
+            val layers = back as? LayerDrawable
+            if (layers == null || layers.numberOfLayers < 2) {
+                // Android adds the layer when the window is there.
+                window?.setBackgroundBlurRadius(ctx.dpi(BLUR))
+                return false
+            }
+            edge.round = round
+            // A new size would spread the layer over the whole window while it is drawn.
+            decor.background.setBounds(0, 0, decor.width, decor.height)
+            layers.getDrawable(0).apply {
+                bounds = place
+                alpha = (share * 255f).roundToInt().coerceIn(0, 255)
+            }
+            return true
         }
 
         /** Take the keyboard from the app below, or give it back. */
@@ -230,14 +268,14 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         if (!showing) return
         stopTyping()
         leaving = true
-        setBlur(null)
         host.covers(null)
         glass.leave(::remove)
     }
 
     private fun remove() {
         turn++
-        leaves++
+        orders++
+        stageUp = false
         stageLeaves = false
         changing = false
         leaving = false
@@ -508,28 +546,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         needed.set(area)
         when (stand) {
             Stand.SEATED -> {
-                if (stageLeaves) {
-                    stageWanted = true
-                    return
-                }
                 stand = Stand.TO_STAGE
-                // The picture in the seat must not shine through the new one.
-                glass.thicken()
-                placeStage(area)
-                seat.frozen = true
-                stage.frozen = false
-                stageWindow?.seen(true)
-                stage.take()
-                afterFrame(stage) {
-                    // The seat may forget the glass now.
-                    seat.frozen = false
-                    seat.invalidate()
-                    setBlur(null)
-                    stand = Stand.MOVING
-                    if (stagePlace.contains(needed)) glass.invalidate() else changeStage()
-                }
+                raiseStage()
             }
-            // The frame it waits for looks at what is needed.
+            // The stage looks at what is needed when it is up.
             Stand.TO_STAGE -> return
             Stand.MOVING -> {
                 if (!stagePlace.contains(area)) changeStage()
@@ -546,6 +566,55 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             Stand.TO_SEAT -> return
         }
         report()
+    }
+
+    /** A finger is down, and most fingers want to move something: be ready for it. */
+    private fun warmStage(area: Rect) {
+        main.removeCallbacks(cool)
+        if (stand != Stand.SEATED || stageUp || stageLeaves || typing) return
+        needed.set(area)
+        raiseStage()
+        report()
+    }
+
+    /** Nothing moved: the app below gets its touches back. */
+    private val cool = Runnable {
+        if (stand == Stand.SEATED) clearStage()
+    }
+
+    /** Get the stage on the screen, still empty, and then the glass onto it. */
+    private fun raiseStage() {
+        // It comes back here when it is gone.
+        if (stageLeaves) return
+        if (stageUp) {
+            if (stagePlace.contains(needed)) enterStage() else clearStage()
+            return
+        }
+        placeStage(needed)
+        stage.frozen = false
+        stageWindow?.seen(true)
+        val mine = ++orders
+        var tries = 0
+        fun look() {
+            if (mine != orders) return
+            if (!stage.isAt(stagePlace) && tries++ < MOST_TRIES) {
+                stage.postOnAnimation(::look)
+                return
+            }
+            afterFrame(stage, { mine == orders }) {
+                stageUp = true
+                raiseStage()
+            }
+        }
+        look()
+    }
+
+    private fun enterStage() {
+        if (stand != Stand.TO_STAGE) return
+        handOver(seat, stage, early = true) {
+            stand = Stand.MOVING
+            if (stagePlace.contains(needed)) glass.invalidate() else changeStage()
+        }
     }
 
     /**
@@ -573,12 +642,11 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 return
             }
             stand = Stand.TO_SEAT
-            stage.frozen = true
-            seat.take()
-            afterFrame(seat) {
-                clearStage { glass.seated() }
+            handOver(stage, seat, early = false) {
                 stand = Stand.SEATED
                 changing = false
+                clearStage()
+                glass.seated()
                 report()
             }
         }
@@ -589,21 +657,21 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
      * Hide the stage. Android shows it for a frame or two longer, and moved in that time it
      * would show its old picture in the new place.
      */
-    private fun clearStage(then: () -> Unit) {
+    private fun clearStage() {
+        main.removeCallbacks(cool)
         stageWindow?.seen(false)
+        stageUp = false
         stageLeaves = true
-        stageWanted = false
-        val mine = ++leaves
+        val mine = ++orders
         var frames = 0
         fun next() {
-            if (mine != leaves) return
+            if (mine != orders) return
             if (++frames < FRAMES_TO_HIDE) {
                 seat.postOnAnimation(::next)
                 return
             }
             stageLeaves = false
-            if (stageWanted) toStage(Rect(needed)) else then()
-            glass.invalidate()
+            if (stand == Stand.TO_STAGE) raiseStage() else report()
         }
         seat.postOnAnimation(::next)
     }
@@ -618,36 +686,81 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         placeSeat(whole)
         seat.frozen = false
         seat.take()
-        setBlur(null)
         stand = Stand.SEATED
-        clearStage {}
+        clearStage()
         report()
     }
 
-    /** Do something once what [view] draws next is on the screen. */
-    private fun afterFrame(view: View, then: () -> Unit) {
-        val mine = ++turn
-        var done = false
-        val once = Runnable {
-            if (!done) {
-                done = true
-                if (mine == turn) then()
+    /**
+     * The glass goes from one window to the other. Android shows both changes in one picture,
+     * so not even clear glass is seen twice or not at all. [early]: go on as soon as that
+     * picture is on its way.
+     */
+    private fun handOver(from: Holder, to: Holder, early: Boolean, then: () -> Unit) {
+        to.frozen = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val both = SurfaceSyncGroup(TAG)
+            val one = from.rootSurfaceControl
+            val other = to.rootSurfaceControl
+            if (one != null && other != null && both.add(one, null) && both.add(other, null)) {
+                to.take()
+                from.invalidate()
+                val mine = ++turn
+                val mark = SurfaceControl.Transaction()
+                if (!early) whenShown(mark, { mine == turn }, then)
+                both.addTransaction(mark)
+                both.markSyncReady()
+                if (early) then()
+                return
             }
+            both.markSyncReady()
         }
+        // The old picture stays until the new one is there. It is the same, and not clear.
+        from.frozen = true
+        to.take()
+        val mine = ++turn
+        afterFrame(to, { mine == turn }) {
+            from.frozen = false
+            from.invalidate()
+            then()
+        }
+    }
+
+    /** Do something once what [view] draws next is on the screen, if it is still [wanted]. */
+    private fun afterFrame(view: View, wanted: () -> Boolean, then: () -> Unit) {
         val root = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) view.rootSurfaceControl else null
         if (root != null) {
-            // Android says when it has taken this very frame to the screen.
             val mark = SurfaceControl.Transaction()
-            mark.addTransactionCommittedListener({ main.post(it) }) { view.postOnAnimation(once) }
+            whenShown(mark, wanted, then)
             root.applyTransactionOnDraw(mark)
         } else {
+            val once = once(wanted, then)
             view.viewTreeObserver.registerFrameCommitCallback {
                 view.postOnAnimation { view.postOnAnimation(once) }
             }
         }
         view.invalidate()
-        // A frame that never comes must not leave the glass between two windows.
-        main.postDelayed(once, FRAME_LIMIT_MS)
+    }
+
+    /** Android says when it has taken the picture with this [mark] to the screen. */
+    private fun whenShown(mark: SurfaceControl.Transaction, wanted: () -> Boolean, then: () -> Unit) {
+        val once = once(wanted, then)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            mark.addTransactionCommittedListener({ main.post(it) }) { once.run() }
+        }
+    }
+
+    /** A picture that never comes must not leave the glass between two windows. */
+    private fun once(wanted: () -> Boolean, then: () -> Unit): Runnable {
+        var done = false
+        val run = Runnable {
+            if (!done) {
+                done = true
+                if (wanted()) then()
+            }
+        }
+        main.postDelayed(run, FRAME_LIMIT_MS)
+        return run
     }
 
     /** One window's side of it: it holds the glass or nothing, and passes on every finger. */
@@ -655,6 +768,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     private inner class Holder : FrameLayout(ctx) {
         /** Keep the picture that is on the screen, whatever happens to the contents. */
         var frozen = false
+        var pane: Pane? = null
         private val at = IntArray(2)
 
         init {
@@ -666,8 +780,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         fun take() {
-            if (glass.parent === this) return
+            val other = glass.parent as? Holder
+            if (other === this) return
             glass.leaveParent()
+            other?.pane?.frost(Rect(), 0f, 0f)
             addView(glass, LayoutParams(MATCH, MATCH))
         }
 
@@ -679,7 +795,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            viewTreeObserver.addOnPreDrawListener { !frozen }
+            viewTreeObserver.addOnPreDrawListener {
+                if (!frozen && glass.parent === this) glass.prepare(this)
+                !frozen
+            }
         }
 
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -698,27 +817,24 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         seat.postOnAnimation {
             seat.post {
                 if (!showing || !visible || mine != turn) return@post
-                host.covers(Rect(if (stand == Stand.SEATED) seatPlace else stagePlace))
+                val seated = stand == Stand.SEATED && !stageUp && !stageLeaves
+                host.covers(Rect(if (seated) seatPlace else stagePlace))
             }
         }
     }
 
-    private fun canBlur(): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && MesaLook.blur && manager.isCrossWindowBlurEnabled
-
-    private fun setBlur(radius: Float?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val window = seatWindow?.window ?: return
-        if (radius != null) window.setBackgroundDrawable(Edge(radius))
-        window.setBackgroundBlurRadius(if (radius == null) 0 else ctx.dpi(BLUR))
-    }
+    /** Clear glass needs a clean change between the windows, which Android 14 brought. */
+    private fun canBlur(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        MesaLook.blur && manager.isCrossWindowBlurEnabled
 
     /** Draws nothing. Android takes the round corners of the blur from it. */
-    private class Edge(private val radius: Float) : Drawable() {
+    private class Edge : Drawable() {
+        var round = 0f
+
         override fun draw(canvas: Canvas) = Unit
         override fun setAlpha(alpha: Int) = Unit
         override fun setColorFilter(filter: ColorFilter?) = Unit
-        override fun getOutline(outline: Outline) = outline.setRoundRect(bounds, radius)
+        override fun getOutline(outline: Outline) = outline.setRoundRect(bounds, round)
 
         @Deprecated("Deprecated in Java")
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
@@ -736,8 +852,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         // Shares from 0 to 100, so that one spring fits all.
         private val panelShare = Spring(FADE, 1f)
         private val there = Spring(FADE, 1f)
-        private val clear = Spring(FADE, 1f)
-        private val all = sides + listOf(corner, panelShare, there, clear)
+        private val all = sides + listOf(corner, panelShare, there)
 
         /** Where the contents of each stand while one folds into the other. */
         private val pillSpot = RectF()
@@ -753,6 +868,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         private val at = IntArray(2)
         private val spot = PointF()
         private val box = RectF()
+        private val patch = Rect()
+        private var blurred = false
         private val shape = Path()
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -779,14 +896,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             frosted = palette.glassOverBlur
             line.color = palette.line
             line.strokeWidth = ctx.dp(1f)
-            if (clear.goal > 0f && !canBlur()) {
-                clear.goal = 0f
-                setBlur(null)
-            }
             invalidate()
         }
-
-        fun thicken() = clear.jump(0f)
 
         fun isStill() = !moving && pull == Pull.NONE
 
@@ -886,7 +997,6 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         /** Be at [place] without a movement. */
         fun sit(place: RectF) {
             set(place)
-            clear.jump(0f)
             if (open) panelSpot.set(place) else pillSpot.set(place)
             showOne()
             requestLayout()
@@ -934,7 +1044,6 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 set(place)
                 corner.jump(corner.goal)
             }
-            clear.goal = 0f
             // Beyond the screen there is nothing to see, and Mesa must not take it for screen.
             toStage(room(place).apply { intersect(screen) })
             start()
@@ -980,18 +1089,33 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             }
             arriving = false
             if (all.any { !it.resting }) postInvalidateOnAnimation()
-            if (!canBlur()) return
-            setBlur(corner.at)
-            clear.goal = 100f
-            postInvalidateOnAnimation()
         }
+
+        /** Everything for the next picture in [holder]. The blur has to know before it is drawn. */
+        fun prepare(holder: Holder) {
+            step()
+            now(box)
+            getLocationOnScreen(at)
+            if (typing) {
+                // The window is moving with everything in it.
+                at[0] = box.left.toInt()
+                at[1] = box.top.toInt()
+            }
+            box.offset(-at[0].toFloat(), -at[1].toFloat())
+            box.round(patch)
+            val had = blurred
+            blurred = holder.pane?.frost(patch, roundNow(), there.at / 100f) == true
+            if (had != blurred) invalidate()
+        }
+
+        private fun roundNow() = min(corner.at, min(box.width(), box.height()) / 2f)
 
         private fun step() {
             val time = SystemClock.uptimeMillis()
             val seconds = if (last == 0L) 0.008f else (time - last) / LabPace.by
             last = time
             // While the windows change over, the glass is a still picture.
-            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE || changing || stageLeaves) {
+            if (stand == Stand.TO_SEAT || stand == Stand.TO_STAGE || changing) {
                 last = 0L
                 return
             }
@@ -1062,20 +1186,13 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         override fun dispatchDraw(canvas: Canvas) {
-            step()
             now(box)
-            getLocationOnScreen(at)
-            if (typing) {
-                // The window is moving with everything in it.
-                at[0] = box.left.toInt()
-                at[1] = box.top.toInt()
-            }
             val share = panelShare.at / 100f
             alpha = (there.at / 100f).coerceIn(0f, 1f)
             canvas.save()
             canvas.translate(-at[0].toFloat(), -at[1].toFloat())
-            val round = min(corner.at, min(box.width(), box.height()) / 2f)
-            fill.color = blend(solid, frosted, clear.at / 100f)
+            val round = roundNow()
+            fill.color = if (blurred) frosted else solid
             canvas.drawRoundRect(box, round, round, fill)
             canvas.save()
             shape.rewind()
@@ -1106,22 +1223,16 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             canvas.restore()
         }
 
-        private fun blend(a: Int, b: Int, part: Float): Int {
-            fun one(shift: Int): Int {
-                val x = a ushr shift and 0xFF
-                val y = b ushr shift and 0xFF
-                return (x + (y - x) * part).roundToInt().coerceIn(0, 255) shl shift
-            }
-            return one(24) or one(16) or one(8) or one(0)
-        }
-
         // ---- fingers ----
 
         /** One touch, from whichever window it came. */
         fun finger(event: MotionEvent) {
             host.touched()
             val action = event.actionMasked
-            if (action == MotionEvent.ACTION_DOWN) touching = true
+            if (action == MotionEvent.ACTION_DOWN) {
+                touching = true
+                warmStage(reach())
+            }
             val before = pull
             val dragged = before != Pull.NONE || follow(event)
             if (dragged && before != Pull.NONE) follow(event)
@@ -1137,8 +1248,16 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             moved.recycle()
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 touching = false
+                if (stand == Stand.SEATED) main.postDelayed(cool, COOL_MS)
                 if (moving) postInvalidateOnAnimation()
             }
+        }
+
+        /** Where this finger may take the glass. */
+        private fun reach(): Rect {
+            val area = Rect(screen)
+            if (open) area.top = (min(goal().top, pillSpot.top) - ctx.dp(60f)).toInt().coerceAtLeast(screen.top)
+            return area
         }
 
         /** Whether the finger moves the glass. */
@@ -1177,7 +1296,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         private fun meant(dx: Float, dy: Float): Pull {
             val how = if (open) Pull.PANEL else Pull.PILL
             if (open && (abs(dy) <= abs(dx) || panel.scrollsAt(downY - panelTop(), dy))) return Pull.NONE
-            grab(how)
+            grab()
             return how
         }
 
@@ -1189,15 +1308,12 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         /** The finger may go anywhere: the stage takes the room for it. */
-        private fun grab(how: Pull) {
+        private fun grab() {
             if (typing) stopTyping()
             folding = false
             pill.shape.lent = false
             panel.shape.lent = false
-            clear.goal = 0f
-            val area = Rect(screen)
-            if (how == Pull.PANEL) area.top = (from.top - ctx.dp(60f)).toInt().coerceAtLeast(screen.top)
-            toStage(area)
+            toStage(reach())
             start()
         }
 
@@ -1292,6 +1408,9 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         /** Frames to wait for Android to put the empty seat into its place. */
         const val MOST_TRIES = 12
         const val FRAME_LIMIT_MS = 200L
+
+        /** How long the stage waits for something to move after a touch. */
+        const val COOL_MS = 300L
 
         /** Frames until a window that was told to hide is surely gone. */
         const val FRAMES_TO_HIDE = 3
