@@ -25,4 +25,6 @@ pub enum Overlay {
     UiDraft,
     Steps,
     Assistant,
+    /// A live block over the whole screen.
+    Live,
 }

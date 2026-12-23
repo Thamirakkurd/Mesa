@@ -27,6 +27,18 @@ impl AppModel {
         }
     }
 
+    /// Something from another app belongs in the text box. What was written there stays.
+    pub fn add_to_draft(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        if !self.draft.trim().is_empty() {
+            self.draft.push('\n');
+        }
+        self.draft.push_str(text);
+    }
+
     /// Clear the composer draft. Called only by the explicit
     /// submit/queue/steer handlers after the daemon body is sent — never
     /// from `apply_finished` or `apply_snapshot`, so text typed mid-stream

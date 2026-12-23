@@ -23,6 +23,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebViewRenderProcess
+import android.webkit.WebViewRenderProcessClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -39,6 +41,7 @@ import androidx.webkit.WebViewAssetLoader
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.util.concurrent.Executors
 
@@ -55,8 +58,16 @@ class MainActivity : ComponentActivity() {
     private lateinit var pickFile: ActivityResultLauncher<Array<String>>
     private lateinit var saveBackup: ActivityResultLauncher<String>
     private lateinit var saveMarkdown: ActivityResultLauncher<String>
+    private lateinit var saveHtml: ActivityResultLauncher<String>
     private var pendingExportPath: String? = null
     private var pendingPickId: String? = null
+
+    /** What another app shared, until the engine can take it. */
+    private var shared: SharedIn? = null
+    private var attached = false
+
+    /** How often in a row the page did not answer while a live block ran in it. */
+    private var silent = 0
     // Monotonic per-pick suffix: two files picked in the same request (and
     // same millisecond) must never stage onto the same name.
     private val pickSeq = java.util.concurrent.atomic.AtomicLong(0)
@@ -76,6 +87,8 @@ class MainActivity : ComponentActivity() {
         // would be delivered to nobody.
         pendingPickId = savedInstanceState?.getString(KEY_PENDING_PICK_ID)
         pendingExportPath = savedInstanceState?.getString(KEY_PENDING_EXPORT_PATH)
+        // A rebuilt activity still has the intent that it was first opened with.
+        if (savedInstanceState == null) shared = SharedIn.from(this, intent)
         // Pin to portrait regardless of the system auto-rotate setting
         // (manifest also locks both activities): Pilot app-switches can
         // never rotate Mesa itself.
@@ -102,15 +115,11 @@ class MainActivity : ComponentActivity() {
             }
         saveMarkdown =
             registerForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) {
-                uri ->
-                val source = pendingExportPath
-                pendingExportPath = null
-                if (uri != null && source != null) {
-                    IO_EXECUTOR.execute {
-                        copyOutBackup(source, uri, "Export saved", "Could not save export")
-                    }
-                }
+                saveExport(it)
             }
+        saveHtml = registerForActivityResult(ActivityResultContracts.CreateDocument("text/html")) {
+            saveExport(it)
+        }
         // One fresh consent Intent per capture session: Android 14+ rejects a
         // reused Intent, so it is requested here and never cached.
         assistantAudioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -524,6 +533,8 @@ class MainActivity : ComponentActivity() {
                 // text/markdown document type; `.tar.gz` backups keep gzip.
                 if (source.endsWith(".md", ignoreCase = true)) {
                     saveMarkdown.launch(safeName(File(source).name))
+                } else if (source.endsWith(".html", ignoreCase = true)) {
+                    saveHtml.launch(safeName(File(source).name))
                 } else {
                     saveBackup.launch(safeName(File(source).name))
                 }
@@ -590,10 +601,11 @@ class MainActivity : ComponentActivity() {
                 val mime = contentResolver.getType(uri) ?: "application/octet-stream"
                 MesaNative.nativeOnFilePicked(requestId, dest.absolutePath, name, mime)
             }
-        } catch (err: IOException) {
+        } catch (err: Exception) {
+            // The file comes from another app, which may refuse it or fail in any way.
             dest.delete()
             Log.w(TAG, "pick failed: ${err.javaClass.simpleName}")
-            MesaNative.nativeReportHostNotice(scope, false, "Could not read picked file")
+            MesaNative.nativeReportHostNotice(scope, false, "Could not read this file")
         }
     }
 
@@ -650,6 +662,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Write the waiting export to the place that the user chose, or forget it. */
+    private fun saveExport(uri: Uri?) {
+        val source = pendingExportPath
+        pendingExportPath = null
+        if (uri == null || source == null) return
+        IO_EXECUTOR.execute { copyOutBackup(source, uri, "Export saved", "Could not save export") }
+    }
+
     private fun safeName(raw: String): String =
         raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120).ifEmpty { "picked" }
 
@@ -693,7 +713,19 @@ class MainActivity : ComponentActivity() {
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest,
-            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+            ): WebResourceResponse? {
+                val url = request.url
+                val own = url.host == ASSET_HOST
+                if (own || (url.scheme != "http" && url.scheme != "https")) {
+                    return assetLoader.shouldInterceptRequest(url)
+                }
+                // The page is all in the app. A live block in an answer must not load or send
+                // anything; its own rules say so too.
+                Log.w(TAG, "request blocked: ${url.host}")
+                return WebResourceResponse(
+                    "text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)),
+                )
+            }
 
             /**
              * Asset links stay in this WebView. Only https, mailto and a
@@ -705,6 +737,8 @@ class MainActivity : ComponentActivity() {
                 request: WebResourceRequest,
             ): Boolean {
                 val url = request.url
+                // A frame with a live block stays what it is: an address could carry words out.
+                if (!request.isForMainFrame) return true
                 if (url.host == ASSET_HOST) return false
                 val launch = when (url.scheme) {
                     "https" -> Intent(Intent.ACTION_VIEW, url)
@@ -757,6 +791,24 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         }
+        view.setWebViewRenderProcessClient(mainExecutor, object : WebViewRenderProcessClient() {
+            override fun onRenderProcessResponsive(view: WebView, renderer: WebViewRenderProcess?) {
+                silent = 0
+            }
+
+            /**
+             * Called every few seconds while the page does not answer. A live block can hold
+             * an endless loop, and it stops all of Mesa's page. The page then starts anew, and
+             * mesa-live.js does not run that block again by itself.
+             */
+            override fun onRenderProcessUnresponsive(view: WebView, renderer: WebViewRenderProcess?) {
+                silent += 1
+                if (silent < SILENT_TIMES || HapticBridge.liveBlocks == 0) return
+                silent = 0
+                Log.w(TAG, "a live block stopped the page")
+                renderer?.terminate()
+            }
+        })
         webView = view
         root.addView(view, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         view.loadUrl(APP_URL)
@@ -800,12 +852,24 @@ class MainActivity : ComponentActivity() {
         // Idempotent when the marker matches; re-sends the launcher if the
         // daemon restarted while the service kept running.
         RootfsInstaller.installAsync(applicationContext)
+        attached = true
+        deliverShared()
+    }
+
+    /** Hand over what was shared, once the engine knows this page. */
+    private fun deliverShared() {
+        if (!attached) return
+        val waiting = shared ?: return
+        shared = null
+        waiting.deliver { id, uri -> IO_EXECUTOR.execute { stagePicked(id, uri) } }
     }
 
     private fun recover(dead: WebView) {
         portBridge.disconnect()
         backCallback.isEnabled = false
         connectedView = null
+        attached = false
+        HapticBridge.liveBlocks = 0
         root.removeView(dead)
         dead.destroy()
         webView = null
@@ -816,6 +880,10 @@ class MainActivity : ComponentActivity() {
         // An incoming deep link must not reload the WebView or reset client_epoch.
         super.onNewIntent(intent)
         setIntent(intent)
+        SharedIn.from(this, intent)?.let {
+            shared = it
+            deliverShared()
+        }
     }
 
     /** Open the assistant sheet as soon as the page can. A cold start takes a moment. */
@@ -951,6 +1019,7 @@ class MainActivity : ComponentActivity() {
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_ORIGIN = "https://appassets.androidplatform.net/"
         private const val BACK_WATCHDOG_MS = 400L
+        private const val SILENT_TIMES = 2
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
         /** Launched from the Quick Settings tile: open straight into the assistant. */

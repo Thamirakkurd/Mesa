@@ -1476,7 +1476,15 @@ fn queue_and_attachment_frames_round_trip() {
             kind: "image".to_owned(),
             size_bytes: 1024,
             thumbnail: "AAAA".to_owned(),
+            detail: "news.example".to_owned(),
         }],
+    });
+    roundtrip_daemon(DaemonBody::Shared {
+        text: "A link".to_owned(),
+    });
+    roundtrip_client(ClientBody::SaveLive {
+        title: "Start button".to_owned(),
+        code: "<button>Go</button>".to_owned(),
     });
 }
 

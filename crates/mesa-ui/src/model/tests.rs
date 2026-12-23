@@ -23,6 +23,7 @@ fn summary(id: &str) -> AttachmentSummary {
         kind: "image".to_owned(),
         size_bytes: 10,
         thumbnail: String::new(),
+        detail: String::new(),
     }
 }
 

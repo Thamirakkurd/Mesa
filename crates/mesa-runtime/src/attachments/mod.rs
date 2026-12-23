@@ -13,6 +13,8 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, ExtendedColorType, ImageFormat};
 use serde::{Deserialize, Serialize};
 
+pub mod page;
+pub mod text;
 pub mod video;
 
 pub use video::{
@@ -42,6 +44,9 @@ pub struct StagedAttachment {
     /// Base64 JPEG (at most 320px wide); empty when no thumbnail was possible.
     pub thumbnail: String,
     pub kind: AttachmentKind,
+    /// What else the user should see of it, such as the site of a page.
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// Coarse media class used to choose a preview and a provider payload shape.
@@ -51,6 +56,8 @@ pub enum AttachmentKind {
     Video,
     File,
     Screenshot,
+    /// A web page that was shared: its words, or only its address.
+    Page,
 }
 
 impl AttachmentKind {
@@ -61,6 +68,7 @@ impl AttachmentKind {
             Self::Video => "video",
             Self::File => "file",
             Self::Screenshot => "screenshot",
+            Self::Page => "page",
         }
     }
 }
@@ -307,6 +315,7 @@ fn store_attachment(
         local_path: destination.to_string_lossy().into_owned(),
         thumbnail,
         kind,
+        detail: String::new(),
     })
 }
 

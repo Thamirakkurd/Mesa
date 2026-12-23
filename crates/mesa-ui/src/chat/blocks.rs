@@ -4,17 +4,34 @@
 //! each tick so an unclosed ``` fence appears immediately as styled code.
 //! Model-emitted HTML is escaped; only wrapper markup from this module is raw.
 
+use mesa_proto::live_title;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::ui::files::code_view::{tok_class, tokenize, TokKind};
 
-/// Wrap a fenced block with a language label and a one-tap copy button.
+/// Wrap a fenced block with a language label and a one-tap copy button. What a browser can
+/// show also gets a button that runs it (`mesa-live.js`).
 fn code_head(lang: &str) -> String {
+    let run = if matches!(lang.to_ascii_lowercase().as_str(), "html" | "svg") {
+        "<button class=\"code-run\" type=\"button\">Show it</button>"
+    } else {
+        ""
+    };
     format!(
         "<div class=\"code-block\"><div class=\"code-head\">\
-         <span class=\"code-lang\">{}</span>\
+         <span class=\"code-lang\">{}</span>{run}\
          <button class=\"code-copy\" type=\"button\">Copy</button></div>",
         escape_html(lang)
+    )
+}
+
+/// A finished live block. `mesa-live.js` puts the card there and runs the code.
+fn live_block_html(title: &str, body: &str) -> String {
+    format!(
+        "<div class=\"live-block\" data-title=\"{}\">\
+         <pre class=\"live-code\"><code>{}</code></pre></div>",
+        escape_html(title),
+        escape_html(body)
     )
 }
 
@@ -96,14 +113,20 @@ fn render_markdown(src: &str) -> String {
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let fence = match &kind {
-                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
+                    CodeBlockKind::Fenced(info) => info,
                     CodeBlockKind::Indented => "",
                 };
                 code = Some((fence.to_owned(), String::new()));
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((fence, body)) = code.take() {
-                    events.push(Event::Html(code_block_html(&fence, &body).into()));
+                    let html = match live_title(&fence) {
+                        Some(title) => live_block_html(title, &body),
+                        None => {
+                            code_block_html(fence.split_whitespace().next().unwrap_or(""), &body)
+                        }
+                    };
+                    events.push(Event::Html(html.into()));
                 }
             }
             Event::Text(text) if code.is_some() => {
@@ -448,6 +471,26 @@ mod tests {
         assert!(html.contains("<span class=\"tok-num\">1</span>"), "{html}");
         assert!(html.contains("<pre><code>"));
         assert!(html.contains("class=\"code-copy\""));
+    }
+
+    #[test]
+    fn a_live_block_keeps_its_title_and_its_code() {
+        let mut doc = StreamingDoc::default();
+        doc.push("```live Start \"button\nx\n\n<b onclick='go()'>1</b>\n");
+        let (info, code) = doc.tail_view().open_fence.expect("still open");
+        assert_eq!(info, "live Start \"button");
+        assert_eq!(code, "x\n\n<b onclick='go()'>1</b>\n");
+        doc.push("```\n");
+        let html = &doc.completed[0].html;
+        assert!(html.contains("class=\"live-block\" data-title=\"Start &quot;button\""));
+        assert!(html.contains("<code>x\n\n&lt;b onclick=&#39;go()&#39;&gt;1&lt;/b&gt;\n</code>"));
+        assert!(!html.contains("code-copy"));
+    }
+
+    #[test]
+    fn only_what_a_browser_shows_can_be_run() {
+        assert!(render_markdown("```html\n<b>1</b>\n```").contains("code-run"));
+        assert!(!render_markdown("```rust\nlet x = 1;\n```").contains("code-run"));
     }
 
     #[test]

@@ -30,6 +30,10 @@ extern "C" {
     fn js_blur() -> bool;
     #[wasm_bindgen(js_namespace = mesaScene, js_name = setBlur)]
     fn js_set_blur(on: bool);
+    #[wasm_bindgen(js_namespace = mesaLive, js_name = stage)]
+    fn js_live_stage(id: &str, code: &str);
+    #[wasm_bindgen(js_namespace = mesaLive, js_name = unstage)]
+    fn js_live_unstage();
     #[wasm_bindgen(js_namespace = mesaBridge)]
     fn send(bytes: &[u8]);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = onControl)]
@@ -277,6 +281,16 @@ pub fn select_all_in(id: &str) -> bool {
 /// Install/refresh the chat scroller listener and pin it when appropriate.
 pub fn chat_after_render(id: &str) {
     js_chat_after_render(id);
+}
+
+/// Run a live block in the element `id`, in the place of the one before it.
+pub fn live_stage(id: &str, code: &str) {
+    js_live_stage(id, code);
+}
+
+/// Stop the live block that has the whole screen.
+pub fn live_unstage() {
+    js_live_unstage();
 }
 
 /// Pin a chat scroller and jump it to the newest message.

@@ -1,0 +1,297 @@
+/* ---- live blocks ---- */
+/* What a model builds inside its answer. mesa-live.js puts the card and its frame there. */
+.live-block {
+  margin: 12px -10px 14px;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--s1);
+}
+
+/* It gets the same width in every answer, also beside few words. */
+.said:has(.live-block) {
+  width: 100%;
+}
+
+.live-code {
+  display: none;
+}
+
+.md .shows-code .live-code {
+  display: block;
+  max-height: 420px;
+  padding: 16px 18px;
+}
+
+.shows-code :is(.live-room, .live-note) {
+  display: none;
+}
+
+.live-room {
+  position: relative;
+  height: 72px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.live-room iframe,
+.live-stage iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg);
+  color-scheme: inherit;
+}
+
+/* Something is being drawn. */
+.live-block.writing .live-room::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--p);
+  transform-origin: 0 50%;
+  animation: live-writes 1.5s ease-in-out infinite;
+}
+
+@keyframes live-writes {
+  from {
+    scale: 0 1;
+  }
+  60%,
+  to {
+    scale: 1 1;
+    opacity: 0;
+  }
+}
+
+.live-bar {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 4px 0 16px;
+  color: var(--soft);
+  font: 600 14px/1.25 var(--sans);
+}
+
+.live-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 23px;
+  color: var(--on);
+}
+
+.live-btn:active,
+.live-btn[aria-pressed="true"] {
+  background: var(--s2);
+}
+
+/* There is nothing to open or to save before the last line has come. */
+.live-block.writing .live-btn {
+  visibility: hidden;
+}
+
+.live-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 8px 10px 16px;
+  background: var(--bad-c);
+  color: var(--on-bad-c);
+  font: 500 14px/1.4 var(--sans);
+}
+
+.live-note[hidden] {
+  display: none;
+}
+
+.live-note span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.live-help {
+  flex: none;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 22px;
+  background: var(--on-bad-c);
+  color: var(--bad-c);
+  font: 700 14px/1 var(--sans);
+}
+
+.code-run {
+  min-height: 46px;
+  margin-left: auto;
+  padding: 0 10px;
+  color: var(--p);
+  font: 700 14px/1 var(--sans);
+}
+
+/* ---- the whole screen ---- */
+.live-view {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+  animation: rise 0.42s var(--spring);
+}
+
+.live-stage {
+  position: absolute;
+  top: calc(var(--sat) + 68px);
+  right: 0;
+  bottom: calc(max(var(--sab), var(--ime)) + 92px);
+  left: 0;
+}
+
+.live-stage iframe {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.18s;
+}
+
+.live-stage iframe.runs {
+  opacity: 1;
+}
+
+.live-source {
+  position: absolute;
+  top: calc(var(--sat) + 68px);
+  right: 0;
+  bottom: calc(max(var(--sab), var(--ime)) + 92px);
+  left: 0;
+  margin: 0;
+  padding: 12px 20px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  font: 400 13px/1.6 var(--mono);
+  user-select: text;
+}
+
+.live-title {
+  padding-left: 4px;
+}
+
+.live-ask .round-btn {
+  width: 48px;
+}
+
+.live-dock {
+  position: absolute;
+  right: 14px;
+  bottom: calc(max(var(--sab), var(--ime)) + 10px);
+  left: 14px;
+}
+
+.live-versions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: fit-content;
+  margin: 0 auto 8px;
+  border-radius: 23px;
+  background: var(--s1);
+  font: 600 14px/1 var(--sans);
+}
+
+.live-versions :disabled {
+  opacity: 0.35;
+}
+
+.live-answered {
+  display: block;
+  min-height: 44px;
+  margin: 0 auto 8px;
+  padding: 0 18px;
+  border-radius: 22px;
+  background: var(--pc);
+  color: var(--on-pc);
+  font: 600 14px/1.2 var(--sans);
+}
+
+.live-ask {
+  display: flex;
+  align-items: center;
+  height: 66px;
+  padding: 0 9px 0 24px;
+  border-radius: 33px;
+}
+
+.live-ask input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: 400 17px/1.3 var(--sans);
+}
+
+.live-ask input::placeholder {
+  color: var(--soft);
+}
+
+.round-btn.busy .icon {
+  animation: spin 0.9s linear infinite;
+}
+
+/* ---- a shared page above the text box ---- */
+.att-tile.page {
+  flex: 1 0 100%;
+  height: 68px;
+}
+
+.att-page {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 100%;
+  padding: 0 52px 0 18px;
+}
+
+.att-page-words {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.att-page .att-name {
+  font: 600 15px/1.3 var(--sans);
+}
+
+.att-detail {
+  overflow: hidden;
+  color: var(--soft);
+  font: var(--t-sub);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-tile.page .att-remove {
+  top: 12px;
+  color: var(--soft);
+}
+
+.att-tile.page .att-remove::before {
+  background: none;
+}

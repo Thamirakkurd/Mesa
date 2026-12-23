@@ -369,7 +369,15 @@ fn AttachmentStrip(items: Vec<AttachmentSummary>) -> Element {
         div { class: "attachment-strip",
             for item in items {
                 div { key: "{item.id}", class: "att-tile {item.kind}",
-                    if item.thumbnail.is_empty() {
+                    if item.kind == "page" {
+                        div { class: "att-page",
+                            Icon { name: IconName::Link, size: 22 }
+                            span { class: "att-page-words",
+                                span { class: "att-name", "{item.name}" }
+                                span { class: "att-detail", "{item.detail}" }
+                            }
+                        }
+                    } else if item.thumbnail.is_empty() {
                         div { class: "att-file",
                             Icon { name: IconName::File, size: 22 }
                             span { class: "att-ext", "{file_type(&item.name)}" }
@@ -823,6 +831,24 @@ fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     drop(state);
     autosize_composer();
     bridge::scroll_chat_to_bottom(SCROLLER_ID);
+}
+
+/// Send `words` to the open chat as they are. What is being written stays where it is.
+/// `false`: there is no model yet, and the picker is open now.
+pub(crate) fn send_words(app: Signal<AppModel>, mut overlay: Signal<Overlay>, words: &str) -> bool {
+    let Some(fields) = turn_fields(&app, words, Some(&mut overlay)) else {
+        return false;
+    };
+    bridge::send_body(ClientBody::SendTurn {
+        session_id: fields.session_id,
+        text: fields.text,
+        provider_id: fields.provider_id,
+        model_id: fields.model_id,
+        thinking_level: fields.thinking,
+        attachment_ids: Vec::new(),
+    });
+    bridge::scroll_chat_to_bottom(SCROLLER_ID);
+    true
 }
 
 /// Queue the draft behind the active turn so the visible queue is reachable.

@@ -412,6 +412,7 @@ impl Session {
                 kind: row.kind.as_str().to_owned(),
                 size_bytes: row.size_bytes,
                 thumbnail: row.thumbnail.clone(),
+                detail: row.detail.clone(),
             })
             .collect();
         self.emit(DaemonBody::AttachmentsUpdated { items }).await;
@@ -451,6 +452,7 @@ mod tests {
             local_path: String::new(),
             thumbnail: String::new(),
             kind: AttachmentKind::File,
+            detail: String::new(),
         }
     }
 

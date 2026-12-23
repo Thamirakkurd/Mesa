@@ -89,6 +89,9 @@ impl Session {
                 };
                 self.emit_assistant_status().await;
             }
+            action if action.starts_with("share\t") => {
+                self.on_shared(&action["share\t".len()..]).await;
+            }
             action if action.starts_with("lens\t") => {
                 self.on_lens_action(&action["lens\t".len()..]).await;
             }

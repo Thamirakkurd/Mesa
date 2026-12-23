@@ -59,10 +59,12 @@ pub enum IconName {
     Chip,
     Drop,
     Drive,
+    Link,
 }
 
 const CHART: &str = r#"<path d="M5 20v-8M12 20V4M19 20v-5"/>"#;
 const CHIP: &str = r#"<rect x="7" y="7" width="10" height="10" rx="2.5"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/>"#;
+const LINK: &str = r#"<path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/>"#;
 const DRIVE: &str = r#"<rect x="3.500" y="13" width="17" height="7" rx="2.5"/><path d="M4.500 13l2.300-7.300A2.500 2.500 0 0 1 9.200 4h5.600a2.500 2.500 0 0 1 2.400 1.700L19.500 13M16.500 16.500h.01"/>"#;
 const DROP: &str = r#"<path d="M12 3.5c3.600 4 6 7 6 10a6 6 0 0 1-12 0c0-3 2.400-6 6-10z"/><path d="M12 16.500a3 3 0 0 0 3-3"/>"#;
 const SVG_ATTRS: &str = r#"xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false""#;
@@ -162,12 +164,14 @@ impl IconName {
             IconName::Chip => CHIP,
             IconName::Drop => DROP,
             IconName::Drive => DRIVE,
+            IconName::Link => LINK,
         }
     }
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 41] = [
+    const ALL: [IconName; 42] = [
+        IconName::Link,
         IconName::Chart,
         IconName::Chip,
         IconName::Drop,

@@ -4,7 +4,9 @@ Mesa is an Android app that brings AI chat, an assistant and a real Linux termin
 on one phone.
 
 - **Chat** with models that run on the phone itself, with your own API keys, or with the
-  Claude Code and Antigravity command-line tools.
+  Claude Code and Antigravity command-line tools. An answer can hold something live: a button
+  to press, a chart, a small tool. Other apps can share pictures, files, links and text into
+  a new chat.
 - **Assistant** that listens, talks, sees the screen and can work in other apps, when you
   allow it. As your phone's digital assistant, it opens with the power button and can
   translate, mark, summarise and explain what is on the screen.

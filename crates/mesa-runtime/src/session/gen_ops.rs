@@ -8,13 +8,14 @@ use mesa_core::{new_id, now_ms, Billing, MessageFinal, UsageEvent};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
     MessageStatus, MessageUsage, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta,
-    ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
+    ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult, LIVE_HINT,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{LiveGen, OpenCli, PendingStreamChunk, Session};
+use crate::attachments;
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
 use crate::generation::{
@@ -26,6 +27,9 @@ use crate::provider::{
     compact_history, normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ParsedToolCall,
     ToolResultData, ToolSet, ToolWorkspace,
 };
+
+/// Messages of which the attached words are kept. Older ones are left with their file names.
+const KEPT_WORDS: usize = 24;
 
 /// Identity and cancellation handle returned when inserting a live turn.
 pub(super) struct LiveGenHandle {
@@ -111,6 +115,10 @@ impl Session {
         let workspace_turn = self.workspace_turn_context().await;
         let mut tool_set = None;
         let mut tool_workspace = None;
+        // Models on the phone are slower with every word before the question.
+        if !crate::provider::is_local_provider(&provider_id) {
+            turns.insert(0, ChatTurn::new(MessageRole::System, LIVE_HINT.to_owned()));
+        }
         if let Some(turn_context) = &workspace_turn {
             turns.insert(
                 0,
@@ -251,7 +259,7 @@ impl Session {
     /// The user bubble carries the sent attachments' names as inert chips;
     /// the pending set is copied (not taken) because the harness/API paths
     /// still own consuming the staged files for this turn.
-    async fn insert_turns(&self, session_id: &str, text: &str) -> String {
+    async fn insert_turns(&mut self, session_id: &str, text: &str) -> String {
         let at_ms = now_ms();
         let user = ChatMessage {
             id: new_id("msg"),
@@ -300,11 +308,40 @@ impl Session {
             usage_cost_micro_usd: 0,
             usage_billing: String::new(),
         };
+        self.keep_words(&user.id);
         self.conv(ConvCmd::InsertMessage(user.clone()));
         self.conv(ConvCmd::InsertMessage(assistant.clone()));
         self.emit(DaemonBody::MessageCreated(user)).await;
         self.emit(DaemonBody::MessageCreated(assistant)).await;
         assistant_id
+    }
+
+    /// Keep the words of the text files that go with the message `id`. The chat shows only
+    /// their names, and a later question can be about them too.
+    fn keep_words(&mut self, id: &str) {
+        let files = self.pending_turn_attachments.iter();
+        let words: Vec<String> = files.filter_map(attachments::text::words_of).collect();
+        if words.is_empty() {
+            return;
+        }
+        if self.attached_words.len() >= KEPT_WORDS {
+            self.attached_words.remove(0);
+        }
+        self.attached_words
+            .push((id.to_owned(), words.join("\n\n")));
+    }
+
+    /// `message` as a service gets it: with the words of its files.
+    fn with_words(&self, mut message: ChatMessage, most: usize) -> ChatMessage {
+        let kept = self.attached_words.iter().find(|(id, _)| *id == message.id);
+        if let Some((_, words)) = kept {
+            let cut = words
+                .char_indices()
+                .nth(most)
+                .map_or(words.len(), |(at, _)| at);
+            message.content = format!("{}\n\n{}", message.content.trim_end(), &words[..cut]);
+        }
+        message
     }
 
     /// Build the prompt plus the non-secret provider metadata for one turn.
@@ -315,9 +352,13 @@ impl Session {
         assistant_id: &str,
     ) -> (Vec<ChatTurn>, String, String) {
         let ctx = self.load_generation_context(session_id, provider_id).await;
+        // A model on the phone can hold only a few pages.
+        let on_phone = crate::provider::is_local_provider(provider_id);
+        let most = if on_phone { 8_000 } else { 200_000 };
         let turns = ctx
             .history
             .into_iter()
+            .map(|m| self.with_words(m, most))
             .filter(|m| {
                 m.id != assistant_id && (!m.content.trim().is_empty() || !m.tool_trace.is_empty())
             })

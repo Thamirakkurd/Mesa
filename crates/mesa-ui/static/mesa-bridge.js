@@ -247,6 +247,8 @@
   }
 
   window.addEventListener('message', function (event) {
+    // Android itself has no window. A frame in an answer must never pass for it.
+    if (event.source && event.source !== window) return;
     if (event.data === 'mesa-port' && event.ports && event.ports[0]) {
       bindPort(event.ports[0]);
     }
@@ -935,7 +937,7 @@
   // While the keyboard slides, only the panels that ride on it move, and an answer that is
   // read at its end moves with them. The page is laid out once, when the keyboard has
   // arrived: laying it out on every frame made it stutter.
-  var RIDERS = '.dock, .sheet';
+  var RIDERS = '.dock, .sheet, .live-dock';
   var riding = [];
   var slide = null;
 

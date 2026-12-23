@@ -188,7 +188,7 @@ impl Session {
     // time so Send can never race a detached prep task.)
 
     /// Attachments for a project are excluded from guest commits via `.mesa/`.
-    async fn attachment_dir_for_active_project(&self) -> std::path::PathBuf {
+    pub(super) async fn attachment_dir_for_active_project(&self) -> std::path::PathBuf {
         let data_dir = self.shared.data_dir().to_path_buf();
         let project_dir = self
             .active_project_dir()

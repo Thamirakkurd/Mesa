@@ -769,6 +769,11 @@ pub enum ClientBody {
     },
     /// Open Android's page where the user chooses the phone's digital assistant.
     ChooseDefaultAssistant,
+    /// Keep a live block as an `.html` file: in the project, or where the user chooses.
+    SaveLive {
+        title: String,
+        code: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -1003,6 +1008,11 @@ pub enum DaemonBody {
     },
     ResourceStatus(ResourceStatus),
     StorageReport(StorageReport),
+    /// Another app shared something with Mesa. A new chat is open, and `text` belongs in its
+    /// text box. Files come as attachments.
+    Shared {
+        text: String,
+    },
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`
