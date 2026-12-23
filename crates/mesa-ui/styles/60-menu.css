@@ -685,3 +685,9 @@
   max-height: 50vh;
   overflow: auto;
 }
+
+.pill-row + .menu-note,
+.row + .menu-note,
+.btn-row + .menu-note {
+  margin-top: 14px;
+}

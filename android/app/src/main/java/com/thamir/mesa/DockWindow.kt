@@ -28,6 +28,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import com.thamir.mesa.driver.ScreenState
 import android.widget.FrameLayout
 import kotlin.math.abs
 import kotlin.math.max
@@ -65,7 +66,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     private val glass = Glass()
     private val seat = Holder()
     private val stage = Holder()
-    private var dialog: Dialog? = null
+    private var seatWindow: Pane? = null
+    private var stageWindow: Pane? = null
     private var stand = Stand.SEATED
 
     /** Counts the changes between the windows: what an older one still had to do is void. */
@@ -91,13 +93,16 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     /** Kept free at the bottom: the bar of Mesa's own page. */
     var lift = 0f
 
+    /** The upper edge of an open keyboard, or 0. Nobody can type under the glass. */
+    var keyboard = 0
+
     /** Small and out of the way while Mesa presses something under it. */
     private var tucked: RectF? = null
     var open = false
         private set
 
     val showing: Boolean
-        get() = dialog != null && !leaving
+        get() = seatWindow != null && !leaving
 
     init {
         val saved = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -109,7 +114,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
     /** Put it on the screen. False: Android does not allow it. */
     fun show(): Boolean {
-        if (dialog != null) {
+        if (seatWindow != null) {
             if (leaving) {
                 leaving = false
                 glass.stay()
@@ -121,37 +126,20 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val place = RectF()
         pillPlace(place)
         place.roundOut(seatPlace)
-        val made = object : Dialog(ctx, R.style.Theme_Mesa_Dock) {
-            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                if (event.actionMasked != MotionEvent.ACTION_OUTSIDE) return super.dispatchTouchEvent(event)
-                if (open && stand == Stand.SEATED) host.makeSmall()
-                return true
-            }
-        }
-        val window = made.window ?: return false
-        window.addFlags(FLAGS or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) window.setDecorFitsSystemWindows(false)
-        window.setBackgroundDrawable(Edge(0f))
-        made.setCanceledOnTouchOutside(false)
-        made.setCancelable(false)
-        seat.leaveParent()
-        made.setContentView(seat, ViewGroup.LayoutParams(MATCH, MATCH))
-        window.attributes = window.attributes.also { put(it, seatPlace) }
-        stage.leaveParent()
-        stage.visibility = View.GONE
+        stagePlace.set(seatPlace)
+        val first = Pane(seat, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, seatPlace)
+        val second = Pane(stage, 0, stagePlace)
         try {
-            made.show()
-            manager.addView(stage, WindowManager.LayoutParams().also {
-                it.flags = FLAGS
-                put(it, seatPlace)
-            })
+            first.show()
+            second.show()
+            second.seen(false)
         } catch (err: RuntimeException) {
             Log.w(TAG, "assistant refused: ${err.javaClass.simpleName}")
-            if (made.isShowing) made.dismiss()
+            first.dismiss()
             return false
         }
-        dialog = made
+        seatWindow = first
+        stageWindow = second
         visible = true
         seat.frozen = false
         stage.frozen = false
@@ -160,6 +148,43 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         look()
         glass.arrive()
         return true
+    }
+
+    /**
+     * One window. Its name is how [com.thamir.mesa.driver.ScreenState] tells Mesa's own glass
+     * from the app that Mesa works in.
+     */
+    private inner class Pane(holder: Holder, flags: Int, place: Rect) : Dialog(ctx, R.style.Theme_Mesa_Dock) {
+        init {
+            setTitle(ScreenState.OWN_GLASS)
+            setCanceledOnTouchOutside(false)
+            setCancelable(false)
+            window?.apply {
+                addFlags(FLAGS or flags)
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setDecorFitsSystemWindows(false)
+                setBackgroundDrawable(Edge(0f))
+            }
+            holder.leaveParent()
+            setContentView(holder, ViewGroup.LayoutParams(MATCH, MATCH))
+            put(place)
+        }
+
+        fun put(place: Rect) {
+            val attributes = window?.attributes ?: return
+            put(attributes, place)
+            window?.attributes = attributes
+        }
+
+        fun seen(yes: Boolean) {
+            window?.decorView?.visibility = if (yes) View.VISIBLE else View.GONE
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked != MotionEvent.ACTION_OUTSIDE) return super.dispatchTouchEvent(event)
+            if (open && stand == Stand.SEATED) host.makeSmall()
+            return true
+        }
     }
 
     fun hide() {
@@ -176,24 +201,22 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         leaving = false
         open = false
         tucked = null
+        keyboard = 0
         main.removeCallbacks(untuck)
         glass.leaveParent()
-        try {
-            manager.removeViewImmediate(stage)
-            dialog?.dismiss()
-        } catch (err: RuntimeException) {
-            Log.w(TAG, "assistant already gone: ${err.javaClass.simpleName}")
-        }
-        dialog = null
+        attempt { stageWindow?.dismiss() }
+        attempt { seatWindow?.dismiss() }
+        stageWindow = null
+        seatWindow = null
         stand = Stand.SEATED
     }
 
     /** Mesa's own page shows the assistant itself. */
     fun setVisible(show: Boolean) {
-        if (dialog == null || visible == show) return
+        if (seatWindow == null || visible == show) return
         visible = show
         if (!show) sitAtOnce(glass.goal())
-        dialog?.window?.decorView?.visibility = if (show) View.VISIBLE else View.GONE
+        seatWindow?.seen(show)
         report()
     }
 
@@ -275,7 +298,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val rest = ctx.dp(68f)
         val lowest = screen.bottom - bars.bottom - ctx.dp(8f)
         val highest = bars.top + ctx.dp(8f)
-        var bottom = screen.bottom - bars.bottom - ctx.dp(max(above, lift))
+        var bottom = min(floor(), screen.bottom - bars.bottom - ctx.dp(max(above, lift)))
         bottom = bottom.coerceIn(highest + rest, max(highest + rest, lowest))
         // In the upper half it grows down, so that its button stays where it is.
         down = bottom < (screen.top + screen.bottom) / 2f
@@ -291,10 +314,14 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val width = min(room, ctx.dp(WIDEST))
         val height = panel.heightIn(width.toInt(), (screen.height() * TALLEST).toInt())
         val middle = bars.left + margin + room / 2f
-        val bottom = screen.bottom - bars.bottom - max(margin, ctx.dp(lift))
+        val bottom = min(floor(), screen.bottom - bars.bottom - max(margin, ctx.dp(lift)))
         into.set(middle - width / 2f, bottom - height, middle + width / 2f, bottom)
         into.roundOff()
     }
+
+    /** Nothing goes lower than this. */
+    private fun floor(): Float =
+        (if (keyboard > 0) min(keyboard, screen.bottom) else screen.bottom) - ctx.dp(8f)
 
     /** Whole pixels: the seat has no others. */
     private fun RectF.roundOff() = set(
@@ -343,20 +370,15 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     }
 
     private fun placeSeat(place: Rect) {
-        val window = dialog?.window ?: return
         if (place == seatPlace) return
         seatPlace.set(place)
-        attempt { window.attributes = window.attributes.also { put(it, place) } }
+        attempt { seatWindow?.put(place) }
     }
 
     private fun placeStage(place: Rect) {
         if (place == stagePlace) return
         stagePlace.set(place)
-        attempt {
-            val attributes = stage.layoutParams as WindowManager.LayoutParams
-            put(attributes, place)
-            manager.updateViewLayout(stage, attributes)
-        }
+        attempt { stageWindow?.put(place) }
     }
 
     private inline fun attempt(change: () -> Unit) {
@@ -378,7 +400,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 placeStage(area)
                 seat.frozen = true
                 stage.frozen = false
-                stage.visibility = View.VISIBLE
+                stageWindow?.seen(true)
                 stage.take()
                 afterFrame(stage) {
                     // The seat may forget the glass now.
@@ -436,7 +458,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             stage.frozen = true
             seat.take()
             afterFrame(seat) {
-                stage.visibility = View.GONE
+                stageWindow?.seen(false)
                 stand = Stand.SEATED
                 changing = false
                 report()
@@ -456,7 +478,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         placeSeat(whole)
         seat.frozen = false
         seat.take()
-        stage.visibility = View.GONE
+        stageWindow?.seen(false)
         setBlur(null)
         stand = Stand.SEATED
         report()
@@ -542,7 +564,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
 
     private fun setBlur(radius: Float?) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val window = dialog?.window ?: return
+        val window = seatWindow?.window ?: return
         if (radius != null) window.setBackgroundDrawable(Edge(radius))
         window.setBackgroundBlurRadius(if (radius == null) 0 else ctx.dpi(BLUR))
     }
@@ -753,7 +775,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 corner.jump(corner.goal)
             }
             clear.goal = 0f
-            toStage(room(place))
+            // Beyond the screen there is nothing to see, and Mesa must not take it for screen.
+            toStage(room(place).apply { intersect(screen) })
             start()
         }
 

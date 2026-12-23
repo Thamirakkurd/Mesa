@@ -50,6 +50,9 @@ impl PilotPlannerDevice {
             screen.elements.clear();
         }
         self.tip.store(screen.tip, Ordering::Relaxed);
+        if self.display.is_none() {
+            self.pilot.keyboard_at(screen.keyboard);
+        }
         screen
     }
 
@@ -96,6 +99,7 @@ impl PilotPlannerDevice {
             width,
             height,
             tip: false,
+            keyboard: 0,
             elements: ui_tree::parse_ui_xml(xml),
         }
     }

@@ -20,6 +20,12 @@
   scale: 1.07;
 }
 
+/* Light glass over a dark landscape must stay light, or its words are hard to read. */
+:root[data-theme="light"][data-home="1"] {
+  --glass: oklch(0.97 calc(0.03 * var(--c)) var(--h) / 0.84);
+  --glass-in: oklch(1 0 0 / 0.6);
+}
+
 /* ---- frame ---- */
 .app {
   position: absolute;

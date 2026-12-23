@@ -41,6 +41,7 @@
   margin: 0 4px 8px;
   padding: 0 16px;
   border-radius: 22px;
+  background: var(--glass);
   color: var(--on);
   font: 600 15px/1.2 var(--sans);
 }

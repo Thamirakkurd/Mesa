@@ -10,7 +10,9 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * What is on the screen, and when it last changed.
@@ -35,6 +37,12 @@ public final class ScreenState {
     private static final String SYSTEM_UI = "com.android.systemui";
     private static final String MESA = "com.thamir.mesa";
 
+    /**
+     * The name of the floating assistant's windows. They lie over the app that Mesa works
+     * in, and move while it does. Neither says anything about that app.
+     */
+    public static final String OWN_GLASS = "Mesa Assistant";
+
     /** Where the windows come from: UiAutomation or an accessibility service. */
     public interface Source {
         /** Windows of one display, front to back. */
@@ -52,6 +60,7 @@ public final class ScreenState {
     private final Source source;
     private final Object lock = new Object();
     private long version = 1L;
+    private final Set<Integer> ownWindows = new HashSet<>();
     private volatile String lastPackage = "";
     private volatile String lastClass = "";
 
@@ -65,8 +74,15 @@ public final class ScreenState {
             return;
         }
         CharSequence owner = event.getPackageName();
-        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            if (isOwn(event.getWindowId())) {
+                return;
+            }
+        } else if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence cls = event.getClassName();
+            if (owner != null && MESA.contentEquals(owner) && isOwn(event.getWindowId())) {
+                return;
+            }
             // Toasts, menus and dialogs also raise this event with a widget class.
             if (owner != null && owner.length() > 0 && cls != null && cls.length() > 0
                     && !cls.toString().startsWith("android.widget.")) {
@@ -82,6 +98,39 @@ public final class ScreenState {
             version++;
             lock.notifyAll();
         }
+    }
+
+    /** Whether a window belongs to the floating assistant. Its number stays the same. */
+    private boolean isOwn(int window) {
+        synchronized (ownWindows) {
+            if (ownWindows.contains(window)) {
+                return true;
+            }
+        }
+        try {
+            List<AccessibilityWindowInfo> windows = source.windows(0);
+            for (int i = 0; windows != null && i < windows.size(); i++) {
+                AccessibilityWindowInfo win = windows.get(i);
+                if (win != null && win.getId() == window) {
+                    if (!isOwn(win)) {
+                        return false;
+                    }
+                    synchronized (ownWindows) {
+                        ownWindows.add(window);
+                    }
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // The windows changed while they were being read.
+        }
+        return false;
+    }
+
+    private static boolean isOwn(AccessibilityWindowInfo win) {
+        CharSequence title = win.getTitle();
+        return title != null && OWN_GLASS.contentEquals(title)
+                && win.getType() != AccessibilityWindowInfo.TYPE_APPLICATION;
     }
 
     public long version() {
@@ -113,6 +162,7 @@ public final class ScreenState {
         Rect bounds = new Rect();
         Rect screen = new Rect();
         String pkg = "";
+        int keyboard = 0;
         // A focused window takes every touch outside it as well, so what it covers
         // cannot be tapped and must not be offered.
         Rect modal = null;
@@ -121,12 +171,15 @@ public final class ScreenState {
         List<AccessibilityWindowInfo> windows = source.windows(displayId);
         if (windows != null) {
             for (AccessibilityWindowInfo win : windows) {
-                if (win == null) {
+                if (win == null || isOwn(win)) {
                     continue;
                 }
                 win.getBoundsInScreen(bounds);
                 screen.union(bounds);
                 int type = win.getType();
+                if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !bounds.isEmpty()) {
+                    keyboard = bounds.top;
+                }
                 boolean front = win.isActive() || win.isFocused();
                 if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
                         || type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
@@ -188,6 +241,9 @@ public final class ScreenState {
         payload.put("w", screen.right);
         payload.put("h", screen.bottom);
         flag(payload, "tip", tip);
+        if (keyboard > 0) {
+            payload.put("ime", keyboard);
+        }
         payload.put("nodes", nodes);
         return payload.toString();
     }
@@ -320,7 +376,8 @@ public final class ScreenState {
             List<AccessibilityWindowInfo> windows = source.windows(displayId);
             if (windows != null) {
                 for (AccessibilityWindowInfo win : windows) {
-                    if (win == null || win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                    if (win == null || isOwn(win)
+                            || win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
                         continue;
                     }
                     AccessibilityNodeInfo box = focusedBox(win.getRoot());
