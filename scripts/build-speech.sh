@@ -123,7 +123,7 @@ fetch asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-
 # The optional file that tells voices apart. The app downloads it, too.
 mkdir voice
 curl -fLsS --retry 4 --retry-all-errors "$base/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx" -o voice/model.onnx
-echo "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e  voice/model.onnx" | sha256sum -c -
+echo "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b  voice/model.onnx" | sha256sum -c -
 ls -lh speech
 timeout 300 python3 "$root/scripts/check-speech.py"
 fetch asr-models-qnn-2/sherpa-onnx-qnn-nemotron-speech-streaming-en-0.6b-560s-android-aarch64.tar.bz2 2741bde1618acaaae6de58896ab6aace94cd57d741e8558982de87d2640d054f qnn

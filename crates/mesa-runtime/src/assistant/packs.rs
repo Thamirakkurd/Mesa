@@ -24,7 +24,7 @@ const LIBS_HASH: &str = "1078c0833b1e948518ff433e081eda511475c7fd9a82c7798a862f5
 /// most often about short commands with other people talking behind them.
 const SPEAKER: &str =
     "speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx";
-const SPEAKER_HASH: &str = "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e";
+const SPEAKER_HASH: &str = "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b";
 
 const NPU_NEW: &str = "nemotron-560-htp";
 const NPU_OLD: &str = "nemotron-1120-htp-v2";

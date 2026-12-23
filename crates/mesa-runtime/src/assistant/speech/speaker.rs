@@ -19,7 +19,7 @@ pub const LESSONS: [&str; 3] = [
 /// How alike two descriptions of one person are at least. In our test with short commands
 /// and other people talking behind them, 90 % of the owner's reached it, and 1 % of what
 /// strangers said.
-const ALIKE: f32 = 0.41;
+const ALIKE: f32 = 0.35;
 /// A lesson with less of a voice says too little.
 const LESSON_MS: usize = 1200;
 /// After so much speech, a stranger is certain, and what follows gets a fresh start.

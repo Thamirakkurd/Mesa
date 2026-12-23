@@ -282,7 +282,13 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use mesa_proto::DaemonBody;
+    use tokio::sync::mpsc;
+
     use super::*;
+    use crate::transport::RecordingTransport;
 
     #[test]
     fn sentences_are_joined_with_one_space() {
@@ -290,5 +296,108 @@ mod tests {
         assert_eq!(joined("hello", "there"), "hello there");
         assert_eq!(joined("hello", "  "), "hello");
         assert_eq!(joined("", ""), "");
+    }
+
+    struct Rig {
+        session: Session,
+        transport: Arc<RecordingTransport>,
+        frames: mpsc::Receiver<Vec<u8>>,
+        _data: tempfile::TempDir,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let data = tempfile::tempdir().expect("a folder");
+            let transport = Arc::new(RecordingTransport::new());
+            let folder = data.path().to_path_buf();
+            let shared = Arc::new(crate::shared::Shared::new(transport.clone(), folder));
+            let (writer, _) = std::sync::mpsc::channel();
+            let (outbound, frames) = mpsc::channel(256);
+            Self {
+                session: Session::new(shared, writer, outbound),
+                transport,
+                frames,
+                _data: data,
+            }
+        }
+
+        /// The microphone button, and Android's answer to it.
+        async fn tap(&mut self) {
+            self.session.voice.listening = true;
+            self.session.open_dictation(Purpose::Chat).await;
+            self.session.on_dictation_audio("prepared", "").await;
+        }
+
+        async fn quiet(&mut self) {
+            let dictation = self.session.voice.dictation.as_ref().expect("open");
+            let (id, news) = (dictation.id, dictation.news);
+            self.session.on_dictation_quiet(id, news).await;
+        }
+
+        /// What the chat box was told: whether more follows, the words and the problem.
+        fn heard(&mut self) -> Vec<(bool, String, String)> {
+            let mut heard = Vec::new();
+            while let Ok(frame) = self.frames.try_recv() {
+                let body = mesa_proto::decode_daemon_frame(&frame)
+                    .expect("a frame")
+                    .body;
+                if let DaemonBody::VoiceTranscript {
+                    partial,
+                    text,
+                    error,
+                } = body
+                {
+                    heard.push((partial, text, error));
+                }
+            }
+            heard
+        }
+    }
+
+    fn told(partial: bool, text: &str, error: &str) -> (bool, String, String) {
+        (partial, text.to_owned(), error.to_owned())
+    }
+
+    #[tokio::test]
+    async fn sentences_add_up_until_nobody_speaks() {
+        let mut rig = Rig::new();
+        rig.tap().await;
+        let asked = rig.transport.host_requests();
+        assert!(asked.contains(&("assistant_audio".to_owned(), "start_asr".to_owned())));
+        rig.session.on_dictated("Open the", false).await;
+        rig.session.on_dictated("Open the door.", true).await;
+        // A timer from before these words changes nothing.
+        let id = rig.session.voice.dictation.as_ref().expect("open").id;
+        rig.session.on_dictation_quiet(id, 0).await;
+        rig.session.on_dictated("Please", false).await;
+        rig.session.on_dictated("Please.", true).await;
+        rig.quiet().await;
+        let last = "Open the door. Please.";
+        let expected = [
+            told(true, "Open the", ""),
+            told(true, "Open the door.", ""),
+            told(true, "Open the door. Please", ""),
+            told(true, last, ""),
+            told(false, last, ""),
+        ];
+        assert_eq!(rig.heard(), expected);
+        assert!(rig.session.voice.dictation.is_none() && !rig.session.voice.listening);
+        let asked = rig.transport.host_requests();
+        assert_eq!(asked.last().map(|(_, with)| with.as_str()), Some("stop"));
+    }
+
+    #[tokio::test]
+    async fn silence_and_a_missing_permission_are_told() {
+        let mut rig = Rig::new();
+        rig.tap().await;
+        rig.quiet().await;
+        rig.tap().await;
+        let denied = "Microphone permission denied";
+        rig.session
+            .on_dictation_audio("permission_denied", denied)
+            .await;
+        let expected = [told(false, "", "No speech heard"), told(false, "", denied)];
+        assert_eq!(rig.heard(), expected);
+        assert!(rig.session.voice.dictation.is_none());
     }
 }
