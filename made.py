@@ -2,6 +2,12 @@
 from phone import *
 import glob, os, sqlite3, subprocess
 A = f"{P}/.MainActivity"
+def calm():
+    """Android's own messages about other apps lie over everything: choose "Wait"."""
+    for _ in range(4):
+        f = [n for n in nodes() if n["t"] == "Wait"]
+        if not f: return
+        print("message closed", flush=True); sh(f"input tap {f[0]['x']} {f[0]['y']}"); time.sleep(2)
 def keep(name):
     for i in range(6):
         raw = adb("exec-out", "screencap", "-p", raw=True)
@@ -37,14 +43,12 @@ The plan is in [plan.md](file://{B}/plan.md)."""
 for i, (role, text) in enumerate((("user", "Show me the pictures"), ("assistant", T))): put("messages", dict(id=f"w_{i}", session_id="ses_made", role=role, content=text, status="complete", created_at_ms=now + i))
 for k, v in (("active_session_id", "ses_made"), ("active_project_id", "proj_game")): c.execute("insert or replace into app_meta(key,value) values(?,?)", (k, v))
 c.commit(); c.execute("pragma wal_checkpoint(truncate)"); adb("push", "db", db); sh(f"rm -f {db}-wal {db}-shm; chown $(stat -c %u:%g $(dirname {db})) {db}; restorecon {db}")
-sh("logcat -c"); sh(f"am start -W -n {A}"); time.sleep(18); words("01_chat", "Open file", "It moves"); time.sleep(1); keep("02_later"); sh("input swipe 540 900 540 1700 300"); time.sleep(2); keep("03_up")
+sh("logcat -c"); sh(f"am start -W -n {A}"); time.sleep(18); calm(); words("01_chat", "Open file", "It moves"); time.sleep(1); keep("02_later"); sh("input swipe 540 900 540 1700 300"); time.sleep(2); keep("03_up")
 def touch(label, wait=2, last=False):
     f = [n for n in ui() if label.lower() in n["t"].lower()]; print("touch", label, [(n["t"][:50], n["c"], n["b"]) for n in f][:5], flush=True)
     if f: n = f[-1 if last else 0]; sh(f"input tap {n['x']} {n['y']}"); time.sleep(wait)
-touch("demo_gameplay_akre.jpg"); words("04_link", "Save to photos", "Copy picture", no=("Webpage not available",)); touch("Save to photos", 3); keep("05_saved"); print("PHOTOS", sh("ls -la /sdcard/Pictures/Mesa")); touch("Close", 2)
-sh("input swipe 540 1700 540 900 300"); time.sleep(2); keep("06_down"); time.sleep(.7); keep("07_moves")
-v = [n for n in nodes() if "clip.mp4" in n["t"]]; print("clip", [(n["t"], n["c"], n["b"]) for n in v]); 
-if v: n = v[0]; sh(f"input tap {n['x']} {min(1900, n['b'][3] + 160)}"); time.sleep(3)
-words("08_video", "Save to photos"); touch("Save to photos", 3); print("MOVIES", sh("ls -la /sdcard/Movies/Mesa")); touch("Close", 2)
+calm(); touch("demo_gameplay_akre.jpg", last=True); words("04_link", "Save to photos", "Copy picture", no=("Webpage not available",)); touch("Save to photos", 3); keep("05_saved"); print("PHOTOS", sh("ls -la /sdcard/Pictures/Mesa")); touch("Close", 2)
+sh("input swipe 540 1700 540 900 300"); time.sleep(2); calm(); [keep(f"06_down{i}") for i in range(6)]
+touch("clip.mp4", 3, last=True); words("08_video", "Save to photos"); keep("08_video2"); touch("Save to photos", 3); print("MOVIES", sh("ls -la /sdcard/Movies/Mesa")); touch("Close", 2)
 touch("plan.md", 3); words("09_plan", "plan.md"); 
 sh(f"am start -W -n {A}"); time.sleep(1); print(sh("logcat -d -v time | grep -E '/mesa|FATAL|chromium' | tail -40")[-5000:])
