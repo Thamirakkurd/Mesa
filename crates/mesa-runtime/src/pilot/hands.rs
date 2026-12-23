@@ -20,6 +20,7 @@ use super::changes::ScreenChanges;
 use super::driver::DriverClient;
 use super::ui_tree::{self, UiElement};
 use super::PilotService;
+use crate::assistant::lens::page::Page;
 
 /// Why a command did not work. The difference decides whether it may be repeated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +179,16 @@ impl Hands<'_> {
             .strip_prefix("TREE ")
             .ok_or_else(|| HandsError::Refused("the screen could not be read".to_owned()))?;
         parse_screen(json).map_err(HandsError::Refused)
+    }
+
+    /// Read the words on the phone's own screen and where they are. `letters`: also where
+    /// each letter is.
+    pub async fn texts(&self, letters: bool) -> Result<Page, HandsError> {
+        let reply = self.ask(format!("TEXT 0 {}", u8::from(letters))).await?;
+        let json = reply
+            .strip_prefix("TEXT ")
+            .ok_or_else(|| HandsError::Refused("the screen could not be read".to_owned()))?;
+        Page::parse(json).map_err(HandsError::Refused)
     }
 
     pub async fn tap(&self, x: i32, y: i32, display: Option<u32>) -> Result<(), HandsError> {

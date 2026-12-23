@@ -28,6 +28,8 @@ pub struct ScreenChanges {
     latest: watch::Sender<Latest>,
     /// The helper's own number, which starts again whenever the helper does.
     reported: Mutex<Option<u64>>,
+    /// How often something was scrolled.
+    scrolls: watch::Sender<u64>,
 }
 
 impl Default for ScreenChanges {
@@ -38,6 +40,7 @@ impl Default for ScreenChanges {
                 at: Instant::now(),
             }),
             reported: Mutex::new(None),
+            scrolls: watch::Sender::new(0),
         }
     }
 }
@@ -67,6 +70,16 @@ impl ScreenChanges {
                 latest.at = Instant::now();
             });
         }
+    }
+
+    /// Something was scrolled: what lies on top of the page is out of place now.
+    pub fn report_scroll(&self) {
+        self.scrolls.send_modify(|count| *count += 1);
+    }
+
+    /// Follow the scrolling from now on.
+    pub fn scrolls(&self) -> watch::Receiver<u64> {
+        self.scrolls.subscribe()
     }
 
     /// Wait until the screen has changed since `mark` and then come to rest.

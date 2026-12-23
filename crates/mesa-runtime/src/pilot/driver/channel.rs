@@ -59,7 +59,7 @@ impl Channel {
             .write_all(format!("{command}\n").as_bytes())
             .await
             .map_err(|err| HandsError::NotSent(format!("driver connection lost: {err}")))?;
-        let limit = if command.starts_with("TREE") {
+        let limit = if command.starts_with("TREE") || command.starts_with("TEXT") {
             TREE_TIMEOUT
         } else {
             ANSWER_TIMEOUT + extra_time(command)

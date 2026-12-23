@@ -917,7 +917,7 @@ impl Session {
     }
 
     /// Preserve the seeded display name for known providers.
-    async fn display_name(&self, provider_id: &str) -> String {
+    pub(super) async fn display_name(&self, provider_id: &str) -> String {
         self.load_app_data()
             .await
             .and_then(|data| {

@@ -252,6 +252,7 @@ impl super::Session {
             | AssistantWorkerEvent::SpeechTest { .. }
             | AssistantWorkerEvent::Pack { .. } => {}
             AssistantWorkerEvent::Live { update, .. } => self.on_live_update(update).await,
+            AssistantWorkerEvent::Lens { news, .. } => self.on_lens_news(news).await,
             AssistantWorkerEvent::NpuFailed {
                 reason, started, ..
             } => {
@@ -938,6 +939,8 @@ impl super::Session {
             .shared
             .transport
             .host_request("assistant_dock_hide", "1");
+        self.assistant.words = super::lens_ops::Words::default();
+        let _ = self.shared.transport.host_request("lens_hide", "");
         self.emit_assistant_draw(Vec::new()).await;
         self.emit_assistant_confirm(None).await;
         if self.assistant.background.take().is_some() {
@@ -1143,6 +1146,9 @@ impl super::Session {
                 text: "Start the assistant before sending it a task".to_owned(),
             }))
             .await;
+            return;
+        }
+        if self.is_about_words(&text).await {
             return;
         }
         // One step from a button. It is not something the user said.
@@ -1377,6 +1383,11 @@ impl super::Session {
             self.assistant.status.error.clear();
         }
         self.set_ears();
+        self.keep_assistant_settings(prev).await;
+    }
+
+    /// Save the settings as they are now. When that fails, `prev` counts again.
+    pub(super) async fn keep_assistant_settings(&mut self, prev: AssistantSettings) {
         let json = self.assistant.settings_json();
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::SetMetaAck {
@@ -1387,7 +1398,7 @@ impl super::Session {
         if let Ok(Err(err)) = receiver.await {
             log::error!("assistant settings persist failed: {err}");
             self.assistant.settings = prev;
-            self.assistant.status.error = format!("Could not save Assistant settings: {err}");
+            self.assistant.status.error = format!("Could not save the Assistant settings: {err}");
             self.emit_assistant_status().await;
             return;
         }
@@ -1411,23 +1422,7 @@ impl super::Session {
         self.assistant.settings.disclosed_providers = merged;
         self.assistant.settings.disclosure_accepted = true;
         self.assistant.status.error = String::new();
-        let json = self.assistant.settings_json();
-        let (reply, receiver) = oneshot::channel();
-        self.conv(ConvCmd::SetMetaAck {
-            key: SETTINGS_KEY.to_owned(),
-            value: Some(json.clone()),
-            reply,
-        });
-        if let Ok(Err(err)) = receiver.await {
-            log::error!("assistant disclosure persist failed: {err}");
-            self.assistant.settings = prev;
-            self.assistant.status.error = format!("Could not save disclosure consent: {err}");
-            self.emit_assistant_status().await;
-            return;
-        }
-        self.emit_setting_patch(SETTINGS_KEY, json).await;
-        self.send_app_snapshot().await;
-        self.emit_assistant_status().await;
+        self.keep_assistant_settings(prev).await;
     }
 }
 

@@ -382,6 +382,8 @@ async fn follow(
         };
         if let Some(version) = line.strip_prefix("V ").and_then(|v| v.parse().ok()) {
             changes.report(version);
+        } else if line.starts_with("S ") {
+            changes.report_scroll();
         } else if let Some(edge) = line.strip_prefix("K ") {
             keyboard(edge);
         }

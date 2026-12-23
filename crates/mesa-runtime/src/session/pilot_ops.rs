@@ -79,6 +79,10 @@ impl Session {
             "assistant_toggle_mic" => {
                 self.toggle_assistant_mic().await;
             }
+            "assistant_open" => self.open_assistant().await,
+            action if action.starts_with("lens\t") => {
+                self.on_lens_action(&action["lens\t".len()..]).await;
+            }
             // MediaProjection started or stopped on the host side.
             "assistant_capture_start" => {
                 let _ = self
