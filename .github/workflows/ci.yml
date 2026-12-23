@@ -7,7 +7,8 @@ name: Mesa CI
 #   tests           workspace tests and the native mesa-ui tests (names listed)
 #   ndk-checks      cargo-ndk check + clippy for mesa-runtime
 #   web-bundle      Dioxus WASM bundle -> web assets -> rootfs  (artifact)
-#   native-payload  daemon + validated PRoot libs, arm64-v8a      (artifact)
+#   native-payload  daemon, PRoot and vroot, arm64-v8a            (artifact)
+#   linux-layer     vroot at work on a real ARM64 Linux
 #   engine-*        speech and AI engines, and a real run of both
 #   package         one signed production ARM64 APK, checks, optional release
 #
@@ -447,6 +448,30 @@ jobs:
         if: always()
         run: bash scripts/ci-timing.sh summary "Engine checks"
 
+  linux-layer:
+    name: Linux layer
+    # A branch in this repository was already checked by its own push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start timing
+        run: bash scripts/ci-timing.sh start
+
+      - name: Try vroot on files of its own and of PRoot
+        uses: ./.github/actions/engine
+        with:
+          name: vroot-check
+          hash: ${{ hashFiles('scripts/check-vroot.sh', 'scripts/build-vroot.sh', 'scripts/vroot-pins.env', 'scripts/proot-pins.env', 'native/vroot/**') }}
+          path: .vroot-check
+          build: bash scripts/check-vroot.sh .vroot-check
+
+      - name: Timing summary
+        if: always()
+        run: bash scripts/ci-timing.sh summary "Linux layer"
+
   package:
     name: Package APK
     # Runs only when every lane above succeeded (default `needs` semantics),
@@ -461,6 +486,7 @@ jobs:
       - engine-speech
       - engine-compute
       - engine-checks
+      - linux-layer
     runs-on: ubuntu-24.04
     permissions:
       contents: write

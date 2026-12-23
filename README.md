@@ -1,0 +1,46 @@
+# Mesa (مێزە)
+
+Mesa is an Android app that brings AI chat, an assistant and a real Linux terminal together
+on one phone.
+
+- **Chat** with models that run on the phone itself, with your own API keys, or with the
+  Claude Code and Antigravity command-line tools.
+- **Assistant** that listens, talks, sees the screen and can work in other apps, when you
+  allow it.
+- **Ubuntu 24.04** inside the app, without root: a terminal, Git, Node.js and your projects.
+
+It needs a 64-bit ARM phone with Android 10 or later. The engine is written in Rust, the
+pages in Rust with [Dioxus](https://github.com/DioxusLabs/dioxus), and the Android shell in
+Kotlin.
+
+## Install
+
+Download the APK from [Releases](https://github.com/Thamirakkurd/Mesa/releases) and open it
+on the phone. Later versions are found inside of the app.
+
+## Build
+
+GitHub Actions builds and tests everything, see
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml). Each part that comes from another
+project has a fixed version in [`scripts`](scripts).
+
+## Acknowledgements
+
+Mesa stands on the work of others. Thank you to:
+
+| Project | What it does in Mesa | Licence |
+| --- | --- | --- |
+| [vroot](https://github.com/qwerty123yucy/vroot) | "Faster Ubuntu": runs Ubuntu's programs without root and with little delay. Mesa's changes are in [`native/vroot`](native/vroot). | MIT |
+| [PRoot](https://github.com/termux/proot) (Termux) | Runs Ubuntu's programs without root | GPL-2.0-or-later |
+| [Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/) and [Alpine Linux](https://alpinelinux.org) | The Linux systems inside of the app | several |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | Runs language models on the phone | MIT |
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Speech to text and text to speech on the phone | Apache-2.0 |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | The engine below sherpa-onnx | MIT |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Another way from speech to text, if you install it | MIT |
+| [xterm.js](https://github.com/xtermjs/xterm.js) | The terminal's screen | MIT |
+| [Dioxus](https://github.com/DioxusLabs/dioxus) | The app's pages | MIT or Apache-2.0 |
+| [Shizuku](https://github.com/RikkaApps/Shizuku) | Lets the assistant work in other apps, if you set it up | Apache-2.0 |
+| [Roboto Flex](https://github.com/googlefonts/roboto-flex) and [Roboto Mono](https://github.com/googlefonts/robotomono) | The app's letters | OFL-1.1 |
+
+Claude, Antigravity, Ubuntu and the other names belong to their owners. Mesa is not made or
+approved by them.

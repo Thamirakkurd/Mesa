@@ -1730,6 +1730,7 @@ pub(crate) mod fake_guest {
                 launcher: ShellLauncher::Proot {
                     proot,
                     loader: dir.join("fake-loader"),
+                    vroot: None,
                     rootfs,
                     tmp_dir: dir.join("fake-tmp"),
                 },

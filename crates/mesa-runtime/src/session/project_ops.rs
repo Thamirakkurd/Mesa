@@ -53,7 +53,7 @@ fn unique_dir(root: &Path, slug: &str) -> PathBuf {
 }
 
 /// Only remove a directory strictly inside `workspace`.
-fn remove_project_dir(workspace: &Path, target: &Path) -> io::Result<()> {
+fn remove_project_dir(workspace: &Path, target: &Path, ubuntu: &Path) -> io::Result<()> {
     if !target.exists() {
         return Ok(());
     }
@@ -65,7 +65,7 @@ fn remove_project_dir(workspace: &Path, target: &Path) -> io::Result<()> {
             "project directory is outside the workspace",
         ));
     }
-    fs::remove_dir_all(dir)
+    crate::ubuntu::links::remove_tree(ubuntu, &dir).map(|_| ())
 }
 
 impl Session {
@@ -247,8 +247,9 @@ impl Session {
                 }
             })
             .await;
-            match tokio::task::spawn_blocking(move || remove_project_dir(&workspace, &target)).await
-            {
+            let ubuntu = crate::ubuntu::ubuntu_rootfs_dir(self.shared.data_dir());
+            let remove = move || remove_project_dir(&workspace, &target, &ubuntu);
+            match tokio::task::spawn_blocking(remove).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
                     self.emit_notice("projects", false, format!("Cannot delete folder: {err}"))

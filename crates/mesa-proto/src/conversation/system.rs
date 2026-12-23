@@ -444,6 +444,28 @@ impl Default for AppSnapshot {
     }
 }
 
+/// The switch for the faster layer below Ubuntu, and how its last try went.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FastUbuntu {
+    /// What the user chose.
+    pub wanted: bool,
+    /// New programs start with it now.
+    pub active: bool,
+    /// Mesa tries it at the moment.
+    pub trying: bool,
+    /// How long the same small job took with PRoot and with the faster layer.
+    /// 0 when it was not measured.
+    pub proot_ms: u32,
+    pub fast_ms: u32,
+    /// Why it isn't used although it is wanted.
+    pub problem: String,
+}
+
+impl FastUbuntu {
+    /// Name of the setting that carries this to the pages as JSON.
+    pub const KEY: &'static str = "fast_ubuntu";
+}
+
 /// One installed GGUF model file in the guest models directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModelInfo {

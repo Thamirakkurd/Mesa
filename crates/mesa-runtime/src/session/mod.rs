@@ -13,6 +13,7 @@ mod backup_ops;
 mod checkpoint_ops;
 mod ci_ops;
 mod dictation;
+mod fast_ubuntu;
 mod files_ops;
 mod frame_stats;
 mod gen_ops;
@@ -49,10 +50,11 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    AppearanceMode, CiRun, DaemonBody, DevToolInfo, GitHubDeviceFlow, GitHubRepo, GitResult,
-    HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, QueuedItemSummary,
-    QuotaSettings, RootfsProgress, SectionedRunSummary, SectionedSettings, ShizukuStatus,
-    StorageReport, ThinkingLevel, TurnCheckpointSummary, UpdateStatus, SHELL_STREAM_ID,
+    AppearanceMode, CiRun, DaemonBody, DevToolInfo, FastUbuntu, GitHubDeviceFlow, GitHubRepo,
+    GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult,
+    QueuedItemSummary, QuotaSettings, RootfsProgress, SectionedRunSummary, SectionedSettings,
+    ShizukuStatus, StorageReport, ThinkingLevel, TurnCheckpointSummary, UpdateStatus,
+    SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -93,6 +95,8 @@ pub enum SessionCmd {
     PublishApp,
     /// Rewrite harness MCP configs after a vault secret or the rootfs arrives.
     SyncMcp,
+    /// Use the faster layer below Ubuntu, if it is switched on and works.
+    TryFastUbuntu,
     /// Ensure Ubuntu is installed (best-effort; never blocks the actor).
     EnsureUbuntu {
         force: bool,
@@ -258,6 +262,7 @@ pub struct Session {
     /// Show the per-turn token/cost footer (Settings → Usage & Quota),
     /// persisted under the `usage_footer` meta key, default on.
     usage_footer: bool,
+    fast_ubuntu: FastUbuntu,
     /// User USD rate overrides (`pricing_overrides` meta JSON), reloaded at
     /// startup and whenever a usage summary is requested.
     pricing_overrides: String,
@@ -533,6 +538,7 @@ pub(crate) enum AuxEvent {
     /// Tell the pages something that a background task has found out.
     Show(Box<DaemonBody>),
     StorageCounted(StorageReport),
+    FastUbuntuTried(FastUbuntu),
     ModelsRefreshed {
         provider_id: String,
         result: Result<Vec<String>, String>,
@@ -965,6 +971,7 @@ impl Session {
             assistant_model_label: String::new(),
             device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
+            fast_ubuntu: FastUbuntu::default(),
             pricing_overrides: String::new(),
             quota_settings: QuotaSettings::default(),
             preview_console: Vec::new(),
@@ -1073,6 +1080,7 @@ impl Session {
                         self.refresh_stale_models().await;
                     }
                     Some(SessionCmd::SyncMcp) => self.sync_mcp_configs().await,
+                    Some(SessionCmd::TryFastUbuntu) => self.try_fast_ubuntu(false).await,
                     Some(SessionCmd::EnsureUbuntu { force }) => self.ensure_ubuntu(force),
                     Some(SessionCmd::HostNotice { scope, ok, text }) => {
                         self.on_host_notice(&scope, ok, text).await;

@@ -7,24 +7,41 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// PATH shared by every PRoot guest: the interactive Terminal tab, headless
+/// PATH shared by every guest: the interactive Terminal tab, headless
 /// chat runs and install/login probes must resolve CLIs identically.
 const GUEST_PATH: &str = concat!(
     "PATH=/root/.local/bin:/root/.cargo/bin:",
     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 );
 
-/// Where the shell binary comes from: bundled PRoot guest, or a host shell.
+/// File name of the faster layer, beside `libproot.so`.
+pub const VROOT: &str = "libvroot.so";
+
+/// Where the shell binary comes from: the bundled guest, or a host shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellLauncher {
     Proot {
         proot: PathBuf,
         loader: PathBuf,
+        /// The faster layer (vroot), used in place of PRoot when it is set. Both work
+        /// on the same files and take over each other's hard links.
+        vroot: Option<PathBuf>,
         rootfs: PathBuf,
         tmp_dir: PathBuf,
     },
     /// Host tests only; never used by the Android daemon.
     Direct { program: PathBuf, args: Vec<String> },
+}
+
+impl ShellLauncher {
+    /// The same guest with the faster layer (vroot), or with PRoot. Android keeps both
+    /// programs in one folder.
+    pub fn with_fast_layer(mut self, fast: bool) -> Self {
+        if let Self::Proot { proot, vroot, .. } = &mut self {
+            *vroot = fast.then(|| proot.with_file_name(VROOT));
+        }
+        self
+    }
 }
 
 /// Validate every filesystem prerequisite before a child is forked.
@@ -36,11 +53,16 @@ pub fn prepare_launch(l: &ShellLauncher) -> Result<(), String> {
         ShellLauncher::Proot {
             proot,
             loader,
+            vroot,
             rootfs,
             tmp_dir,
         } => {
-            require_exec(proot, "libproot.so")?;
-            require_exec(loader, "libproot_loader.so")?;
+            if let Some(vroot) = vroot {
+                require_exec(vroot, VROOT)?;
+            } else {
+                require_exec(proot, "libproot.so")?;
+                require_exec(loader, "libproot_loader.so")?;
+            }
             if !rootfs.is_dir() {
                 return Err(format!("rootfs missing at {}", rootfs.display()));
             }
@@ -179,91 +201,121 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
         ShellLauncher::Proot {
             proot,
             loader,
+            vroot,
             rootfs,
             tmp_dir,
-        } => build_proot_plan(
-            proot,
-            loader,
-            rootfs,
-            tmp_dir,
-            o.no_seccomp,
-            o.workspace.as_deref(),
-            o.guest_cwd.as_deref(),
-            o.exec.as_ref(),
-            &o.extra_env,
-        ),
+        } => {
+            let cwd = o.guest_cwd.as_deref().unwrap_or("/");
+            let (argv, layer_env) = match vroot {
+                Some(vroot) => (vroot_args(vroot, rootfs, cwd)?, Vec::new()),
+                None => {
+                    let mut env = vec![
+                        c_path_env("PROOT_LOADER=", loader)?,
+                        c_path_env("PROOT_TMP_DIR=", tmp_dir)?,
+                    ];
+                    if o.no_seccomp {
+                        env.push(c_arg("PROOT_NO_SECCOMP=1")?);
+                    }
+                    (proot_args(proot, rootfs, cwd)?, env)
+                }
+            };
+            build_guest_plan(argv, layer_env, rootfs, o)
+        }
         ShellLauncher::Direct { program, args } => build_direct_plan(program, args, &o.extra_env),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_proot_plan(
-    proot: &Path,
-    loader: &Path,
+/// PRoot reads and changes every system call from the outside. The guest sees the phone's
+/// own `/dev`, `/proc` and `/sys`.
+fn proot_args(proot: &Path, rootfs: &Path, cwd: &str) -> io::Result<Vec<CString>> {
+    let mut argv = vec![c_path(proot)?];
+    push_args(
+        &mut argv,
+        &["--kill-on-exit", "--link2symlink", "-0", "-w", cwd],
+    )?;
+    push_args(
+        &mut argv,
+        &["-b", "/dev", "-b", "/proc", "-b", "/sys", "-r"],
+    )?;
+    argv.push(c_path(rootfs)?);
+    Ok(argv)
+}
+
+/// vroot does the same work inside of the guest's programs, so they don't have to wait for
+/// another one. It brings its own view of `/dev` and `/proc`.
+fn vroot_args(vroot: &Path, rootfs: &Path, cwd: &str) -> io::Result<Vec<CString>> {
+    let mut argv = vec![c_path(vroot)?];
+    push_args(
+        &mut argv,
+        &[
+            "--kill-on-exit",
+            "--link2symlink",
+            "--strict-id0",
+            "-w",
+            cwd,
+        ],
+    )?;
+    if let Some(release) = crate::procmon::sys::kernel_release() {
+        push_args(&mut argv, &["-k", &release])?;
+    }
+    push_args(&mut argv, &["-b", "/sys", "-r"])?;
+    argv.push(c_path(rootfs)?);
+    Ok(argv)
+}
+
+fn push_args(argv: &mut Vec<CString>, args: &[&str]) -> io::Result<()> {
+    for arg in args {
+        argv.push(c_arg(arg)?);
+    }
+    Ok(())
+}
+
+/// What is the same for both layers: the workspace, the shell and the environment.
+fn build_guest_plan(
+    mut argv: Vec<CString>,
+    layer_env: Vec<CString>,
     rootfs: &Path,
-    tmp_dir: &Path,
-    no_seccomp: bool,
-    workspace: Option<&Path>,
-    guest_cwd: Option<&str>,
-    exec: Option<&GuestExec>,
-    extra_env: &[(String, String)],
+    o: &LaunchOptions,
 ) -> io::Result<ExecPlan> {
-    let mut argv = vec![
-        c_path(proot)?,
-        c_arg("--kill-on-exit")?,
-        c_arg("--link2symlink")?,
-        c_arg("-0")?,
-        c_arg("-r")?,
-        c_path(rootfs)?,
-        c_arg("-w")?,
-        c_arg(guest_cwd.unwrap_or("/"))?,
-        c_arg("-b")?,
-        c_arg("/dev")?,
-        c_arg("-b")?,
-        c_arg("/proc")?,
-        c_arg("-b")?,
-        c_arg("/sys")?,
-    ];
-    if let Some(host) = workspace {
-        let bind = scoped_workspace_bind(host, guest_cwd);
-        argv.push(c_arg("-b")?);
-        argv.push(c_arg(&bind)?);
+    if let Some(host) = &o.workspace {
+        let bind = scoped_workspace_bind(host, o.guest_cwd.as_deref());
+        push_args(&mut argv, &["-b", &bind])?;
     }
     let ubuntu = executable(&rootfs.join("usr/bin/bash"));
     if ubuntu {
         crate::ubuntu::ensure_guest_network(rootfs);
     }
-    argv.push(c_arg(if ubuntu { "/bin/bash" } else { "/bin/sh" })?);
-    if let Some(program) = exec {
-        argv.push(c_arg("-c")?);
-        argv.push(c_arg(&program.script)?);
-        argv.push(c_arg("mesa")?);
+    push_args(&mut argv, &[if ubuntu { "/bin/bash" } else { "/bin/sh" }])?;
+    if let Some(program) = &o.exec {
+        push_args(&mut argv, &["-c", &program.script, "mesa"])?;
         for arg in &program.args {
             argv.push(c_arg(arg)?);
         }
     } else {
-        argv.push(c_arg("-l")?);
+        push_args(&mut argv, &["-l"])?;
     }
-    let mut envp = vec![
-        c_arg(GUEST_PATH)?,
-        c_arg("HOME=/root")?,
-        c_arg("XDG_CONFIG_HOME=/root/.config")?,
-        c_arg("XDG_DATA_HOME=/root/.local/share")?,
-        c_arg("XDG_CACHE_HOME=/root/.cache")?,
-        c_arg("TERM=xterm-256color")?,
-        c_arg("COLORTERM=truecolor")?,
-        c_arg("LANG=C.UTF-8")?,
-        c_path_env("PROOT_LOADER=", loader)?,
-        c_path_env("PROOT_TMP_DIR=", tmp_dir)?,
-    ];
+    let mut envp = Vec::new();
+    push_args(
+        &mut envp,
+        &[
+            GUEST_PATH,
+            "HOME=/root",
+            "XDG_CONFIG_HOME=/root/.config",
+            "XDG_DATA_HOME=/root/.local/share",
+            "XDG_CACHE_HOME=/root/.cache",
+            "TERM=xterm-256color",
+            "COLORTERM=truecolor",
+            "LANG=C.UTF-8",
+        ],
+    )?;
+    envp.extend(layer_env);
     if ubuntu {
-        envp.push(c_arg("TMPDIR=/tmp")?);
-        envp.push(c_arg("DEBIAN_FRONTEND=noninteractive")?);
+        push_args(
+            &mut envp,
+            &["TMPDIR=/tmp", "DEBIAN_FRONTEND=noninteractive"],
+        )?;
     }
-    if no_seccomp {
-        envp.push(c_arg("PROOT_NO_SECCOMP=1")?);
-    }
-    push_extra_env(&mut envp, extra_env)?;
+    push_extra_env(&mut envp, &o.extra_env)?;
     let program = argv[0].clone();
     Ok(ExecPlan {
         program,
@@ -301,7 +353,7 @@ fn build_direct_plan(
 /// Keys must be non-empty `[A-Z0-9_]+` and values must not contain NUL;
 /// anything else is rejected before `fork` so a malformed entry can never
 /// smuggle an arg boundary or a second variable through the envp block.
-/// Loader-control keys (`PROOT_*`, `LD_*` other than the trusted
+/// Loader-control keys (see [`is_reserved_env_key`], other than the trusted
 /// `LD_LIBRARY_PATH` used by the local llama-server) are rejected, and a key
 /// the launcher already set is never overridden.
 fn push_extra_env(envp: &mut Vec<CString>, extra_env: &[(String, String)]) -> io::Result<()> {
@@ -344,10 +396,12 @@ fn valid_env_key(key: &str) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-/// Whether `key` controls the dynamic loader or PRoot itself (`LD_*`,
-/// `PROOT_*`); such keys must never come from untrusted configuration.
+/// Whether `key` controls the dynamic loader or the layer below the guest (`LD_*`,
+/// `PROOT_*`, `VROOT_*`); such keys must never come from untrusted configuration.
 pub fn is_reserved_env_key(key: &str) -> bool {
-    key.starts_with("LD_") || key.starts_with("PROOT_")
+    ["LD_", "PROOT_", "VROOT_", "__VROOT_"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
 }
 
 /// Bind-mount only the active project folder (`/workspace/<project>`) or
@@ -441,6 +495,7 @@ mod tests {
         ShellLauncher::Proot {
             proot: PathBuf::from("/vendor/lib/libproot.so"),
             loader: PathBuf::from("/vendor/lib/libproot_loader.so"),
+            vroot: None,
             rootfs: PathBuf::from("/data/rootfs"),
             tmp_dir: PathBuf::from("/data/proot-tmp"),
         }
@@ -466,8 +521,6 @@ mod tests {
             "--kill-on-exit",
             "--link2symlink",
             "-0",
-            "-r",
-            "/data/rootfs",
             "-w",
             "/",
             "-b",
@@ -476,6 +529,8 @@ mod tests {
             "/proc",
             "-b",
             "/sys",
+            "-r",
+            "/data/rootfs",
             "/bin/sh",
             "-l",
         ];
@@ -500,6 +555,38 @@ mod tests {
     }
 
     #[test]
+    fn the_faster_layer_gets_the_same_guest() {
+        let mut opts = options(true);
+        opts.workspace = Some(PathBuf::from("/data/workspace"));
+        opts.exec = Some(GuestExec {
+            script: "exec \"$@\"".to_owned(),
+            args: vec!["claude".to_owned()],
+        });
+        let slow = build_exec_plan(&proot(), &opts).expect("proot plan");
+        let fast = build_exec_plan(&proot().with_fast_layer(true), &opts).expect("vroot plan");
+        assert_eq!(fast.program.to_str().unwrap(), "/vendor/lib/libvroot.so");
+        // It has its own /dev and /proc, and what follows the rootfs is the same.
+        let (slow_args, fast_args) = (text(&slow.argv), text(&fast.argv));
+        assert!(!fast_args.iter().any(|arg| arg == "/dev" || arg == "/proc"));
+        assert!(fast_args.iter().any(|arg| arg == "--strict-id0"));
+        let guest = |args: &[String]| {
+            let at = args.iter().position(|arg| arg == "/data/rootfs").unwrap();
+            args[at..].to_vec()
+        };
+        assert_eq!(guest(&fast_args), guest(&slow_args));
+        assert!(guest(&fast_args).contains(&"/data/workspace:/workspace".to_owned()));
+        let env: Vec<_> = text(&slow.envp)
+            .into_iter()
+            .filter(|entry| !entry.starts_with("PROOT_"))
+            .collect();
+        assert_eq!(text(&fast.envp), env);
+        assert_eq!(
+            proot().with_fast_layer(true).with_fast_layer(false),
+            proot()
+        );
+    }
+
+    #[test]
     fn ubuntu_terminal_is_bash_login_shell_with_xdg_env() {
         let dir = tempfile::tempdir().unwrap();
         let bash = dir.path().join("usr/bin/bash");
@@ -508,6 +595,7 @@ mod tests {
         let launcher = ShellLauncher::Proot {
             proot: PathBuf::from("/vendor/lib/libproot.so"),
             loader: PathBuf::from("/vendor/lib/libproot_loader.so"),
+            vroot: None,
             rootfs: dir.path().to_path_buf(),
             tmp_dir: PathBuf::from("/data/proot-tmp"),
         };
@@ -530,6 +618,7 @@ mod tests {
         let launcher = ShellLauncher::Proot {
             proot: PathBuf::from("/vendor/lib/libproot.so"),
             loader: PathBuf::from("/vendor/lib/libproot_loader.so"),
+            vroot: None,
             rootfs: dir.path().to_path_buf(),
             tmp_dir: PathBuf::from("/data/proot-tmp"),
         };
@@ -704,6 +793,7 @@ mod tests {
         let launcher = ShellLauncher::Proot {
             proot: dir.path().join("libproot.so"),
             loader: dir.path().join("libproot_loader.so"),
+            vroot: None,
             rootfs: dir.path().join("rootfs"),
             tmp_dir: dir.path().join("proot-tmp"),
         };
@@ -721,6 +811,7 @@ mod tests {
         let launcher = ShellLauncher::Proot {
             proot,
             loader,
+            vroot: None,
             rootfs: dir.path().join("rootfs"),
             tmp_dir: dir.path().join("proot-tmp"),
         };
@@ -744,6 +835,7 @@ mod tests {
         let launcher = ShellLauncher::Proot {
             proot,
             loader,
+            vroot: None,
             rootfs,
             tmp_dir: tmp_dir.clone(),
         };

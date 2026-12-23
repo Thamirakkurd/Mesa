@@ -25,6 +25,8 @@ const HOSTS: &str = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopba
 /// Keep apt from trying to drop privileges inside PRoot and retry flaky mirrors.
 pub const APT_PROOT_CONF: &str = "APT::Sandbox::User \"root\";\nAcquire::Retries \"3\";\n";
 
+const GIT_CONF: &str = "[core]\n\tcreateObject = rename\n";
+
 /// Appended to every guest `apt-get update` / `apt-get install` invocation so
 /// overlapping CLI jobs wait for the dpkg lock instead of colliding on it.
 pub const APT_LOCK_OPT: &str = "-o DPkg::Lock::Timeout=60";
@@ -136,6 +138,19 @@ pub fn ensure_apt_proot_conf(rootfs: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Git gives each new object a second name and removes the first. Android forbids that to
+/// apps, so the layer below Ubuntu has to imitate it, at some cost. Git can also just rename
+/// the file. A configuration that is there already stays as it is.
+pub fn ensure_git_renames(rootfs: &Path) -> io::Result<bool> {
+    let path = rootfs.join("etc/gitconfig");
+    if fs::symlink_metadata(&path).is_ok() {
+        return Ok(false);
+    }
+    fs::create_dir_all(rootfs.join("etc"))?;
+    fs::write(&path, GIT_CONF)?;
+    Ok(true)
+}
+
 /// Apply all guest network fixups. A failure never blocks a shell launch.
 pub fn ensure_guest_network(rootfs: &Path) {
     if let Err(err) = ensure_guest_dns(rootfs) {
@@ -146,6 +161,9 @@ pub fn ensure_guest_network(rootfs: &Path) {
     }
     if let Err(err) = ensure_apt_proot_conf(rootfs) {
         log::warn!("could not write guest apt config: {err}");
+    }
+    if let Err(err) = ensure_git_renames(rootfs) {
+        log::warn!("could not write guest git config: {err}");
     }
 }
 
@@ -187,9 +205,23 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        ensure_apt_proot_conf, ensure_guest_dns, ensure_guest_hosts, hosts_needs_repair,
-        resolv_conf_needs_repair, GuestJobs, APT_LOCK_OPT, APT_PROOT_CONF, HOSTS, RESOLV_CONF,
+        ensure_apt_proot_conf, ensure_git_renames, ensure_guest_dns, ensure_guest_hosts,
+        hosts_needs_repair, resolv_conf_needs_repair, GuestJobs, APT_LOCK_OPT, APT_PROOT_CONF,
+        HOSTS, RESOLV_CONF,
     };
+
+    #[test]
+    fn git_renames_its_objects_unless_the_user_says_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("etc/gitconfig");
+        assert!(ensure_git_renames(dir.path()).unwrap());
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("createObject = rename"));
+        fs::write(&path, "[core]\n").unwrap();
+        assert!(!ensure_git_renames(dir.path()).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[core]\n");
+    }
 
     #[test]
     fn symlinked_resolv_conf_is_replaced_by_a_regular_file() {
