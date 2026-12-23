@@ -10,6 +10,7 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -150,17 +151,32 @@ pub fn ensure_guest_network(rootfs: &Path) {
 
 /// Single serialized queue for guest install/toolchain jobs (apt + dpkg).
 #[derive(Clone, Default)]
-pub struct GuestJobs(Arc<Mutex<()>>);
+pub struct GuestJobs {
+    queue: Arc<Mutex<()>>,
+    installs: Arc<AtomicU64>,
+}
 
 impl GuestJobs {
     /// Hold the queue until the returned guard is dropped.
     pub async fn lock(&self) -> OwnedMutexGuard<()> {
-        self.0.clone().lock_owned().await
+        self.queue.clone().lock_owned().await
+    }
+
+    /// The same for a job that installs something, which leaves files behind.
+    pub async fn lock_for_install(&self) -> OwnedMutexGuard<()> {
+        let guard = self.lock().await;
+        self.installs.fetch_add(1, Ordering::Relaxed);
+        guard
+    }
+
+    /// How many installs there have been.
+    pub fn installs(&self) -> u64 {
+        self.installs.load(Ordering::Relaxed)
     }
 
     /// True when another guest job currently holds the queue.
     pub fn is_busy(&self) -> bool {
-        self.0.try_lock().is_err()
+        self.queue.try_lock().is_err()
     }
 }
 

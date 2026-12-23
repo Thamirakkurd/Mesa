@@ -13,11 +13,12 @@ use crate::conversation::{
     GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus, LocalTuning,
     McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, PermissionDecision,
     PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
-    RecentMediaItem, RestoreReport, RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary,
-    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StreamDelta,
-    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
-    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UiDraftEngine, UiDraftInfo, UiDraftRevision,
-    UiDraftStage, UiDraftViewport, UiFramework, UpdateStatus, UsageSummary,
+    RecentMediaItem, ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionSummary,
+    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    SkillSummary, StorageReport, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
+    TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
+    UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport, UiFramework,
+    UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -504,7 +505,7 @@ pub enum ClientBody {
     },
     /// Stop voice-to-prompt listening/recording.
     StopVoice,
-    /// Persist the voice engine selection (`speech` or `whisper`); the
+    /// Persist the voice engine selection (`phone`, `speech` or `whisper`); the
     /// daemon normalizes it and replays it as
     /// [`AppSnapshot::voice_engine`].
     SetVoiceEngine {
@@ -753,6 +754,14 @@ pub enum ClientBody {
         /// Mesa was only opened. Other apps should not be closed for that.
         maybe: bool,
     },
+    /// Ask what is free and in memory, after taking out what is not in use if `free`.
+    Resources {
+        free: bool,
+    },
+    /// Count what Mesa stores, after deleting what installs left behind if `clean`.
+    Storage {
+        clean: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -985,6 +994,8 @@ pub enum DaemonBody {
         sentence: String,
         note: String,
     },
+    ResourceStatus(ResourceStatus),
+    StorageReport(StorageReport),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

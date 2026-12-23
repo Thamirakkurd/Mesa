@@ -270,7 +270,7 @@ impl MesaDaemon {
     /// run is active or the session channel is closed; a momentary full queue
     /// drops the single 20 ms chunk instead of killing the microphone thread.
     pub fn assistant_audio_in(&self, pcm: Vec<u8>) -> bool {
-        let run_id = self.shared.active_assistant_run_id();
+        let run_id = self.shared.microphone_owner();
         if run_id == 0 {
             return false;
         }

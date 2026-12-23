@@ -8,7 +8,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use mesa_proto::{ClientBody, DaemonBody, DevToolInfo};
-use tokio::sync::OwnedMutexGuard;
 
 use super::Session;
 use crate::devtools;
@@ -54,11 +53,14 @@ impl Session {
                 .await;
             return;
         };
+        if !self.has_storage(300, "devtools").await {
+            return;
+        }
         let id_owned = id.to_owned();
         let jobs = self.shared.guest_jobs();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            let guard: OwnedMutexGuard<()> = jobs.lock().await;
+            let guard = jobs.lock_for_install().await;
             let ok = run_install(&launcher, &script).await;
             drop(guard);
             let _ = tx.send(super::AuxEvent::DevToolInstalled { id: id_owned, ok });

@@ -56,6 +56,8 @@ extern "C" {
     fn js_chat_after_render(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = scrollChatToBottom)]
     fn js_scroll_chat_to_bottom(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = showStart)]
+    fn js_show_start(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = scrollToMessage)]
     fn js_scroll_to_message(id: &str) -> bool;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = termKey)]
@@ -280,6 +282,11 @@ pub fn scroll_chat_to_bottom(id: &str) {
 /// Returns false while the row has not rendered yet (paging in flight).
 pub fn scroll_to_message(element_id: &str) -> bool {
     js_scroll_to_message(element_id)
+}
+
+/// After the next render, scroll up to the beginning of an element if that is out of sight.
+pub fn show_start(element_id: &str) {
+    js_show_start(element_id);
 }
 
 /// Send one accessory-key sequence into the shell PTY.

@@ -217,6 +217,12 @@ impl super::Session {
                 self.assistant.npu_paused =
                     !crate::assistant::packs::npu_wanted(self.shared.data_dir());
                 self.assistant.speech_report.clear();
+                // Whoever has just downloaded a speech model wants to use it.
+                let chosen = std::mem::take(&mut self.voice.choose_phone);
+                if chosen && crate::assistant::packs::installed(self.shared.data_dir(), false) {
+                    self.set_voice_engine(mesa_proto::VOICE_ENGINE_PHONE.to_owned())
+                        .await;
+                }
             }
             self.assistant.speech_busy = busy;
             self.assistant.speech_note = note;
@@ -236,7 +242,8 @@ impl super::Session {
             other => other,
         };
         let ev_run = event.run_id();
-        if ev_run != active_id || active_id == 0 {
+        let dictated = self.is_dictation(ev_run);
+        if !dictated && (ev_run != active_id || active_id == 0) {
             log::debug!("ignoring stale assistant worker event run={ev_run} active={active_id}");
             return;
         }
@@ -267,6 +274,7 @@ impl super::Session {
                 self.emit_speech_pack().await;
                 self.ready_for_lesson().await;
             }
+            event if dictated => self.on_dictation_event(event).await,
             AssistantWorkerEvent::Lesson { text, sample, .. } => {
                 self.hear_lesson(&text, sample).await;
             }

@@ -103,8 +103,21 @@ pub fn MessageRow(
     }
 }
 
+/// Lines of a sent message that a phone shows while it is folded. Must equal the clamp of
+/// `.msg-user-text.folded`.
+const FOLDED_LINES: usize = 10;
+
+/// Whether a sent message is so long that it is folded at first. There is no text to measure
+/// yet, so this counts lines as wide as those of a phone. A little more than fits is shown whole.
+fn is_long(text: &str) -> bool {
+    const LETTERS_IN_A_LINE: usize = 36;
+    let lines = text.trim_end().lines();
+    let lines = lines.map(|line| line.chars().count().div_ceil(LETTERS_IN_A_LINE).max(1));
+    lines.sum::<usize>() > FOLDED_LINES + 3
+}
+
 /// The right-aligned soft bubble, with attachment names above it and the
-/// always-visible Copy message / Select text row below.
+/// always-visible Copy message / Select text row below. A long text is folded.
 #[component]
 fn UserBubble(
     app: Signal<AppModel>,
@@ -116,6 +129,10 @@ fn UserBubble(
     let source = CopySource::Message(view.msg.id.clone());
     let has_text = !view.msg.content.trim().is_empty();
     let press_source = source.clone();
+    let mut open = use_signal(|| false);
+    let long = is_long(&view.msg.content);
+    let folded = long && !open();
+    let row = format!("msg-{}", view.msg.id);
     rsx! {
         div { class: "msg-user",
             if !thumbs.is_empty() {
@@ -144,7 +161,30 @@ fn UserBubble(
                     event.prevent_default();
                     open_source_select(app, stream, &press_source, "message");
                 },
-                "{view.msg.content}"
+                div {
+                    class: if folded { "msg-user-text folded" } else { "msg-user-text" },
+                    "{view.msg.content}"
+                }
+                if long {
+                    button {
+                        class: "msg-fold",
+                        r#type: "button",
+                        aria_expanded: "{open}",
+                        onclick: move |_| {
+                            open.toggle();
+                            if !open() {
+                                // Its end is gone, and with it the place that was being read.
+                                bridge::show_start(&row);
+                            }
+                        },
+                        if folded {
+                            "Show more"
+                        } else {
+                            "Show less"
+                        }
+                        Icon { name: IconName::ChevronDown, size: 16 }
+                    }
+                }
             }
             if has_text {
                 div { class: "msg-actions",
@@ -601,6 +641,15 @@ mod tests {
 
     use super::{files_label, group_icon, show_continue_chip, visible_thinking_text};
     use crate::ui::kit::icons::IconName;
+
+    #[test]
+    fn only_a_really_long_message_is_folded() {
+        assert!(!super::is_long("hello"));
+        assert!(!super::is_long(&"a line\n".repeat(13)));
+        assert!(super::is_long(&"a line\n".repeat(14)));
+        assert!(super::is_long(&"word ".repeat(120)));
+        assert!(!super::is_long(&"word ".repeat(80)));
+    }
 
     #[test]
     fn local_errors_keep_the_log_behind_an_actionable_summary() {

@@ -143,6 +143,7 @@ impl Session {
     /// `RECORD_AUDIO` permission surfaces as a notice plus `Mic permission
     /// needed` on the dock, never as a false `Listening`.
     pub(super) async fn start_planner_voice(&mut self) {
+        self.leave_dictation().await;
         if self.assistant.speech_busy {
             self.report_voice_error("English speech is installing. Retry when ready.")
                 .await;
@@ -286,8 +287,8 @@ impl Session {
                             let reason = if lower.contains("model file not found")
                                 || lower.contains("no such file")
                             {
-                                "No speech model installed. Download English speech in \
-                                 Voice & safety, or install Whisper in Settings."
+                                "No speech model installed. Get one in Settings, under \
+                                 Voice input."
                                     .to_owned()
                             } else {
                                 reason

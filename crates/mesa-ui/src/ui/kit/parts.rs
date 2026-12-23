@@ -107,6 +107,32 @@ fn row_end(end: RowEnd) -> Element {
     }
 }
 
+/// A row with a small button at its end.
+#[component]
+pub fn ActionRow(
+    label: &'static str,
+    sub: String,
+    action: &'static str,
+    disabled: bool,
+    on_tap: EventHandler<()>,
+) -> Element {
+    rsx! {
+        div { class: "kit-row static",
+            div { class: "kit-row-text",
+                span { class: "kit-row-label", "{label}" }
+                span { class: "kit-row-sub", "{sub}" }
+            }
+            button {
+                r#type: "button",
+                class: "btn ghost",
+                disabled,
+                onclick: move |_| on_tap.call(()),
+                "{action}"
+            }
+        }
+    }
+}
+
 /// A row with a switch at the trailing edge.
 #[component]
 pub fn SwitchRow(

@@ -70,7 +70,7 @@ def likeness(a, b):
 
 rows = voices(events)
 print("Voice described after", [ms for ms, _ in rows], "ms of speech")
-assert rows and 1000 <= rows[0][0] <= 1100 and all(len(row) >= 64 for _, row in rows)
+assert rows and 500 <= rows[0][0] <= 1100 and all(len(row) >= 64 for _, row in rows)
 with wave.open("sample.wav", "rb") as wav:
     rate = wav.getframerate()
     robot = [s for s, in struct.iter_unpack("<h", wav.readframes(wav.getnframes()))]
@@ -79,7 +79,7 @@ half = len(words) // 2
 first, second = (voices(run(frames(part) + END))[-1][1] for part in (words[:half], words[half:]))
 other = voices(run(frames(robot) + END))[-1][1]
 print("Same person: %.2f, somebody else: %.2f" % (likeness(first, second), likeness(first, other)))
-assert likeness(first, second) > 0.36 > 0.28 > likeness(first, other)
+assert likeness(first, second) > 0.35 > likeness(first, other)
 
 # Loud sounds that nobody spoke, each for four seconds.
 random.seed(7)

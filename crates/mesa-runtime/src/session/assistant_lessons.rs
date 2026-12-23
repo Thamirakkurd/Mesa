@@ -3,9 +3,12 @@
 use crate::assistant::packs;
 use crate::assistant::speech::speaker::{Lessons, Listen, Sample, Voice, LESSONS, LISTENING};
 use crate::assistant::AssistantWorkerEvent;
-use mesa_proto::{AssistantBackendKind, AssistantSettings, DaemonBody};
+use mesa_proto::{AssistantSettings, DaemonBody};
+
+use super::dictation::Purpose;
 
 const GETTING_READY: &str = "Getting ready… Please wait a moment.";
+const LEARN_AGAIN: &str = "Mesa now tells voices apart much better, and has to learn yours once more. Until then, it listens to everyone.";
 
 impl super::Session {
     /// Begin to teach Mesa a voice, or stop doing so.
@@ -19,7 +22,6 @@ impl super::Session {
             || self.assistant.speech_busy
             || self.assistant.speech_test.is_some()
             || self.assistant.pending_confirm.is_some()
-            || self.assistant.settings.backend != AssistantBackendKind::Planner
             || !packs::installed(&data, false)
         {
             return;
@@ -51,7 +53,6 @@ impl super::Session {
     /// Everything is there. Open the microphone for the first sentence.
     pub(super) async fn begin_lessons(&mut self) {
         let opened_mic = !self.assistant.voice_continuous;
-        let started_run = !self.assistant.is_running();
         if !packs::speaker_installed(self.shared.data_dir()) {
             self.assistant.lessons = None;
             // The download failed. The reason belongs next to the button that began it.
@@ -63,18 +64,24 @@ impl super::Session {
             return;
         };
         lessons.opened_mic = opened_mic;
-        lessons.started_run = started_run;
         // What is said before the engine is there would be lost.
         let note = if opened_mic { GETTING_READY } else { LISTENING };
         note.clone_into(&mut lessons.note);
         self.set_ears();
         if opened_mic {
-            self.start_planner_voice().await;
-            if !self.assistant.is_running() {
-                self.drop_lessons().await;
-            }
+            self.open_dictation(Purpose::Lesson).await;
         }
-        self.emit_owner_voice().await;
+        // Without a microphone, the reason already stands there.
+        if self.assistant.lessons.is_some() {
+            self.emit_owner_voice().await;
+        }
+    }
+
+    /// The microphone does not work. The reason belongs next to the button.
+    pub(super) async fn lesson_failed(&mut self, reason: &str) {
+        self.assistant.lessons = None;
+        self.set_ears();
+        self.emit_voice_note(reason.to_owned()).await;
     }
 
     /// The speech engine hears from now on.
@@ -110,18 +117,19 @@ impl super::Session {
             return;
         };
         self.set_ears();
-        if lessons.started_run {
-            self.stop_assistant().await;
-        } else if lessons.opened_mic {
-            self.stop_planner_voice().await;
+        if lessons.opened_mic {
+            self.close_dictation();
         }
         self.emit_owner_voice().await;
     }
 
     /// The microphone was closed, so nothing more can be learned.
     pub(super) async fn drop_lessons(&mut self) {
-        if self.assistant.lessons.take().is_some() {
+        if let Some(lessons) = self.assistant.lessons.take() {
             self.set_ears();
+            if lessons.opened_mic {
+                self.close_dictation();
+            }
             self.emit_owner_voice().await;
         }
     }
@@ -145,6 +153,7 @@ impl super::Session {
         let note = match self.assistant.lessons.as_ref() {
             Some(_) if self.assistant.speech_busy => self.assistant.speech_note.clone(),
             Some(lessons) => lessons.note.clone(),
+            None if packs::knew_the_owner(self.shared.data_dir()) => LEARN_AGAIN.to_owned(),
             None => String::new(),
         };
         self.emit_voice_note(note).await;

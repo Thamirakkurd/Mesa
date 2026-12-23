@@ -236,11 +236,12 @@ public:
 
     std::string describe() {
         described_ = speech_.size();
+        const std::vector<float> loud = loud_part();
         auto *stream = SherpaOnnxSpeakerEmbeddingExtractorCreateStream(model_);
         if (!stream) return "";
-        SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, speech_.data(), speech_.size());
+        SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, loud.data(), loud.size());
         SherpaOnnxOnlineStreamInputFinished(stream);
-        std::string text = std::to_string(described_ / 16);
+        std::string text = std::to_string(loud.size() / 16);
         if (SherpaOnnxSpeakerEmbeddingExtractorIsReady(model_, stream)) {
             const float *row = SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(model_, stream);
             const int size = SherpaOnnxSpeakerEmbeddingExtractorDim(model_);
@@ -261,8 +262,31 @@ public:
     }
 
 private:
-    // Samples: half a second, one second, then another 1.5 s each time, up to six seconds.
-    static constexpr size_t kLeast = 8000, kFirst = 16000, kMore = 24000, kMost = 96000;
+    /// From the first loud sound to the last one. Before and after it, only other people may
+    /// be heard, who would make the voice sound like somebody else's.
+    std::vector<float> loud_part() const {
+        constexpr size_t kFrame = 320, kAround = 3;
+        std::vector<float> levels;
+        for (size_t at = 0; at + kFrame <= speech_.size(); at += kFrame) {
+            float energy = 0;
+            for (size_t i = at; i < at + kFrame; ++i) energy += speech_[i] * speech_[i];
+            levels.push_back(energy);
+        }
+        if (levels.empty()) return speech_;
+        std::vector<float> sorted = levels;
+        std::sort(sorted.begin(), sorted.end());
+        // Energy: a quarter of the loudness.
+        const float enough = sorted[sorted.size() * 9 / 10] / 16;
+        size_t first = 0, last = levels.size() - 1;
+        while (first < last && levels[first] < enough) ++first;
+        while (last > first && levels[last] < enough) --last;
+        first -= std::min(first, kAround);
+        last = std::min(last + kAround, levels.size() - 1);
+        return {speech_.begin() + first * kFrame, speech_.begin() + (last + 1) * kFrame};
+    }
+
+    // Samples: 0.4 seconds, one second, then another 1.5 s each time, up to six seconds.
+    static constexpr size_t kLeast = 6400, kFirst = 16000, kMore = 24000, kMost = 96000;
     const SherpaOnnxSpeakerEmbeddingExtractor *model_ = nullptr;
     std::vector<float> speech_;
     size_t described_ = 0;
@@ -318,7 +342,7 @@ static int serve(int in_fd, FILE *out, const char *dir_arg, const char *backend,
     if (qnn) mark_qnn_cache_ready(dir);
     auto *stream = SherpaOnnxCreateOnlineStream(engine);
     VoiceDetector voice(dir);
-    SpeakerDetector speaker(dir + "../speaker/model.onnx");
+    SpeakerDetector speaker(dir + "../voice/model.onnx");
     if (!stream || !publish(out, 'R', backend)) return 4;
     std::string last;
     // The test feeds the same 20 ms blocks and end marker as the live pipe.

@@ -18,6 +18,10 @@ impl super::Session {
         state: String,
         message: String,
     ) {
+        if self.voice.dictation.is_some() {
+            self.on_dictation_audio(&state, &message).await;
+            return;
+        }
         let active_id = self.assistant.active_run_id();
         if run_id != 0 && run_id != active_id {
             log::debug!("ignoring stale audio state run={run_id} active={active_id}");
@@ -35,7 +39,8 @@ impl super::Session {
                     self.assistant.voice_continuous = true;
                     let data = self.shared.data_dir().to_path_buf();
                     self.set_ears();
-                    if crate::assistant::packs::installed(&data, false) {
+                    let installed = crate::assistant::packs::installed(&data, false);
+                    if installed && !self.whisper_active() {
                         if let Some(run) = self.assistant.active_run.as_ref() {
                             let mic = crate::assistant::speech::Microphone::open(
                                 data,
@@ -186,6 +191,7 @@ impl super::Session {
             || self.assistant.is_running()
             || self.assistant.voice_continuous
             || self.assistant.speech.is_some()
+            || self.voice.dictation.is_some()
             || !crate::assistant::packs::installed(&data, false)
             || !crate::assistant::packs::installed(&data, true)
         {
@@ -209,6 +215,7 @@ impl super::Session {
         if self.assistant.speech_busy
             || self.assistant.voice_continuous
             || self.assistant.speech_test.is_some()
+            || self.voice.dictation.is_some()
         {
             return;
         }
@@ -218,6 +225,7 @@ impl super::Session {
             self.assistant.speech_pool.clear_and_wait().await;
         }
         let data = self.shared.data_dir().to_path_buf();
+        self.voice.choose_phone = !npu && !remove;
         self.assistant.speech_busy = true;
         self.assistant.speech_note = if remove {
             "Removing…"
@@ -268,7 +276,7 @@ impl super::Session {
             return;
         }
         let npu = !self.assistant.npu_paused;
-        if opened && (npu || !crate::local_llm::has_room(SPEECH_MB)) {
+        if opened && (npu || !crate::resources::memory::has_room(SPEECH_MB)) {
             return;
         }
         self.assistant.speech_pool.prewarm(

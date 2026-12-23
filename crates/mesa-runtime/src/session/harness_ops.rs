@@ -14,7 +14,11 @@ use tokio::sync::oneshot;
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::harness::{self, LoginCommand, AGY_BIN, CLAUDE_BIN, DSH_BIN};
+use crate::resources::storage::check_room;
 use crate::ubuntu::{ubuntu_ready, ubuntu_rootfs_dir};
+
+/// What a command-line assistant takes, with Node.js if it needs that, too.
+const INSTALL_BYTES: u64 = 500_000_000;
 
 /// Legacy JSON prefs, read once on cold start to import settings written by
 /// older builds. SQLite is now the source of truth for every subsequent write.
@@ -138,6 +142,11 @@ impl Session {
             self.harness_info_mut(id).message = "Install Ubuntu 24.04 first".to_owned();
             return;
         }
+        if let Err(problem) = check_room(&data_dir, INSTALL_BYTES) {
+            self.harness_info_mut(id).state = HarnessState::Error;
+            self.harness_info_mut(id).message = problem;
+            return;
+        }
         let Some(launcher) = self.shared.launcher() else {
             self.harness_info_mut(id).state = HarnessState::Error;
             self.harness_info_mut(id).message = "Shell launcher unavailable".to_owned();
@@ -155,7 +164,7 @@ impl Session {
                     screen: false,
                 }));
             }
-            let _guard = shared_jobs.lock().await;
+            let _guard = shared_jobs.lock_for_install().await;
             let _ = harness::install(id, &launcher, tx).await;
         });
     }
@@ -203,7 +212,7 @@ impl Session {
                     screen: false,
                 }));
             }
-            let _guard = shared_jobs.lock().await;
+            let _guard = shared_jobs.lock_for_install().await;
             let _ = harness::update(id, &launcher, tx, kind).await;
         });
     }

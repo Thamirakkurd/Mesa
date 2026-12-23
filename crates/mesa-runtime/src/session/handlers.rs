@@ -193,6 +193,7 @@ impl Session {
         self.sync_pilot_status().await;
         // Idle-stop an unused local `llama-server` on the existing tick.
         self.on_local_llm_tick().await;
+        self.clean_after_installs();
         let tail = StatsTail {
             pty_queue_depth: self.pty.ring.unsent() as u32,
             pty_in_flight: self.pty.credits.in_flight(),

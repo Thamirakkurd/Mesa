@@ -7,14 +7,12 @@
 //! Chat, Orchestrator role pickers and Table seats exactly when a model is
 //! installed. Generations are reported as "Local" (no metered cost).
 
-mod memory;
 pub mod models;
 mod service;
 mod speed_test;
 mod tuning;
 mod worker;
 
-pub use memory::{fits_beside_other_apps, has_room};
 pub use service::{LocalLlmEnsure, LocalLlmService, NativeStream, ProviderStream};
 pub use speed_test::measure;
 pub use tuning::{booster_for, should_idle_stop, LocalLlmSettings, Plan};
@@ -52,6 +50,12 @@ static WORKER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 pub fn set_native_dir(path: &Path) {
     let _ = WORKER.set(path.join("libmesa_compute.so"));
+}
+
+/// Where Android has put the app itself: its package and its native programs.
+pub fn app_dir() -> Option<PathBuf> {
+    // <app>/lib/arm64/libmesa_compute.so
+    WORKER.get()?.ancestors().nth(3).map(Path::to_path_buf)
 }
 
 pub fn binary_installed(_launcher: Option<&ShellLauncher>, _data_dir: &Path) -> bool {
