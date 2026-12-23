@@ -8,9 +8,9 @@ use serde_json::{json, Value};
 use crate::attachments::video::inline_payload_fits;
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, join_url, parts_of, token_u32, tool_schemas, validate_request, ChatTurn,
+    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
+    SseEvent, StreamEvent, StreamParser,
 };
 
 const BUDGET_LOW: u32 = 1024;
@@ -170,8 +170,6 @@ fn contents(
     request: &GenerationRequest,
     screen: Option<&[u8]>,
 ) -> (Vec<Value>, String) {
-    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments)
-        .with_screen(screen);
     let mut contents = Vec::new();
     let mut system = String::new();
     // Attachments belong to the real prompt turn, never to a later
@@ -222,28 +220,23 @@ fn contents(
         } else {
             "model"
         };
-        let text = if index == last && !parts.note.is_empty() {
-            format!("{}\n\n{}", turn.content, parts.note)
-        } else {
-            turn.content.clone()
-        };
+        let parts = parts_of(request, turn, index == last, screen);
+        let text = parts.words(&turn.content);
         let mut message_parts = vec![json!({ "text": text })];
-        if index == last {
-            for (mime, data) in &parts.images {
-                message_parts.push(json!({
-                    "inline_data": { "mime_type": mime, "data": data }
-                }));
+        for (mime, data) in &parts.images {
+            message_parts.push(json!({
+                "inline_data": { "mime_type": mime, "data": data }
+            }));
+        }
+        for (mime, data) in &parts.videos {
+            // Defense in depth: never inline a base64 payload above the
+            // provider's ceiling, even if an upstream caller changed.
+            if !inline_payload_fits(data.len()) {
+                continue;
             }
-            for (mime, data) in &parts.videos {
-                // Defense in depth: never inline a base64 payload above the
-                // provider's ceiling, even if an upstream caller changed.
-                if !inline_payload_fits(data.len()) {
-                    continue;
-                }
-                message_parts.push(json!({
-                    "inline_data": { "mime_type": mime, "data": data }
-                }));
-            }
+            message_parts.push(json!({
+                "inline_data": { "mime_type": mime, "data": data }
+            }));
         }
         contents.push(json!({ "role": role, "parts": message_parts }));
     }

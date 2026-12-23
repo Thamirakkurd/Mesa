@@ -174,35 +174,37 @@ fn UserBubble(
                     }
                 }
             }
-            div {
-                class: "msg-user-bubble",
-                oncontextmenu: move |event| {
-                    // Long press: isolated selection of this message only.
-                    event.prevent_default();
-                    open_source_select(app, stream, &press_source, "message");
-                },
+            if has_text {
                 div {
-                    class: if folded { "msg-user-text folded" } else { "msg-user-text" },
-                    "{text}"
-                }
-                if long {
-                    button {
-                        class: "msg-fold",
-                        r#type: "button",
-                        aria_expanded: "{open}",
-                        onclick: move |_| {
-                            open.toggle();
-                            if !open() {
-                                // Its end is gone, and with it the place that was being read.
-                                bridge::show_start(&row);
+                    class: "msg-user-bubble",
+                    oncontextmenu: move |event| {
+                        // Long press: isolated selection of this message only.
+                        event.prevent_default();
+                        open_source_select(app, stream, &press_source, "message");
+                    },
+                    div {
+                        class: if folded { "msg-user-text folded" } else { "msg-user-text" },
+                        "{text}"
+                    }
+                    if long {
+                        button {
+                            class: "msg-fold",
+                            r#type: "button",
+                            aria_expanded: "{open}",
+                            onclick: move |_| {
+                                open.toggle();
+                                if !open() {
+                                    // Its end is gone, and with it the place that was being read.
+                                    bridge::show_start(&row);
+                                }
+                            },
+                            if folded {
+                                "Show more"
+                            } else {
+                                "Show less"
                             }
-                        },
-                        if folded {
-                            "Show more"
-                        } else {
-                            "Show less"
+                            Icon { name: IconName::ChevronDown, size: 16 }
                         }
-                        Icon { name: IconName::ChevronDown, size: 16 }
                     }
                 }
             }

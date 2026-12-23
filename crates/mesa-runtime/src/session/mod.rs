@@ -226,8 +226,8 @@ pub struct Session {
     pending_turn_attachments: Vec<StagedAttachment>,
     /// Pending host file pick: `(request_id, "media" | "file")`.
     pending_pick: Option<(String, String)>,
-    /// The words of attached text files, by the message they came with. The newest is last.
-    attached_words: Vec<(String, String)>,
+    /// The files that were sent, by the message they went with. The newest is last.
+    sent_files: Vec<(String, Vec<StagedAttachment>)>,
     next_queue_id: u64,
     /// GitHub Actions watcher state (see [`CiState`]).
     ci: CiState,
@@ -963,7 +963,7 @@ impl Session {
             draft_key: mesa_core::new_id("draft"),
             pending_turn_attachments: Vec::new(),
             pending_pick: None,
-            attached_words: Vec::new(),
+            sent_files: Vec::new(),
             next_queue_id: 0,
             ci: CiState::default(),
             section: SectionState::default(),

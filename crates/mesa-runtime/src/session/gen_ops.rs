@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{LiveGen, OpenCli, PendingStreamChunk, Session};
-use crate::attachments;
+use crate::attachments::{self, StagedAttachment};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
 use crate::generation::{
@@ -28,8 +28,11 @@ use crate::provider::{
     ToolResultData, ToolSet, ToolWorkspace,
 };
 
-/// Messages of which the attached words are kept. Older ones are left with their file names.
-const KEPT_WORDS: usize = 24;
+/// Messages of which the files are kept. Older ones are left with their file names.
+const KEPT_FILES: usize = 24;
+
+/// How many pictures of earlier messages a service gets again.
+const PICTURES_AGAIN: usize = 4;
 
 /// How long to wait for a connection that is made ahead.
 const OPEN_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -66,9 +69,10 @@ impl Session {
         thinking: ThinkingLevel,
         allow_pilot_arm: bool,
     ) {
-        if !valid_send(&text, &provider_id) {
+        let files = !self.pending_turn_attachments.is_empty();
+        if let Some(reason) = cannot_send(&text, files, &provider_id) {
             self.pending_turn_attachments.clear();
-            return;
+            return self.emit_notice("chat", false, reason).await;
         }
         let Some(session_id) = self
             .resolve_session(&session_id, &text, &provider_id, &model_id, thinking)
@@ -311,7 +315,7 @@ impl Session {
             usage_cost_micro_usd: 0,
             usage_billing: String::new(),
         };
-        self.keep_words(&user.id);
+        self.keep_files(&user.id);
         self.conv(ConvCmd::InsertMessage(user.clone()));
         self.conv(ConvCmd::InsertMessage(assistant.clone()));
         self.emit(DaemonBody::MessageCreated(user)).await;
@@ -319,32 +323,58 @@ impl Session {
         assistant_id
     }
 
-    /// Keep the words of the text files that go with the message `id`. The chat shows only
-    /// their names, and a later question can be about them too.
-    fn keep_words(&mut self, id: &str) {
-        let files = self.pending_turn_attachments.iter();
-        let words: Vec<String> = files.filter_map(attachments::text::words_of).collect();
-        if words.is_empty() {
+    /// Keep the files that go with the message `id`. A later question can be about them too.
+    fn keep_files(&mut self, id: &str) {
+        if self.pending_turn_attachments.is_empty() {
             return;
         }
-        if self.attached_words.len() >= KEPT_WORDS {
-            self.attached_words.remove(0);
+        if self.sent_files.len() >= KEPT_FILES {
+            self.sent_files.remove(0);
         }
-        self.attached_words
-            .push((id.to_owned(), words.join("\n\n")));
+        let files = self.pending_turn_attachments.clone();
+        self.sent_files.push((id.to_owned(), files));
     }
 
-    /// `message` as a service gets it: with the words of its files.
-    fn with_words(&self, mut message: ChatMessage, most: usize) -> ChatMessage {
-        let kept = self.attached_words.iter().find(|(id, _)| *id == message.id);
-        if let Some((_, words)) = kept {
-            let cut = words
-                .char_indices()
-                .nth(most)
-                .map_or(words.len(), |(at, _)| at);
-            message.content = format!("{}\n\n{}", message.content.trim_end(), &words[..cut]);
+    /// The chat as a service gets it, without the answer `assistant_id` that is to come. The
+    /// words of text files stand below the message they came with, and pictures go with it.
+    fn turns_with_files(
+        &self,
+        history: Vec<ChatMessage>,
+        provider_id: &str,
+        assistant_id: &str,
+    ) -> Vec<ChatTurn> {
+        // A model on the phone can hold only a few pages.
+        let on_phone = crate::provider::is_local_provider(provider_id);
+        let most = if on_phone { 8_000 } else { 200_000 };
+        // Others may have models that cannot see, and they refuse the whole chat then.
+        let all_see = matches!(provider_id, "anthropic" | "gemini" | "openai");
+        // The files of the newest message are in the request itself.
+        let newest = history.iter().rfind(|one| one.role == MessageRole::User);
+        let newest = newest.map(|message| message.id.clone());
+        let mut again = if all_see { PICTURES_AGAIN } else { 0 };
+        let mut turns: Vec<Vec<ChatTurn>> = Vec::with_capacity(history.len());
+        for mut message in history.into_iter().rev() {
+            // Errored turns with partial content replay too, so the manual Continue after a
+            // recoverable error resumes the exact turn. A row that still streams never does.
+            if message.id == assistant_id || message.status == MessageStatus::Streaming {
+                continue;
+            }
+            let kept = self.sent_files.iter().find(|(id, _)| *id == message.id);
+            let files = kept.map_or(&[][..], |(_, files)| files);
+            message.content = words_for_model(&message, files, most);
+            if message.content.trim().is_empty() && message.tool_trace.is_empty() {
+                continue;
+            }
+            let earlier = newest.as_ref() != Some(&message.id);
+            let mut expanded = expand_history_message(message);
+            if let Some(first) = expanded.first_mut().filter(|_| earlier) {
+                let pictures = files.iter().filter(|file| file.mime.starts_with("image/"));
+                first.files = pictures.take(again).cloned().collect();
+                again -= first.files.len();
+            }
+            turns.push(expanded);
         }
-        message
+        normalize_turns(turns.into_iter().rev().flatten().collect())
     }
 
     /// Build the prompt plus the non-secret provider metadata for one turn.
@@ -355,23 +385,7 @@ impl Session {
         assistant_id: &str,
     ) -> (Vec<ChatTurn>, String, String) {
         let ctx = self.load_generation_context(session_id, provider_id).await;
-        // A model on the phone can hold only a few pages.
-        let on_phone = crate::provider::is_local_provider(provider_id);
-        let most = if on_phone { 8_000 } else { 200_000 };
-        let turns = ctx
-            .history
-            .into_iter()
-            .map(|m| self.with_words(m, most))
-            .filter(|m| {
-                m.id != assistant_id && (!m.content.trim().is_empty() || !m.tool_trace.is_empty())
-            })
-            // Errored turns with partial content replay too, so the manual
-            // Continue after a recoverable error resumes the exact turn
-            // (empty error placeholders are already filtered out above);
-            // only a still-streaming row is never replayed.
-            .filter(|m| m.status != MessageStatus::Streaming)
-            .flat_map(expand_history_message);
-        let mut turns = normalize_turns(turns.collect());
+        let mut turns = self.turns_with_files(ctx.history, provider_id, assistant_id);
         // Include recent Orchestrator runs in this session so switching from
         // Orchestrator back to Single API mode retains full context.
         let runs = self.load_session_runs(session_id).await;
@@ -1312,17 +1326,43 @@ fn pilot_mcp_defs() -> Vec<McpToolDef> {
         .collect()
 }
 
-/// Reject blank turns, oversized UTF-8 payloads and unknown provider ids.
+/// Why this message cannot go out, in words for the user. A picture needs no words with it.
 /// Only the provider id is ever logged — never the message text.
-fn valid_send(text: &str, provider_id: &str) -> bool {
-    if text.trim().is_empty() || text.len() > MAX_USER_TEXT_BYTES {
-        return false;
+fn cannot_send(text: &str, files: bool, provider_id: &str) -> Option<&'static str> {
+    if text.trim().is_empty() && !files {
+        return Some("There is nothing to send");
+    }
+    if text.len() > MAX_USER_TEXT_BYTES {
+        return Some("This text is too long for one message. Attach it as a file");
     }
     if !is_chat_provider(provider_id) {
         log::warn!("rejecting message for unknown provider: {provider_id}");
-        return false;
+        return Some("Choose a model first");
     }
-    true
+    None
+}
+
+/// The words of a message as a model gets them, with those of its text files. A message can
+/// be only a picture, and then its name stands for the words.
+fn words_for_model(message: &ChatMessage, files: &[StagedAttachment], most: usize) -> String {
+    let mut words = message.content.clone();
+    if words.trim().is_empty() && !message.attachment_names.is_empty() {
+        words = format!(
+            "[Sent without words: {}]",
+            message.attachment_names.join(", ")
+        );
+    }
+    let texts: Vec<String> = files
+        .iter()
+        .filter_map(attachments::text::words_of)
+        .collect();
+    if texts.is_empty() {
+        return words;
+    }
+    let texts = texts.join("\n\n");
+    let cut = texts.char_indices().nth(most);
+    let cut = cut.map_or(texts.len(), |(at, _)| at);
+    format!("{}\n\n{}", words.trim_end(), &texts[..cut])
 }
 
 /// Prefix `text` with the separator that starts a new paragraph after a
