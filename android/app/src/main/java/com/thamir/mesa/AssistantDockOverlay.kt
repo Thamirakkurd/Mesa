@@ -67,6 +67,9 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     /** The answers are about words on the screen, and the panel stays open for more. */
     private var asking = false
 
+    /** The user made the panel small, and it must not open again by itself. */
+    private var dismissed = false
+
     private var sheetOpen = false
 
     @Volatile private var mesaInFront = false
@@ -343,6 +346,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
                         if (talk.size > MOST_SAID) talk.removeAt(0)
                         told = null
                         asking = false
+                        dismissed = false
                     }
                 }
                 "step" -> {
@@ -354,7 +358,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
                 "answer" -> {
                     asking = true
                     said(Said(mine = false, words = text, live = true))
-                    if (!window.open && card == null) openPanel(listen = false)
+                    if (!window.open && card == null && !dismissed) openPanel(listen = false)
                 }
                 "assistant" -> {
                     finishStep()
@@ -658,6 +662,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     }
 
     override fun makeSmall() {
+        dismissed = asking || busy()
         window.closePanel()
         shown = null
         render(now = true)

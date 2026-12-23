@@ -36,6 +36,9 @@ const LOOK_GAP: Duration = Duration::from_millis(300);
 /// wait then.
 const COVERED: &str = "covered by the assistant";
 const COVERED_PAUSE: Duration = Duration::from_millis(400);
+/// A translation belongs to the app it was asked for in. It waits this long for the user to
+/// come back from another one.
+const AWAY: Duration = Duration::from_secs(45);
 /// How often a text is asked for before it stays as it is.
 const TRIES: u8 = 2;
 /// How much of a page goes with a question.
@@ -176,6 +179,8 @@ struct Translation {
     tries: HashMap<String, u8>,
     waiting: HashSet<String>,
     from: String,
+    /// The app it was asked for in.
+    app: String,
     page: Page,
     shown: String,
     error: String,
@@ -202,6 +207,7 @@ pub async fn translate(
         tries: HashMap::new(),
         waiting: HashSet::new(),
         from: String::new(),
+        app: String::new(),
         page: Page::default(),
         shown: String::new(),
         error: String::new(),
@@ -224,6 +230,7 @@ impl Translation {
         // The assistant tells at once that it is on it.
         self.shown = self.payload(true);
         pilot.emit_host_request("lens_show", &self.shown);
+        let mut away_since: Option<Instant> = None;
         loop {
             let looked = Instant::now();
             // Taken before the look, so that nothing that happens meanwhile is missed.
@@ -247,10 +254,23 @@ impl Translation {
                 // The helper has only just started.
                 continue;
             };
+            if self.is_elsewhere() {
+                let away = *away_since.get_or_insert_with(Instant::now);
+                if away.elapsed() > AWAY {
+                    return String::new();
+                }
+            } else {
+                away_since = None;
+            }
             self.ask_for_missing();
             self.show();
             let mut moving = false;
             let mut look_at: Option<Instant> = None;
+            let longest = if away_since.is_some() {
+                LOOK_EVERY / 2
+            } else {
+                LOOK_EVERY
+            };
             loop {
                 let Some(hands) = pilot.hands() else { break };
                 let (changes, at) = (hands.changes(), look_at);
@@ -258,7 +278,7 @@ impl Translation {
                     if let Some(at) = at {
                         sleep_until(at).await;
                     } else {
-                        changes.next(mark, LOOK_EVERY).await;
+                        changes.next(mark, longest).await;
                     }
                 };
                 tokio::select! {
@@ -297,6 +317,19 @@ impl Translation {
                 self.shown.clear();
             }
         }
+    }
+
+    /// The user is in another app now. Its texts were not asked for, so they stay on the
+    /// phone and are not covered.
+    fn is_elsewhere(&mut self) -> bool {
+        if self.app.is_empty() {
+            self.app.clone_from(&self.page.app);
+        }
+        let elsewhere = !self.page.app.is_empty() && self.page.app != self.app;
+        if elsewhere {
+            self.page = Page::default();
+        }
+        elsewhere
     }
 
     fn take(&mut self, piece: Piece) {
@@ -592,6 +625,7 @@ mod tests {
             tries: HashMap::new(),
             waiting: HashSet::new(),
             from: String::new(),
+            app: String::new(),
             page: Page::default(),
             shown: String::new(),
             error: String::new(),
@@ -628,6 +662,27 @@ mod tests {
         assert!(shown.contains("\"to\":\"GOOD MORNING\""), "{shown}");
         assert!(shown.contains("\"others\":[[0,200,500,240]]"), "{shown}");
         assert!(shown.contains("\"busy\":false"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn another_app_is_left_alone() {
+        let (mut work, _found) = translation();
+        let page = |app: &str| Page {
+            app: app.to_owned(),
+            blocks: vec![block("Good morning", 100)],
+            ..Page::default()
+        };
+        work.page = page("com.news");
+        assert!(!work.is_elsewhere());
+        work.page = page("com.bank");
+        assert!(work.is_elsewhere());
+        work.ask_for_missing();
+        assert!(work.waiting.is_empty());
+        assert!(work.payload(false).contains("\"patches\":[]"));
+        work.page = page("com.news");
+        assert!(!work.is_elsewhere(), "and back again");
+        work.ask_for_missing();
+        assert!(work.waiting.contains("Good morning"));
     }
 
     #[tokio::test]
