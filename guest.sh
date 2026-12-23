@@ -23,4 +23,14 @@ t "tar unpack" bash -c 'rm -rf x; mkdir x; tar xzf repo.tgz -C x'
 t "rm -r" rm -rf x c2
 t "apt install" bash -c 'apt-get install -y --reinstall hello && hello'
 t "hard links" bash -c 'cd /tmp; rm -f l1 l2; echo a > l1; ln l1 l2; [ "$(stat -c %h l1)" = 2 ] && cat l2'
-t "npm install" bash -c 'rm -rf n; mkdir n; cd n; npm init -y; npm install express --no-audit --no-fund && node -e "require(\"express\")"'
+t "npm install" bash -c 'rm -rf n; mkdir n; cd n; npm init -y; npm install express --no-audit --no-fund --unsafe-perm && node -e "require(\"express\")"'
+t "threads+signals" python3 - <<P
+import threading,subprocess,signal,os,time
+n=[0]
+signal.signal(signal.SIGALRM,lambda *a:n.__setitem__(0,n[0]+1)); signal.setitimer(signal.ITIMER_REAL,.001,.001)
+def w():
+    for i in range(300): os.stat("/etc/passwd"); subprocess.run(["true"]) if i%60==0 else None
+ts=[threading.Thread(target=w) for _ in range(8)]; [t.start() for t in ts]; [t.join() for t in ts]
+print(n)
+P
+t "claude 5 x in a row" bash -c 'for i in 1 2 3 4 5; do ask FAST "All three" || exit 1; done'
