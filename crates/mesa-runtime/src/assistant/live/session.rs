@@ -26,6 +26,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 
 use super::audio::{self, MIC_RATE};
+use super::echo::Echo;
 use super::protocol::{Address, Brief, LiveEvent, Protocol, Speaker, ToolCall};
 use crate::assistant::planner::BoxFuture;
 use crate::assistant::FrameRing;
@@ -75,7 +76,7 @@ pub enum LiveUpdate {
 
 /// The handle the app keeps.
 pub struct LiveSession {
-    sound: mpsc::Sender<Vec<u8>>,
+    sound: mpsc::Sender<(Vec<u8>, usize)>,
     typed: mpsc::Sender<String>,
     stop: CancellationToken,
 }
@@ -99,6 +100,7 @@ impl LiveSession {
             frames,
             stop: stop.clone(),
             sound: sound_rx,
+            echo: Echo::default(),
             typed: typed_rx,
             kept: VecDeque::new(),
             tools: JoinSet::new(),
@@ -112,9 +114,10 @@ impl LiveSession {
         Self { sound, typed, stop }
     }
 
-    /// Microphone samples. Late sound is worse than missing sound, so nothing waits.
-    pub fn hear(&self, pcm: Vec<u8>) {
-        let _ = self.sound.try_send(pcm);
+    /// Microphone samples, and how many milliseconds the speaker had played by then.
+    /// Late sound is worse than missing sound, so nothing waits.
+    pub fn hear(&self, pcm: Vec<u8>, spoken_ms: usize) {
+        let _ = self.sound.try_send((pcm, spoken_ms));
     }
 
     pub fn type_text(&self, text: String) -> bool {
@@ -148,7 +151,8 @@ struct Talk {
     host: Arc<dyn LiveHost>,
     frames: FrameRing,
     stop: CancellationToken,
-    sound: mpsc::Receiver<Vec<u8>>,
+    sound: mpsc::Receiver<(Vec<u8>, usize)>,
+    echo: Echo,
     typed: mpsc::Receiver<String>,
     /// Typed before the service was ready.
     typed_waiting: Vec<String>,
@@ -300,13 +304,15 @@ impl Talk {
                         }
                     }
                 }
-                Some(pcm) = self.sound.recv() => {
-                    if ready {
-                        last_sound = Instant::now();
-                        // A stuck network loses sound instead of falling behind.
-                        let _ = out.try_send(self.protocol.audio(&pcm));
-                    } else {
-                        self.keep(pcm);
+                Some((pcm, spoken_ms)) = self.sound.recv() => {
+                    last_sound = Instant::now();
+                    for pcm in self.echo.hears(pcm, spoken_ms) {
+                        if ready {
+                            // A stuck network loses sound instead of falling behind.
+                            let _ = out.try_send(self.protocol.audio(&pcm));
+                        } else {
+                            self.keep(pcm);
+                        }
                     }
                 }
                 Some(text) = self.typed.recv() => {
@@ -346,8 +352,11 @@ impl Talk {
     async fn on_event(&mut self, event: LiveEvent, out: &mpsc::Sender<Value>) -> bool {
         match event {
             LiveEvent::Ready | LiveEvent::Moving | LiveEvent::Refused(_) => {}
-            LiveEvent::Audio(pcm) => self.host.play(pcm),
-            LiveEvent::Interrupted => self.host.hush(),
+            LiveEvent::Audio(pcm) => {
+                self.echo.plays(&pcm);
+                self.host.play(pcm);
+            }
+            LiveEvent::Interrupted => self.hush(),
             LiveEvent::Speaking => self.show_screen(out).await,
             LiveEvent::Words {
                 speaker,
@@ -368,7 +377,7 @@ impl Talk {
                 };
                 self.host.update(update).await;
                 if stop {
-                    self.host.hush();
+                    self.hush();
                     if self.tools.is_empty() {
                         self.host.update(LiveUpdate::Ended(None)).await;
                         return true;
@@ -405,6 +414,11 @@ impl Talk {
     fn note_error(&mut self, reason: String) {
         log::warn!("assistant: live connection lost: {reason}");
         self.last_error = reason;
+    }
+
+    fn hush(&mut self) {
+        self.echo.hushed();
+        self.host.hush();
     }
 
     fn stop_tools(&mut self) {

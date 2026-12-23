@@ -25,6 +25,16 @@ pub const MIN_RECORDING: Duration = Duration::from_millis(300);
 /// Normalized RMS amplitude (of 32768) above which a frame counts as speech.
 const VOICED_RMS: f32 = 0.007;
 
+/// One piece of sound from the microphone.
+pub struct MicSound {
+    /// The assistant run or dictation that it is for.
+    pub run_id: u64,
+    /// 16 kHz mono samples.
+    pub pcm: Vec<u8>,
+    /// How many milliseconds of the assistant's own voice the speaker had played by then.
+    pub spoken_ms: usize,
+}
+
 /// Normalized RMS amplitude (`0.0..=1.0`) of little-endian 16-bit PCM.
 pub fn pcm16_rms(pcm: &[u8]) -> f32 {
     let mut count = 0u32;

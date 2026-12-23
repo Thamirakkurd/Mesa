@@ -44,6 +44,10 @@ object AssistantAudioShim {
     @Volatile private var echoCanceler: AcousticEchoCanceler? = null
     private var playbackQueue: LinkedBlockingQueue<ByteArray>? = null
 
+    /** Samples that the speaker played before it was last emptied. */
+    private var playedBefore = 0L
+    private val speakerLock = Any()
+
     private fun openRecorder(duplex: Boolean, bufferBytes: Int): AudioRecord? {
         // Planner speech recognition needs full-gain VOICE_RECOGNITION audio
         // without VoIP handset attenuation. Live duplex keeps VOICE_COMMUNICATION
@@ -184,7 +188,7 @@ object AssistantAudioShim {
                                     .setAudioLevel(computeRmsLevel(buffer, read))
                             }
                             // Rust returns false once the assistant stopped or closed.
-                            if (!MesaNative.nativeAssistantAudioIn(buffer.copyOf(read))) {
+                            if (!MesaNative.nativeAssistantAudioIn(buffer.copyOf(read), spokenMs())) {
                                 capturing.set(false)
                             }
                         }
@@ -283,13 +287,29 @@ object AssistantAudioShim {
         if (!queue.offer(pcm24k)) Log.w(TAG, "speech dropped: the queue is full")
     }
 
+    private fun played(player: AudioTrack): Long = try {
+        player.playbackHeadPosition.toLong() and 0xffffffffL
+    } catch (_: IllegalStateException) {
+        0L
+    }
+
+    /** How much speech the speaker has played in all. */
+    private fun spokenMs(): Int = synchronized(speakerLock) {
+        val now = track?.let(::played) ?: 0L
+        ((playedBefore + now) * 1000 / OUT_RATE).toInt()
+    }
+
     /** Barge-in: drop everything queued and everything already buffered. */
     fun flushPlayback() {
         playbackQueue?.clear()
         val player = track ?: return
         try {
-            player.pause()
-            player.flush()
+            synchronized(speakerLock) {
+                player.pause()
+                playedBefore += played(player)
+                // Its count begins anew, too.
+                player.flush()
+            }
             player.play()
         } catch (err: Exception) {
             Log.w(TAG, "flush failed: ${err.javaClass.simpleName}")

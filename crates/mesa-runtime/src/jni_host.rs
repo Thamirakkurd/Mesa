@@ -333,19 +333,22 @@ fn bounded_bytes(
     Ok(Some(env.convert_byte_array(array)?))
 }
 
-/// Microphone audio from `AssistantAudioShim`, 16 kHz PCM16.
+/// Microphone audio from `AssistantAudioShim`, 16 kHz PCM16, and how many milliseconds of the
+/// assistant's voice the speaker has played so far.
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantAudioIn(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     pcm: JByteArray<'_>,
+    spoken_ms: jint,
 ) -> jboolean {
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let spoken_ms = usize::try_from(spoken_ms).unwrap_or_default();
         let Some(bytes) = bounded_bytes(&mut env, &pcm, MAX_AUDIO_CHUNK_BYTES, "assistant audio")?
         else {
             return Ok::<bool, jni::errors::Error>(false);
         };
-        Ok(global::current().is_some_and(|daemon| daemon.assistant_audio_in(bytes)))
+        Ok(global::current().is_some_and(|daemon| daemon.assistant_audio_in(bytes, spoken_ms)))
     }));
     match result {
         Ok(Ok(true)) => JNI_TRUE,

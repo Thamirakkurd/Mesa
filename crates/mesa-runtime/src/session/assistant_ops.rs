@@ -425,7 +425,9 @@ impl AssistantActor {
             "mic": self.mic,
             "error": self.status.error,
             "last_result": self.last_result,
-            "only_my_voice": self.settings.only_my_voice,
+            // Live services hear everybody.
+            "only_my_voice": self.settings.only_my_voice
+                && self.status.backend == AssistantBackendKind::Planner,
         })
         .to_string()
     }

@@ -13,6 +13,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TokioJoinHandle;
 
+use crate::assistant::voice::MicSound;
 use crate::config::{INBOUND_CAPACITY, OUTBOUND_CAPACITY};
 use crate::error::DaemonError;
 use crate::host::{HostStatus, OsExitReason};
@@ -54,7 +55,7 @@ pub struct MesaDaemon {
     cmd_tx: mpsc::UnboundedSender<SessionCmd>,
     inbound_tx: mpsc::Sender<Vec<u8>>,
     writer_tx: std::sync::mpsc::Sender<WriterCmd>,
-    assistant_audio_tx: mpsc::Sender<(u64, Vec<u8>)>,
+    assistant_audio_tx: mpsc::Sender<MicSound>,
     assistant_frame_slot: Arc<LatestFrameSlot>,
     /// Highest already-persisted OS exit timestamp, for cold-start dedupe.
     last_os_exit_at: AtomicU64,
@@ -267,15 +268,20 @@ impl MesaDaemon {
         });
     }
 
-    /// Microphone audio from the host audio shim. Returns false only when no
+    /// Microphone audio from the host audio shim, and how much of the assistant's
+    /// own voice the speaker had played by then. Returns false only when no
     /// run is active or the session channel is closed; a momentary full queue
     /// drops the single 20 ms chunk instead of killing the microphone thread.
-    pub fn assistant_audio_in(&self, pcm: Vec<u8>) -> bool {
+    pub fn assistant_audio_in(&self, pcm: Vec<u8>, spoken_ms: usize) -> bool {
         let run_id = self.shared.microphone_owner();
         if run_id == 0 {
             return false;
         }
-        match self.assistant_audio_tx.try_send((run_id, pcm)) {
+        match self.assistant_audio_tx.try_send(MicSound {
+            run_id,
+            pcm,
+            spoken_ms,
+        }) {
             Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
             Err(mpsc::error::TrySendError::Closed(_)) => false,
         }

@@ -1,6 +1,7 @@
 //! The microphone and on-phone speech recognition of the assistant.
 
 use crate::assistant::device::PilotPlannerDevice;
+use crate::assistant::voice::MicSound;
 use crate::assistant::AssistantWorkerEvent;
 use crate::session::assistant_ops::AssistantLifecycleState;
 use mesa_proto::{AssistantBackendKind, DaemonBody};
@@ -135,10 +136,11 @@ impl super::Session {
     }
 
     /// Microphone audio from the host shim.
-    pub(super) async fn on_assistant_audio(&mut self, pcm: Vec<u8>) {
+    pub(super) async fn on_assistant_audio(&mut self, sound: MicSound) {
         if !self.assistant.is_running() {
             return;
         }
+        let MicSound { pcm, spoken_ms, .. } = sound;
         if let Some(mic) = self.assistant.speech.as_ref() {
             let protected = self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking;
             match mic.feed(pcm, protected) {
@@ -174,7 +176,7 @@ impl super::Session {
             return;
         }
         if let Some(live) = self.assistant.live.as_ref() {
-            live.hear(pcm);
+            live.hear(pcm, spoken_ms);
         }
     }
 
