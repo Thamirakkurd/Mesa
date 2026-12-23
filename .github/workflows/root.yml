@@ -5,7 +5,7 @@ concurrency: { group: root-lab, cancel-in-progress: true }
 jobs:
   check:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }

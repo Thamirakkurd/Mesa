@@ -2,6 +2,7 @@
 import os, pty, select, signal, subprocess, sys, time
 
 BASE = sys.argv[1:]
+RUN = str(os.getpid() % 900 + 100)
 failed = 0
 
 
@@ -44,7 +45,7 @@ kills = {
     "its group is killed": lambda p: os.killpg(p.pid, signal.SIGKILL),
 }
 for number, (what, kill) in enumerate(kills.items()):
-    mark = f"77{number}"
+    mark = f"{RUN}{number}"
     guest = start(FAMILY.format(mark))
     for _ in range(200):
         if len(alive(mark)) == 5:
@@ -58,9 +59,9 @@ for number, (what, kill) in enumerate(kills.items()):
     check(f"nothing is left when {what} ({(time.time() - began) * 1000:.0f} ms)", fine,
           f"{before} before, {alive(mark)} after")
 
-guest = start("(setsid sleep 7791 &); sleep 7792 & sleep 0.3; exit 7")
+guest = start(f"(setsid sleep {RUN}91 &); sleep {RUN}92 & sleep 0.3; exit 7")
 check("exit code 7 comes back", guest.wait(10) == 7, str(guest.returncode))
-check("nothing is left when the guest ends by itself", gone("779"))
+check("nothing is left when the guest ends by itself", gone(f"{RUN}9"))
 guest = start("kill -9 $$")
 check("a killed guest is no success", guest.wait(10) != 0)
 guest = start('trap "echo bye; exit 3" TERM; while :; do sleep 0.05; done', stdout=subprocess.PIPE, text=True)
@@ -76,7 +77,7 @@ def terminal():
     pid, fd = pty.fork()
     if pid == 0:
         os.environ["PS1"] = "$ "
-        os.execv(BASE[0], BASE + ["/bin/bash", "--norc", "-i"])
+        os.execvp(BASE[0], BASE + ["/bin/bash", "--norc", "-i"])
     seen = ""
 
     def until(text, within=8):
@@ -97,17 +98,17 @@ def terminal():
     check("terminal: a prompt", until("$ "), repr(seen))
     write("tty; echo size $(stty size)\n")
     check("terminal: knows its terminal", until("/dev/pts/"), repr(seen))
-    write("sleep 7781\n")
+    write(f"sleep {RUN}81\n")
     time.sleep(0.5)
     write("\x03")
     time.sleep(0.2)
     write("echo code=$?\n")
     check("terminal: Ctrl+C stops a program", until("code=130"), repr(seen))
-    write("sleep 7782\n")
+    write(f"sleep {RUN}82\n")
     time.sleep(0.5)
     write("\x1a")
     check("terminal: Ctrl+Z pauses it", until("Stopped"), repr(seen))
-    write("(setsid sleep 7783 &)\n")
+    write(f"(setsid sleep {RUN}83 &)\n")
     time.sleep(0.3)
     # As Mesa does it: hang up, terminate, kill.
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGKILL):
@@ -118,7 +119,7 @@ def terminal():
         time.sleep(0.25)
     os.waitpid(pid, 0)
     os.close(fd)
-    check("terminal: nothing is left when it closes", gone("778"), str(alive("778")))
+    check("terminal: nothing is left when it closes", gone(f"{RUN}8"), str(alive(f"{RUN}8")))
 
 
 terminal()
