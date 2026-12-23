@@ -978,6 +978,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     track(event)
+                    // On a busy phone the last stretch of the way comes with the letting go.
+                    if (event.actionMasked == MotionEvent.ACTION_UP) drag(dx, dy)
                     val was = pull
                     pull = Pull.NONE
                     if (was != Pull.NONE) release(was, dy, event)
