@@ -12,6 +12,22 @@ use crate::ui::kit::parts::{ActionRow, FieldLabel, Group, GroupNote};
 /// How often the page looks at the memory while it is open.
 const LOOK_AGAIN_MS: u32 = 3000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    Memory,
+    Storage,
+}
+
+impl Room {
+    /// The two are counted differently.
+    fn size(self, bytes: u64) -> String {
+        match self {
+            Self::Memory => memory_size(bytes),
+            Self::Storage => plain_size(bytes),
+        }
+    }
+}
+
 #[component]
 pub fn StoragePage(app: Signal<AppModel>) -> Element {
     use_effect(move || bridge::send_body(ClientBody::Storage { clean: false }));
@@ -39,10 +55,10 @@ pub fn StoragePage(app: Signal<AppModel>) -> Element {
             free: now.memory_free,
             total: now.memory_total,
             counting: false,
-            size: memory_size,
+            of: Room::Memory,
         }
         Group {
-            Parts { parts: now.in_memory.clone(), size: memory_size }
+            Parts { parts: now.in_memory.clone(), of: Room::Memory }
             ActionRow {
                 label: "Free memory",
                 sub: if now.can_free {
@@ -64,10 +80,10 @@ pub fn StoragePage(app: Signal<AppModel>) -> Element {
             free: now.storage_free,
             total: now.storage_total,
             counting,
-            size: plain_size,
+            of: Room::Storage,
         }
         Group {
-            Parts { parts: stored.parts.clone(), size: plain_size }
+            Parts { parts: stored.parts.clone(), of: Room::Storage }
             ActionRow {
                 label: "Left behind by installs",
                 sub: left,
@@ -84,14 +100,14 @@ pub fn StoragePage(app: Signal<AppModel>) -> Element {
 
 /// How much of the phone is Mesa's, how much is other apps', and how much is free.
 #[component]
-fn Taken(mesa: u64, free: u64, total: u64, counting: bool, size: fn(u64) -> String) -> Element {
+fn Taken(mesa: u64, free: u64, total: u64, counting: bool, of: Room) -> Element {
     let percent = |bytes: u64| (bytes as f64 * 100.0 / total.max(1) as f64).min(100.0);
     let others = total.saturating_sub(free + mesa);
     rsx! {
         section { class: "usage-overview taken",
             div { class: "taken-words",
                 strong { class: "taken-mesa",
-                    if counting { "…" } else { "{size(mesa)}" }
+                    if counting { "…" } else { "{of.size(mesa)}" }
                 }
                 span { "used by Mesa" }
             }
@@ -100,14 +116,14 @@ fn Taken(mesa: u64, free: u64, total: u64, counting: bool, size: fn(u64) -> Stri
                 span { class: "others", style: "width: {percent(others):.1}%;" }
             }
             if total > 0 {
-                p { class: "taken-free", "{size(free)} of {size(total)} are free on this phone" }
+                p { class: "taken-free", "{of.size(free)} of {of.size(total)} are free on this phone" }
             }
         }
     }
 }
 
 #[component]
-fn Parts(parts: Vec<ResourcePart>, size: fn(u64) -> String) -> Element {
+fn Parts(parts: Vec<ResourcePart>, of: Room) -> Element {
     // Less than this would show as 0 MB.
     let parts = parts.into_iter().filter(|part| part.bytes >= 500_000);
     rsx! {
@@ -119,7 +135,7 @@ fn Parts(parts: Vec<ResourcePart>, size: fn(u64) -> String) -> Element {
                         span { class: "kit-row-sub", "{part.about}" }
                     }
                 }
-                span { class: "kit-row-value", "{size(part.bytes)}" }
+                span { class: "kit-row-value", "{of.size(part.bytes)}" }
             }
         }
     }

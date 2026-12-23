@@ -262,27 +262,27 @@ public:
     }
 
 private:
-    /// Without what is far quieter than the loudest words: pauses, and other people who go on
-    /// talking behind whoever is meant.
+    /// From the first loud sound to the last one. Before and after it, only other people may
+    /// be heard, who would make the voice sound like somebody else's.
     std::vector<float> loud_part() const {
-        constexpr size_t kFrame = 320;
+        constexpr size_t kFrame = 320, kAround = 3;
         std::vector<float> levels;
         for (size_t at = 0; at + kFrame <= speech_.size(); at += kFrame) {
             float energy = 0;
             for (size_t i = at; i < at + kFrame; ++i) energy += speech_[i] * speech_[i];
             levels.push_back(energy);
         }
+        if (levels.empty()) return speech_;
         std::vector<float> sorted = levels;
         std::sort(sorted.begin(), sorted.end());
-        // Energy: a fifth of the loudness.
-        const float enough = sorted.empty() ? 0.f : sorted[sorted.size() * 9 / 10] * 0.04f;
-        std::vector<float> loud;
-        for (size_t i = 0; i < levels.size(); ++i) {
-            if (levels[i] < enough) continue;
-            const auto from = speech_.begin() + i * kFrame;
-            loud.insert(loud.end(), from, from + kFrame);
-        }
-        return loud.size() >= kLeast / 2 ? loud : speech_;
+        // Energy: a quarter of the loudness.
+        const float enough = sorted[sorted.size() * 9 / 10] / 16;
+        size_t first = 0, last = levels.size() - 1;
+        while (first < last && levels[first] < enough) ++first;
+        while (last > first && levels[last] < enough) --last;
+        first -= std::min(first, kAround);
+        last = std::min(last + kAround, levels.size() - 1);
+        return {speech_.begin() + first * kFrame, speech_.begin() + (last + 1) * kFrame};
     }
 
     // Samples: 0.4 seconds, one second, then another 1.5 s each time, up to six seconds.
