@@ -85,7 +85,8 @@ internal class MesaSession(ctx: Context) : VoiceInteractionSession(ctx) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         ClearPane.session = this
-        window.window?.let(::matchBars)
+        // Without a page of its own there is no window either, and asking for it is an error.
+        if (holder != null) window.window?.let(::matchBars)
         hold()
         if (args?.getBoolean(PANE) == true) return
         AssistantStart.open(context)
