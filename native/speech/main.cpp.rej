@@ -1,0 +1,51 @@
+--- native/speech/main.cpp
++++ native/speech/main.cpp
+@@ -236,11 +236,12 @@ public:
+ 
+     std::string describe() {
+         described_ = speech_.size();
++        const std::vector<float> loud = loud_part();
+         auto *stream = SherpaOnnxSpeakerEmbeddingExtractorCreateStream(model_);
+         if (!stream) return "";
+-        SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, speech_.data(), speech_.size());
++        SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, loud.data(), loud.size());
+         SherpaOnnxOnlineStreamInputFinished(stream);
+-        std::string text = std::to_string(described_ / 16);
++        std::string text = std::to_string(loud.size() / 16);
+         if (SherpaOnnxSpeakerEmbeddingExtractorIsReady(model_, stream)) {
+             const float *row = SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(model_, stream);
+             const int size = SherpaOnnxSpeakerEmbeddingExtractorDim(model_);
+@@ -261,8 +262,31 @@ public:
+     }
+ 
+ private:
+-    // Samples: half a second, one second, then another 1.5 s each time, up to six seconds.
+-    static constexpr size_t kLeast = 8000, kFirst = 16000, kMore = 24000, kMost = 96000;
++    /// Without what is far quieter than the loudest words: pauses, and other people who go on
++    /// talking behind whoever is meant.
++    std::vector<float> loud_part() const {
++        constexpr size_t kFrame = 320;
++        std::vector<float> levels;
++        for (size_t at = 0; at + kFrame <= speech_.size(); at += kFrame) {
++            float energy = 0;
++            for (size_t i = at; i < at + kFrame; ++i) energy += speech_[i] * speech_[i];
++            levels.push_back(energy);
++        }
++        std::vector<float> sorted = levels;
++        std::sort(sorted.begin(), sorted.end());
++        // Energy: a fifth of the loudness.
++        const float enough = sorted.empty() ? 0.f : sorted[sorted.size() * 9 / 10] * 0.04f;
++        std::vector<float> loud;
++        for (size_t i = 0; i < levels.size(); ++i) {
++            if (levels[i] < enough) continue;
++            const auto from = speech_.begin() + i * kFrame;
++            loud.insert(loud.end(), from, from + kFrame);
++        }
++        return loud.size() >= kLeast / 2 ? loud : speech_;
++    }
++
++    // Samples: 0.4 seconds, one second, then another 1.5 s each time, up to six seconds.
++    static constexpr size_t kLeast = 6400, kFirst = 16000, kMore = 24000, kMost = 96000;
+     const SherpaOnnxSpeakerEmbeddingExtractor *model_ = nullptr;
+     std::vector<float> speech_;
+     size_t described_ = 0;
