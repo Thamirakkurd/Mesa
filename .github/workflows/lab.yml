@@ -18,7 +18,7 @@ jobs:
           for l in sys.stdin:
               m = json.loads(l)
               if m.get('reason') == 'compiler-message' and m['message']['level'] == 'error': print(m['message']['rendered'])
-              if m.get('executable') and 'mesa_runtime' in m['executable']: shutil.copy(m['executable'], 'out/tests')
+              if m.get('executable') and m.get('profile', {}).get('test'): shutil.copy(m['executable'], 'out/tests')
           "; tail -5 err.txt; ls -l out/tests
       - run: |
           W=$PWD; mkdir w && cd w; sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends espeak-ng >/dev/null
