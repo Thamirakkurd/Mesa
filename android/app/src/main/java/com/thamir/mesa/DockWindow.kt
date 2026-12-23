@@ -15,7 +15,6 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.DrawableWrapper
 import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Handler
@@ -178,7 +177,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
      * from the app that Mesa works in.
      */
     private inner class Pane(holder: Holder, flags: Int, place: Rect) : Dialog(ctx, R.style.Theme_Mesa_Dock) {
-        private val edge = Edge()
+        private var edge = Edge()
+        private var tries = 0
 
         init {
             setTitle(ScreenState.OWN_GLASS)
@@ -203,30 +203,40 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         /**
+         * Android blurs the whole window behind its background, and keeps the blur as a layer
+         * under it. That layer is the only thing here that can follow the glass.
+         */
+        private fun blurLayer(): Drawable? {
+            (edge.callback as? LayerDrawable)?.let { return lowest(it) }
+            if (!canBlur() || tries > MOST_TRIES) return null
+            if (tries++ == 0) window?.setBackgroundBlurRadius(ctx.dpi(BLUR))
+            // It does not come at once, and it lies under the background that is set after it.
+            edge = Edge()
+            window?.setBackgroundDrawable(edge)
+            return (edge.callback as? LayerDrawable)?.let(::lowest)
+        }
+
+        private fun lowest(layers: LayerDrawable): Drawable? {
+            val decor = window?.decorView ?: return null
+            // A new size would spread the layer over the whole window while it is drawn.
+            layers.setBounds(0, 0, decor.width, decor.height)
+            return if (layers.numberOfLayers > 1) layers.getDrawable(0) else null
+        }
+
+        /**
          * Blur what is behind [place] of this window, as strongly as [share] says. False: it
-         * cannot be done. Android blurs the whole window behind its background, which has the
-         * blur as its lowest layer. That layer follows the glass here, picture by picture.
+         * cannot be done.
          */
         fun frost(place: Rect, round: Float, share: Float): Boolean {
-            if (!canBlur()) return false
-            val decor = window?.decorView ?: return false
-            var back = decor.background
-            if (back is DrawableWrapper) back = back.drawable
-            val layers = back as? LayerDrawable
-            if (layers == null || layers.numberOfLayers < 2) {
-                // Android adds the layer when the window is there.
-                window?.setBackgroundBlurRadius(ctx.dpi(BLUR))
-                return false
-            }
+            val layer = blurLayer() ?: return false
+            val can = canBlur()
             edge.round = round
-            // A new size would spread the layer over the whole window while it is drawn.
-            decor.background.setBounds(0, 0, decor.width, decor.height)
-            layers.getDrawable(0).apply {
-                bounds = place
-                alpha = (share * 255f).roundToInt().coerceIn(0, 255)
-            }
-            return true
+            layer.bounds = place
+            layer.alpha = if (can) (share * 255f).roundToInt().coerceIn(0, 255) else 0
+            return can
         }
+
+        fun noFrost() = frost(Rect(), 0f, 0f)
 
         /** Take the keyboard from the app below, or give it back. */
         fun takeKeys(yes: Boolean) {
@@ -780,10 +790,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         }
 
         fun take() {
-            val other = glass.parent as? Holder
-            if (other === this) return
+            if (glass.parent === this) return
             glass.leaveParent()
-            other?.pane?.frost(Rect(), 0f, 0f)
             addView(glass, LayoutParams(MATCH, MATCH))
         }
 
@@ -796,7 +804,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             viewTreeObserver.addOnPreDrawListener {
-                if (!frozen && glass.parent === this) glass.prepare(this)
+                if (!frozen) if (glass.parent === this) glass.prepare(this) else pane?.noFrost()
                 !frozen
             }
         }
