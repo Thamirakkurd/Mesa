@@ -1,0 +1,23 @@
+name: Typing
+on: { push: { branches: ["lab/typing"] } }
+permissions: { contents: read }
+jobs:
+  typing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          JAR=$(ls -d $ANDROID_HOME/platforms/android-3[0-9]*/android.jar | sort -V | tail -1); BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1); echo $JAR $BT
+          for v in old new; do mkdir -p c/$v; javac -nowarn -source 17 -target 17 -d c/$v -cp $JAR $v/*.java 2>&1 | grep -E "error" -A3; (cd c/$v && $BT/d8 --min-api 29 --lib $JAR --output ../../$v.zip $(find . -name '*.class')); done; ls -la *.zip
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 -u t.py
