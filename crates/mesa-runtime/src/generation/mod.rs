@@ -35,6 +35,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
+use crate::harness::Steer;
 use crate::local_llm::{LocalLlmEnsure, ProviderStream};
 use crate::pilot::{PilotOwner, PilotService};
 use crate::provider::tool_loop::{
@@ -142,6 +143,8 @@ pub struct GenerationJob {
     /// end them: the loop keeps going (the runaway guard still bounds a
     /// stuck model) instead of pausing into a dead end.
     pub unattended: bool,
+    /// What the user says while the model works. It reads it between two steps.
+    pub words: Option<mpsc::UnboundedReceiver<Steer>>,
 }
 
 /// Maximum automatic continuations after a mid-stream network drop.
@@ -195,6 +198,7 @@ pub async fn run_generation(job: GenerationJob) {
         pilot,
         local_llm,
         unattended,
+        words,
     } = job;
     let sink = EventSink {
         message_id: &message_id,
@@ -221,6 +225,7 @@ pub async fn run_generation(job: GenerationJob) {
                     tool_workspace: tool_workspace.as_ref(),
                     pilot: pilot.as_ref(),
                     unattended,
+                    words,
                 },
             )
             .await
@@ -316,6 +321,7 @@ struct TurnEnv<'a> {
     /// Orchestrator stages and Table seats: no Continue chip exists, so the
     /// tool-loop cap and the truncation pause do not apply.
     unattended: bool,
+    words: Option<mpsc::UnboundedReceiver<Steer>>,
 }
 
 /// Drive the (optionally tool-using) turn to completion.
@@ -340,6 +346,7 @@ async fn stream(
         tool_workspace,
         pilot,
         unattended,
+        mut words,
     } = env;
     let mut current = request.clone();
     let mut active_client = client.clone();
@@ -502,7 +509,52 @@ async fn stream(
             return failure;
         }
         after_tool_iteration = true;
+        if read_words(sink, &mut current, words.as_mut()) {
+            // What follows is another message.
+            after_tool_iteration = false;
+            prior_text_emitted = false;
+            prior_thinking_emitted = false;
+        }
     }
+}
+
+/// Give the model what the user has said since the last step. `true` if there was something.
+fn read_words(
+    sink: &EventSink<'_>,
+    current: &mut GenerationRequest,
+    words: Option<&mut mpsc::UnboundedReceiver<Steer>>,
+) -> bool {
+    let mut said = Vec::new();
+    let Some(words) = words else {
+        return false;
+    };
+    while let Ok(steer) = words.try_recv() {
+        match steer {
+            Steer::Say { id, text, files } => said.push((id, text, files)),
+            Steer::Unsay { id } => said.retain(|(other, ..)| *other != id),
+            // Only a CLI goes on with the next message by itself.
+            Steer::Turn(_) => {}
+        }
+    }
+    let any = !said.is_empty();
+    for (id, text, files) in said {
+        sink.send(GenEventKind::SteerRead(id));
+        // The files of the request go with the newest words, so those before keep theirs.
+        let asked =
+            |turn: &&mut ChatTurn| turn.role == MessageRole::User && turn.tool_results.is_empty();
+        if let Some(turn) = current.turns.iter_mut().rev().find(asked) {
+            turn.files.append(&mut current.attachments);
+        }
+        let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+        let text = if text.trim().is_empty() {
+            format!("[Sent without words: {}]", names.join(", "))
+        } else {
+            text
+        };
+        current.turns.push(ChatTurn::new(MessageRole::User, text));
+        current.attachments = files;
+    }
+    any
 }
 
 /// Recover from a mid-stream connection drop by recording partial output and backing off.

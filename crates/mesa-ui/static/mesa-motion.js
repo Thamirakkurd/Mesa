@@ -460,3 +460,107 @@
     view.addEventListener('pointercancel', up);
   };
 }());
+
+// The list of the work: a step that changes its place slides there, and the user can drag it.
+(function workRows() {
+  'use strict';
+  // How long a dropped step waits for the model to change the list.
+  var WAITS_MS = 30000;
+  var places = new WeakMap();
+  var drag = null;
+  var waiting = 0;
+
+  function moves() { return document.documentElement.dataset.motion !== 'reduced'; }
+  function easing() {
+    return getComputedStyle(document.documentElement).getPropertyValue('--spring').trim() || 'ease-out';
+  }
+  function settle(box) {
+    window.clearTimeout(waiting);
+    Array.from(box.children).forEach(function (row) {
+      var was = places.get(row);
+      row.style.translate = '';
+      var is = row.offsetTop;
+      places.set(row, is);
+      if (was === undefined || was === is || !moves()) { return; }
+      row.animate([{ translate: '0 ' + (was - is) + 'px' }, { translate: '0 0' }],
+        { duration: 480, easing: easing() });
+    });
+  }
+  new MutationObserver(function (records) {
+    var boxes = new Set();
+    records.forEach(function (record) {
+      if (record.target instanceof Element && record.target.classList.contains('work-rows')) {
+        boxes.add(record.target);
+      }
+      record.addedNodes.forEach(function (node) {
+        if (!(node instanceof Element) || !/work-/.test(node.className)) { return; }
+        var box = node.matches('.work-rows') ? node : node.querySelector('.work-rows');
+        if (box) { boxes.add(box); }
+      });
+    });
+    if (!drag) { boxes.forEach(settle); }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+
+  // The first place that is free: below what is done and what runs now.
+  function first(rows) {
+    return rows.reduce(function (free, row, at) {
+      return row.classList.contains('later') ? free : at + 1;
+    }, 0);
+  }
+
+  document.addEventListener('pointerdown', function (event) {
+    var grip = event.target instanceof Element ? event.target.closest('.work-grip') : null;
+    if (!grip || drag) { return; }
+    event.preventDefault();
+    settle(grip.closest('.work-rows'));
+    var row = grip.closest('.work-row');
+    var rows = Array.from(row.parentElement.children);
+    drag = {
+      id: event.pointerId, row: row, rows: rows, from: rows.indexOf(row), to: rows.indexOf(row),
+      y0: event.clientY, tops: rows.map(function (one) { return one.offsetTop; }), tall: row.offsetHeight
+    };
+    grip.setPointerCapture(event.pointerId);
+    row.classList.add('dragged');
+  }, true);
+
+  document.addEventListener('pointermove', function (event) {
+    if (!drag || event.pointerId !== drag.id) { return; }
+    var last = drag.tops[drag.tops.length - 1];
+    var free = drag.tops[Math.min(first(drag.rows), drag.from)];
+    var top = Math.max(free, Math.min(last, drag.tops[drag.from] + event.clientY - drag.y0));
+    drag.row.style.translate = '0 ' + (top - drag.tops[drag.from]) + 'px';
+    var to = 0;
+    drag.tops.forEach(function (other, at) {
+      if (at !== drag.from && other + (at > drag.from ? -1 : 1) * drag.tall / 2 < top) { to += 1; }
+    });
+    drag.to = to;
+    drag.rows.forEach(function (row, at) {
+      if (at === drag.from) { return; }
+      var shift = at > drag.from && at <= to ? -drag.tall : at < drag.from && at >= to ? drag.tall : 0;
+      row.style.translate = shift ? '0 ' + shift + 'px' : '';
+    });
+  }, true);
+
+  function drop(event) {
+    if (!drag || event.pointerId !== drag.id) { return; }
+    var done = drag;
+    drag = null;
+    done.row.classList.remove('dragged');
+    // The step may have begun while it was held.
+    if (event.type === 'pointercancel' || done.to < first(done.rows)) { done.to = done.from; }
+    var box = done.row.parentElement;
+    if (done.to === done.from || !box) {
+      done.rows.forEach(function (row) { row.style.translate = ''; });
+      return;
+    }
+    // It stays where it was dropped until the model has changed its list.
+    done.row.style.translate = '0 ' + (done.tops[done.to] - done.tops[done.from]) + 'px';
+    done.rows.forEach(function (row) {
+      places.set(row, row.offsetTop + (parseFloat(row.style.translate.split(' ')[1]) || 0));
+    });
+    waiting = window.setTimeout(function () { if (box.isConnected) { settle(box); } }, WAITS_MS);
+    if (typeof window.onMesaWorkMoved === 'function') { window.onMesaWorkMoved(done.from, done.to); }
+  }
+  document.addEventListener('pointerup', drop, true);
+  document.addEventListener('pointercancel', drop, true);
+}());

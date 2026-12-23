@@ -46,6 +46,24 @@ while IFS= read -r line; do
 done
 "#;
 
+/// It works in steps. Asked for more, it says what it was asked.
+const AGY_WORKS: &str = r#"
+say() { printf '%s\n' "$1"; }
+step() { say "{\"event\":\"step_update\",\"step_update\":$1}"; }
+say '{"event":"init","conversation_id":"c-1","init":{}}'
+while IFS= read -r line; do
+  case "$line" in
+    *'While you worked'*) step '{"step_index":9,"state":"DONE","step_type":"agent_response","text_delta":"I go on, to the left."}'
+      say '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":""}}' ;;
+    *) step '{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"I start."}'
+      step '{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"make"}}}'
+      while [ ! -e "$log.go" ]; do sleep 0.05; done
+      step '{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"make"},"output":"made"}}'
+      sleep 30 ;;
+  esac
+done
+"#;
+
 /// An older version: it knows nothing of prompts on stdin.
 const OLD_AGY: &str = r#"
 if [ "$(grep -c start "$log")" = 1 ]; then
@@ -268,9 +286,10 @@ async fn unread_words_can_be_taken_back() {
     chat.send("WORK").await;
     // This comes before it has begun.
     chat.steer("wait").await;
-    assert!(chat.queue().is_empty());
+    assert_eq!(chat.queue(), [("wait".to_owned(), false)]);
     chat.until("the words to be handed over", |session| {
-        session.queued.values().any(|rows| !rows.is_empty())
+        let mut rows = session.queued.values().flatten();
+        rows.any(|row| row.handed_to.is_some())
     })
     .await;
     assert_eq!(chat.queue(), [("wait".to_owned(), true)]);
@@ -335,6 +354,39 @@ async fn antigravity_stays_open_and_counts_each_answer() {
         })
         .collect();
     assert_eq!(tokens, [Some(10), Some(10)], "agy counts them together");
+    chat.finish().await;
+}
+
+/// Antigravity cannot read anything while it works. It finishes its step and goes on with
+/// the words, in the same conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_makes_way_after_its_step() {
+    let mut chat = Chat::new(HarnessId::Agy, AGY_WORKS);
+    chat.send("WORK").await;
+    chat.until("the step", |session| {
+        session.gens.values().any(|gen| !gen.open_calls.is_empty())
+    })
+    .await;
+    chat.steer("go left").await;
+    assert_eq!(chat.queue(), [("go left".to_owned(), false)]);
+    std::fs::write(chat.dir.path().join("log.go"), "").expect("end the step");
+    chat.answered().await;
+    assert!(chat.queue().is_empty());
+    assert_eq!(
+        chat.messages(),
+        [
+            "you: WORK",
+            "I start.",
+            "you: go left",
+            "I go on, to the left."
+        ]
+    );
+    // It was not stopped by the user.
+    let cancelled = |body: &DaemonBody| {
+        matches!(body, DaemonBody::StreamFinished(end)
+            if end.status == mesa_proto::MessageStatus::Cancelled)
+    };
+    assert!(!chat.seen.iter().any(cancelled));
     chat.finish().await;
 }
 

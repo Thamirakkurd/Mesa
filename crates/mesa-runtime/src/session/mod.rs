@@ -213,8 +213,8 @@ pub struct Session {
     checkpoints: Vec<TurnCheckpointSummary>,
     /// Visible per-session send queue.
     queued: HashMap<String, Vec<QueuedTurn>>,
-    /// Steering turns waiting for the interrupted generation to finalize.
-    pending_steer: HashMap<String, QueuedTurn>,
+    /// This chat's CLI made way for words of the user, and does not know it.
+    broken_off: Option<String>,
     /// Only one, for its memory.
     open_cli: Option<OpenCli>,
     /// The installed `agy` ends after one message.
@@ -738,6 +738,8 @@ pub(super) struct QueuedTurn {
     pub(super) pilot_arm_stop_epoch: Option<u64>,
     /// The generation that has it already, and will answer it when it has read it.
     pub(super) handed_to: Option<u64>,
+    /// It was said to the work that goes on, and not for after it.
+    pub(super) now: bool,
 }
 
 impl QueuedTurn {
@@ -749,6 +751,7 @@ impl QueuedTurn {
             text: self.text.clone(),
             attachment_count: self.attachments.len() as u32,
             handed_over: self.handed_to.is_some(),
+            now: self.now,
         }
     }
 }
@@ -792,6 +795,10 @@ pub(super) struct LiveGen {
     pub(super) steer: Option<mpsc::UnboundedSender<crate::harness::Steer>>,
     /// The agent has said that it can.
     pub(super) steerable: bool,
+    /// Tool calls that are running.
+    pub(super) open_calls: HashSet<String>,
+    /// It was ended after a step because the user has said something.
+    pub(super) makes_way: bool,
     /// How the CLI of this run was started, if it may stay open after the answer.
     pub(super) cli: Option<CliSetup>,
     /// It does stay open.
@@ -861,6 +868,8 @@ impl LiveGen {
             run_id: String::new(),
             steer: None,
             steerable: false,
+            open_calls: HashSet::new(),
+            makes_way: false,
             cli: None,
             stays_open: false,
             session_id: session_id.to_owned(),
@@ -955,7 +964,7 @@ impl Session {
             auto_commit_global: false,
             checkpoints: Vec::new(),
             queued: HashMap::new(),
-            pending_steer: HashMap::new(),
+            broken_off: None,
             open_cli: None,
             agy_one_prompt: false,
             attachments: Vec::new(),

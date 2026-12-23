@@ -200,7 +200,7 @@ pub fn App() -> Element {
                     MenuTab { app, overlay }
                 }
             }
-            Dock { app, overlay, current }
+            Dock { app, stream, overlay, current }
             Layers { app, overlay }
             {sheet_for(overlay(), app, stream, overlay, chat, stats, health, nav)}
             SelectTextHost { app }
@@ -212,7 +212,12 @@ pub fn App() -> Element {
 /// Bottom container: toasts, then one floating panel with the composer or key bar above
 /// the tabs. It rides on the keyboard.
 #[component]
-fn Dock(app: Signal<AppModel>, overlay: Signal<Overlay>, current: View) -> Element {
+fn Dock(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    overlay: Signal<Overlay>,
+    current: View,
+) -> Element {
     rsx! {
         div { class: "dock",
             div { class: "toast-slot",
@@ -221,7 +226,7 @@ fn Dock(app: Signal<AppModel>, overlay: Signal<Overlay>, current: View) -> Eleme
             }
             div { class: "dock-bar",
                 if current == View::Chat {
-                    Composer { app, overlay }
+                    Composer { app, stream, overlay }
                 } else if current == View::Terminal {
                     KeyBar {}
                 }

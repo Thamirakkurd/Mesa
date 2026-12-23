@@ -52,7 +52,13 @@ pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
         parts.push(format!("used {}", counted(other, "tool")));
     }
     if parts.is_empty() {
-        return "Worked".to_owned();
+        let planned = !calls.is_empty() && calls.iter().all(|c| Step::of(c).kind == Kind::Plan);
+        return if planned {
+            "Planned the steps"
+        } else {
+            "Worked"
+        }
+        .to_owned();
     }
     let mut text = parts.join(", ");
     if failed > 0 {

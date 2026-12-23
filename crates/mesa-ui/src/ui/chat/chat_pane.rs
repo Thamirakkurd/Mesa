@@ -15,6 +15,7 @@ use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::message::MessageRow;
 use crate::ui::chat::orchestrator_run::OrchestratorRunRow;
 use crate::ui::chat::table_run::TableRunRow;
+use crate::ui::chat::waiting::WaitingWords;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::ListRow;
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, SettingsPage};
@@ -42,7 +43,7 @@ pub fn ChatPane(
             .collect::<Vec<_>>();
         let jump = {
             let state = app.read();
-            let _count = state.messages.len();
+            let _count = (state.messages.len(), state.queue.len());
             let _tail = state
                 .messages
                 .last()
@@ -127,6 +128,7 @@ pub fn ChatPane(
                         ChatItemRow { key: "{id}", app, stream, item, overlay }
                     }
                 }
+                WaitingWords { app }
             }
         }
         button {

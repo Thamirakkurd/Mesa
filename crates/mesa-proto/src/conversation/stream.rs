@@ -265,6 +265,9 @@ pub struct QueuedItemSummary {
     /// The agent that works now has it already, and reads it after the current step.
     #[serde(default)]
     pub handed_over: bool,
+    /// It was said to the work that goes on, and not for afterwards.
+    #[serde(default)]
+    pub now: bool,
 }
 
 /// Non-secret composer chip for one staged attachment.

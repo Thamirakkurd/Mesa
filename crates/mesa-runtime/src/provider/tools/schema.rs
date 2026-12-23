@@ -3,7 +3,7 @@
 use super::*;
 
 /// Read-only builtin contracts in schema order (always offered).
-pub(super) fn read_only_contracts() -> [ToolContract; 5] {
+pub(super) fn read_only_contracts() -> [ToolContract; 6] {
     [
         ToolContract {
             name: "list_dir",
@@ -74,6 +74,35 @@ pub(super) fn read_only_contracts() -> [ToolContract; 5] {
             parameters: json!({
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false,
+            }),
+        },
+        ToolContract {
+            name: STEPS_TOOL,
+            description: "Show the user what you work on, as a short list in the order you will do it. Call it at the start of any work with several steps, when a step is done, and when the list changes. Always send the whole list.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "step": {
+                                    "type": "string",
+                                    "description": "A few plain words, such as \"Run the login test\".",
+                                },
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["pending", "in_progress", "completed"],
+                                },
+                            },
+                            "required": ["step", "status"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
+                "required": ["steps"],
                 "additionalProperties": false,
             }),
         },

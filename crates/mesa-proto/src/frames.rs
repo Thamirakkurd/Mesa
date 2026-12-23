@@ -287,24 +287,12 @@ pub enum ClientBody {
         thinking_level: ThinkingLevel,
         attachment_ids: Vec<String>,
     },
-    /// Edit the text of one queued turn.
-    EditQueuedMessage {
-        session_id: String,
-        queue_id: String,
-        text: String,
-    },
-    /// Move one queued turn up or down by one slot.
-    ReorderQueuedMessage {
-        session_id: String,
-        queue_id: String,
-        up: bool,
-    },
     /// Cancel one queued turn.
     CancelQueuedMessage {
         session_id: String,
         queue_id: String,
     },
-    /// Interrupt the active turn and immediately send this steering instruction.
+    /// Say this to the model that works now. It reads it after its current step.
     SteerGeneration {
         session_id: String,
         text: String,

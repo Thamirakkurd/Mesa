@@ -356,8 +356,6 @@ impl Session {
             }
             command @ (ClientBody::SendTurn { .. }
             | ClientBody::QueueUserMessage { .. }
-            | ClientBody::EditQueuedMessage { .. }
-            | ClientBody::ReorderQueuedMessage { .. }
             | ClientBody::CancelQueuedMessage { .. }
             | ClientBody::SteerGeneration { .. }) => self.on_queue_command(command).await,
             command @ (ClientBody::PickMedia

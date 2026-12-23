@@ -85,6 +85,7 @@ impl Kind {
                 Self::Edit
             }
             "update_steps" | "TodoWrite" | "update_plan" => Self::Plan,
+            "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" => Self::Plan,
             "WebSearch" | "search_web" => Self::Web,
             "WebFetch" | "read_url_content" => Self::Page,
             "Agent" | "Task" => Self::Helper,
@@ -118,6 +119,24 @@ pub enum Progress {
     Done,
     Now,
     Later,
+}
+
+/// Claude's newer versions keep their plan one entry at a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskChange {
+    New {
+        id: String,
+        text: String,
+        doing: Option<String>,
+    },
+    Changed {
+        id: String,
+        text: Option<String>,
+        progress: Option<Progress>,
+    },
+    Gone {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,7 +236,40 @@ impl Step {
         (!text.is_empty()).then_some(text)
     }
 
-    fn plan(&self) -> Vec<(Progress, String)> {
+    /// What this step does to one entry of the plan.
+    pub fn task(&self) -> Option<TaskChange> {
+        if self.failed {
+            return None;
+        }
+        let text = self.text(&["subject"]).map(str::to_owned);
+        match self.name.as_str() {
+            "TaskCreate" => {
+                // Only the answer tells the number: "Task #3 created successfully: …".
+                let answer = self.result.as_deref()?.split_once('#')?.1;
+                let id: String = answer.chars().take_while(char::is_ascii_digit).collect();
+                Some(TaskChange::New {
+                    id,
+                    text: text?,
+                    doing: self.text(&["activeform"]).map(str::to_owned),
+                })
+            }
+            "TaskUpdate" => {
+                let id = self.text(&["taskid"])?.to_owned();
+                let progress = match self.text(&["status"]) {
+                    Some("deleted") => return Some(TaskChange::Gone { id }),
+                    Some("completed") => Some(Progress::Done),
+                    Some("in_progress") => Some(Progress::Now),
+                    Some("pending") => Some(Progress::Later),
+                    _ => None,
+                };
+                Some(TaskChange::Changed { id, text, progress })
+            }
+            _ => None,
+        }
+    }
+
+    /// The whole plan, if this step says it.
+    pub fn plan(&self) -> Vec<(Progress, String)> {
         let entries = self.arg(&PLAN).and_then(Value::as_array);
         let entry = |entry: &Value| {
             let text = ["title", "content", "step", "description"]
@@ -258,7 +310,10 @@ impl Step {
             ),
             Kind::Write => about("Wrote", "Wrote a file"),
             Kind::Edit => about("Edited", "Edited a file"),
-            Kind::Plan => "Updated the plan".to_owned(),
+            Kind::Plan => match self.text(&["subject"]) {
+                Some(subject) if self.name == "TaskCreate" => format!("Planned “{subject}”"),
+                _ => "Updated the plan".to_owned(),
+            },
             Kind::Web => query.map_or_else(
                 || "Searched the web".to_owned(),
                 |query| format!("Searched the web for “{query}”"),

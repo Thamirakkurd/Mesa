@@ -237,8 +237,13 @@ const STAYS_OPEN: Duration = Duration::from_secs(5 * 60);
 /// One thing the user says to a run after its prompt.
 #[derive(Debug)]
 pub enum Steer {
-    /// More words while it works. Claude reads them after the tool calls that are running.
-    Say { id: String, text: String },
+    /// More words while it works. It reads them after the tool calls that are running.
+    Say {
+        id: String,
+        text: String,
+        /// Pictures and videos for a service. A CLI finds the paths of its files in `text`.
+        files: Vec<crate::attachments::StagedAttachment>,
+    },
     /// Take them back, if Claude has not read them yet.
     Unsay { id: String },
     /// The next message, after the answer.
@@ -320,7 +325,7 @@ impl Steering {
     /// Pass one on to the running CLI. Without its stdin, the words stay in the chat's queue.
     fn apply(&mut self, steer: Steer, stdin: Option<&StdinWriter>) {
         match steer {
-            Steer::Say { id, text } => {
+            Steer::Say { id, text, .. } => {
                 if let Some(writer) = stdin {
                     writer.send_line(&user_frame(&text, Some(&id)));
                     self.unread.push((id, text));

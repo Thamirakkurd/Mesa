@@ -1,14 +1,13 @@
-//! Floating composer: attachments, visible queue, model and mode chips, and
-//! one round button that is mic, send or stop depending on the moment.
+//! Floating composer: the list of the work that goes on, attachments, model and mode
+//! chips, and one round button that is mic, send or stop depending on the moment.
 
 use dioxus::prelude::*;
-use mesa_proto::{
-    AttachmentSummary, ClientBody, Notice, OrchestratorPipeline, QueuedItemSummary, UiDraftStatus,
-};
+use mesa_proto::{AttachmentSummary, ClientBody, Notice, OrchestratorPipeline, UiDraftStatus};
 
 use crate::bridge;
-use crate::model::{AppModel, ComposerMode};
+use crate::model::{ActiveStreamState, AppModel, ComposerMode};
 use crate::ui::chat::picture_view::{is_picture, open_picture};
+use crate::ui::chat::work_list::WorkListCard;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::{ActionRow, PopAnchor, PopGap, Popover, Press};
 use crate::ui::shell::nav::{use_back_layer, Nav};
@@ -73,7 +72,11 @@ fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto:
 }
 
 #[component]
-pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+pub fn Composer(
+    mut app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    overlay: Signal<Overlay>,
+) -> Element {
     let attach_open = use_signal(|| false);
     let mode = app.read().composer_mode();
     let placeholder = match mode {
@@ -97,21 +100,17 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     } else {
         slash_matches(&app, slash.as_deref())
     };
-    let queue = app.read().queue.clone();
     let attachments = app.read().attachments.clone();
     let listening = app.read().voice_listening;
     let voice_partial = app.read().voice_partial.clone();
-    // Only a plain answer takes more words while it runs, not an Orchestrator or Table run.
-    let adds = generating && !(blank && attachments.is_empty()) && {
-        let model = app.read();
-        model.running_sectioned_run_id().is_none() && model.running_table_run_id().is_none()
-    };
-    let idle = blank && queue.is_empty() && attachments.is_empty() && !generating && !listening;
+    // A table hears one question at a time. Everything else can be talked to while it works.
+    let talks = generating && app.read().running_table_run_id().is_none();
+    let idle = blank && attachments.is_empty() && !generating && !listening;
     let class = if idle { "composer idle" } else { "composer" };
     rsx! {
         div { class: "{class}",
-            if !queue.is_empty() {
-                QueueStrip { items: queue }
+            if talks {
+                WorkListCard { app, stream }
             }
             if !attachments.is_empty() {
                 AttachmentStrip { app, overlay, items: attachments }
@@ -152,12 +151,12 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
             }
             div { class: "composer-row",
                 AttachmentMenu { app, open: attach_open, overlay }
-                if adds {
-                    WhileRunning { app }
+                ModelChips { app, overlay, mode, locked: talks }
+                if talks {
+                    TalkActions { app, listening }
                 } else {
-                    ModelChips { app, overlay, mode }
+                    ComposerActions { app, overlay, generating, blank, listening }
                 }
-                ComposerActions { app, overlay, generating, blank, listening }
             }
         }
     }
@@ -167,7 +166,13 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
 /// otherwise; either way it opens the model picker, which holds the
 /// run-mode control.
 #[component]
-fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: ComposerMode) -> Element {
+fn ModelChips(
+    app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    mode: ComposerMode,
+    /// A model works. It cannot change in the middle.
+    locked: bool,
+) -> Element {
     let (label, draft_project) = {
         let model = app.read();
         let label = match mode {
@@ -201,6 +206,7 @@ fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: Compose
                 class: "{chip_class}",
                 r#type: "button",
                 title: "Choose model and run mode",
+                disabled: locked,
                 onclick: move |_| overlay.set(Overlay::ModelPicker),
                 match mode {
                     ComposerMode::Single => rsx! {},
@@ -235,26 +241,38 @@ fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: Compose
     }
 }
 
-/// What to do with words written while an answer runs. This takes the place of the model
-/// pill: the model cannot change in the middle of an answer.
+/// While a model works, one can go on talking to it: Send is where it always is, and Stop
+/// stands beside it. Holding Send keeps the words for afterwards.
 #[component]
-fn WhileRunning(app: Signal<AppModel>) -> Element {
+fn TalkActions(app: Signal<AppModel>, listening: bool) -> Element {
+    let blank = {
+        let state = app.read();
+        state.draft.trim().is_empty() && state.attachments.is_empty()
+    };
     rsx! {
-        div { class: "composer-chips",
-            button {
-                class: "chip",
-                r#type: "button",
-                title: "Queue for after this turn",
-                onclick: move |_| queue_message(app),
-                "Queue"
+        button {
+            class: "round-btn ghost stop-beside",
+            r#type: "button",
+            title: "Stop",
+            onclick: move |_| cancel_generation(app),
+            Icon { name: IconName::Stop, size: 24 }
+        }
+        button {
+            class: if listening { "round-btn listening" } else { "round-btn ghost" },
+            r#type: "button",
+            title: if listening { "Stop voice input" } else { "Add by voice" },
+            onclick: move |_| toggle_voice(app),
+            Icon {
+                name: if listening { IconName::VoiceWave } else { IconName::Mic },
+                size: 24,
             }
-            button {
-                class: "chip",
-                r#type: "button",
-                title: "Send as steering instruction",
-                onclick: move |_| steer_message(app),
-                "Steer"
-            }
+        }
+        Press {
+            class: if blank { "round-btn blank".to_owned() } else { "round-btn".to_owned() },
+            label: "Send. Hold to send it after this is finished".to_owned(),
+            on_tap: move |_| send_while_working(app, true),
+            on_long: move |_| send_while_working(app, false),
+            Icon { name: IconName::ArrowUp, size: 24 }
         }
     }
 }
@@ -496,190 +514,6 @@ fn RecentMediaRow(mut app: Signal<AppModel>, items: Vec<mesa_proto::RecentMediaI
     }
 }
 
-/// Visible queue strip: one row per pending turn, with edit, reorder and
-/// cancel controls. The editing target lives in two signals owned here so
-/// every row shares one inline editor at a time.
-#[component]
-fn QueueStrip(items: Vec<QueuedItemSummary>) -> Element {
-    let editing = use_signal(|| None::<String>);
-    let edit_text = use_signal(String::new);
-    rsx! {
-        div { class: "queue-strip",
-            for (index, item) in items.into_iter().enumerate() {
-                QueueItem { key: "{item.id}", index, item, editing, edit_text }
-            }
-        }
-    }
-}
-
-/// One pending turn. Tapping its text (or the ✎ button) swaps the text for
-/// the inline [`QueueEditor`]; reorder/cancel stay reachable either way.
-#[component]
-fn QueueItem(
-    index: usize,
-    item: QueuedItemSummary,
-    mut editing: Signal<Option<String>>,
-    mut edit_text: Signal<String>,
-) -> Element {
-    let is_editing = editing() == Some(item.id.clone());
-    rsx! {
-        div { class: if item.handed_over { "queue-item handed" } else { "queue-item" },
-            span { class: "queue-index",
-                if item.handed_over {
-                    span { class: "pulse-dot" }
-                } else {
-                    "{index + 1}"
-                }
-            }
-            if is_editing {
-                QueueEditor {
-                    session_id: item.session_id.clone(),
-                    queue_id: item.id.clone(),
-                    edit_text,
-                    editing,
-                }
-            } else {
-                span {
-                    class: "queue-text",
-                    title: "Tap to edit",
-                    onclick: {
-                        let queue_id = item.id.clone();
-                        let text = item.text.clone();
-                        move |_| {
-                            edit_text.set(text.clone());
-                            editing.set(Some(queue_id.clone()));
-                        }
-                    },
-                    "{item.text}"
-                    if item.handed_over {
-                        span { class: "queue-note", "Read after the current step" }
-                    }
-                }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    title: "Edit queued message",
-                    onclick: {
-                        let queue_id = item.id.clone();
-                        let text = item.text.clone();
-                        move |_| {
-                            edit_text.set(text.clone());
-                            editing.set(Some(queue_id.clone()));
-                        }
-                    },
-                    Icon { name: IconName::Edit, size: 16 }
-                }
-            }
-            if !item.handed_over {
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    title: "Move earlier",
-                    onclick: {
-                        let session_id = item.session_id.clone();
-                        let queue_id = item.id.clone();
-                        move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
-                            session_id: session_id.clone(),
-                            queue_id: queue_id.clone(),
-                            up: true,
-                        })
-                    },
-                    Icon { name: IconName::ArrowUp, size: 16 }
-                }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    title: "Move later",
-                    onclick: {
-                        let session_id = item.session_id.clone();
-                        let queue_id = item.id.clone();
-                        move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
-                            session_id: session_id.clone(),
-                            queue_id: queue_id.clone(),
-                            up: false,
-                        })
-                    },
-                    Icon { name: IconName::ArrowDown, size: 16 }
-                }
-            }
-            button {
-                class: "btn ghost",
-                r#type: "button",
-                title: "Cancel",
-                onclick: {
-                    let session_id = item.session_id.clone();
-                    let queue_id = item.id.clone();
-                    move |_| bridge::send_body(ClientBody::CancelQueuedMessage {
-                        session_id: session_id.clone(),
-                        queue_id: queue_id.clone(),
-                    })
-                },
-                Icon { name: IconName::Close, size: 16 }
-            }
-        }
-    }
-}
-
-/// Inline editor for one queued turn: Save (or Enter) sends
-/// `EditQueuedMessage`, Cancel just closes the editor.
-#[component]
-fn QueueEditor(
-    session_id: String,
-    queue_id: String,
-    mut edit_text: Signal<String>,
-    mut editing: Signal<Option<String>>,
-) -> Element {
-    let enter_session = session_id.clone();
-    let enter_queue = queue_id.clone();
-    let save_session = session_id.clone();
-    let save_queue = queue_id.clone();
-    rsx! {
-        input {
-            class: "queue-edit-input",
-            r#type: "text",
-            value: "{edit_text}",
-            oninput: move |event| edit_text.set(event.value()),
-            onkeydown: move |event| {
-                if event.key() == Key::Enter {
-                    let text = edit_text().trim().to_owned();
-                    if !text.is_empty() {
-                        bridge::send_body(ClientBody::EditQueuedMessage {
-                            session_id: enter_session.clone(),
-                            queue_id: enter_queue.clone(),
-                            text,
-                        });
-                    }
-                    editing.set(None);
-                }
-            },
-        }
-        button {
-            class: "btn ghost",
-            r#type: "button",
-            title: "Save edited message",
-            onclick: move |_| {
-                let text = edit_text().trim().to_owned();
-                if !text.is_empty() {
-                    bridge::send_body(ClientBody::EditQueuedMessage {
-                        session_id: save_session.clone(),
-                        queue_id: save_queue.clone(),
-                        text,
-                    });
-                }
-                editing.set(None);
-            },
-            "Save"
-        }
-        button {
-            class: "btn ghost",
-            r#type: "button",
-            title: "Cancel edit",
-            onclick: move |_| editing.set(None),
-            "Cancel"
-        }
-    }
-}
-
 /// Photo, document and live-screenshot entry points (popover above the
 /// composer). Closes on pick, on an outside tap and when the textarea
 /// regains focus.
@@ -861,6 +695,10 @@ pub(crate) fn send_words(app: Signal<AppModel>, mut overlay: Signal<Overlay>, wo
     let Some(fields) = turn_fields(&app, words, Some(&mut overlay)) else {
         return false;
     };
+    if app.read().is_generating() {
+        say_now(app, words);
+        return true;
+    }
     bridge::send_body(ClientBody::SendTurn {
         session_id: fields.session_id,
         text: fields.text,
@@ -871,28 +709,6 @@ pub(crate) fn send_words(app: Signal<AppModel>, mut overlay: Signal<Overlay>, wo
     });
     bridge::scroll_chat_to_bottom(SCROLLER_ID);
     true
-}
-
-/// Queue the draft behind the active turn so the visible queue is reachable.
-fn queue_message(mut app: Signal<AppModel>) {
-    let draft_text = app.read().draft.clone();
-    let Some(fields) = turn_fields(&app, &draft_text, None) else {
-        return;
-    };
-    let submitted = fields.attachment_ids.clone();
-    bridge::send_body(ClientBody::QueueUserMessage {
-        session_id: fields.session_id,
-        text: fields.text,
-        provider_id: fields.provider_id,
-        model_id: fields.model_id,
-        thinking_level: fields.thinking,
-        attachment_ids: fields.attachment_ids,
-    });
-    let mut state = app.write();
-    state.clear_submitted_attachments(&submitted);
-    state.clear_draft();
-    drop(state);
-    autosize_composer();
 }
 
 /// Send the draft as an Orchestrator Mode run. Provider/model ride along
@@ -1003,26 +819,28 @@ fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     autosize_composer();
 }
 
-fn steer_message(mut app: Signal<AppModel>) {
+/// Say what is written to the model that works, or keep it for afterwards.
+fn send_while_working(mut app: Signal<AppModel>, now: bool) {
     let draft_text = app.read().draft.clone();
     let Some(fields) = turn_fields(&app, &draft_text, None) else {
         return;
     };
     let submitted = fields.attachment_ids.clone();
-    bridge::send_body(ClientBody::SteerGeneration {
-        session_id: fields.session_id,
-        text: fields.text,
-        queue_id: None,
-        provider_id: fields.provider_id,
-        model_id: fields.model_id,
-        thinking_level: fields.thinking,
-        attachment_ids: fields.attachment_ids,
-    });
+    bridge::send_body(fields.while_working(now));
     let mut state = app.write();
     state.clear_submitted_attachments(&submitted);
     state.clear_draft();
     drop(state);
     autosize_composer();
+    bridge::scroll_chat_to_bottom(SCROLLER_ID);
+}
+
+/// Say `words` to the model that works. What is being written stays where it is.
+pub(crate) fn say_now(app: Signal<AppModel>, words: &str) {
+    if let Some(mut fields) = turn_fields(&app, words, None) {
+        fields.attachment_ids.clear();
+        bridge::send_body(fields.while_working(true));
+    }
 }
 
 /// Common draft/model/attachment fields, or `None` when the model is unset.
@@ -1033,6 +851,40 @@ struct TurnFields {
     model_id: String,
     thinking: mesa_proto::ThinkingLevel,
     attachment_ids: Vec<String>,
+}
+
+impl TurnFields {
+    /// For the model that works: as soon as it can read, or after it has finished.
+    fn while_working(self, now: bool) -> ClientBody {
+        let Self {
+            session_id,
+            text,
+            provider_id,
+            model_id,
+            thinking: thinking_level,
+            attachment_ids,
+        } = self;
+        if now {
+            ClientBody::SteerGeneration {
+                session_id,
+                text,
+                queue_id: None,
+                provider_id,
+                model_id,
+                thinking_level,
+                attachment_ids,
+            }
+        } else {
+            ClientBody::QueueUserMessage {
+                session_id,
+                text,
+                provider_id,
+                model_id,
+                thinking_level,
+                attachment_ids,
+            }
+        }
+    }
 }
 
 fn turn_fields(

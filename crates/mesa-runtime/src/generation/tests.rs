@@ -6,10 +6,11 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    append_mid_stream_recovery_turns, classify_pump_outcome, nudge_repeated_failure, retry_turn,
-    tool_loop_ceiling, CollectedTurn, CollectedUsage, Failure, PumpTurnError, RetryOutcome,
-    REPEATED_FAILURE_NUDGE, UNATTENDED_AUTO_CONTINUES,
+    append_mid_stream_recovery_turns, classify_pump_outcome, nudge_repeated_failure, read_words,
+    retry_turn, tool_loop_ceiling, CollectedTurn, CollectedUsage, EventSink, Failure, GenEventKind,
+    PumpTurnError, RetryOutcome, REPEATED_FAILURE_NUDGE, UNATTENDED_AUTO_CONTINUES,
 };
+use crate::harness::Steer;
 use crate::provider::tool_loop::{RunawayGuard, RUNAWAY_FAILURE_THRESHOLD};
 use crate::provider::{
     pump_sse, ChunkSource, ParsedToolCall, PumpOutcome, SseEvent, StreamEvent, StreamParser,
@@ -237,4 +238,52 @@ fn repeated_failure_nudge_starts_at_streak_two_and_never_trips_before_six() {
     let mut results = [failing()];
     nudge_repeated_failure(&guard, &mut results);
     assert_eq!(results[0].content, "error: cannot find crate");
+}
+
+#[test]
+fn words_between_two_steps_follow_the_result_and_are_reported() {
+    let (events, mut reported) = tokio::sync::mpsc::unbounded_channel();
+    let sink = EventSink {
+        message_id: "m",
+        generation_id: 7,
+        tx: &events,
+        local: None,
+    };
+    let mut request = crate::provider::GenerationRequest {
+        provider_id: "openai".to_owned(),
+        base_url: String::new(),
+        api_key: String::new(),
+        model: "m".to_owned(),
+        thinking: mesa_core::ThinkingLevel::Off,
+        turns: vec![crate::provider::ChatTurn::new(
+            mesa_core::MessageRole::User,
+            "work",
+        )],
+        session_id: "s".to_owned(),
+        extra_headers: Vec::new(),
+        attachments: Vec::new(),
+        tool_set: None,
+        auto_continue_limit: 0,
+        quota: mesa_proto::QuotaSettings::default(),
+    };
+    let (say, mut words) = tokio::sync::mpsc::unbounded_channel();
+    assert!(!read_words(&sink, &mut request, None));
+    assert!(!read_words(&sink, &mut request, Some(&mut words)));
+    for (id, text) in [("q-1", "left"), ("q-2", "no"), ("q-3", "and up")] {
+        let (id, text) = (id.to_owned(), text.to_owned());
+        let files = Vec::new();
+        assert!(say.send(Steer::Say { id, text, files }).is_ok());
+    }
+    let id = "q-2".to_owned();
+    assert!(say.send(Steer::Unsay { id }).is_ok());
+    assert!(read_words(&sink, &mut request, Some(&mut words)));
+    let said: Vec<&str> = request.turns.iter().map(|t| t.content.as_str()).collect();
+    assert_eq!(said, ["work", "left", "and up"]);
+    let mut read = Vec::new();
+    while let Ok(event) = reported.try_recv() {
+        if let GenEventKind::SteerRead(id) = event.kind {
+            read.push(id);
+        }
+    }
+    assert_eq!(read, ["q-1", "q-3"]);
 }

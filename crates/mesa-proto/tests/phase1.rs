@@ -1431,16 +1431,6 @@ fn queue_and_attachment_frames_round_trip() {
         thinking_level: ThinkingLevel::Medium,
         attachment_ids: vec!["att-1".to_owned()],
     });
-    roundtrip_client(ClientBody::EditQueuedMessage {
-        session_id: "session-1".to_owned(),
-        queue_id: "q-1".to_owned(),
-        text: "Edited".to_owned(),
-    });
-    roundtrip_client(ClientBody::ReorderQueuedMessage {
-        session_id: "session-1".to_owned(),
-        queue_id: "q-1".to_owned(),
-        up: true,
-    });
     roundtrip_client(ClientBody::CancelQueuedMessage {
         session_id: "session-1".to_owned(),
         queue_id: "q-1".to_owned(),
@@ -1468,6 +1458,7 @@ fn queue_and_attachment_frames_round_trip() {
             text: "Next turn".to_owned(),
             attachment_count: 1,
             handed_over: true,
+            now: true,
         }],
     });
     roundtrip_daemon(DaemonBody::AttachmentsUpdated {
