@@ -110,7 +110,7 @@ internal object ClearPane {
 internal class LensOverlay(private val ctx: Context, private val host: Host) {
     interface Host : LensLayer.Host {
         /** A translation lies on the page, or it does not any more. */
-        fun translating(to: String, from: String, busy: Boolean)
+        fun translating(to: String, from: String, busy: Boolean, problem: String)
         fun translationEnded()
         fun markingChanged(on: Boolean)
     }
@@ -179,7 +179,12 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
         on = true
         moving = false
         shown = build(told)
-        host.translating(told.optString("to"), told.optString("from"), told.optBoolean("busy"))
+        host.translating(
+            told.optString("to"),
+            told.optString("from"),
+            told.optBoolean("busy"),
+            told.optString("problem"),
+        )
         lay()
     }
 

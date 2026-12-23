@@ -1049,12 +1049,19 @@ mod tests {
         assert_eq!(Page::default(), Page::Home);
         assert_eq!(Page::Provider.parent(), Page::Model);
         assert_eq!(Page::Model.parent(), Page::Home);
-        for leaf in [Page::Workflow, Page::Provider] {
+        for leaf in [Page::Workflow, Page::Provider, Page::WordsProvider] {
             let mut path = leaf.path();
             assert_eq!(path.pop(), Some(leaf));
             assert_eq!(path, leaf.parent().path());
         }
-        for page in [Page::Model, Page::Provider, Page::Engine, Page::Capture] {
+        for page in [
+            Page::Model,
+            Page::Provider,
+            Page::Words,
+            Page::WordsProvider,
+            Page::Engine,
+            Page::Capture,
+        ] {
             assert_eq!(page.visible(false, false), page);
             assert_eq!(page.visible(true, false), Page::Home);
         }

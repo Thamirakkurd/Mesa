@@ -41,6 +41,8 @@ const COVERED_PAUSE: Duration = Duration::from_millis(400);
 const AWAY: Duration = Duration::from_secs(45);
 /// How often a text is asked for before it stays as it is.
 const TRIES: u8 = 2;
+/// Pause after a service said that it has too much to do.
+const BUSY_PAUSE: Duration = Duration::from_secs(3);
 /// How much of a page goes with a question.
 const PAGE_CHARS: usize = 24_000;
 /// The same for the turns before it.
@@ -163,6 +165,8 @@ struct Shown<'a> {
     from: &'a str,
     /// Something is still being translated.
     busy: bool,
+    /// Why some of it stays as it is, or nothing.
+    problem: &'a str,
     patches: Vec<Patch<'a>>,
     /// Texts without a patch: a patch must not grow over them.
     others: Vec<Sides>,
@@ -183,7 +187,10 @@ struct Translation {
     app: String,
     page: Page,
     shown: String,
+    /// It cannot go on.
     error: String,
+    /// The last request failed, but others did not.
+    problem: String,
     pieces: mpsc::UnboundedSender<Piece>,
     asked: JoinSet<()>,
     /// How many requests run at once.
@@ -211,6 +218,7 @@ pub async fn translate(
         page: Page::default(),
         shown: String::new(),
         error: String::new(),
+        problem: String::new(),
         pieces,
         asked: JoinSet::new(),
         room: Arc::new(Semaphore::new(at_once.max(1))),
@@ -348,6 +356,7 @@ impl Translation {
             Piece::Text { text, translation } => {
                 self.waiting.remove(&text);
                 self.known.insert(text, translation);
+                self.problem.clear();
             }
             Piece::Over { missing, error } => {
                 for text in missing {
@@ -359,7 +368,10 @@ impl Translation {
                         self.error = error;
                         return;
                     }
-                    Some(error) => log::warn!("lens: a part was not translated: {error}"),
+                    Some(error) => {
+                        log::warn!("lens: a part was not translated: {error}");
+                        self.problem = error;
+                    }
                     None => {}
                 }
                 self.ask_for_missing();
@@ -386,10 +398,20 @@ impl Translation {
                 let Ok(_place) = room.acquire().await else {
                     return;
                 };
-                translate::ask(model.as_ref(), to, batch, |piece| {
-                    let _ = pieces.send(piece);
+                let mut last = None;
+                translate::ask(model.as_ref(), to, batch, |piece| match piece {
+                    Piece::Over { .. } => last = Some(piece),
+                    piece => {
+                        let _ = pieces.send(piece);
+                    }
                 })
                 .await;
+                if matches!(&last, Some(Piece::Over { error: Some(error), .. }) if is_busy(error)) {
+                    sleep(BUSY_PAUSE).await;
+                }
+                if let Some(last) = last {
+                    let _ = pieces.send(last);
+                }
             });
         }
         while self.asked.try_join_next().is_some() {}
@@ -439,11 +461,19 @@ impl Translation {
                     .blocks
                     .iter()
                     .any(|block| self.waiting.contains(&block.text)),
+            problem: self.problem.lines().next().unwrap_or_default(),
             patches,
             others,
         };
         serde_json::to_string(&shown).unwrap_or_default()
     }
+}
+
+/// Whether a service would answer the same request a moment later.
+fn is_busy(error: &str) -> bool {
+    ["429", "503", "529", "overloaded"]
+        .iter()
+        .any(|sign| error.contains(sign))
 }
 
 /// A question about some words, with the ones asked before it.
@@ -634,6 +664,7 @@ mod tests {
             page: Page::default(),
             shown: String::new(),
             error: String::new(),
+            problem: String::new(),
             pieces,
             asked: JoinSet::new(),
             room: Arc::new(Semaphore::new(2)),
@@ -717,6 +748,27 @@ mod tests {
             error: Some("Invalid credentials (HTTP 401)".to_owned()),
         });
         assert_eq!(work.error, "Invalid credentials (HTTP 401)");
+    }
+
+    #[tokio::test]
+    async fn a_part_that_fails_is_told_and_the_rest_stays() {
+        let (mut work, _found) = translation();
+        work.page.blocks = vec![block("Good morning", 100), block("Good night", 200)];
+        work.known.insert("Good night".into(), "Bonne nuit".into());
+        work.ask_for_missing();
+        work.take(Piece::Over {
+            missing: vec!["Good morning".to_owned()],
+            error: Some("Rate limited (HTTP 429): slow down\nmore".to_owned()),
+        });
+        assert!(work.error.is_empty(), "it goes on");
+        let shown = work.payload(false);
+        assert!(shown.contains("\"problem\":\"Rate limited (HTTP 429): slow down\""));
+        work.take(Piece::Text {
+            text: "Good morning".into(),
+            translation: "Bonjour".into(),
+        });
+        assert!(work.payload(false).contains("\"problem\":\"\""));
+        assert!(is_busy("Rate limited (HTTP 429)") && !is_busy("Invalid credentials (HTTP 401)"));
     }
 
     #[test]

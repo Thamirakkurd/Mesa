@@ -57,6 +57,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     private var to = ""
     private var from = ""
     private var translatingNow = false
+    private var lensProblem = ""
 
     /** The pill tells about the translation. It gets small once the user reads. */
     private var lensWide = false
@@ -168,11 +169,12 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
 
     fun markWords(payload: String) = main.post { if (running) lens.mark(payload) }
 
-    override fun translating(to: String, from: String, busy: Boolean) {
+    override fun translating(to: String, from: String, busy: Boolean, problem: String) {
         if (this.to.isEmpty()) lensWide = true
         this.to = to
         this.from = from
         translatingNow = busy
+        lensProblem = problem
         render()
     }
 
@@ -180,6 +182,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         to = ""
         from = ""
         translatingNow = false
+        lensProblem = ""
         lensWide = false
         render()
     }
@@ -497,6 +500,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         }
         if (to.isNotEmpty() && lensWide) {
             val note = when {
+                lensProblem.isNotEmpty() -> lensProblem
                 translatingNow -> "Translating…"
                 from.isEmpty() -> ""
                 else -> "From $from"
