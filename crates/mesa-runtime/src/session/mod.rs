@@ -12,6 +12,7 @@ mod attach_ops;
 mod backup_ops;
 mod checkpoint_ops;
 mod ci_ops;
+mod dictation;
 mod files_ops;
 mod frame_stats;
 mod gen_ops;
@@ -332,6 +333,10 @@ struct VoiceState {
     listening: bool,
     /// Host WAV being recorded for the Whisper path, if any.
     recording: Option<std::path::PathBuf>,
+    /// The microphone is open for the speech model on this phone.
+    dictation: Option<dictation::Dictation>,
+    /// The speech model for this phone is being downloaded, to be used when it is there.
+    choose_phone: bool,
 }
 
 impl Default for VoiceState {
@@ -351,6 +356,8 @@ impl Default for VoiceState {
             tts_installed_voices: Vec::new(),
             listening: false,
             recording: None,
+            dictation: None,
+            choose_phone: false,
         }
     }
 }
@@ -621,6 +628,11 @@ pub(crate) enum AuxEvent {
     },
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
+    /// Nothing more was said into the chat box for a while.
+    DictationQuiet {
+        id: u64,
+        news: u64,
+    },
     /// A background local-LLM task finished: republish the status (frame +
     /// snapshot so picker gating stays current), with this message if any.
     LocalLlmUpdated {
@@ -1033,7 +1045,9 @@ impl Session {
                         None => std::future::pending().await,
                     }
                 } => {
-                    if run_id == self.assistant.active_run_id() && run_id != 0 {
+                    if self.is_dictation(run_id) {
+                        self.hear_dictation(pcm);
+                    } else if run_id == self.assistant.active_run_id() && run_id != 0 {
                         self.on_assistant_audio(pcm).await;
                     }
                 },

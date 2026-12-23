@@ -272,14 +272,18 @@ pub const VOICE_ENGINE_SPEECH: &str = "speech";
 /// Optional voice-to-prompt engine: local `whisper-cli` inside PRoot.
 pub const VOICE_ENGINE_WHISPER: &str = "whisper";
 
-/// Normalize a persisted or wire voice-engine value; anything other than
-/// `whisper` (trimmed, case-insensitive) becomes the default `speech`.
+/// The English speech model on this phone, which the assistant uses, too.
+pub const VOICE_ENGINE_PHONE: &str = "phone";
+
+/// Normalize a persisted or wire voice-engine value (trimmed, case-insensitive); anything
+/// unknown becomes the default `speech`.
 pub fn normalize_voice_engine(value: &str) -> String {
-    if value.trim().eq_ignore_ascii_case(VOICE_ENGINE_WHISPER) {
-        VOICE_ENGINE_WHISPER.to_owned()
-    } else {
-        VOICE_ENGINE_SPEECH.to_owned()
-    }
+    let value = value.trim();
+    [VOICE_ENGINE_WHISPER, VOICE_ENGINE_PHONE]
+        .into_iter()
+        .find(|engine| value.eq_ignore_ascii_case(engine))
+        .unwrap_or(VOICE_ENGINE_SPEECH)
+        .to_owned()
 }
 
 /// Append a finalized voice transcript to an existing composer draft.

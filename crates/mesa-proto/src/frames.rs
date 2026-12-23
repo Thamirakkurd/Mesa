@@ -504,7 +504,7 @@ pub enum ClientBody {
     },
     /// Stop voice-to-prompt listening/recording.
     StopVoice,
-    /// Persist the voice engine selection (`speech` or `whisper`); the
+    /// Persist the voice engine selection (`phone`, `speech` or `whisper`); the
     /// daemon normalizes it and replays it as
     /// [`AppSnapshot::voice_engine`].
     SetVoiceEngine {

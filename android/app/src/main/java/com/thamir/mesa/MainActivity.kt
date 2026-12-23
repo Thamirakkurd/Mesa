@@ -911,6 +911,7 @@ class MainActivity : ComponentActivity() {
         }
         // Never keep the microphone open while backgrounded.
         SpeechShim.releaseMicrophone()
+        speechEvent("left", "")
         reportHost(false)
         super.onStop()
     }

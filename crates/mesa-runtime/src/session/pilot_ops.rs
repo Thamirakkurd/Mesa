@@ -143,6 +143,7 @@ impl Session {
     /// `RECORD_AUDIO` permission surfaces as a notice plus `Mic permission
     /// needed` on the dock, never as a false `Listening`.
     pub(super) async fn start_planner_voice(&mut self) {
+        self.leave_dictation().await;
         if self.assistant.speech_busy {
             self.report_voice_error("English speech is installing. Retry when ready.")
                 .await;

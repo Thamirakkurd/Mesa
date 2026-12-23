@@ -4,6 +4,7 @@
 //! point the same way. This keeps a television from giving commands. It is no lock: a
 //! recording of the owner sounds like the owner.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -18,6 +19,8 @@ pub const LESSONS: [&str; 3] = [
 ];
 /// How alike the sentences of one lesson are at least.
 const LESSON_LIKENESS: f32 = 0.35;
+/// A description of less speech says too little about a stranger.
+const SURE_MS: usize = 700;
 /// A lesson with less of a voice says too little.
 const LESSON_MS: usize = 1200;
 /// After so much speech, a stranger is certain, and what follows gets a fresh start.
@@ -27,6 +30,14 @@ const BLIND_MS: usize = 1800;
 /// A word such as "yes" is too short to tell who said it. It counts when the owner has
 /// spoken not long ago.
 const RECENT: Duration = Duration::from_secs(10);
+
+/// How long a stranger is remembered, how many of them, and how little such a voice is like
+/// the owner's.
+const REMEMBERED: Duration = Duration::from_secs(90);
+const STRANGERS: usize = 8;
+const UNLIKE: f32 = 0.2;
+/// While others talk, the owner's voice has to be this clear.
+const CLEARLY: f32 = 0.4;
 
 /// How alike two descriptions of one person are at least. The more was heard, the more
 /// certain it is.
@@ -152,6 +163,8 @@ pub struct Gate {
     /// Words that wait until it is clear who says them.
     held: Option<String>,
     owner_spoke: Option<Instant>,
+    /// The voices of others who have spoken lately.
+    strangers: VecDeque<(Instant, Voice)>,
 }
 
 /// What to do after a new sample.
@@ -177,9 +190,30 @@ impl Gate {
         match self.ears.get() {
             Listen::Everyone => Some(true),
             Listen::Lesson => Some(false),
-            Listen::Only(owner) => {
-                sample.map(|sample| owner.likeness(&sample.voice) >= enough(sample.ms))
-            }
+            Listen::Only(owner) => sample.map(|sample| {
+                let alike = owner.likeness(&sample.voice);
+                let lately = |(when, _): &&(Instant, Voice)| when.elapsed() < REMEMBERED;
+                let others = self.strangers.iter().filter(lately);
+                let others = others.map(|(_, voice)| voice.likeness(&sample.voice));
+                match others.reduce(f32::max) {
+                    None => alike >= enough(sample.ms),
+                    Some(other) => alike >= CLEARLY && alike > other,
+                }
+            }),
+        }
+    }
+
+    /// Remember a voice that is surely not the owner's.
+    fn meet(&mut self, sample: &Sample) {
+        let Listen::Only(owner) = self.ears.get() else {
+            return;
+        };
+        if sample.ms < SURE_MS || owner.likeness(&sample.voice) >= UNLIKE {
+            return;
+        }
+        self.strangers.push_back((Instant::now(), sample.voice.clone()));
+        if self.strangers.len() > STRANGERS {
+            self.strangers.pop_front();
         }
     }
 
@@ -190,7 +224,12 @@ impl Gate {
         let only = matches!(self.ears.get(), Listen::Only(_));
         match self.is_owner() {
             Some(true) => Verdict::Go(self.held.take()),
-            Some(false) if certain && only => Verdict::Stranger,
+            Some(false) if certain && only => {
+                if let Some(sample) = self.sample.take() {
+                    self.meet(&sample);
+                }
+                Verdict::Stranger
+            }
             _ => Verdict::Go(None),
         }
     }
@@ -211,6 +250,9 @@ impl Gate {
         let blind = self.sample.is_none() && spoken_ms >= BLIND_MS;
         let owner = self.is_owner().or(blind.then_some(true));
         let sample = self.sample.take();
+        if let Some(sample) = sample.as_ref().filter(|_| owner == Some(false)) {
+            self.meet(sample);
+        }
         self.held = None;
         let recent = self
             .owner_spoke
@@ -234,9 +276,8 @@ pub const LISTENING: &str = "Listening… Read it now.";
 #[derive(Default)]
 pub struct Lessons {
     learned: Vec<Voice>,
-    /// Mesa opened the microphone, or even started the assistant, only for this.
+    /// Mesa opened the microphone only for this.
     pub opened_mic: bool,
-    pub started_run: bool,
     /// What the user should know: "Listening…".
     pub note: String,
 }
