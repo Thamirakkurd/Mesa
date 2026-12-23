@@ -18,6 +18,7 @@ use crate::state::Telemetry as TelemetryState;
 use crate::ui::chat::chat_pane::ChatPane;
 use crate::ui::chat::composer::{autosize_composer, Composer};
 use crate::ui::chat::live_view::{install_live_handler, LiveView};
+use crate::ui::chat::made::install_made_handler;
 use crate::ui::chat::picture_view::PictureView;
 use crate::ui::chat::select_text::SelectTextHost;
 use crate::ui::chat::steps_sheet::StepsSheet;
@@ -106,6 +107,7 @@ pub fn App() -> Element {
     install_swipe_handler(app, nav);
     install_assistant_opener(overlay);
     install_live_handler(app, overlay, nav);
+    install_made_handler(app, overlay, nav);
     install_draft_handler(app);
 
     // One commit per animation frame (250 ms fallback when hidden).
@@ -578,6 +580,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             stores.app.write().apply_attachments(items);
         }
         DaemonBody::SentFiles { messages } => stores.app.write().apply_sent_files(messages),
+        DaemonBody::Made(piece) => bridge::made_piece(&piece),
         DaemonBody::Picture { id, mime, data } => {
             stores.app.write().picture = Some(LargePicture { id, mime, data });
         }

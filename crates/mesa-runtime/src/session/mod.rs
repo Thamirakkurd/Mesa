@@ -28,6 +28,7 @@ mod health;
 mod history_ops;
 mod lens_ops;
 mod local_llm_ops;
+mod made_ops;
 mod mcp_ops;
 mod models_ops;
 mod notify_ops;

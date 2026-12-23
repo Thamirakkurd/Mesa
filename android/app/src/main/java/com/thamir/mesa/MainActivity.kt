@@ -194,6 +194,7 @@ class MainActivity : ComponentActivity() {
                 "export_file" -> runOnUiThread { requestBackupCopy(payload) }
                 "copy_picture" -> IO_EXECUTOR.execute { PictureOut.copy(applicationContext, payload) }
                 "save_picture" -> IO_EXECUTOR.execute { PictureOut.save(applicationContext, payload) }
+                "open_file" -> IO_EXECUTOR.execute { PictureOut.open(applicationContext, payload) }
                 // Long-press on the composer's +: newest photos and videos.
                 "recent_media" -> runOnUiThread {
                     RecentMedia.request(this) { IO_EXECUTOR.execute(it) }
@@ -714,6 +715,8 @@ class MainActivity : ComponentActivity() {
             domStorageEnabled = true
             allowFileAccess = false
             allowContentAccess = false
+            // A short video in an answer plays without a sound when it is seen.
+            mediaPlaybackRequiresUserGesture = false
         }
         // Haptic ticks for the paper touch effect (page-side: mesaBridge.haptic).
         view.addJavascriptInterface(HapticBridge(view), "MesaHaptics")

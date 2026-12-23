@@ -1,7 +1,7 @@
 //! The files that went with messages: show them again, open a picture large, copy or save it.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use mesa_proto::{AttachmentSummary, ClientBody, DaemonBody, SentFiles};
+use mesa_proto::{made_kind, AttachmentSummary, ClientBody, DaemonBody, SentFiles, MADE_ID};
 use tokio::sync::oneshot;
 
 use super::Session;
@@ -119,17 +119,27 @@ impl Session {
 
     /// Android copies or saves the picture as it was attached, not the smaller one.
     async fn take_picture(&self, session_id: &str, id: &str, words: &str, save: bool) {
-        let file = self.find_file(session_id, id).await;
-        let there = file.filter(|file| std::path::Path::new(&file.local_path).is_file());
-        let Some(file) = there else {
+        let there = match id.strip_prefix(MADE_ID) {
+            Some(path) => self.made_file(path).await.map(|file| {
+                let mime = made_kind(&file.name).map_or("image/jpeg", |(mime, _)| mime);
+                let path = file.host.to_string_lossy().into_owned();
+                (path, file.name, mime.to_owned())
+            }),
+            None => {
+                let file = self.find_file(session_id, id).await;
+                let file = file.map(|file| (file.local_path, file.name, file.mime));
+                file.filter(|(path, ..)| std::path::Path::new(path).is_file())
+            }
+        };
+        let Some((path, name, mime)) = there else {
             let gone = "This picture is not on the phone any more";
             return self.emit_notice("chat", false, gone).await;
         };
         let what = if save { "save_picture" } else { "copy_picture" };
         let asked = serde_json::json!({
-            "path": file.local_path,
-            "name": file.name,
-            "mime": file.mime,
+            "path": path,
+            "name": name,
+            "mime": mime,
             "words": words,
         });
         let _ = self.shared.transport.host_request(what, &asked.to_string());

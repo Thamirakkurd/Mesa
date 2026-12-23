@@ -515,6 +515,10 @@ impl Session {
                 self.on_picture_command(command).await;
                 Ok(())
             }
+            command @ (ClientBody::ReadMade { .. } | ClientBody::OpenMade { .. }) => {
+                self.on_made_command(command).await;
+                Ok(())
+            }
             command @ (ClientBody::SearchSessions { .. }
             | ClientBody::ForkSession { .. }
             | ClientBody::ExportSession { .. }

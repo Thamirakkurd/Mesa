@@ -6,7 +6,9 @@
 //! swaps the pane to [`crate::ui::files::code_view::CodeView`].
 
 use dioxus::prelude::*;
-use mesa_proto::FileEntry;
+use mesa_proto::{made_kind, FileEntry};
+
+use crate::bridge;
 
 use crate::format::format_size;
 use crate::model::AppModel;
@@ -248,6 +250,8 @@ fn FileRow(entry: FileEntry, app: Signal<AppModel>) -> Element {
             onclick: move |_| {
                 if is_dir {
                     app.read().list_dir(&dir_path);
+                } else if made_kind(&path).is_some() {
+                    bridge::open_made(&path);
                 } else {
                     app.write().open_file(&path);
                 }

@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
+use mesa_proto::ClientBody;
 
+use crate::bridge;
 use crate::format::format_size;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
@@ -464,9 +466,15 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
                 editing,
             }
             if file.binary {
-                p {
-                    class: "files-empty",
-                    "Binary or too large to view (1 MiB limit)."
+                p { class: "files-empty", "This is no text, or it is too long to show here." }
+                button {
+                    class: "btn elsewhere",
+                    r#type: "button",
+                    onclick: {
+                        let path = file.rel.clone();
+                        move |_| bridge::send_body(ClientBody::OpenMade { path: path.clone() })
+                    },
+                    "Open in another app"
                 }
             } else if editing {
                 textarea {
@@ -503,6 +511,7 @@ fn CodeToolbar(
     binary: bool,
     editing: bool,
 ) -> Element {
+    let in_ubuntu = rel.starts_with('/');
     rsx! {
         div { class: "code-toolbar",
             button {
@@ -512,7 +521,8 @@ fn CodeToolbar(
                 onclick: move |_| app.write().close_file(),
                 Icon { name: IconName::Back, size: 22 }
             }
-            span { class: "code-title", "{rel}" }
+            // A long name shows its end, and a "/" at its start would go there too.
+            span { class: "code-title", {rel.trim_start_matches('/').to_owned()} }
             span { class: "code-size", "{size_label}" }
             if !binary && editing {
                 if app.read().has_unsaved_edits() {
@@ -544,11 +554,14 @@ fn CodeToolbar(
                     onclick: move |_| app.write().reload_file(),
                     Icon { name: IconName::Retry, size: 20 }
                 }
-                button {
-                    class: "pill-btn primary small",
-                    r#type: "button",
-                    onclick: move |_| app.write().files_editing = true,
-                    "Edit"
+                // One with a whole path is no file of the project.
+                if !in_ubuntu {
+                    button {
+                        class: "pill-btn primary small",
+                        r#type: "button",
+                        onclick: move |_| app.write().files_editing = true,
+                        "Edit"
+                    }
                 }
             }
         }

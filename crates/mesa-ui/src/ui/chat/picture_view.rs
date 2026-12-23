@@ -1,7 +1,7 @@
 //! A picture of the chat over the whole screen. `mesa-motion.js` zooms and moves it.
 
 use dioxus::prelude::*;
-use mesa_proto::{AttachmentSummary, ClientBody};
+use mesa_proto::{AttachmentSummary, ClientBody, MADE_ID};
 
 use crate::bridge;
 use crate::model::AppModel;
@@ -51,15 +51,30 @@ pub fn PictureView(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
     let state = app.read();
     let large = state.picture.as_ref().filter(|large| large.id == file.id);
     let gone = large.is_some_and(|large| large.data.is_empty());
-    // The small one stands there until the large one has come.
-    let src = match large.filter(|_| !gone) {
-        Some(large) => format!("data:{};base64,{}", large.mime, large.data),
-        None => format!("data:image/jpeg;base64,{}", file.thumbnail),
+    // The small one stands there until the large one has come. A file that an answer names is
+    // in the page already.
+    let src = match (file.id.strip_prefix(MADE_ID), large.filter(|_| !gone)) {
+        (Some(path), _) => bridge::made_url(path),
+        (None, Some(large)) => format!("data:{};base64,{}", large.mime, large.data),
+        (None, None) => format!("data:image/jpeg;base64,{}", file.thumbnail),
     };
+    let is_video = file.kind == "video";
     let (copied, saved) = (file.id.clone(), file.id.clone());
     rsx! {
         section { id: VIEW_ID, class: "picture-view", role: "dialog", aria_label: "{file.name}",
-            img { class: "picture", src: "{src}", alt: "{file.name}", draggable: "false" }
+            if is_video {
+                video {
+                    class: "picture",
+                    src: "{src}",
+                    controls: true,
+                    autoplay: true,
+                    r#loop: true,
+                    "playsinline": "true",
+                    "controlslist": "nodownload nofullscreen noremoteplayback noplaybackrate",
+                }
+            } else {
+                img { class: "picture", src: "{src}", alt: "{file.name}", draggable: "false" }
+            }
             button {
                 class: "picture-btn away",
                 r#type: "button",
@@ -70,12 +85,14 @@ pub fn PictureView(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
             if gone {
                 p { class: "picture-note", "Only this small copy is left on the phone" }
             } else {
-                button {
-                    class: "picture-btn copy",
-                    r#type: "button",
-                    title: "Copy picture",
-                    onclick: move |_| take_picture(&app.read(), &copied, "", false),
-                    Icon { name: IconName::Copy, size: 22 }
+                if !is_video {
+                    button {
+                        class: "picture-btn copy",
+                        r#type: "button",
+                        title: "Copy picture",
+                        onclick: move |_| take_picture(&app.read(), &copied, "", false),
+                        Icon { name: IconName::Copy, size: 22 }
+                    }
                 }
                 button {
                     class: "picture-btn save",

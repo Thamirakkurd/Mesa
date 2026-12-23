@@ -67,6 +67,10 @@
   gap: 10px;
 }
 
+.btn.elsewhere {
+  margin: 0 8px;
+}
+
 .files-empty {
   padding: 40px 14px;
   color: var(--soft);
