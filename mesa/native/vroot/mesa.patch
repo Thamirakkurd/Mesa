@@ -1,0 +1,1329 @@
+diff --git a/include/vr_syscall.h b/include/vr_syscall.h
+index 740f425..90ad24d 100644
+--- a/include/vr_syscall.h
++++ b/include/vr_syscall.h
+@@ -49,6 +49,7 @@
+ #define __NR_pipe2              59
+ #define __NR_quotactl           60
+ #define __NR_getdents64         61
++#define __NR_flock              32
+ #define __NR_lseek              62
+ #define __NR_read               63
+ #define __NR_write              64
+@@ -96,6 +97,8 @@
+ #define __NR_prctl              167
+ #define __NR_getpid             172
+ #define __NR_getppid            173
++#define __NR_rt_sigtimedwait    137
++#define __NR_setsid             157
+ #define __NR_getuid             174
+ #define __NR_geteuid            175
+ #define __NR_getgid             176
+diff --git a/include/vr_types.h b/include/vr_types.h
+index 45417a6..a732711 100644
+--- a/include/vr_types.h
++++ b/include/vr_types.h
+@@ -253,6 +253,12 @@ struct vr_dirent64 {
+     char     d_name[];
+ };
+ 
++#define DT_DIR 4
++#define DT_REG 8
++#define DT_LNK 10
++
++#define LOCK_EX 2
++
+ /* Signals & AArch64 ucontext */
+ #define SIGHUP    1
+ #define SIGINT    2
+@@ -263,7 +269,9 @@ struct vr_dirent64 {
+ #define SIGBUS    7
+ #define SIGFPE    8
+ #define SIGKILL   9
++#define SIGUSR1   10
+ #define SIGSEGV   11
++#define SIGUSR2   12
+ #define SIGPIPE   13
+ #define SIGALRM   14
+ #define SIGTERM   15
+@@ -348,6 +356,7 @@ struct vr_ucontext {
+ };
+ 
+ /* Seccomp & BPF */
++#define PR_SET_PDEATHSIG        1
+ #define PR_SET_NAME             15
+ #define PR_GET_SECCOMP          21
+ #define PR_SET_SECCOMP          22
+diff --git a/include/vroot.h b/include/vroot.h
+index b88c2ae..e897c42 100644
+--- a/include/vroot.h
++++ b/include/vroot.h
+@@ -120,11 +120,18 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
+ 
+ /* l2s.c */
+ bool vr_is_l2s_target(const char *link_target);
+-int  vr_l2s_resolve_target(const char *link_target,
++int  vr_l2s_resolve_target(const char *link_host, const char *link_target,
+                            char interm_out[VR_PATH_MAX],
+                            char backing_out[VR_PATH_MAX],
+                            char scratch[VR_PATH_MAX],
+-                           uint32_t *nlink_out);
++                           uint32_t *count_out);
++uint32_t vr_l2s_backing_count(const char *host_path);
++bool vr_l2s_is_internal(const char *host_path);
++bool vr_l2s_settle(const char *backing_host);
++long vr_l2s_getdents(int fd, void *buf, size_t size);
++long vr_l2s_rmdir(const char *host_path);
++void vr_l2s_remember_fd(int fd, const char *guest_link);
++bool vr_l2s_recall_fd(int fd, const char *backing_host, char guest_out[VR_PATH_MAX]);
+ int  vr_l2s_stat_fixup(const char *host_path, struct vr_stat *st);
+ int  vr_l2s_statx_fixup(const char *host_path, unsigned int mask, struct vr_statx *stx);
+ long vr_l2s_linkat(const char *old_host, const char *new_host);
+diff --git a/src/elf.c b/src/elf.c
+index 19d6e0c..26274ae 100644
+--- a/src/elf.c
++++ b/src/elf.c
+@@ -200,9 +200,19 @@ int vr_prepare_and_exec(int dirfd, const char *guest_path,
+     if (!guest_path)
+         return -EFAULT;
+ 
+-    /* Allocate 256 KiB anonymous scratch region upfront so ALL path buffers
+-     * live off the stack (safe on 32 KiB posix_spawn vfork & Go g0 stacks!) */
+-    const size_t scratch_sz = 256 * 1024;
++    int argc = 0, envc = 0;
++    while (argv && argv[argc])
++        argc++;
++    while (envp && envp[envc])
++        envc++;
++
++    /* Allocate one anonymous scratch region upfront so ALL path buffers
++     * live off the stack (safe on 32 KiB posix_spawn vfork & Go g0 stacks!).
++     * Each script in front of the program needs one more list of arguments; what is not
++     * used costs nothing. Too many of them is for the kernel to say, not for us. */
++    const size_t lists = (size_t)(VR_SHEBANG_MAX + 1) * ((size_t)argc + 2 * VR_SHEBANG_MAX + 4) +
++                         (size_t)envc + 2;
++    const size_t scratch_sz = 256 * 1024 + lists * sizeof(char *);
+     uint8_t *scratch = (uint8_t *)sys_mmap(NULL, scratch_sz, PROT_READ | PROT_WRITE,
+                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+     if (scratch == MAP_FAILED)
+@@ -251,11 +261,6 @@ int vr_prepare_and_exec(int dirfd, const char *guest_path,
+     }
+ 
+     /* Copy initial argv pointers */
+-    int argc = 0;
+-    if (argv) {
+-        while (argv[argc] && argc < 16384)
+-            argc++;
+-    }
+     char **cur_argv = (char **)SCRATCH_ALLOC((size_t)(argc + 2) * sizeof(char *));
+     if (!cur_argv) {
+         sys_munmap(scratch, scratch_sz);
+@@ -419,11 +424,6 @@ int vr_prepare_and_exec(int dirfd, const char *guest_path,
+     }
+ 
+     /* Build final_envp with trailing __VROOT_HANDOFF_FD=<fd> */
+-    int envc = 0;
+-    if (envp) {
+-        while (envp[envc] && envc < 16384)
+-            envc++;
+-    }
+     char **final_envp = (char **)SCRATCH_ALLOC((size_t)(envc + 2) * sizeof(char *));
+     char *hd_env = (char *)SCRATCH_ALLOC(48);
+     if (!final_envp || !hd_env) {
+diff --git a/src/l2s.c b/src/l2s.c
+index 693d4f4..873a274 100644
+--- a/src/l2s.c
++++ b/src/l2s.c
+@@ -1,111 +1,291 @@
+-/* src/l2s.c — Two-stage .l2s hardlink emulation (all working buffers from
+- * vr_arena_acquire so every function frame stays < 512 bytes).
++/* src/l2s.c — hard links for hosts that forbid link(2).
++ *
++ * A linked file is a chain, the same one PRoot's --link2symlink makes:
++ *
++ *     <link> -> <dir>/.l2s.<name><NNNN> -> <dir>/.l2s.<name><NNNN>.<count>
++ *
++ * PRoot keeps <dir> beside the first name of the file, or in PROOT_L2S_DIR. Both are read
++ * here. New chains go into g_cfg.l2s_dir, so that moving or removing a directory never
++ * takes the file of a link elsewhere with it.
++ *
++ * Every step that changes a chain holds an flock on g_cfg.l2s_dir: unlike PRoot, which
++ * serves all programs from one process, vroot runs inside each of them.
++ *
++ * All path buffers come from vr_arena_acquire, so every frame stays small.
+  */
+ #include "vroot.h"
+ 
++#define L2S_PREFIX     ".l2s."
++#define L2S_PREFIX_LEN 5
++#define L2S_NAME_MAX   180 /* of the original name; the rest is inode, suffix and count */
++
+ static volatile uint32_t g_l2s_seq = 1;
+-static vr_spinlock_t     g_l2s_lock;
+ 
+-bool vr_is_l2s_target(const char *link_target) {
+-    if (!g_cfg.enable_l2s || !link_target)
+-        return false;
+-    for (const char *s = link_target; *s; s++) {
+-        if (vr_strncmp(s, "/.l2s/.l2s.", 11) == 0)
+-            return true;
++static const char *base_name(const char *path) {
++    const char *slash = vr_strrchr(path, '/');
++    return slash ? slash + 1 : path;
++}
++
++static bool has_prefix(const char *name) {
++    return vr_strncmp(name, L2S_PREFIX, L2S_PREFIX_LEN) == 0;
++}
++
++static bool is_digit(char c) {
++    return c >= '0' && c <= '9';
++}
++
++/* The count in "<prefix><name><4 digits>.<count>", or 0 for any other name. */
++static uint32_t name_count(const char *name) {
++    if (!has_prefix(name))
++        return 0;
++    const char *dot = vr_strrchr(name, '.');
++    if (dot - name < L2S_PREFIX_LEN + 4)
++        return 0;
++    for (int i = 1; i <= 4; i++) {
++        if (!is_digit(*(dot - i)))
++            return 0;
+     }
+-    if (g_cfg.l2s_len > 0 &&
+-        vr_strncmp(link_target, g_cfg.l2s_dir, g_cfg.l2s_len) == 0 &&
+-        link_target[g_cfg.l2s_len] == '/' &&
+-        vr_strncmp(link_target + g_cfg.l2s_len + 1, ".l2s.", 5) == 0) {
+-        return true;
++    size_t len = vr_strlen(dot + 1);
++    if (len < 4 || len > 9 || (len > 4 && dot[1] == '0'))
++        return 0;
++    uint32_t count = 0;
++    for (size_t i = 1; i <= len; i++) {
++        if (!is_digit(dot[i]))
++            return 0;
++        count = count * 10 + (uint32_t)(dot[i] - '0');
+     }
+-    return false;
++    return count;
+ }
+ 
+-static uint32_t parse_l2s_suffix_nlink(const char *name, size_t len) {
+-    if (len <= 5 || name[len - 5] != '.')
+-        return 0;
+-    const char *end = NULL;
+-    long c = vr_parse_long(name + len - 4, 10, &end);
+-    return (end && *end == '\0' && c >= 1) ? (uint32_t)c : 0;
++/* Whether `file` is "<interm>.<count>"; both are bare names. */
++static bool is_file_of(const char *file, const char *interm) {
++    size_t len = vr_strlen(interm);
++    return vr_strncmp(file, interm, len) == 0 && file[len] == '.' && name_count(file) != 0;
+ }
+ 
+-static int read_interm_backing(const char *interm_host,
+-                               char backing_host[VR_PATH_MAX],
+-                               char btarget_scratch[VR_PATH_MAX],
+-                               uint32_t *nlink_out) {
+-    ssize_t rl = sys_readlinkat(AT_FDCWD, interm_host, btarget_scratch, VR_PATH_MAX - 1);
+-    if (rl <= 0)
+-        return -ENOENT;
+-    btarget_scratch[rl] = '\0';
++static bool exists(const char *path) {
++    struct vr_stat st;
++    return sys_newfstatat(AT_FDCWD, path, &st, AT_SYMLINK_NOFOLLOW) == 0;
++}
+ 
+-    const char *slash = vr_strrchr(btarget_scratch, '/');
+-    const char *bname = slash ? slash + 1 : btarget_scratch;
+-    vr_snprintf(backing_host, VR_PATH_MAX, "%s/%s", g_cfg.l2s_dir, bname);
++static ssize_t read_link(const char *path, char out[VR_PATH_MAX]) {
++    ssize_t n = sys_readlinkat(AT_FDCWD, path, out, VR_PATH_MAX - 1);
++    if (n >= 0)
++        out[n] = '\0';
++    return n;
++}
+ 
+-    if (nlink_out) {
+-        uint32_t c = parse_l2s_suffix_nlink(bname, vr_strlen(bname));
+-        *nlink_out = c ? c : 1;
++bool vr_is_l2s_target(const char *link_target) {
++    return g_cfg.enable_l2s && link_target && link_target[0] == '/' &&
++           has_prefix(base_name(link_target));
++}
++
++uint32_t vr_l2s_backing_count(const char *host_path) {
++    return g_cfg.enable_l2s ? name_count(base_name(host_path)) : 0;
++}
++
++/* ---- one chain at a time ---- */
++
++struct chain_lock {
++    int          fd;
++    vr_sigset_t  mask;
++};
++
++static struct chain_lock lock_chains(void) {
++    struct chain_lock lk;
++    vr_sigset_t block;
++    block.sig[0] = ~((1ULL << (SIGSYS - 1)) | (1ULL << (SIGILL - 1)) |
++                     (1ULL << (SIGTRAP - 1)) | (1ULL << (SIGBUS - 1)) |
++                     (1ULL << (SIGFPE - 1)) | (1ULL << (SIGSEGV - 1)));
++    lk.mask.sig[0] = 0;
++    VR_SYS4(__NR_rt_sigprocmask, SIG_BLOCK, &block, &lk.mask, sizeof(vr_sigset_t));
++    lk.fd = (int)sys_openat(AT_FDCWD, g_cfg.l2s_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
++    if (lk.fd >= 0) {
++        while (VR_SYS2(__NR_flock, lk.fd, LOCK_EX) == -EINTR)
++            ;
+     }
++    return lk;
++}
++
++static void unlock_chains(struct chain_lock lk) {
++    if (lk.fd >= 0)
++        sys_close(lk.fd);
++    lk.mask.sig[0] &= ~(1ULL << (SIGSYS - 1));
++    VR_SYS4(__NR_rt_sigprocmask, SIG_SETMASK, &lk.mask, NULL, sizeof(vr_sigset_t));
++}
++
++/* ---- reading a chain ---- */
++
++/* The file `interm` leads to. The two are always next to each other, so only the name is
++ * taken from the link: the directory may have been moved since. */
++static int read_interm(const char *interm, char backing[VR_PATH_MAX],
++                       char scratch[VR_PATH_MAX], uint32_t *count_out) {
++    ssize_t rl = read_link(interm, scratch);
++    if (rl < 0) {
++        /* A link that leads to the file itself. */
++        uint32_t own = rl == -EINVAL ? name_count(base_name(interm)) : 0;
++        if (own == 0)
++            return (int)rl;
++        vr_strlcpy(backing, interm, VR_PATH_MAX);
++        if (count_out)
++            *count_out = own;
++        return 0;
++    }
++    const char *name = base_name(scratch);
++    uint32_t count = name_count(name);
++    if (count == 0)
++        return -ENOENT;
++    size_t dir = (size_t)(base_name(interm) - interm);
++    if (dir + vr_strlen(name) >= VR_PATH_MAX)
++        return -ENAMETOOLONG;
++    memcpy(backing, interm, dir);
++    vr_strlcpy(backing + dir, name, VR_PATH_MAX - dir);
++    if (count_out)
++        *count_out = count;
+     return 0;
+ }
+ 
+-int vr_l2s_resolve_target(const char *link_target,
+-                          char interm_out[VR_PATH_MAX],
+-                          char backing_out[VR_PATH_MAX],
+-                          char scratch[VR_PATH_MAX],
+-                          uint32_t *nlink_out) {
+-    const char *stem = NULL;
+-    for (const char *s = link_target; *s; s++) {
+-        if (vr_strncmp(s, "/.l2s/.l2s.", 11) == 0)
+-            stem = s + 6;
++/* `target` is gone: a directory was renamed. If `link_host` was moved along with it, the
++ * intermediate lies below one of the link's directories, as it did below the old name. */
++static bool find_moved(const char *link_host, const char *target,
++                       char out[VR_PATH_MAX], char scratch[VR_PATH_MAX]) {
++    const char *below = NULL;
++    vr_strlcpy(scratch, target, VR_PATH_MAX);
++    for (int depth = 0; depth < 16 && !below; depth++) {
++        char *slash = vr_strrchr(scratch, '/');
++        if (!slash)
++            return false;
++        *slash = '\0';
++        if (slash == scratch || exists(scratch))
++            below = target + (slash - scratch) + 1;
+     }
+-    if (!stem && g_cfg.l2s_len > 0 &&
+-        vr_strncmp(link_target, g_cfg.l2s_dir, g_cfg.l2s_len) == 0 &&
+-        link_target[g_cfg.l2s_len] == '/') {
+-        stem = link_target + g_cfg.l2s_len + 1;
++    if (!below)
++        return false;
++    /* Its first part is the old name, unless nothing but the chain is gone. */
++    const char *rest = vr_strchr(below, '/');
++    if (rest)
++        below = rest + 1;
++
++    vr_strlcpy(scratch, link_host, VR_PATH_MAX);
++    for (int depth = 0; depth < 16; depth++) {
++        char *slash = vr_strrchr(scratch, '/');
++        if (!slash)
++            return false;
++        *slash = '\0';
++        if (vr_snprintf(out, VR_PATH_MAX, "%s/%s", scratch, below) < VR_PATH_MAX) {
++            struct vr_stat st;
++            if (sys_newfstatat(AT_FDCWD, out, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
++                S_ISLNK(st.st_mode))
++                return true;
++        }
++        if (scratch[0] == '\0')
++            return false;
++    }
++    return false;
++}
++
++/* Follow a link whose content is `link_target`, of which vr_is_l2s_target() is true.
++ * On -errno, interm_out still names the intermediate. */
++int vr_l2s_resolve_target(const char *link_host, const char *link_target,
++                          char interm_out[VR_PATH_MAX], char backing_out[VR_PATH_MAX],
++                          char scratch[VR_PATH_MAX], uint32_t *count_out) {
++    const char *name = base_name(link_target);
++    ptrdiff_t dir = name - link_target;
++    /* The rootfs may have been moved, or have two names (/data/user/0 and /data/data). */
++    if (dir >= 6 && vr_strncmp(name - 6, "/.l2s/", 6) == 0)
++        vr_snprintf(interm_out, VR_PATH_MAX, "%s/%s", g_cfg.l2s_dir, name);
++    else
++        vr_strlcpy(interm_out, link_target, VR_PATH_MAX);
++
++    int rc = read_interm(interm_out, backing_out, scratch, count_out);
++    if (rc == -ENOENT && link_host && !exists(interm_out)) {
++        if (find_moved(link_host, link_target, interm_out, scratch))
++            rc = read_interm(interm_out, backing_out, scratch, count_out);
++        else
++            vr_strlcpy(interm_out, link_target, VR_PATH_MAX);
+     }
+-    if (!stem)
+-        return -EINVAL;
++    return rc;
++}
+ 
+-    vr_snprintf(interm_out, VR_PATH_MAX, "%s/%s", g_cfg.l2s_dir, stem);
+-    return read_interm_backing(interm_out, backing_out, scratch, nlink_out);
++/* Whether host_path is a part of a chain, and no name of any file to the guest. */
++bool vr_l2s_is_internal(const char *host_path) {
++    const char *name = base_name(host_path);
++    if (!g_cfg.enable_l2s || !has_prefix(name))
++        return false;
++    struct vr_arena *ar = vr_arena_acquire();
++    if (!ar)
++        return false;
++    char *target = ar->buf[0], *interm = ar->buf[1];
++    bool internal = false;
++    ssize_t rl = read_link(host_path, target);
++    if (rl > 0) {
++        internal = is_file_of(base_name(target), name);
++    } else if (rl == -EINVAL && name_count(name) != 0) {
++        vr_strlcpy(interm, host_path, VR_PATH_MAX);
++        *vr_strrchr(interm, '.') = '\0';
++        internal = read_link(interm, target) > 0 && vr_strcmp(base_name(target), name) == 0;
++    }
++    vr_arena_release(ar);
++    return internal;
+ }
+ 
+-/* nlink encoded in an l2s backing file name ("<l2s_dir>/<name>.NNNN"), or 0. */
+-static uint32_t l2s_backing_name_nlink(const char *host_path) {
+-    if (vr_strncmp(host_path, g_cfg.l2s_dir, g_cfg.l2s_len) != 0 ||
+-        host_path[g_cfg.l2s_len] != '/')
+-        return 0;
+-    return parse_l2s_suffix_nlink(host_path, vr_strlen(host_path));
++/* An operation on this file of a chain said ENOENT. Another program may have been giving it
++ * its next name, or have been killed while it did. Wait for the first, mend the second.
++ * True: look again. */
++bool vr_l2s_settle(const char *backing_host) {
++    uint32_t count = vr_l2s_backing_count(backing_host);
++    struct vr_arena *ar = count ? vr_arena_acquire() : NULL;
++    if (!ar)
++        return false;
++    char *interm = ar->buf[0], *now = ar->buf[1], *scr = ar->buf[2];
++    vr_strlcpy(interm, backing_host, VR_PATH_MAX);
++    *vr_strrchr(interm, '.') = '\0';
++
++    struct chain_lock lk = lock_chains();
++    bool again = false;
++    if (read_interm(interm, now, scr, &count) == 0) {
++        again = exists(now);
++        for (int step = -1; step <= 1 && !again; step += 2) {
++            vr_snprintf(now, VR_PATH_MAX, "%s.%04u", interm, (uint32_t)((int)count + step));
++            if (exists(now)) {
++                VR_SYS3(__NR_unlinkat, AT_FDCWD, interm, 0);
++                again = VR_SYS3(__NR_symlinkat, now, AT_FDCWD, interm) == 0;
++            }
++        }
++    }
++    unlock_chains(lk);
++    vr_arena_release(ar);
++    return again;
+ }
+ 
++/* ---- stat ---- */
++
+ /* Both fixups receive a no-follow stat of host_path, so only a symlink result can
+  * be an l2s link; other results need just the backing-name check. */
+ int vr_l2s_stat_fixup(const char *host_path, struct vr_stat *st) {
+     if (!g_cfg.enable_l2s)
+         return 0;
+-    uint32_t nlink = 0;
++    uint32_t count = 0;
+     if (!S_ISLNK(st->st_mode)) {
+-        if ((nlink = l2s_backing_name_nlink(host_path)) != 0)
+-            st->st_nlink = nlink;
++        if ((count = name_count(base_name(host_path))) != 0)
++            st->st_nlink = count;
+         return 0;
+     }
+     struct vr_arena *ar = vr_arena_acquire();
+     if (!ar)
+         return 0;
+-
+     char *lt = ar->buf[0], *interm = ar->buf[1], *backing = ar->buf[2], *scr = ar->buf[3];
+-    ssize_t rl = sys_readlinkat(AT_FDCWD, host_path, lt, VR_PATH_MAX - 1);
+-    if (rl <= 0) {
+-        vr_arena_release(ar);
+-        return 0;
+-    }
+-    lt[rl] = '\0';
+-    nlink = 1;
+-    if (vr_is_l2s_target(lt) && vr_l2s_resolve_target(lt, interm, backing, scr, &nlink) == 0) {
+-        if (sys_newfstatat(AT_FDCWD, backing, st, AT_SYMLINK_NOFOLLOW) == 0)
+-            st->st_nlink = nlink;
++    if (read_link(host_path, lt) > 0 && vr_is_l2s_target(lt)) {
++        for (int look = 0; look < 2; look++) {
++            if (vr_l2s_resolve_target(host_path, lt, interm, backing, scr, &count) != 0)
++                break;
++            if (sys_newfstatat(AT_FDCWD, backing, st, AT_SYMLINK_NOFOLLOW) == 0) {
++                st->st_nlink = count;
++                break;
++            }
++            if (!vr_l2s_settle(backing))
++                break;
++        }
+     }
+     vr_arena_release(ar);
+     return 0;
+@@ -114,35 +294,40 @@ int vr_l2s_stat_fixup(const char *host_path, struct vr_stat *st) {
+ int vr_l2s_statx_fixup(const char *host_path, unsigned int mask, struct vr_statx *stx) {
+     if (!g_cfg.enable_l2s)
+         return 0;
+-    uint32_t nlink = 0;
++    uint32_t count = 0;
+     if ((stx->stx_mask & STATX_TYPE) && !S_ISLNK(stx->stx_mode)) {
+-        if ((nlink = l2s_backing_name_nlink(host_path)) != 0)
+-            stx->stx_nlink = nlink;
++        if ((count = name_count(base_name(host_path))) != 0)
++            stx->stx_nlink = count;
+         return 0;
+     }
+     struct vr_arena *ar = vr_arena_acquire();
+     if (!ar)
+         return 0;
+-
+     char *lt = ar->buf[0], *interm = ar->buf[1], *backing = ar->buf[2], *scr = ar->buf[3];
+-    ssize_t rl = sys_readlinkat(AT_FDCWD, host_path, lt, VR_PATH_MAX - 1);
+-    if (rl <= 0) {
+-        if ((nlink = l2s_backing_name_nlink(host_path)) != 0)
+-            stx->stx_nlink = nlink;
+-        vr_arena_release(ar);
+-        return 0;
+-    }
+-    lt[rl] = '\0';
+-    nlink = 1;
+-    if (vr_is_l2s_target(lt) && vr_l2s_resolve_target(lt, interm, backing, scr, &nlink) == 0) {
+-        if (VR_SYS5(__NR_statx, AT_FDCWD, backing, AT_SYMLINK_NOFOLLOW, mask | 0x7ffU, stx) == 0)
+-            stx->stx_nlink = nlink;
++    if (read_link(host_path, lt) <= 0) {
++        if ((count = name_count(base_name(host_path))) != 0)
++            stx->stx_nlink = count;
++    } else if (vr_is_l2s_target(lt)) {
++        for (int look = 0; look < 2; look++) {
++            if (vr_l2s_resolve_target(host_path, lt, interm, backing, scr, &count) != 0)
++                break;
++            if (VR_SYS5(__NR_statx, AT_FDCWD, backing, AT_SYMLINK_NOFOLLOW,
++                        mask | 0x7ffU, stx) == 0) {
++                stx->stx_nlink = count;
++                break;
++            }
++            if (!vr_l2s_settle(backing))
++                break;
++        }
+     }
+     vr_arena_release(ar);
+     return 0;
+ }
+ 
+-static int atomic_update_symlink(const char *interm, const char *new_backing, char tmp_link[VR_PATH_MAX]) {
++/* ---- changing a chain, with the lock held ---- */
++
++static int atomic_update_symlink(const char *interm, const char *new_backing,
++                                 char tmp_link[VR_PATH_MAX]) {
+     uint32_t id = __atomic_add_fetch(&g_l2s_seq, 1u, __ATOMIC_RELAXED);
+     vr_snprintf(tmp_link, VR_PATH_MAX, "%s.tmp.%d.%u", interm, sys_gettid(), id);
+     VR_SYS3(__NR_unlinkat, AT_FDCWD, tmp_link, 0);
+@@ -155,99 +340,119 @@ static int atomic_update_symlink(const char *interm, const char *new_backing, ch
+     return (int)r;
+ }
+ 
+-long vr_l2s_linkat(const char *old_host, const char *new_host) {
+-    struct vr_stat dst_st;
+-    if (sys_newfstatat(AT_FDCWD, new_host, &dst_st, AT_SYMLINK_NOFOLLOW) == 0)
+-        return -EEXIST;
++/* Give the file of `interm`, now at `backing`, the name for `count` links. */
++static long recount(const char *interm, const char *backing, uint32_t count,
++                    char new_backing[VR_PATH_MAX], char scratch[VR_PATH_MAX]) {
++    vr_snprintf(new_backing, VR_PATH_MAX, "%s.%04u", interm, count);
++    if (exists(new_backing))
++        return -EMLINK; /* the remains of a broken chain: never write over a file */
++    long rc = VR_SYS4(__NR_renameat, AT_FDCWD, backing, AT_FDCWD, new_backing);
++    if (rc < 0)
++        return rc;
++    rc = atomic_update_symlink(interm, new_backing, scratch);
++    if (rc < 0)
++        VR_SYS4(__NR_renameat, AT_FDCWD, new_backing, AT_FDCWD, backing);
++    return rc;
++}
+ 
+-    struct vr_arena *ar = vr_arena_acquire();
+-    if (!ar)
+-        return -ENOMEM;
++/* Move old_host to `backing` and leave a link to `interm` under its name, at once if the
++ * filesystem can: nobody sees the moment without a file. */
++static long swap_in(const char *old_host, const char *interm, const char *backing) {
++    long rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, backing);
++    if (rc < 0)
++        return rc;
++    rc = VR_SYS5(__NR_renameat2, AT_FDCWD, old_host, AT_FDCWD, backing, RENAME_EXCHANGE);
++    if (rc == 0)
++        return 0;
++    VR_SYS3(__NR_unlinkat, AT_FDCWD, backing, 0);
++    if (rc != -EINVAL && rc != -ENOSYS)
++        return rc;
++    rc = VR_SYS4(__NR_renameat, AT_FDCWD, old_host, AT_FDCWD, backing);
++    if (rc < 0)
++        return rc;
++    rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, old_host);
++    if (rc < 0)
++        VR_SYS4(__NR_renameat, AT_FDCWD, backing, AT_FDCWD, old_host);
++    return rc;
++}
+ 
+-    char *lt = ar->buf[0], *interm = ar->buf[1], *old_backing = ar->buf[2];
+-    char *new_backing = ar->buf[3], *scr = ar->buf[4];
++static long link_locked(const char *old_host, const char *new_host, struct vr_arena *ar) {
++    char *lt = ar->buf[0], *interm = ar->buf[1], *backing = ar->buf[2];
++    char *next = ar->buf[3], *scr = ar->buf[4];
++    uint32_t count = 0;
++    bool chained = false;
+ 
+-    vr_sigset_t saved_mask = vr_spin_lock_irqsave(&g_l2s_lock);
+-    ssize_t rl = sys_readlinkat(AT_FDCWD, old_host, lt, VR_PATH_MAX - 1);
++    if (exists(new_host))
++        return -EEXIST;
+ 
+-    if (rl > 0) {
+-        lt[rl] = '\0';
+-        if (vr_is_l2s_target(lt)) {
+-            uint32_t count = 1;
+-            if (vr_l2s_resolve_target(lt, interm, old_backing, scr, &count) < 0) {
+-                vr_spin_unlock_irqrestore(&g_l2s_lock, saved_mask);
+-                vr_arena_release(ar);
+-                return -ENOENT;
+-            }
+-            if (count >= 9999) {
+-                vr_spin_unlock_irqrestore(&g_l2s_lock, saved_mask);
+-                vr_arena_release(ar);
+-                return -EMLINK;
+-            }
+-            vr_snprintf(new_backing, VR_PATH_MAX, "%s.%04u", interm, count + 1);
+-            long rc = VR_SYS4(__NR_renameat, AT_FDCWD, old_backing, AT_FDCWD, new_backing);
+-            if (rc < 0) {
+-                vr_spin_unlock_irqrestore(&g_l2s_lock, saved_mask);
+-                vr_arena_release(ar);
+-                return rc;
+-            }
+-            atomic_update_symlink(interm, new_backing, scr);
+-            rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, new_host);
+-            if (rc < 0) {
+-                VR_SYS4(__NR_renameat, AT_FDCWD, new_backing, AT_FDCWD, old_backing);
+-                atomic_update_symlink(interm, old_backing, scr);
+-            }
+-            vr_spin_unlock_irqrestore(&g_l2s_lock, saved_mask);
+-            vr_arena_release(ar);
++    if (read_link(old_host, lt) > 0) {
++        /* A hard link to a symlink: a second one with the same content is as good. */
++        if (!vr_is_l2s_target(lt))
++            return VR_SYS3(__NR_symlinkat, lt, AT_FDCWD, new_host);
++        int rc = vr_l2s_resolve_target(old_host, lt, interm, backing, scr, &count);
++        if (rc < 0)
+             return rc;
+-        }
++        if (vr_strcmp(interm, backing) == 0) /* old_host is itself the intermediate */
++            vr_strlcpy(interm, old_host, VR_PATH_MAX);
++        chained = true;
++    } else if ((count = name_count(base_name(old_host))) != 0 && vr_l2s_is_internal(old_host)) {
++        vr_strlcpy(backing, old_host, VR_PATH_MAX);
++        vr_strlcpy(interm, old_host, VR_PATH_MAX);
++        *vr_strrchr(interm, '.') = '\0';
++        chained = true;
+     }
+ 
+-    struct vr_stat ost;
+-    long sr = sys_newfstatat(AT_FDCWD, old_host, &ost, AT_SYMLINK_NOFOLLOW);
+-    if (sr < 0 || S_ISDIR(ost.st_mode)) {
+-        vr_spin_unlock_irqrestore(&g_l2s_lock, saved_mask);
+-        vr_arena_release(ar);
+-        return sr < 0 ? sr : -EPERM;
++    if (chained) {
++        if (count >= 999999999)
++            return -EMLINK;
++        long rc = recount(interm, backing, count + 1, next, scr);
++        if (rc < 0)
++            return rc;
++        rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, new_host);
++        if (rc < 0)
++            recount(interm, next, count, lt, scr);
++        return rc;
+     }
+ 
+-    const char *slash = vr_strrchr(old_host, '/');
+-    const char *bname = slash ? slash + 1 : old_host;
+-    char short_name[128];
+-    vr_strlcpy(short_name, bname, sizeof(short_name));
+-
+-    for (uint32_t attempt = 1; attempt < 10000; attempt++) {
+-        uint32_t seq = __atomic_add_fetch(&g_l2s_seq, 1u, __ATOMIC_RELAXED);
+-        uint32_t tag = ((uint32_t)sys_getpid() * 31u + seq + attempt) % 10000u;
+-        vr_snprintf(interm, VR_PATH_MAX, "%s/.l2s.%s%04u", g_cfg.l2s_dir, short_name, tag);
+-        struct vr_stat chk;
+-        if (sys_newfstatat(AT_FDCWD, interm, &chk, AT_SYMLINK_NOFOLLOW) == -ENOENT)
++    struct vr_stat ost;
++    long rc = sys_newfstatat(AT_FDCWD, old_host, &ost, AT_SYMLINK_NOFOLLOW);
++    if (rc < 0)
++        return rc;
++    if (S_ISDIR(ost.st_mode))
++        return -EPERM;
++
++    char name[L2S_NAME_MAX];
++    vr_strlcpy(name, base_name(old_host), sizeof(name));
++    for (uint32_t tag = 1; tag <= 9999; tag++) {
++        vr_snprintf(interm, VR_PATH_MAX, "%s/%s%s.%lx%04u", g_cfg.l2s_dir, L2S_PREFIX, name,
++                    (unsigned long)ost.st_ino, tag);
++        vr_snprintf(backing, VR_PATH_MAX, "%s.0002", interm);
++        if (exists(backing))
++            continue;
++        rc = VR_SYS3(__NR_symlinkat, backing, AT_FDCWD, interm);
++        if (rc != -EEXIST)
+             break;
+     }
+-    vr_snprintf(new_backing, VR_PATH_MAX, "%s.0002", interm);
+-
+-    long rc = VR_SYS4(__NR_renameat, AT_FDCWD, old_host, AT_FDCWD, new_backing);
++    if (rc < 0)
++        return rc;
++    rc = swap_in(old_host, interm, backing);
+     if (rc == 0) {
+-        rc = VR_SYS3(__NR_symlinkat, new_backing, AT_FDCWD, interm);
+-        if (rc < 0) {
+-            VR_SYS4(__NR_renameat, AT_FDCWD, new_backing, AT_FDCWD, old_host);
+-        } else {
+-            rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, old_host);
+-            if (rc < 0) {
+-                VR_SYS3(__NR_unlinkat, AT_FDCWD, interm, 0);
+-                VR_SYS4(__NR_renameat, AT_FDCWD, new_backing, AT_FDCWD, old_host);
+-            } else {
+-                rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, new_host);
+-                if (rc < 0) {
+-                    VR_SYS3(__NR_unlinkat, AT_FDCWD, old_host, 0);
+-                    VR_SYS3(__NR_unlinkat, AT_FDCWD, interm, 0);
+-                    VR_SYS4(__NR_renameat, AT_FDCWD, new_backing, AT_FDCWD, old_host);
+-                }
+-            }
+-        }
++        rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, new_host);
++        if (rc == 0)
++            return 0;
++        VR_SYS4(__NR_renameat, AT_FDCWD, backing, AT_FDCWD, old_host);
+     }
++    VR_SYS3(__NR_unlinkat, AT_FDCWD, interm, 0);
++    return rc;
++}
+ 
+-    vr_spin_unlock_irqrestore(&g_l2s_lock, saved_mask);
++long vr_l2s_linkat(const char *old_host, const char *new_host) {
++    struct vr_arena *ar = vr_arena_acquire();
++    if (!ar)
++        return -ENOMEM;
++    struct chain_lock lk = lock_chains();
++    long rc = link_locked(old_host, new_host, ar);
++    unlock_chains(lk);
+     vr_arena_release(ar);
+     return rc;
+ }
+@@ -259,12 +464,11 @@ void vr_l2s_pre_unlink(const char *host_path, char saved_interm[VR_PATH_MAX]) {
+     struct vr_arena *ar = vr_arena_acquire();
+     if (!ar)
+         return;
+-    ssize_t rl = sys_readlinkat(AT_FDCWD, host_path, ar->buf[0], VR_PATH_MAX - 1);
+-    if (rl > 0) {
+-        ar->buf[0][rl] = '\0';
+-        if (vr_is_l2s_target(ar->buf[0]))
+-            vr_l2s_resolve_target(ar->buf[0], saved_interm, ar->buf[1], ar->buf[2], NULL);
+-    }
++    char *lt = ar->buf[0], *backing = ar->buf[1], *scr = ar->buf[2];
++    if (read_link(host_path, lt) > 0 && vr_is_l2s_target(lt) &&
++        (vr_l2s_resolve_target(host_path, lt, saved_interm, backing, scr, NULL) != 0 ||
++         vr_strcmp(saved_interm, backing) == 0))
++        saved_interm[0] = '\0';
+     vr_arena_release(ar);
+ }
+ 
+@@ -274,20 +478,185 @@ void vr_l2s_post_unlink(const char saved_interm[VR_PATH_MAX]) {
+     struct vr_arena *ar = vr_arena_acquire();
+     if (!ar)
+         return;
+-
+-    char *btarget = ar->buf[0], *old_backing = ar->buf[1], *new_backing = ar->buf[2], *scr = ar->buf[3];
+-    uint32_t count = 1;
+-    vr_sigset_t saved_mask = vr_spin_lock_irqsave(&g_l2s_lock);
+-    if (read_interm_backing(saved_interm, old_backing, btarget, &count) == 0) {
++    char *backing = ar->buf[0], *next = ar->buf[1], *scr = ar->buf[2];
++    uint32_t count = 0;
++    struct chain_lock lk = lock_chains();
++    if (read_interm(saved_interm, backing, scr, &count) == 0 &&
++        vr_strcmp(saved_interm, backing) != 0) {
+         if (count <= 1) {
+             VR_SYS3(__NR_unlinkat, AT_FDCWD, saved_interm, 0);
+-            VR_SYS3(__NR_unlinkat, AT_FDCWD, old_backing, 0);
++            VR_SYS3(__NR_unlinkat, AT_FDCWD, backing, 0);
+         } else {
+-            vr_snprintf(new_backing, VR_PATH_MAX, "%s.%04u", saved_interm, count - 1);
+-            if (VR_SYS4(__NR_renameat, AT_FDCWD, old_backing, AT_FDCWD, new_backing) == 0)
+-                atomic_update_symlink(saved_interm, new_backing, scr);
++            recount(saved_interm, backing, count - 1, next, scr);
++        }
++    }
++    unlock_chains(lk);
++    vr_arena_release(ar);
++}
++
++/* ---- directories ---- */
++
++/* The parts of chains are left out of a listing, and a linked file is listed as a file:
++ * `find -type f`, ripgrep and Rust's file_type() believe the type and would skip it. */
++static bool hide_or_fix(int fd, struct vr_dirent64 *d, char target[VR_PATH_MAX], char interm[256]) {
++    if (d->d_name[0] == '.' && vr_strcmp(d->d_name, ".l2s") == 0) {
++        struct vr_stat here, chains;
++        return sys_newfstatat(fd, d->d_name, &here, AT_SYMLINK_NOFOLLOW) == 0 &&
++               sys_newfstatat(AT_FDCWD, g_cfg.l2s_dir, &chains, AT_SYMLINK_NOFOLLOW) == 0 &&
++               here.st_ino == chains.st_ino && here.st_dev == chains.st_dev;
++    }
++    bool prefixed = has_prefix(d->d_name);
++    if (d->d_type != DT_LNK && !prefixed)
++        return false;
++    ssize_t rl = sys_readlinkat(fd, d->d_name, target, VR_PATH_MAX - 1);
++    if (rl > 0) {
++        target[rl] = '\0';
++        if (!vr_is_l2s_target(target))
++            return false;
++        if (prefixed && is_file_of(base_name(target), d->d_name))
++            return true;
++        /* The host follows the whole chain, unless its directory was moved. */
++        struct vr_stat st;
++        if (sys_newfstatat(fd, d->d_name, &st, 0) < 0 || S_ISREG(st.st_mode))
++            d->d_type = DT_REG;
++        return false;
++    }
++    if (!prefixed || name_count(d->d_name) == 0)
++        return false;
++    vr_strlcpy(interm, d->d_name, 256);
++    *vr_strrchr(interm, '.') = '\0';
++    rl = sys_readlinkat(fd, interm, target, VR_PATH_MAX - 1);
++    if (rl <= 0)
++        return false;
++    target[rl] = '\0';
++    return vr_strcmp(base_name(target), d->d_name) == 0;
++}
++
++long vr_l2s_getdents(int fd, void *buf, size_t size) {
++    for (;;) {
++        long n = VR_SYS3(__NR_getdents64, fd, buf, size);
++        if (n <= 0 || !g_cfg.enable_l2s)
++            return n;
++        struct vr_arena *ar = NULL;
++        long kept = 0;
++        for (long at = 0; at < n;) {
++            struct vr_dirent64 *d = (struct vr_dirent64 *)((char *)buf + at);
++            uint16_t len = d->d_reclen;
++            bool hide = false;
++            if (d->d_type == DT_LNK || vr_strncmp(d->d_name, ".l2s", 4) == 0) {
++                if (!ar)
++                    ar = vr_arena_acquire();
++                hide = ar && hide_or_fix(fd, d, ar->buf[0], ar->small[0]);
++            }
++            if (!hide) {
++                if (kept != at)
++                    memmove((char *)buf + kept, d, len);
++                kept += len;
++            }
++            at += len;
++        }
++        if (ar)
++            vr_arena_release(ar);
++        if (kept > 0)
++            return kept;
++        /* All of it was hidden, and 0 would mean the end: read on. */
++    }
++}
++
++/* rmdir said the directory is not empty. To the guest it is, when it holds nothing but the
++ * parts of chains whose first name was here (PRoot's layout): remove them along with it, as
++ * PRoot does. */
++long vr_l2s_rmdir(const char *host_path) {
++    if (!g_cfg.enable_l2s || vr_strcmp(host_path, g_cfg.l2s_dir) == 0)
++        return -ENOTEMPTY;
++    struct vr_arena *ar = vr_arena_acquire();
++    if (!ar)
++        return -ENOTEMPTY;
++    char *buf = ar->buf[0], *path = ar->buf[1];
++    long rc = -ENOTEMPTY;
++    long fd = sys_openat(AT_FDCWD, host_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, 0);
++    if (fd < 0)
++        goto out;
++    for (int pass = 0; pass < 2; pass++) {
++        VR_SYS3(__NR_lseek, (int)fd, 0, 0 /* SEEK_SET */);
++        long n;
++        while ((n = VR_SYS3(__NR_getdents64, (int)fd, buf, VR_PATH_MAX)) > 0) {
++            for (long at = 0; at < n;) {
++                const struct vr_dirent64 *d = (const struct vr_dirent64 *)(buf + at);
++                at += d->d_reclen;
++                if (d->d_name[0] == '.' &&
++                    (d->d_name[1] == '\0' || (d->d_name[1] == '.' && d->d_name[2] == '\0')))
++                    continue;
++                if (pass == 1) {
++                    VR_SYS3(__NR_unlinkat, (int)fd, d->d_name, 0);
++                    continue;
++                }
++                if (vr_snprintf(path, VR_PATH_MAX, "%s/%s", host_path, d->d_name) >= VR_PATH_MAX ||
++                    !vr_l2s_is_internal(path))
++                    goto out;
++            }
++        }
++    }
++    rc = VR_SYS3(__NR_unlinkat, AT_FDCWD, host_path, AT_REMOVEDIR);
++out:
++    if (fd >= 0)
++        sys_close((int)fd);
++    vr_arena_release(ar);
++    return rc;
++}
++
++/* ---- the name a file was opened by ---- */
++
++/* The kernel knows a linked file only by its place in the chain, and says so in
++ * /proc/self/fd. Bun finds the modules next to a file that way. An entry counts only while
++ * its link still leads to the file, so nothing has to watch close(2) or dup(2). */
++struct opened_link {
++    int  fd;
++    char guest[512];
++};
++static struct opened_link g_opened[32];
++static uint32_t           g_opened_next;
++static vr_spinlock_t      g_opened_lock;
++
++void vr_l2s_remember_fd(int fd, const char *guest_link) {
++    if (vr_strlen(guest_link) >= sizeof(g_opened[0].guest))
++        return;
++    vr_sigset_t mask = vr_spin_lock_irqsave(&g_opened_lock);
++    uint32_t at = g_opened_next++ % 32;
++    for (uint32_t i = 0; i < 32; i++) {
++        if (g_opened[i].guest[0] && g_opened[i].fd == fd)
++            at = i;
++    }
++    g_opened[at].fd = fd;
++    vr_strlcpy(g_opened[at].guest, guest_link, sizeof(g_opened[at].guest));
++    vr_spin_unlock_irqrestore(&g_opened_lock, mask);
++}
++
++static bool same_chain(const char *a, const char *b) {
++    const char *da = vr_strrchr(a, '.'), *db = vr_strrchr(b, '.');
++    return da && db && da - a == db - b && memcmp(a, b, (size_t)(da - a)) == 0;
++}
++
++bool vr_l2s_recall_fd(int fd, const char *backing_host, char guest_out[VR_PATH_MAX]) {
++    if (vr_l2s_backing_count(backing_host) == 0)
++        return false;
++    struct vr_arena *ar = vr_arena_acquire();
++    if (!ar)
++        return false;
++    bool found = false;
++    /* The descriptor itself first: another one may be a copy that a shell made. */
++    for (int own = 1; own >= 0 && !found; own--) {
++        for (uint32_t i = 0; i < 32 && !found; i++) {
++            vr_sigset_t mask = vr_spin_lock_irqsave(&g_opened_lock);
++            bool candidate = g_opened[i].guest[0] && (g_opened[i].fd == fd) == (own == 1);
++            if (candidate)
++                vr_strlcpy(guest_out, g_opened[i].guest, VR_PATH_MAX);
++            vr_spin_unlock_irqrestore(&g_opened_lock, mask);
++            found = candidate &&
++                    vr_translate_path(AT_FDCWD, guest_out, VR_RES_FOLLOW, ar->buf[0], NULL) == 0 &&
++                    same_chain(ar->buf[0], backing_host);
+         }
+     }
+-    vr_spin_unlock_irqrestore(&g_l2s_lock, saved_mask);
+     vr_arena_release(ar);
++    return found;
+ }
+diff --git a/src/main.c b/src/main.c
+index 1996fa0..ba1f0ee 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -23,7 +23,7 @@ static void print_usage(void) {
+         "      --clean-env           Start guest with clean environment\n"
+         "      --no-proc             Disable built-in /proc passthrough & synthesis\n"
+         "      --no-dev              Disable built-in /dev node passthrough\n"
+-        "      --kill-on-exit        Run lightweight subreaper to terminate children on exit\n"
++        "      --kill-on-exit        End all that was started, with the guest or with vroot\n"
+         "      --probe               Probe host kernel & SELinux capabilities and exit\n"
+         "  -v, --verbose             Enable diagnostic logging\n"
+         "  -h, --help                Show this help\n");
+@@ -286,38 +286,9 @@ static int kill_reparented_children(pid_t self_pid) {
+     return killed;
+ }
+ 
+-/* Subreaper parent for --kill-on-exit */
+-static int run_subreaper_supervisor(pid_t child_pid) {
+-    /* Ignore TTY interrupt/job-control signals in the outer supervisor so
+-     * pressing Ctrl+C / Ctrl+\ / Ctrl+Z during `debian-vr <cmd>` never kills
+-     * or stops the supervisor while the guest foreground process handles it. */
+-    struct vr_ksigaction sa_ign;
+-    memset(&sa_ign, 0, sizeof(sa_ign));
+-    sa_ign.handler = SIG_IGN;
+-    static const int k_tty_sigs[] = { SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU };
+-    for (size_t i = 0; i < sizeof(k_tty_sigs) / sizeof(k_tty_sigs[0]); i++)
+-        VR_SYS4(__NR_rt_sigaction, k_tty_sigs[i], &sa_ign, NULL, sizeof(vr_sigset_t));
+-
+-    int exit_code = 0;
+-    for (;;) {
+-        int status = 0;
+-        pid_t w = (pid_t)VR_SYS4(__NR_wait4, -1, &status, __WALL, NULL);
+-        if (w < 0) {
+-            if (w == -EINTR)
+-                continue;
+-            break;
+-        }
+-        if (w == child_pid) {
+-            if ((status & 0x7f) == 0)
+-                exit_code = (status >> 8) & 0xff;
+-            else
+-                exit_code = 128 + (status & 0x7f);
+-            break;
+-        }
+-    }
+-
++static void kill_everything(void) {
+     pid_t self_pid = sys_getpid();
+-    for (int pass = 0; pass < 16; pass++) {
++    for (int pass = 0; pass < 256; pass++) {
+         int killed = kill_reparented_children(self_pid);
+         for (int i = 0; i < killed; i++) {
+             long w = VR_SYS4(__NR_wait4, -1, NULL, __WALL, NULL);
+@@ -329,7 +300,93 @@ static int run_subreaper_supervisor(pid_t child_pid) {
+         if (killed == 0)
+             break;
+     }
+-    return exit_code;
++}
++
++static int exit_code_of(int status) {
++    return (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f);
++}
++
++/* Signals that are meant for the guest, and that must not end the ones who wait for it. */
++static void ignore_signals(void) {
++    static const int k_sigs[] = { SIGHUP, SIGINT, SIGQUIT, SIGUSR1, SIGUSR2, SIGPIPE, SIGALRM,
++                                  SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU };
++    struct vr_ksigaction ign;
++    memset(&ign, 0, sizeof(ign));
++    ign.handler = SIG_IGN;
++    for (size_t i = 0; i < sizeof(k_sigs) / sizeof(k_sigs[0]); i++)
++        VR_SYS4(__NR_rt_sigaction, k_sigs[i], &ign, NULL, sizeof(vr_sigset_t));
++}
++
++/* --kill-on-exit: all that the guest started ends with it, and with this process.
++ *
++ * A caller stops a command by killing this process or its group, as it would PRoot, whose
++ * tracees then die with it. Here they would not, and a guest's children often leave the
++ * group (setsid, job control). So a keeper stands outside of the group and the session:
++ *
++ *     this process        the pid, the group and the exit status the caller knows
++ *       keeper            own session; inherits every orphan of the guest
++ *         guest           in the group and the session of the first
++ *
++ * Returns the exit code, or -1 in the guest. */
++static int run_with_keeper(void) {
++    struct vr_ksigaction dfl;
++    memset(&dfl, 0, sizeof(dfl));
++    VR_SYS4(__NR_rt_sigaction, SIGCHLD, &dfl, NULL, sizeof(vr_sigset_t));
++
++    pid_t front = sys_getpid();
++    VR_SYS5(__NR_prctl, PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
++    long keeper = VR_SYS5(__NR_clone, SIGCHLD, 0, NULL, NULL, 0);
++    if (keeper < 0) {
++        vr_dprintf(2, "vroot: fork failed\n");
++        return 1;
++    }
++    if (keeper > 0) {
++        ignore_signals();
++        int status = 0;
++        long w;
++        while ((w = VR_SYS4(__NR_wait4, -1, &status, __WALL, NULL)) != keeper) {
++            if (w < 0 && w != -EINTR)
++                return 1;
++        }
++        if ((status & 0x7f) != 0)
++            kill_everything(); /* the keeper was killed: what it kept is ours now */
++        return exit_code_of(status);
++    }
++
++    vr_sigset_t wake = { .sig = { (1ULL << (SIGCHLD - 1)) | (1ULL << (SIGTERM - 1)) } };
++    vr_sigset_t before = { .sig = { 0 } };
++    VR_SYS4(__NR_rt_sigprocmask, SIG_BLOCK, &wake, &before, sizeof(vr_sigset_t));
++    VR_SYS5(__NR_prctl, PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
++    VR_SYS5(__NR_prctl, PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
++
++    long guest = VR_SYS5(__NR_clone, SIGCHLD, 0, NULL, NULL, 0);
++    if (guest == 0) {
++        VR_SYS4(__NR_rt_sigprocmask, SIG_SETMASK, &before, NULL, sizeof(vr_sigset_t));
++        return -1;
++    }
++    if (guest < 0)
++        sys_exit_group(1);
++    /* After the fork: the guest keeps the terminal. */
++    VR_SYS0(__NR_setsid);
++    for (int fd = 0; fd <= 2; fd++)
++        sys_close(fd);
++
++    int code = 128 + SIGKILL;
++    bool ended = false;
++    while (!ended && (pid_t)VR_SYS0(__NR_getppid) == front) {
++        int status = 0;
++        long w;
++        while ((w = VR_SYS4(__NR_wait4, -1, &status, WNOHANG | __WALL, NULL)) > 0) {
++            if (w == guest) {
++                code = exit_code_of(status);
++                ended = true;
++            }
++        }
++        if (!ended)
++            VR_SYS4(__NR_rt_sigtimedwait, &wake, NULL, NULL, sizeof(vr_sigset_t));
++    }
++    kill_everything();
++    sys_exit_group(code);
+ }
+ 
+ int vr_main(uintptr_t *raw_sp) {
+@@ -519,16 +576,10 @@ int vr_main(uintptr_t *raw_sp) {
+         }
+     }
+ 
+-    /* Optional --kill-on-exit subreaper fork (zero ptrace, 0% CPU sleep) */
+     if (kill_on_exit) {
+-        VR_SYS5(__NR_prctl, PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+-        long pid = VR_SYS5(__NR_clone, SIGCHLD, 0, NULL, NULL, 0);
+-        if (pid < 0) {
+-            vr_dprintf(2, "vroot: fork failed\n");
+-            return 1;
+-        }
+-        if (pid > 0)
+-            return run_subreaper_supervisor((pid_t)pid);
++        int code = run_with_keeper();
++        if (code >= 0)
++            return code;
+     }
+ 
+     /* Initialize child runtime state */
+diff --git a/src/seccomp.c b/src/seccomp.c
+index 3afb9ac..db96ead 100644
+--- a/src/seccomp.c
++++ b/src/seccomp.c
+@@ -80,6 +80,7 @@ static const int k_base_trap_nrs[] = {
+     __NR_newfstatat,
+     __NR_statx,
+     __NR_name_to_handle_at,
++    __NR_getdents64,
+     /* Execution & process */
+     __NR_execve,
+     __NR_execveat,
+diff --git a/src/trap.c b/src/trap.c
+index f37ca4a..e0447de 100644
+--- a/src/trap.c
++++ b/src/trap.c
+@@ -162,6 +162,7 @@ static bool is_plain_leaf_name(const char *s) {
+ static long handle_openat(int dfd, const char *gpath, int flags, mode_t mode) {
+     if (!gpath)
+         return -EFAULT;
++    int looks = 0;
+ 
+     bool excl_creat = ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL));
+     bool nofollow   = (flags & O_NOFOLLOW) != 0;
+@@ -169,6 +170,7 @@ static long handle_openat(int dfd, const char *gpath, int flags, mode_t mode) {
+         ? VR_RES_NOFOLLOW
+         : ((flags & O_CREAT) ? VR_RES_FOLLOW_CREAT : VR_RES_FOLLOW);
+ 
++again:;
+     struct vr_arena *ar = vr_arena_acquire();
+     if (!ar)
+         return -ENOMEM;
+@@ -224,7 +226,10 @@ static long handle_openat(int dfd, const char *gpath, int flags, mode_t mode) {
+      * whenever host_path fits in a compact 128-byte stack buffer. */
+     struct open_ctx octx = { flags, mode };
+     size_t hlen = vr_strlen(host_path);
+-    if (hlen < 128) {
++    bool chained = vr_l2s_backing_count(host_path) != 0;
++    if (chained && !excl_creat)
++        octx.flags &= ~O_CREAT; /* it exists; never make a file under a name that has passed */
++    if (hlen < 128 && !chained) {
+         char short_host[128];
+         memcpy(short_host, host_path, hlen + 1);
+         vr_arena_release(ar);
+@@ -232,7 +237,12 @@ static long handle_openat(int dfd, const char *gpath, int flags, mode_t mode) {
+     }
+ 
+     long r = vr_retry_with_dac_override(host_path, false, cb_openat, &octx);
++    bool look_again = chained && r == -ENOENT && ++looks < 4 && vr_l2s_settle(host_path);
++    if (chained && r >= 0)
++        vr_l2s_remember_fd((int)r, guest_canon);
+     vr_arena_release(ar);
++    if (look_again)
++        goto again;
+     return r;
+ }
+ 
+@@ -290,13 +300,17 @@ static long handle_newfstatat(int dfd, const char *gpath, struct vr_stat *st, in
+     char *guest_canon = ar->buf[1];
+ 
+     enum vr_resolve_mode rmode = (flags & AT_SYMLINK_NOFOLLOW) ? VR_RES_NOFOLLOW : VR_RES_FOLLOW;
+-    int rc = vr_translate_path(dfd, gpath, rmode, host_path, guest_canon);
+-    if (rc < 0) {
+-        vr_arena_release(ar);
+-        return rc;
++    long r = -ENOENT;
++    for (int look = 0; look < 4; look++) {
++        int rc = vr_translate_path(dfd, gpath, rmode, host_path, guest_canon);
++        if (rc < 0) {
++            vr_arena_release(ar);
++            return rc;
++        }
++        r = sys_newfstatat(AT_FDCWD, host_path, st, AT_SYMLINK_NOFOLLOW);
++        if (r != -ENOENT || !vr_l2s_settle(host_path))
++            break;
+     }
+-
+-    long r = sys_newfstatat(AT_FDCWD, host_path, st, AT_SYMLINK_NOFOLLOW);
+     if (r < 0) {
+         if ((r == -EACCES || r == -ENOENT) && vr_proc_stat_intercept(guest_canon, st))
+             r = 0;
+@@ -337,13 +351,17 @@ static long handle_statx(int dfd, const char *gpath, int flags, unsigned int mas
+     char *guest_canon = ar->buf[1];
+ 
+     enum vr_resolve_mode rmode = (flags & AT_SYMLINK_NOFOLLOW) ? VR_RES_NOFOLLOW : VR_RES_FOLLOW;
+-    int rc = vr_translate_path(dfd, gpath, rmode, host_path, guest_canon);
+-    if (rc < 0) {
+-        vr_arena_release(ar);
+-        return rc;
++    long r = -ENOENT;
++    for (int look = 0; look < 4; look++) {
++        int rc = vr_translate_path(dfd, gpath, rmode, host_path, guest_canon);
++        if (rc < 0) {
++            vr_arena_release(ar);
++            return rc;
++        }
++        r = VR_SYS5(__NR_statx, AT_FDCWD, host_path, flags | AT_SYMLINK_NOFOLLOW, mask, stx);
++        if (r != -ENOENT || !vr_l2s_settle(host_path))
++            break;
+     }
+-
+-    long r = VR_SYS5(__NR_statx, AT_FDCWD, host_path, flags | AT_SYMLINK_NOFOLLOW, mask, stx);
+     if (r < 0) {
+         struct vr_stat st;
+         if ((r == -EACCES || r == -ENOENT) && vr_proc_stat_intercept(guest_canon, &st)) {
+@@ -406,7 +424,13 @@ static long handle_readlinkat(int dfd, const char *gpath, char *buf, size_t bufs
+ 
+     /* Detranslate host rootfs prefix on /proc/<pid>/fd/<N> magic symlinks */
+     if (vr_strncmp(guest_canon, "/proc/", 6) == 0) {
+-        vr_detranslate_path(raw_target, detrans);
++        const char *num = NULL;
++        const char *pid_end = NULL;
++        if (vr_parse_long(guest_canon + 6, 10, &pid_end) == sys_getpid() &&
++            vr_strncmp(pid_end, "/fd/", 4) == 0)
++            num = pid_end + 4;
++        if (!num || !vr_l2s_recall_fd((int)vr_parse_long(num, 10, NULL), raw_target, detrans))
++            vr_detranslate_path(raw_target, detrans);
+         size_t dlen = vr_strlen(detrans);
+         if (dlen > bufsz)
+             dlen = bufsz;
+@@ -1026,11 +1050,18 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+         if (vr_guest_is_readonly(gcanon)) OUT(-EROFS);
+         bool is_dir = ((int)a2 & AT_REMOVEDIR) != 0;
+         aux[0] = '\0';
+-        if (!is_dir)
++        if (!is_dir) {
++            /* Hidden from listings, so only a program that was told the name asks for it. The
++             * other names of the file still need it. */
++            if (vr_l2s_is_internal(host1))
++                OUT(0);
+             vr_l2s_pre_unlink(host1, aux);
++        }
+ 
+         struct unlink_ctx uctx = { (int)a2 };
+         long r = vr_retry_with_dac_override(host1, is_dir, cb_unlinkat, &uctx);
++        if (is_dir && r == -ENOTEMPTY)
++            r = vr_l2s_rmdir(host1);
+         if (r == 0) {
+             if (is_dir)
+                 vr_dircache_invalidate_all();
+@@ -1278,6 +1309,9 @@ static long dispatch_syscall(int nr, long a0, long a1, long a2, long a3, long a4
+     case __NR_readlinkat:
+         return handle_readlinkat((int)a0, (const char *)a1, (char *)a2, (size_t)a3);
+ 
++    case __NR_getdents64:
++        return vr_l2s_getdents((int)a0, (void *)a1, (size_t)a2);
++
+     case __NR_faccessat:
+     case __NR_faccessat2:
+     case __NR_getcwd:
+diff --git a/src/vfs.c b/src/vfs.c
+index 6cfcf22..d8428b2 100644
+--- a/src/vfs.c
++++ b/src/vfs.c
+@@ -317,10 +317,11 @@ static int get_base_guest(int dirfd, char base_guest[VR_PATH_MAX], char scratch_
+     return 0;
+ }
+ 
+-static int resolve_l2s_backing(const char *l2s_target, char host_out[VR_PATH_MAX],
++static int resolve_l2s_backing(const char *link_host, const char *l2s_target,
++                               char host_out[VR_PATH_MAX],
+                                char interm_buf[VR_PATH_MAX], char link_buf[VR_PATH_MAX]) {
+     interm_buf[0] = '\0';
+-    if (vr_l2s_resolve_target(l2s_target, interm_buf, host_out, link_buf, NULL) == 0)
++    if (vr_l2s_resolve_target(link_host, l2s_target, interm_buf, host_out, link_buf, NULL) == 0)
+         return 0;
+     if (interm_buf[0] != '\0') {
+         vr_strlcpy(host_out, interm_buf, VR_PATH_MAX);
+@@ -426,7 +427,8 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
+                 if (rl > 0) {
+                     link_target[rl] = '\0';
+                     if (g_cfg.enable_l2s && vr_is_l2s_target(link_target)) {
+-                        resolve_l2s_backing(link_target, out_host, spliced, aux_buf);
++                        resolve_l2s_backing(out_host, link_target, cur_host, spliced, aux_buf);
++                        vr_strlcpy(out_host, cur_host, VR_PATH_MAX);
+                         if (out_guest)
+                             memcpy(out_guest, guest_in, clean_len + 1);
+                         RET(0);
+@@ -625,7 +627,9 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
+         RET(-ENAMETOOLONG);
+ 
+     if (final_l2s)
+-        resolve_l2s_backing(link_target, cur_host, spliced, aux_buf);
++        resolve_l2s_backing(cur_host, link_target, pending, spliced, aux_buf);
++    if (final_l2s)
++        vr_strlcpy(cur_host, pending, VR_PATH_MAX);
+ 
+     vr_strlcpy(out_host, cur_host, VR_PATH_MAX);
+     if (orig_trailing_slash) {
