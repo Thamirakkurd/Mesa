@@ -1,0 +1,65 @@
+Performing Streamed Install
+Success
+
+KEPT 00_home
+wallpaper   isColorExtracted=false
+  isColorExtracted=false
+
+KEPT 01_start0
+KEPT 01_start1
+KEPT 01_start2
+KEPT 01_start3
+KEPT 01_start4
+UI: Mesa | New chat | New chat | Hello, night owl | General | Add an API key | Scroll to latest | Ask Mesa | Add attachment | claude-sonnet-5-5 | Voice input | Chat | Files | Terminal | Menu
+KEPT 02_first
+KEPT 03_files
+KEPT 04_terminal
+KEPT 04b_terminal
+12-23 00:43:13.151 I/lowmemorykiller( 4375): lmkd updated properties successfully
+12-23 00:43:13.152 I/lowmemorykiller(  226): lmkd data connection dropped
+12-23 00:43:13.152 I/lowmemorykiller(  226): closing lmkd data connection
+12-23 00:43:18.780 E/CertificateTransparencyDownloader(  667): 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:910)
+12-23 00:43:25.509 E/fcpw$a  ( 1749): 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-23 00:43:25.521 D/Zygote  (  466): Forked child process 4467
+12-23 00:43:25.673 D/Zygote  (  466): Forked child process 4503
+12-23 00:43:25.683 I/Zygote  ( 1155): Entering forkRepeatedly native zygote loop
+12-23 00:43:25.689 D/Zygote  ( 1155): Forked child process 4506
+12-23 00:43:25.818 D/Zygote  (  466): Forked child process 4550
+12-23 00:43:26.360 D/Zygote  (  466): Forked child process 4625
+12-23 00:43:27.533 D/Zygote  ( 1155): Forked child process 4671
+12-23 00:43:29.541 I/EmojiCompatManager( 1593): 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-23 00:43:42.985 D/AndroidRuntime( 4815): >>>>>> START com.android.internal.os.RuntimeInit uid 0 <<<<<<
+12-23 00:43:42.998 I/AndroidRuntime( 4815): Using default boot image
+12-23 00:43:42.998 I/AndroidRuntime( 4815): Leaving lock profiling enabled
+12-23 00:43:43.103 D/AndroidRuntime( 4815): Calling main entry com.android.commands.uiautomator.Launcher
+12-23 00:43:44.162 D/AndroidRuntime( 4815): Shutting down VM
+12-23 00:43:45.067 D/AndroidRuntime( 4840): >>>>>> START com.android.internal.os.RuntimeInit uid 0 <<<<<<
+12-23 00:43:45.070 I/AndroidRuntime( 4840): Using default boot image
+12-23 00:43:45.070 I/AndroidRuntime( 4840): Leaving lock profiling enabled
+12-23 00:43:45.141 D/AndroidRuntime( 4840): Calling main entry com.android.commands.uiautomator.Launcher
+12-23 00:43:46.167 D/AndroidRuntime( 4840): Shutting down VM
+12-23 00:43:47.582 D/AndroidRuntime( 4862): >>>>>> START com.android.internal.os.RuntimeInit uid 0 <<<<<<
+12-23 00:43:47.586 I/AndroidRuntime( 4862): Using default boot image
+12-23 00:43:47.586 I/AndroidRuntime( 4862): Leaving lock profiling enabled
+12-23 00:43:47.688 D/AndroidRuntime( 4862): Calling main entry com.android.commands.uiautomator.Launcher
+12-23 00:43:48.714 D/AndroidRuntime( 4862): Shutting down VM
+12-23 00:43:49.587 I/EmojiCompatManager( 1593): 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-23 00:43:52.554 D/AndroidRuntime( 4886): >>>>>> START com.android.internal.os.RuntimeInit uid 0 <<<<<<
+12-23 00:43:52.556 I/AndroidRuntime( 4886): Using default boot image
+12-23 00:43:52.556 I/AndroidRuntime( 4886): Leaving lock profiling enabled
+12-23 00:43:52.638 D/AndroidRuntime( 4886): Calling main entry com.android.commands.uiautomator.Launcher
+12-23 00:43:53.657 D/AndroidRuntime( 4886): Shutting down VM
+12-23 00:43:55.399 I/ActivityManager(  667): Process com.google.android.googlequicksearchbox:search (pid 1749) has died: cch+5 CEM 
+12-23 00:43:55.400 I/Zygote  (  466): Process 1749 exited due to signal 9 (Killed)
+12-23 00:44:03.489 I/Zygote  (  466): Process 1660 exited due to signal 9 (Killed)
+12-23 00:44:03.498 W/lowmemorykiller(  226): Failed to open /proc/1660/oom_score_adj; errno=2: process 1660 might have been killed
+12-23 00:44:03.509 D/Zygote  (  466): Forked child process 4922
+12-23 00:44:03.519 D/Zygote  (  466): Forked child process 4933
+!! no picture 05_menu b'' List of devices attached emulator-5554	device 
+!! no picture 05_menu b'' List of devices attached 
+!! no picture 05_menu b'' List of devices attached 
+!! no picture 05_menu b'' List of devices attached 
+!! no picture 05_menu b'' List of devices attached 
+!! no picture 05_menu b'' List of devices attached 
+!! not found: Mesa Assistant
+!! the emulator is gone at 06_assistant
