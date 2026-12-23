@@ -298,6 +298,9 @@ impl Session {
         {
             tokio::spawn(async move { whisper.stop().await });
         }
+        if self.open_cli.is_some() && crate::resources::memory::is_tight() {
+            self.open_cli = None;
+        }
         if self.local_llm_stopping {
             return;
         }

@@ -306,6 +306,7 @@ impl Session {
                 self.on_provider_config_command(command).await;
             }
             ClientBody::HarnessCommand { harness, op } => {
+                self.open_cli = None;
                 self.harness_command(harness, op).await;
             }
             ClientBody::SetAppearance { mode } => self.set_appearance(mode).await,
@@ -320,14 +321,21 @@ impl Session {
             | ClientBody::ToggleMcpServer { .. }
             | ClientBody::DeleteMcpServer { .. }
             | ClientBody::SetMcpSecret { .. }
-            | ClientBody::TestMcpServer { .. }) => self.on_mcp_command(command).await,
+            | ClientBody::TestMcpServer { .. }) => {
+                // A CLI reads its servers and skills when it starts.
+                self.open_cli = None;
+                self.on_mcp_command(command).await;
+            }
             command @ (ClientBody::InstallCatalogSkill { .. }
             | ClientBody::CreateCustomSkill { .. }
             | ClientBody::ImportSkillFromUrl { .. }
             | ClientBody::ToggleSkill { .. }
             | ClientBody::UpdateSkill { .. }
             | ClientBody::UninstallSkill { .. }
-            | ClientBody::InspectSkill { .. }) => self.on_skill_command(command).await,
+            | ClientBody::InspectSkill { .. }) => {
+                self.open_cli = None;
+                self.on_skill_command(command).await;
+            }
             ClientBody::Resources { free } => self.on_resources(free).await,
             ClientBody::Storage { clean } => self.on_storage(clean).await,
             command @ (ClientBody::RefreshDevTools | ClientBody::InstallDevTool { .. }) => {
@@ -1058,24 +1066,12 @@ mod tests {
 
     fn live_gen() -> LiveGen {
         LiveGen {
-            generation_id: 0,
-            session_id: "s1".to_owned(),
-            provider_id: "anthropic".to_owned(),
-            model_id: "claude-test".to_owned(),
-            prompt_hint: String::new(),
-            checkpoint: None,
-            section_run_id: None,
-            section_attempt: 0,
-            table_run_id: None,
             content: "flushed texttail".to_owned(),
             thinking: "flushed thought".to_owned(),
-            current_iter_thinking: String::new(),
-            tool_since_text: false,
             pending_stream: vec![PendingStreamChunk::Delta {
                 text: "tail".to_owned(),
                 thinking: String::new(),
             }],
-            completed_tool_calls: Vec::new(),
             trace_iterations: vec![ToolTraceIteration {
                 text: "checking".to_owned(),
                 thinking: String::new(),
@@ -1101,16 +1097,14 @@ mod tests {
                 }],
                 results: Vec::new(),
             }),
-            tool_capped: false,
-            pilot_left_mesa: false,
-            token: tokio_util::sync::CancellationToken::new(),
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: 0,
-            thinking_tokens: 0,
-            vision_images: 0,
-            last_checkpoint: tokio::time::Instant::now(),
             dirty: true,
+            ..LiveGen::new(
+                0,
+                "s1",
+                "anthropic",
+                "claude-test",
+                tokio_util::sync::CancellationToken::new(),
+            )
         }
     }
 

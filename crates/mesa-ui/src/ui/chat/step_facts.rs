@@ -63,6 +63,10 @@ pub enum Kind {
     Write,
     Edit,
     Plan,
+    Web,
+    Page,
+    Helper,
+    Question,
     Frames,
     Phone,
     Other,
@@ -81,6 +85,10 @@ impl Kind {
                 Self::Edit
             }
             "update_steps" | "TodoWrite" | "update_plan" => Self::Plan,
+            "WebSearch" | "search_web" => Self::Web,
+            "WebFetch" | "read_url_content" => Self::Page,
+            "Agent" | "Task" => Self::Helper,
+            "AskUserQuestion" => Self::Question,
             "video_frames" => Self::Frames,
             name if PILOT_TOOLS.contains(&name) => Self::Phone,
             _ => Self::Other,
@@ -92,9 +100,11 @@ impl Kind {
             Self::Command => IconName::Prompt,
             Self::Read => IconName::File,
             Self::List => IconName::Folder,
-            Self::Search | Self::Find => IconName::Search,
+            Self::Search | Self::Find | Self::Web | Self::Page => IconName::Search,
             Self::Write | Self::Edit => IconName::Edit,
             Self::Plan => IconName::Layers,
+            Self::Helper => IconName::Sparkle,
+            Self::Question => IconName::Chat,
             Self::Frames => IconName::Image,
             Self::Phone => IconName::Phone,
             Self::Other => IconName::Code,
@@ -163,13 +173,29 @@ impl Step {
                 args = inner;
             }
         }
-        let raw = if args.is_empty() && call.arguments.trim() != "{}" {
+        let mut raw = if args.is_empty() && call.arguments.trim() != "{}" {
             call.arguments.trim().to_owned()
         } else {
             String::new()
         };
+        let kind = Kind::of(&name);
+        // Some agents say only the one thing that matters: the path, or the command.
+        let main = match kind {
+            Kind::Command => Some("command"),
+            Kind::Search | Kind::Find | Kind::Web => Some("query"),
+            Kind::Read | Kind::List | Kind::Write | Kind::Edit
+                if !raw.contains(char::is_whitespace) =>
+            {
+                Some("path")
+            }
+            _ => None,
+        };
+        let sentence = !raw.is_empty() && !raw.starts_with(['{', '[', '"']);
+        if let Some(main) = main.filter(|_| sentence) {
+            args.insert(main.to_owned(), Value::String(std::mem::take(&mut raw)));
+        }
         Self {
-            kind: Kind::of(&name),
+            kind,
             name,
             args,
             raw,
@@ -233,6 +259,16 @@ impl Step {
             Kind::Write => about("Wrote", "Wrote a file"),
             Kind::Edit => about("Edited", "Edited a file"),
             Kind::Plan => "Updated the plan".to_owned(),
+            Kind::Web => query.map_or_else(
+                || "Searched the web".to_owned(),
+                |query| format!("Searched the web for “{query}”"),
+            ),
+            Kind::Page => match self.text(&["url"]).map(site_of) {
+                Some(site) => format!("Read {site}"),
+                None => "Read a web page".to_owned(),
+            },
+            Kind::Helper => "Asked a helper".to_owned(),
+            Kind::Question => "Asked you".to_owned(),
             Kind::Frames => "Looked at video frames".to_owned(),
             Kind::Phone | Kind::Other => sentence_case(&self.name),
         }
@@ -266,6 +302,22 @@ impl Step {
                     all => format!("{done} of {all} done"),
                 };
                 vec![count, now.map(|(_, text)| text.clone()).unwrap_or_default()]
+            }
+            Kind::Web => Vec::new(),
+            Kind::Page => vec![clip(self.text(&["url"]).unwrap_or_default(), NOTE_CHARS)],
+            Kind::Helper => {
+                let task = self
+                    .text(&["description"])
+                    .or_else(|| self.text(&["prompt"]));
+                vec![clip(task.unwrap_or_default(), NOTE_CHARS)]
+            }
+            Kind::Question => {
+                let asked = self.arg(&["questions"]).and_then(|all| all.get(0));
+                let asked = asked.and_then(|first| first.get("question"));
+                vec![clip(
+                    asked.and_then(Value::as_str).unwrap_or_default(),
+                    NOTE_CHARS,
+                )]
             }
             Kind::Phone | Kind::Frames | Kind::Other => {
                 let text = self.args.values().find_map(Value::as_str);
@@ -409,6 +461,12 @@ fn without_cd(command: &str) -> &str {
     }
 }
 
+fn site_of(url: &str) -> &str {
+    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let site = url.split(['/', '?', '#']).next().unwrap_or(url);
+    site.strip_prefix("www.").unwrap_or(site)
+}
+
 fn file_name(path: &str) -> &str {
     let path = path.trim_end_matches('/');
     path.rsplit('/')
@@ -509,6 +567,30 @@ mod tests {
                 "BUILD SUCCESSFUL in 41s".into()
             )
         );
+    }
+
+    #[test]
+    fn the_web_helpers_and_questions_have_names() {
+        let web = r#"{"query":"kotlin media3 subtitles"}"#;
+        assert_eq!(
+            said("WebSearch", web, "").0,
+            "Searched the web for “kotlin media3 subtitles”"
+        );
+        let page = r#"{"url":"https://www.example.com/docs?x=1","prompt":"p"}"#;
+        assert_eq!(said("WebFetch", page, "").0, "Read example.com");
+        let helper = r#"{"description":"Count files","prompt":"Count the files"}"#;
+        assert_eq!(
+            said("Agent", helper, ""),
+            ("Asked a helper".into(), "Count files".into())
+        );
+        let asked = r#"{"questions":[{"question":"Which colour?","options":[]}]}"#;
+        assert_eq!(
+            said("AskUserQuestion", asked, ""),
+            ("Asked you".into(), "Which colour?".into())
+        );
+        // Only the command, without any JSON around it.
+        assert_eq!(said("run_command", "ls -la", "").0, "Ran ls -la");
+        assert_eq!(said("read_file", "src/Cargo.toml", "").0, "Read Cargo.toml");
     }
 
     #[test]

@@ -4,11 +4,12 @@
 //! state, not conversation history. Attachments are staged on disk and removed
 //! when the turn they belong to is dispatched or cancelled.
 
-use mesa_proto::{ClientBody, DaemonBody, ThinkingLevel};
+use mesa_core::new_id;
+use mesa_proto::{ClientBody, DaemonBody, HarnessId, ThinkingLevel};
 
+use super::harness_gen_ops::selected_harness_model;
 use super::{QueuedTurn, Session};
-
-const STEER_PREFIX: &str = "Steering instruction (interrupting previous turn): ";
+use crate::harness::Steer;
 
 impl Session {
     /// Dispatch all queue and steer control bodies.
@@ -50,12 +51,7 @@ impl Session {
                 queue_id,
                 text,
             } => {
-                if let Some(rows) = self.queued.get_mut(&session_id) {
-                    if let Some(row) = rows.iter_mut().find(|row| row.id == queue_id) {
-                        row.text = text;
-                    }
-                }
-                self.emit_queue(&session_id).await;
+                self.edit_queued(&session_id, &queue_id, text).await;
             }
             ClientBody::ReorderQueuedMessage {
                 session_id,
@@ -88,6 +84,7 @@ impl Session {
                     thinking_level,
                     attachments,
                     pilot_arm_stop_epoch: Some(self.shared.pilot().stop_epoch()),
+                    handed_to: None,
                 };
                 self.steer(turn, queue_id).await;
             }
@@ -130,6 +127,7 @@ impl Session {
             thinking_level,
             attachments,
             pilot_arm_stop_epoch: None,
+            handed_to: None,
         })
         .await;
     }
@@ -167,7 +165,9 @@ impl Session {
                 } else {
                     (index + 1).min(rows.len().saturating_sub(1))
                 };
-                if index != target {
+                // What the agent has already comes first, in the order it got it.
+                let handed = |at: usize| rows[at].handed_to.is_some();
+                if index != target && !handed(index) && !handed(target) {
                     rows.swap(index, target);
                 }
             }
@@ -175,11 +175,112 @@ impl Session {
         self.emit_queue(session_id).await;
     }
 
+    /// Change the words of one queued turn. The agent gets the new ones instead of the old.
+    async fn edit_queued(&mut self, session_id: &str, queue_id: &str, text: String) {
+        let rows = self.queued.get_mut(session_id);
+        let row = rows.and_then(|rows| rows.iter_mut().find(|row| row.id == queue_id));
+        let Some(row) = row else {
+            return;
+        };
+        row.text = text;
+        if row.handed_to.is_some() {
+            let taken = self.queued.get_mut(session_id).and_then(|rows| {
+                let at = rows.iter().position(|row| row.id == queue_id)?;
+                Some(rows.remove(at))
+            });
+            if let Some(mut turn) = taken {
+                self.unsay(&turn);
+                turn.handed_to = None;
+                if let Some(turn) = self.hand_over(turn).await {
+                    self.enqueue(turn).await;
+                }
+            }
+        }
+        self.emit_queue(session_id).await;
+    }
+
+    /// Take words back from the agent that has them already.
+    fn unsay(&self, turn: &QueuedTurn) {
+        let gen = self
+            .gens
+            .values()
+            .find(|gen| Some(gen.generation_id) == turn.handed_to);
+        if let Some(steer) = gen.and_then(|gen| gen.steer.as_ref()) {
+            let _ = steer.send(Steer::Unsay {
+                id: turn.id.clone(),
+            });
+        }
+    }
+
+    /// Give the words to the agent that works now, which reads them after the current step.
+    /// They come back if it cannot take any.
+    async fn hand_over(&mut self, mut turn: QueuedTurn) -> Option<QueuedTurn> {
+        let Some(harness) = HarnessId::parse(&turn.provider_id) else {
+            return Some(turn);
+        };
+        let model = &self.harness_prefs.get(harness).model_override;
+        let model = selected_harness_model(&turn.model_id, model);
+        let agent = self.gens.values().find(|gen| {
+            gen.session_id == turn.session_id
+                && gen.steerable
+                && gen.provider_id == turn.provider_id
+                && gen.model_id == model
+        });
+        let Some((generation_id, steer)) =
+            agent.and_then(|gen| Some((gen.generation_id, gen.steer.clone()?)))
+        else {
+            return Some(turn);
+        };
+        // Claude drops a message whose id its session has seen, and that outlives Mesa.
+        turn.id = new_id("q");
+        let say = Steer::Say {
+            id: turn.id.clone(),
+            text: self.harness_prompt(&turn.text, &turn.attachments).await,
+        };
+        if steer.send(say).is_err() {
+            return Some(turn);
+        }
+        turn.handed_to = Some(generation_id);
+        let session_id = turn.session_id.clone();
+        let rows = self.queued.entry(session_id.clone()).or_default();
+        let at = rows
+            .iter()
+            .take_while(|row| row.handed_to.is_some())
+            .count();
+        rows.insert(at, turn);
+        self.emit_queue(&session_id).await;
+        None
+    }
+
+    /// The agent of this chat can take words now: give it those that came too early.
+    pub(super) async fn hand_over_waiting(&mut self, session_id: &str) {
+        if let Some(turn) = self.pending_steer.remove(session_id) {
+            if let Some(turn) = self.hand_over(turn).await {
+                self.pending_steer.insert(session_id.to_owned(), turn);
+            }
+        }
+    }
+
+    /// The agent is gone. What it has not read is an ordinary queued turn again.
+    pub(super) async fn take_back(&mut self, session_id: &str, generation_id: u64) {
+        let mut changed = false;
+        for row in self.queued.get_mut(session_id).into_iter().flatten() {
+            if row.handed_to == Some(generation_id) {
+                row.handed_to = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_queue(session_id).await;
+        }
+    }
+
     /// Cancel one queued turn, returning its attachments to the chip strip.
     async fn cancel_queued(&mut self, session_id: &str, queue_id: &str) {
         if let Some(rows) = self.queued.get_mut(session_id) {
             if let Some(index) = rows.iter().position(|row| row.id == queue_id) {
                 let removed = rows.remove(index);
+                self.unsay(&removed);
                 self.attachments.extend(removed.attachments);
             }
         }
@@ -187,8 +288,9 @@ impl Session {
         self.emit_attachments().await;
     }
 
-    /// Interrupt only this session's active turn, then queue the steer for
-    /// dispatch as soon as that turn finalizes.
+    /// Hand the words to the agent while it works, if it can take them.
+    /// Otherwise interrupt only this session's active turn, and queue the
+    /// steer for dispatch as soon as that turn finalizes.
     ///
     /// Steering from a queued row consumes that row *with* its attachments,
     /// and a second steer while one is still pending is merged into it
@@ -209,11 +311,24 @@ impl Session {
         }
         let turn = match self.pending_steer.remove(&session_id) {
             Some(first) => merge_steer(first, turn),
-            None => {
-                turn.text = format!("{STEER_PREFIX}{}", turn.text);
-                turn
-            }
+            None => turn,
         };
+        let Some(turn) = self.hand_over(turn).await else {
+            return;
+        };
+        let starting = self.gens.values().any(|gen| {
+            gen.session_id == session_id
+                && HarnessId::parse(&gen.provider_id) == Some(HarnessId::Claude)
+                && gen.steer.is_some()
+                && !gen.steerable
+                && gen.content.is_empty()
+                && gen.completed_tool_calls.is_empty()
+        });
+        if starting {
+            // An agent that is stopped before it has read its task forgets the task.
+            self.pending_steer.insert(session_id, turn);
+            return;
+        }
         let busy = self.gens.values().any(|gen| gen.session_id == session_id);
         if busy {
             for gen in self
@@ -303,8 +418,8 @@ impl Session {
     }
 }
 
-/// Fold a later steer into the one still pending: the first keeps its id and
-/// steering prefix, texts join in order, attachments keep their order and the
+/// Fold a later steer into the one still pending: the first keeps its id,
+/// texts join in order, attachments keep their order and the
 /// newest model selection wins.
 fn merge_steer(mut first: QueuedTurn, next: QueuedTurn) -> QueuedTurn {
     if !next.text.trim().is_empty() {
@@ -323,7 +438,7 @@ fn merge_steer(mut first: QueuedTurn, next: QueuedTurn) -> QueuedTurn {
 mod tests {
     use mesa_proto::ThinkingLevel;
 
-    use super::{merge_steer, QueuedTurn, STEER_PREFIX};
+    use super::{merge_steer, QueuedTurn};
     use crate::attachments::{AttachmentKind, StagedAttachment};
 
     fn attachment(id: &str) -> StagedAttachment {
@@ -349,20 +464,17 @@ mod tests {
             thinking_level: ThinkingLevel::Off,
             attachments,
             pilot_arm_stop_epoch: None,
+            handed_to: None,
         }
     }
 
     #[test]
     fn a_second_steer_merges_into_the_pending_one_in_order() {
-        let first = turn(
-            "q-1",
-            &format!("{STEER_PREFIX}first"),
-            vec![attachment("a1")],
-        );
+        let first = turn("q-1", "first", vec![attachment("a1")]);
         let second = turn("q-2", "second", vec![attachment("a2"), attachment("a3")]);
         let merged = merge_steer(first, second);
         assert_eq!(merged.id, "q-1");
-        assert_eq!(merged.text, format!("{STEER_PREFIX}first\n\nsecond"));
+        assert_eq!(merged.text, "first\n\nsecond");
         let ids: Vec<&str> = merged.attachments.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["a1", "a2", "a3"]);
         assert_eq!(merged.model_id, "model-q-2");

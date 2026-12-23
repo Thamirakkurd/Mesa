@@ -4,13 +4,13 @@
 //! only relays their NDJSON deltas; it implements no tool loop of its own.
 
 use mesa_proto::{HarnessId, HarnessState, ThinkingLevel};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use super::handoff::{format_chat_handoff, format_unseen_runs};
-use super::Session;
+use super::{CliSetup, Session};
 use crate::attachments::{guest_path_for, AttachmentKind, StagedAttachment};
 use crate::conv_writer::ConvCmd;
-use crate::harness::{self, HarnessRun};
+use crate::harness::{self, HarnessRun, NextTurn, Steer};
 
 fn index(id: HarnessId) -> usize {
     match id {
@@ -76,30 +76,7 @@ impl Session {
         };
         // Chips claimed for this turn must not leak into the next one.
         let attachments = std::mem::take(&mut self.pending_turn_attachments);
-        let footer = self.attachment_footer(&attachments).await;
-        let project = self.active_project_dir().await.unwrap_or_default();
-        let mut prompt = text.to_owned();
-        // Inline path mentions right after the user text (before the trailing
-        // footer): CLIs like Claude/Gemini open `@<path>` mentions inline, so a
-        // staged image/video chip gets read even when the user sent no text.
-        // Paths are guest-absolute (`/workspace/…`), as the footer lists.
-        let mentions: Vec<String> = attachments
-            .iter()
-            .map(|item| {
-                let relative = crate::attachments::attachment_relative(&item.local_path);
-                format!("@{}", guest_path_for(&project, &relative))
-            })
-            .collect();
-        if !mentions.is_empty() {
-            if !prompt.is_empty() {
-                prompt.push('\n');
-            }
-            prompt.push_str(&mentions.join("\n"));
-        }
-        if !footer.is_empty() {
-            prompt.push_str("\n\n");
-            prompt.push_str(&footer);
-        }
+        let prompt = self.harness_prompt(text, &attachments).await;
         let info = &self.harnesses[index(harness)];
         let not_installed =
             !info.accepts_turns() && (!info.installed || info.state == HarnessState::NotInstalled);
@@ -132,18 +109,21 @@ impl Session {
         // switching models or from Orchestrator/API mode), prepend a bounded
         // transcript of the prior messages and runs so context is preserved.
         let resume = self.cli_session_id(session_id, harness).await;
-        let handoff = self
-            .harness_handoff(
-                session_id,
-                provider_id,
-                assistant_id,
-                text,
-                resume.is_some(),
-            )
+        let with = |handoff: String| match handoff.as_str() {
+            "" => prompt.clone(),
+            handoff => format!("{handoff}\n\n[Current message]\n{prompt}"),
+        };
+        let fresh = self
+            .prior_chat_context(session_id, provider_id, Some(assistant_id), Some(text))
             .await;
-        if !handoff.is_empty() {
-            prompt = format!("{handoff}\n\n[Current message]\n{prompt}");
-        }
+        let (prompt, fresh_prompt) = if resume.is_some() {
+            let unseen = self
+                .unseen_runs(session_id, provider_id, assistant_id)
+                .await;
+            (with(unseen), Some(with(fresh)))
+        } else {
+            (with(fresh), None)
+        };
         let active_proj = self.active_project_id().await;
         let guest_cwd = if let Some(draft_root) = active_proj
             .as_deref()
@@ -166,6 +146,24 @@ impl Session {
         };
         let model = selected_harness_model(model_id, &prefs.model_override);
         let pilot_capable = self.is_pilot_capable_harness().await;
+        let read_only = self.section.settings.enabled && self.section.settings.read_only;
+        let setup = CliSetup {
+            harness,
+            model: model.clone(),
+            permission_mode: prefs.permission_mode.clone(),
+            read_only,
+            effort: harness_effort(harness, thinking),
+            guest_cwd: guest_cwd.clone(),
+            extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+            pilot: pilot_capable,
+        };
+        // One that is open for another chat, or was started in another way, closes now.
+        let open = self
+            .open_cli
+            .take()
+            .filter(|cli| cli.session_id == session_id && cli.setup == setup)
+            .map(|cli| cli.say)
+            .filter(|say| !say.is_closed());
         let checkpoint = self.begin_checkpoint(assistant_id).await;
         let handle = self.insert_live_gen(assistant_id, session_id, provider_id, &model);
         if pilot_capable {
@@ -176,22 +174,37 @@ impl Session {
                 allow_pilot_arm,
             );
         }
+        let (say, steer) = mpsc::unbounded_channel();
+        let next = NextTurn {
+            message_id: assistant_id.to_owned(),
+            generation_id: handle.generation_id,
+            token: handle.token.clone(),
+            prompt: prompt.clone(),
+            fresh_prompt: fresh_prompt.clone(),
+        };
+        let went_on = open.filter(|open| open.send(Steer::Turn(Box::new(next))).is_ok());
+        let is_open = went_on.is_some();
+        let say = went_on.unwrap_or(say);
+        let stays = match harness {
+            HarnessId::Claude => true,
+            HarnessId::Agy => !self.agy_one_prompt,
+            // It ends with its answer.
+            HarnessId::Deepseek => false,
+        };
         if let Some(gen) = self.gens.get_mut(assistant_id) {
             gen.prompt_hint = text.to_owned();
             gen.checkpoint = checkpoint;
+            gen.steer = stays.then_some(say);
+            gen.cli = Some(setup.clone());
         }
-        let read_only = self.section.settings.enabled && self.section.settings.read_only;
+        if is_open {
+            return;
+        }
         let plan_mode = read_only
             || crate::harness::effective_perm_mode(&prefs.permission_mode, false)
                 == Some(crate::harness::PermMode::Plan);
-        let permission_tx = if harness == HarnessId::Claude
-            && crate::harness::effective_perm_mode(&prefs.permission_mode, read_only)
-                != Some(crate::harness::PermMode::Auto)
-        {
-            Some(self.permission_tx())
-        } else {
-            None
-        };
+        // With auto-approve, only Claude's own questions come this way.
+        let permission_tx = (harness == HarnessId::Claude).then(|| self.permission_tx());
         let model_label = selected_harness_model(model_id, &prefs.model_override);
         // Quick / General chats (`guest_cwd == None`) never mount `/workspace`
         // so they cannot access any project directory.
@@ -211,15 +224,43 @@ impl Session {
             // Global Orchestrator safety switch: forces plan-equivalent flags.
             read_only,
             resume,
-            extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+            fresh_prompt,
+            steer: stays.then_some(steer),
+            extra_env: setup.extra_env,
             permission_tx,
             chat_session_id: session_id.to_owned(),
             source_label: format!("{} · {model_label}", harness_source_prefix(harness)),
             plan_mode,
-            effort: harness_effort(harness, thinking),
+            effort: setup.effort,
             pilot: pilot_capable.then(|| self.shared.pilot()),
         };
         tokio::spawn(harness::run(run));
+    }
+
+    /// The user's words with the staged chips. CLIs like Claude and Gemini open `@<path>`
+    /// mentions inline, so an image is read even when the user sent no text. Paths are
+    /// guest-absolute (`/workspace/…`), as the footer lists.
+    pub(super) async fn harness_prompt(
+        &self,
+        text: &str,
+        attachments: &[StagedAttachment],
+    ) -> String {
+        if attachments.is_empty() {
+            return text.to_owned();
+        }
+        let project = self.active_project_dir().await.unwrap_or_default();
+        let mentions: Vec<String> = attachments
+            .iter()
+            .map(|item| {
+                let relative = crate::attachments::attachment_relative(&item.local_path);
+                format!("@{}", guest_path_for(&project, &relative))
+            })
+            .collect();
+        let mentions = mentions.join("\n");
+        let footer = self.attachment_footer(attachments).await;
+        let parts = [text, &mentions].map(str::trim);
+        let words: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        format!("{}\n\n{footer}", words.join("\n"))
     }
 
     /// Reference staged chips by guest path; the CLI reads them itself.
@@ -274,23 +315,9 @@ impl Session {
         format_chat_handoff(&ctx.history, &runs, skip_assistant_id, skip_latest_user)
     }
 
-    /// Context block prepended to one harness prompt. A fresh CLI session
-    /// gets the bounded chat transcript; a resumed one already holds its own
-    /// history up to its last reply, so it only gets the Orchestrator runs
-    /// that happened in this chat since then.
-    async fn harness_handoff(
-        &self,
-        session_id: &str,
-        provider_id: &str,
-        assistant_id: &str,
-        text: &str,
-        resumed: bool,
-    ) -> String {
-        if !resumed {
-            return self
-                .prior_chat_context(session_id, provider_id, Some(assistant_id), Some(text))
-                .await;
-        }
+    /// The Orchestrator runs in this chat that a resumed CLI session has not seen: it holds
+    /// its own history up to its last reply.
+    async fn unseen_runs(&self, session_id: &str, provider_id: &str, assistant_id: &str) -> String {
         let runs = self.load_session_runs(session_id).await;
         if runs.is_empty() {
             return String::new();
@@ -317,6 +344,10 @@ pub(crate) fn selected_harness_model(model_id: &str, override_model: &str) -> St
         picked => picked.to_owned(),
     }
 }
+
+#[cfg(test)]
+#[path = "harness_gen_ops_tests.rs"]
+mod open_cli_tests;
 
 #[cfg(test)]
 mod tests {

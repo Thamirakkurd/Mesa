@@ -5,7 +5,7 @@ use mesa_proto::{HarnessId, MessageStatus, ThinkingLevel, AUTH_REQUIRED_PREFIX};
 
 use super::{
     agy_args, cancel_pending, classify, claude_args, claude_effort_value, describe_exit, dsh_args,
-    exec_script, failure_text, guest_start_script, is_transient_harness_failure,
+    exec_script, failure_text, guest_start_script, is_transient_harness_failure, lost_session,
     mark_clean_exit_done, next_terminal, push_effort, LineTerminal, Outcome, LAUNCH_TOKEN_ENV,
     TAIL_LIMIT,
 };
@@ -13,29 +13,27 @@ use crate::harness::HarnessEvent;
 
 #[test]
 fn claude_args_add_model_and_resume_only_when_set() {
-    // Interactive (plan): prompt rides stdin, never argv.
-    let args = claude_args("hi", "default", "plan", false, None);
+    // The prompt goes to stdin.
+    let args = claude_args("default", "plan", false, None);
     assert_eq!(args[0], "claude");
     assert!(args.iter().any(|arg| arg == "--input-format"));
     assert!(args.iter().any(|arg| arg == "--permission-prompt-tool"));
-    assert!(!args.iter().any(|arg| arg == "hi"));
     assert!(!args.iter().any(|arg| arg == "--model"));
     assert!(!args.iter().any(|arg| arg == "--resume"));
-    let args = claude_args("hi", "opus", "acceptEdits", false, Some("s-9"));
+    let args = claude_args("opus", "acceptEdits", false, Some("s-9"));
     assert!(args.iter().any(|arg| arg == "--model"));
     assert!(args.iter().any(|arg| arg == "opus"));
     assert!(args.iter().any(|arg| arg == "--resume"));
     assert!(args.iter().any(|arg| arg == "s-9"));
-    // Explicit Auto (bypassPermissions) keeps the legacy `-p` launch.
-    let args = claude_args("hi", "default", "bypassPermissions", false, None);
-    assert!(args.iter().any(|arg| arg == "-p"));
-    assert!(args.iter().any(|arg| arg == "hi"));
-    assert!(!args.iter().any(|arg| arg == "--input-format"));
+    // With auto-approve too: Claude's questions come back the same way.
+    let args = claude_args("default", "bypassPermissions", false, None);
+    assert!(args.iter().any(|arg| arg == "--input-format"));
+    assert!(!args.iter().any(|arg| arg == "-p"));
 }
 
 #[test]
 fn agy_args_match_verified_cli() {
-    let args = agy_args("Hi", "default", "plan", false, None);
+    let args = agy_args(Some("Hi"), "default", "plan", false, None);
     assert_eq!(
         args,
         [
@@ -48,29 +46,44 @@ fn agy_args_match_verified_cli() {
         ]
     );
     for model in ["", "default"] {
-        let args = agy_args("Hi", model, "plan", false, None);
+        let args = agy_args(Some("Hi"), model, "plan", false, None);
         assert!(!args.iter().any(|arg| arg == "--model"), "{model:?}");
     }
-    let args = agy_args("Hi", "default", "accept-edits", false, None);
+    // It stays open for more than one prompt.
+    let args = agy_args(None, "default", "plan", false, Some("c-1"));
+    assert_eq!(
+        args,
+        [
+            "agy",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--mode=plan",
+            "--conversation",
+            "c-1",
+        ]
+    );
+    let args = agy_args(Some("Hi"), "default", "accept-edits", false, None);
     assert!(args.iter().any(|arg| arg == "--mode=accept-edits"));
-    let args = agy_args("Hi", "default", "auto", false, None);
+    let args = agy_args(Some("Hi"), "default", "auto", false, None);
     assert!(args
         .iter()
         .any(|arg| arg == "--dangerously-skip-permissions"));
     assert!(!args.iter().any(|arg| arg == "--mode=auto"));
-    let args = agy_args("Hi", "default", "", false, None);
+    let args = agy_args(Some("Hi"), "default", "", false, None);
     assert!(!args.iter().any(|arg| arg.starts_with("--mode=")));
     assert!(!args
         .iter()
         .any(|arg| arg == "--dangerously-skip-permissions"));
-    let args = agy_args("Hi", "gemini-3-pro", "plan", false, None);
+    let args = agy_args(Some("Hi"), "gemini-3-pro", "plan", false, None);
     let position = args.iter().position(|arg| arg == "--model").unwrap();
     assert_eq!(args[position + 1], "gemini-3-pro");
-    let args = agy_args("Hi", "default", "plan", false, Some("aac7-570"));
+    let args = agy_args(Some("Hi"), "default", "plan", false, Some("aac7-570"));
     let position = args.iter().position(|arg| arg == "--conversation").unwrap();
     assert_eq!(args[position + 1], "aac7-570");
     for mode in ["plan", "accept-edits", "auto", ""] {
-        let args = agy_args("Hi", "default", mode, false, None);
+        let args = agy_args(Some("Hi"), "default", mode, false, None);
         for forbidden in [
             "--verbose",
             "--permission-mode",
@@ -88,7 +101,7 @@ fn agy_args_match_verified_cli() {
 #[test]
 fn read_only_overrides_mode_in_both_argv_builders() {
     for mode in ["plan", "accept-edits", "auto", ""] {
-        let args = agy_args("Hi", "default", mode, true, None);
+        let args = agy_args(Some("Hi"), "default", mode, true, None);
         assert!(args.iter().any(|arg| arg == "--mode=plan"), "agy {mode:?}");
         assert!(
             !args
@@ -102,7 +115,7 @@ fn read_only_overrides_mode_in_both_argv_builders() {
         );
     }
     for mode in ["plan", "acceptEdits", "bypassPermissions", ""] {
-        let args = claude_args("hi", "default", mode, true, None);
+        let args = claude_args("default", mode, true, None);
         let position = args
             .iter()
             .position(|arg| arg == "--permission-mode")
@@ -110,7 +123,7 @@ fn read_only_overrides_mode_in_both_argv_builders() {
         assert_eq!(args[position + 1], "plan", "claude {mode:?}");
     }
     // Without read-only, a blank Claude mode still passes no flag.
-    let args = claude_args("hi", "default", "", false, None);
+    let args = claude_args("default", "", false, None);
     assert!(!args.iter().any(|arg| arg == "--permission-mode"));
 }
 
@@ -220,7 +233,7 @@ fn dsh_marker_exit_zero_counts_as_done_even_when_exit_was_already_reaped() {
 #[test]
 fn prompts_are_never_shell_parsed() {
     let prompt = "say \"hi\" $(id)\nnext";
-    let args = agy_args(prompt, "hy4", "auto", false, None);
+    let args = agy_args(Some(prompt), "hy4", "auto", false, None);
     let position = args.iter().position(|arg| arg == "-p").unwrap();
     assert_eq!(args[position + 1], prompt);
     assert!(args
@@ -336,6 +349,24 @@ fn transient_harness_failure_matches_network_markers_only() {
     outcome.cancelled = false;
     outcome.auth = Some("login".to_owned());
     assert!(!is_transient_harness_failure(&outcome, ""));
+}
+
+#[test]
+fn a_session_that_is_gone_is_recognized() {
+    let failed = |error: &str| Outcome {
+        error: Some(error.to_owned()),
+        ..Outcome::default()
+    };
+    let gone = "No conversation found with session ID: 1111";
+    assert!(lost_session(&failed(gone), ""));
+    assert!(lost_session(&Outcome::default(), gone));
+    assert!(lost_session(&failed("conversation c-1 not found"), ""));
+    assert!(!lost_session(&failed("quota exceeded"), "file not found"));
+    let answered = Outcome {
+        emitted_text: true,
+        ..failed(gone)
+    };
+    assert!(!lost_session(&answered, ""));
 }
 
 #[test]

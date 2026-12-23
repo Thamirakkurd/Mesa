@@ -78,35 +78,13 @@ fn section_output_is_the_answer_text_or_a_tool_count() {
 }
 
 fn live_gen() -> LiveGen {
-    LiveGen {
-        generation_id: 0,
-        session_id: "s1".to_owned(),
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-test".to_owned(),
-        prompt_hint: String::new(),
-        checkpoint: None,
-        section_run_id: None,
-        section_attempt: 0,
-        table_run_id: None,
-        content: String::new(),
-        thinking: String::new(),
-        current_iter_thinking: String::new(),
-        tool_since_text: false,
-        pending_stream: Vec::new(),
-        completed_tool_calls: Vec::new(),
-        trace_iterations: Vec::new(),
-        trace_current: None,
-        tool_capped: false,
-        pilot_left_mesa: false,
-        token: tokio_util::sync::CancellationToken::new(),
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: 0,
-        thinking_tokens: 0,
-        vision_images: 0,
-        last_checkpoint: tokio::time::Instant::now(),
-        dirty: false,
-    }
+    LiveGen::new(
+        0,
+        "s1",
+        "anthropic",
+        "claude-test",
+        tokio_util::sync::CancellationToken::new(),
+    )
 }
 
 #[test]

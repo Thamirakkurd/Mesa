@@ -22,7 +22,11 @@ impl Session {
     pub(super) async fn on_pilot_command(&mut self, body: ClientBody) {
         match body {
             ClientBody::CheckShizuku => self.check_shizuku(),
-            ClientBody::StopPilot => self.stop_pilot().await,
+            ClientBody::StopPilot => {
+                // Its connection to the phone stays blocked.
+                self.open_cli = None;
+                self.stop_pilot().await;
+            }
             ClientBody::ProvisionShizuku => self.provision_shizuku().await,
             ClientBody::ImportShizukuDex => self.request_shizuku_dex_import().await,
             ClientBody::SetPilotOverlay { enabled } => self.set_pilot_overlay(enabled).await,

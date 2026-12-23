@@ -61,11 +61,16 @@ impl Session {
     fn holds_unused_memory(&self) -> bool {
         let model = self.shared.local_llm().is_running() && !self.is_local_llm_busy();
         let whisper = self.shared.whisper_server().is_running() && !self.voice.listening;
-        model || whisper || self.assistant.speech_pool.is_warm()
+        let cli = self
+            .open_cli
+            .as_ref()
+            .is_some_and(|cli| !cli.say.is_closed());
+        model || whisper || cli || self.assistant.speech_pool.is_warm()
     }
 
     /// Take everything out of memory that is not in use. It comes back when it is needed.
     fn free_memory(&mut self) {
+        self.open_cli = None;
         if self.shared.local_llm().is_running() && !self.is_local_llm_busy() {
             self.stop_local_llm();
         }

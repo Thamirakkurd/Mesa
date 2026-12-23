@@ -969,7 +969,7 @@ fn harness_picker_includes_installed_but_unverified_harnesses() {
     };
     assert_eq!(
         claude.picker_models(),
-        expected(&["default", "sonnet", "opus", "haiku"])
+        expected(&["default", "fable", "opus", "sonnet", "haiku"])
     );
     let claude = HarnessInfo {
         model_override: "hy4".to_owned(),
@@ -977,7 +977,7 @@ fn harness_picker_includes_installed_but_unverified_harnesses() {
     };
     assert_eq!(
         claude.picker_models(),
-        expected(&["default", "sonnet", "opus", "haiku", "hy4"])
+        expected(&["default", "fable", "opus", "sonnet", "haiku", "hy4"])
     );
     assert_eq!(HarnessId::Claude.picker_label(), "Claude Code");
 }
@@ -1460,6 +1460,7 @@ fn queue_and_attachment_frames_round_trip() {
             session_id: "session-1".to_owned(),
             text: "Next turn".to_owned(),
             attachment_count: 1,
+            handed_over: true,
         }],
     });
     roundtrip_daemon(DaemonBody::AttachmentsUpdated {

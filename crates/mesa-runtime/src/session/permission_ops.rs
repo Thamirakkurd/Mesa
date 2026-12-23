@@ -190,9 +190,10 @@ impl Session {
         &mut self,
         req: crate::harness::PermissionRequestMsg,
     ) {
+        let message_id = self.message_of(req.message_id.clone(), req.generation_id);
         let live_matches = self
             .gens
-            .get(&req.message_id)
+            .get(&message_id)
             .is_some_and(|gen| gen.generation_id == req.generation_id);
         if !live_matches {
             log::debug!(
@@ -204,7 +205,7 @@ impl Session {
             return;
         }
         let pending = req.pending;
-        let mut prompt = crate::harness::prompt_for(&pending, &req.message_id, &req.source_label);
+        let mut prompt = crate::harness::prompt_for(&pending, &message_id, &req.source_label);
         if self.permission_allowed(&req.chat_session_id, &prompt) {
             let _ = req.reply.send(crate::harness::PermissionReply {
                 decision: mesa_proto::PermissionDecision::AllowOnce,

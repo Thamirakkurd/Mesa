@@ -30,8 +30,8 @@ pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
             Kind::Command => ran += 1,
             Kind::Read | Kind::List | Kind::Search | Kind::Find | Kind::Frames => read += 1,
             Kind::Write | Kind::Edit => edited += 1,
-            Kind::Plan => {}
-            Kind::Phone | Kind::Other => other += 1,
+            Kind::Plan | Kind::Question => {}
+            Kind::Web | Kind::Page | Kind::Helper | Kind::Phone | Kind::Other => other += 1,
         }
     }
     let failed = calls.iter().filter(|call| call.failed).count();

@@ -164,7 +164,7 @@ impl HarnessInfo {
     pub fn picker_models(&self) -> Vec<String> {
         let mut models: Vec<String> = match self.id {
             HarnessId::Agy => vec!["default".to_owned()],
-            HarnessId::Claude => ["default", "sonnet", "opus", "haiku"]
+            HarnessId::Claude => ["default", "fable", "opus", "sonnet", "haiku"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
