@@ -153,7 +153,7 @@ impl DriverClient {
             "APK=\"$(pm path {app_id} | head -n1 | cut -d: -f2 | tr -d '\\r')\"; \
              [ -n \"$APK\" ] || exit 12; \
              MESA_DRIVER_TOKEN='{token}' CLASSPATH=\"$APK\" \
-             nohup app_process /system/bin com.thamir.mesa.driver.Main {port} >/dev/null 2>&1 &"
+             nohup app_process /system/bin com.thamir.mesa.driver.Main {port} >/data/local/tmp/mesa-driver.log 2>&1 &"
         )
     }
 

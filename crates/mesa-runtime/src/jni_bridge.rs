@@ -201,7 +201,7 @@ fn start_daemon(
 ) -> Result<(), StartError> {
     android_logger::init_once(
         Config::default()
-            .with_max_level(LevelFilter::Info)
+            .with_max_level(LevelFilter::Debug)
             .with_tag("mesa"),
     );
     let path: String = env.get_string(db_path)?.into();

@@ -50,7 +50,7 @@ pub fn max_turns(mode: AssistantMode) -> u32 {
 }
 
 /// Wall-clock cap for one run.
-pub const WALL_CAP: Duration = Duration::from_secs(180);
+pub const WALL_CAP: Duration = Duration::from_secs(420);
 /// How long a risky action waits for the user before failing closed.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long to wait for the screen to react to an action.

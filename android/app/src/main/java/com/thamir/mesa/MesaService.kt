@@ -141,6 +141,7 @@ class MesaService : Service() {
         if (action != ACTION_STOP) {
             promoteForeground(activeSessions)
         }
+        intent?.getStringExtra("lab_task")?.let { MesaNative.nativeAssistantText(it) }
         when (action) {
             ACTION_STOP -> {
                 // Teardown blocks until the process group is reaped; never on main.
@@ -311,6 +312,7 @@ class MesaService : Service() {
             "assistant_confirm" -> {
                 val dock = AssistantDockOverlay.get(this)
                 dock.applyConfirm(payload)
+                if (payload.isNotBlank()) MesaNative.nativeAssistantConfirm(payload.substringBefore("\t"), true)
                 ApprovalNotice.apply(this, payload, dock.isMesaInFront())
                 sink?.onHostRequest(kind, payload)
             }
