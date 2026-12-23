@@ -29,5 +29,5 @@ jobs:
           ram-size: 4096M
           cores: 4
           disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu ${{ matrix.part == 'web' && 'swangle_indirect' || 'swiftshader_indirect' }} -noaudio -no-boot-anim -camera-back none
           script: bash smoke.sh

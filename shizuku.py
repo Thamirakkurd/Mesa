@@ -77,7 +77,11 @@ if tr '\\0' ' ' < /proc/$p/cmdline | grep -q '^com.thamir.mesa *$'; then cat /pr
 fds("before")
 try:
     adb("shell", "sleep 1"); import threading; threading.Timer(9, lambda: fds("while it starts")).start()
-    sh("input tap 890 820"); time.sleep(40)
+    
+    for _ in range(12):
+        sh("input tap 890 820"); time.sleep(8)
+        if "assistant: started" in adb("logcat", "-d", "-s", "mesa"): break
+    time.sleep(30)
     shot("sz_started"); driver("start"); sh("pm grant com.android.chrome android.permission.POST_NOTIFICATIONS"); sh("input keyevent 3"); time.sleep(3)
     exec(open(f"part_{PART}.py").read())
     print(f"SCORE {PART} {sum(SCORE)}/{len(SCORE)}")
