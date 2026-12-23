@@ -1,12 +1,12 @@
 name: Smoke test
-on: { push: { branches: ["lab/contact"] } }
+on: { push: { branches: ["lab/web"] } }
 permissions: { contents: write, actions: read }
 jobs:
   smoke:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      matrix: { part: [contact], v: [main, design] }
+      matrix: { part: [web], v: [main, design] }
     name: ${{ matrix.v }}
     env: { PART: "${{ matrix.part }}", V: "${{ matrix.v }}" }
     timeout-minutes: 110
@@ -36,4 +36,4 @@ jobs:
         if: always()
         run: |
           mkdir -p out && cd out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Pictures" --allow-empty
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/contact-$V
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/web-$V
