@@ -1,0 +1,56 @@
+Performing Streamed Install
+Success
+
+KEPT 00_first
+KEPT 01_chat
+UI: Mesa | I want to create a game Game | Draft UI | New chat | Chat actions | Show me the pictures | Copy message | Select text | 1. In-Game View | In-Game Mockup | Open file: | demo_gameplay_akre.jpg | 2. It moves | A loop: | /root/.gemini/antigravity-cli/brain/7564381c/loop.gif | and a video: | clip.mp4 | loop.gif | clip.mp4 | The plan is in | plan.md | . | Copy message | Select text | Fork from here | Export .md | Scroll to latest | Ask Mesa | Add attachment | mesa-small | Voice input | Chat | Files | Terminal | Menu
+  ok  Open file
+  ok  It moves
+KEPT 02_later
+KEPT 03_up
+touch demo_gameplay_akre.jpg [('demo_gameplay_akre.jpg', 'Button', [270, 1302, 761, 1354])]
+KEPT 04_link
+UI: Mesa | I want to create a game Game | Draft UI | New chat | Chat actions | Show me the pictures | Copy message | Select text | 1. In-Game View | In-Game Mockup | Open file: | demo_gameplay_akre.jpg | 2. It moves | A loop: | /root/.gemini/antigravity-cli/brain/7564381c/loop.gif | and a video: | clip.mp4 | loop.gif | clip.mp4 | The plan is in | plan.md | . | Copy message | Select text | Fork from here | Export .md | Scroll to latest | Ask Mesa | Add attachment | mesa-small | Voice input | Chat | Files | Terminal | Menu | demo_gameplay_akre.jpg | demo_gameplay_akre.jpg | Close | Copy picture | Save to photos
+  ok  Save to photos
+  ok  Copy picture
+  ok, not there: Webpage not available
+touch Save to photos [('Save to photos', 'Button', [918, 152, 1047, 283])]
+KEPT 05_saved
+PHOTOS total 60
+-rwxrwx--- 1 u0_a194 media_rw 57223 2026-12-23 21:38 demo_gameplay_akre.jpg
+
+touch Close [('Close', 'Button', [34, 152, 165, 283])]
+KEPT 06_down0
+KEPT 06_down1
+KEPT 06_down2
+KEPT 06_down3
+KEPT 06_down4
+KEPT 06_down5
+touch clip.mp4 [('clip.mp4', 'Button', [84, 561, 252, 614]), ('clip.mp4', 'Button', [84, 1189, 1000, 1706])]
+KEPT 08_video
+UI: Mesa | I want to create a game Game | Draft UI | New chat | Chat actions | Show me the pictures | Copy message | Select text | 1. In-Game View | In-Game Mockup | Open file: | demo_gameplay_akre.jpg | 2. It moves | A loop: | /root/.gemini/antigravity-cli/brain/7564381c/loop.gif | and a video: | clip.mp4 | loop.gif | clip.mp4 | The plan is in | plan.md | . | Copy message | Select text | Fork from here | Export .md | Scroll to latest | Ask Mesa | Add attachment | mesa-small | Voice input | Chat | Files | Terminal | Menu | clip.mp4 | Unable to play media. | Close | Save to photos
+  ok  Save to photos
+KEPT 08_video2
+touch Save to photos [('Save to photos', 'Button', [918, 152, 1047, 283])]
+MOVIES total 60
+-rwxrwx--- 1 u0_a194 media_rw 56953 2026-12-23 21:39 clip.mp4
+
+touch Close [('Close', 'Button', [34, 152, 165, 283])]
+touch plan.md [('plan.md', 'Button', [338, 1735, 496, 1787])]
+KEPT 09_plan
+UI: Mesa | Game | Back to files | root/.gemini/antigravity-cli/brain/7564381c/plan.md | 7 B | Reload | Search in file | Prev | Next | 1 | # Plan | Chat | Files | Terminal | Menu
+  ok  plan.md
+ESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:38:49.836 D/nativeloader( 5098): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:38:55.300 W/chromium( 4920): [1223/213855.300339:WARNING:url_request_context_config.cc(715)] Unrecognized Cronet experimental option "enable_telemetry" with params "true
+12-23 21:38:55.300 W/chromium( 4920): 
+12-23 21:38:57.245 D/nativeloader( 5162): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:39:09.361 D/nativeloader( 5217): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:39:20.039 D/nativeloader( 5260): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:39:26.177 I/MediaFocusControl(  670): requestAudioFocus() from uid/pid 10216/4780 AA=USAGE_MEDIA/CONTENT_TYPE_UNKNOWN clientId=android.media.AudioManager@5edc09borg.chromium.content.browser.AudioFocusDelegate@9cc6c38 callingPack=com.thamir.mesa req=3 flags=0x0 sdk=36
+12-23 21:39:27.982 D/nativeloader( 5296): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:39:33.300 D/nativeloader( 5316): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:39:39.765 D/nativeloader( 5403): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:39:46.058 D/nativeloader( 5424): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+12-23 21:39:52.957 D/nativeloader( 5458): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnativehelper.so:libnativewindow.so:libOpenMAXAL.so:libOpenSLES.so:libRS.so:libstdc++.so:libsync.so:libvulkan.so:libwebviewchromium_plat_support.so:libz.so
+
