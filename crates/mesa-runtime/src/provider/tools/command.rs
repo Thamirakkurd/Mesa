@@ -42,9 +42,7 @@ pub(crate) fn run_guest(
         build_exec_plan(launcher, &exec_options(workspace)).map_err(|err| err.to_string())?;
     let mut command = plan.into_std_command(&["-c", script]);
     let output = command.output().map_err(|err| err.to_string())?;
-    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
-    combined.push_str(&String::from_utf8_lossy(&output.stderr));
-    let (clean, code) = strip_exit_marker(&combined);
+    let (clean, code) = read_guest_output(&output.stdout, &output.stderr);
     Ok((code, clean))
 }
 

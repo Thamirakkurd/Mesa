@@ -24,6 +24,19 @@ pub fn strip_exit_marker(text: &str) -> (String, Option<i32>) {
     (lines.join("\n").trim().to_owned(), code)
 }
 
+/// What a guest command printed, and how it ended. The mark is the last line of its normal
+/// output. Warnings come on the other channel, and they say nothing about how it ended.
+pub fn read_guest_output(stdout: &[u8], stderr: &[u8]) -> (String, Option<i32>) {
+    let stdout = String::from_utf8_lossy(stdout);
+    let stderr = String::from_utf8_lossy(stderr);
+    let (printed, code) = strip_exit_marker(&stdout);
+    if code.is_none() {
+        return strip_exit_marker(&format!("{stdout}{stderr}"));
+    }
+    let all = format!("{printed}\n{}", stderr.trim());
+    (all.trim().to_owned(), code)
+}
+
 /// The most useful non-secret failure line, if any.
 pub fn error_detail(text: &str) -> Option<String> {
     text.lines()
@@ -72,7 +85,19 @@ pub fn recent_commits(text: &str, limit: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{branch, error_detail, recent_commits, status_counts, strip_exit_marker};
+    use super::{
+        branch, error_detail, read_guest_output, recent_commits, status_counts, strip_exit_marker,
+    };
+
+    #[test]
+    fn a_warning_does_not_hide_how_the_command_ended() {
+        let warned = read_guest_output(b"built\n\n@@MESA_EXIT 0\n", b"warning: slow\n");
+        assert_eq!(warned, ("built\nwarning: slow".to_owned(), Some(0)));
+        let failed = read_guest_output(b"\n@@MESA_EXIT 128\n", b"fatal: nope\n");
+        assert_eq!(failed, ("fatal: nope".to_owned(), Some(128)));
+        let killed = read_guest_output(b"half", b"\nKilled");
+        assert_eq!(killed, ("half\nKilled".to_owned(), None));
+    }
 
     #[test]
     fn exit_marker_is_removed_and_parsed() {
