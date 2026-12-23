@@ -55,10 +55,21 @@ index 45417a6..a732711 100644
  #define PR_GET_SECCOMP          21
  #define PR_SET_SECCOMP          22
 diff --git a/include/vroot.h b/include/vroot.h
-index b88c2ae..e897c42 100644
+index b88c2ae..197b664 100644
 --- a/include/vroot.h
 +++ b/include/vroot.h
-@@ -120,11 +120,18 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
+@@ -109,6 +109,10 @@ void vr_proc_arm_dontfork(void);
+ bool vr_in_vfork_child(void);
+ void vr_vfs_init(void);
+ void vr_dircache_invalidate_all(void);
++/* A link of /proc to something open (/proc/<pid>/fd/<n>). Only the kernel can follow it. */
++bool vr_is_open_file_link(const char *path);
++/* The flag for a translated path: it has been followed already, but for such a link. */
++int  vr_at_nofollow(const char *host_path, enum vr_resolve_mode mode);
+ int  vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode,
+                        char out_host[VR_PATH_MAX], char out_guest[VR_PATH_MAX]);
+ int  vr_detranslate_path(const char *host_path, char out_guest[VR_PATH_MAX]);
+@@ -120,11 +124,18 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
  
  /* l2s.c */
  bool vr_is_l2s_target(const char *link_target);
@@ -131,7 +142,7 @@ index 19d6e0c..26274ae 100644
      char *hd_env = (char *)SCRATCH_ALLOC(48);
      if (!final_envp || !hd_env) {
 diff --git a/src/l2s.c b/src/l2s.c
-index 693d4f4..873a274 100644
+index 693d4f4..6f8402c 100644
 --- a/src/l2s.c
 +++ b/src/l2s.c
 @@ -1,111 +1,291 @@
@@ -275,7 +286,7 @@ index 693d4f4..873a274 100644
 +    if (lk.fd >= 0) {
 +        while (VR_SYS2(__NR_flock, lk.fd, LOCK_EX) == -EINTR)
 +            ;
-     }
++    }
 +    return lk;
 +}
 +
@@ -302,7 +313,7 @@ index 693d4f4..873a274 100644
 +        if (count_out)
 +            *count_out = own;
 +        return 0;
-+    }
+     }
 +    const char *name = base_name(scratch);
 +    uint32_t count = name_count(name);
 +    if (count == 0)
@@ -365,10 +376,14 @@ index 693d4f4..873a274 100644
 +        }
 +        if (scratch[0] == '\0')
 +            return false;
-+    }
+     }
+-    if (!stem)
+-        return -EINVAL;
 +    return false;
 +}
-+
+ 
+-    vr_snprintf(interm_out, VR_PATH_MAX, "%s/%s", g_cfg.l2s_dir, stem);
+-    return read_interm_backing(interm_out, backing_out, scratch, nlink_out);
 +/* Follow a link whose content is `link_target`, of which vr_is_l2s_target() is true.
 + * On -errno, interm_out still names the intermediate. */
 +int vr_l2s_resolve_target(const char *link_host, const char *link_target,
@@ -388,14 +403,16 @@ index 693d4f4..873a274 100644
 +            rc = read_interm(interm_out, backing_out, scratch, count_out);
 +        else
 +            vr_strlcpy(interm_out, link_target, VR_PATH_MAX);
-     }
--    if (!stem)
--        return -EINVAL;
++    }
 +    return rc;
-+}
+ }
  
--    vr_snprintf(interm_out, VR_PATH_MAX, "%s/%s", g_cfg.l2s_dir, stem);
--    return read_interm_backing(interm_out, backing_out, scratch, nlink_out);
+-/* nlink encoded in an l2s backing file name ("<l2s_dir>/<name>.NNNN"), or 0. */
+-static uint32_t l2s_backing_name_nlink(const char *host_path) {
+-    if (vr_strncmp(host_path, g_cfg.l2s_dir, g_cfg.l2s_len) != 0 ||
+-        host_path[g_cfg.l2s_len] != '/')
+-        return 0;
+-    return parse_l2s_suffix_nlink(host_path, vr_strlen(host_path));
 +/* Whether host_path is a part of a chain, and no name of any file to the guest. */
 +bool vr_l2s_is_internal(const char *host_path) {
 +    const char *name = base_name(host_path);
@@ -416,14 +433,8 @@ index 693d4f4..873a274 100644
 +    }
 +    vr_arena_release(ar);
 +    return internal;
- }
- 
--/* nlink encoded in an l2s backing file name ("<l2s_dir>/<name>.NNNN"), or 0. */
--static uint32_t l2s_backing_name_nlink(const char *host_path) {
--    if (vr_strncmp(host_path, g_cfg.l2s_dir, g_cfg.l2s_len) != 0 ||
--        host_path[g_cfg.l2s_len] != '/')
--        return 0;
--    return parse_l2s_suffix_nlink(host_path, vr_strlen(host_path));
++}
++
 +/* An operation on this file of a chain said ENOENT. Another program may have been giving it
 + * its next name, or have been killed while it did. Wait for the first, mend the second.
 + * True: look again. */
@@ -556,7 +567,7 @@ index 693d4f4..873a274 100644
      uint32_t id = __atomic_add_fetch(&g_l2s_seq, 1u, __ATOMIC_RELAXED);
      vr_snprintf(tmp_link, VR_PATH_MAX, "%s.tmp.%d.%u", interm, sys_gettid(), id);
      VR_SYS3(__NR_unlinkat, AT_FDCWD, tmp_link, 0);
-@@ -155,99 +340,119 @@ static int atomic_update_symlink(const char *interm, const char *new_backing, ch
+@@ -155,99 +340,129 @@ static int atomic_update_symlink(const char *interm, const char *new_backing, ch
      return (int)r;
  }
  
@@ -605,16 +616,38 @@ index 693d4f4..873a274 100644
  
 -    char *lt = ar->buf[0], *interm = ar->buf[1], *old_backing = ar->buf[2];
 -    char *new_backing = ar->buf[3], *scr = ar->buf[4];
++/* Move the file into a new chain in `dir`, for its first two names. */
++static long new_chain(const char *dir, const char *old_host, const char *new_host,
++                      unsigned long ino, char *interm, char *backing) {
++    char name[L2S_NAME_MAX];
++    long rc = -EEXIST;
++    vr_strlcpy(name, base_name(old_host), sizeof(name));
++    for (uint32_t tag = 1; tag <= 9999 && rc == -EEXIST; tag++) {
++        vr_snprintf(interm, VR_PATH_MAX, "%s/%s%s.%lx%04u", dir, L2S_PREFIX, name, ino, tag);
++        vr_snprintf(backing, VR_PATH_MAX, "%s.0002", interm);
++        if (!exists(backing))
++            rc = VR_SYS3(__NR_symlinkat, backing, AT_FDCWD, interm);
++    }
++    if (rc < 0)
++        return rc;
++    rc = swap_in(old_host, interm, backing);
++    if (rc == 0) {
++        rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, new_host);
++        if (rc == 0)
++            return 0;
++        VR_SYS4(__NR_renameat, AT_FDCWD, backing, AT_FDCWD, old_host);
++    }
++    VR_SYS3(__NR_unlinkat, AT_FDCWD, interm, 0);
++    return rc;
++}
+ 
+-    vr_sigset_t saved_mask = vr_spin_lock_irqsave(&g_l2s_lock);
+-    ssize_t rl = sys_readlinkat(AT_FDCWD, old_host, lt, VR_PATH_MAX - 1);
 +static long link_locked(const char *old_host, const char *new_host, struct vr_arena *ar) {
 +    char *lt = ar->buf[0], *interm = ar->buf[1], *backing = ar->buf[2];
 +    char *next = ar->buf[3], *scr = ar->buf[4];
 +    uint32_t count = 0;
 +    bool chained = false;
- 
--    vr_sigset_t saved_mask = vr_spin_lock_irqsave(&g_l2s_lock);
--    ssize_t rl = sys_readlinkat(AT_FDCWD, old_host, lt, VR_PATH_MAX - 1);
-+    if (exists(new_host))
-+        return -EEXIST;
  
 -    if (rl > 0) {
 -        lt[rl] = '\0';
@@ -645,6 +678,9 @@ index 693d4f4..873a274 100644
 -            }
 -            vr_spin_unlock_irqrestore(&g_l2s_lock, saved_mask);
 -            vr_arena_release(ar);
++    if (exists(new_host))
++        return -EEXIST;
++
 +    if (read_link(old_host, lt) > 0) {
 +        /* A hard link to a symlink: a second one with the same content is as good. */
 +        if (!vr_is_l2s_target(lt))
@@ -692,32 +728,18 @@ index 693d4f4..873a274 100644
 -        vr_snprintf(interm, VR_PATH_MAX, "%s/.l2s.%s%04u", g_cfg.l2s_dir, short_name, tag);
 -        struct vr_stat chk;
 -        if (sys_newfstatat(AT_FDCWD, interm, &chk, AT_SYMLINK_NOFOLLOW) == -ENOENT)
+-            break;
+-    }
+-    vr_snprintf(new_backing, VR_PATH_MAX, "%s.0002", interm);
 +    struct vr_stat ost;
 +    long rc = sys_newfstatat(AT_FDCWD, old_host, &ost, AT_SYMLINK_NOFOLLOW);
 +    if (rc < 0)
 +        return rc;
 +    if (S_ISDIR(ost.st_mode))
 +        return -EPERM;
-+
-+    char name[L2S_NAME_MAX];
-+    vr_strlcpy(name, base_name(old_host), sizeof(name));
-+    for (uint32_t tag = 1; tag <= 9999; tag++) {
-+        vr_snprintf(interm, VR_PATH_MAX, "%s/%s%s.%lx%04u", g_cfg.l2s_dir, L2S_PREFIX, name,
-+                    (unsigned long)ost.st_ino, tag);
-+        vr_snprintf(backing, VR_PATH_MAX, "%s.0002", interm);
-+        if (exists(backing))
-+            continue;
-+        rc = VR_SYS3(__NR_symlinkat, backing, AT_FDCWD, interm);
-+        if (rc != -EEXIST)
-             break;
-     }
--    vr_snprintf(new_backing, VR_PATH_MAX, "%s.0002", interm);
--
+ 
 -    long rc = VR_SYS4(__NR_renameat, AT_FDCWD, old_host, AT_FDCWD, new_backing);
-+    if (rc < 0)
-+        return rc;
-+    rc = swap_in(old_host, interm, backing);
-     if (rc == 0) {
+-    if (rc == 0) {
 -        rc = VR_SYS3(__NR_symlinkat, new_backing, AT_FDCWD, interm);
 -        if (rc < 0) {
 -            VR_SYS4(__NR_renameat, AT_FDCWD, new_backing, AT_FDCWD, old_host);
@@ -735,12 +757,13 @@ index 693d4f4..873a274 100644
 -                }
 -            }
 -        }
-+        rc = VR_SYS3(__NR_symlinkat, interm, AT_FDCWD, new_host);
-+        if (rc == 0)
-+            return 0;
-+        VR_SYS4(__NR_renameat, AT_FDCWD, backing, AT_FDCWD, old_host);
++    rc = new_chain(g_cfg.l2s_dir, old_host, new_host, ost.st_ino, interm, backing);
++    if (rc == -EXDEV) {
++        /* Another disk, such as /dev/shm: the chain stays beside the file, as PRoot's do. */
++        vr_strlcpy(next, old_host, VR_PATH_MAX);
++        *vr_strrchr(next, '/') = '\0';
++        rc = new_chain(next, old_host, new_host, ost.st_ino, interm, backing);
      }
-+    VR_SYS3(__NR_unlinkat, AT_FDCWD, interm, 0);
 +    return rc;
 +}
  
@@ -755,7 +778,7 @@ index 693d4f4..873a274 100644
      vr_arena_release(ar);
      return rc;
  }
-@@ -259,12 +464,11 @@ void vr_l2s_pre_unlink(const char *host_path, char saved_interm[VR_PATH_MAX]) {
+@@ -259,12 +474,11 @@ void vr_l2s_pre_unlink(const char *host_path, char saved_interm[VR_PATH_MAX]) {
      struct vr_arena *ar = vr_arena_acquire();
      if (!ar)
          return;
@@ -773,7 +796,7 @@ index 693d4f4..873a274 100644
      vr_arena_release(ar);
  }
  
-@@ -274,20 +478,185 @@ void vr_l2s_post_unlink(const char saved_interm[VR_PATH_MAX]) {
+@@ -274,20 +488,185 @@ void vr_l2s_post_unlink(const char saved_interm[VR_PATH_MAX]) {
      struct vr_arena *ar = vr_arena_acquire();
      if (!ar)
          return;
@@ -1151,7 +1174,7 @@ index 3afb9ac..db96ead 100644
      __NR_execve,
      __NR_execveat,
 diff --git a/src/trap.c b/src/trap.c
-index f37ca4a..e0447de 100644
+index f37ca4a..1425694 100644
 --- a/src/trap.c
 +++ b/src/trap.c
 @@ -162,6 +162,7 @@ static bool is_plain_leaf_name(const char *s) {
@@ -1210,7 +1233,7 @@ index f37ca4a..e0447de 100644
 +            vr_arena_release(ar);
 +            return rc;
 +        }
-+        r = sys_newfstatat(AT_FDCWD, host_path, st, AT_SYMLINK_NOFOLLOW);
++        r = sys_newfstatat(AT_FDCWD, host_path, st, vr_at_nofollow(host_path, rmode));
 +        if (r != -ENOENT || !vr_l2s_settle(host_path))
 +            break;
      }
@@ -1219,7 +1242,7 @@ index f37ca4a..e0447de 100644
      if (r < 0) {
          if ((r == -EACCES || r == -ENOENT) && vr_proc_stat_intercept(guest_canon, st))
              r = 0;
-@@ -337,13 +351,17 @@ static long handle_statx(int dfd, const char *gpath, int flags, unsigned int mas
+@@ -337,13 +351,18 @@ static long handle_statx(int dfd, const char *gpath, int flags, unsigned int mas
      char *guest_canon = ar->buf[1];
  
      enum vr_resolve_mode rmode = (flags & AT_SYMLINK_NOFOLLOW) ? VR_RES_NOFOLLOW : VR_RES_FOLLOW;
@@ -1234,7 +1257,8 @@ index f37ca4a..e0447de 100644
 +            vr_arena_release(ar);
 +            return rc;
 +        }
-+        r = VR_SYS5(__NR_statx, AT_FDCWD, host_path, flags | AT_SYMLINK_NOFOLLOW, mask, stx);
++        r = VR_SYS5(__NR_statx, AT_FDCWD, host_path,
++                    (flags & ~AT_SYMLINK_NOFOLLOW) | vr_at_nofollow(host_path, rmode), mask, stx);
 +        if (r != -ENOENT || !vr_l2s_settle(host_path))
 +            break;
      }
@@ -1243,7 +1267,7 @@ index f37ca4a..e0447de 100644
      if (r < 0) {
          struct vr_stat st;
          if ((r == -EACCES || r == -ENOENT) && vr_proc_stat_intercept(guest_canon, &st)) {
-@@ -406,7 +424,13 @@ static long handle_readlinkat(int dfd, const char *gpath, char *buf, size_t bufs
+@@ -406,7 +425,13 @@ static long handle_readlinkat(int dfd, const char *gpath, char *buf, size_t bufs
  
      /* Detranslate host rootfs prefix on /proc/<pid>/fd/<N> magic symlinks */
      if (vr_strncmp(guest_canon, "/proc/", 6) == 0) {
@@ -1258,7 +1282,7 @@ index f37ca4a..e0447de 100644
          size_t dlen = vr_strlen(detrans);
          if (dlen > bufsz)
              dlen = bufsz;
-@@ -1026,11 +1050,18 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+@@ -1026,11 +1051,18 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
          if (vr_guest_is_readonly(gcanon)) OUT(-EROFS);
          bool is_dir = ((int)a2 & AT_REMOVEDIR) != 0;
          aux[0] = '\0';
@@ -1278,7 +1302,29 @@ index f37ca4a..e0447de 100644
          if (r == 0) {
              if (is_dir)
                  vr_dircache_invalidate_all();
-@@ -1278,6 +1309,9 @@ static long dispatch_syscall(int nr, long a0, long a1, long a2, long a3, long a4
+@@ -1112,9 +1144,10 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+         if (rc < 0) OUT(rc);
+         if (vr_guest_is_readonly(gcanon)) OUT(-EROFS);
+         struct vr_stat st;
+-        long sr = sys_newfstatat(AT_FDCWD, host1, &st, AT_SYMLINK_NOFOLLOW);
++        int at = vr_at_nofollow(host1, rmode);
++        long sr = sys_newfstatat(AT_FDCWD, host1, &st, at);
+         if (sr < 0) OUT(sr);
+-        long r = VR_SYS5(__NR_fchownat, AT_FDCWD, host1, a2, a3, AT_SYMLINK_NOFOLLOW);
++        long r = VR_SYS5(__NR_fchownat, AT_FDCWD, host1, a2, a3, at);
+         if ((r == -EPERM || r == -EACCES) && g_cfg.id_mode != VR_ID_NONE) {
+             struct vr_cred cr = vr_get_current_cred();
+             if (cr.euid == 0 || cr.caps_effective)
+@@ -1171,7 +1204,7 @@ static long dispatch_path_misc(int nr, long a0, long a1, long a2, long a3, long
+                 }
+             }
+         }
+-        OUT(VR_SYS4(__NR_utimensat, AT_FDCWD, host1, a2, AT_SYMLINK_NOFOLLOW));
++        OUT(VR_SYS4(__NR_utimensat, AT_FDCWD, host1, a2, vr_at_nofollow(host1, rmode)));
+     }
+ 
+     case __NR_truncate:
+@@ -1278,6 +1311,9 @@ static long dispatch_syscall(int nr, long a0, long a1, long a2, long a3, long a4
      case __NR_readlinkat:
          return handle_readlinkat((int)a0, (const char *)a1, (char *)a2, (size_t)a3);
  
@@ -1289,7 +1335,7 @@ index f37ca4a..e0447de 100644
      case __NR_faccessat2:
      case __NR_getcwd:
 diff --git a/src/vfs.c b/src/vfs.c
-index 6cfcf22..457d606 100644
+index 6cfcf22..f3ad0eb 100644
 --- a/src/vfs.c
 +++ b/src/vfs.c
 @@ -317,10 +317,11 @@ static int get_base_guest(int dirfd, char base_guest[VR_PATH_MAX], char scratch_
@@ -1306,7 +1352,28 @@ index 6cfcf22..457d606 100644
          return 0;
      if (interm_buf[0] != '\0') {
          vr_strlcpy(host_out, interm_buf, VR_PATH_MAX);
-@@ -426,7 +427,8 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
+@@ -352,6 +353,20 @@ static bool is_simple_clean_path(const char *s, size_t *len_out, size_t *last_sl
+     return true;
+ }
+ 
++/* What such a link shows is only a name, and for a pipe not even that ("pipe:[123]"). */
++bool vr_is_open_file_link(const char *path) {
++    if (vr_strncmp(path, "/proc/", 6) != 0)
++        return false;
++    const char *leaf = vr_strrchr(path, '/');
++    size_t dir = (size_t)(leaf - path);
++    return leaf[1] != '\0' && dir > 8 &&
++           (vr_strncmp(leaf - 3, "/fd", 3) == 0 || vr_strncmp(leaf - 3, "/ns", 3) == 0);
++}
++
++int vr_at_nofollow(const char *host_path, enum vr_resolve_mode mode) {
++    return mode == VR_RES_FOLLOW && vr_is_open_file_link(host_path) ? 0 : AT_SYMLINK_NOFOLLOW;
++}
++
+ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode,
+                       char out_host[VR_PATH_MAX], char out_guest[VR_PATH_MAX]) {
+     if (!guest_in)
+@@ -426,7 +441,8 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
                  if (rl > 0) {
                      link_target[rl] = '\0';
                      if (g_cfg.enable_l2s && vr_is_l2s_target(link_target)) {
@@ -1316,7 +1383,7 @@ index 6cfcf22..457d606 100644
                          if (out_guest)
                              memcpy(out_guest, guest_in, clean_len + 1);
                          RET(0);
-@@ -498,6 +500,19 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
+@@ -498,6 +514,19 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
              cur_glen += 1 + c_len;
          }
  
@@ -1336,7 +1403,43 @@ index 6cfcf22..457d606 100644
          if (g_cfg.enable_proc && vr_strncmp(cur_guest, "/proc/", 6) == 0) {
              if (vr_strcmp(cur_guest, "/proc/self") == 0) {
                  cur_glen = (size_t)vr_snprintf(cur_guest, VR_PATH_MAX, "/proc/%d", sys_getpid());
-@@ -625,7 +640,9 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
+@@ -536,19 +565,22 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
+                         if (out_guest) vr_strlcpy(out_guest, g_proc.guest_exe, VR_PATH_MAX);
+                         RET(0);
+                     }
+-                } else if (vr_strncmp(sub, "fd/", 3) == 0 && vr_strchr(sub + 3, '/') == NULL) {
+-                    if (is_last) {
+-                        vr_strlcpy(out_host, cur_guest, VR_PATH_MAX);
+-                        if (out_guest) vr_strlcpy(out_guest, cur_guest, VR_PATH_MAX);
+-                        RET(0);
+-                    }
+-                    ssize_t fl = sys_readlinkat(AT_FDCWD, cur_guest, aux_buf, VR_PATH_MAX - 1);
+-                    if (fl > 0) {
+-                        aux_buf[fl] = '\0';
+-                        vr_detranslate_path(aux_buf, cur_guest);
+-                        cur_glen = vr_strlen(cur_guest);
+-                        continue;
+-                    }
++                }
++            }
++            if (vr_is_open_file_link(cur_guest)) {
++                if (is_last) {
++                    vr_strlcpy(out_host, cur_guest, VR_PATH_MAX);
++                    if (out_guest) vr_strlcpy(out_guest, cur_guest, VR_PATH_MAX);
++                    RET(0);
++                }
++                ssize_t fl = sys_readlinkat(AT_FDCWD, cur_guest, aux_buf, VR_PATH_MAX - 1);
++                if (fl > 0) {
++                    aux_buf[fl] = '\0';
++                    if (aux_buf[0] != '/')
++                        RET(-ENOTDIR);
++                    vr_detranslate_path(aux_buf, cur_guest);
++                    cur_glen = vr_strlen(cur_guest);
++                    continue;
+                 }
+             }
+         }
+@@ -625,7 +657,9 @@ int vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode
          RET(-ENAMETOOLONG);
  
      if (final_l2s)

@@ -214,7 +214,12 @@ def world():
         nothing.write("x")
     with open("/dev/shm/mesa-test", "w") as shared:
         shared.write("x")
+    os.link("/dev/shm/mesa-test", "/dev/shm/mesa-other")  # semaphores are made like this
+    same(["/dev/shm/mesa-test", "/dev/shm/mesa-other"], "x", 2)
+    os.remove("/dev/shm/mesa-other")
+    same(["/dev/shm/mesa-test"], "x", 1)
     os.remove("/dev/shm/mesa-test")
+    assert not [name for name in os.listdir("/dev/shm") if "mesa" in name], os.listdir("/dev/shm")
     # What a shell command says, with a pipe behind its output and with a file.
     for command, answer in {
         "cat <(echo from a pipe)": "from a pipe",
@@ -223,6 +228,10 @@ def world():
         "cat <<< g; cat << END\nh\nEND": "g h",
         "diff <(echo same) <(echo same) && echo i": "i",
         "exec 7< /etc/hostname; readlink /dev/fd/7": "/etc/hostname",
+        "stat -Lc %F /dev/stdin /proc/self/fd/0 <<< x | sort -u | head -c 7": "regular",
+        "echo k | stat -Lc %F /dev/stdin; [ -p /dev/fd/0 ] < <(echo) && echo l": "fifo l",
+        "sleep 0.3 > >(cat) & p=$!; sleep 0.1; stat -Lc %F /proc/$p/fd/1": "fifo",
+        "touch t && exec 8<> t && touch -d @5 /dev/fd/8 && stat -c %Y t && rm t": "5",
         "cd /dev/fd && ls | grep -qx 0 && echo j": "j",
     }.items():
         said = subprocess.run(["bash", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
