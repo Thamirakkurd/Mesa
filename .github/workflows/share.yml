@@ -10,7 +10,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: old, gpu: swangle_indirect, order: terminal }
           - { v: new, gpu: swangle_indirect, order: terminal }
     name: ${{ matrix.v }}
     env: { V: "${{ matrix.v }}", ORDER: "${{ matrix.order }}" }
@@ -31,7 +30,7 @@ jobs:
           cores: 4
           disable-animations: false
           emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -camera-back none
-          script: SCRIPT=wake.py bash share.sh
+          script: SCRIPT=wake2.py bash share.sh
       - name: Hand over
         if: always()
         run: |
