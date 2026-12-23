@@ -173,7 +173,7 @@ public final class Main {
             driver = connectUiAutomation();
             driver.serve(port, token);
         } catch (Throwable t) {
-            System.err.println("mesa-driver fatal: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            t.printStackTrace(); System.err.println("mesa-driver fatal: " + t.getClass().getSimpleName() + ": " + t.getMessage());
             code = 1;
         } finally {
             if (driver != null) {

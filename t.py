@@ -5,7 +5,7 @@ sh("settings put global window_animation_scale 1"); sh("pm clear com.google.andr
 class Driver:
     def __init__(s,v,port):
         adb("push",f"{v}.zip","/data/local/tmp/"); adb("reverse",f"tcp:{port}",f"tcp:{port}")
-        srv=socket.socket(); srv.bind(("127.0.0.1",port)); srv.listen(8); srv.settimeout(40)
+        srv=socket.socket(); srv.bind(("127.0.0.1",port)); srv.listen(8); srv.settimeout(15)
         s.p=subprocess.Popen(["adb","shell",f"MESA_DRIVER_TOKEN=token CLASSPATH=/data/local/tmp/{v}.zip app_process /system/bin com.thamir.mesa.driver.Main {port}"])
         s.c={}
         while len(s.c)<4:
@@ -47,8 +47,11 @@ def contact(d,name,number,load):
     for p in busy: p.kill()
     sh("input keyevent 4"); sh("input keyevent 4"); time.sleep(1); sh("am force-stop com.google.android.contacts")
     sh("logcat -c")
+time.sleep(25); sh("input keyevent 82"); print(sh("id; getprop sys.user.0.ce_available; dumpsys accessibility | head -30"))
 for v,port in (("old",9100),("new",9200)):
-    d=Driver(v,port); print("=====",v)
+    for tries in range(4):
+        try: d=Driver(v,port+tries); break
+        except Exception as e: print("  no start",repr(e)); time.sleep(8); print("=====",v)
     for load in (0,0,4,8):
         print(" load",load)
         for name,num in (("Sara","07501234567"),("ڕێبوار","٠٧٥٠١٢٣٤٥٦٧")):
