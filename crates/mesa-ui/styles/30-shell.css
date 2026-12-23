@@ -288,6 +288,12 @@ button.head-title:active {
 .tabbar {
   position: relative;
   display: flex;
+  transition: opacity var(--quick);
+}
+
+/* Otherwise a strip of the open tab looks out between the text and the keyboard. */
+:root[data-ime="open"] .dock-bar:has(> :is(.composer, .keybar)) > .tabbar {
+  opacity: 0;
 }
 
 .tab {

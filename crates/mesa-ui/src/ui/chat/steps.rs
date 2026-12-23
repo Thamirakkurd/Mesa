@@ -1,158 +1,17 @@
 //! Step lines: one muted line per group of things the agent did.
 //!
-//! The pure helpers here name a tool call (`step_title`), pick its glyph
-//! (`step_icon`), summarise a group (`step_summary`) and phrase the live
-//! activity of a running turn (`live_activity`). `StepLine` renders one
-//! line; tapping it opens the Summary sheet for the message.
+//! `step_facts` says what one tool call was about. Here, a group is summarised
+//! (`step_summary`) and the live activity of a running turn is phrased
+//! (`live_activity`). `StepLine` renders one line; tapping it opens the Summary
+//! sheet for the message.
 
 use dioxus::prelude::*;
 use mesa_proto::ToolCallDelta;
-use serde_json::Value;
 
+use crate::ui::chat::step_facts::{sentence_case, Kind, Step};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::Nav;
 use crate::ui::shell::overlay::Overlay;
-
-/// Longest command text shown in a step title.
-const COMMAND_CHARS: usize = 40;
-
-/// mesa-pilot tool names, shown with the phone glyph.
-const PILOT_TOOLS: [&str; 14] = [
-    "tap",
-    "long_press",
-    "swipe",
-    "draw_path",
-    "run_actions",
-    "wait_for_stable",
-    "type_text",
-    "press_key",
-    "ui_snapshot",
-    "capture_burst",
-    "launch_app",
-    "wait_for_ui",
-    "install_apk",
-    "return_to_mesa",
-];
-
-/// A string argument from the call's JSON arguments, if present.
-fn arg_text(arguments: &str, keys: &[&str]) -> Option<String> {
-    let value = serde_json::from_str::<Value>(arguments).ok()?;
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
-}
-
-/// `read_file` → `Read file`: the fallback title for unknown tools.
-fn sentence_case(name: &str) -> String {
-    let spaced = name.replace(['_', '-'], " ");
-    let mut chars = spaced.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// First `max` characters of `text`, with an ellipsis when cut.
-fn clip(text: &str, max: usize) -> String {
-    let single_line = text.lines().next().unwrap_or("").trim();
-    if single_line.chars().count() > max {
-        let head: String = single_line.chars().take(max).collect();
-        format!("{head}…")
-    } else {
-        single_line.to_owned()
-    }
-}
-
-/// Unwrap a `call_mcp_tool` wrapper into its inner tool name/arguments.
-fn mcp_inner_call(call: &ToolCallDelta) -> Option<ToolCallDelta> {
-    if call.name != "call_mcp_tool" {
-        return None;
-    }
-    let value = serde_json::from_str::<Value>(&call.arguments).ok()?;
-    let name = value
-        .get("ToolName")
-        .or_else(|| value.get("tool_name"))
-        .and_then(Value::as_str)?
-        .trim();
-    if name.is_empty() {
-        return None;
-    }
-    let arguments = value
-        .get("Arguments")
-        .or_else(|| value.get("arguments"))
-        .map(|val| match val {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
-        })
-        .unwrap_or_else(|| call.arguments.clone());
-    Some(ToolCallDelta {
-        id: call.id.clone(),
-        name: name.to_owned(),
-        arguments,
-        result: call.result.clone(),
-        failed: call.failed,
-    })
-}
-
-/// Human title of one tool call. Never panics on malformed arguments.
-pub fn step_title(call: &ToolCallDelta) -> String {
-    if let Some(inner) = mcp_inner_call(call) {
-        return step_title(&inner);
-    }
-    let args = call.arguments.as_str();
-    let path = || arg_text(args, &["path", "file_path", "rel", "file", "TargetFile"]);
-    match call.name.as_str() {
-        "run_command" | "Bash" => match arg_text(args, &["command", "cmd", "CommandLine"]) {
-            Some(command) => format!("Ran {}", clip(&command, COMMAND_CHARS)),
-            None => "Ran a command".to_owned(),
-        },
-        "read_file" | "Read" | "view_file" => {
-            path().map_or_else(|| "Read a file".to_owned(), |p| format!("Read {p}"))
-        }
-        "list_dir" | "LS" => {
-            path().map_or_else(|| "Listed files".to_owned(), |p| format!("Listed {p}"))
-        }
-        "grep_search" | "Grep" => match arg_text(args, &["pattern", "query", "Query"]) {
-            Some(pattern) => format!("Searched for “{}”", clip(&pattern, COMMAND_CHARS)),
-            None => "Searched files".to_owned(),
-        },
-        "Glob" | "find_by_name" => match arg_text(args, &["pattern", "Pattern", "glob"]) {
-            Some(pattern) => format!("Found {}", clip(&pattern, COMMAND_CHARS)),
-            None => "Found files".to_owned(),
-        },
-        "write_file" | "Write" | "write_to_file" => {
-            path().map_or_else(|| "Wrote a file".to_owned(), |p| format!("Wrote {p}"))
-        }
-        "edit_file" | "Edit" | "replace_file_content" | "multi_replace_file_content" => {
-            path().map_or_else(|| "Edited a file".to_owned(), |p| format!("Edited {p}"))
-        }
-        "video_frames" => "Looked at video frames".to_owned(),
-        other => sentence_case(other),
-    }
-}
-
-/// Glyph that leads a step.
-pub fn step_icon(call: &ToolCallDelta) -> IconName {
-    if let Some(inner) = mcp_inner_call(call) {
-        return step_icon(&inner);
-    }
-    match call.name.as_str() {
-        "run_command" | "Bash" => IconName::Prompt,
-        "read_file" | "Read" | "view_file" => IconName::File,
-        "list_dir" | "LS" => IconName::Folder,
-        "grep_search" | "Grep" | "Glob" | "find_by_name" => IconName::Search,
-        "write_file"
-        | "Write"
-        | "write_to_file"
-        | "edit_file"
-        | "Edit"
-        | "replace_file_content"
-        | "multi_replace_file_content" => IconName::Edit,
-        "video_frames" => IconName::Image,
-        name if PILOT_TOOLS.contains(&name) => IconName::Phone,
-        _ => IconName::Code,
-    }
-}
 
 /// `1 command`, `3 commands`.
 fn counted(count: usize, noun: &str) -> String {
@@ -167,18 +26,12 @@ fn counted(count: usize, noun: &str) -> String {
 pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
     let (mut ran, mut read, mut edited, mut other) = (0, 0, 0, 0);
     for call in calls {
-        match call.name.as_str() {
-            "run_command" | "Bash" => ran += 1,
-            "read_file" | "Read" | "view_file" | "list_dir" | "LS" | "grep_search" | "Grep"
-            | "Glob" | "find_by_name" | "video_frames" => read += 1,
-            "write_file"
-            | "Write"
-            | "write_to_file"
-            | "edit_file"
-            | "Edit"
-            | "replace_file_content"
-            | "multi_replace_file_content" => edited += 1,
-            _ => other += 1,
+        match Step::of(call).kind {
+            Kind::Command => ran += 1,
+            Kind::Read | Kind::List | Kind::Search | Kind::Find | Kind::Frames => read += 1,
+            Kind::Write | Kind::Edit => edited += 1,
+            Kind::Plan => {}
+            Kind::Phone | Kind::Other => other += 1,
         }
     }
     let failed = calls.iter().filter(|call| call.failed).count();
@@ -213,7 +66,7 @@ pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
 /// else the latest tool call.
 pub fn live_activity(thinking: &str, calls: &[ToolCallDelta]) -> String {
     if let Some(running) = calls.iter().rev().find(|call| call.result.is_none()) {
-        return step_title(running);
+        return Step::of(running).title();
     }
     let harness_line = thinking
         .lines()
@@ -234,7 +87,7 @@ pub fn live_activity(thinking: &str, calls: &[ToolCallDelta]) -> String {
         })
         .next();
     harness_line
-        .or_else(|| calls.last().map(step_title))
+        .or_else(|| calls.last().map(|call| Step::of(call).title()))
         .unwrap_or_default()
 }
 
@@ -296,7 +149,7 @@ pub fn StepLine(
 mod tests {
     use mesa_proto::ToolCallDelta;
 
-    use super::{first_lines, live_activity, step_summary, step_title};
+    use super::{first_lines, live_activity, step_summary};
 
     fn call(name: &str, arguments: &str) -> ToolCallDelta {
         ToolCallDelta {
@@ -306,34 +159,6 @@ mod tests {
             result: Some("ok".to_owned()),
             failed: false,
         }
-    }
-
-    #[test]
-    fn titles_follow_the_tool_and_its_arguments() {
-        let run = call("run_command", r#"{"command":"cargo test --workspace"}"#);
-        assert_eq!(step_title(&run), "Ran cargo test --workspace");
-        let read = call("read_file", r#"{"path":"src/main.rs"}"#);
-        assert_eq!(step_title(&read), "Read src/main.rs");
-        let grep = call("grep_search", r#"{"pattern":"TODO"}"#);
-        assert_eq!(step_title(&grep), "Searched for “TODO”");
-        assert_eq!(step_title(&call("ui_snapshot", "{}")), "Ui snapshot");
-    }
-
-    #[test]
-    fn long_commands_are_clipped() {
-        let long = "x".repeat(80);
-        let run = call("run_command", &format!(r#"{{"command":"{long}"}}"#));
-        let title = step_title(&run);
-        assert!(title.ends_with('…'), "{title}");
-        assert_eq!(title.chars().count(), "Ran ".len() + 41);
-    }
-
-    #[test]
-    fn bad_arguments_never_panic() {
-        for args in ["", "not json", "[1,2]", r#"{"path":5}"#] {
-            assert_eq!(step_title(&call("read_file", args)), "Read a file");
-        }
-        assert_eq!(step_title(&call("run_command", "{")), "Ran a command");
     }
 
     #[test]
@@ -375,30 +200,11 @@ mod tests {
         running.result = None;
         assert_eq!(
             live_activity("▸ system_message\n▸ {\"raw\":1}\n", &[running]),
-            "Read src/lib.rs"
+            "Read lib.rs"
         );
         assert_eq!(
             live_activity("▸ error_message\n▸ {\"raw\":1}\n▸ system_message", &[]),
             ""
-        );
-    }
-
-    #[test]
-    fn harness_and_mcp_tool_titles_are_human_readable() {
-        assert_eq!(
-            step_title(&call("Edit", r#"{"file_path":"app.rs"}"#)),
-            "Edited app.rs"
-        );
-        assert_eq!(
-            step_title(&call("Bash", r#"{"command":"ls -la"}"#)),
-            "Ran ls -la"
-        );
-        assert_eq!(
-            step_title(&call(
-                "call_mcp_tool",
-                r#"{"ToolName":"tap","Arguments":{"x":1}}"#
-            )),
-            "Tap"
         );
     }
 

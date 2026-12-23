@@ -116,6 +116,104 @@ button.tl-step:active {
   overflow-wrap: anywhere;
 }
 
+.tl-body > :is(.tl-title, .tl-note) {
+  display: block;
+}
+
+.tl-note {
+  margin-top: 1px;
+  color: var(--soft);
+  font: var(--t-sub);
+  overflow-wrap: anywhere;
+}
+
+.tl-sum {
+  margin: 0 8px 14px;
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+/* The page of one step. */
+.step-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 6px 6px;
+}
+
+.step-head.failed .tl-node {
+  background: var(--bad-c);
+  color: var(--on-bad-c);
+}
+
+.step-title {
+  flex: 1;
+  min-width: 0;
+  font: 700 18px/1.3 var(--sans);
+  overflow-wrap: anywhere;
+}
+
+.step-words {
+  margin: 0 8px;
+  color: var(--soft);
+  font: var(--t-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.code-box.wraps {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.step-plan {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 8px;
+  border-radius: 20px;
+  background: var(--glass-in);
+  list-style: none;
+}
+
+.step-plan > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px;
+  border-radius: 14px;
+  font: 500 15px/1.4 var(--sans);
+}
+
+.step-plan > .later {
+  color: var(--soft);
+}
+
+.step-plan > .now {
+  background: var(--tc);
+  color: var(--on-tc);
+}
+
+.plan-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 2px currentcolor;
+}
+
+.done > .plan-mark {
+  background: var(--p);
+  color: var(--on-p);
+  box-shadow: none;
+}
+
+.now > .plan-mark {
+  box-shadow: inset 0 0 0 6px currentcolor;
+}
+
 .tl-prose {
   color: var(--soft);
   white-space: pre-wrap;

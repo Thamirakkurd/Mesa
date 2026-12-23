@@ -1,24 +1,20 @@
-//! The Summary sheet: a vertical timeline of everything the agent did in
-//! one reply. Tapping a tool step opens its request and response in place.
+//! The Summary sheet: a vertical timeline of everything the agent did in one reply.
+//! Tapping a step opens its page. The list stays where it was underneath.
 
 use dioxus::prelude::*;
 use mesa_proto::{MessageStatus, ToolCallDelta};
-use serde_json::Value;
 
+use crate::bridge;
 use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::message::live_view;
-use crate::ui::chat::steps::{first_lines, live_activity, step_icon, step_title, RESULT_LINES};
+use crate::ui::chat::step_facts::{Body, Fact, Kind, Progress, Step};
+use crate::ui::chat::steps::{first_lines, live_activity, step_summary, RESULT_LINES};
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::parts::PageHead;
 use crate::ui::kit::sheet::Sheet;
+use crate::ui::kit::stack::use_page_stack;
 use crate::ui::shell::nav::{use_back_layer, Nav};
 use crate::ui::shell::overlay::Overlay;
-
-/// Arguments pretty-printed when they parse as JSON, verbatim otherwise.
-fn pretty_args(arguments: &str) -> String {
-    serde_json::from_str::<Value>(arguments)
-        .and_then(|value| serde_json::to_string_pretty(&value))
-        .unwrap_or_else(|_| arguments.to_owned())
-}
 
 /// The reasoning text without CLI-harness `▸` activity lines.
 fn reasoning_text(raw: &str) -> String {
@@ -44,32 +40,92 @@ pub fn StepsSheet(
             .find(|view| view.msg.id == id)
             .cloned()
     });
-    let mut detail = use_signal(|| None::<String>);
-    // Android Back closes an open tool-call detail before the sheet.
-    let close_detail = use_callback(move |()| detail.set(None));
-    use_back_layer(detail().is_some(), close_detail);
-    let on_close = move |_| overlay.set(Overlay::None);
+    let mut open = use_signal(|| None::<String>);
+    // Android Back closes an open step before the sheet.
+    let to_list = use_callback(move |()| open.set(None));
+    use_back_layer(open().is_some(), to_list);
+    let layers = use_page_stack(
+        [Page::List]
+            .into_iter()
+            .chain(open().map(Page::Step))
+            .collect(),
+    );
     let Some(view) = found.map(|row| live_view(row, stream)) else {
         return rsx! {
-            Sheet { title: "Summary".to_owned(), on_close,
+            Sheet {
+                title: "Summary".to_owned(),
+                on_close: move |()| overlay.set(Overlay::None),
                 p { class: "empty-note", "Nothing to show." }
             }
         };
     };
-    let open_call = detail().and_then(|id| {
-        view.msg
-            .tool_trace
-            .iter()
-            .find(|call| call.id == id)
-            .cloned()
-    });
+    let calls = &view.msg.tool_trace;
+    let at = open().and_then(|id| calls.iter().position(|call| call.id == id));
+    let title = at.map_or_else(
+        || "Summary".to_owned(),
+        |at| format!("Step {} of {}", at + 1, calls.len()),
+    );
     rsx! {
-        Sheet { title: "Summary".to_owned(), on_close,
-            if let Some(call) = open_call {
-                CallDetail { call, detail }
-            } else {
-                Timeline { view, detail }
+        div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
+        section { class: "sheet", role: "dialog", aria_label: "{title}",
+            div { class: "sheet-grab", div { class: "sheet-grabber" } }
+            PageHead {
+                title: title.clone(),
+                back: at.is_some(),
+                confirm: false,
+                on_close: move |()| {
+                    if open.peek().is_some() {
+                        to_list.call(());
+                    } else {
+                        overlay.set(Overlay::None);
+                    }
+                },
+                on_dismiss: move |()| overlay.set(Overlay::None),
+                on_confirm: move |()| {},
             }
+            div { class: "sheet-stack",
+                for layer in layers {
+                    div {
+                        key: "{layer.page.key()}",
+                        class: "stack-page {layer.class}",
+                        aria_hidden: (!layer.active).to_string(),
+                        "inert": if !layer.active { "" },
+                        div {
+                            class: "sheet-body",
+                            id: if layer.page == Page::List { LIST_ID },
+                            match &layer.page {
+                                Page::List => rsx! {
+                                    Timeline { view: view.clone(), open }
+                                },
+                                Page::Step(id) => rsx! {
+                                    if let Some(call) = calls.iter().find(|call| call.id == *id) {
+                                        StepPage { call: call.clone() }
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The scroll area of the list.
+const LIST_ID: &str = "steps-list";
+
+#[derive(Clone, PartialEq)]
+enum Page {
+    List,
+    /// The id of a tool call.
+    Step(String),
+}
+
+impl Page {
+    fn key(&self) -> &str {
+        match self {
+            Self::List => "list",
+            Self::Step(id) => id,
         }
     }
 }
@@ -125,7 +181,7 @@ fn timeline_entries(view: &MessageView) -> Vec<TimelineEntry> {
 /// Interleaved thinking steps and tool calls in chronological order, then
 /// the live step when still streaming.
 #[component]
-fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
+fn Timeline(view: MessageView, mut open: Signal<Option<String>>) -> Element {
     let streaming = view.msg.status == MessageStatus::Streaming;
     let entries = timeline_entries(&view);
     let has_entries = !entries.is_empty();
@@ -135,8 +191,20 @@ fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
     } else {
         activity
     };
+    // While it works, the newest step is the one to see. It is at the end.
+    let count = entries.len();
+    let mut shown = use_signal(|| false);
+    use_effect(use_reactive!(|(count, streaming)| {
+        if streaming && count > 0 {
+            bridge::follow_end(LIST_ID, !*shown.peek());
+        }
+        shown.set(true);
+    }));
     rsx! {
         div { class: "timeline",
+            if !view.msg.tool_trace.is_empty() {
+                p { class: "tl-sum", "{step_summary(&view.msg.tool_trace, false)}" }
+            }
             for entry in entries {
                 match entry {
                     TimelineEntry::Thought { key, text } => rsx! {
@@ -151,6 +219,8 @@ fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
                     },
                     TimelineEntry::Tool(call) => {
                         let id = call.id.clone();
+                        let step = Step::of(&call);
+                        let note = step.note();
                         let class = if call.failed {
                             "tl-step tool failed"
                         } else {
@@ -161,10 +231,13 @@ fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
                                 key: "{call.id}",
                                 class: "{class}",
                                 r#type: "button",
-                                onclick: move |_| detail.set(Some(id.clone())),
-                                span { class: "tl-node", Icon { name: step_icon(&call), size: 16 } }
+                                onclick: move |_| open.set(Some(id.clone())),
+                                span { class: "tl-node", Icon { name: step.kind.icon(), size: 16 } }
                                 div { class: "tl-body",
-                                    span { class: "tl-title", "{step_title(&call)}" }
+                                    span { class: "tl-title", "{step.title()}" }
+                                    if !note.is_empty() {
+                                        span { class: "tl-note", "{note}" }
+                                    }
                                 }
                                 Icon { name: IconName::ChevronRight, size: 14 }
                             }
@@ -187,47 +260,71 @@ fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
     }
 }
 
-/// Request, description and response of one tool call.
+/// Everything about one tool call.
 #[component]
-fn CallDetail(call: ToolCallDelta, mut detail: Signal<Option<String>>) -> Element {
-    let request = pretty_args(&call.arguments);
-    let response = call
-        .result
-        .as_deref()
-        .map(|text| first_lines(text, RESULT_LINES));
+fn StepPage(call: ToolCallDelta) -> Element {
+    let step = Step::of(&call);
+    let result = step.result();
+    // The plan says it all.
+    let silent = step.kind == Kind::Plan && result == Some("");
     rsx! {
-        div { class: "call-detail",
-            button {
-                class: "back-link",
-                r#type: "button",
-                onclick: move |_| detail.set(None),
-                Icon { name: IconName::Back, size: 16 }
-                "All steps"
-            }
-            div { class: "section-label", "Request" }
-            pre { class: "code-box", "{request}" }
-            div { class: "section-label", "Description" }
-            p { class: "call-desc", "{step_title(&call)}" }
-            div { class: "section-label", "Response" }
-            if let Some(text) = response {
-                pre { class: if call.failed { "code-box failed" } else { "code-box" }, "{text}" }
-            } else {
-                p { class: "empty-note", "Running…" }
-            }
+        div { class: if call.failed { "step-head failed" } else { "step-head" },
+            span { class: "tl-node", Icon { name: step.kind.icon(), size: 18 } }
+            p { class: "step-title", "{step.title()}" }
+        }
+        for fact in step.facts() {
+            FactView { key: "{fact.label}", fact }
+        }
+        if !silent {
+            div { class: "section-label", if call.failed { "What went wrong" } else { "Result" } }
+        }
+        match result {
+            Some("") if silent => rsx! {},
+            None => rsx! { p { class: "step-words shimmer", "Still running…" } },
+            Some("") => rsx! { p { class: "step-words", "Done. The tool sent no text back." } },
+            Some(text) => rsx! {
+                pre { class: if call.failed { "code-box wraps failed" } else { "code-box wraps" },
+                    "{first_lines(text, RESULT_LINES)}"
+                }
+            },
+        }
+    }
+}
+
+#[component]
+fn FactView(fact: Fact) -> Element {
+    rsx! {
+        div { class: "section-label", "{fact.label}" }
+        match fact.body {
+            Body::Code(text) => rsx! { pre { class: "code-box wraps", "{first_lines(&text, RESULT_LINES)}" } },
+            Body::Words(text) => rsx! { p { class: "step-words", "{text}" } },
+            Body::Plan(entries) => rsx! {
+                ul { class: "step-plan",
+                    for (at, (progress, text)) in entries.into_iter().enumerate() {
+                        li {
+                            key: "{at}",
+                            class: match progress {
+                                Progress::Done => "done",
+                                Progress::Now => "now",
+                                Progress::Later => "later",
+                            },
+                            span { class: "plan-mark",
+                                if progress == Progress::Done {
+                                    Icon { name: IconName::Check, size: 14 }
+                                }
+                            }
+                            "{text}"
+                        }
+                    }
+                }
+            },
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pretty_args, reasoning_text};
-
-    #[test]
-    fn json_arguments_are_pretty_printed_and_text_is_kept() {
-        let pretty = pretty_args(r#"{"path":"a.rs"}"#);
-        assert!(pretty.contains("\n  \"path\": \"a.rs\""), "{pretty}");
-        assert_eq!(pretty_args("not json"), "not json");
-    }
+    use super::reasoning_text;
 
     #[test]
     fn reasoning_drops_harness_activity_lines() {

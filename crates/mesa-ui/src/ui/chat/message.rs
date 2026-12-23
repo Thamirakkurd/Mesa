@@ -15,7 +15,8 @@ use crate::bridge;
 use crate::chat::{Block, TailView};
 use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::copy::{open_source_select, CopyButton, CopySource, SelectTextButton};
-use crate::ui::chat::steps::{live_activity, step_icon, step_summary, StepLine};
+use crate::ui::chat::step_facts::Step;
+use crate::ui::chat::steps::{live_activity, step_summary, StepLine};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
@@ -116,6 +117,19 @@ fn is_long(text: &str) -> bool {
     lines.sum::<usize>() > FOLDED_LINES + 3
 }
 
+/// The text of a sent message with at most one empty line in a row. "Copy" still gives
+/// every one of them.
+fn without_gaps(text: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in text.trim().lines() {
+        let empty = |line: &str| line.trim().is_empty();
+        if !(empty(line) && lines.last().is_some_and(|last| empty(last))) {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
 /// The right-aligned soft bubble, with attachment names above it and the
 /// always-visible Copy message / Select text row below. A long text is folded.
 #[component]
@@ -130,7 +144,8 @@ fn UserBubble(
     let has_text = !view.msg.content.trim().is_empty();
     let press_source = source.clone();
     let mut open = use_signal(|| false);
-    let long = is_long(&view.msg.content);
+    let text = without_gaps(&view.msg.content);
+    let long = is_long(&text);
     let folded = long && !open();
     let row = format!("msg-{}", view.msg.id);
     rsx! {
@@ -163,7 +178,7 @@ fn UserBubble(
                 },
                 div {
                     class: if folded { "msg-user-text folded" } else { "msg-user-text" },
-                    "{view.msg.content}"
+                    "{text}"
                 }
                 if long {
                     button {
@@ -378,7 +393,7 @@ fn group_icon(calls: &[ToolCallDelta]) -> IconName {
         return IconName::Code;
     };
     if calls.iter().all(|call| call.name == first.name) {
-        step_icon(first)
+        Step::of(first).kind.icon()
     } else {
         IconName::Code
     }
@@ -641,6 +656,13 @@ mod tests {
 
     use super::{files_label, group_icon, show_continue_chip, visible_thinking_text};
     use crate::ui::kit::icons::IconName;
+
+    #[test]
+    fn a_sent_message_has_no_holes() {
+        let sent = "\nLook at this\n\n \n\nIn depth please\n\n";
+        assert_eq!(super::without_gaps(sent), "Look at this\n\nIn depth please");
+        assert_eq!(super::without_gaps("a\n  b\n\nc"), "a\n  b\n\nc");
+    }
 
     #[test]
     fn only_a_really_long_message_is_folded() {

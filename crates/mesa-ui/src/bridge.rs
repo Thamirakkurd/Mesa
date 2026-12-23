@@ -58,6 +58,8 @@ extern "C" {
     fn js_scroll_chat_to_bottom(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = showStart)]
     fn js_show_start(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = followEnd)]
+    fn js_follow_end(id: &str, always: bool);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = scrollToMessage)]
     fn js_scroll_to_message(id: &str) -> bool;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = termKey)]
@@ -287,6 +289,12 @@ pub fn scroll_to_message(element_id: &str) -> bool {
 /// After the next render, scroll up to the beginning of an element if that is out of sight.
 pub fn show_start(element_id: &str) {
     js_show_start(element_id);
+}
+
+/// After the next render, keep the end of a list in sight if it was in sight before.
+/// `always`: show it in any case, as when the list has just been opened.
+pub fn follow_end(element_id: &str, always: bool) {
+    js_follow_end(element_id, always);
 }
 
 /// Send one accessory-key sequence into the shell PTY.
