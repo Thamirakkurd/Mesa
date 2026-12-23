@@ -215,13 +215,13 @@ impl Translation {
             // Taken before the look, so that nothing that happens meanwhile is missed.
             let marks = pilot.hands().map(|hands| {
                 let changes = hands.changes();
-                (changes.mark(), changes.scrolls())
+                (changes.mark(), changes.moves())
             });
             self.page = match self.link.read(false).await {
                 Ok(page) => page,
                 Err(error) => return error,
             };
-            let Some((mark, mut scrolls)) = marks else {
+            let Some((mark, mut moves)) = marks else {
                 // The helper has only just started.
                 continue;
             };
@@ -241,7 +241,7 @@ impl Translation {
                 };
                 tokio::select! {
                     biased;
-                    _ = scrolls.changed() => {
+                    _ = moves.changed() => {
                         if !moving {
                             moving = true;
                             self.link.pilot.emit_host_request("lens_moving", "");
@@ -369,8 +369,9 @@ impl Translation {
                 _ => others.push(block.words),
             }
         }
+        let label = self.to.label();
         let shown = Shown {
-            to: self.to.name.split(" (").next().unwrap_or(self.to.name),
+            to: &label,
             from: &self.from,
             busy: self
                 .page

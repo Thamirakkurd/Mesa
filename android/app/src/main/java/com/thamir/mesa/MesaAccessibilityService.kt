@@ -60,17 +60,17 @@ class MesaAccessibilityService : AccessibilityService() {
     @Volatile
     private var noticePending = false
 
-    /** The last [ScreenState.scrolls] that was told. */
-    private var scrolled = 0L
+    /** The last [ScreenState.moves] that was told. */
+    private var moved = 0L
 
     /** Upper edge of the keyboard, as last told to the floating assistant. */
     private var keyboard = 0
     private val sendNotice = Runnable {
         noticePending = false
-        val scrolls = screen.scrolls()
-        if (scrolls != scrolled) {
-            scrolled = scrolls
-            MesaNative.nativePilotAction("a11y_scrolled\t$scrolls")
+        val moves = screen.moves()
+        if (moves != moved) {
+            moved = moves
+            MesaNative.nativePilotAction("a11y_moved\t$moves")
         }
         MesaNative.nativePilotAction("a11y_changed\t${screen.version()}")
         val edge = screen.keyboard()

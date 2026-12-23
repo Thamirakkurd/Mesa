@@ -98,9 +98,13 @@ impl Language {
         Self::by_id(if main == "ku" { "ckb" } else { main })
     }
 
-    /// Whether it is written from right to left.
-    pub fn is_rtl(&self) -> bool {
-        matches!(self.id, "ckb" | "kmr-Arab" | "ar" | "fa" | "he" | "ur")
+    /// What the user calls it: "Sorani Kurdish".
+    pub fn label(&self) -> String {
+        let words = self.said[0].split(' ').map(|word| {
+            let (first, rest) = word.split_at(1);
+            first.to_uppercase() + rest
+        });
+        words.collect::<Vec<_>>().join(" ")
     }
 
     /// The first language named in `text`, and the text without it.
@@ -301,7 +305,7 @@ mod tests {
         assert_eq!(id("ku_IQ"), Some("ckb"));
         assert_eq!(id("ckb-Arab-IQ"), Some("ckb"));
         assert_eq!(id("xx"), None);
-        assert!(Language::by_id("ckb").unwrap().is_rtl());
-        assert!(!Language::by_id("fr").unwrap().is_rtl());
+        assert_eq!(Language::by_id("ckb").unwrap().label(), "Sorani Kurdish");
+        assert_eq!(Language::by_id("fr").unwrap().label(), "French");
     }
 }

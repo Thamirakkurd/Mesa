@@ -100,6 +100,10 @@ internal class DockChips(private val ctx: Context, private val pressed: (Chip) -
         view.animate().alpha(1f).translationY(0f).setStartDelay(35L * min(number, 6)).setDuration(230L).start()
     }
 
+    /** Whether a finger at this point is on them. */
+    fun holds(x: Int, y: Int): Boolean = showing &&
+        x in params.x..params.x + params.width && y in params.y..params.y + params.height
+
     /** The pill has moved. */
     fun follow(pill: Rect?) {
         if (!showing || pill == null) return

@@ -59,8 +59,8 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         fun covers(place: Rect?)
         /** It was pulled up. [listen]: the user wants to speak. */
         fun openPanel(listen: Boolean)
-        /** A finger went down beside the glass. */
-        fun outside()
+        /** A finger went down beside the glass. Android tells where only for Mesa's own windows. */
+        fun outside(x: Int, y: Int)
         /** The panel is open now, or it is not any more. */
         fun opened(open: Boolean)
         fun touched()
@@ -288,7 +288,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             }
             if (beside) return true
             if (event.actionMasked != MotionEvent.ACTION_OUTSIDE) return super.dispatchTouchEvent(event)
-            host.outside()
+            host.outside(event.rawX.toInt(), event.rawY.toInt())
             if (open && stand == Stand.SEATED) host.makeSmall()
             return true
         }

@@ -40,13 +40,18 @@ final class ScreenText {
     private static final String LETTERS = "staticText";
 
     private final boolean letters;
+    private final int keyboard;
     final JSONArray blocks = new JSONArray();
     final JSONArray ahead = new JSONArray();
     private int aheadLength;
 
-    /** @param letters also tell the place of every letter, to select some of them */
-    ScreenText(boolean letters) {
+    /**
+     * @param letters also tell the place of every letter, to select some of them
+     * @param keyboard the upper edge of the open keyboard, or 0. It covers what is below.
+     */
+    ScreenText(boolean letters, int keyboard) {
         this.letters = letters;
+        this.keyboard = keyboard;
     }
 
     /** Read everything under {@code node}. Tells whether there was any text. */
@@ -178,7 +183,7 @@ final class ScreenText {
         }
         Rect view = new Rect();
         node.getBoundsInScreen(view);
-        if (view.isEmpty()) {
+        if (view.isEmpty() || (keyboard > 0 && view.bottom > keyboard)) {
             return false;
         }
         Rect words = new Rect(view);

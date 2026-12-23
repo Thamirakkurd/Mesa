@@ -57,7 +57,7 @@ impl Service {
                     self.changes.report(version);
                 }
             }
-            "a11y_scrolled" => self.changes.report_scroll(),
+            "a11y_moved" => self.changes.report_move(),
             "a11y_state" => {
                 self.enabled.store(body == "1", Ordering::Release);
                 self.changes.restart();

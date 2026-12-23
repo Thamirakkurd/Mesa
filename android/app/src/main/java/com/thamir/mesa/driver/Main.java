@@ -325,7 +325,7 @@ public final class Main {
     private void announce(Socket socket) throws Exception {
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         long sent = 0;
-        long scrolled = 0;
+        long moved = 0;
         int keyboard = 0;
         while (true) {
             long current = screen.waitForChange(sent, 10_000);
@@ -334,10 +334,10 @@ public final class Main {
                 keyboard = edge;
                 writeLine(out, "K " + edge);
             }
-            long scrolls = screen.scrolls();
-            if (scrolls != scrolled) {
-                scrolled = scrolls;
-                writeLine(out, "S " + scrolls);
+            long moves = screen.moves();
+            if (moves != moved) {
+                moved = moves;
+                writeLine(out, "M " + moves);
             }
             // Also written on a timeout, so a dead connection is noticed.
             writeLine(out, "V " + current);

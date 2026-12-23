@@ -69,7 +69,7 @@ public final class ScreenState {
     private final Source source;
     private final Object lock = new Object();
     private long version = 1L;
-    private long scrolls;
+    private long moves;
     private final Set<Integer> ownWindows = new HashSet<>();
     private volatile String lastPackage = "";
     private volatile String lastClass = "";
@@ -119,8 +119,9 @@ public final class ScreenState {
         }
         synchronized (lock) {
             version++;
-            if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-                scrolls++;
+            if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                    || event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                moves++;
             }
             lock.notifyAll();
         }
@@ -165,10 +166,13 @@ public final class ScreenState {
         }
     }
 
-    /** How often something was scrolled. What lies on top of the page is out of place then. */
-    public long scrolls() {
+    /**
+     * How often something was scrolled, or another page came. What lies on top of the page is
+     * out of place then.
+     */
+    public long moves() {
         synchronized (lock) {
-            return scrolls;
+            return moves;
         }
     }
 
@@ -337,7 +341,7 @@ public final class ScreenState {
     public String texts(int displayId, boolean letters) throws Exception {
         long seen = version();
         source.refresh();
-        ScreenText text = new ScreenText(letters);
+        ScreenText text = new ScreenText(letters, keyboard());
         Front top = new Front();
         Rect screen = lookAt(source.windows(displayId), (root, area, front, floating) -> {
             top.name(root.getPackageName(), front, floating);

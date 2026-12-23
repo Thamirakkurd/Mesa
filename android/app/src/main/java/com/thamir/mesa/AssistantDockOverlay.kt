@@ -625,7 +625,9 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     }
 
     /** Whoever touches the page wants to read or use it. */
-    override fun outside() {
+    override fun outside(x: Int, y: Int) {
+        // On the buttons beside it, or on the words to mark.
+        if (chips.holds(x, y) || marked >= 0) return
         lens.touched()
         if (freshUntil == 0L && offered.isEmpty() && !lensWide) return
         freshUntil = 0L

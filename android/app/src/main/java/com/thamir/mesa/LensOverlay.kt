@@ -121,6 +121,7 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
     private val clear = LensLayer(ctx, host)
     private var standing = false
     private var shown: List<LensPatch> = emptyList()
+    private var laidPlaces: List<Rect> = emptyList()
     private val free = Rect()
 
     /** The user looks at the original. */
@@ -194,9 +195,21 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
         } else {
             size.set(0, 0, ctx.resources.displayMetrics.widthPixels, ctx.resources.displayMetrics.heightPixels)
         }
+        // A page is told again with every new line of its translation. Laying text out is
+        // slow, so what is in its place already stays.
+        val same = places == laidPlaces
+        laidPlaces = places
+        val before = if (same) shown.associateBy { it.block.text to it.block.words } else emptyMap()
         return blocks.map { (block, words) ->
-            val others = places.filter { it !== block.words && it != block.words }
-            LensPatch(block, words, paint, ctx.letters(16f), others, size, ctx.dp(6f))
+            before[block.text to block.words]?.takeIf { it.words == words } ?: LensPatch(
+                block,
+                words,
+                paint,
+                ctx.letters(16f),
+                places.filter { it !== block.words && it != block.words },
+                size,
+                ctx.dp(6f),
+            )
         }
     }
 

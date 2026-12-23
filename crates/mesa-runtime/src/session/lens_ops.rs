@@ -624,40 +624,5 @@ impl super::Session {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn short_texts_go_to_the_small_model() {
-        let offered: Vec<String> = [
-            "gemini-4-neon",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash-lite",
-            "gemini-3.6-flash-lite-preview",
-            "gemini-3.8-flash",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        assert_eq!(
-            quick_model("gemini", &offered).as_deref(),
-            Some("gemini-3.5-flash-lite")
-        );
-        assert_eq!(
-            quick_model("anthropic", &catalog_models("anthropic")).as_deref(),
-            Some("claude-haiku-5-5")
-        );
-        assert_eq!(
-            quick_model("openai", &catalog_models("openai")).as_deref(),
-            Some("gpt-6-luna")
-        );
-        assert_eq!(quick_model("custom", &offered), None);
-        assert_eq!(quick_model("gemini", &[]), None);
-    }
-
-    #[test]
-    fn a_service_is_told_from_a_cli_and_the_phone() {
-        assert!(Choice::new("gemini", "x").is_api());
-        assert!(!Choice::new("cli-claude", "x").is_api());
-        assert!(!Choice::new("local-gguf", "x").is_api());
-    }
-}
+#[path = "lens_ops_tests.rs"]
+mod tests;
