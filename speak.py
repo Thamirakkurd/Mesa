@@ -29,7 +29,7 @@ def sherpa(name, model, threads, sid=0):
     t = sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(num_threads=threads, **model))); t.generate("Hello.", sid=sid); rows = []
     for i, text in enumerate(TEXTS):
         first = []; b = time.time(); a = t.generate(text, sid=sid, callback=lambda s, p: first.append(time.time() - b) or 1); d = time.time() - b
-        x = np.array(a.samples, "float32"); sf.write(f"out/{name.split()[0].lower()}_{i + 1}.wav", x, a.sample_rate); h = hear(x, a.sample_rate); rows.append((d, len(x) / a.sample_rate, wrong(text, h), len(words(text)), first[0] if first else d))
+        x = np.array(a.samples, "float32"); sf.write(f"out/{name.split()[0].strip(",").lower()}_{i + 1}.wav", x, a.sample_rate); h = hear(x, a.sample_rate); rows.append((d, len(x) / a.sample_rate, wrong(text, h), len(words(text)), first[0] if first else d))
     report(name, rows, "-")
 for th in (4, 2):
     P = "vits-piper-en_US-lessac-medium"; sherpa(f"Piper, {th} cores", dict(vits=sherpa_onnx.OfflineTtsVitsModelConfig(model=P + "/en_US-lessac-medium.onnx", tokens=P + "/tokens.txt", data_dir=P + "/espeak-ng-data")), th)
