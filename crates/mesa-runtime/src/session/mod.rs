@@ -589,6 +589,12 @@ pub(crate) enum AuxEvent {
         id: HarnessId,
         signed_in: bool,
     },
+    /// What a CLI says about itself: its version, and whether it is signed in if it was asked.
+    HarnessProbed {
+        id: HarnessId,
+        version: Option<String>,
+        signed_in: Option<bool>,
+    },
     /// Quietly discovered CLI models (`agy models`) to cache and publish.
     HarnessModelsDiscovered {
         id: HarnessId,

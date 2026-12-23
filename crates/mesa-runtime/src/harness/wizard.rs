@@ -49,6 +49,8 @@ pub struct WizardAdvancer {
     id: HarnessId,
     done: Vec<WizardStep>,
     nav_attempts: [u8; 6],
+    /// How many of them moved away from "Previous".
+    away_from_back: [u8; 6],
     hinted: Vec<WizardStep>,
     continue_fired: u8,
     last_continue_frame: u64,
@@ -60,6 +62,7 @@ impl WizardAdvancer {
             id,
             done: Vec::new(),
             nav_attempts: [0; 6],
+            away_from_back: [0; 6],
             hinted: Vec::new(),
             continue_fired: 0,
             last_continue_frame: 0,
@@ -69,7 +72,7 @@ impl WizardAdvancer {
     /// Decide the next reply for one (already repainted) frame.
     pub fn step(&mut self, frame: &str) -> Option<WizardAction> {
         let lower = frame.to_ascii_lowercase();
-        let Some((step, pos)) = detect_step(self.id, &lower) else {
+        let Some(step) = detect_step(self.id, &lower) else {
             return self.complete(&lower);
         };
         if step == WizardStep::Continue {
@@ -80,8 +83,7 @@ impl WizardAdvancer {
             // chat footer; check for a completion needle before bailing out.
             return self.complete(&lower);
         }
-        let from_line = line_at(&lower, pos);
-        let marked = marked_option(&lower, from_line);
+        let marked = marked_option(&lower, first_line_of(self.id, step, &lower));
         let highlight = marked.as_deref().map(trim_highlight);
         self.answer(step, highlight.as_deref(), marked.as_deref())
     }
@@ -89,7 +91,7 @@ impl WizardAdvancer {
     /// True when a prompt this session has not answered is on screen.
     pub fn prompt_visible(&self, frame: &str) -> bool {
         let lower = frame.to_ascii_lowercase();
-        detect_step(self.id, &lower).is_some_and(|(step, _)| !self.done.contains(&step))
+        detect_step(self.id, &lower).is_some_and(|step| !self.done.contains(&step))
     }
 
     /// Route a freshly detected step to its per-step reply rule.
@@ -169,13 +171,16 @@ impl WizardAdvancer {
         if self.nav_attempts[index] >= 6 {
             return self.hint_once(step, DONE_HINT);
         }
-        // `> Previous` loops backwards: move away from it, never confirm it.
-        let keys = if BACK_PREFIXES.iter().any(|prefix| text.starts_with(prefix)) {
-            [RIGHT, TAB, DOWN]
+        // `> Previous` loops backwards: move away from it, never confirm it. "Done" mostly
+        // stands right of it.
+        let bytes = if BACK_PREFIXES.iter().any(|prefix| text.starts_with(prefix)) {
+            let nth = self.away_from_back[index];
+            self.away_from_back[index] += 1;
+            [RIGHT, TAB, DOWN][nth as usize % 3]
         } else {
-            [DOWN, TAB, RIGHT]
+            let nth = self.nav_attempts[index] - self.away_from_back[index];
+            [DOWN, TAB, RIGHT][nth as usize % 3]
         };
-        let bytes = keys[self.nav_attempts[index] as usize % keys.len()];
         self.nav_attempts[index] += 1;
         Some(WizardAction::Send {
             bytes,
@@ -284,14 +289,14 @@ fn needles_for(id: HarnessId) -> Needles {
 
 fn complete_needles(id: HarnessId) -> &'static [&'static str] {
     match id {
-        HarnessId::Agy => &["type your message", "gemini-"],
+        HarnessId::Agy => &["type your message", "gemini-", "? for shortcuts"],
         HarnessId::Claude => &["? for shortcuts"],
         HarnessId::Deepseek => &[],
     }
 }
 
 /// The most recently printed prompt wins when several are in one frame.
-fn detect_step(id: HarnessId, lower: &str) -> Option<(WizardStep, usize)> {
+fn detect_step(id: HarnessId, lower: &str) -> Option<WizardStep> {
     let mut best: Option<(WizardStep, usize)> = None;
     for (step, needles) in needles_for(id) {
         for needle in *needles {
@@ -302,7 +307,16 @@ fn detect_step(id: HarnessId, lower: &str) -> Option<(WizardStep, usize)> {
             }
         }
     }
-    best
+    best.map(|(step, _)| step)
+}
+
+/// Where the prompt of `step` begins. Its words can come again below its options, as in a
+/// list of links.
+fn first_line_of(id: HarnessId, step: WizardStep, lower: &str) -> usize {
+    let needles = needles_for(id).iter().filter(|(one, _)| *one == step);
+    let places = needles.flat_map(|(_, needles)| *needles);
+    let first = places.filter_map(|needle| lower.find(needle)).min();
+    first.map_or(0, |pos| line_at(lower, pos))
 }
 
 fn index_of(step: WizardStep) -> usize {
@@ -418,6 +432,36 @@ mod tests {
 
         // 9. The chat prompt replaces the wizard.
         let chat = "> Type your message or @path/to/file\n gemini-3-pro";
+        assert_eq!(advancer.step(chat), Some(WizardAction::Complete));
+    }
+
+    /// The words "Terms of Service" stand once more below the options.
+    #[test]
+    fn agy_1_6_3_terms_with_links_below() {
+        let mut advancer = WizardAdvancer::new(HarnessId::Agy);
+        let screen = |choice: &str, buttons: &str| {
+            format!(
+                "Terms of Service & Data Use\n\nAI coding agents are known to have risks.\n\
+                 --------------------\n\n {choice} Yes, I agree to help improve Antigravity CLI by\n\
+                 \x20     allowing Google to collect data, subject to the Google Antigravity CLI\n\
+                 \x20     Terms of Service and Google Privacy Policy.\n\n      Links:\n\
+                 \x20     - Terms of Service: https://antigravity.google/terms\n\
+                 \x20     - Privacy Policy: https://policies.google.com/privacy\n\n\
+                 {buttons}\n\n  ↑/↓ Navigate · enter Toggle"
+            )
+        };
+        let first = screen("> [ ]", "    [Previous]      [Done]");
+        assert_key(advancer.step(&first), DOWN);
+        let back = screen("  [ ]", "  > [Previous]      [Done]");
+        assert_key(advancer.step(&back), RIGHT);
+        let done = screen("  [ ]", "    [Previous]    > [Done]");
+        assert_key(advancer.step(&done), ENTER);
+        assert!(!advancer.prompt_visible(&done));
+
+        let trust = "Accessing workspace:\n/root\nDo you trust the contents of this project?\n\
+                     > Yes, I trust this folder\n  No, exit";
+        assert_key(advancer.step(trust), ENTER);
+        let chat = "Antigravity CLI 1.6.3\n\n> \n? for shortcuts      Gemini Neon · high";
         assert_eq!(advancer.step(chat), Some(WizardAction::Complete));
     }
 

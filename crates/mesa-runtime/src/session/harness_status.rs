@@ -5,13 +5,23 @@
 //! with one deterministic precedence. An installed harness is never hidden from
 //! the model picker: without a positive signal it is merely `Unverified`.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use mesa_proto::{DaemonBody, HarnessId, HarnessState};
 
 use super::harness_ops::{harness_bin, harness_installed_at};
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
-use crate::harness;
+use crate::harness::{self, LoginCommand};
 use crate::ubuntu::{ubuntu_ready, ubuntu_rootfs_dir};
+
+/// Where the version of a CLI is kept between two starts of Mesa.
+fn version_file(data_dir: &Path, id: HarnessId) -> PathBuf {
+    data_dir
+        .join("harness")
+        .join(format!("{}.version", id.as_str()))
+}
 
 /// Resolve the visible auth state from the available signals.
 ///
@@ -52,35 +62,64 @@ impl Session {
             if id == HarnessId::Deepseek {
                 self.apply_deepseek_credentials();
             }
+            // The version from the last look, until somebody looks again.
+            let kept = fs::read_to_string(version_file(self.shared.data_dir(), id));
+            self.harness_info_mut(id).version = kept.unwrap_or_default().trim().to_owned();
             self.refresh_harness(id, None);
         }
     }
 
-    /// Refresh one row; probe the wrapped `--version` command and, when disk
-    /// state is inconclusive (or a turn just failed auth), the CLI status cmd.
-    pub(super) async fn refresh_harness_async(&mut self, id: HarnessId) {
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let rootfs = ubuntu_rootfs_dir(&data_dir);
-        let mut status = None;
-        if self.harness_installed(id) {
-            if let Some(launcher) = self.shared.launcher() {
-                if let Some(version) = harness::probe_version(&launcher, harness_bin(id)).await {
-                    self.harness_info_mut(id).version = version;
-                }
+    /// Look at one CLI again. What the disk says shows at once. The CLI itself is asked for its
+    /// version, and for its sign-in when the disk does not prove one, beside the chats.
+    pub(super) fn look_at_harness(&mut self, id: HarnessId) {
+        // The user can sign in elsewhere, as in the terminal, while a sign-in is open here.
+        self.harness_input(id, LoginCommand::Check);
+        self.refresh_harness(id, None);
+        let launcher = self
+            .shared
+            .launcher()
+            .filter(|_| self.harness_installed(id));
+        let Some(launcher) = launcher else {
+            return;
+        };
+        let data_dir = self.shared.data_dir();
+        let on_disk = harness::is_signed_in(id, &ubuntu_rootfs_dir(data_dir), data_dir);
+        let ask = !on_disk || self.harness_auth_failed.contains(&id);
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let version = harness::probe_version(&launcher, harness_bin(id)).await;
+            let signed_in = match ask {
+                true => harness::probe_auth_status(&launcher, id).await,
+                false => None,
+            };
+            let _ = tx.send(AuxEvent::HarnessProbed {
+                id,
+                version,
+                signed_in,
+            });
+        });
+    }
+
+    fn on_harness_probed(
+        &mut self,
+        id: HarnessId,
+        version: Option<String>,
+        signed_in: Option<bool>,
+    ) {
+        if let Some(version) = version {
+            let path = version_file(self.shared.data_dir(), id);
+            let folder = path.parent().unwrap_or(&path);
+            let kept = fs::create_dir_all(folder).and_then(|()| fs::write(&path, &version));
+            if let Err(err) = kept {
+                log::warn!("the version of a CLI could not be kept: {err}");
             }
-            let on_disk = harness::is_signed_in(id, &rootfs, &data_dir);
-            let auth_failed = self.harness_auth_failed.contains(&id);
-            if !on_disk || auth_failed {
-                if let Some(launcher) = self.shared.launcher() {
-                    status = harness::probe_auth_status(&launcher, id).await;
-                    if status == Some(true) {
-                        harness::mark_verified(&data_dir, id);
-                        self.harness_auth_failed.remove(&id);
-                    }
-                }
-            }
+            self.harness_info_mut(id).version = version;
         }
-        self.refresh_harness(id, status);
+        if signed_in == Some(true) {
+            harness::mark_verified(self.shared.data_dir(), id);
+            self.harness_auth_failed.remove(&id);
+        }
+        self.refresh_harness(id, signed_in);
     }
 
     /// Apply the resolved auth state to one installed harness row. Busy rows
@@ -166,6 +205,14 @@ impl Session {
                 info.message = "Open the sign-in page, then paste the confirmation code".to_owned();
                 self.emit_harnesses().await;
             }
+            AuxEvent::HarnessProbed {
+                id,
+                version,
+                signed_in,
+            } => {
+                self.on_harness_probed(id, version, signed_in);
+                self.emit_harnesses().await;
+            }
             AuxEvent::HarnessLog(log) => {
                 self.emit(DaemonBody::HarnessLog(log)).await;
             }
@@ -175,7 +222,7 @@ impl Session {
                     self.harness_info_mut(id).installed = true;
                     self.harness_info_mut(id).update_available = false;
                     // Post-install/update: fresh `--version`, then models.
-                    self.refresh_harness_async(id).await;
+                    self.look_at_harness(id);
                     self.spawn_harness_model_discovery(id);
                 } else {
                     let info = self.harness_info_mut(id);

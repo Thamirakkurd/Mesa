@@ -102,7 +102,7 @@ impl Session {
                 if id == HarnessId::Deepseek {
                     self.apply_deepseek_credentials();
                 }
-                self.refresh_harness_async(id).await;
+                self.look_at_harness(id);
                 // A manual refresh also re-reads the CLI's own model table.
                 self.spawn_harness_model_discovery(id);
                 // Non-blocking registry check behind the Update badge.
@@ -113,14 +113,16 @@ impl Session {
             HarnessOp::Update => self.update_harness(id),
             HarnessOp::SetDeepseekKey { key, base_url } => {
                 if id == HarnessId::Deepseek {
-                    self.set_deepseek_key(key, base_url).await;
+                    self.set_deepseek_key(&key, &base_url);
                 }
             }
             HarnessOp::StartLogin => self.start_harness_login(id),
             HarnessOp::OpenLoginUrl => self.open_harness_url(id).await,
             HarnessOp::SubmitCode { code } => {
                 self.harness_input(id, LoginCommand::SubmitCode(code));
-                self.harness_info_mut(id).awaiting_code = false;
+                let info = self.harness_info_mut(id);
+                info.awaiting_code = false;
+                info.message = "Checking the code…".to_owned();
             }
             HarnessOp::SendKey(key) => self.harness_input(id, LoginCommand::SendKey(key)),
             HarnessOp::CancelLogin => self.cancel_harness_login(id),
@@ -222,7 +224,7 @@ impl Session {
     /// vault via the JNI bridge, mirror it into the guest's mode-0600
     /// `.credentials.yaml`, then republish the row. Values are never logged;
     /// an empty key clears both the vault slots and the guest file.
-    async fn set_deepseek_key(&mut self, key: String, base_url: String) {
+    fn set_deepseek_key(&mut self, key: &str, base_url: &str) {
         let key = key.trim().to_owned();
         let base_url = base_url.trim().to_owned();
         self.shared.set_provider_key(DEEPSEEK_API_KEY_SLOT, &key);
@@ -258,7 +260,7 @@ impl Session {
                 Err(err) => log::error!("DeepSeek credentials write failed: {err}"),
             }
         }
-        self.refresh_harness_async(HarnessId::Deepseek).await;
+        self.look_at_harness(HarnessId::Deepseek);
         if !key.is_empty() && !self.harness_info_mut(HarnessId::Deepseek).installed {
             self.harness_info_mut(HarnessId::Deepseek).message =
                 "Key saved · install the DeepSeek CLI".to_owned();
@@ -335,7 +337,7 @@ impl Session {
         }
     }
 
-    fn harness_input(&self, id: HarnessId, command: LoginCommand) {
+    pub(super) fn harness_input(&self, id: HarnessId, command: LoginCommand) {
         if let Some(cmd) = self.harness_logins.get(&id) {
             let _ = cmd.send(command);
         }

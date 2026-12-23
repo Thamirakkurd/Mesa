@@ -9,6 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use mesa_proto::{HarnessId, DEEPSEEK_DEFAULT_BASE_URL};
 
@@ -212,6 +213,15 @@ pub fn is_signed_in(id: HarnessId, rootfs: &Path, data_dir: &Path) -> bool {
     id == HarnessId::Claude
         && claude_state_has_account(rootfs)
         && !signed_out_tombstone(data_dir, id).exists()
+}
+
+/// When the credentials of a CLI were written last.
+pub fn credentials_written(id: HarnessId, rootfs: &Path) -> Option<SystemTime> {
+    let written = |path: PathBuf| fs::metadata(path).and_then(|about| about.modified()).ok();
+    credential_files(id, rootfs)
+        .into_iter()
+        .filter_map(written)
+        .max()
 }
 
 /// Delete on-disk credentials, clear markers and write a tombstone. Net
