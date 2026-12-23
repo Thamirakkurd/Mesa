@@ -18,6 +18,17 @@ pub const LESSONS: [&str; 3] = [
 ];
 /// How alike the sentences of one lesson are at least.
 const LESSON_LIKENESS: f32 = 0.35;
+/// How alike a voice is to the owner's at least. Nine of ten short commands of the owner
+/// reach it.
+const ALIKE: f32 = 0.25;
+/// The same while others are talking, too. It is then more likely one of them.
+const ALIKE_AMONG_OTHERS: f32 = 0.32;
+/// For so long after a stranger has spoken, others count as talking.
+const OTHERS_TALK: Duration = Duration::from_secs(30);
+/// Somebody whose voice is less like the owner's is a stranger for sure, if there is
+/// enough of it.
+const UNLIKE: f32 = 0.2;
+const UNLIKE_MS: usize = 700;
 /// A lesson with less of a voice says too little.
 const LESSON_MS: usize = 1200;
 /// After so much speech, a stranger is certain, and what follows gets a fresh start.
@@ -27,16 +38,6 @@ const BLIND_MS: usize = 1800;
 /// A word such as "yes" is too short to tell who said it. It counts when the owner has
 /// spoken not long ago.
 const RECENT: Duration = Duration::from_secs(10);
-
-/// How alike two descriptions of one person are at least. The more was heard, the more
-/// certain it is.
-fn enough(ms: usize) -> f32 {
-    match ms {
-        0..1300 => 0.28,
-        1300..2300 => 0.32,
-        _ => 0.36,
-    }
-}
 
 /// One voice, as a direction.
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +128,14 @@ impl Ears {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = listen;
     }
 
+    /// Whether only one person gives commands.
+    pub fn is_one(&self) -> bool {
+        matches!(
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            Listen::Only(_)
+        )
+    }
+
     pub fn get(&self) -> Listen {
         self.0
             .lock()
@@ -144,6 +153,7 @@ pub struct Gate {
     /// Words that wait until it is clear who says them.
     held: Option<String>,
     owner_spoke: Option<Instant>,
+    stranger_spoke: Option<Instant>,
 }
 
 /// What to do after a new sample.
@@ -170,14 +180,30 @@ impl Gate {
             Listen::Everyone => Some(true),
             Listen::Lesson => Some(false),
             Listen::Only(owner) => {
-                sample.map(|sample| owner.likeness(&sample.voice) >= enough(sample.ms))
+                let lately = |spoke: Instant| spoke.elapsed() < OTHERS_TALK;
+                let enough = match self.stranger_spoke.is_some_and(lately) {
+                    true => ALIKE_AMONG_OTHERS,
+                    false => ALIKE,
+                };
+                sample.map(|sample| owner.likeness(&sample.voice) >= enough)
             }
+        }
+    }
+
+    /// Remember that others are talking, if this was surely one of them.
+    fn meet(&mut self, sample: &Sample) {
+        let Listen::Only(owner) = self.ears.get() else {
+            return;
+        };
+        if sample.ms >= UNLIKE_MS && owner.likeness(&sample.voice) < UNLIKE {
+            self.stranger_spoke = Some(Instant::now());
         }
     }
 
     /// The engine has described the voice of the utterance that is being heard.
     pub fn sample(&mut self, sample: Sample) -> Verdict {
         let certain = sample.ms >= CERTAIN_MS;
+        self.meet(&sample);
         self.sample = Some(sample);
         let only = matches!(self.ears.get(), Listen::Only(_));
         match self.is_owner() {
@@ -226,9 +252,8 @@ pub const LISTENING: &str = "Listening… Read it now.";
 #[derive(Default)]
 pub struct Lessons {
     learned: Vec<Voice>,
-    /// Mesa opened the microphone, or even started the assistant, only for this.
+    /// Mesa opened the microphone only for this.
     pub opened_mic: bool,
-    pub started_run: bool,
     /// What the user should know: "Listening…".
     pub note: String,
 }
@@ -343,6 +368,37 @@ mod tests {
         assert_eq!(gate.sample(sentence(3, 0.1, 2500)), Verdict::Stranger);
         assert!(!gate.finish(2500).0);
         assert!(!gate.finish(400).0, "a stranger opens no door");
+    }
+
+    #[test]
+    fn it_looks_more_closely_while_others_talk() {
+        let dir = folder();
+        let ears = Ears::default();
+        let owner = taught(dir.path());
+        // Mostly somebody else, with a little of the owner.
+        let unsure = || {
+            let (mine, other) = (sentence(1, 0.1, 900).voice, sentence(3, 0.1, 900).voice);
+            let row = mine.0.iter().zip(&other.0).map(|(a, b)| 0.2 * a + b);
+            let voice = Voice::new(row.collect()).expect("a voice");
+            Sample { ms: 900, voice }
+        };
+        let alike = owner.likeness(&unsure().voice);
+        assert!((ALIKE..ALIKE_AMONG_OTHERS).contains(&alike), "{alike}");
+        ears.set(Listen::Only(owner));
+        let mut gate = Gate::new(ears);
+        gate.sample(unsure());
+        assert!(gate.finish(900).0, "nobody else has spoken");
+        // Too short to be sure that it was a stranger.
+        gate.sample(sentence(3, 0.1, 400));
+        assert!(!gate.finish(400).0);
+        gate.sample(unsure());
+        assert!(gate.finish(900).0);
+        gate.sample(sentence(3, 0.1, 1000));
+        assert!(!gate.finish(1000).0);
+        gate.sample(unsure());
+        assert!(!gate.finish(900).0, "it may be the stranger");
+        gate.sample(sentence(1, 0.2, 900));
+        assert!(gate.finish(900).0, "that is the owner for sure");
     }
 
     #[test]

@@ -96,7 +96,7 @@ impl Session {
         let tx = self.aux_tx.clone();
         let jobs = self.shared.guest_jobs();
         tokio::spawn(async move {
-            let _guard = jobs.lock().await;
+            let _guard = jobs.lock_for_install().await;
             let _ = tokio::task::spawn_blocking(move || {
                 let result = run_guest_script(&program, &args, &envp, TOOLCHAIN_SCRIPT);
                 let (ok, text) = match result {

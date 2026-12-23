@@ -677,6 +677,8 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
             }
         }
         DaemonBody::LocalLlmStatus(status) => stores.app.write().apply_local_llm(status),
+        DaemonBody::ResourceStatus(status) => stores.app.write().resources = status,
+        DaemonBody::StorageReport(report) => stores.app.write().storage = report,
         DaemonBody::SearchResults {
             query,
             hits,

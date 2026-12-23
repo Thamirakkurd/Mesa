@@ -72,4 +72,5 @@ fn normalize_voice_engine_defaults_to_speech() {
     assert_eq!(normalize_voice_engine("bogus"), "speech");
     assert_eq!(normalize_voice_engine("whisper"), "whisper");
     assert_eq!(normalize_voice_engine(" Whisper "), "whisper");
+    assert_eq!(normalize_voice_engine("Phone"), "phone");
 }

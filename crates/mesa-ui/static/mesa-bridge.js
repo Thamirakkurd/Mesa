@@ -802,6 +802,15 @@
     return true;
   }
 
+  function showStart(id) {
+    window.requestAnimationFrame(function () {
+      var el = document.getElementById(id);
+      if (!el || el.getBoundingClientRect().top >= 0) return;
+      for (var key in state.pinned) state.pinned[key] = false;
+      el.scrollIntoView({ block: 'start' });
+    });
+  }
+
   var repinScheduled = false;
 
   function repinChat() {
@@ -1046,6 +1055,7 @@
     chatAfterRender: chatAfterRender,
     scrollChatToBottom: scrollChatToBottom,
     scrollToMessage: scrollToMessage,
+    showStart: showStart,
     copyText: copyText,
     focusSelectable: focusSelectable,
     selectAllIn: selectAllIn,

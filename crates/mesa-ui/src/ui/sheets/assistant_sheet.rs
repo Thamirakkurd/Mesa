@@ -14,6 +14,7 @@ use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName, VOICE_SHAPE};
 use crate::ui::kit::parts::{Group, PageHead, Row, RowEnd, Segmented, SwitchRow};
 use crate::ui::kit::stack::use_page_stack;
+use crate::ui::menu::voice_input::{voice_input_summary, VoiceInput};
 use crate::ui::shell::nav::{use_back_layer, Nav};
 use crate::ui::shell::overlay::Overlay;
 
@@ -49,6 +50,7 @@ enum Page {
     Model,
     Provider,
     Preferences,
+    Hearing,
     Capture,
     History,
     Workflows,
@@ -63,6 +65,7 @@ impl Page {
             Self::Model => "Planner model",
             Self::Provider => "Choose model",
             Self::Preferences => "Voice & safety",
+            Self::Hearing => "Voice input",
             Self::Capture => "Screen capture",
             Self::History => "Recent activity",
             Self::Workflows => "Workflows",
@@ -73,6 +76,7 @@ impl Page {
     fn parent(self) -> Self {
         match self {
             Self::Provider => Self::Model,
+            Self::Hearing => Self::Preferences,
             Self::Workflow => Self::Workflows,
             _ => Self::Home,
         }
@@ -81,7 +85,9 @@ impl Page {
     fn path(self) -> Vec<Self> {
         match self {
             Self::Home => vec![Self::Home],
-            Self::Provider | Self::Workflow => vec![Self::Home, self.parent(), self],
+            Self::Provider | Self::Workflow | Self::Hearing => {
+                vec![Self::Home, self.parent(), self]
+            }
             _ => vec![Self::Home, self],
         }
     }
@@ -199,7 +205,8 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                                             done: home_page,
                                         }
                                     },
-                                    Page::Preferences => rsx! { Preferences { app } },
+                                    Page::Preferences => rsx! { Preferences { app, page } },
+                                    Page::Hearing => rsx! { VoiceInput { app } },
                                     Page::Engine | Page::Capture => rsx! {
                                         Choices { app, current: layer.page, back }
                                     },
@@ -366,7 +373,7 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                     div { class: "assistant-hearing", role: "status",
                         strong { "{state.speech_note}" }
                         if state.npu_paused {
-                            p { "NPU paused. See Voice & safety for details." }
+                            p { "NPU paused. See Voice input for details." }
                         }
                         if !state.draft_speech.is_empty() {
                             p { "{state.draft_speech}" }
@@ -511,180 +518,6 @@ fn VoiceSwitch(app: Signal<AppModel>) -> Element {
     }
 }
 
-#[component]
-fn EnglishSpeech(app: Signal<AppModel>) -> Element {
-    let model = app.read();
-    let state = &model.assistant;
-    let cpu = state.speech_installed;
-    let npu = state.speech_npu;
-    let testing = state.speech_testing;
-    let locked = state.voice_on || state.speech_busy || testing;
-    rsx! {
-        section { class: "assistant-hearing",
-            strong { "Live English transcription" }
-            if cpu {
-                p { "Speak naturally. Say “wait”, “continue”, “faster” or “stop”. Begin a correction with “actually”." }
-            } else {
-                p { "Nemotron English runs on your phone. See words while you speak and interrupt tasks by voice. Without it, Planner uses Whisper." }
-            }
-            if !state.speech_note.is_empty() {
-                span { role: "status", "{state.speech_note}" }
-            }
-            if cpu && npu {
-                if !testing && !state.speech_report.is_empty() {
-                    div { role: "status",
-                        for line in state.speech_report.lines() {
-                            p { "{line}" }
-                        }
-                    }
-                }
-                if state.npu_paused && !testing {
-                    p { "Voice uses the CPU, because it was faster or the NPU failed. Run Test NPU to try again." }
-                }
-                if state.status.running {
-                    p { "Stop the Assistant to test speech." }
-                } else {
-                    p { "Compare startup and recognition times offline. No microphone or commands. Lower times are faster." }
-                    button {
-                        class: "btn primary",
-                        disabled: state.voice_on || state.speech_busy,
-                        onclick: move |_| bridge::send_body(ClientBody::TestAssistantNpu { cancel: testing }),
-                        if testing { "Cancel test" } else { "Test NPU" }
-                    }
-                }
-            }
-            if state.voice_on {
-                p { "Mute the microphone to manage downloads." }
-            }
-            if !npu {
-                button {
-                    class: "btn",
-                    disabled: locked,
-                    onclick: move |_| bridge::send_body(ClientBody::AssistantSpeechPack { npu: false, remove: cpu }),
-                    if cpu { "Remove English speech" } else { "Download English · 464 MB" }
-                }
-            }
-            if cpu {
-                p { "Optional Qualcomm acceleration. Mesa uses the CPU if the NPU cannot start." }
-                if npu && !state.speech_newest {
-                    p { "There is a faster version. It hands over words twice as often and is just as accurate. Your current one stays until you delete it." }
-                    button {
-                        class: "btn primary",
-                        disabled: locked,
-                        onclick: move |_| bridge::send_body(ClientBody::AssistantSpeechPack { npu: true, remove: false }),
-                        "Get the faster version · 422 MB"
-                    }
-                }
-                if npu && state.speech_newest && state.speech_older {
-                    p { "You use the faster version now." }
-                    button {
-                        class: "btn",
-                        disabled: locked,
-                        onclick: move |_| bridge::send_body(ClientBody::RemoveOlderSpeech),
-                        "Delete the older version · 473 MB"
-                    }
-                }
-                button {
-                    class: "btn",
-                    disabled: locked,
-                    onclick: move |_| bridge::send_body(ClientBody::AssistantSpeechPack { npu: true, remove: npu }),
-                    if npu { "Remove NPU acceleration" } else { "Download NPU pack · 473 MB" }
-                }
-            }
-        }
-    }
-}
-
-/// The sentence to read aloud now, while Mesa learns a voice.
-#[component]
-fn VoiceLesson(app: Signal<AppModel>) -> Element {
-    let model = app.read();
-    let state = &model.assistant;
-    rsx! {
-        section { class: "assistant-hearing",
-            strong { "Read this aloud · {state.lesson} of {state.lessons}" }
-            p { class: "assistant-lesson", "“{state.lesson_sentence}”" }
-            span { role: "status", "{state.lesson_note}" }
-            if !state.draft_speech.is_empty() {
-                p { class: "assistant-caption", "I hear: {state.draft_speech}" }
-            }
-            button {
-                r#type: "button",
-                class: "btn",
-                onclick: move |_| bridge::send_body(ClientBody::TeachVoice { cancel: true }),
-                "Cancel"
-            }
-        }
-    }
-}
-
-/// Listening to nobody but the owner, once Mesa knows how that sounds.
-#[component]
-fn OnlyMyVoice(app: Signal<AppModel>) -> Element {
-    let model = app.read();
-    let state = &model.assistant;
-    let locked = state.speech_busy || state.speech_testing || state.saving;
-    let teach = move |()| bridge::send_body(ClientBody::TeachVoice { cancel: false });
-    // What Mesa downloads for it, or why that failed, stands where it was asked for.
-    let about = |usual: &str| match state.lesson_note.as_str() {
-        "" => usual.to_owned(),
-        note => note.to_owned(),
-    };
-    rsx! {
-        if state.voice_known {
-            SwitchRow {
-                label: "Only my voice".to_owned(),
-                sub: "Other people, TV and music are ignored. “Stop” works for everyone.".to_owned(),
-                on: state.settings.only_my_voice,
-                on_toggle: move |_| {
-                    update_settings(app, |s| s.only_my_voice = !s.only_my_voice);
-                },
-            }
-            ActionRow {
-                label: "My voice",
-                sub: about("Learned on this phone, and stays on it."),
-                action: "Teach again",
-                disabled: locked,
-                on_tap: teach,
-            }
-        } else {
-            ActionRow {
-                label: "Only my voice",
-                sub: about("Ignore everyone else. Mesa has to learn your voice first."),
-                action: "Teach",
-                disabled: locked,
-                on_tap: teach,
-            }
-        }
-    }
-}
-
-/// A row with a small button at its end.
-#[component]
-fn ActionRow(
-    label: &'static str,
-    sub: String,
-    action: &'static str,
-    disabled: bool,
-    on_tap: EventHandler<()>,
-) -> Element {
-    rsx! {
-        div { class: "kit-row static",
-            div { class: "kit-row-text",
-                span { class: "kit-row-label", "{label}" }
-                span { class: "kit-row-sub", "{sub}" }
-            }
-            button {
-                r#type: "button",
-                class: "btn ghost",
-                disabled,
-                onclick: move |_| on_tap.call(()),
-                "{action}"
-            }
-        }
-    }
-}
-
 /// How Mesa may touch the screen, and the way to change it.
 #[component]
 fn PhoneControl(app: Signal<AppModel>) -> Element {
@@ -716,7 +549,7 @@ fn PhoneControl(app: Signal<AppModel>) -> Element {
 }
 
 #[component]
-fn Preferences(app: Signal<AppModel>) -> Element {
+fn Preferences(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let model = app.read();
     let state = &model.assistant;
     let settings = &state.settings;
@@ -724,14 +557,14 @@ fn Preferences(app: Signal<AppModel>) -> Element {
     // The live voices of a provider bring their own ears.
     let hears = settings.backend == AssistantBackendKind::Planner;
     rsx! {
-        if state.lesson > 0 {
-            VoiceLesson { app }
-        } else if hears {
-            EnglishSpeech { app }
-        }
         Group {
-            if hears && state.speech_installed && state.lesson == 0 {
-                OnlyMyVoice { app }
+            if hears {
+                Row {
+                    label: "Voice input".to_owned(),
+                    sub: voice_input_summary(&model),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| page.set(Page::Hearing),
+                }
             }
             PhoneControl { app }
             VoiceSwitch { app }
@@ -1128,7 +961,7 @@ fn Transcript(mut app: Signal<AppModel>, compact: bool, home_page: EventHandler<
 }
 
 /// Only the daemon sets consent and decides which settings can change mid-run.
-fn update_settings(mut app: Signal<AppModel>, edit: impl FnOnce(&mut AssistantSettings)) {
+pub fn update_settings(mut app: Signal<AppModel>, edit: impl FnOnce(&mut AssistantSettings)) {
     let mut model = app.write();
     let state = &mut model.assistant;
     if state.saving {

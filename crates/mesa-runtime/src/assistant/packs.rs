@@ -8,6 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::Sender;
 
 use super::AssistantWorkerEvent;
+use crate::resources::storage::check_room;
 
 const ROOT: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 const CPU: &str =
@@ -19,10 +20,11 @@ const LIBS: &str = "asr-models-qnn/qnn-libs-2.40.0.251030.tar.bz2";
 const CPU_HASH: &str = "840c48deed02d4a5975716e7b12dc0a8b1ba620776c6366f7e5677d8907edd73";
 const QNN_HASH: &str = "2741bde1618acaaae6de58896ab6aace94cd57d741e8558982de87d2640d054f";
 const LIBS_HASH: &str = "1078c0833b1e948518ff433e081eda511475c7fd9a82c7798a862f59b95a7ce5";
-/// Tells voices apart (NVIDIA TitaNet, CC BY 4.0). Of five such models, it was wrong least
-/// often in our test: with 1.5 s of speech in 0.3 %, and with a noise behind it in 2.3 %.
-const SPEAKER: &str = "speaker-recongition-models/nemo_en_titanet_small.onnx";
-const SPEAKER_HASH: &str = "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e";
+/// Tells voices apart (CAM++ from 3D-Speaker, Apache 2.0). Of ten such models, it was right
+/// most often about short commands with other people talking behind them.
+const SPEAKER: &str =
+    "speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx";
+const SPEAKER_HASH: &str = "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b";
 
 const NPU_NEW: &str = "nemotron-560-htp";
 const NPU_OLD: &str = "nemotron-1120-htp-v2";
@@ -71,7 +73,18 @@ pub async fn remove_older_npu(data: &Path) {
 
 /// Where the speech engine looks for what it needs to tell voices apart.
 pub fn speaker_directory(data: &Path) -> PathBuf {
+    data.join("assistant-speech").join("voice")
+}
+
+/// Where the model before that is. It described voices in its own way, so what it has
+/// learned about the owner's is of no use to this one.
+fn older_speaker(data: &Path) -> PathBuf {
     data.join("assistant-speech").join("speaker")
+}
+
+/// Whether Mesa knew its owner's voice before it had this model.
+pub fn knew_the_owner(data: &Path) -> bool {
+    older_speaker(data).join("owner").is_file()
 }
 
 pub fn speaker_installed(data: &Path) -> bool {
@@ -88,7 +101,9 @@ pub async fn install_speaker(
     // Only a complete, checked file ever gets this name.
     tokio::fs::rename(part, dir.join("model.onnx"))
         .await
-        .map_err(io_error)
+        .map_err(io_error)?;
+    let _ = tokio::fs::remove_dir_all(older_speaker(&data)).await;
+    Ok(())
 }
 
 /// How often in a row the NPU may fail before voice stays on the CPU.
@@ -161,6 +176,13 @@ async fn fetch(
     }
     response = response.error_for_status().map_err(io_error)?;
     let total = offset + response.content_length().unwrap_or_default();
+    // An archive and what comes out of it are there at the same time.
+    let unpacked = if source.ends_with(".tar.bz2") {
+        total * 3 / 2
+    } else {
+        0
+    };
+    check_room(dir.parent().unwrap_or(dir), total - offset + unpacked)?;
     let mut file = tokio::fs::OpenOptions::new()
         .create(true)
         .write(true)

@@ -49,6 +49,7 @@ pub struct Shared {
     /// Active Assistant run id (0 when idle). Lets JNI media callbacks reject
     /// stale PCM/frames immediately without queuing onto the control channel.
     assistant_run_id: AtomicU64,
+    dictation_id: AtomicU64,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
@@ -94,6 +95,7 @@ impl Shared {
             local_llm: Arc::new(crate::local_llm::LocalLlmService::new()),
             whisper_server: Arc::new(crate::voice_server::WhisperServerService::new()),
             assistant_run_id: AtomicU64::new(0),
+            dictation_id: AtomicU64::new(0),
             stats: Stats::default(),
             transport,
         }
@@ -107,6 +109,19 @@ impl Shared {
     /// The active Assistant run id, or 0 when idle.
     pub fn active_assistant_run_id(&self) -> u64 {
         self.assistant_run_id.load(Ordering::SeqCst)
+    }
+
+    /// The microphone is open for the chat box or a lesson (0 when it is not).
+    pub fn set_dictation_id(&self, id: u64) {
+        self.dictation_id.store(id, Ordering::SeqCst);
+    }
+
+    /// Whom the microphone belongs to now, or 0.
+    pub fn microphone_owner(&self) -> u64 {
+        match self.dictation_id.load(Ordering::SeqCst) {
+            0 => self.active_assistant_run_id(),
+            id => id,
+        }
     }
 
     /// App-private root that holds the SQLite file, workspace and rootfs.

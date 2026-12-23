@@ -89,7 +89,7 @@ impl Session {
         let Some(engine) = self.local_llm_ensure(file) else {
             return;
         };
-        if maybe && !local_llm::fits_beside_other_apps(&engine.request.path) {
+        if maybe && !crate::resources::memory::fits_beside_other_apps(&engine.request.path) {
             return;
         }
         self.prepare_engine(engine);
@@ -317,16 +317,22 @@ impl Session {
         } else {
             chosen
         };
-        if !local_llm::should_idle_stop(service.last_used_ms(), now_ms(), idle_minutes) {
+        let last_used = service.last_used_ms();
+        let needed = self.needs_the_models_memory(last_used);
+        if !needed && !local_llm::should_idle_stop(last_used, now_ms(), idle_minutes) {
             return;
         }
+        let message = match needed {
+            true => "Stopped, because the phone is running out of memory",
+            false => "Stopped after idle timeout",
+        };
         self.local_llm_stopping = true;
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
             service.stop().await;
             let _ = tx.send(AuxEvent::LocalLlmUpdated {
                 progress: 100,
-                message: "Stopped after idle timeout".to_owned(),
+                message: message.to_owned(),
             });
         });
     }
@@ -414,7 +420,7 @@ impl Session {
     }
 
     /// Stop the worker in the background and republish the status.
-    fn stop_local_llm(&mut self) {
+    pub(super) fn stop_local_llm(&mut self) {
         if let Some(test) = &self.local_speed_test {
             test.cancel();
         }

@@ -10,6 +10,7 @@ use std::time::Duration;
 use reqwest::{redirect, Client, RequestBuilder};
 use tokio::io::AsyncWriteExt;
 
+use crate::resources::storage::check_room;
 use crate::ubuntu::verify_sha256;
 
 use super::release::{parse_release, parse_release_list_for, ReleaseInfo};
@@ -219,6 +220,8 @@ where
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
     let total = response.content_length().unwrap_or(0);
+    // The app is installed next to the file, and the old one is still there.
+    check_room(dest.parent().unwrap_or(dest), total * 3)?;
     if total > MAX_APK_BYTES {
         return Err("APK exceeds the 200 MiB limit".to_owned());
     }

@@ -13,11 +13,12 @@ use mesa_proto::{
     GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo,
     HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, MessageStatus,
     MessageUsage, Notice, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus,
-    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress,
-    SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
-    SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
-    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ThinkingStep, ToolCallDelta,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
+    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport,
+    RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary,
+    ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
+    TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart, TableSynthesis,
+    ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary, TurnDiff, UpdateStatus,
+    UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -305,6 +306,9 @@ pub struct AppModel {
     /// Local GGUF worker status mirrored from the snapshot and
     /// live `LocalLlmStatus` frames.
     pub local_llm: LocalLlmStatus,
+    /// What is free, and what Mesa has in memory. Only fresh while a page asks for it.
+    pub resources: ResourceStatus,
+    pub storage: StorageReport,
     /// Checkpoint summaries of the current session, keyed by message id.
     pub checkpoints: Vec<TurnCheckpointSummary>,
     /// Last loaded unified diff for the diff sheet.

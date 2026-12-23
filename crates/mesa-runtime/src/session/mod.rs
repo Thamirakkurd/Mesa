@@ -12,6 +12,7 @@ mod attach_ops;
 mod backup_ops;
 mod checkpoint_ops;
 mod ci_ops;
+mod dictation;
 mod files_ops;
 mod frame_stats;
 mod gen_ops;
@@ -32,6 +33,7 @@ mod permission_ops;
 mod pilot_ops;
 mod project_ops;
 mod queue_ops;
+mod resource_ops;
 mod selftest;
 mod shell_ops;
 mod skill_ops;
@@ -47,10 +49,10 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    AppearanceMode, CiRun, DevToolInfo, GitHubDeviceFlow, GitHubRepo, GitResult, HarnessId,
-    HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, QueuedItemSummary, QuotaSettings,
-    RootfsProgress, SectionedRunSummary, SectionedSettings, ShizukuStatus, ThinkingLevel,
-    TurnCheckpointSummary, UpdateStatus, SHELL_STREAM_ID,
+    AppearanceMode, CiRun, DaemonBody, DevToolInfo, GitHubDeviceFlow, GitHubRepo, GitResult,
+    HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, QueuedItemSummary,
+    QuotaSettings, RootfsProgress, SectionedRunSummary, SectionedSettings, ShizukuStatus,
+    StorageReport, ThinkingLevel, TurnCheckpointSummary, UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -269,6 +271,7 @@ pub struct Session {
     local_llm_settings: crate::local_llm::LocalLlmSettings,
     /// Guards overlapping idle-stop tasks for the local server.
     local_llm_stopping: bool,
+    resources: resource_ops::Resources,
     local_download_progress: u8,
     /// Stops the running speed test, if there is one.
     local_speed_test: Option<CancellationToken>,
@@ -332,6 +335,10 @@ struct VoiceState {
     listening: bool,
     /// Host WAV being recorded for the Whisper path, if any.
     recording: Option<std::path::PathBuf>,
+    /// The microphone is open for the speech model on this phone.
+    dictation: Option<dictation::Dictation>,
+    /// The speech model for this phone is being downloaded, to be used when it is there.
+    choose_phone: bool,
 }
 
 impl Default for VoiceState {
@@ -351,6 +358,8 @@ impl Default for VoiceState {
             tts_installed_voices: Vec::new(),
             listening: false,
             recording: None,
+            dictation: None,
+            choose_phone: false,
         }
     }
 }
@@ -517,6 +526,9 @@ impl PilotSessionState {
 
 /// Results from background tasks that must be applied on the actor thread.
 pub(crate) enum AuxEvent {
+    /// Tell the pages something that a background task has found out.
+    Show(Box<DaemonBody>),
+    StorageCounted(StorageReport),
     ModelsRefreshed {
         provider_id: String,
         result: Result<Vec<String>, String>,
@@ -621,6 +633,11 @@ pub(crate) enum AuxEvent {
     },
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
+    /// Nothing more was said into the chat box for a while.
+    DictationQuiet {
+        id: u64,
+        news: u64,
+    },
     /// A background local-LLM task finished: republish the status (frame +
     /// snapshot so picker gating stays current), with this message if any.
     LocalLlmUpdated {
@@ -867,6 +884,7 @@ impl Session {
             voice: VoiceState::default(),
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
+            resources: resource_ops::Resources::default(),
             local_download_progress: 0,
             local_speed_test: None,
             local_prepare: None,
@@ -1033,7 +1051,9 @@ impl Session {
                         None => std::future::pending().await,
                     }
                 } => {
-                    if run_id == self.assistant.active_run_id() && run_id != 0 {
+                    if self.is_dictation(run_id) {
+                        self.hear_dictation(pcm);
+                    } else if run_id == self.assistant.active_run_id() && run_id != 0 {
                         self.on_assistant_audio(pcm).await;
                     }
                 },
