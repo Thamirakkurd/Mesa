@@ -1,0 +1,111 @@
+/* How the parts of a Compose app stand. The elements are written by `compose/write.rs`. */
+html, body { margin: 0; height: 100%; overflow: hidden; -webkit-text-size-adjust: none; }
+body { font: 400 14px/normal sans-serif; -webkit-user-select: none; user-select: none; }
+#main { height: 100%; }
+.u { position: relative; box-sizing: border-box; max-width: 100%; min-width: 0; }
+/* A touch goes through everything that does nothing with it. */
+.u { pointer-events: none; }
+.root, .tap, .solid, .down, .across, .pages, .f, .slider, [data-pull], [data-on-contextmenu] { pointer-events: auto; }
+.root { width: 100%; height: 100%; overflow: hidden; }
+/* On top of each other. */
+.b, .w { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.b > *, .w > * { grid-area: 1 / 1; }
+/* What lies over all of it knows no padding. */
+.b > .line, .w > .line, .b > .draw, .w > .draw, .b > .waves, .w > .waves { grid-area: auto; }
+.b { place-items: start; }
+.w { place-items: stretch; }
+.c, .r { display: flex; }
+.c { flex-direction: column; align-items: flex-start; }
+.r { flex-direction: row; align-items: flex-start; }
+.c > *, .r > * { flex: none; }
+.r > .u + .u { margin-inline-start: var(--over, 0); }
+.g { display: grid; align-items: start; grid-auto-rows: max-content; }
+.g > * { min-width: 0; }
+.across > *, .down > * { flex-shrink: 0; }
+.down, .across, .pages { scrollbar-width: none; overscroll-behavior: contain; }
+.down::-webkit-scrollbar, .across::-webkit-scrollbar, .pages::-webkit-scrollbar { display: none; }
+.across.r, .r.across > * { max-width: none; }
+.across > * { max-width: none; }
+.t { display: block; white-space: pre-wrap; overflow-wrap: break-word; }
+.t[style*="line-clamp"] { -webkit-box-orient: vertical; overflow: hidden; }
+.p { display: block; background: center / contain no-repeat; min-width: 0; min-height: 0; }
+.p.none { background: linear-gradient(160deg, hsl(var(--hue) 45% 62%), hsl(calc(var(--hue) + 40) 45% 34%)); }
+svg.p { overflow: hidden; }
+.w > svg.p, .w > .p { width: 100%; height: 100%; }
+.tint [fill]:not([fill='none']), .tint :not([fill]) { fill: var(--tint); }
+.tint [stroke]:not([stroke='none']) { stroke: var(--tint); }
+.mask { width: 100%; height: 100%; -webkit-mask: center / contain no-repeat; }
+.i { display: grid; place-items: center; font-style: normal; font-weight: 400; line-height: 1; }
+.i.mf { font-family: mf; }
+.i.mo { font-family: mo; }
+.i.mr { font-family: mr; }
+.draw { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.line { position: absolute; inset: 0; box-sizing: border-box; pointer-events: none; }
+.line.many { -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.mark { display: none; }
+.stand { padding: 12px; font-size: 12px; opacity: .6; }
+
+/* Fields for words. */
+.f { display: block; width: 100%; border: 0; padding: 0; margin: 0; background: none; outline: 0; font: inherit;
+  color: inherit; resize: none; -webkit-user-select: text; user-select: text; }
+textarea.f { field-sizing: content; }
+
+/* Pages to swipe. */
+.pages { display: flex; overflow: auto hidden; scroll-snap-type: x mandatory; }
+.pages.down { flex-direction: column; overflow: hidden auto; scroll-snap-type: y mandatory; }
+.page { flex: 0 0 100%; scroll-snap-align: center; scroll-snap-stop: always; height: 100%; }
+
+/* What a touch does. */
+.tap { cursor: pointer; }
+.wave { position: absolute; border-radius: 50%; pointer-events: none; background: currentColor; opacity: .14;
+  transform: scale(0); animation: wave .5s ease-out forwards; }
+@keyframes wave { to { transform: scale(1); opacity: 0; } }
+.waves { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+
+/* Movement. */
+.moves { transition: all .28s cubic-bezier(.2, 0, 0, 1); }
+.new { animation: come .24s ease-out; }
+@keyframes come { from { opacity: 0; } }
+
+/* Above the page. */
+.above { position: fixed; inset: 0; z-index: 100; display: grid; }
+.above > .on { grid-area: 1 / 1; pointer-events: none; }
+.above > .on > * { pointer-events: auto; }
+.veil { grid-area: 1 / 1; background: rgb(0 0 0 / .32); animation: come .2s; }
+.menu > .veil, .popup > .veil { background: none; }
+.dialog > .on { place-items: center; padding: 24px; animation: come .2s; }
+.sheet > .on { align-items: end; justify-items: center; animation: rise .3s cubic-bezier(.05, .7, .1, 1); }
+.sheet > .on > * { max-height: 90%; }
+@keyframes rise { from { transform: translateY(60%); opacity: 0; } }
+.drawer > .on { justify-items: start; padding-right: 56px; animation: slide .3s cubic-bezier(.05, .7, .1, 1); }
+@keyframes slide { from { transform: translateX(-60%); opacity: 0; } }
+.menu > .on, .popup > .on { position: absolute; max-height: 90%; overflow: visible; animation: come .12s; }
+.toast { position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%); z-index: 200; max-width: 84%;
+  padding: 12px 18px; border-radius: 24px; font: 14px/20px sans-serif; background: #323232; color: #fff;
+  animation: come .2s; }
+
+/* Small parts of Material. */
+.switch { width: 52px; height: 32px; border-radius: 16px; box-sizing: border-box; border: 2px solid var(--line);
+  transition: background .2s; }
+.switch i { display: block; width: 16px; height: 16px; margin: 6px; border-radius: 50%; background: var(--thumb);
+  transition: .2s; }
+.switch.on i { width: 24px; height: 24px; margin: 2px 2px 2px 22px; }
+.check, .radio { width: 18px; height: 18px; margin: 3px; box-sizing: border-box; border: 2px solid; border-radius: 2px; }
+.radio { width: 20px; height: 20px; border-radius: 50%; margin: 2px; display: grid; place-items: center; }
+.radio.on::after { content: ''; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.check.on { background: currentColor; }
+.check.on::after { content: ''; display: block; width: 4px; height: 9px; margin: 0 0 0 4px; border: solid var(--mark);
+  border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.bar { height: 100%; border-radius: 2px; overflow: hidden; }
+.bar::after { content: ''; display: block; height: 100%; width: var(--part); border-radius: 2px;
+  background: var(--color); transition: width .25s; }
+.bar.runs::after { animation: runs 1.4s ease-in-out infinite; }
+@keyframes runs { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+.ring { width: 100%; height: 100%; transform: rotate(-90deg); }
+.ring.runs { animation: turns 1.2s linear infinite; }
+@keyframes turns { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+.slider { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; margin: 0; background: none; outline: 0; }
+.slider::-webkit-slider-runnable-track { height: 16px; border-radius: 8px;
+  background: linear-gradient(90deg, var(--color) var(--part), var(--rest) var(--part)); }
+.slider::-webkit-slider-thumb { -webkit-appearance: none; width: 4px; height: 44px; margin-top: -14px; border-radius: 2px;
+  background: var(--thumb); box-shadow: 0 0 0 6px var(--back, transparent); }

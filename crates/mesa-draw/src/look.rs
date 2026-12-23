@@ -91,10 +91,12 @@ pub fn as_data(file: &Path) -> Option<String> {
     if fs::metadata(file).ok()?.len() > MOST_BYTES {
         return None;
     }
-    Some(format!(
-        "data:{kind};base64,{}",
-        base64(&fs::read(file).ok()?)
-    ))
+    Some(data_of(kind, &fs::read(file).ok()?))
+}
+
+/// Bytes as a `data:` address.
+pub fn data_of(kind: &str, bytes: &[u8]) -> String {
+    format!("data:{kind};base64,{}", base64(bytes))
 }
 
 fn base64(bytes: &[u8]) -> String {
