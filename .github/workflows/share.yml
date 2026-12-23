@@ -30,7 +30,7 @@ jobs:
           cores: 4
           disable-animations: false
           emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -camera-back none
-          script: SCRIPT=wake2.py bash share.sh
+          script: SCRIPT=chat.py bash share.sh
       - name: Hand over
         if: always()
         run: |
