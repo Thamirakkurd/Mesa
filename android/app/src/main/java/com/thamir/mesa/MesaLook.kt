@@ -54,7 +54,7 @@ object MesaLook {
 
     private var hue = FIRST_HUE
     private var colourful = 1f
-    private var mode = "dark"
+    private var mode = "light"
     private var scene = WALLPAPER
 
     /** Panels may blur what is behind them. */
@@ -101,7 +101,7 @@ object MesaLook {
             val saved = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             hue = saved.getFloat("hue", FIRST_HUE)
             colourful = saved.getFloat("colourful", 1f)
-            mode = saved.getString("mode", null) ?: "dark"
+            mode = saved.getString("mode", null) ?: "light"
             scene = saved.getString("scene", null) ?: WALLPAPER
             blur = saved.getBoolean("blur", true)
             still = saved.getBoolean("still", false)

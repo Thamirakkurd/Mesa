@@ -113,6 +113,16 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         main.post { window.makeWay(x, y) }
     }
 
+    /** The upper edge of the keyboard on the screen, or 0 while there is none. */
+    fun setKeyboard(top: String) {
+        val edge = top.toIntOrNull() ?: 0
+        main.post {
+            if (window.keyboard == edge) return@post
+            window.keyboard = edge
+            window.refit()
+        }
+    }
+
     /** The engine's `assistant_status`. */
     fun updateStatus(status: Status) {
         main.post {

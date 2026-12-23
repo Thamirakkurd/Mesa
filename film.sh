@@ -18,7 +18,7 @@ film() { # name seconds extras...
   adb logcat -d -s DOCK AndroidRuntime AssistantDock MesaLook > out/$n.log
   adb shell dumpsys gfxinfo com.thamir.mesa > out/$n.gfx
 }
-[ -f only_touch ] || film dark 48 --es theme dark
+[ -f only_touch ] || film dark 54 --es theme dark
 [ -f only_touch ] || film slow 42 --es theme light --es play moves
 cat > touch.sh <<'T'
 sleep 5
