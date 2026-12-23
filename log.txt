@@ -1,0 +1,47 @@
+Performing Streamed Install
+Success
+
+image/png True
+text/plain True
+application/pdf True
+video/mp4 True
+many True
+Row: 0 _id=18, _display_name=a.png
+Row: 1 _id=19, _display_name=b.png
+Row: 0 _id=18, _display_name=a.png
+Row: 1 _id=19, _display_name=b.png
+Row: 0 _id=2, _display_name=emulated
+Row: 1 _id=3, _display_name=0
+Row: 2 _id=4, _display_name=Music
+Row: 3 _id=5, _display_name=Podcasts
+Row: 4 _id=6, _display_name=Ringtones
+Row: 5 _id=7, _display_name=Alarms
+Row: 6 _id=8, _display_name=Notifications
+Row: 7 _id=9, _display_name=Pictures
+Row: 8 _id
+content://media/external/images/media/18 content://media/external/images/media/19 content://media/external/file/20
+uid=0(root) gid=0(root) groups=0(root),1004(input),1007(log),1011(adb),1015(sdcard_rw),1028(sdcard_r),1078(ext_data_rw),1079(ext_obb_rw),3001(net_bt_admin),3002(net_bt),3003(inet),3006(net_bw_stats),3009(readproc),3011(uhid),3012(readtracefs) context=u:r:su:s0
+total 29964
+drwxrwx--x  5 u0_a216 u0_a216     4096 2026-12-23 17:29 .
+drwx------  8 u0_a216 u0_a216     4096 2026-12-23 17:28 ..
+-rw-------  1 u0_a216 u0_a216     4096 2026-12-23 17:28 mesa.db
+-rw-------  1 u0_a216 u0_a216    32768 2026-12-23 17:28 mesa.db-shm
+-rw-------  1 u0_a216 u0_a216   626272 2026-12-23 17:29 mesa.db-wal
+-rw-------  1 u0_a216 u0_a216       24 2026-12-23 17:29 profileInstalled
+-rw-------  1 u0_a216 u0_a216        8 2026-12-23 17:29 profileinstaller_profileWrittenFor_lastUpdateTime.dat
+drwx------ 19 u0_a216 u0_a216     4096 2026-12-23 17:29 rootfs
+drwx------  2 u0_a216 u0_a216     4096 2026-12-23 17:28 shizuku
+-rw-------  1 u0_a216 u0_a216 29936675 2026-12-23 17:29 ubuntu-base-arm64.tar.gz
+-rw-------  1 u0_a216 u0_a216       95 2026-12-23 17:29 ubuntu-base-arm64.tar.gz.meta
+drwx------ 16 u0_a216 u0_a216     4096 2026-12-23 17:29 ubuntu.partial
+
+/data/data/com.thamir.mesa/files/mesa.db
+['id', 'session_id', 'role', 'content', 'thinking', 'status', 'error_text', 'input_tokens', 'output_tokens', 'created_at_ms', 'attachment_names', 'tool_trace', 'cached_input_tokens', 'thinking_tokens', 'vision_images', 'usage_cost_micro_usd', 'usage_billing']
+[('id', 'TEXT', 0, None), ('title', 'TEXT', 1, None), ('provider_id', 'TEXT', 1, None), ('model_id', 'TEXT', 1, None), ('thinking_level', 'TEXT', 1, None), ('created_at_ms', 'INTEGER', 1, None), ('updated_at_ms', 'INTEGER', 1, None), ('project_id', 'TEXT', 0, None)]
+KEPT 13c_keyboard
+KEPT 14_back
+KEPT 15_chat_keyboard
+KEPT 16_chat_typed
+KEPT 17_down
+KEPT 18_three_buttons
+
