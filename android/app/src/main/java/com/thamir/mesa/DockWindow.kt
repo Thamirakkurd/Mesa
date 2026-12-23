@@ -57,6 +57,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
     interface Host : DockPill.Actions, DockPanel.Actions {
         /** Where it takes touches on the screen, or null once it is gone. */
         fun covers(place: Rect?)
+        /** It was pulled up. [listen]: the user wants to speak. */
+        fun openPanel(listen: Boolean)
+        /** A finger went down beside the glass. Android tells where only for Mesa's own windows. */
+        fun outside(x: Int, y: Int)
         /** The panel is open now, or it is not any more. */
         fun opened(open: Boolean)
         fun touched()
@@ -125,8 +129,22 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         private set(value) {
             if (field == value) return
             field = value
+            if (!value) tall(false)
             host.opened(value)
         }
+
+    /** How much of the screen the open panel may take. The user can pull it up. */
+    private var share = TALLEST
+
+    private fun tall(yes: Boolean) {
+        share = if (yes) PULLED_UP else TALLEST
+        panel.tall = yes
+    }
+
+    private fun grow() {
+        tall(true)
+        refit()
+    }
 
     val showing: Boolean
         get() = seatWindow != null && !leaving
@@ -270,6 +288,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
             }
             if (beside) return true
             if (event.actionMasked != MotionEvent.ACTION_OUTSIDE) return super.dispatchTouchEvent(event)
+            host.outside(event.rawX.toInt(), event.rawY.toInt())
             if (open && stand == Stand.SEATED) host.makeSmall()
             return true
         }
@@ -332,6 +351,16 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         if (typing) return slideTo(place)
         if (visible) glass.moveTo(place) else sitAtOnce(place)
     }
+
+    /** Where the glass stands, or is going to. */
+    fun place(): Rect? {
+        if (!showing || !visible) return null
+        return Rect().also { glass.goal().roundOut(it) }
+    }
+
+    /** How round its corners are. */
+    val corner: Float
+        get() = ctx.dp(if (open) PANEL_CORNER else PILL_CORNER)
 
     fun openPanel() {
         if (open || !showing || !visible) return
@@ -478,9 +507,10 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         val margin = ctx.dp(8f)
         val room = screen.width() - bars.left - bars.right - 2 * margin
         val width = min(room, ctx.dp(WIDEST))
-        val height = panel.heightIn(width.toInt(), (screen.height() * TALLEST).toInt())
         val middle = bars.left + margin + room / 2f
         val bottom = min(floor(), screen.bottom - bars.bottom - max(margin, ctx.dp(lift)))
+        val most = min(screen.height() * share, bottom - bars.top - margin)
+        val height = panel.heightIn(width.toInt(), most.toInt())
         into.set(middle - width / 2f, bottom - height, middle + width / 2f, bottom)
         into.roundOff()
     }
@@ -1086,7 +1116,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 way.inset(-ctx.dpi(48f), -ctx.dpi(48f))
                 return way
             }
-            val tall = if (open || folding) screen.height() * TALLEST + ctx.dp(40f) else ctx.dp(PILL_ROOM)
+            val tall = if (open || folding) screen.height() * share + ctx.dp(40f) else ctx.dp(PILL_ROOM)
             val edge = ctx.dp(48f)
             val top = min(box.top, place.top)
             val bottom = max(box.bottom, place.bottom)
@@ -1375,7 +1405,11 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
                 Pull.PANEL -> {
                     sides[1].speed = vy
                     sides[3].speed = vy
-                    if (up && (dy > ctx.dp(90f) || vy > ctx.dp(900f))) host.makeSmall() else refit()
+                    when {
+                        up && (dy > ctx.dp(90f) || vy > ctx.dp(900f)) -> host.makeSmall()
+                        up && (dy < -ctx.dp(40f) || vy < -ctx.dp(900f)) -> grow()
+                        else -> refit()
+                    }
                 }
                 Pull.PILL -> {
                     // A quick flick or a short pull straight up opens it. Anything else has
@@ -1432,6 +1466,7 @@ internal class DockWindow(private val ctx: Context, private val host: Host) {
         const val PILL_ROOM = 210f
         const val WIDEST = 460f
         const val TALLEST = 0.56f
+        const val PULLED_UP = 0.88f
         const val PILL_CORNER = 36f
         const val PANEL_CORNER = 40f
         const val BLUR = 26f

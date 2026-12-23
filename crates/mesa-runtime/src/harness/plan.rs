@@ -195,21 +195,19 @@ mod tests {
 
     #[tokio::test]
     async fn claude_is_asked_without_a_message() {
-        use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().expect("folder");
         let program = folder.path().join("claude");
         let answers = |answer: &str| {
             let script = format!(
-                "#!/bin/sh\nread -r asked\ncase \"$asked\" in *get_usage*) ;; *) exit 1 ;; esac\n\
+                "read -r asked\ncase \"$asked\" in *get_usage*) ;; *) exit 1 ;; esac\n\
                  echo '{{\"type\":\"system\",\"subtype\":\"init\"}}'\necho '{answer}'\nread -r end\n"
             );
             std::fs::write(&program, script).expect("script");
-            let mode = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(&program, mode).expect("mode");
         };
+        // Read by a shell: a file that was only just written cannot always be run itself.
         let launcher = crate::shell::ShellLauncher::Direct {
-            program: program.clone(),
-            args: Vec::new(),
+            program: "/bin/sh".into(),
+            args: vec![program.to_string_lossy().into_owned()],
         };
         answers(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"plan","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":42,"resets_at":null}}}}}"#,

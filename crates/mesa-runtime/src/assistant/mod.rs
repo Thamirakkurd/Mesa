@@ -11,6 +11,7 @@ pub mod control;
 pub mod device;
 pub mod frame_ring;
 pub mod grounder;
+pub mod lens;
 pub mod live;
 pub mod model;
 pub mod packs;
@@ -181,6 +182,11 @@ pub enum AssistantWorkerEvent {
     TtsTimeout {
         run_id: u64,
     },
+    /// News from the work on the words of the screen.
+    Lens {
+        run_id: u64,
+        news: lens::News,
+    },
     /// The worker task exited (never overwrites an already published result).
     WorkerExited {
         run_id: u64,
@@ -219,6 +225,7 @@ impl AssistantWorkerEvent {
             | Self::DrawRequested { run_id, .. }
             | Self::VoiceTranscribed { run_id, .. }
             | Self::VoiceFailed { run_id, .. }
+            | Self::Lens { run_id, .. }
             | Self::TtsTimeout { run_id }
             | Self::WorkerExited { run_id } => *run_id,
         }

@@ -6,7 +6,8 @@ mod workflows;
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    AssistantBackendKind, AssistantConfirmPrompt, AssistantMode, AssistantSettings, ClientBody,
+    AssistantBackendKind, AssistantConfirmPrompt, AssistantMode, AssistantRole, AssistantSettings,
+    ClientBody,
 };
 
 use crate::bridge;
@@ -49,6 +50,9 @@ enum Page {
     Engine,
     Model,
     Provider,
+    /// The model for the words on the screen, and the models of one provider for them.
+    Words,
+    WordsProvider,
     Preferences,
     Hearing,
     Capture,
@@ -63,7 +67,8 @@ impl Page {
             Self::Home => "Mesa Assistant",
             Self::Engine => "Choose engine",
             Self::Model => "Planner model",
-            Self::Provider => "Choose model",
+            Self::Provider | Self::WordsProvider => "Choose model",
+            Self::Words => "Translate and ask",
             Self::Preferences => "Voice & safety",
             Self::Hearing => "Voice input",
             Self::Capture => "Screen capture",
@@ -76,6 +81,7 @@ impl Page {
     fn parent(self) -> Self {
         match self {
             Self::Provider => Self::Model,
+            Self::WordsProvider => Self::Words,
             Self::Hearing => Self::Preferences,
             Self::Workflow => Self::Workflows,
             _ => Self::Home,
@@ -85,7 +91,7 @@ impl Page {
     fn path(self) -> Vec<Self> {
         match self {
             Self::Home => vec![Self::Home],
-            Self::Provider | Self::Workflow | Self::Hearing => {
+            Self::Provider | Self::WordsProvider | Self::Workflow | Self::Hearing => {
                 vec![Self::Home, self.parent(), self]
             }
             _ => vec![Self::Home, self],
@@ -95,7 +101,12 @@ impl Page {
     fn visible(self, running: bool, confirming: bool) -> Self {
         let setup = matches!(
             self,
-            Self::Engine | Self::Capture | Self::Model | Self::Provider
+            Self::Engine
+                | Self::Capture
+                | Self::Model
+                | Self::Provider
+                | Self::Words
+                | Self::WordsProvider
         );
         if confirming || (running && setup) {
             Self::Home
@@ -193,16 +204,22 @@ pub fn AssistantSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
                             div { class: "sheet-body assistant-page",
                                 match layer.page {
                                     Page::Home => rsx! { Home { key: "{running}", app, page } },
-                                    Page::Model | Page::Provider => rsx! {
-                                        Models {
-                                            app,
-                                            overlay,
-                                            scope: if layer.page == Page::Provider { provider() } else { String::new() },
-                                            browse: move |id| {
-                                                provider.set(id);
-                                                page.set(Page::Provider);
-                                            },
-                                            done: home_page,
+                                    Page::Model | Page::Provider | Page::Words | Page::WordsProvider => {
+                                        let words = matches!(layer.page, Page::Words | Page::WordsProvider);
+                                        let one = matches!(layer.page, Page::Provider | Page::WordsProvider);
+                                        rsx! {
+                                            Models {
+                                                key: "{words}",
+                                                app,
+                                                overlay,
+                                                words,
+                                                scope: if one { provider() } else { String::new() },
+                                                browse: move |id| {
+                                                    provider.set(id);
+                                                    page.set(if words { Page::WordsProvider } else { Page::Provider });
+                                                },
+                                                done: home_page,
+                                            }
                                         }
                                     },
                                     Page::Preferences => rsx! { Preferences { app, page } },
@@ -761,12 +778,46 @@ fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 }
             }
             Row {
+                label: "Translate and ask".to_owned(),
+                sub: if settings.words_provider.is_empty() {
+                    "Automatic · a fast model of a service you use".to_owned()
+                } else {
+                    format!("{} · {}", settings.words_provider, settings.words_model)
+                },
+                end: RowEnd::Chevron,
+                on_tap: move |_| page.set(Page::Words),
+            }
+            Row {
                 label: "Screen capture".to_owned(),
                 value: capture_label(settings.capture_source).to_owned(),
                 end: RowEnd::Chevron,
                 on_tap: move |_| page.set(Page::Capture),
             }
             PreferencesLink { app, page }
+        }
+        PowerButton { app }
+    }
+}
+
+/// Mesa as the phone's digital assistant.
+#[component]
+fn PowerButton(app: Signal<AppModel>) -> Element {
+    let role = app.read().assistant.status.role;
+    let held = role == AssistantRole::Held;
+    rsx! {
+        if role != AssistantRole::Unsupported {
+            Group {
+                Row {
+                    label: "Open with the power button".to_owned(),
+                    sub: if held {
+                        "On. Hold the button in any app, and Mesa listens.".to_owned()
+                    } else {
+                        "Choose Mesa as your phone's digital assistant.".to_owned()
+                    },
+                    end: if held { RowEnd::Check } else { RowEnd::Chevron },
+                    on_tap: move |_| bridge::send_body(ClientBody::ChooseDefaultAssistant),
+                }
+            }
         }
     }
 }
@@ -998,12 +1049,19 @@ mod tests {
         assert_eq!(Page::default(), Page::Home);
         assert_eq!(Page::Provider.parent(), Page::Model);
         assert_eq!(Page::Model.parent(), Page::Home);
-        for leaf in [Page::Workflow, Page::Provider] {
+        for leaf in [Page::Workflow, Page::Provider, Page::WordsProvider] {
             let mut path = leaf.path();
             assert_eq!(path.pop(), Some(leaf));
             assert_eq!(path, leaf.parent().path());
         }
-        for page in [Page::Model, Page::Provider, Page::Engine, Page::Capture] {
+        for page in [
+            Page::Model,
+            Page::Provider,
+            Page::Words,
+            Page::WordsProvider,
+            Page::Engine,
+            Page::Capture,
+        ] {
             assert_eq!(page.visible(false, false), page);
             assert_eq!(page.visible(true, false), Page::Home);
         }

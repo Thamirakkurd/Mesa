@@ -52,6 +52,14 @@ public final class ScreenState {
      */
     public static final String OWN_GLASS = "Mesa Assistant";
 
+    /** The answer while the assistant itself covers the page, as when the user writes in it. */
+    public static final String COVERED = "covered by the assistant";
+
+    /** How long a web page needs to find out where its letters are, on a fast phone. */
+    private static final long LETTERS_MS = 45;
+    /** How often it is asked, when the places matter most: to mark some of them. */
+    private static final int LETTER_TRIES = 4;
+
     /** Where the windows come from: UiAutomation or an accessibility service. */
     public interface Source {
         /** Windows of one display, front to back. */
@@ -69,6 +77,7 @@ public final class ScreenState {
     private final Source source;
     private final Object lock = new Object();
     private long version = 1L;
+    private long moves;
     private final Set<Integer> ownWindows = new HashSet<>();
     private volatile String lastPackage = "";
     private volatile String lastClass = "";
@@ -92,6 +101,7 @@ public final class ScreenState {
             return;
         }
         CharSequence owner = event.getPackageName();
+        boolean moved = event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED;
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             if (isOwn(event.getWindowId())) {
                 return;
@@ -105,6 +115,11 @@ public final class ScreenState {
                     && (cls == null || !cls.toString().endsWith("Activity"))) {
                 return;
             }
+            // A keyboard is no page, and the app under it stays where it is.
+            if (cls != null && cls.toString().startsWith("android.inputmethodservice.")) {
+                return;
+            }
+            moved = true;
             // Toasts, menus and dialogs also raise this event with a widget class.
             if (owner != null && owner.length() > 0 && cls != null && cls.length() > 0
                     && !cls.toString().startsWith("android.widget.")) {
@@ -118,6 +133,9 @@ public final class ScreenState {
         }
         synchronized (lock) {
             version++;
+            if (moved) {
+                moves++;
+            }
             lock.notifyAll();
         }
     }
@@ -158,6 +176,16 @@ public final class ScreenState {
     public long version() {
         synchronized (lock) {
             return version;
+        }
+    }
+
+    /**
+     * How often something was scrolled, or another page came. What lies on top of the page is
+     * out of place then.
+     */
+    public long moves() {
+        synchronized (lock) {
+            return moves;
         }
     }
 
@@ -206,6 +234,70 @@ public final class ScreenState {
         return keyboard;
     }
 
+    /** Does something with each window that shows something the user can use. */
+    private interface Look {
+        void at(AccessibilityNodeInfo root, Rect area, boolean front, boolean floating) throws Exception;
+    }
+
+    /** Look at those windows from front to back. Returns the place of the whole screen. */
+    private static Rect lookAt(List<AccessibilityWindowInfo> windows, Look look) throws Exception {
+        Rect bounds = new Rect();
+        Rect screen = new Rect();
+        // A focused window takes every touch outside it as well, so what it covers
+        // cannot be tapped and must not be offered.
+        Rect modal = null;
+        for (int i = 0; windows != null && i < windows.size(); i++) {
+            AccessibilityWindowInfo win = windows.get(i);
+            if (win == null || isOwn(win)) {
+                continue;
+            }
+            win.getBoundsInScreen(bounds);
+            screen.union(bounds);
+            int type = win.getType();
+            boolean front = win.isActive() || win.isFocused();
+            if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                    || type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                    || (win.isInPictureInPictureMode() && !front)
+                    || (modal != null && Rect.intersects(modal, bounds))) {
+                continue;
+            }
+            Rect area = new Rect(bounds);
+            AccessibilityNodeInfo root = win.getRoot();
+            if (root == null) {
+                if (front) {
+                    // It is still opening. What is behind it is not on the screen.
+                    modal = area;
+                }
+                continue;
+            }
+            CharSequence owner = root.getPackageName();
+            boolean floating = type != AccessibilityWindowInfo.TYPE_APPLICATION;
+            if (owner != null && ((SYSTEM_UI.contentEquals(owner) && !front)
+                    || (MESA.contentEquals(owner) && floating))) {
+                continue;
+            }
+            if (front) {
+                modal = area;
+            }
+            look.at(root, area, front, floating);
+        }
+        return screen;
+    }
+
+    /** The app whose controls were read, and whether it only shows a hint. */
+    private static final class Front {
+        String app = "";
+        boolean tip;
+        Rect area;
+
+        /** The topmost app comes first. Its name goes with its controls. */
+        void name(CharSequence owner, boolean front, boolean floating) {
+            if (owner != null && (front || (app.isEmpty() && !floating))) {
+                app = owner.toString();
+            }
+        }
+    }
+
     /** The visible controls and labels of one display, as one line of JSON. */
     public String dump(int displayId) throws Exception {
         long seen = version();
@@ -213,65 +305,23 @@ public final class ScreenState {
         boxes.clear();
         JSONArray nodes = new JSONArray();
         Rect bounds = new Rect();
-        Rect screen = new Rect();
-        String pkg = "";
-        // A focused window takes every touch outside it as well, so what it covers
-        // cannot be tapped and must not be offered.
-        Rect modal = null;
-        boolean tip = false;
-        Rect small = null;
+        Front top = new Front();
         List<AccessibilityWindowInfo> windows = source.windows(displayId);
-        if (windows != null) {
-            for (AccessibilityWindowInfo win : windows) {
-                if (win == null || isOwn(win)) {
-                    continue;
-                }
-                win.getBoundsInScreen(bounds);
-                screen.union(bounds);
-                int type = win.getType();
-                boolean front = win.isActive() || win.isFocused();
-                if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
-                        || type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
-                        || (win.isInPictureInPictureMode() && !front)
-                        || (modal != null && Rect.intersects(modal, bounds))) {
-                    continue;
-                }
-                Rect area = new Rect(bounds);
-                AccessibilityNodeInfo root = win.getRoot();
-                if (root == null) {
-                    if (front) {
-                        // It is still opening. What is behind it is not on the screen.
-                        modal = area;
-                    }
-                    continue;
-                }
-                CharSequence owner = root.getPackageName();
-                boolean floating = type != AccessibilityWindowInfo.TYPE_APPLICATION;
-                if (owner != null && ((SYSTEM_UI.contentEquals(owner) && !front)
-                        || (MESA.contentEquals(owner) && floating))) {
-                    continue;
-                }
-                if (front) {
-                    modal = area;
-                }
-                // The topmost app comes first. Its name goes with its controls.
-                if (owner != null && (front || (pkg.isEmpty() && !floating))) {
-                    pkg = owner.toString();
-                }
-                int first = nodes.length();
-                collect(root, bounds, nodes, 0);
-                if (front && !floating && first == 0) {
-                    tip = onlyTells(root, area, nodes);
-                    small = area;
-                }
+        Rect screen = lookAt(windows, (root, area, front, floating) -> {
+            top.name(root.getPackageName(), front, floating);
+            int first = nodes.length();
+            collect(root, bounds, nodes, 0);
+            if (front && !floating && first == 0) {
+                top.tip = onlyTells(root, area, nodes);
+                top.area = area;
             }
-            tip &= small != null && small.height() * 5 < screen.height() * 3;
-        }
+        });
+        top.tip &= top.area != null && top.area.height() * 5 < screen.height() * 3;
         if (nodes.length() == 0) {
             AccessibilityNodeInfo root = displayId == 0 ? source.activeRoot() : null;
-            if (root != null) {
+            if (root != null && !isGlass(root)) {
                 if (root.getPackageName() != null) {
-                    pkg = root.getPackageName().toString();
+                    top.app = root.getPackageName().toString();
                 }
                 root.getBoundsInScreen(bounds);
                 screen.union(bounds);
@@ -279,19 +329,71 @@ public final class ScreenState {
             }
         }
         boolean empty = displayId != 0 && (windows == null || windows.isEmpty());
-        if (pkg.isEmpty() && !empty) {
-            pkg = lastPackage;
-        }
-        boolean known = !pkg.isEmpty() && !lastClass.isEmpty() && pkg.equals(lastPackage);
         JSONObject payload = new JSONObject();
         payload.put("v", seen);
-        payload.put("pkg", pkg);
-        payload.put("act", empty ? NOTHING_OPEN : known ? pkg + "/" + lastClass : pkg);
+        describe(payload, top.app, empty);
         payload.put("w", screen.right);
         payload.put("h", screen.bottom);
-        flag(payload, "tip", tip);
+        flag(payload, "tip", top.tip);
         payload.put("nodes", nodes);
         return payload.toString();
+    }
+
+    /** Whether this is the floating assistant, and not a page of Mesa. */
+    private boolean isGlass(AccessibilityNodeInfo root) {
+        return MESA.contentEquals(String.valueOf(root.getPackageName())) && !MESA.equals(lastPackage);
+    }
+
+    private void describe(JSONObject payload, String app, boolean empty) throws Exception {
+        String pkg = app.isEmpty() && !empty ? lastPackage : app;
+        boolean known = !pkg.isEmpty() && !lastClass.isEmpty() && pkg.equals(lastPackage);
+        payload.put("pkg", pkg);
+        payload.put("act", empty ? NOTHING_OPEN : known ? pkg + "/" + lastClass : pkg);
+    }
+
+    /**
+     * The words on one display and where they are, as one line of JSON.
+     *
+     * @param letters also the place of every letter
+     */
+    public String texts(int displayId, boolean letters) throws Exception {
+        long seen = version();
+        source.refresh();
+        Front top = new Front();
+        ScreenText text = new ScreenText(letters, keyboard());
+        Rect screen = readAll(displayId, text, top);
+        for (int again = 1; text.early && again < (letters ? LETTER_TRIES : 2); again++) {
+            SystemClock.sleep(LETTERS_MS * again);
+            text = new ScreenText(letters, keyboard());
+            screen = readAll(displayId, text, top);
+        }
+        JSONObject payload = new JSONObject();
+        payload.put("v", seen);
+        describe(payload, top.app, false);
+        payload.put("w", screen.right);
+        payload.put("h", screen.bottom);
+        payload.put("blocks", text.blocks);
+        payload.put("ahead", text.ahead);
+        return payload.toString();
+    }
+
+    private Rect readAll(int displayId, ScreenText text, Front top) throws Exception {
+        boolean[] any = {false};
+        Rect screen = lookAt(source.windows(displayId), (root, area, front, floating) -> {
+            any[0] = true;
+            top.name(root.getPackageName(), front, floating);
+            text.read(root, 0);
+        });
+        AccessibilityNodeInfo root = displayId == 0 ? source.activeRoot() : null;
+        if (!any[0] && root != null) {
+            // Android does not list windows behind one that takes every touch.
+            if (isGlass(root)) {
+                throw new IllegalStateException(COVERED);
+            }
+            top.name(root.getPackageName(), true, false);
+            text.read(root, 0);
+        }
+        return screen;
     }
 
     /** Whether a window has words and nothing to press, such as a hint in a bubble. */

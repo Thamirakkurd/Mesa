@@ -92,6 +92,9 @@ impl super::Session {
                 let open = if open { "1" } else { "0" };
                 let _ = transport.host_request("assistant_dock_sheet", open);
             }
+            ClientBody::ChooseDefaultAssistant => {
+                let _ = self.shared.transport.host_request("assistant_default", "");
+            }
             ClientBody::OpenAccessibilitySettings => {
                 let transport = &self.shared.transport;
                 let _ = transport.host_request("open_a11y_settings", "");
@@ -134,9 +137,17 @@ impl super::Session {
 
     /// Emit the current assistant state through the normal Session frame path
     /// plus a structured, versioned `assistant_status` host request.
+    /// The status as the pages show it, with what only the phone knows.
+    pub(super) fn assistant_status(&self) -> mesa_proto::AssistantStatus {
+        mesa_proto::AssistantStatus {
+            control: self.shared.pilot().control_name().to_owned(),
+            role: self.assistant.role,
+            ..self.assistant.status.clone()
+        }
+    }
+
     pub(super) async fn emit_assistant_status(&self) {
-        let mut status = self.assistant.status.clone();
-        status.control = self.shared.pilot().control_name().to_owned();
+        let status = self.assistant_status();
         let payload = self.assistant.status_host_payload();
         let _ = self
             .shared
@@ -144,6 +155,42 @@ impl super::Session {
             .host_request("assistant_status", &payload);
         self.emit(DaemonBody::AssistantStatus(status)).await;
         self.emit(self.assistant.controls()).await;
+    }
+
+    /// Say `text` with the voice the user has chosen. Mesa does not listen meanwhile.
+    pub(super) fn read_aloud(&mut self, run_id: u64, text: String) {
+        let spoken_letters = text.chars().count() as u64;
+        self.assistant.tts_speaking = true;
+        if self.voice.tts_engine == "neural" && self.voice.tts_neural_available {
+            let voice = self.voice.tts_voice.clone();
+            self.spawn_neural_tts_speak(voice, text);
+        } else {
+            let _ = self
+                .shared
+                .transport
+                .host_request("assistant_tts_speak", &text);
+        }
+        // If Android never reports the end of it, Mesa listens again after the time it
+        // must have taken.
+        let limit = std::time::Duration::from_secs(15 + spoken_letters / 10);
+        let worker_tx = self.assistant_worker_tx.clone();
+        let cancel = self
+            .assistant
+            .active_run
+            .as_ref()
+            .map(|r| r.cancel.clone())
+            .unwrap_or_default();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {}
+                () = tokio::time::sleep(limit) => {
+                    let _ = worker_tx
+                        .send(AssistantWorkerEvent::TtsTimeout { run_id })
+                        .await;
+                }
+            }
+        });
     }
 
     /// Emit one transcript line and retain it in the bounded Recent replay buffer.
@@ -252,6 +299,7 @@ impl super::Session {
             | AssistantWorkerEvent::SpeechTest { .. }
             | AssistantWorkerEvent::Pack { .. } => {}
             AssistantWorkerEvent::Live { update, .. } => self.on_live_update(update).await,
+            AssistantWorkerEvent::Lens { news, .. } => self.on_lens_news(news).await,
             AssistantWorkerEvent::NpuFailed {
                 reason, started, ..
             } => {
@@ -366,36 +414,7 @@ impl super::Session {
                     && self.assistant.settings.spoken_replies
                     && self.assistant.settings.backend == AssistantBackendKind::Planner
                 {
-                    self.assistant.tts_speaking = true;
-                    if self.voice.tts_engine == "neural" && self.voice.tts_neural_available {
-                        let voice = self.voice.tts_voice.clone();
-                        self.spawn_neural_tts_speak(voice, text);
-                    } else {
-                        let _ = self
-                            .shared
-                            .transport
-                            .host_request("assistant_tts_speak", &text);
-                    }
-                    // Safety net: if Android TTS never reports `tts_done`,
-                    // release the gate after 15 s so continuous voice resumes.
-                    let worker_tx = self.assistant_worker_tx.clone();
-                    let cancel = self
-                        .assistant
-                        .active_run
-                        .as_ref()
-                        .map(|r| r.cancel.clone())
-                        .unwrap_or_default();
-                    tokio::spawn(async move {
-                        tokio::select! {
-                            biased;
-                            () = cancel.cancelled() => {}
-                            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
-                                let _ = worker_tx
-                                    .send(AssistantWorkerEvent::TtsTimeout { run_id })
-                                    .await;
-                            }
-                        }
-                    });
+                    self.read_aloud(run_id, text);
                 }
             }
             AssistantWorkerEvent::Step { text, .. } => self.tell_dock("step", &text, false),
@@ -938,6 +957,8 @@ impl super::Session {
             .shared
             .transport
             .host_request("assistant_dock_hide", "1");
+        self.assistant.words = super::lens_ops::Words::default();
+        let _ = self.shared.transport.host_request("lens_hide", "");
         self.emit_assistant_draw(Vec::new()).await;
         self.emit_assistant_confirm(None).await;
         if self.assistant.background.take().is_some() {
@@ -1145,6 +1166,9 @@ impl super::Session {
             .await;
             return;
         }
+        if self.is_about_words(&text).await {
+            return;
+        }
         // One step from a button. It is not something the user said.
         if planner && text.starts_with('/') {
             if let Err(err) = self.assistant.enqueue_task(text) {
@@ -1220,6 +1244,7 @@ impl super::Session {
             self.start_assistant(mode, backend, text).await;
             return;
         }
+        let task = self.with_marked_words(task);
         if let Err(err) = self.assistant.enqueue_task(task) {
             self.assistant.status.error = err.to_owned();
             self.emit_assistant_status().await;
@@ -1377,6 +1402,11 @@ impl super::Session {
             self.assistant.status.error.clear();
         }
         self.set_ears();
+        self.keep_assistant_settings(prev).await;
+    }
+
+    /// Save the settings as they are now. When that fails, `prev` counts again.
+    pub(super) async fn keep_assistant_settings(&mut self, prev: AssistantSettings) {
         let json = self.assistant.settings_json();
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::SetMetaAck {
@@ -1387,7 +1417,7 @@ impl super::Session {
         if let Ok(Err(err)) = receiver.await {
             log::error!("assistant settings persist failed: {err}");
             self.assistant.settings = prev;
-            self.assistant.status.error = format!("Could not save Assistant settings: {err}");
+            self.assistant.status.error = format!("Could not save the Assistant settings: {err}");
             self.emit_assistant_status().await;
             return;
         }
@@ -1411,23 +1441,7 @@ impl super::Session {
         self.assistant.settings.disclosed_providers = merged;
         self.assistant.settings.disclosure_accepted = true;
         self.assistant.status.error = String::new();
-        let json = self.assistant.settings_json();
-        let (reply, receiver) = oneshot::channel();
-        self.conv(ConvCmd::SetMetaAck {
-            key: SETTINGS_KEY.to_owned(),
-            value: Some(json.clone()),
-            reply,
-        });
-        if let Ok(Err(err)) = receiver.await {
-            log::error!("assistant disclosure persist failed: {err}");
-            self.assistant.settings = prev;
-            self.assistant.status.error = format!("Could not save disclosure consent: {err}");
-            self.emit_assistant_status().await;
-            return;
-        }
-        self.emit_setting_patch(SETTINGS_KEY, json).await;
-        self.send_app_snapshot().await;
-        self.emit_assistant_status().await;
+        self.keep_assistant_settings(prev).await;
     }
 }
 

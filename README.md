@@ -6,7 +6,8 @@ on one phone.
 - **Chat** with models that run on the phone itself, with your own API keys, or with the
   Claude Code and Antigravity command-line tools.
 - **Assistant** that listens, talks, sees the screen and can work in other apps, when you
-  allow it.
+  allow it. As your phone's digital assistant, it opens with the power button and can
+  translate, mark, summarise and explain what is on the screen.
 - **Ubuntu 24.04** inside the app, without root: a terminal, Git, Node.js and your projects.
 
 It needs a 64-bit ARM phone with Android 10 or later. The engine is written in Rust, the

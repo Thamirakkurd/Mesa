@@ -2,6 +2,7 @@ package com.thamir.mesa
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -59,6 +60,9 @@ class MesaAccessibilityService : AccessibilityService() {
     @Volatile
     private var noticePending = false
 
+    /** The last [ScreenState.moves] that was told. */
+    private var moved = 0L
+
     /** Upper edge of the keyboard, as last told to the floating assistant. */
     private var keyboard = 0
     private val sendNotice = Runnable {
@@ -79,7 +83,14 @@ class MesaAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         screen.onEvent(event)
-        if (listening && !noticePending) {
+        if (!listening) return
+        // Not on the thread of the other notices, which may be reading a page for seconds.
+        val moves = screen.moves()
+        if (moves != moved) {
+            moved = moves
+            MesaNative.nativePilotAction("a11y_moved\t$moves")
+        }
+        if (!noticePending) {
             noticePending = true
             handler.postDelayed(sendNotice, NOTICE_GAP_MS)
         }
@@ -104,6 +115,7 @@ class MesaAccessibilityService : AccessibilityService() {
     private fun disconnected() {
         if (instance === this) {
             instance = null
+            mainExecutor.execute { ClearPane.serviceGone() }
             reportState()
         }
     }
@@ -145,6 +157,7 @@ class MesaAccessibilityService : AccessibilityService() {
 
     private fun run(parts: List<String>): String = when (parts[0]) {
         "TREE" -> "TREE " + screen.dump(0)
+        "TEXT" -> "TEXT " + screen.texts(0, parts.getOrNull(2) == "1")
         "TAP" -> {
             screen.onPress(parts[1].toFloat().toInt(), parts[2].toFloat().toInt())
             touch(point(parts, 1), TAP_MS)
@@ -379,6 +392,9 @@ class MesaAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var instance: MesaAccessibilityService? = null
+
+        /** Its windows may lie over every app and still let touches through. */
+        fun context(): Context? = instance
 
         /** Tell Rust whether the user has this service turned on. */
         fun reportState() {

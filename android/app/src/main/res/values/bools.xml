@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <bool name="mesa_light">true</bool>
+    <!-- Before Android 12, a digital assistant also takes over speech recognition for every app. -->
+    <bool name="mesa_can_assist">false</bool>
 </resources>
