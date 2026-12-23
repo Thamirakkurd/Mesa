@@ -4,6 +4,7 @@ pub mod copy;
 pub mod live_view;
 pub mod message;
 pub mod orchestrator_run;
+pub mod picture_view;
 pub mod select_text;
 pub mod step_facts;
 pub mod steps;

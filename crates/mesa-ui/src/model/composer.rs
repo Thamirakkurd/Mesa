@@ -5,13 +5,14 @@ use super::*;
 impl AppModel {
     /// Drop submitted attachment chips locally the moment a turn is sent.
     pub fn clear_submitted_attachments(&mut self, ids: &[String]) {
-        for row in self.attachments.iter().filter(|row| ids.contains(&row.id)) {
-            if !row.thumbnail.is_empty() {
-                self.sent_thumbs
-                    .insert(row.name.clone(), row.thumbnail.clone());
-            }
-        }
         self.attachments.retain(|row| !ids.contains(&row.id));
+    }
+
+    pub fn apply_sent_files(&mut self, messages: Vec<mesa_proto::SentFiles>) {
+        let sent = messages
+            .into_iter()
+            .map(|sent| (sent.message_id, sent.files));
+        self.sent_files.extend(sent);
     }
 
     /// Host answer for the long-press pop-up; a refusal falls back to the

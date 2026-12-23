@@ -280,6 +280,13 @@ pub struct AttachmentSummary {
     pub detail: String,
 }
 
+/// The files that went with one message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentFiles {
+    pub message_id: String,
+    pub files: Vec<AttachmentSummary>,
+}
+
 /// One photo or video offered by the long-press pop-up.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentMediaItem {

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
-    AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
+    AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary, SentFiles,
     BackupFile, ChatMessage, CiStatus, DevToolInfo, FileContent, FilesListing, GitHubDeviceFlow,
     GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus, LocalTuning,
     McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, PermissionDecision,
@@ -778,6 +778,22 @@ pub enum ClientBody {
     Typing {
         provider_id: String,
     },
+    /// The chat is open: show the files that went with its messages.
+    ShowFiles {
+        session_id: String,
+    },
+    /// Show one picture large. It is attached, or was sent in this chat.
+    OpenPicture {
+        session_id: String,
+        id: String,
+    },
+    /// Copy one picture together with `words`, or save it to the phone's photos.
+    TakePicture {
+        session_id: String,
+        id: String,
+        words: String,
+        save: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -1016,6 +1032,16 @@ pub enum DaemonBody {
     /// text box. Files come as attachments.
     Shared {
         text: String,
+    },
+    /// The files that went with messages, to show them there.
+    SentFiles {
+        messages: Vec<SentFiles>,
+    },
+    /// The large picture that was asked for, as base64. `data` is empty when its file is gone.
+    Picture {
+        id: String,
+        mime: String,
+        data: String,
     },
 }
 

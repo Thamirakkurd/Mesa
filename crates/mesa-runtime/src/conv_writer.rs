@@ -20,10 +20,15 @@ pub struct GenerationContext {
     pub history: Vec<ChatMessage>,
     pub provider: Option<ProviderConfig>,
     pub skills: Vec<SkillRow>,
+    /// The files of the newest messages that had some, as JSON.
+    pub files: Vec<(String, String)>,
 }
 
 /// Exact `(pre_ref, post_ref, project_id)` tuple read for one checkpoint.
 pub type CheckpointRefs = (String, String, String);
+
+/// Messages of a chat whose files are looked up.
+const FILES_LIMIT: usize = 60;
 
 /// Commands drained by the writer thread for the Phase 1 app state.
 /// Checkpoints and Table Mode runs of one session.
@@ -49,6 +54,15 @@ pub enum ConvCmd {
     SetActiveSession(Option<String>),
     SetActiveProject(Option<String>),
     InsertMessage(ChatMessage),
+    /// The files that went with a message that is there already.
+    SetMessageFiles {
+        message_id: String,
+        files: String,
+    },
+    LoadMessageFiles {
+        session_id: String,
+        reply: oneshot::Sender<Result<Vec<(String, String)>, StoreError>>,
+    },
     MessageProgress {
         id: String,
         content: String,
@@ -374,6 +388,9 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         ConvCmd::InsertMessage(message) => {
             log_err("insert message", store.insert_message(&message));
         }
+        ConvCmd::SetMessageFiles { message_id, files } => {
+            log_err("message files", store.set_message_files(&message_id, &files));
+        }
         ConvCmd::MessageProgress {
             id,
             content,
@@ -635,6 +652,12 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             history_limit,
             reply,
         } => load_generation(store, &session_id, &provider_id, history_limit, reply),
+        ConvCmd::LoadMessageFiles { session_id, reply } => {
+            let result = store.message_files(&session_id, FILES_LIMIT);
+            if reply.send(result).is_err() {
+                log::debug!("message files receiver was dropped");
+            }
+        }
         ConvCmd::GetHarnessSession {
             session_id,
             harness,
@@ -877,6 +900,7 @@ fn load_generation<S: ConversationStore>(
             history: page.messages,
             provider,
             skills: store.list_skills()?,
+            files: store.message_files(session_id, FILES_LIMIT)?,
         })
     })();
     if let Err(err) = &result {

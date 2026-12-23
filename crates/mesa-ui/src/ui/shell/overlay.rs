@@ -27,4 +27,6 @@ pub enum Overlay {
     Assistant,
     /// A live block over the whole screen.
     Live,
+    /// A picture of the chat over the whole screen.
+    Picture,
 }

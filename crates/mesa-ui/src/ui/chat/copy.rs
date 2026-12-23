@@ -13,6 +13,7 @@ use mesa_proto::{copy_failure_note, message_copy_text, non_blank};
 
 use crate::bridge;
 use crate::model::{ActiveStreamState, AppModel, SelectTextTarget};
+use crate::ui::chat::picture_view::take_picture;
 use crate::ui::kit::icons::{Icon, IconName};
 
 /// How long a successful copy shows its check mark.
@@ -85,6 +86,9 @@ pub fn CopyButton(
     what: String,
     stream: Signal<ActiveStreamState>,
     #[props(default)] pill: bool,
+    /// The id of a picture that belongs to it. Android copies it together with the text.
+    #[props(default)]
+    picture: Option<String>,
 ) -> Element {
     // The source that last copied, so a reused row never shows another
     // item's check mark, and a ticket so only the latest tap reports.
@@ -117,13 +121,18 @@ pub fn CopyButton(
                 let what = what.clone();
                 let live = stream.peek();
                 let text = resolve_copy(&app.read(), Some(&*live), &source);
-                let Some(text) = text else {
+                if text.is_none() && picture.is_none() {
                     return;
-                };
+                }
+                let text = text.unwrap_or_default();
+                if let Some(id) = &picture {
+                    take_picture(&app.read(), id, &text, false);
+                }
+                let by_android = picture.is_some();
                 let tap = ticket.peek().wrapping_add(1);
                 ticket.set(tap);
                 spawn(async move {
-                    let ok = bridge::copy_text_checked(&text).await;
+                    let ok = by_android || bridge::copy_text_checked(&text).await;
                     // A newer tap, or an unmounted row, owns the feedback.
                     if ticket.try_read().ok().map(|t| *t) != Some(tap) {
                         return;

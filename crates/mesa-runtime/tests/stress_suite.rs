@@ -1848,6 +1848,42 @@ fn a_picture_without_words_is_sent_and_the_next_question_can_be_about_it() {
     let text = bodies[1].to_string();
     assert!(text.contains("Sent without words: cat.png"), "{text}");
     assert!(text.contains("What colour are its eyes?"), "{text}");
+
+    // The page asks for the files again after a restart, and then for the large picture.
+    let session_id = created_session_id(&harness);
+    harness.send(ClientBody::ShowFiles {
+        session_id: session_id.clone(),
+    });
+    let shown = |harness: &Harness| {
+        let found = harness.bodies().into_iter().filter_map(|body| match body {
+            DaemonBody::SentFiles { messages } => Some(messages),
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    // The first time was when it was sent.
+    assert!(wait_for(|| shown(&harness).len() == 2, WAIT));
+    let sent = shown(&harness);
+    assert_eq!(sent[0], sent[1]);
+    let file = &sent[0][0].files[0];
+    assert_eq!(
+        (file.name.as_str(), file.kind.as_str()),
+        ("cat.png", "image")
+    );
+    harness.send(ClientBody::OpenPicture {
+        session_id,
+        id: file.id.clone(),
+    });
+    let large = |harness: &Harness| {
+        harness.bodies().into_iter().find_map(|body| match body {
+            DaemonBody::Picture { mime, data, .. } => Some((mime, data)),
+            _ => None,
+        })
+    };
+    assert!(wait_for(|| large(&harness).is_some(), WAIT));
+    let (mime, data) = large(&harness).expect("the picture");
+    assert_eq!(mime, "image/png");
+    assert!(!data.is_empty());
     harness.daemon.shutdown();
 }
 

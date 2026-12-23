@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What PictureOut puts on the clipboard. -->
+<paths>
+    <files-path name="clipboard" path="clipboard/" />
+</paths>

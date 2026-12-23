@@ -257,6 +257,16 @@ pub trait ConversationStore {
         at_ms: u64,
     ) -> Result<(), StoreError>;
 
+    /// Keep the files that went with a message, as JSON.
+    fn set_message_files(&mut self, message_id: &str, files: &str) -> Result<(), StoreError>;
+
+    /// `(message id, files)` of the newest `limit` messages that had some, the newest first.
+    fn message_files(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>, StoreError>;
+
     /// Every persisted harness preference row, ordered by harness name.
     fn harness_prefs(&self) -> Result<Vec<HarnessPrefRow>, StoreError>;
 

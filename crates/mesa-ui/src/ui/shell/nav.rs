@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
+use mesa_proto::AttachmentSummary;
 
 use crate::bridge;
 use crate::model::AppModel;
@@ -221,6 +222,8 @@ pub struct Nav {
     pub steps: Signal<Option<String>>,
     /// The live block that is open (`Overlay::Live`).
     pub live: Signal<Option<LivePiece>>,
+    /// The picture that is open (`Overlay::Picture`).
+    pub picture: Signal<Option<AttachmentSummary>>,
     /// Tabs visited before the current one, newest last (Android Back).
     pub history: Signal<Vec<View>>,
     /// The tab the current one was entered from (slide direction).
