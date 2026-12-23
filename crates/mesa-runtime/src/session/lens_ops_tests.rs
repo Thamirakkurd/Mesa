@@ -31,6 +31,11 @@ fn rig() -> (Session, Arc<RecordingTransport>, tempfile::TempDir) {
     (session, transport, dir)
 }
 
+fn news(session: &mut Session) -> &mut tokio::sync::mpsc::Receiver<AssistantWorkerEvent> {
+    let news = session.assistant_worker_rx.as_mut();
+    news.expect("the session was not started")
+}
+
 fn told(transport: &RecordingTransport, kind: &str) -> Vec<String> {
     let requests = transport.host_requests();
     let of_kind = requests.into_iter().filter(|(name, _)| name == kind);
@@ -95,19 +100,19 @@ async fn texts_only_leave_the_phone_after_a_yes() {
     session.on_lens_action("to\tfr").await;
     assert_eq!(session.assistant.settings.words_language, "fr");
     assert!(session.assistant.words.translation.is_none(), "not yet");
-    let card = session.assistant_worker_rx.try_recv().expect("a card");
+    let card = news(&mut session).try_recv().expect("a card");
     let AssistantWorkerEvent::ConfirmRequested { summary, reply, .. } = card else {
         panic!("{card:?}");
     };
     assert!(summary.starts_with("Send words from your screen to"));
     reply.send(true).expect("somebody waits for the answer");
-    let news = session.assistant_worker_rx.recv().await.expect("news");
+    let told = news(&mut session).recv().await.expect("news");
     let AssistantWorkerEvent::Lens {
         news: News::Allowed { vendor, job },
         ..
-    } = news
+    } = told
     else {
-        panic!("{news:?}");
+        panic!("{told:?}");
     };
     assert_eq!(vendor, "openai");
     assert!(matches!(job, Job::Translate(to) if to.id == "fr"));
@@ -117,13 +122,13 @@ async fn texts_only_leave_the_phone_after_a_yes() {
 async fn a_no_ends_it() {
     let (mut session, _transport, _dir) = rig();
     session.on_lens_action("summarise").await;
-    let card = session.assistant_worker_rx.try_recv().expect("a card");
+    let card = news(&mut session).try_recv().expect("a card");
     let AssistantWorkerEvent::ConfirmRequested { reply, .. } = card else {
         panic!("{card:?}");
     };
     drop(reply);
     tokio::task::yield_now().await;
-    assert!(session.assistant_worker_rx.try_recv().is_err());
+    assert!(news(&mut session).try_recv().is_err());
     assert!(session.assistant.words.talk.is_none());
 }
 
