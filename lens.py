@@ -19,13 +19,15 @@ def look_where():
 def where():
     """The same, once nothing moves any more. This emulator draws slowly."""
     a = look_where()
-    for _ in range(14):
+    for _ in range(5):
         b = look_where()
         if a == b and a: return a
         a = b
     return a
 def press(label, wait=1.2):
-    at = where(); f = [x for x in at if label.lower() == x[0].lower()] or [x for x in at if label.lower() in x[0].lower()]
+    at = where()
+    if label in ("Translate", "Select", "Summarise") and not any(x[0] == label for x in at): sh("input keyevent 219"); time.sleep(2.5); at = look_where()
+    f = [x for x in at if label.lower() == x[0].lower()] or [x for x in at if label.lower() in x[0].lower()]
     if not f: print("!! no button", label, [x[0] for x in at][:30], flush=True); keep("missing_" + re.sub(r"\W", "", label)); return False
     sh(f"input tap {f[0][1]} {f[0][2]}"); print("PRESSED", f[0], flush=True); time.sleep(wait); return True
 def say(text): sh(f"su 0 am startservice -n {P}/.MesaService --es lab_task '{text}'")
