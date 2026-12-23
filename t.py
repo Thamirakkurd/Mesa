@@ -55,18 +55,27 @@ def contact(d,name,number,load,gap):
     for p in busy: p.kill()
     sh("input keyevent 4"); sh("input keyevent 4"); time.sleep(1); sh("am force-stop com.google.android.contacts")
 time.sleep(25); sh("input keyevent 82"); print(sh("id; getprop sys.user.0.ce_available; echo"))
-for v,port in (("new",9200),("old",9100)):
+for v,port in (("new",9200),("fix",9100)):
     for tries in range(4):
         try: d=Driver(v,port+tries); break
         except Exception as e: print("  no start",repr(e)); time.sleep(8); print("=====",v)
-    for load,gap in ((0,0),(0,0),(0,.4),(0,1.2),(4,0),(4,.4)):
+    for load,gap in ((0,0),(0,.4),(4,.4)):
         print(" load",load,"wait",gap)
         for name,num in (("Sara","07501234567"),("ڕێبوار","٠٧٥٠١٢٣٤٥٦٧")):
             try: contact(d,name,num,load,gap)
             except Exception as e: print("  broke",repr(e))
-    try:
-        sh("am start -W -n com.google.android.contacts/com.android.contacts.activities.PeopleActivity"); time.sleep(3); b,j=d.boxes()
-        s=[n for n in j["nodes"] if "earch" in n.get("t","")+n.get("d","")]; print("   ",[n.get("t") or n.get("d") for n in j["nodes"]][:20]); print("   contacts search",[(x.get("t") or x.get("d"),x.get("c")) for x in s][:3])
-        d.tap(s[0]["b"]); print("  ",d.type("sar")); time.sleep(5); print("  ",d.boxes()[0]); sh("input keyevent 3"); time.sleep(1)
-    except Exception as e: print("  broke",repr(e))
+    for k in range(3):
+      try:
+        sh("am force-stop com.google.android.contacts"); sh("am start -W -n com.google.android.contacts/com.android.contacts.activities.PeopleActivity"); time.sleep(2.5*k); b,j=d.boxes()
+        for _ in range(20):
+            s=[n for n in j["nodes"] if "earch" in n.get("t","")+n.get("d","")]
+            if s: break
+            time.sleep(.5); b,j=d.boxes()
+        d.tap(s[0]["b"]); a=d.type("sar"); time.sleep(3); print("   contacts search",a,d.boxes()[0])
+        sh("am force-stop com.android.settings"); sh("am start -W -a android.settings.SETTINGS"); time.sleep(3); b,j=d.boxes()
+        s=[n for n in j["nodes"] if "earch" in n.get("t","")+n.get("d","")]
+        if s: d.tap(s[0]["b"]); a=d.type("battery"); time.sleep(3); print("   settings search",a,d.boxes()[0])
+        else: print("   settings",[n.get("t") for n in j["nodes"]][:12])
+        sh("input keyevent 3"); time.sleep(1)
+      except Exception as e: print("   broke",repr(e))
     d.end(); time.sleep(2)

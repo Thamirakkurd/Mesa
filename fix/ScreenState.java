@@ -1,0 +1,485 @@
+package com.thamir.mesa.driver;
+
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * What is on the screen, and when it last changed.
+ *
+ * <p>Shared by the Shizuku driver ({@link Main}) and Mesa's accessibility service, so
+ * both describe a screen in exactly the same way and Rust needs a single parser.
+ */
+public final class ScreenState {
+    /** Event types that mean "the screen may look different now". */
+    public static final int CHANGE_EVENTS = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            | AccessibilityEvent.TYPE_VIEW_SCROLLED
+            | AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+            | AccessibilityEvent.TYPE_VIEW_FOCUSED
+            | AccessibilityEvent.TYPE_WINDOWS_CHANGED;
+
+    /** Reported as the activity of a background display on which no app was opened yet. */
+    private static final String NOTHING_OPEN = "none/none";
+    private static final int MAX_NODES = 400;
+    private static final int MAX_DEPTH = 60;
+    private static final int MAX_LABEL = 240;
+    /** Longest wait for a text box to take the cursor. */
+    private static final long FOCUS_MS = 700;
+    /** The same, when the screen shows a text box, so that waiting is worth it. */
+    private static final long FOCUS_BUSY_MS = 2_000;
+    /** The same, when a box was pressed and is still there: its app is slow. */
+    private static final long FOCUS_PRESSED_MS = 4_000;
+    /** Longest wait for typed text to appear. */
+    private static final long WRITTEN_MS = 1_000;
+    private static final String SYSTEM_UI = "com.android.systemui";
+    private static final String MESA = "com.thamir.mesa";
+
+    /** Where the windows come from: UiAutomation or an accessibility service. */
+    public interface Source {
+        /** Windows of one display, front to back. */
+        List<AccessibilityWindowInfo> windows(int displayId);
+
+        AccessibilityNodeInfo activeRoot();
+
+        /**
+         * Forget remembered controls, so that the next look asks the app itself. Apps
+         * report changes up to 100 ms late, and until then the memory is out of date.
+         */
+        void refresh();
+    }
+
+    private final Source source;
+    private final Object lock = new Object();
+    private long version = 1L;
+    private volatile String lastPackage = "";
+    private volatile String lastClass = "";
+    /** The text boxes of the last look. */
+    private final List<AccessibilityNodeInfo> boxes = new ArrayList<>();
+    /** The one of them that was pressed since then. */
+    private AccessibilityNodeInfo pressed;
+    private boolean pressedAny;
+    /** The box that was written in last. */
+    private AccessibilityNodeInfo writing;
+
+    public ScreenState(Source source) {
+        this.source = source;
+    }
+
+    /** Count an event when it says something about the app being controlled. */
+    public void onEvent(AccessibilityEvent event) {
+        if (event == null || (event.getEventType() & CHANGE_EVENTS) == 0) {
+            return;
+        }
+        CharSequence owner = event.getPackageName();
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            CharSequence cls = event.getClassName();
+            // Toasts, menus and dialogs also raise this event with a widget class.
+            if (owner != null && owner.length() > 0 && cls != null && cls.length() > 0
+                    && !cls.toString().startsWith("android.widget.")) {
+                lastPackage = owner.toString();
+                lastClass = cls.toString();
+            }
+        } else if (owner != null && (SYSTEM_UI.contentEquals(owner)
+                || (MESA.contentEquals(owner) && !MESA.equals(lastPackage)))) {
+            // The clock, the network speed and Mesa's own dock change all the time.
+            return;
+        }
+        synchronized (lock) {
+            version++;
+            lock.notifyAll();
+        }
+    }
+
+    public long version() {
+        synchronized (lock) {
+            return version;
+        }
+    }
+
+    /** Wait until the change number is above {@code after}, or the time is up. */
+    public long waitForChange(long after, long timeoutMs) throws InterruptedException {
+        long deadline = SystemClock.uptimeMillis() + timeoutMs;
+        synchronized (lock) {
+            while (version <= after) {
+                long remaining = deadline - SystemClock.uptimeMillis();
+                if (remaining <= 0) {
+                    break;
+                }
+                lock.wait(remaining);
+            }
+            return version;
+        }
+    }
+
+    /** The visible controls and labels of one display, as one line of JSON. */
+    public String dump(int displayId) throws Exception {
+        long seen = version();
+        source.refresh();
+        boxes.clear();
+        JSONArray nodes = new JSONArray();
+        Rect bounds = new Rect();
+        Rect screen = new Rect();
+        String pkg = "";
+        // A focused window takes every touch outside it as well, so what it covers
+        // cannot be tapped and must not be offered.
+        Rect modal = null;
+        boolean tip = false;
+        Rect small = null;
+        List<AccessibilityWindowInfo> windows = source.windows(displayId);
+        if (windows != null) {
+            for (AccessibilityWindowInfo win : windows) {
+                if (win == null) {
+                    continue;
+                }
+                win.getBoundsInScreen(bounds);
+                screen.union(bounds);
+                int type = win.getType();
+                boolean front = win.isActive() || win.isFocused();
+                if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                        || type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                        || (win.isInPictureInPictureMode() && !front)
+                        || (modal != null && Rect.intersects(modal, bounds))) {
+                    continue;
+                }
+                Rect area = new Rect(bounds);
+                AccessibilityNodeInfo root = win.getRoot();
+                if (root == null) {
+                    if (front) {
+                        // It is still opening. What is behind it is not on the screen.
+                        modal = area;
+                    }
+                    continue;
+                }
+                CharSequence owner = root.getPackageName();
+                boolean floating = type != AccessibilityWindowInfo.TYPE_APPLICATION;
+                if (owner != null && ((SYSTEM_UI.contentEquals(owner) && !front)
+                        || (MESA.contentEquals(owner) && floating))) {
+                    continue;
+                }
+                if (front) {
+                    modal = area;
+                }
+                // The topmost app comes first. Its name goes with its controls.
+                if (owner != null && (front || (pkg.isEmpty() && !floating))) {
+                    pkg = owner.toString();
+                }
+                int first = nodes.length();
+                collect(root, bounds, nodes, 0);
+                if (front && !floating && first == 0) {
+                    tip = onlyTells(root, area, nodes);
+                    small = area;
+                }
+            }
+            tip &= small != null && small.height() * 5 < screen.height() * 3;
+        }
+        if (nodes.length() == 0) {
+            AccessibilityNodeInfo root = displayId == 0 ? source.activeRoot() : null;
+            if (root != null) {
+                if (root.getPackageName() != null) {
+                    pkg = root.getPackageName().toString();
+                }
+                root.getBoundsInScreen(bounds);
+                screen.union(bounds);
+                collect(root, bounds, nodes, 0);
+            }
+        }
+        boolean empty = displayId != 0 && (windows == null || windows.isEmpty());
+        if (pkg.isEmpty() && !empty) {
+            pkg = lastPackage;
+        }
+        boolean known = !pkg.isEmpty() && !lastClass.isEmpty() && pkg.equals(lastPackage);
+        JSONObject payload = new JSONObject();
+        payload.put("v", seen);
+        payload.put("pkg", pkg);
+        payload.put("act", empty ? NOTHING_OPEN : known ? pkg + "/" + lastClass : pkg);
+        payload.put("w", screen.right);
+        payload.put("h", screen.bottom);
+        flag(payload, "tip", tip);
+        payload.put("nodes", nodes);
+        return payload.toString();
+    }
+
+    /** Whether a window has words and nothing to press, such as a hint in a bubble. */
+    private static boolean onlyTells(AccessibilityNodeInfo root, Rect area, JSONArray nodes) {
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject node = nodes.optJSONObject(i);
+            JSONArray b = node.optJSONArray("b");
+            boolean whole = b != null && b.optInt(3) - b.optInt(1) >= area.height() * 4 / 5;
+            if (node.optBoolean("ck") || node.optBoolean("cl") && !whole
+                    || node.optString("c").endsWith("EditText")) {
+                return false;
+            }
+        }
+        return nodes.length() > 0 && !isBusy(root, 0);
+    }
+
+    /** "Please wait" is no hint: closing it could stop what the app is doing. */
+    private static boolean isBusy(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > MAX_DEPTH) {
+            return false;
+        }
+        if (String.valueOf(node.getClassName()).endsWith("ProgressBar")
+                || node.getRangeInfo() != null) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (isBusy(node.getChild(i), depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void collect(
+            AccessibilityNodeInfo node, Rect bounds, JSONArray out, int depth)
+            throws Exception {
+        if (node == null || depth > MAX_DEPTH || out.length() >= MAX_NODES || !node.isVisibleToUser()) {
+            return;
+        }
+        node.getBoundsInScreen(bounds);
+        String text = label(node.getText());
+        boolean hint = node.isEditable() && (text.isEmpty() || node.isShowingHintText());
+        if (hint && text.isEmpty()) {
+            text = label(node.getHintText());
+        }
+        String desc = label(node.getContentDescription());
+        boolean editable = node.isEditable();
+        boolean focused = node.isFocused();
+        boolean interesting = node.isClickable() || node.isLongClickable() || node.isScrollable()
+                || node.isCheckable() || editable || focused || !text.isEmpty() || !desc.isEmpty();
+        if (interesting && bounds.right > bounds.left && bounds.bottom > bounds.top) {
+            JSONObject obj = new JSONObject();
+            put(obj, "t", text);
+            put(obj, "d", desc);
+            put(obj, "r", node.getViewIdResourceName());
+            put(obj, "c", node.getClassName());
+            obj.put("b", new JSONArray()
+                    .put(bounds.left).put(bounds.top).put(bounds.right).put(bounds.bottom));
+            flag(obj, "cl", node.isClickable());
+            flag(obj, "lc", node.isLongClickable());
+            flag(obj, "sc", node.isScrollable());
+            flag(obj, "fo", node.isFocusable() || editable);
+            flag(obj, "ck", node.isCheckable());
+            flag(obj, "ch", node.isChecked());
+            flag(obj, "se", node.isSelected());
+            flag(obj, "fc", focused);
+            flag(obj, "pw", node.isPassword());
+            // The words in the box are not something that was written into it.
+            flag(obj, "hi", hint);
+            if (editable) {
+                boxes.add(node);
+            }
+            obj.put("en", node.isEnabled());
+            out.put(obj);
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count && out.length() < MAX_NODES; i++) {
+            collect(node.getChild(i), bounds, out, depth + 1);
+        }
+    }
+
+    private static void put(JSONObject obj, String key, CharSequence value) throws Exception {
+        if (value != null && value.length() > 0) {
+            obj.put(key, value.toString());
+        }
+    }
+
+    private static void flag(JSONObject obj, String key, boolean value) throws Exception {
+        if (value) {
+            obj.put(key, true);
+        }
+    }
+
+    private static String label(CharSequence raw) {
+        if (raw == null) {
+            return "";
+        }
+        String text = raw.toString().trim();
+        if (text.length() <= MAX_LABEL) {
+            return text;
+        }
+        // Never cut an emoji in half: JSON would carry a broken character.
+        int end = Character.isHighSurrogate(text.charAt(MAX_LABEL - 1)) ? MAX_LABEL - 1 : MAX_LABEL;
+        return text.substring(0, end);
+    }
+
+    /** A finger came down here. What is typed next belongs in the box under it. */
+    public void onPress(int x, int y) {
+        pressed = null;
+        pressedAny = true;
+        Rect bounds = new Rect();
+        for (AccessibilityNodeInfo box : boxes) {
+            box.getBoundsInScreen(bounds);
+            if (bounds.contains(x, y)) {
+                pressed = box;
+            }
+        }
+    }
+
+    /**
+     * The text box to write in: the one that was just pressed, or one that opened because
+     * of it, or else the one with the cursor. In a busy app the cursor stays in the old box
+     * for a while, and writing there would destroy what it holds.
+     *
+     * @return null when no box can be seen, as in some games and web pages
+     * @throws IllegalStateException when the box that was pressed has gone
+     */
+    public AccessibilityNodeInfo awaitBox(int displayId) {
+        AccessibilityNodeInfo wanted = pressed;
+        boolean anyPress = pressedAny;
+        pressed = null;
+        pressedAny = false;
+        long started = SystemClock.uptimeMillis();
+        long limit = FOCUS_MS;
+        while (true) {
+            if (hasCursor(wanted)) {
+                return writing = wanted;
+            }
+            AccessibilityNodeInfo box = focusedBox(displayId);
+            if (box != null && !hasCursor(box)) {
+                // Android remembers the box that had the cursor a moment ago.
+                box = null;
+            }
+            if (box != null && !(anyPress && hadCursor(box))) {
+                return writing = box;
+            }
+            if (SystemClock.uptimeMillis() - started >= limit) {
+                if (wanted == null && box != null) {
+                    // What was pressed is no box, and the cursor stayed where it was.
+                    return writing = box;
+                }
+                if (limit == FOCUS_PRESSED_MS || (wanted == null
+                        && (limit == FOCUS_BUSY_MS || !hasBox(displayId)))) {
+                    return writing = wanted;
+                }
+                if (limit == FOCUS_BUSY_MS && !wanted.refresh()) {
+                    throw new IllegalStateException("the text box has gone");
+                }
+                limit = limit == FOCUS_MS ? FOCUS_BUSY_MS : FOCUS_PRESSED_MS;
+            }
+            SystemClock.sleep(25);
+        }
+    }
+
+    /** Asks the app itself, not what is remembered. */
+    private static boolean hasCursor(AccessibilityNodeInfo box) {
+        return box != null && box.refresh() && box.isFocused();
+    }
+
+    /** Whether a box had the cursor before the last press. */
+    private boolean hadCursor(AccessibilityNodeInfo box) {
+        int known = boxes.indexOf(box);
+        return box.equals(writing) || (known >= 0 && boxes.get(known).isFocused());
+    }
+
+    /** Put text in a box, instead of what it holds. Some boxes refuse this. */
+    public static boolean write(AccessibilityNodeInfo box, String text) {
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        return box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+    }
+
+    /** Mark everything a box holds, so that what is typed next takes its place. */
+    public static void selectAll(AccessibilityNodeInfo box) {
+        Bundle args = new Bundle();
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, written(box).length());
+        box.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args);
+    }
+
+    /** What was written in a box. An empty one shows its hint as if it were text. */
+    public static String written(AccessibilityNodeInfo box) {
+        CharSequence text = box.getText();
+        return text == null || box.isShowingHintText() ? "" : text.toString();
+    }
+
+    /** Wait until a box no longer holds {@code before}. */
+    public static boolean awaitText(AccessibilityNodeInfo box, String before) {
+        long deadline = SystemClock.uptimeMillis() + WRITTEN_MS;
+        while (box.refresh()) {
+            if (!written(box).equals(before)) {
+                return true;
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                return false;
+            }
+            SystemClock.sleep(20);
+        }
+        // The app closed the box, as a search page does. Whether it took the text shows
+        // on the next look at the screen.
+        return true;
+    }
+
+    /** Whether a text box can be seen on this display, with or without the cursor. */
+    private boolean hasBox(int displayId) {
+        try {
+            List<AccessibilityWindowInfo> windows = source.windows(displayId);
+            for (int i = 0; windows != null && i < windows.size(); i++) {
+                AccessibilityWindowInfo win = windows.get(i);
+                if (win != null && win.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
+                        && hasBox(win.getRoot(), 0)) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // The window went away while it was being read.
+        }
+        return false;
+    }
+
+    private static boolean hasBox(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > MAX_DEPTH || !node.isVisibleToUser()) {
+            return false;
+        }
+        if (node.isEditable()) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (hasBox(node.getChild(i), depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The text box with the cursor on this display, if there is one. */
+    public AccessibilityNodeInfo focusedBox(int displayId) {
+        try {
+            List<AccessibilityWindowInfo> windows = source.windows(displayId);
+            if (windows != null) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null || win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo box = focusedBox(win.getRoot());
+                    if (box != null && !(MESA.contentEquals(String.valueOf(box.getPackageName()))
+                            && win.getType() != AccessibilityWindowInfo.TYPE_APPLICATION)) {
+                        return box;
+                    }
+                }
+            }
+            return displayId == 0 ? focusedBox(source.activeRoot()) : null;
+        } catch (RuntimeException ignored) {
+            // The window went away while it was being read.
+            return null;
+        }
+    }
+
+    private static AccessibilityNodeInfo focusedBox(AccessibilityNodeInfo root) {
+        if (root == null) {
+            return null;
+        }
+        AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        return focused != null && focused.isEditable() ? focused : null;
+    }
+}
