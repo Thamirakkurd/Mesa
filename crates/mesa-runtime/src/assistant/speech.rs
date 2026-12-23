@@ -11,12 +11,14 @@ use tokio::sync::{mpsc, Notify};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+mod crowd;
 mod diagnostics;
 mod engine;
 pub mod speaker;
 
 use super::{packs, voice, AssistantWorkerEvent as Event};
 use crate::transport::Transport;
+use crowd::Crowd;
 use engine::Engine;
 use speaker::{Ears, Gate, Sample, Verdict};
 
@@ -808,6 +810,7 @@ async fn live(
                     let Some(frame) = pcm else {
                         return Ok(over(&voice, &closing));
                     };
+                    voice.only = tx.ears.is_one();
                     let push = voice.push(&mut engine.input, frame, &partial);
                     let ended = timeout(LIMIT, push).await.map_err(|_| "Speech input stalled")??;
                     if ended {
@@ -867,6 +870,7 @@ async fn live(
                         tx.words(text, false).await;
                     }
                     Verdict::Stranger if closing.is_empty() => {
+                        voice.crowd.was_theirs();
                         voice.forget(&mut engine.input).await?;
                         closing.push_back(Closing {
                             by: tokio::time::Instant::now() + LIMIT,
@@ -924,6 +928,9 @@ struct Endpoint {
     protected: bool,
     noise_floor: f32,
     heard: Heard,
+    /// Only one person counts, and others may go on talking.
+    only: bool,
+    crowd: Crowd,
 }
 
 impl Default for Endpoint {
@@ -935,6 +942,8 @@ impl Default for Endpoint {
             protected: false,
             noise_floor: INITIAL_NOISE_FLOOR,
             heard: Heard::default(),
+            only: false,
+            crowd: Crowd::default(),
         }
     }
 }
@@ -983,7 +992,18 @@ impl Endpoint {
         let rms = voice::pcm16_rms(&pcm);
         let onset = (self.noise_floor * 2.4).clamp(MIN_ONSET_RMS, 0.045);
         let hold = (self.noise_floor * 1.6).clamp(MIN_HOLD_RMS, 0.030);
-        let loud = rms >= if self.sent == 0 { onset } else { hold };
+        let mut loud = rms >= if self.sent == 0 { onset } else { hold };
+        if self.only {
+            let heard = self.crowd.hear(rms, self.sent > 0);
+            loud = loud && heard != crowd::Heard::Others;
+            if heard == crowd::Heard::Louder {
+                // Somebody begins to speak over the others. This may be the owner: a fresh
+                // start, without the words of the others.
+                self.remember(pcm);
+                self.forget(writer).await?;
+                return Ok(true);
+            }
+        }
         // The detector may lag behind, for example while the engine still starts.
         let behind = (self.sent / BYTES_PER_MS).saturating_sub(self.heard.total);
         let nobody = self.sent > 0 && behind < MAX_LAG_MS && !self.heard.voice;
@@ -1047,6 +1067,7 @@ impl Endpoint {
     }
 
     fn begin_again(&mut self) {
+        self.crowd.begin_again();
         self.sent = 0;
         self.silence = 0;
         self.heard = Heard::default();
