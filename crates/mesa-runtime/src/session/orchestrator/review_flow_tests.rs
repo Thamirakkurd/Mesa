@@ -115,7 +115,7 @@ impl Rig {
             .section_context(settings, &active, launcher, &session_id, &git);
         let job = SectionJob {
             row: review.clone(),
-            prompt: autofix::review_prompt("+bad line", "cargo test: ok"),
+            prompt: autofix::review_prompt("task", "+bad line", "cargo test: ok"),
             worktree_dir: repo,
             depends_on: Vec::new(),
             verify_cmd: None,
@@ -1186,4 +1186,42 @@ async fn orchestrator_cli_start_reopens_the_stopped_bridge_only_after_its_start_
         "sockets older than the request stay blocked"
     );
     rig.session.gens[&section_id].token.cancel();
+}
+
+#[tokio::test]
+async fn a_failed_section_ends_all_that_wait_for_it_and_the_run() {
+    let mut rig = Rig::new();
+    let mut settings = settings(false, true);
+    settings.pipeline = OrchestratorPipeline::Sectioned;
+    let (run_id, _) = rig.seed(&settings, "First", "Second");
+    let repo = rig._dir.path().join("repo");
+    let run = rig.session.section.runs.get_mut(&run_id).expect("run");
+    let mut third = run.sections[1].clone();
+    third.id = "sec-third".to_owned();
+    third.title = "Third".to_owned();
+    run.sections.push(third);
+    run.sections[0].status = SectionStatus::Failed;
+    run.sections[1].status = SectionStatus::Pending;
+    run.sections[2].status = SectionStatus::Pending;
+    // The third waits for the second, which waits for the first.
+    let rows = run.sections.clone();
+    let waiting = rows[1..].iter().zip(&rows).map(|(row, before)| SectionJob {
+        row: row.clone(),
+        prompt: "work".to_owned(),
+        worktree_dir: repo.clone(),
+        depends_on: vec![before.id.clone()],
+        verify_cmd: None,
+        inspect_only: false,
+    });
+    // In this order the third is looked at before the second has failed.
+    let waiting = waiting.rev().collect();
+    rig.session.section.ready.insert(run_id.clone(), waiting);
+
+    rig.session.spawn_wave(&run_id).await;
+    rig.session.finalize_if_complete(&run_id).await;
+    assert!(rig.session.gens.is_empty());
+    let run = rig.last_run();
+    assert_eq!(run.status, SectionedRunStatus::Failed);
+    let failed = |row: &SectionSummary| row.status == SectionStatus::Failed;
+    assert!(run.sections.iter().all(failed));
 }

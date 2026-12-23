@@ -129,6 +129,15 @@ pub fn commit_section_changes(
     Ok(Some(sha))
 }
 
+/// Merge another section's branch into this section's own worktree. On a
+/// conflict the worktree stays as it was.
+pub fn take_in_branch(ctx: &GitContext, worktree_dir: &Path, branch: &str) -> Result<(), String> {
+    validate_ref_name(branch)?;
+    ctx.run(worktree_dir, None, &["merge", "--no-edit", branch])
+        .map(|_| ())
+        .inspect_err(|_| abort_merge(ctx, worktree_dir))
+}
+
 /// Merge a section branch with a plain git merge; never call a model.
 pub fn merge_section_branch(
     ctx: &GitContext,
@@ -187,7 +196,16 @@ pub fn abort_merge(ctx: &GitContext, repo_dir: &Path) {
 }
 
 fn unmerged_paths(ctx: &GitContext, repo_dir: &Path) -> Vec<String> {
-    ctx.run(repo_dir, None, &["diff", "--name-only", "--diff-filter=U"])
+    path_list(ctx, repo_dir, &["diff", "--name-only", "--diff-filter=U"])
+}
+
+/// What the last commit changed on its first parent.
+fn changed_paths(ctx: &GitContext, repo_dir: &Path) -> Vec<String> {
+    path_list(ctx, repo_dir, &["diff", "--name-only", "HEAD^1", "HEAD"])
+}
+
+fn path_list(ctx: &GitContext, repo_dir: &Path, args: &[&str]) -> Vec<String> {
+    ctx.run(repo_dir, None, args)
         .unwrap_or_default()
         .lines()
         .map(str::trim)
@@ -214,7 +232,8 @@ fn has_conflict_markers(bytes: &[u8]) -> bool {
 /// Verifies no conflict markers remain in the unmerged files, stages them,
 /// requires the index to hold no unmerged entries, then finishes the
 /// in-progress merge with `git commit --no-edit` and cleans up the section
-/// worktree and branch. On `Err` the merge is left in progress so the
+/// worktree and branch. A resolver that committed the merge itself, although
+/// it was told not to, has concluded it as well. On `Err` the merge is left in progress so the
 /// caller decides whether to abort.
 pub fn conclude_resolved_merge(
     ctx: &GitContext,
@@ -223,13 +242,19 @@ pub fn conclude_resolved_merge(
     branch: &str,
 ) -> Result<MergeOutcome, String> {
     validate_ref_name(branch)?;
-    ctx.run(
-        repo_dir,
-        None,
-        &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
-    )
-    .map_err(|_| "no merge in progress to conclude".to_owned())?;
-    let unmerged = unmerged_paths(ctx, repo_dir);
+    let merging = ["rev-parse", "-q", "--verify", "MERGE_HEAD"];
+    let committed = ctx.run(repo_dir, None, &merging).is_err();
+    let unmerged = if committed {
+        ctx.run(
+            repo_dir,
+            None,
+            &["merge-base", "--is-ancestor", branch, "HEAD"],
+        )
+        .map_err(|_| "no merge in progress to conclude".to_owned())?;
+        changed_paths(ctx, repo_dir)
+    } else {
+        unmerged_paths(ctx, repo_dir)
+    };
     for path in &unmerged {
         // A resolver may delete a file (modify/delete conflicts): nothing
         // left on disk means no markers to find.
@@ -239,15 +264,17 @@ pub fn conclude_resolved_merge(
             }
         }
     }
-    if !unmerged.is_empty() {
-        let mut args: Vec<&str> = vec!["add", "--"];
-        args.extend(unmerged.iter().map(String::as_str));
-        ctx.run(repo_dir, None, &args)?;
+    if !committed {
+        if !unmerged.is_empty() {
+            let mut args: Vec<&str> = vec!["add", "--"];
+            args.extend(unmerged.iter().map(String::as_str));
+            ctx.run(repo_dir, None, &args)?;
+        }
+        if !unmerged_paths(ctx, repo_dir).is_empty() {
+            return Err("unmerged paths remain after staging".to_owned());
+        }
+        ctx.run(repo_dir, None, &["commit", "--no-edit"])?;
     }
-    if !unmerged_paths(ctx, repo_dir).is_empty() {
-        return Err("unmerged paths remain after staging".to_owned());
-    }
-    ctx.run(repo_dir, None, &["commit", "--no-edit"])?;
     let sha = ctx
         .run(repo_dir, None, &["rev-parse", "HEAD"])?
         .trim()
@@ -358,11 +385,149 @@ pub fn remove_worktree(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
-    use super::{
-        cap_diff_lines, has_conflict_markers, safe_component, section_branch, worktree_dir,
-    };
+    use super::*;
+    use crate::shell::ShellLauncher;
+
+    /// A real repository with one commit, and two sections that start from it.
+    struct Repo {
+        dir: tempfile::TempDir,
+        git: GitContext,
+    }
+
+    impl Repo {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let shell = ShellLauncher::Direct {
+                program: PathBuf::from("/bin/sh"),
+                args: Vec::new(),
+            };
+            let git = GitContext::new(shell, dir.path().to_path_buf());
+            let repo = Self { dir, git };
+            fs::create_dir(repo.main()).unwrap();
+            repo.run(&["init", "-q"]);
+            repo.write(&repo.main(), "file", "start\n");
+            repo.run(&["add", "-A"]);
+            repo.run(&["commit", "-q", "-m", "start"]);
+            for number in [1, 2] {
+                let branch = section_branch("run", number);
+                create_worktree(
+                    &repo.git,
+                    &repo.main(),
+                    &repo.section(number),
+                    &branch,
+                    "HEAD",
+                )
+                .unwrap();
+            }
+            repo
+        }
+
+        fn main(&self) -> PathBuf {
+            self.dir.path().join("repo")
+        }
+
+        fn section(&self, number: u32) -> PathBuf {
+            worktree_dir(self.dir.path(), "run", number)
+        }
+
+        fn run(&self, args: &[&str]) -> String {
+            self.git.run(&self.main(), None, args).unwrap()
+        }
+
+        fn write(&self, dir: &Path, name: &str, text: &str) {
+            fs::write(dir.join(name), text).unwrap();
+        }
+
+        /// The conflict of section 1 with the main checkout, replayed for a resolver.
+        fn in_conflict() -> Self {
+            let repo = Self::new();
+            repo.write(&repo.section(1), "file", "section\n");
+            commit_section_changes(&repo.git, &repo.section(1), "one").unwrap();
+            repo.write(&repo.main(), "file", "main\n");
+            repo.run(&["commit", "-q", "-a", "-m", "main"]);
+            let branch = section_branch("run", 1);
+            let files = begin_resolver_merge(&repo.git, &repo.main(), &branch).unwrap();
+            assert_eq!(files, ["file"]);
+            repo
+        }
+
+        fn conclude(&self) -> Result<MergeOutcome, String> {
+            let branch = section_branch("run", 1);
+            conclude_resolved_merge(&self.git, &self.main(), &self.section(1), &branch)
+        }
+    }
+
+    #[test]
+    fn a_section_builds_on_the_files_of_the_one_before() {
+        let repo = Repo::new();
+        repo.write(&repo.section(1), "new.rs", "fn new() {}\n");
+        commit_section_changes(&repo.git, &repo.section(1), "one").unwrap();
+        let branch = section_branch("run", 1);
+        take_in_branch(&repo.git, &repo.section(2), &branch).unwrap();
+        let there = fs::read_to_string(repo.section(2).join("new.rs"));
+        assert_eq!(there.unwrap(), "fn new() {}\n");
+
+        // Both land in the main checkout, one after the other.
+        repo.write(&repo.section(2), "new.rs", "fn new() {}\nfn more() {}\n");
+        commit_section_changes(&repo.git, &repo.section(2), "two").unwrap();
+        for number in [1, 2] {
+            let branch = section_branch("run", number);
+            let dir = repo.section(number);
+            let merged = merge_section_branch(&repo.git, &repo.main(), &dir, &branch, "it");
+            assert!(matches!(merged, Ok(MergeOutcome::Merged { .. })));
+        }
+        let landed = fs::read_to_string(repo.main().join("new.rs")).unwrap();
+        assert_eq!(landed, "fn new() {}\nfn more() {}\n");
+    }
+
+    #[test]
+    fn a_section_that_cannot_take_in_another_stays_as_it_was() {
+        let repo = Repo::new();
+        for (number, text) in [(1, "one\n"), (2, "two\n")] {
+            repo.write(&repo.section(number), "file", text);
+            commit_section_changes(&repo.git, &repo.section(number), text).unwrap();
+        }
+        let own = repo.section(2);
+        assert!(take_in_branch(&repo.git, &own, &section_branch("run", 1)).is_err());
+        assert_eq!(fs::read_to_string(own.join("file")).unwrap(), "two\n");
+        let status = repo.git.run(&own, None, &["status", "--porcelain"]);
+        assert_eq!(status.unwrap(), "");
+    }
+
+    #[test]
+    fn a_resolved_merge_is_concluded_whoever_commits_it() {
+        for commits_itself in [false, true] {
+            let repo = Repo::in_conflict();
+            repo.write(&repo.main(), "file", "both\n");
+            if commits_itself {
+                repo.run(&["commit", "-q", "-a", "--no-edit"]);
+            }
+            let concluded = repo.conclude();
+            assert!(matches!(concluded, Ok(MergeOutcome::Merged { .. })));
+            assert_eq!(repo.run(&["show", "HEAD:file"]), "both");
+            assert!(!repo.section(1).exists());
+        }
+    }
+
+    #[test]
+    fn a_merge_with_markers_in_it_is_no_solution() {
+        for commits_itself in [false, true] {
+            let repo = Repo::in_conflict();
+            if commits_itself {
+                repo.run(&["commit", "-q", "-a", "--no-edit"]);
+            }
+            assert!(repo.conclude().unwrap_err().contains("markers remain"));
+        }
+        let repo = Repo::in_conflict();
+        abort_merge(&repo.git, &repo.main());
+        assert!(repo
+            .conclude()
+            .unwrap_err()
+            .contains("no merge in progress"));
+    }
 
     #[test]
     fn worktree_layout_is_stable_and_sanitized() {
