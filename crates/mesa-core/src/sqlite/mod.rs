@@ -20,7 +20,6 @@ mod sessions;
 mod skills;
 mod snapshot;
 mod table;
-mod ui_drafts;
 pub mod usage;
 mod workflows;
 
@@ -642,32 +641,6 @@ impl ConversationStore for SqliteStore {
 
     fn usage_summary(&self, now_ms: u64) -> Result<UsageSummary, StoreError> {
         self.usage_summary_impl(now_ms)
-    }
-
-    fn upsert_ui_draft(&self, info: &mesa_proto::UiDraftInfo) -> Result<(), StoreError> {
-        SqliteStore::upsert_ui_draft(self, info)
-    }
-
-    fn list_ui_drafts(&self) -> Result<Vec<mesa_proto::UiDraftInfo>, StoreError> {
-        SqliteStore::list_ui_drafts(self)
-    }
-
-    fn delete_ui_draft(&self, project_id: &str) -> Result<(), StoreError> {
-        SqliteStore::delete_ui_draft(self, project_id)
-    }
-
-    fn record_ui_draft_revision(
-        &self,
-        rev: &mesa_proto::UiDraftRevision,
-    ) -> Result<(), StoreError> {
-        SqliteStore::record_ui_draft_revision(self, rev)
-    }
-
-    fn list_ui_draft_revisions(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<mesa_proto::UiDraftRevision>, StoreError> {
-        SqliteStore::list_ui_draft_revisions(self, project_id)
     }
 
     fn upsert_assistant_workflow(

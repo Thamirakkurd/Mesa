@@ -1013,3 +1013,9 @@ pub const SELECT_MESSAGE_FILES: &str = concat!(
     "JOIN messages m ON m.id = f.message_id ",
     "WHERE m.session_id = ?1 ORDER BY m.created_at_ms DESC, m.rowid DESC LIMIT ?2",
 );
+
+/// Idempotent V24 migration: Draft UI draws from the code now and keeps nothing here.
+pub const MIGRATION_V24: &str = r#"
+DROP TABLE IF EXISTS ui_draft_revisions;
+DROP TABLE IF EXISTS ui_drafts;
+"#;

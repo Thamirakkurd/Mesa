@@ -9,16 +9,15 @@ use serde::{Deserialize, Serialize};
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
     AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
-    BackupFile, ChatMessage, CiStatus, DevToolInfo, FileContent, FilesListing, GitHubDeviceFlow,
-    GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LocalLlmStatus, LocalTuning,
-    McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, PermissionDecision,
-    PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
-    RecentMediaItem, ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SentFiles, SessionSummary, ShizukuStatus, SkillDetail,
-    SkillSummary, StorageReport, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
-    TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
-    UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport, UiFramework,
-    UpdateStatus, UsageSummary,
+    BackupFile, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftPhone, DraftView, FileContent,
+    FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
+    LocalLlmStatus, LocalTuning, McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice,
+    PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary,
+    QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
+    SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles, SessionSummary,
+    ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
+    TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -574,54 +573,18 @@ pub enum ClientBody {
     ClearSessionPermissions {
         session_id: String,
     },
-    /// Detect the UI framework of a project without starting a draft.
-    DetectUiDraft {
-        project_id: String,
+    /// Draw the app of the open project.
+    OpenDraft(DraftPhone),
+    CloseDraft,
+    /// The user has touched something in the drawing: what lies there, the innermost first.
+    TouchDraft {
+        numbers: Vec<u32>,
+        value: String,
     },
-    /// Start or resume Draft UI mode for a project.
-    StartUiDraft {
-        project_id: String,
-        framework: UiFramework,
-    },
-    /// Stop the active Draft UI processes without discarding files.
-    StopUiDraft {
-        project_id: String,
-    },
-    /// Install the on-device toolchain for a Draft UI framework inside PRoot.
-    SetupUiDraftToolchain {
-        project_id: String,
-        framework: UiFramework,
-        accept_sdk_licenses: bool,
-    },
-    /// Open the shared Draft UI preview page via `PreviewActivity`.
-    OpenUiDraftPreview {
-        project_id: String,
-        engine: UiDraftEngine,
-        viewport: UiDraftViewport,
-    },
-    /// Switch the active Draft UI engine (Live / Translator / Real render).
-    SetUiDraftEngine {
-        project_id: String,
-        engine: UiDraftEngine,
-    },
-    /// Trigger an explicit rebuild of the active Draft UI engine.
-    RebuildUiDraft {
-        project_id: String,
-    },
-    /// Revert the active draft workspace to an earlier revision.
-    RevertUiDraft {
-        project_id: String,
-        rev: u32,
-    },
-    /// Apply draft changes back to the user's real project and commit.
-    ApplyUiDraft {
-        project_id: String,
-        message: String,
-    },
-    /// Discard the draft folder and clear draft state for a project.
-    DiscardUiDraft {
-        project_id: String,
-    },
+    /// The lines of the code that draw what can be seen now, such as `src/menu.rs:42`.
+    SeeDraft(Vec<String>),
+    /// Send the code of what can be seen.
+    LoadDraftCode,
     /// Start the assistant (Skydive) in a mode with an optional first prompt.
     StartAssistant {
         mode: AssistantMode,
@@ -950,20 +913,10 @@ pub enum DaemonBody {
     /// WebView perf capture, `Report` asks the UI to send its samples back
     /// as [`ClientBody::FramePacingJsSamples`].
     FramePacingProbe(FramePacingPhase),
-    /// Updated Draft UI state for one project.
-    UiDraftState(UiDraftInfo),
-    /// Live progress update during Draft UI setup, build, or capture.
-    UiDraftProgress {
-        project_id: String,
-        stage: UiDraftStage,
-        pct: u8,
-        line: String,
-    },
-    /// Revision history list for a project's Draft UI.
-    UiDraftRevisions {
-        project_id: String,
-        revisions: Vec<UiDraftRevision>,
-    },
+    /// What Draft UI shows.
+    Draft(DraftView),
+    /// The code of what can be seen in Draft UI.
+    DraftCode(Vec<DraftCode>),
     /// Current assistant state.
     AssistantStatus(AssistantStatus),
     /// One assistant transcript entry; `final_turn` marks end of utterance.

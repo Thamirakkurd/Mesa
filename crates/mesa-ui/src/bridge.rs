@@ -34,6 +34,18 @@ extern "C" {
     fn js_live_stage(id: &str, code: &str);
     #[wasm_bindgen(js_namespace = mesaLive, js_name = unstage)]
     fn js_live_unstage();
+    #[wasm_bindgen(js_namespace = mesaDraft, js_name = show)]
+    fn js_draft_show(
+        id: &str,
+        page: &str,
+        calls: Vec<String>,
+        styles: &str,
+        scripts: Option<Vec<String>>,
+    );
+    #[wasm_bindgen(js_namespace = mesaDraft, js_name = isDark)]
+    fn js_is_dark() -> bool;
+    #[wasm_bindgen(js_namespace = mesaDraft, js_name = stop)]
+    fn js_draft_stop();
     #[wasm_bindgen(js_name = mesaPicture)]
     fn js_picture_view(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge)]
@@ -293,6 +305,24 @@ pub fn live_stage(id: &str, code: &str) {
 /// Stop the live block that has the whole screen.
 pub fn live_unstage() {
     js_live_unstage();
+}
+
+/// Whether Mesa is in its dark look now.
+pub fn is_dark() -> bool {
+    js_is_dark()
+}
+
+/// Show a new drawing of an app in the element `id`.
+pub fn draft_show(id: &str, page: mesa_proto::DraftPage) {
+    let look = page.look.map(|look| (look.styles, look.scripts));
+    let (styles, scripts) = look.unzip();
+    let styles = styles.unwrap_or_default();
+    js_draft_show(id, &page.html, page.calls, &styles, scripts);
+}
+
+/// Take the drawing away.
+pub fn draft_stop() {
+    js_draft_stop();
 }
 
 /// Let two fingers zoom the picture in the element `id`, and a pull down close it.

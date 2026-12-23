@@ -50,6 +50,7 @@ fn decode(raw: RawCheckpoint) -> TurnCheckpointSummary {
         deletions: del.max(0) as u32,
         auto_commit_sha: sha,
         reverted: reverted != 0,
+        files: Vec::new(),
     }
 }
 
@@ -167,6 +168,7 @@ mod tests {
             deletions: 11,
             auto_commit_sha: String::new(),
             reverted: false,
+            files: Vec::new(),
         }
     }
 

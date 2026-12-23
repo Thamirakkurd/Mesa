@@ -224,6 +224,8 @@ pub struct Nav {
     pub live: Signal<Option<LivePiece>>,
     /// The picture that is open (`Overlay::Picture`).
     pub picture: Signal<Option<AttachmentSummary>>,
+    /// Draft UI is open.
+    pub draft: Signal<bool>,
     /// Tabs visited before the current one, newest last (Android Back).
     pub history: Signal<Vec<View>>,
     /// The tab the current one was entered from (slide direction).

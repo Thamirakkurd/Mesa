@@ -80,6 +80,7 @@ impl Session {
             deletions: stats.deletions,
             auto_commit_sha: commit_sha,
             reverted: false,
+            files: stats.file_paths.clone(),
         };
         self.conv(ConvCmd::UpsertCheckpoint {
             checkpoint: summary.clone(),

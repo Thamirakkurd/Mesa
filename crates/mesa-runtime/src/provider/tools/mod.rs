@@ -92,6 +92,9 @@ pub struct ToolSet {
     /// When true only `list_dir`, `read_file`, `grep_search` and `video_frames` are offered
     /// (plus any MCP tools) and mutating builtins are refused by the executor.
     pub read_only: bool,
+    /// Only the tools that read and change files: a change in Draft UI needs no others, and
+    /// every tool that is offered costs tokens.
+    pub files_only: bool,
     /// Enabled MCP tools appended after the builtins.
     pub mcp: Vec<McpToolDef>,
     /// Per-result byte cap for head+tail compaction (Quota Saver, default
@@ -114,6 +117,7 @@ impl ToolSet {
     pub fn writable() -> Self {
         Self {
             read_only: false,
+            files_only: false,
             mcp: Vec::new(),
             tool_output_cap_bytes: default_tool_output_cap(),
             gen_tag: None,
@@ -126,6 +130,7 @@ impl ToolSet {
     pub fn read_only() -> Self {
         Self {
             read_only: true,
+            files_only: false,
             mcp: Vec::new(),
             tool_output_cap_bytes: default_tool_output_cap(),
             gen_tag: None,
@@ -221,12 +226,11 @@ impl ToolWorkspace {
 ///
 /// `video_frames` only stages scratch JPEGs under the git-excluded `.mesa/tmp/`
 /// and deletes them before returning, so it stays available in read-only mode.
-pub const READ_ONLY_TOOLS: [&str; 6] = [
+pub const READ_ONLY_TOOLS: [&str; 5] = [
     "list_dir",
     "read_file",
     "grep_search",
     video_tool::NAME,
-    "draft_status",
     STEPS_TOOL,
 ];
 
@@ -329,26 +333,10 @@ fn execute_builtin_inner(
         "read_file" => tool_read_file(call, workspace),
         "grep_search" => tool_grep_search(call, workspace),
         video_tool::NAME => video_tool::tool_video_frames(call, workspace),
-        "draft_status" => tool_draft_status(call, workspace),
         "write_file" => tool_write_file(call, workspace),
         "edit_file" => tool_edit_file(call, workspace),
         "run_command" => tool_run_command(call, workspace),
         other => err(call, format!("unknown tool '{other}'")),
-    }
-}
-
-/// Compact (~100 token) Draft UI build status for the current draft workspace.
-fn tool_draft_status(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
-    let status_file = workspace.host_project_dir().join(".mesa-draft-status.json");
-    match std::fs::read_to_string(&status_file)
-        .ok()
-        .and_then(|s| serde_json::from_str::<crate::ui_draft::DraftStatusSnapshot>(&s).ok())
-    {
-        Some(snap) => ok(call, snap.format_compact()),
-        None => ok(
-            call,
-            "Draft UI: no active draft status recorded in this workspace.".to_owned(),
-        ),
     }
 }
 

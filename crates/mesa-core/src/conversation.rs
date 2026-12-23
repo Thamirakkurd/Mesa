@@ -447,37 +447,6 @@ pub trait ConversationStore {
     /// breakdowns as of `now_ms` (UTC day windows).
     fn usage_summary(&self, now_ms: u64) -> Result<UsageSummary, StoreError>;
 
-    /// Persist a Draft UI state row (Schema V18).
-    fn upsert_ui_draft(&self, _info: &mesa_proto::UiDraftInfo) -> Result<(), StoreError> {
-        Ok(())
-    }
-
-    /// List persisted Draft UI rows ordered by most recently updated.
-    fn list_ui_drafts(&self) -> Result<Vec<mesa_proto::UiDraftInfo>, StoreError> {
-        Ok(Vec::new())
-    }
-
-    /// Delete a project's Draft UI row and all of its revision rows.
-    fn delete_ui_draft(&self, _project_id: &str) -> Result<(), StoreError> {
-        Ok(())
-    }
-
-    /// Persist one Draft UI revision row.
-    fn record_ui_draft_revision(
-        &self,
-        _rev: &mesa_proto::UiDraftRevision,
-    ) -> Result<(), StoreError> {
-        Ok(())
-    }
-
-    /// List persisted Draft UI revisions for a project, newest first.
-    fn list_ui_draft_revisions(
-        &self,
-        _project_id: &str,
-    ) -> Result<Vec<mesa_proto::UiDraftRevision>, StoreError> {
-        Ok(Vec::new())
-    }
-
     /// Persist a user-saved procedural Assistant workflow (Schema V21).
     fn upsert_assistant_workflow(
         &self,

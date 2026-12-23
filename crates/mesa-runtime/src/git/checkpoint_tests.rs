@@ -6,7 +6,7 @@ use tempfile::tempdir;
 use super::{
     auto_commit_changes, capture_tree_snapshot, deterministic_commit_message, diff_stats,
     gitdir_from_dot_git_file, load_unified_diff, parse_numstat, parse_unified_diff,
-    resolve_admin_dir, resolve_git_dir, revert_to_checkpoint, GitContext,
+    resolve_git_dir, revert_to_checkpoint, GitContext,
 };
 use crate::shell::ShellLauncher;
 
@@ -18,41 +18,6 @@ fn direct_context(workspace: &std::path::Path) -> GitContext {
         },
         workspace.to_path_buf(),
     )
-}
-
-#[test]
-fn admin_dir_resolution_maps_guest_roots_and_fails_closed() {
-    let host = tempdir().unwrap();
-    let ws = host.path();
-    let admin = ws.join("main/.git/worktrees/wt");
-    fs::create_dir_all(&admin).unwrap();
-    let repo = ws.join("wt");
-    fs::create_dir_all(&repo).unwrap();
-
-    // Guest root (/workspace) and host root differ: translate through the bind.
-    assert_eq!(
-        resolve_admin_dir(ws, &repo, "/workspace/main/.git/worktrees/wt\n", true).unwrap(),
-        admin
-    );
-    // Host git: an absolute path is already a host path.
-    assert_eq!(
-        resolve_admin_dir(ws, &repo, admin.to_str().unwrap(), false).unwrap(),
-        admin
-    );
-    // Relative paths hang off the checkout.
-    fs::create_dir_all(repo.join(".git")).unwrap();
-    assert_eq!(
-        resolve_admin_dir(ws, &repo, ".git", true).unwrap(),
-        repo.join(".git")
-    );
-    // A guest path is never treated as a host path, and escapes fail closed.
-    assert!(resolve_admin_dir(ws, &repo, admin.to_str().unwrap(), true).is_err());
-    assert!(resolve_admin_dir(ws, &repo, "/workspace/../etc", true).is_err());
-    assert!(resolve_admin_dir(ws, &repo, "/workspace/missing/.git", true).is_err());
-    assert!(resolve_admin_dir(ws, &repo, "", true).is_err());
-    let file = ws.join("plain-file");
-    fs::write(&file, "x").unwrap();
-    assert!(resolve_admin_dir(ws, &repo, file.to_str().unwrap(), false).is_err());
 }
 
 #[test]
@@ -210,12 +175,15 @@ fn temp_repo_checkpoint_round_trip() {
         .iter()
         .any(|file| file.path == "hello.txt" && !file.hunks.is_empty()));
 
+    fs::write(repo.join("mine.txt"), "written afterwards\n").expect("another file");
     revert_to_checkpoint(&ctx, repo, &pre, &post).expect("revert");
     assert_eq!(
         fs::read_to_string(repo.join("hello.txt")).expect("read restored"),
         "original\n"
     );
     assert!(!repo.join("added.txt").exists());
+    assert!(repo.join("mine.txt").exists());
+    fs::remove_file(repo.join("mine.txt")).expect("clean up");
 
     fs::write(repo.join("next.txt"), "later\n").expect("file for auto commit");
     let paths = vec!["next.txt".to_owned()];

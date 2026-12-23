@@ -10,6 +10,7 @@ use mesa_proto::ClientBody;
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::draft::open_draft;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{MenuRoute, Nav, Popup, View};
 use crate::ui::shell::overlay::Overlay;
@@ -99,6 +100,13 @@ fn ChatHeader(app: Signal<AppModel>) -> Element {
                         span { class: "pilot-dot" }
                         span { class: "pilot-label", "Pilot" }
                     }
+                }
+                button {
+                    class: "icon-btn draft-btn",
+                    r#type: "button",
+                    title: "Draft UI",
+                    onclick: move |_| open_draft(app, nav),
+                    Icon { name: IconName::Layout, size: 24 }
                 }
                 HeadButton {
                     icon: IconName::Edit,

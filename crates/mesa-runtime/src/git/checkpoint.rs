@@ -5,9 +5,9 @@
 //! shell-quoted before they enter the short-lived script and never reach a log.
 
 use std::fs;
-use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,23 +20,6 @@ use crate::util::shell::shell_quote;
 
 /// A git command that takes longer than this is stuck.
 const GIT_LIMIT: Duration = Duration::from_secs(120);
-
-/// Structured error returned by [`GitContext::run_with_options`] so callers
-/// can distinguish an unavailable shell/git launcher from a git or hook error.
-#[derive(Debug, Clone)]
-pub(crate) enum GitRunError {
-    LauncherUnavailable(String),
-    CommandFailed { code: i32, detail: String },
-}
-
-impl std::fmt::Display for GitRunError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::LauncherUnavailable(detail) => write!(f, "{detail}"),
-            Self::CommandFailed { detail, .. } => write!(f, "{detail}"),
-        }
-    }
-}
 
 /// Guest execution context shared by checkpoint and section-worktree helpers.
 #[derive(Clone, Debug)]
@@ -57,12 +40,6 @@ impl GitContext {
     /// Host workspace root that is bind-mounted at `/workspace` in the guest.
     pub fn workspace(&self) -> &Path {
         &self.workspace
-    }
-
-    /// `true` when git runs inside the PRoot guest, so absolute paths it prints
-    /// (`/workspace/...`) are guest paths that must be translated to host paths.
-    pub(crate) fn maps_guest_paths(&self) -> bool {
-        matches!(self.launcher, ShellLauncher::Proot { .. })
     }
 
     /// Path of `path` as seen by the guest shell.
@@ -163,7 +140,6 @@ impl GitContext {
         &self,
         script: &str,
         index: Option<&str>,
-        preserve_identity: bool,
     ) -> Result<std::process::Command, String> {
         let options = LaunchOptions {
             no_seccomp: false,
@@ -184,14 +160,10 @@ impl GitContext {
         let plan = build_exec_plan(&self.launcher, &options).map_err(|err| err.to_string())?;
         let mut command = plan.into_std_command(&["-c", script]);
         command.env("GIT_TERMINAL_PROMPT", "0");
-        if preserve_identity {
-            command.env("GIT_LITERAL_PATHSPECS", "1");
-        } else {
-            command.env("GIT_AUTHOR_NAME", "Mesa");
-            command.env("GIT_AUTHOR_EMAIL", "mesa@localhost");
-            command.env("GIT_COMMITTER_NAME", "Mesa");
-            command.env("GIT_COMMITTER_EMAIL", "mesa@localhost");
-        }
+        command.env("GIT_AUTHOR_NAME", "Mesa");
+        command.env("GIT_AUTHOR_EMAIL", "mesa@localhost");
+        command.env("GIT_COMMITTER_NAME", "Mesa");
+        command.env("GIT_COMMITTER_EMAIL", "mesa@localhost");
         if let Some(index) = index {
             command.env("GIT_INDEX_FILE", index);
         }
@@ -208,7 +180,7 @@ impl GitContext {
         let label = args.first().copied().unwrap_or("");
         let guest = self.guest_path(repo_dir);
         let script = git_script(&guest, args, pipe);
-        let mut command = self.build_git_command(&script, index, false)?;
+        let mut command = self.build_git_command(&script, index)?;
         let output = output_within(&mut command, GIT_LIMIT).map_err(|err| err.to_string())?;
         decode_git_output(label, output)
     }
@@ -216,193 +188,9 @@ impl GitContext {
     /// Run several commands in `repo_dir` as one program: every start of the guest costs time.
     fn run_steps(&self, repo_dir: &Path, label: &str, steps: &str) -> Result<String, String> {
         let script = script_in(&self.guest_path(repo_dir), &format!("(\n{steps})"));
-        let mut command = self.build_git_command(&script, None, false)?;
+        let mut command = self.build_git_command(&script, None)?;
         let output = output_within(&mut command, GIT_LIMIT).map_err(|err| err.to_string())?;
         decode_git_output(label, output)
-    }
-
-    /// Run one git command with optional raw stdin bytes and optional
-    /// preservation of the repository's configured author/committer identity.
-    pub(crate) fn run_with_options(
-        &self,
-        repo_dir: &Path,
-        index: Option<&str>,
-        args: &[&str],
-        stdin: Option<&[u8]>,
-        preserve_identity: bool,
-    ) -> Result<String, GitRunError> {
-        crate::shell::launch::prepare_launch(&self.launcher)
-            .map_err(GitRunError::LauncherUnavailable)?;
-        let label = args.first().copied().unwrap_or("");
-        let guest = self.guest_path(repo_dir);
-        let script = git_script(&guest, args, None);
-        let mut command = self
-            .build_git_command(&script, index, preserve_identity)
-            .map_err(GitRunError::LauncherUnavailable)?;
-        let (stdout, stderr) = if let Some(input) = stdin {
-            command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            let mut child = command
-                .spawn()
-                .map_err(|err| GitRunError::LauncherUnavailable(err.to_string()))?;
-            let mut child_in = child.stdin.take();
-            let mut child_out = child.stdout.take();
-            let mut child_err = child.stderr.take();
-            let (out_buf, err_buf) = std::thread::scope(|scope| {
-                let write_handle = scope.spawn(move || {
-                    if let Some(mut pipe_in) = child_in.take() {
-                        let _ = pipe_in.write_all(input);
-                    }
-                });
-                let err_handle = scope.spawn(move || {
-                    let mut buf = Vec::new();
-                    if let Some(mut pipe_err) = child_err.take() {
-                        let _ = pipe_err.read_to_end(&mut buf);
-                    }
-                    buf
-                });
-                let mut out_buf = Vec::new();
-                if let Some(mut pipe_out) = child_out.take() {
-                    let _ = pipe_out.read_to_end(&mut out_buf);
-                }
-                let _ = write_handle.join();
-                let err_buf = err_handle.join().unwrap_or_default();
-                (out_buf, err_buf)
-            });
-            let _ = child.wait();
-            (out_buf, err_buf)
-        } else {
-            command.stdin(Stdio::null());
-            let output = command
-                .output()
-                .map_err(|err| GitRunError::LauncherUnavailable(err.to_string()))?;
-            (output.stdout, output.stderr)
-        };
-        decode_git_result(label, &stdout, &stderr)
-    }
-
-    /// Spawn `git update-ref -m <reflog> --stdin` with piped stdin, stdout and
-    /// stderr so the caller can drive a live transaction (`start`, `prepare`,
-    /// `commit`/`abort`) with a two-way handshake. The caller owns the child and
-    /// must wrap it in [`super::ref_session::RefSession`], which bounds every wait
-    /// and cleans the child up on every exit path.
-    pub(crate) fn spawn_update_ref_stdin(
-        &self,
-        repo_dir: &Path,
-        reflog: &str,
-    ) -> Result<std::process::Child, GitRunError> {
-        crate::shell::launch::prepare_launch(&self.launcher)
-            .map_err(GitRunError::LauncherUnavailable)?;
-        let guest = self.guest_path(repo_dir);
-        let script = git_script(&guest, &["update-ref", "-m", reflog, "--stdin"], None);
-        let mut command = self
-            .build_git_command(&script, None, true)
-            .map_err(GitRunError::LauncherUnavailable)?;
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        command
-            .spawn()
-            .map_err(|err| GitRunError::LauncherUnavailable(err.to_string()))
-    }
-
-    /// Stream `git cat-file blob <oid>` without holding the blob in memory
-    /// and return its exact byte length and SHA-256 digest.
-    pub(crate) fn read_blob_sha256(
-        &self,
-        repo_dir: &Path,
-        oid: &str,
-    ) -> Result<(u64, [u8; 32]), GitRunError> {
-        crate::shell::launch::prepare_launch(&self.launcher)
-            .map_err(GitRunError::LauncherUnavailable)?;
-        let guest = self.guest_path(repo_dir);
-        let script = format!(
-            "set +e\ncd {repo}\n\
-             if [ $? -ne 0 ]; then code=1; else git cat-file blob {oid}; code=$?; fi\n\
-             printf '\\n@@MESA_EXIT %d\\n' \"$code\" >&2\n",
-            repo = shell_quote(&guest),
-            oid = shell_quote(oid),
-        );
-        let mut command = self
-            .build_git_command(&script, None, true)
-            .map_err(GitRunError::LauncherUnavailable)?;
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|err| GitRunError::LauncherUnavailable(err.to_string()))?;
-        let mut child_out = child.stdout.take();
-        let mut child_err = child.stderr.take();
-        let (hash_res, err_buf) = std::thread::scope(|scope| {
-            let err_handle = scope.spawn(move || {
-                let mut buf = Vec::new();
-                if let Some(mut pipe_err) = child_err.take() {
-                    let _ = pipe_err.read_to_end(&mut buf);
-                }
-                buf
-            });
-            let mut hasher = Sha256::new();
-            let mut total: u64 = 0;
-            let mut chunk = [0u8; 64 * 1024];
-            let read_res = if let Some(mut pipe_out) = child_out.take() {
-                loop {
-                    match pipe_out.read(&mut chunk) {
-                        Ok(0) => break Ok(()),
-                        Ok(n) => {
-                            total = total.saturating_add(n as u64);
-                            hasher.update(&chunk[..n]);
-                        }
-                        Err(err) => break Err(err),
-                    }
-                }
-            } else {
-                Ok(())
-            };
-            let err_buf = err_handle.join().unwrap_or_default();
-            (
-                read_res.map(|()| (total, hasher.finalize().into())),
-                err_buf,
-            )
-        });
-        let _ = child.wait();
-        let stderr = String::from_utf8_lossy(&err_buf).into_owned();
-        let (clean_err, code) = strip_exit_marker(&stderr);
-        match code {
-            Some(0) => hash_res.map_err(|err| GitRunError::CommandFailed {
-                code: 1,
-                detail: format!("failed reading blob {oid}: {err}"),
-            }),
-            None => Err(GitRunError::LauncherUnavailable(if clean_err.is_empty() {
-                format!("guest shell exited without status while reading blob {oid}")
-            } else {
-                clean_err
-            })),
-            Some(127) => Err(GitRunError::LauncherUnavailable(if clean_err.is_empty() {
-                "git binary is unavailable in guest".to_owned()
-            } else {
-                clean_err
-            })),
-            Some(code) => {
-                let detail = error_detail(&clean_err).unwrap_or_else(|| {
-                    if clean_err.is_empty() {
-                        format!("git cat-file blob {oid} exited with code {code}")
-                    } else {
-                        clean_err.chars().take(400).collect()
-                    }
-                });
-                Err(GitRunError::CommandFailed { code, detail })
-            }
-        }
     }
 }
 
@@ -439,58 +227,6 @@ fn decode_git_output(label: &str, output: Output) -> Result<String, String> {
             fallback.trim().chars().take(400).collect()
         });
     Err(format!("git {label} failed: {detail}"))
-}
-
-/// Decode guest git output into a typed launcher-vs-command error.
-fn decode_git_result(label: &str, stdout: &[u8], stderr: &[u8]) -> Result<String, GitRunError> {
-    let stdout = String::from_utf8_lossy(stdout).into_owned();
-    let stderr = String::from_utf8_lossy(stderr).into_owned();
-    let (clean, code) = strip_exit_marker(&stdout);
-    match code {
-        Some(0) => Ok(clean),
-        None => {
-            let detail = error_detail(&stderr)
-                .or_else(|| error_detail(&clean))
-                .unwrap_or_else(|| {
-                    let fallback = if stderr.trim().is_empty() {
-                        &clean
-                    } else {
-                        &stderr
-                    };
-                    fallback.trim().chars().take(400).collect()
-                });
-            Err(GitRunError::LauncherUnavailable(if detail.is_empty() {
-                format!("guest shell exited without status while running git {label}")
-            } else {
-                detail
-            }))
-        }
-        Some(127) => {
-            let detail =
-                error_detail(&stderr).unwrap_or_else(|| stderr.trim().chars().take(400).collect());
-            Err(GitRunError::LauncherUnavailable(if detail.is_empty() {
-                "git binary is unavailable in guest".to_owned()
-            } else {
-                detail
-            }))
-        }
-        Some(code) => {
-            let detail = error_detail(&stderr)
-                .or_else(|| error_detail(&clean))
-                .unwrap_or_else(|| {
-                    let fallback = if clean.is_empty() { &stderr } else { &clean };
-                    fallback.trim().chars().take(400).collect()
-                });
-            Err(GitRunError::CommandFailed {
-                code,
-                detail: if detail.is_empty() {
-                    format!("git {label} exited with code {code}")
-                } else {
-                    detail
-                },
-            })
-        }
-    }
 }
 
 /// Build a unique disposable index path for `repo_dir`.
@@ -544,44 +280,6 @@ pub(crate) fn resolve_git_dir(workspace: &Path, repo_dir: &Path, raw: &str) -> O
     guest_to_host(workspace, &path)
         .filter(|dir| dir.is_dir())
         .or_else(|| Some(path).filter(|dir| dir.is_dir()))
-}
-
-/// Resolve the path printed by `git rev-parse --git-dir` into an existing host
-/// directory, failing closed (an `Err` with the reason) instead of guessing.
-///
-/// Relative paths hang off `repo_dir`. When git ran inside PRoot
-/// (`guest_mapped`), an absolute path is a *guest* path: it must live under
-/// `/workspace`, may not contain `..`, and is translated through the workspace
-/// bind. Otherwise (host git) an absolute path is already a host path. The
-/// result must exist and be a directory; an unreadable entry is an error, never
-/// treated as absent.
-pub(crate) fn resolve_admin_dir(
-    workspace: &Path,
-    repo_dir: &Path,
-    raw: &str,
-    guest_mapped: bool,
-) -> Result<PathBuf, String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Err("git reported an empty administrative directory".to_owned());
-    }
-    let path = Path::new(raw);
-    let host = if !path.is_absolute() {
-        repo_dir.join(path)
-    } else if guest_mapped {
-        if path.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(format!("guest path '{raw}' contains '..'"));
-        }
-        guest_to_host(workspace, path)
-            .ok_or_else(|| format!("guest path '{raw}' is outside /workspace"))?
-    } else {
-        path.to_path_buf()
-    };
-    match fs::metadata(&host) {
-        Ok(meta) if meta.is_dir() => Ok(host),
-        Ok(_) => Err(format!("'{}' is not a directory", host.display())),
-        Err(err) => Err(format!("cannot access '{}': {err}", host.display())),
-    }
 }
 
 /// Fallback when git cannot be asked: read `<repo>/.git` as a `gitdir:` file
@@ -955,7 +653,8 @@ fn scoped_args<'a>(prefix: &[&'a str], paths: &[&'a str]) -> Vec<&'a str> {
     args
 }
 
-/// Restore tracked files from `pre_ref` and delete files added after it.
+/// Take back what changed between `pre_ref` and `post_ref`, and nothing else: files that were
+/// changed later or by someone else stay as they are.
 pub fn revert_to_checkpoint(
     ctx: &GitContext,
     repo_dir: &Path,
@@ -964,28 +663,29 @@ pub fn revert_to_checkpoint(
 ) -> Result<(), String> {
     validate_ref_name(pre_ref)?;
     validate_ref_name(post_ref)?;
-    // `--worktree` leaves the user's index untouched; `checkout <ref> -- .`
-    // would stage previously-untracked files.
-    let source = format!("--source={pre_ref}");
-    ctx.run(
-        repo_dir,
-        None,
-        &["restore", source.as_str(), "--worktree", "--", "."],
-    )?;
-    let added = ctx.run(
-        repo_dir,
-        None,
-        &[
-            "-c",
-            "core.quotePath=false",
+    let changed = |kinds: &str, pipe: Option<&str>| {
+        let kinds = format!("--diff-filter={kinds}");
+        let args = [
             "diff",
+            "--no-renames",
             "--name-only",
             "-z",
-            "--diff-filter=A",
+            &kinds,
             pre_ref,
             post_ref,
-        ],
-    )?;
+        ];
+        ctx.run_inner(repo_dir, None, &args, pipe)
+    };
+    if !changed("a", None)?.trim_matches('\0').is_empty() {
+        // `--worktree` leaves the user's index untouched; `checkout <ref> -- .`
+        // would stage previously-untracked files.
+        let restore = format!(
+            " | git --literal-pathspecs restore --source={pre_ref} --worktree \
+             --pathspec-from-file=- --pathspec-file-nul"
+        );
+        changed("a", Some(&restore))?;
+    }
+    let added = changed("A", None)?;
     for path in added.split('\0') {
         if path.is_empty() {
             continue;

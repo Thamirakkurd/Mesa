@@ -21,6 +21,7 @@ use crate::ui::chat::live_view::{install_live_handler, LiveView};
 use crate::ui::chat::picture_view::PictureView;
 use crate::ui::chat::select_text::SelectTextHost;
 use crate::ui::chat::steps_sheet::StepsSheet;
+use crate::ui::draft::{install_draft_handler, on_draft, DraftUi};
 use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::kit::NoticeToast;
 use crate::ui::menu::diagnostics::DiagnosticsSheet;
@@ -38,7 +39,6 @@ use crate::ui::sheets::permission::{PermissionModal, PermissionToast};
 use crate::ui::sheets::preview_sheet::PreviewSheet;
 use crate::ui::sheets::repo_sheets::{CommitSheet, GetCodeSheet, ReleaseSheet};
 use crate::ui::sheets::skills_sheet::SkillsHubSheet;
-use crate::ui::sheets::ui_draft_sheet::UiDraftSheet;
 use crate::ui::shell::header::Header;
 use crate::ui::shell::layers::Layers;
 use crate::ui::shell::nav::{MenuRoute, Nav, Popup, View};
@@ -85,6 +85,7 @@ pub fn App() -> Element {
     let steps = use_signal(|| None);
     let live = use_signal(|| None);
     let picture = use_signal(|| None);
+    let draft = use_signal(|| false);
     let history = use_signal(Vec::new);
     let from = use_signal(|| View::Chat);
     let layers = use_signal(Vec::new);
@@ -96,6 +97,7 @@ pub fn App() -> Element {
         steps,
         live,
         picture,
+        draft,
         history,
         from,
         layers,
@@ -104,6 +106,7 @@ pub fn App() -> Element {
     install_swipe_handler(app, nav);
     install_assistant_opener(overlay);
     install_live_handler(app, overlay, nav);
+    install_draft_handler(app);
 
     // One commit per animation frame (250 ms fallback when hidden).
     use_future(move || {
@@ -201,6 +204,9 @@ pub fn App() -> Element {
                 }
             }
             Dock { app, stream, overlay, current }
+            if draft() {
+                DraftUi { app, stream, overlay }
+            }
             Layers { app, overlay }
             {sheet_for(overlay(), app, stream, overlay, chat, stats, health, nav)}
             SelectTextHost { app }
@@ -218,6 +224,7 @@ fn Dock(
     overlay: Signal<Overlay>,
     current: View,
 ) -> Element {
+    let nav = use_context::<Nav>();
     rsx! {
         div { class: "dock",
             div { class: "toast-slot",
@@ -225,7 +232,8 @@ fn Dock(
                 NoticeToast { app, overlay }
             }
             div { class: "dock-bar",
-                if current == View::Chat {
+                // Draft UI has the text box while it is open.
+                if current == View::Chat && !(nav.draft)() {
                     Composer { app, stream, overlay }
                 } else if current == View::Terminal {
                     KeyBar {}
@@ -266,7 +274,6 @@ fn sheet_for(
         Overlay::Ci => rsx! { CiSheet { app, overlay } },
         Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
         Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
-        Overlay::UiDraft => rsx! { UiDraftSheet { app, overlay } },
         Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },
         Overlay::Assistant => rsx! { AssistantSheet { app, overlay } },
         Overlay::Live => rsx! { LiveView { app, overlay } },
@@ -727,25 +734,8 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
             stores.app.write().last_export_markdown = Some(markdown);
         }
         DaemonBody::FramePacingProbe(phase) => on_frame_pacing_probe(phase),
-        DaemonBody::UiDraftState(info) => stores.app.write().ui_draft.apply_state(info),
-        DaemonBody::UiDraftProgress {
-            project_id,
-            stage,
-            pct,
-            line,
-        } => stores
-            .app
-            .write()
-            .ui_draft
-            .apply_progress(project_id, stage, pct, line),
-        DaemonBody::UiDraftRevisions {
-            project_id,
-            revisions,
-        } => stores
-            .app
-            .write()
-            .ui_draft
-            .apply_revisions(project_id, revisions),
+        DaemonBody::Draft(view) => on_draft(&mut stores.app.write(), view),
+        DaemonBody::DraftCode(code) => stores.app.write().draft_code = code,
         _ => {}
     }
 }

@@ -172,7 +172,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 23);
+    assert_eq!(SCHEMA_VERSION, 24);
 }
 
 #[test]
@@ -835,7 +835,7 @@ fn schema_is_v17_and_search_tracks_updates_and_deletes() {
     use mesa_core::MessageRole;
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 23);
+    assert_eq!(SCHEMA_VERSION, 24);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     store
         .create_session(&hist_session("s-search", "Parser work", 10))
@@ -924,6 +924,7 @@ fn fork_copies_turns_up_to_target_with_checkpoint() {
                 deletions: 3,
                 auto_commit_sha: "abc123".to_owned(),
                 reverted: false,
+                files: Vec::new(),
             },
             "s-fork",
             "proj-1",
@@ -1179,7 +1180,7 @@ CREATE INDEX IF NOT EXISTS proc_events_kind ON proc_events(kind, id);
     }
     let mut store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 23);
+    assert_eq!(SCHEMA_VERSION, 24);
     // V1 history survives untouched (the tables are never rewritten).
     assert_eq!(
         store.debug_event_kinds(7).unwrap(),
@@ -1237,53 +1238,4 @@ fn like_fallback_uses_and_semantics() {
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].message_id, "m-both");
     assert_eq!(store.search_messages("alpha", 50).unwrap().len(), 2);
-}
-
-/// A V19 file whose `ui_draft_revisions` has no foreign key replays V20
-/// without losing a single (non-orphaned) row, and the rebuilt table then
-/// cascades from `ui_drafts`.
-#[test]
-fn v19_to_v20_keeps_draft_revisions_and_adds_cascade() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v19.sqlite3");
-    drop(SqliteStore::open(&path).unwrap());
-    {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
-        conn.execute_batch(
-            "DROP TABLE ui_draft_revisions; \
-             CREATE TABLE ui_draft_revisions (\
-               project_id TEXT NOT NULL, rev INTEGER NOT NULL, \
-               summary TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '', \
-               message_id TEXT NOT NULL DEFAULT '', files_changed INTEGER NOT NULL DEFAULT 0, \
-               insertions INTEGER NOT NULL DEFAULT 0, deletions INTEGER NOT NULL DEFAULT 0, \
-               screenshot_path TEXT NOT NULL DEFAULT '', \
-               created_at_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project_id, rev)); \
-             INSERT INTO projects(id,name,root_path,created_at,last_opened_at) \
-               VALUES('p1','Proj','/tmp/p1',1,1); \
-             INSERT INTO ui_drafts(project_id) VALUES('p1'); \
-             INSERT INTO ui_draft_revisions(project_id,rev,summary,files_changed,created_at_ms) \
-               VALUES('p1',0,'initial',0,5),('p1',1,'tweak',2,6);",
-        )
-        .unwrap();
-        conn.pragma_update(None, "user_version", 19).unwrap();
-    }
-    let store = SqliteStore::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 23);
-    let revs = store.list_ui_draft_revisions("p1").unwrap();
-    assert_eq!(revs.len(), 2);
-    assert_eq!(revs[0].rev, 1);
-    assert_eq!(revs[1].summary, "initial");
-    drop(store);
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-    conn.execute("DELETE FROM ui_drafts WHERE project_id='p1'", [])
-        .unwrap();
-    let left: i64 = conn
-        .query_row("SELECT count(*) FROM ui_draft_revisions", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(left, 0);
 }

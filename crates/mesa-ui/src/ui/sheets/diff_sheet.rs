@@ -55,7 +55,7 @@ pub fn DiffSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
 
 /// One changed file with expandable unified hunks.
 #[component]
-fn DiffFileView(file: mesa_proto::DiffFile) -> Element {
+pub fn DiffFileView(file: mesa_proto::DiffFile) -> Element {
     let summary = format!(
         "{} · +{} / -{} · {}",
         file.path, file.insertions, file.deletions, file.status
