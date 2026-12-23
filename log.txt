@@ -1,0 +1,58 @@
+Performing Streamed Install
+Success
+
+first start                        one colour on  12.0% drawn
+renderer ['3798', '4364'] Current WebView Update Service state
+  Current WebView package (name, version): (com.google.android.webview, 133.0.6943.137)
+  Minimum targetSdkVersion: 33
+  Minimum WebView version code: 694313738
+  Number of relros started: 1
+
+  trim HIDDEN 
+  trim BACKGROUND 
+  trim COMPLETE 
+memory trimmed 0 after 0.7 s       one colour on  16.1% drawn
+memory trimmed 0 after 3 s         one colour on  16.1% drawn
+  trim HIDDEN 
+  trim BACKGROUND 
+  trim COMPLETE 
+memory trimmed 1 after 0.7 s       one colour on  16.1% drawn
+memory trimmed 1 after 3 s         one colour on  16.1% drawn
+  trim HIDDEN 
+  trim BACKGROUND 
+  trim COMPLETE 
+memory trimmed 2 after 0.7 s       one colour on  16.1% drawn
+memory trimmed 2 after 3 s         one colour on  16.1% drawn
+  trim COMPLETE 
+page frozen a while 0 after 0.7 s  one colour on 100.0% EMPTY
+page frozen a while 0 after 3 s    one colour on  16.1% drawn
+  trim COMPLETE 
+page frozen a while 1 after 0.7 s  one colour on  16.1% drawn
+page frozen a while 1 after 3 s    one colour on  16.1% drawn
+  trim COMPLETE 
+page frozen a while 2 after 0.7 s  one colour on  16.1% drawn
+page frozen a while 2 after 3 s    one colour on  16.1% drawn
+  freeze 
+  freeze 
+  state ['0::/apps/uid_99000/pid_3798', '0::/apps/uid_99001/pid_4364']
+frozen by Android 0 after 0.7 s    one colour on  16.1% drawn
+frozen by Android 0 after 3 s      one colour on  16.1% drawn
+  freeze 
+  freeze 
+  state ['0::/apps/uid_99000/pid_3798', '0::/apps/uid_99001/pid_4364']
+frozen by Android 1 after 0.7 s    one colour on  16.1% drawn
+frozen by Android 1 after 3 s      one colour on  16.1% drawn
+  freeze 
+  freeze 
+  state ['0::/apps/uid_99000/pid_3798', '0::/apps/uid_99001/pid_4364']
+frozen by Android 2 after 0.7 s    one colour on  16.1% drawn
+frozen by Android 2 after 3 s      one colour on  16.1% drawn
+recent apps 0 after 0.7 s          one colour on  16.1% drawn
+recent apps 0 after 3 s            one colour on  16.1% drawn
+recent apps 1 after 0.7 s          one colour on  44.6% drawn
+recent apps 1 after 3 s            one colour on  16.1% drawn
+recent apps 2 after 0.7 s          one colour on  16.1% drawn
+recent apps 2 after 3 s            one colour on  16.1% drawn
+RESULT 0 of 12 times empty
+
+
