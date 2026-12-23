@@ -30,7 +30,7 @@ impl Session {
             ClientBody::ForkSession { message_id } => self.fork_from(&message_id).await,
             ClientBody::ExportSession { session_id } => self.export_session(&session_id).await,
             ClientBody::SaveLive { title, code } => self.save_live(&title, &code).await,
-            ClientBody::Typing { provider_id } => self.open_line(&provider_id).await,
+            ClientBody::Typing { provider_id } => self.on_typing(&provider_id).await,
             ClientBody::RequestUsageSummary => self.send_usage_summary().await,
             ClientBody::SetUsageFooter { enabled } => self.set_usage_footer(enabled).await,
             _ => {}

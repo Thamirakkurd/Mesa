@@ -7,8 +7,9 @@
 use mesa_core::{new_id, now_ms, Billing, MessageFinal, UsageEvent};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
-    MessageStatus, MessageUsage, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta,
-    ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult, LIVE_HINT,
+    MessageStatus, MessageUsage, ProjectSummary, SessionSummary, StreamDelta, StreamFinished,
+    TableSeatDelta, ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration,
+    ToolTraceResult, LIVE_HINT,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -16,13 +17,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::harness_gen_ops::WORK_HINT;
 use super::picture_ops::{read_files, FilesByMessage};
-use super::{LiveGen, OpenCli, PendingStreamChunk, Session};
+use super::{LiveGen, Looked, OpenCli, PendingStreamChunk, Session};
 use crate::attachments::{self, StagedAttachment};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
 use crate::generation::{
     build_client, collect_workspace_context, render_workspace_block, run_generation, GenEvent,
-    GenEventKind, GenerationJob,
+    GenEventKind, GenerationJob, WorkspaceContext,
 };
 use crate::provider::tool_loop::append_tool_turns;
 use crate::provider::{
@@ -32,6 +33,10 @@ use crate::provider::{
 
 /// How many pictures of earlier messages a service gets again.
 const PICTURES_AGAIN: usize = 4;
+
+/// How long what was seen of a project stays true, and when to look again before a question.
+const LOOK_LASTS: std::time::Duration = std::time::Duration::from_secs(60);
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long to wait for a connection that is made ahead.
 const OPEN_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -416,7 +421,7 @@ impl Session {
     /// Workspace snapshot plus tool-loop inputs for one API turn, outside
     /// `General`. `pilot_enabled` mirrors the registry row only; the live
     /// Shizuku connection is checked again in [`Self::api_tool_set`].
-    pub(super) async fn workspace_turn_context(&self) -> Option<WorkspaceTurn> {
+    pub(super) async fn workspace_turn_context(&mut self) -> Option<WorkspaceTurn> {
         let project_id = self.active_project_id().await?;
         let data = self.load_app_data().await?;
         let pilot_enabled = data
@@ -428,10 +433,7 @@ impl Session {
             .into_iter()
             .find(|project| project.id == project_id)?;
         let mut root_path = project.root_path.trim().trim_matches('/').to_owned();
-        let launcher = self.shared.launcher();
-        let ctx =
-            collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), &project)
-                .await?;
+        let ctx = self.look_at(&project).await?;
         // Pilot CI tools default to this project's origin remote; the
         // contract rides along when pilot is enabled or GitHub connected.
         self.shared.pilot().set_default_repo(&ctx.remote);
@@ -578,7 +580,11 @@ impl Session {
             .rev()
             .find(|turn| turn.role == MessageRole::User)
             .map_or(String::new(), |turn| turn.content.clone());
-        let checkpoint = self.begin_checkpoint(message_id).await;
+        // Answers that change nothing do not have to wait for it.
+        let before = self.begin_checkpoint(message_id).await;
+        if let Some(set) = request.tool_set.as_mut() {
+            set.before.clone_from(&before);
+        }
         let vision_images = request
             .attachments
             .iter()
@@ -591,7 +597,7 @@ impl Session {
             self.insert_live_gen(message_id, session_id, &request.provider_id, &request.model);
         if let Some(gen) = self.gens.get_mut(message_id) {
             gen.prompt_hint = hint;
-            gen.checkpoint = checkpoint;
+            gen.before = before;
             gen.vision_images = vision_images;
         }
         // MCP execution needs the live pilot service; the schemas were only
@@ -711,6 +717,7 @@ impl Session {
                     tool_call_event = true;
                     gen.tool_since_text = true;
                     record_trace_tool_call(gen, &delta);
+                    gen.has_acted |= crate::provider::is_acting(&delta.name);
                     if delta.result.is_none() {
                         gen.open_calls.insert(delta.id.clone());
                     } else {
@@ -1128,7 +1135,8 @@ impl Session {
     ) {
         let session_id = gen.session_id.clone();
         let hint = gen.prompt_hint.clone();
-        let checkpoint = gen.checkpoint.clone();
+        // Only what has done something can have changed files.
+        let before = gen.before.clone().filter(|_| gen.has_acted);
         let (usage_cost, usage_billing) = self.record_gen_usage(&gen, message_id);
         // Tool calls persist as the structured trace (below), never as
         // thinking text: cold-start replay renders them as pills and the
@@ -1183,7 +1191,11 @@ impl Session {
         }))
         .await;
         // Even a stopped turn can leave edits worth diffing and reverting.
-        if let Some(pending) = checkpoint {
+        let taken = match before {
+            Some(before) => before.taken_soon().await,
+            None => None,
+        };
+        if let Some(pending) = taken {
             self.finish_checkpoint(pending, message_id, &session_id, &hint)
                 .await;
         }
@@ -1246,8 +1258,8 @@ impl Session {
         self.pending_turn_attachments = turn.attachments;
         let below = self.insert_turns(&session_id, &turn.text).await;
         self.pending_turn_attachments.clear();
-        let checkpoint = self.begin_checkpoint(&below).await;
-        self.gens.insert(below, LiveGen { checkpoint, ..next });
+        let before = self.begin_checkpoint(&below).await;
+        self.gens.insert(below, LiveGen { before, ..next });
     }
 
     /// Emit the coalescer's unflushed text/thinking/tool tail in exact
@@ -1302,9 +1314,52 @@ impl Session {
         }
     }
 
+    /// The user is writing: do now what the question would wait for.
+    pub(super) async fn on_typing(&mut self, provider_id: &str) {
+        self.open_line(provider_id).await;
+        // CLIs look at the project themselves, and what works now may still change it.
+        let old = self.looked.as_ref().map(|looked| looked.at.elapsed());
+        if is_harness_provider(provider_id)
+            || !self.gens.is_empty()
+            || old.is_some_and(|age| age < LOOK_AGAIN)
+        {
+            return;
+        }
+        let Some(project_id) = self.active_project_id().await else {
+            return;
+        };
+        let projects = self.load_app_data().await.unwrap_or_default().projects;
+        let Some(project) = projects.into_iter().find(|one| one.id == project_id) else {
+            return;
+        };
+        let (launcher, root) = (self.shared.launcher(), self.shared.workspace_root());
+        self.looked = Some(Looked {
+            project_id,
+            at: Instant::now(),
+            found: tokio::spawn(async move {
+                collect_workspace_context(launcher.as_ref(), &root, &project).await
+            }),
+        });
+    }
+
+    /// The project as it is now, or as it was a moment ago.
+    async fn look_at(&mut self, project: &ProjectSummary) -> Option<WorkspaceContext> {
+        let looked = self
+            .looked
+            .take()
+            .filter(|looked| looked.project_id == project.id && looked.at.elapsed() < LOOK_LASTS);
+        if let Some(looked) = looked {
+            if let Ok(Some(found)) = looked.found.await {
+                return Some(found);
+            }
+        }
+        let launcher = self.shared.launcher();
+        collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), project).await
+    }
+
     /// Connect to the service while the user is still writing. The message then goes out
     /// on the open connection. Nothing of the text is sent.
-    pub(super) async fn open_line(&mut self, provider_id: &str) {
+    async fn open_line(&mut self, provider_id: &str) {
         if is_harness_provider(provider_id) || !self.shared.has_provider_key(provider_id) {
             return;
         }

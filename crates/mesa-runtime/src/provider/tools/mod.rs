@@ -105,6 +105,8 @@ pub struct ToolSet {
     /// Stop cancels the owner's token, so the stopped request can never act
     /// again however it asks (new call, model reply, retry, continuation).
     pub pilot_owner: Option<crate::pilot::PilotOwner>,
+    /// The state of the project before this turn. Tools that can change files wait for it.
+    pub before: Option<crate::git::BeforeTurn>,
 }
 
 impl ToolSet {
@@ -116,6 +118,7 @@ impl ToolSet {
             tool_output_cap_bytes: default_tool_output_cap(),
             gen_tag: None,
             pilot_owner: None,
+            before: None,
         }
     }
 
@@ -127,6 +130,7 @@ impl ToolSet {
             tool_output_cap_bytes: default_tool_output_cap(),
             gen_tag: None,
             pilot_owner: None,
+            before: None,
         }
     }
 }
@@ -231,6 +235,12 @@ pub const STEPS_TOOL: &str = "update_steps";
 
 /// Mutating builtin tool names, appended only when not read-only.
 pub const MUTATING_TOOLS: [&str; 3] = ["write_file", "edit_file", "run_command"];
+
+/// Whether a call of `name` can change something, going by its name. MCP tools and those of
+/// a CLI may do anything.
+pub fn is_acting(name: &str) -> bool {
+    !READ_ONLY_TOOLS.contains(&name)
+}
 
 /// Whether `name` is a mutating builtin refused in read-only mode.
 pub fn is_mutating_tool(name: &str) -> bool {

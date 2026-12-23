@@ -194,7 +194,11 @@ impl Session {
             .filter(|cli| cli.session_id == session_id && cli.setup == setup)
             .map(|cli| cli.say)
             .filter(|say| !say.is_closed());
-        let checkpoint = self.begin_checkpoint(assistant_id).await;
+        let before = self.begin_checkpoint(assistant_id).await;
+        // Mesa does not see when a CLI writes, so the state is taken before it starts.
+        if let Some(before) = &before {
+            before.taken_soon().await;
+        }
         let handle = self.insert_live_gen(assistant_id, session_id, provider_id, &model);
         if pilot_capable {
             self.shared.pilot().register_harness(
@@ -223,7 +227,7 @@ impl Session {
         };
         if let Some(gen) = self.gens.get_mut(assistant_id) {
             gen.prompt_hint = text.to_owned();
-            gen.checkpoint = checkpoint;
+            gen.before = before;
             gen.steer = stays.then_some(say);
             gen.cli = Some(setup.clone());
         }

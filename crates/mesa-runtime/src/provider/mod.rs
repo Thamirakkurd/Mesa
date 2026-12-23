@@ -34,8 +34,8 @@ pub use responses::{is_openai_host, ResponsesAdapter};
 pub use sse::{SseDecoder, SseEvent};
 pub use tool_loop::execute_tool_calls;
 pub use tools::{
-    confine_path, execute_builtin, is_builtin_tool, is_mutating_tool, tool_schemas, Dialect,
-    McpToolDef, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace, MUTATING_TOOLS,
+    confine_path, execute_builtin, is_acting, is_builtin_tool, is_mutating_tool, tool_schemas,
+    Dialect, McpToolDef, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace, MUTATING_TOOLS,
     READ_ONLY_TOOLS,
 };
 

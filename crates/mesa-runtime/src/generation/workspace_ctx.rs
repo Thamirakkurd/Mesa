@@ -15,7 +15,11 @@ use mesa_proto::ProjectSummary;
 
 use crate::git::strip_exit_marker;
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
+use crate::util::process::output_within;
 use crate::util::shell::shell_quote;
+
+/// The question waits for this, so it goes on without the details when Ubuntu is stuck.
+const GUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// `git status --short` lines kept in the rendered block.
 const MAX_STATUS_LINES: usize = 40;
@@ -251,7 +255,9 @@ fn run_guest_script(
     let plan = build_exec_plan(launcher, &options).ok()?;
     let mut command = plan.into_std_command(&["-c", script]);
     command.env("GIT_TERMINAL_PROMPT", "0");
-    let output = command.output().ok()?;
+    let output = output_within(&mut command, GUEST_LIMIT)
+        .inspect_err(|err| log::warn!("the project was not looked at: {err}"))
+        .ok()?;
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 

@@ -71,7 +71,8 @@ use crate::config::{
     STATS_TICK,
 };
 use crate::conv_writer::ConvCmd;
-use crate::generation::GenEvent;
+use crate::generation::{GenEvent, WorkspaceContext};
+use crate::git::BeforeTurn;
 use crate::procmon::{clk_tck, online_cpus, CpuMeter, ProcScanner, TreeSummary};
 use crate::pty::PtyState;
 use crate::shared::Shared;
@@ -163,6 +164,8 @@ pub struct Session {
     writer_tx: StdSender<WriterCmd>,
     outbound_tx: mpsc::Sender<Vec<u8>>,
     chat: Option<ChatFlood>,
+    /// The project, looked at while the user is still writing.
+    looked: Option<Looked>,
     /// In-flight assistant turns keyed by message id.
     gens: HashMap<String, LiveGen>,
     /// Monotonic id stamped on every spawned generation before it starts.
@@ -714,12 +717,11 @@ pub(crate) enum AuxEvent {
     },
 }
 
-/// Git state captured before one agent turn begins editing files.
-#[derive(Debug, Clone)]
-pub(super) struct PendingCheckpoint {
-    pub(super) project_id: String,
-    pub(super) project_dir: std::path::PathBuf,
-    pub(super) pre_ref: String,
+/// What a question tells a model about the project, collected before it is asked.
+struct Looked {
+    project_id: String,
+    at: Instant,
+    found: tokio::task::JoinHandle<Option<WorkspaceContext>>,
 }
 
 /// One pending turn in the visible composer queue.
@@ -808,7 +810,9 @@ pub(super) struct LiveGen {
     /// Model id the turn runs on (rate-card + billing classification).
     pub(super) model_id: String,
     pub(super) prompt_hint: String,
-    pub(super) checkpoint: Option<PendingCheckpoint>,
+    pub(super) before: Option<BeforeTurn>,
+    /// It has used a tool that can change files.
+    pub(super) has_acted: bool,
     /// Set when this generation belongs to a parallel sectioned turn.
     pub(super) section_run_id: Option<String>,
     /// Attempt number of this stage generation (`0` = first run; `1` = the
@@ -876,7 +880,8 @@ impl LiveGen {
             provider_id: provider_id.to_owned(),
             model_id: model_id.to_owned(),
             prompt_hint: String::new(),
-            checkpoint: None,
+            before: None,
+            has_acted: false,
             section_run_id: None,
             section_attempt: 0,
             table_run_id: None,
@@ -940,6 +945,7 @@ impl Session {
             writer_tx,
             outbound_tx,
             chat: None,
+            looked: None,
             gens: HashMap::new(),
             next_gen_id: 0,
             gen_tx,

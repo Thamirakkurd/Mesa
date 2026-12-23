@@ -9,13 +9,17 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
 use super::{error_detail, strip_exit_marker};
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
+use crate::util::process::output_within;
 use crate::util::shell::shell_quote;
+
+/// A git command that takes longer than this is stuck.
+const GIT_LIMIT: Duration = Duration::from_secs(120);
 
 /// Structured error returned by [`GitContext::run_with_options`] so callers
 /// can distinguish an unavailable shell/git launcher from a git or hook error.
@@ -205,7 +209,16 @@ impl GitContext {
         let guest = self.guest_path(repo_dir);
         let script = git_script(&guest, args, pipe);
         let mut command = self.build_git_command(&script, index, false)?;
-        decode_git_output(label, command.output().map_err(|err| err.to_string())?)
+        let output = output_within(&mut command, GIT_LIMIT).map_err(|err| err.to_string())?;
+        decode_git_output(label, output)
+    }
+
+    /// Run several commands in `repo_dir` as one program: every start of the guest costs time.
+    fn run_steps(&self, repo_dir: &Path, label: &str, steps: &str) -> Result<String, String> {
+        let script = script_in(&self.guest_path(repo_dir), &format!("(\n{steps})"));
+        let mut command = self.build_git_command(&script, None, false)?;
+        let output = output_within(&mut command, GIT_LIMIT).map_err(|err| err.to_string())?;
+        decode_git_output(label, output)
     }
 
     /// Run one git command with optional raw stdin bytes and optional
@@ -398,12 +411,16 @@ fn git_script(repo: &str, args: &[&str], pipe: Option<&str>) -> String {
     let mut command = vec!["git".to_owned()];
     command.extend(args.iter().copied().map(shell_quote));
     let command = format!("{}{}", command.join(" "), pipe.unwrap_or_default());
+    script_in(repo, &command)
+}
+
+/// Run `command` in `repo` and print its real exit code at the end.
+fn script_in(repo: &str, command: &str) -> String {
     format!(
         "set +e\ncd {repo}\n\
          if [ $? -ne 0 ]; then code=1; else {command}; code=$?; fi\n\
          printf '\\n@@MESA_EXIT %d\\n' \"$code\"\n",
         repo = shell_quote(repo),
-        command = command,
     )
 }
 
@@ -643,25 +660,19 @@ pub fn capture_tree_snapshot(
 
 fn capture_tree(ctx: &GitContext, repo_dir: &Path, ref_name: &str) -> Result<String, String> {
     let index = TempIndex(temp_index_path(ctx, repo_dir));
-    let guest_index = ctx.guest_path(&index.0);
-    ctx.run(repo_dir, Some(&guest_index), &["add", "-A"])?;
-    let tree = ctx.run(repo_dir, Some(&guest_index), &["write-tree"])?;
-    let parent = ctx
-        .run(repo_dir, None, &["rev-parse", "--verify", "HEAD"])
-        .ok()
-        .map(|sha| sha.trim().to_owned());
-    let mut args = vec!["commit-tree", tree.trim(), "-m", "mesa checkpoint"];
-    if let Some(parent) = parent.as_deref() {
-        args.extend_from_slice(&["-p", parent]);
-    }
-    let sha = ctx.run(repo_dir, None, &args)?.trim().to_owned();
-    let reference = format!("refs/mesa/checkpoints/{ref_name}");
-    ctx.run(
-        repo_dir,
-        None,
-        &["update-ref", reference.as_str(), sha.as_str()],
-    )?;
-    Ok(sha)
+    let index = shell_quote(&ctx.guest_path(&index.0));
+    // From a copy of the real index, git reads only the files that have changed.
+    let steps = format!(
+        "cp -p \"$(git rev-parse --git-path index)\" {index} 2>/dev/null\n\
+         GIT_INDEX_FILE={index} git add -A || exit 1\n\
+         tree=$(GIT_INDEX_FILE={index} git write-tree) || exit 1\n\
+         parent=$(git rev-parse -q --verify HEAD)\n\
+         sha=$(git commit-tree \"$tree\" ${{parent:+-p \"$parent\"}} -m 'mesa checkpoint') || exit 1\n\
+         git update-ref refs/mesa/checkpoints/{ref_name} \"$sha\" || exit 1\n\
+         printf '%s' \"$sha\"\n"
+    );
+    let sha = ctx.run_steps(repo_dir, "snapshot", &steps)?;
+    Ok(sha.trim().to_owned())
 }
 
 /// Sum the per-file counts between two checkpoints.

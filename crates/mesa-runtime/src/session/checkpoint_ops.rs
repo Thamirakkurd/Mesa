@@ -7,9 +7,10 @@
 use mesa_proto::{ClientBody, DaemonBody, DiffFile, TurnCheckpointSummary, TurnDiff};
 use tokio::sync::oneshot;
 
-use super::{PendingCheckpoint, Session};
+use super::Session;
 use crate::conv_writer::ConvCmd;
 use crate::git::checkpoint::{self, GitContext};
+use crate::git::{BeforeTurn, PendingCheckpoint};
 
 impl Session {
     /// Guest git context; absent until the Ubuntu rootfs is available.
@@ -18,8 +19,8 @@ impl Session {
         Some(GitContext::new(launcher, self.shared.workspace_root()))
     }
 
-    /// Capture the exact working tree before a turn starts editing files.
-    pub(super) async fn begin_checkpoint(&self, message_id: &str) -> Option<PendingCheckpoint> {
+    /// Begin to capture the exact working tree before a turn starts editing files.
+    pub(super) async fn begin_checkpoint(&self, message_id: &str) -> Option<BeforeTurn> {
         let ctx = self.git_context()?;
         let project_id = self.active_project_id().await?;
         let dir = self.active_project_dir().await?;
@@ -28,18 +29,16 @@ impl Session {
             return None;
         }
         let ref_name = format!("pre-{}", safe_ref_part(message_id));
-        let closure_dir = project_dir.clone();
-        let pre_ref = tokio::task::spawn_blocking(move || {
-            checkpoint::capture_tree_snapshot(&ctx, &closure_dir, &ref_name)
-        })
-        .await
-        .ok()?
-        .ok()?;
-        Some(PendingCheckpoint {
-            project_id,
-            project_dir,
-            pre_ref,
-        })
+        Some(BeforeTurn::take(move || {
+            let pre_ref = checkpoint::capture_tree_snapshot(&ctx, &project_dir, &ref_name)
+                .inspect_err(|err| log::warn!("this turn cannot be undone: {err}"))
+                .ok()?;
+            Some(PendingCheckpoint {
+                project_id,
+                project_dir,
+                pre_ref,
+            })
+        }))
     }
 
     /// Record the post-turn tree, diff stats and optional deterministic commit.
