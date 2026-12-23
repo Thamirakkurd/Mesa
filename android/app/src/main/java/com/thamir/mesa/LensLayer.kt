@@ -58,6 +58,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
     private val handle = Paint(Paint.ANTI_ALIAS_FLAG)
     private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var front = 0
+    private var night = false
     private val shape = Path()
     private val row = RectF()
     private val origin = IntArray(2)
@@ -96,6 +97,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
     }
 
     fun look() {
+        night = ctx.isNight()
         val colours = MesaLook.page(ctx)
         back.color = colours.back
         front = colours.front
@@ -120,6 +122,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
         next.forEach { it.since = before[it.block.text]?.since ?: now }
         patches = next
         hidden = false
+        if (night != ctx.isNight()) look()
         animate().cancel()
         if (alpha < 1f) animate().alpha(1f).setDuration(BACK_MS).start()
         invalidate()
@@ -175,6 +178,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
 
     /** Let the user mark words of [blocks], or of their translation where there is one. */
     fun beginMarking(blocks: List<LensBlock>) {
+        if (night != ctx.isNight()) look()
         val translated = patches.associateBy { it.block.text }
         texts = blocks.mapNotNull { block ->
             val patch = translated[block.text]

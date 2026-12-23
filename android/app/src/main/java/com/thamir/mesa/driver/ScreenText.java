@@ -98,10 +98,13 @@ final class ScreenText {
 
     private static String text(AccessibilityNodeInfo node) {
         CharSequence text = node.getText();
-        // Flutter apps have no text, only descriptions, one for each piece of text.
-        if (text == null && node.getChildCount() == 0
+        // Flutter apps have no text, only descriptions, one for each piece of text. A
+        // description of something square is that of a picture.
+        if (text == null && node.getChildCount() == 0 && !node.isClickable()
                 && "android.view.View".contentEquals(String.valueOf(node.getClassName()))) {
-            text = node.getContentDescription();
+            Rect place = new Rect();
+            node.getBoundsInScreen(place);
+            text = place.width() * 2 > place.height() * 3 ? node.getContentDescription() : null;
         }
         if (text == null) {
             return "";
@@ -201,6 +204,7 @@ final class ScreenText {
         float line = 0f;
         int lines = 0;
         boolean cut = false;
+        boolean begun = false;
         if (places != null) {
             RectF all = new RectF();
             RectF last = null;
@@ -220,11 +224,21 @@ final class ScreenText {
                 end--;
             }
             cut = places.get(end) == null;
+            int start = 0;
+            while (start < end && Character.isWhitespace(text.charAt(start))) {
+                start++;
+            }
+            begun = places.get(start) == null;
             Rect found = new Rect();
             all.roundOut(found);
             if (found.intersect(view)) {
                 words = found;
             }
+        }
+        // Chrome spreads the letters of a button over all of it.
+        boolean button = "button".equals(role(node)) && words.width() + 4 >= view.width();
+        if (button) {
+            lines = 0;
         }
         JSONObject block = new JSONObject();
         block.put("t", text);
@@ -236,8 +250,14 @@ final class ScreenText {
         } else {
             block.put("s", Math.round(textSize(node)));
         }
+        if (button) {
+            block.put("btn", true);
+        }
         if (cut) {
             block.put("cut", true);
+        }
+        if (begun) {
+            block.put("begun", true);
         }
         if (letters && places != null) {
             JSONArray flat = new JSONArray();

@@ -26,12 +26,16 @@ internal class LensBlock(from: JSONObject) {
     val line = from.optInt("h")
     val lines = from.optInt("n")
     private val size = from.optInt("s")
+
+    /** Its end or its beginning cannot be seen. */
     val cut = from.optBoolean("cut")
+    val begun = from.optBoolean("begun")
+    private val button = from.optBoolean("btn")
     private val letters: JSONArray? = from.optJSONArray("c")
 
     /** Letters stand in the middle of a button, and at the side of a paragraph. */
     val centred: Boolean
-        get() = view.width() > words.width() * 1.15f &&
+        get() = button || view.width() > words.width() * 1.15f &&
             abs(view.exactCenterX() - words.exactCenterX()) < view.width() * 0.02f
 
     /** One line, such as a title or the word on a button. */
@@ -42,6 +46,7 @@ internal class LensBlock(from: JSONObject) {
      * the letters, so the text itself has to agree: it needs as many lines as it has there.
      */
     fun letterSize(paint: TextPaint, usual: Float): Float {
+        if (button) return min(usual, view.height() * ON_BUTTON)
         if (line <= 0) return if (size > 0) size.toFloat() else fitted(paint, usual)
         var guess = line / LINE
         if (lines <= 1 || cut) return guess
@@ -89,6 +94,9 @@ internal class LensBlock(from: JSONObject) {
         const val LINE = 1.172f
         private const val TRIES = 12
 
+        /** How much of a button's height its letters take, mostly. */
+        private const val ON_BUTTON = 0.42f
+
         /** The same with the space that most pages have between their lines. */
         private const val USUAL_LINE = 1.38f
 
@@ -101,8 +109,10 @@ internal class LensBlock(from: JSONObject) {
             width: Int,
             how: Layout.Alignment,
             most: Int,
+            apart: Float = 0f,
         ): StaticLayout = StaticLayout.Builder.obtain(text, 0, text.length, paint, max(1, width))
             .setAlignment(how)
+            .setLineSpacing(apart, 1f)
             .setIncludePad(false)
             .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
             .setMaxLines(most)
@@ -145,7 +155,8 @@ internal class LensPatch(
         } else {
             built = paragraph(size, roomBelow(others))
             left = block.view.left.toFloat()
-            top = block.words.top.toFloat()
+            // Of a text whose beginning was scrolled away, the end stays in its place.
+            top = if (block.begun) block.words.bottom - built.height.toFloat() else block.words.top.toFloat()
         }
         var first = Float.MAX_VALUE
         var last = 0f
@@ -154,21 +165,38 @@ internal class LensPatch(
             last = max(last, built.getLineRight(i))
         }
         place.set(left + first, top, left + last, top + built.height)
+        if (block.begun) place.top = max(place.top, block.words.top.toFloat())
         place.union(RectF(block.words))
         place.inset(-gap, -gap * 0.55f)
     }
 
-    private fun lay(width: Int, most: Int) = LensBlock.layout(
+    private fun lay(width: Int, most: Int, apart: Float = 0f) = LensBlock.layout(
         words,
         paint,
         width,
         if (block.centred) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL,
         most,
+        apart,
     )
 
-    /** Longer words first become a little smaller, then go on below, and then really small. */
     private fun paragraph(size: Float, low: Int): StaticLayout {
+        val width = block.view.width()
+        val spot = fitting(size, low)
+        // The space between the lines that the page has, as far as there is room for it.
+        val free = block.words.height() - spot.height
+        if (block.begun || free <= spot.lineCount) return spot
+        return lay(width, spot.lineCount, min(free / spot.lineCount.toFloat(), paint.textSize * 0.4f))
+    }
+
+    /** Longer words first become a little smaller, then go on below, and then really small. */
+    private fun fitting(size: Float, low: Int): StaticLayout {
         val own = block.words.height()
+        if (block.begun || block.cut) {
+            // Only a part of it is on the screen, and says nothing about how long it may be.
+            paint.textSize = size
+            val rows = ((own + size * 0.3f) / paint.fontSpacing).toInt()
+            return lay(block.view.width(), if (block.begun) Int.MAX_VALUE else max(1, rows))
+        }
         for ((share, most) in listOf(1f to own, 0.9f to own, 0.9f to low, 0.72f to low)) {
             paint.textSize = size * share
             val spot = lay(block.view.width(), Int.MAX_VALUE)
@@ -232,6 +260,7 @@ internal class LensPatch(
         paint.color = front
         paint.alpha = (255 * share).toInt()
         canvas.save()
+        if (block.begun) canvas.clipRect(place)
         canvas.translate(left, top)
         built.draw(canvas)
         canvas.restore()

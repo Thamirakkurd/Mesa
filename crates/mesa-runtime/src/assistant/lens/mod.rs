@@ -250,6 +250,11 @@ impl Translation {
                     Err(error) => return error,
                 },
             };
+            log::debug!(
+                "lens: {} texts read in {:?}",
+                self.page.blocks.len(),
+                looked.elapsed()
+            );
             let Some((mark, mut moves)) = marks else {
                 // The helper has only just started.
                 continue;

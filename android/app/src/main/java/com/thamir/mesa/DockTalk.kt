@@ -3,6 +3,7 @@ package com.thamir.mesa
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Rect
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -42,6 +43,9 @@ internal class DockTalk(private val ctx: Context, private val on: Actions) : Scr
     private var shown: List<Said> = emptyList()
     private var answer = ""
 
+    /** The last question stays at the top, until the user scrolls. */
+    private var follows = true
+
     /** The most room it takes, in dp. */
     var most = USUAL
 
@@ -79,8 +83,7 @@ internal class DockTalk(private val ctx: Context, private val on: Actions) : Scr
     fun show(talk: List<Said>) {
         val next = talk.takeLast(MOST)
         if (next == shown) return
-        // The same bubble goes on, so that only new words arrive.
-        val grew = next.size != shown.size || next.lastOrNull()?.mine != shown.lastOrNull()?.mine
+        if (next.lastOrNull()?.mine == true) follows = true
         shown = next
         bubbles.forEachIndexed { i, bubble ->
             val said = next.getOrNull(i)
@@ -91,7 +94,17 @@ internal class DockTalk(private val ctx: Context, private val on: Actions) : Scr
         answer = last?.takeIf { !it.mine && !it.live && !it.wrong }?.words.orEmpty()
         acts.visibility = if (answer.isEmpty()) GONE else VISIBLE
         // A long answer is read from its beginning, not from its end.
-        if (grew) post { smoothScrollTo(0, topOfLast()) }
+        post(::keepUp)
+    }
+
+    private fun keepUp() {
+        if (follows && shown.isNotEmpty()) scrollTo(0, topOfLast())
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_MOVE) follows = false
+        return super.onTouchEvent(event)
     }
 
     private fun topOfLast(): Int {
@@ -108,8 +121,7 @@ internal class DockTalk(private val ctx: Context, private val on: Actions) : Scr
         super.onSizeChanged(w, h, oldw, oldh)
         // The panel lets its parts draw outside of themselves, and this one must not.
         clipBounds = Rect(0, 0, w, h)
-        // More room, or more words: the newest ones stay in sight.
-        if (shown.isNotEmpty()) post { scrollTo(0, topOfLast()) }
+        post(::keepUp)
     }
 
     /** A bubble that is as wide as its words. */

@@ -28,6 +28,11 @@ pub struct Block {
     pub size: i32,
     /// Its end cannot be seen.
     pub cut: bool,
+    /// Its beginning cannot be seen.
+    pub begun: bool,
+    /// It is a button, and only the place of the button is known.
+    #[serde(rename = "btn")]
+    pub button: bool,
     /// The sides of every letter, one after the other. All are 0 for a hidden one.
     #[serde(rename = "c", skip_serializing_if = "Vec::is_empty")]
     pub letters: Vec<i32>,

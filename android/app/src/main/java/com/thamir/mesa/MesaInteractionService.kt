@@ -3,6 +3,8 @@ package com.thamir.mesa
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -14,8 +16,10 @@ import android.service.voice.VoiceInteractionSessionService
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
 import android.util.Log
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -68,7 +72,7 @@ internal class MesaSession(ctx: Context) : VoiceInteractionSession(ctx) {
     }
 
     override fun onCreateContentView(): View {
-        window.window?.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        window.window?.let(::clear)
         val room = FrameLayout(context)
         holder = room
         hold()
@@ -83,6 +87,41 @@ internal class MesaSession(ctx: Context) : VoiceInteractionSession(ctx) {
         AssistantStart.open(context)
         // It has done its work. The engine is on its way by then.
         if (ClearPane.view == null) main.postDelayed({ if (ClearPane.view == null) hide() }, STAY_MS)
+    }
+
+    /**
+     * Android lets an assistant that fills the screen decide about the colours of the clock
+     * and the navigation bar. This one has nothing to say about the page, so it has a size of
+     * its own, which is that of the screen.
+     */
+    private fun clear(pane: Window) {
+        val manager = context.getSystemService(WindowManager::class.java)
+        val screen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            manager.maximumWindowMetrics.bounds
+        } else {
+            Rect(0, 0, MATCH, MATCH)
+        }
+        pane.addFlags(
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        )
+        pane.setGravity(Gravity.TOP or Gravity.LEFT)
+        pane.setLayout(screen.width(), screen.height())
+        pane.setBackgroundDrawable(null)
+        pane.setWindowAnimations(0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            pane.setDecorFitsSystemWindows(false)
+            pane.attributes = pane.attributes.apply {
+                fitInsetsTypes = 0
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        }
+        pane.isNavigationBarContrastEnforced = false
+        @Suppress("DEPRECATION")
+        pane.navigationBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        pane.statusBarColor = Color.TRANSPARENT
     }
 
     /** Take the view that is to be shown. */
