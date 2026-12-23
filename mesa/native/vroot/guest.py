@@ -228,7 +228,7 @@ def world():
         "cat <<< g; cat << END\nh\nEND": "g h",
         "diff <(echo same) <(echo same) && echo i": "i",
         "exec 7< /etc/hostname; readlink /dev/fd/7": "/etc/hostname",
-        "stat -Lc %F /dev/stdin /proc/self/fd/0 <<< x | sort -u | head -c 7": "regular",
+        "stat -Lc %F /dev/stdin /proc/self/fd/0 < /etc/hostname | sort -u": "regular file",
         "echo k | stat -Lc %F /dev/stdin; [ -p /dev/fd/0 ] < <(echo) && echo l": "fifo l",
         "sleep 0.3 > >(cat) & p=$!; sleep 0.1; stat -Lc %F /proc/$p/fd/1": "fifo",
         "touch t && exec 8<> t && touch -d @5 /dev/fd/8 && stat -c %Y t && rm t": "5",

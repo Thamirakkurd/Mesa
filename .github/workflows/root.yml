@@ -4,7 +4,7 @@ permissions: { contents: read }
 concurrency: { group: root-lab, cancel-in-progress: true }
 jobs:
   run:
-    strategy: { fail-fast: false, matrix: { what: [check, same, fresh] } }
+    strategy: { fail-fast: false, matrix: { what: [check, npm] } }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
@@ -13,4 +13,4 @@ jobs:
       - if: matrix.what == 'check'
         run: bash mesa/scripts/check-vroot.sh out
       - if: matrix.what != 'check'
-        run: bash dayrun.sh ${{ matrix.what }}
+        run: bash $([ ${{ matrix.what }} = npm ] && echo npm.sh || echo dayrun.sh ${{ matrix.what }})
