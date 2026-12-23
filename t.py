@@ -45,17 +45,21 @@ def contact(d,name,number,load,gap):
             sh("input swipe 540 1200 540 700 300"); time.sleep(1); b=boxes_named(d); hit=[x for x in b if want in x[0]]
         if not hit: out.append(f"no box {want}: {[x[0] for x in b]}"); continue
         d.tap(hit[0][1]); time.sleep(gap); a,ms=d.type(text); out.append((a,round(ms)))
+        if a!="OK":
+            time.sleep(1); b=boxes_named(d); hit=[x for x in b if want in x[0]]
+            if not hit: sh("input swipe 540 1100 540 700 300"); time.sleep(1); b=boxes_named(d); hit=[x for x in b if want in x[0]]
+            if hit: d.tap(hit[0][1]); a,ms=d.type(text); out.append(("again",a,round(ms)))
     show=lambda: [x[0] for x in boxes_named(d) if x[0] not in("Last name","Company")]
     time.sleep(.3); out.append(("right after",show())); time.sleep(3); out.append(("later",show()))
     out.append([(round(t-k,2),l) for t,l in d.log if t>k]); print("  ",out)
     for p in busy: p.kill()
     sh("input keyevent 4"); sh("input keyevent 4"); time.sleep(1); sh("am force-stop com.google.android.contacts")
 time.sleep(25); sh("input keyevent 82"); print(sh("id; getprop sys.user.0.ce_available; echo"))
-for v,port in (("new",9200),):
+for v,port in (("new",9200),("old",9100)):
     for tries in range(4):
         try: d=Driver(v,port+tries); break
         except Exception as e: print("  no start",repr(e)); time.sleep(8); print("=====",v)
-    for load,gap in ((0,0),(0,0),(0,.4),(0,.4),(4,0)):
+    for load,gap in ((0,0),(0,0),(0,.4),(0,1.2),(4,0),(4,.4)):
         print(" load",load,"wait",gap)
         for name,num in (("Sara","07501234567"),("ڕێبوار","٠٧٥٠١٢٣٤٥٦٧")):
             try: contact(d,name,num,load,gap)
@@ -63,6 +67,6 @@ for v,port in (("new",9200),):
     try:
         sh("am start -W -n com.google.android.contacts/com.android.contacts.activities.PeopleActivity"); time.sleep(3); b,j=d.boxes()
         s=[n for n in j["nodes"] if "earch" in n.get("t","")+n.get("d","")]; print("   ",[n.get("t") or n.get("d") for n in j["nodes"]][:20]); print("   contacts search",[(x.get("t") or x.get("d"),x.get("c")) for x in s][:3])
-        d.tap(s[0]["b"]); print("  ",d.type("sar")); time.sleep(1.5); print("  ",d.boxes()[0]); sh("input keyevent 3"); time.sleep(1)
+        d.tap(s[0]["b"]); print("  ",d.type("sar")); time.sleep(5); print("  ",d.boxes()[0]); sh("input keyevent 3"); time.sleep(1)
     except Exception as e: print("  broke",repr(e))
     d.end(); time.sleep(2)

@@ -604,10 +604,11 @@ public final class Main {
 
     /** Write text in the box with the cursor, in place of what it holds. */
     private boolean type(String text, int displayId) {
-        long T=SystemClock.uptimeMillis(); AccessibilityNodeInfo box = screen.awaitBox(displayId);
-        System.err.println("  .. box "+(SystemClock.uptimeMillis()-T)+" ms "+(box==null?"none":box.getClassName()+" focused="+box.isFocused()+" text="+box.getText()+" hint="+box.isShowingHintText()+" set="+box.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)+" pkg="+box.getPackageName()));
+        AccessibilityNodeInfo box = screen.awaitBox(displayId);
         // Direct: about 5 ms, any language.
-        boolean W = box != null && ScreenState.write(box, text); System.err.println("  .. write "+W+" at "+(SystemClock.uptimeMillis()-T)); if (W) { boolean R=box.refresh(); System.err.println("  .. holds "+R+" "+box.getText()+" at "+(SystemClock.uptimeMillis()-T)); return true; }
+        if (box != null && ScreenState.write(box, text)) {
+            return true;
+        }
         // Some boxes refuse that, and some web pages and games show no box at all. Keys go
         // where the cursor is, so it must be in the right box.
         String before = "";
@@ -618,14 +619,14 @@ public final class Main {
             before = ScreenState.written(box);
             ScreenState.selectAll(box);
         }
-        System.err.println("  .. selected at "+(SystemClock.uptimeMillis()-T)); KeyEvent[] keys = keysFor(text);
+        KeyEvent[] keys = keysFor(text);
         if (keys == null) {
             return paste(text, box, before, displayId);
         }
         for (KeyEvent key : keys) {
             injectEvent(KeyEvent.changeTimeRepeat(key, SystemClock.uptimeMillis(), 0), displayId);
         }
-        System.err.println("  .. keys sent at "+(SystemClock.uptimeMillis()-T)); boolean Z = box == null || ScreenState.awaitText(box, before); System.err.println("  .. seen "+Z+" "+(box==null?"":box.getText())+" at "+(SystemClock.uptimeMillis()-T)); return Z;
+        return box == null || ScreenState.awaitText(box, before);
     }
 
     /** The key presses that write a short line, or null when there are none for it. */
