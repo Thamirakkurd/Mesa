@@ -34,19 +34,23 @@ for i, (role, text) in enumerate((("user", "Clone Mesa from GitHub"), ("assistan
 for k, v in (("active_session_id", "ses_draft"), ("active_project_id", "proj_mesa")): c.execute("insert or replace into app_meta(key,value) values(?,?)", (k, v))
 c.commit(); c.execute("pragma wal_checkpoint(truncate)"); adb("push", "db", db); sh(f"rm -f {db}-wal {db}-shm; chown $(stat -c %u:%g $(dirname {db})) {db}; restorecon {db}")
 sh(f"am start -W -n {A}"); time.sleep(16); words("01_chat", "Draft UI")
+def write(where):
+    b = [n for n in nodes() if n["c"] == "EditText"][-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(3)
+    for w in ("Make", "the", "chosen", "tab", "orange"): sh(f"input text '{w}%s'"); time.sleep(2.5)
+    print("TYPED in", where, [n["t"][:60] for n in nodes() if n["c"] == "EditText"], flush=True)
+def wipe(): sh("input keyevent 123"); sh("input keyevent " + "67 " * 34); time.sleep(2)
+write("the chat"); keep("01_typed_chat"); wipe(); write("the chat, second time"); wipe(); sh("input keyevent 4"); time.sleep(3)
 sh("logcat -c"); tap("Draft UI", exact=True, wait=.4); keep("02_opening"); time.sleep(6); words("03_open", "Ask for a change", "Ask Mesa")
 tap("Menu", last=True, wait=2); words("04_menu", "Mesa Assistant")
 def inside(label):
     f = [n for n in ui() if label.lower() in n["t"].lower()]; print("inside", label, [(n["t"][:40], n["b"]) for n in f][:4]); f and (sh(f"input tap {f[-1]['x']} {f[-1]['y']}"), time.sleep(1.6))
 inside("Settings"); words("05_settings", "Appearance"); inside("Appearance"); words("06_appearance", "Brightness"); inside("Dark"); inside("Desert"); keep("07_dark_desert")
 inside("Back"); inside("Back"); keep("08_home")
-box = [n for n in nodes() if n["c"] == "EditText"]; print("boxes", [(n["t"][:30], n["b"]) for n in box]); b = box[-1]; sh(f"input tap {b['x']} {b['y']}"); time.sleep(2.5); 
-for w in ("Make", "the", "chosen", "tab", "orange"): sh(f"input text '{w}%s'"); time.sleep(2.5)
-keep("09_typed"); print("typed", [n["t"][:60] for n in nodes() if n["c"] == "EditText"])
+write("Draft UI"); wipe(); write("Draft UI, second time"); keep("09_typed"); print("typed", [n["t"][:60] for n in nodes() if n["c"] == "EditText"])
 tap("Send", wait=1); keep("10_sent")
-for i in range(14):
+for i in range(30):
     t = [n["t"] for n in ui()]
     if any("orange now" in x for x in t): print("answered", i); break
     time.sleep(2)
-words("11_changed", "Your assistant", "Show the code", "Undo"); sh("input keyevent 4"); time.sleep(1.5); inside("View all"); keep("12_seen"); inside("Back"); keep("12_tab"); sh("input keyevent 4"); time.sleep(1.5); words("13_back", "Ask Mesa", no=("Ask for a change",))
+words("11_changed", "Your assistant", "Show the code", "Undo"); inside("View all"); keep("12_seen"); inside("Back"); keep("12_tab"); sh("input keyevent 4"); time.sleep(3); words("13_back", "Ask Mesa", no=("Ask for a change",))
 print(sh("logcat -d -v time | grep -E '/mesa  |FATAL' | tail -25")[-4000:]); ai.kill()
