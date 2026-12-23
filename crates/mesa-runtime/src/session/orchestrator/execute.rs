@@ -497,7 +497,7 @@ impl Session {
                         .unwrap_or_default()
                 };
                 if let Some(ctx) = self.section.contexts.get_mut(run_id) {
-                    ctx.pending_hunks = diff.lines().map(str::to_owned).collect();
+                    ctx.pending_hunks = autofix::file_hunks(&diff);
                 }
                 let verification = self
                     .section
@@ -527,7 +527,7 @@ impl Session {
                 } else {
                     diff
                 };
-                autofix::review_prompt(&shown, &verification)
+                autofix::review_prompt(&task_prompt, &shown, &verification)
             }
             _ => task_prompt,
         }
@@ -750,7 +750,8 @@ impl Session {
             let Some(job) = self.pop_eligible_job(run_id) else {
                 return;
             };
-            let job = self.with_dependency_context(run_id, job);
+            let taken_in = self.take_in_prerequisites(run_id, &job).await;
+            let job = self.with_dependency_context(run_id, job, &taken_in);
             self.section.jobs.insert(job.row.id.clone(), job.clone());
             self.spawn_section_with_arm(job, &context, None, allow_pilot_arm && first)
                 .await;
@@ -782,12 +783,17 @@ impl Session {
     /// Fail queued jobs whose prerequisite finished without completing,
     /// so dependent sections can never deadlock the run.
     pub(super) async fn fail_dependency_blocked(&mut self, run_id: &str) {
+        // Each round may block the sections that wait for the ones it failed.
+        while self.fail_next_blocked(run_id).await {}
+    }
+
+    async fn fail_next_blocked(&mut self, run_id: &str) -> bool {
         let blocked: Vec<String> = {
             let Some(run) = self.section.runs.get(run_id) else {
-                return;
+                return false;
             };
             let Some(queue) = self.section.ready.get(run_id) else {
-                return;
+                return false;
             };
             queue
                 .iter()
@@ -805,6 +811,7 @@ impl Session {
                 .map(|job| job.row.id.clone())
                 .collect()
         };
+        let found = !blocked.is_empty();
         for section_id in blocked {
             if let Some(queue) = self.section.ready.get_mut(run_id) {
                 queue.retain(|job| job.row.id != section_id);
@@ -822,12 +829,68 @@ impl Session {
             };
             self.persist_and_emit_section(changed).await;
         }
+        found
     }
 
-    /// Append completed prerequisite outputs to a dependent section's
-    /// prompt: its worktree branched from pre-run HEAD, so the summaries
-    /// are how it learns what its prerequisites produced.
-    pub(super) fn with_dependency_context(&self, run_id: &str, mut job: SectionJob) -> SectionJob {
+    /// Bring the changes of a section's prerequisites into its worktree, which
+    /// was created before they existed. Returns the row ids whose changes are in.
+    async fn take_in_prerequisites(&self, run_id: &str, job: &SectionJob) -> HashSet<String> {
+        let read_only = self
+            .section
+            .contexts
+            .get(run_id)
+            .is_none_or(|context| context.read_only);
+        let (Some((git, _)), Some(run)) = (
+            self.section.git.get(run_id).cloned(),
+            self.section.runs.get(run_id),
+        ) else {
+            return HashSet::new();
+        };
+        if read_only || job.depends_on.is_empty() {
+            return HashSet::new();
+        }
+        let wanted: Vec<(String, String, PathBuf, String)> = run
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| job.depends_on.contains(&row.id))
+            .map(|(index, row)| {
+                let number = index as u32 + 1;
+                (
+                    row.id.clone(),
+                    row.title.clone(),
+                    worktree::worktree_dir(git.workspace(), run_id, number),
+                    worktree::section_branch(run_id, number),
+                )
+            })
+            .collect();
+        let own = job.worktree_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            wanted
+                .into_iter()
+                .filter(|(_, title, dir, branch)| {
+                    let taken = worktree::commit_section_changes(&git, dir, title)
+                        .and_then(|_| worktree::take_in_branch(&git, &own, branch));
+                    if let Err(reason) = &taken {
+                        log::warn!("a prerequisite could not be taken in: {reason}");
+                    }
+                    taken.is_ok()
+                })
+                .map(|(id, ..)| id)
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Append completed prerequisite outputs to a dependent section's prompt.
+    /// `taken_in` names those whose changes are in its worktree already.
+    pub(super) fn with_dependency_context(
+        &self,
+        run_id: &str,
+        mut job: SectionJob,
+        taken_in: &HashSet<String>,
+    ) -> SectionJob {
         if job.depends_on.is_empty() {
             return job;
         }
@@ -838,7 +901,12 @@ impl Session {
         for dep in &job.depends_on {
             if let Some(row) = run.sections.iter().find(|row| &row.id == dep) {
                 let output: String = row.output.chars().take(2_000).collect();
-                notes.push_str(&format!("\n## {}\n{output}\n", row.title));
+                let place = if taken_in.contains(dep) {
+                    "Its changes are already in this folder."
+                } else {
+                    "Its changes are not in this folder."
+                };
+                notes.push_str(&format!("\n## {}\n{place}\n{output}\n", row.title));
             }
         }
         job.prompt.push_str(&notes);

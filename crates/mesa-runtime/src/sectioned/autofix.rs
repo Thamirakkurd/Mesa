@@ -1,7 +1,7 @@
 //! Auto-fix loop: reviewer verdicts, fix prompts and the one-shot resolver.
 //!
-//! The reviewer always runs in a fresh context and sees only the diff plus
-//! verification output — never the executor's chat history. It answers with
+//! The reviewer always runs in a fresh context and sees only the task, the diff
+//! and the verification output — never the executor's chat history. It answers with
 //! a JSON verdict; [`parse_verdict`] tolerates prose around the JSON and
 //! common spelling variants. [`next_after_review`] is the pure loop
 //! decision: only concrete blocking issues can start the Fix stage, and
@@ -15,6 +15,8 @@ use super::pipeline::{Role, Stage};
 
 /// Max diff/verification lines handed to the reviewer in one prompt.
 const MAX_REVIEW_LINES: usize = 400;
+/// Max lines of the task that the reviewer checks the change against.
+const MAX_TASK_LINES: usize = 80;
 /// Max lines of any single hunk list handed to a fixer or resolver.
 const MAX_HUNK_LINES: usize = 256;
 /// Prefix marking a one-shot conflict-resolver prompt in a section job.
@@ -90,17 +92,21 @@ pub fn post_merge_review_enabled(settings: &SectionedSettings) -> bool {
 }
 
 /// Fresh-context reviewer prompt: diff + verification output only.
-pub fn review_prompt(diff: &str, verification: &str) -> String {
+pub fn review_prompt(task: &str, diff: &str, verification: &str) -> String {
+    let task = bounded_lines(task, MAX_TASK_LINES);
     let diff = bounded_lines(diff, MAX_REVIEW_LINES);
     let verification = bounded_lines(verification, MAX_REVIEW_LINES);
     format!(
         "You are an independent Reviewer. You did not write this change and \
-         have no other context. Audit the diff and verification output \
-         below; reply with ONLY a JSON verdict:\n\
+         have no other context. Audit the task, the diff and the verification \
+         output below. Read the files yourself where the diff is truncated or \
+         too short to judge. Reply with ONLY a JSON verdict:\n\
          {{\"pass\": true, \"issues\": []}} or \
          {{\"pass\": false, \"issues\": [{{\"file\": \"path\", \"line\": 12, \
          \"detail\": \"blocking problem\"}}]}}\n\
-         Flag only blocking correctness, safety or test issues.\n\n\
+         Flag only blocking issues: something is wrong or unsafe, a test \
+         fails, or a part of the task is missing.\n\n\
+         Task:\n{task}\n\n\
          Diff:\n{diff}\n\nVerification output:\n{verification}"
     )
 }
@@ -145,9 +151,10 @@ pub fn fix_prompt(issues: &[ReviewIssue], hunks: &[String]) -> String {
 pub fn resolver_prompt(branch: &str, files: &[String], hunks: &[String]) -> String {
     let mut prompt = format!(
         "{RESOLVER_PREFIX} Resolve the merge conflict between HEAD and \
-         branch `{branch}`. The merge was aborted, so edit the conflicted \
-         files in this working tree to their resolved content, verify no \
-         conflict markers remain, and commit the resolution.\n\n\
+         branch `{branch}`. The merge is in progress in this working tree. \
+         Edit the conflicted files to their resolved content and verify that \
+         no conflict markers remain. Do not commit and do not abort the \
+         merge: that is done for you afterwards.\n\n\
          Conflicted files:\n"
     );
     for file in files {
@@ -156,6 +163,21 @@ pub fn resolver_prompt(branch: &str, files: &[String], hunks: &[String]) -> Stri
     prompt.push_str("\nConflict hunks:\n");
     prompt.push_str(&bounded_lines(&hunks.join("\n"), MAX_HUNK_LINES));
     prompt
+}
+
+/// The diff cut into one piece for each file, as [`fix_prompt`] takes them.
+pub fn file_hunks(diff: &str) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for line in diff.lines() {
+        match files.last_mut() {
+            Some(file) if !line.starts_with("diff --git ") => {
+                file.push('\n');
+                file.push_str(line);
+            }
+            _ => files.push(line.to_owned()),
+        }
+    }
+    files
 }
 
 /// Hunks mentioning an issue's file (or all hunks when none match), bounded.
@@ -198,7 +220,7 @@ mod tests {
     use mesa_proto::SectionedSettings;
 
     use super::{
-        effective_max_cycles, fix_prompt, fix_role, next_after_review, parse_verdict,
+        effective_max_cycles, file_hunks, fix_prompt, fix_role, next_after_review, parse_verdict,
         post_merge_review_enabled, relevant_hunks, resolver_prompt, review_prompt,
         review_retry_prompt, IncompleteReason, ReviewIssue, ReviewOutcome, ReviewVerdict,
         RESOLVER_PREFIX,
@@ -255,7 +277,7 @@ mod tests {
 
     #[test]
     fn retry_prompt_keeps_the_original_context_and_asks_for_json() {
-        let original = review_prompt("+bad line", "cargo test: 1 failed");
+        let original = review_prompt("the task", "+bad line", "cargo test: 1 failed");
         let retry = review_retry_prompt(&original);
         assert!(retry.starts_with(&original));
         assert!(retry.contains("+bad line"));
@@ -320,8 +342,9 @@ mod tests {
     }
 
     #[test]
-    fn review_prompt_carries_only_diff_and_verification() {
-        let prompt = review_prompt("+bad line", "cargo test: 1 failed");
+    fn review_prompt_carries_only_task_diff_and_verification() {
+        let prompt = review_prompt("Fix the parser", "+bad line", "cargo test: 1 failed");
+        assert!(prompt.contains("Task:\nFix the parser\n"));
         assert!(prompt.contains("+bad line"));
         assert!(prompt.contains("cargo test: 1 failed"));
         assert!(prompt.contains("ONLY a JSON verdict"));
@@ -348,6 +371,25 @@ mod tests {
     }
 
     #[test]
+    fn the_fixer_gets_the_code_of_the_file_and_not_of_others() {
+        let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+                    @@ -1 +1 @@\n-old a\n+new a\n\
+                    diff --git a/src/b.rs b/src/b.rs\n@@ -1 +1 @@\n+new b";
+        let files = file_hunks(diff);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files.join("\n"), diff);
+        let issues = vec![ReviewIssue {
+            file: "src/a.rs".to_owned(),
+            line: Some(1),
+            detail: "wrong".to_owned(),
+        }];
+        let prompt = fix_prompt(&issues, &files);
+        assert!(prompt.contains("+new a"));
+        assert!(!prompt.contains("+new b"));
+        assert!(file_hunks("").is_empty());
+    }
+
+    #[test]
     fn resolver_prompt_is_marked_one_shot() {
         let prompt = resolver_prompt(
             "mesa/run-1/sec-1",
@@ -358,5 +400,6 @@ mod tests {
         assert!(prompt.contains("mesa/run-1/sec-1"));
         assert!(prompt.contains("src/lib.rs"));
         assert!(prompt.contains("<<<<<<< HEAD"));
+        assert!(prompt.contains("Do not commit"));
     }
 }
