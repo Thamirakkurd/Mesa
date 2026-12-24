@@ -5,7 +5,7 @@ const [, , url, name, root] = process.argv;
   const b = await chromium.launch(), c = await b.newContext({ viewport: { width: 365, height: 660 }, deviceScaleFactor: 2.6, isMobile: true, hasTouch: true });
   const p = await c.newPage(), wrong = []; p.on('pageerror', e => wrong.push(String(e).slice(0, 200)));
   const t = Date.now(); await p.goto(url, { waitUntil: 'load', timeout: 120000 }).catch(e => console.log('goto', String(e).slice(0, 200)));
-  await p.waitForTimeout(5000); console.log('@@@ page', p.url(), 'title', await p.title(), 'after', Date.now() - t - 5000, 'ms; errors', wrong.length, wrong[0] || '');
+  await p.waitForTimeout(12000); console.log('@@@ page', p.url(), 'title', await p.title(), 'after', Date.now() - t - 12000, 'ms; errors', wrong.length, wrong[0] || '');
   await p.screenshot({ path: `out/${name}.png` });
   const links = await p.evaluate(() => [...new Set([...document.querySelectorAll('a[href]')].map(a => a.href.split('#')[0]))].filter(h => h.startsWith(location.origin)));
   console.log('@@@ links to own pages:', links.length, links.slice(0, 12).join(' '));

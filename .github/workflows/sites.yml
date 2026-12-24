@@ -7,9 +7,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {n: vite, from: satnaing/shadcn-admin}
           - {n: next, from: timlrx/tailwind-nextjs-starter-blog}
-          - {n: angular, from: gothinkster/angular-realworld-example-app}
           - {n: keys, from: steven-tey/precedent}
+          - {n: nuxt, from: nuxt/movies}
+          - {n: astro, from: onwidget/astrowind}
+          - {n: svelte, from: sveltejs/realworld}
+          - {n: angular, from: gothinkster/angular-realworld-example-app}
+          - {n: vue, from: gothinkster/vue-realworld-example-app}
+          - {n: files, from: gabrielecirulli/2048}
+          - {n: django, from: wsvincent/djangox}
+          - {n: laravel, from: laravel/laravel}
+          - {n: jekyll, from: cotes2020/chirpy-starter}
+          - {n: hugo, from: google/docsy-example}
+          - {n: trunk, from: yewstack/yew-trunk-minimal-template}
+          - {n: kuma, from: louislam/uptime-kuma}
+          - {n: excalidraw, from: excalidraw/excalidraw}
+          - {n: stirling, from: Stirling-Tools/Stirling-PDF}
+          - {n: docusaurus, from: facebook/docusaurus}
+          - {n: streamlit, from: streamlit/demo-uber-nyc-pickups}
+          - {n: elk, from: elk-zone/elk}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
