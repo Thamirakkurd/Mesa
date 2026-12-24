@@ -25,8 +25,8 @@ own = sh(f"stat -c %u:%g {FILES}/mesa.db").strip(); print("own", own); db = f"{F
 apps = {"star": ("LocalSend", "org.localsend.localsend_app"), "seal": ("Seal", "com.junkfood.seal")}
 for folder, (name, id) in apps.items():
     r = f"{FILES}/workspace/{folder}"; w = f"{FILES}/ubuntu/opt/mesa-android/work/{folder}"
-    sh(f"mkdir -p {r}/app/src/main {w}"); now = int(time.time() * 1000) + 86400000 * 30
-    files = {"settings.gradle": f"rootProject.name = '{name}'\ninclude ':app'", "gradlew": "#!/bin/sh", "app/build.gradle": f"plugins {{ id 'com.android.application' }}\nandroid {{ namespace '{id}'\ncompileSdk 36\ndefaultConfig {{ applicationId '{id}'\nminSdk 24\ntargetSdk 36 }} }}", "app/src/main/AndroidManifest.xml": f'<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="{name}"><activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>', "app/src/main/Page.kt": 'fun Page() {\n    Text("Receive")\n    Text("Settings")\n}'}
+    sh(f"mkdir -p {r}/app/src/main/kotlin {w}"); now = int(time.time() * 1000) + 86400000 * 30
+    files = {"settings.gradle": f"rootProject.name = '{name}'\ninclude ':app'", "gradlew": "#!/bin/sh", "app/build.gradle": f"plugins {{ id 'com.android.application' }}\nandroid {{ namespace '{id}'\ncompileSdk 36\ndefaultConfig {{ applicationId '{id}'\nminSdk 24\ntargetSdk 36 }} }}", "app/src/main/AndroidManifest.xml": f'<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="{name}"><activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>', "app/src/main/kotlin/Page.kt": 'fun Page() {\n    Text("Receive")\n    Text("Settings")\n}'}
     for path, text in files.items():
         open("f", "w").write(text); adb("push", "f", "/data/local/tmp/f"); sh(f"cp /data/local/tmp/f {r}/{path}")
     open("f", "w").write(f"{id}\n{now}"); adb("push", "f", "/data/local/tmp/f"); sh(f"cp /data/local/tmp/f {w}/installed; echo 1 > {w}/minutes")
@@ -53,7 +53,7 @@ sh("logcat -c"); button("Draft UI", .6); keep("02_opening"); time.sleep(12); kee
 note("displays", "dumpsys display | grep -E 'mesa-live' | head -3"); note("activities", "dumpsys activity activities | grep -E 'Display #|ResumedActivity' | head -8")
 at(.5, .80); time.sleep(3); keep("04_tab_send"); at(.8, .80); time.sleep(3); keep("05_tab_settings")
 sh(f"input swipe {W//2} {int(H*.65)} {W//2} {int(H*.3)} 300"); time.sleep(2); keep("06_scrolled")
-button("Choose what you see", 1.5); keep("07_menu"); at(.8, .6); time.sleep(1.5); keep("08_menu_closed")
+button(", real app", 1.5); keep("07_menu"); at(.8, .6); time.sleep(1.5); keep("08_menu_closed")
 button("All pages", 1); keep("09_pages_begin")
 for i in range(14):
     time.sleep(10); t = [n["t"] for n in ui()]
@@ -67,11 +67,11 @@ sh("input keyevent 4"); time.sleep(3); keep("14_back_1"); sh("input keyevent 4")
 print("LOG", sh("logcat -d -v brief | grep -E '/(mesa|Mesa)[-a-zA-Z]*|FATAL|AndroidRuntime' | tail -40")[-5000:])
 sh(f"am force-stop {P}"); choose("seal"); sh("logcat -c"); sh(f"am start -W -n {A}"); time.sleep(14); button("Draft UI", 16); keep("20_seal")
 at(.5, .28); time.sleep(4); keep("21_seal_typing"); sh("input text 'hello'"); time.sleep(3); keep("22_seal_typed"); sh("input keyevent 4"); time.sleep(3); keep("23_seal_keyboard_gone")
-button("Choose what you see", 1.5); button("Stop the app", 3); keep("24_stopped"); button("Start", 12); keep("25_started")
+button(", real app", 1.5); button("Stop the app", 3); keep("24_stopped"); button("Start", 12); keep("25_started")
 sh("input keyevent 3"); time.sleep(4); sh(f"am start -W -n {A}"); time.sleep(4); keep("26_from_home")
 note("crash", "am crash com.junkfood.seal"); time.sleep(8); keep("27_crashed"); show()
 button("Close", 3); keep("28_closed"); note("left", "dumpsys display | grep -c mesa-live")
 f = [n for n in nodes() if "127.0.0.1:5173" in n["t"]]; print("link", f[:2]); button("127.0.0.1:5173", 8); keep("30_site"); show()
 at(.5, .28); time.sleep(3); keep("31_site_tap"); button("All pages", 14); keep("32_site_pages"); show(); button("Close", 2)
-button("Choose what you see", 1.5); keep("33_site_menu"); sh("input keyevent 4"); time.sleep(1); sh("input keyevent 4"); time.sleep(3); keep("34_site_back"); show()
+button(", website", 1.5); keep("33_site_menu"); sh("input keyevent 4"); time.sleep(1); sh("input keyevent 4"); time.sleep(3); keep("34_site_back"); show()
 print("LOG", sh("logcat -d -v brief | grep -E '/(mesa|Mesa)[-a-zA-Z]*|FATAL|AndroidRuntime' | tail -60")[-7000:])
