@@ -3,3 +3,4 @@
 pub mod args;
 pub mod process;
 pub mod shell;
+pub mod text;

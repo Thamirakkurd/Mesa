@@ -2120,6 +2120,14 @@ fn a_trigger_outlives_mesa_and_the_user_can_let_it_run() {
         wait_for(|| own_tasks(&harness).rows.is_empty(), WAIT),
         "once was asked for"
     );
+    // Nobody looks at Mesa: the answer comes as a notification, and a tap opens its chat.
+    let chat = woken(&harness)[0].session_id.clone();
+    let notice = ("notify".to_owned(), format!("Garden\nI am awake\n{chat}"));
+    let is_told = || harness.transport.host_requests().contains(&notice);
+    assert!(wait_for(is_told, WAIT), "the answer is on the phone");
+    harness.daemon.pilot_action(&format!("open_chat\t{chat}"));
+    let is_shown = || harness.bodies().contains(&DaemonBody::ShowChat);
+    assert!(wait_for(is_shown, WAIT), "a tap opens it");
     harness.shutdown();
 }
 

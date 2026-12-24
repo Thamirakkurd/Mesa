@@ -1616,6 +1616,7 @@ fn draft_ui_frames_round_trip() {
         rows: vec![trigger, OwnTask::default()],
         ..OwnTasks::default()
     }));
+    roundtrip_daemon(DaemonBody::ShowChat);
     let woken = format!("{WOKE_UP}Look]\nLook at it\nagain");
     assert_eq!(own_words(&woken), Some(("Look", "Look at it\nagain")));
     assert_eq!(own_words("[Woke up"), None);

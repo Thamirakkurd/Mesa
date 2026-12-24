@@ -1008,6 +1008,8 @@ pub enum DaemonBody {
     /// How far building it is, each second.
     TestAppSteps(Vec<BuildStep>),
     OwnTasks(OwnTasks),
+    /// Go to the chat, whatever is open now.
+    ShowChat,
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

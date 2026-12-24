@@ -1058,6 +1058,7 @@ impl Session {
             && table_run.is_none()
             && status != MessageStatus::Cancelled
             && !self.shared.host_status().ui_foreground
+            && !self.own_tasks.desk.is_told_elsewhere(&session_id)
         {
             // What a model does by itself says what it is about.
             let title = own_words(&gen.prompt_hint).map_or("Mesa", |(name, _)| name);
@@ -1066,7 +1067,7 @@ impl Session {
                 MessageStatus::Complete => gen.content.as_str(),
                 _ => "Generation failed",
             };
-            self.post_notification(title, body).await;
+            self.notify_about(&session_id, title, body);
         }
         if let Some(run_id) = table_run {
             self.record_gen_usage(&gen, message_id);

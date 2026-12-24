@@ -140,7 +140,8 @@ class MesaService : Service() {
         // nativeStart creates the daemon; report lifecycle flags now, because
         // the Activity's earlier onStart/onResume reports were dropped while
         // global::current() was still None.
-        MesaNative.nativeReportHostStatus(true, HostStatusProbe.isBatteryExempt(this), true)
+        // An alarm starts Mesa too, and then nobody looks at it.
+        MesaNative.nativeReportHostStatus(MainActivity.isOnScreen, HostStatusProbe.isBatteryExempt(this), true)
         RootfsInstaller.installAsync(this)
         HostStatusProbe.forwardLatestExitReason(this)
     }
@@ -234,11 +235,11 @@ class MesaService : Service() {
         // the Activity's sink, so handle these two kinds here first.
         when (kind) {
             "notify" -> {
-                // Daemon sends "title\nbody"; no JSON or extra fields.
-                val parts = payload.split('\n', limit = 2)
-                if (parts.size == 2) onNotify(parts[0], parts[1])
+                // "title\nbody\nchat"; the chat is empty when it is about none.
+                val parts = payload.split('\n')
+                if (parts.size == 3) onNotify(parts[0], parts[1], parts[2])
             }
-            "clear_notifications" -> onClearNotifications()
+            "clear_notifications" -> onClearNotifications(payload)
             "wake_at" -> WakeAlarm.set(this, payload.toLongOrNull() ?: 0)
             // Live pilot progress must not depend on a live renderer either:
             // the notification and the pill are rendered here, without a sink.
@@ -649,8 +650,8 @@ class MesaService : Service() {
         }
     }
 
-    /** Post a bounded, non-secret notification from the daemon. */
-    fun onNotify(title: String, body: String) {
+    /** Each [chat] has one notification, and a tap opens it. */
+    private fun onNotify(title: String, body: String, chat: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -659,26 +660,31 @@ class MesaService : Service() {
         }
         val open = PendingIntent.getActivity(
             this,
-            0,
-            Intent(this, MainActivity::class.java),
+            chat.hashCode(),
+            Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_CHAT, chat),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notice = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
         try {
-            NotificationManagerCompat.from(this).notify(NOTICE_ID, notice)
+            NotificationManagerCompat.from(this).notify(chat, NOTICE_ID, notice)
         } catch (err: SecurityException) {
             Log.w(TAG, "cannot post notice: ${err.javaClass.simpleName}")
         }
     }
 
-    fun onClearNotifications() {
-        NotificationManagerCompat.from(this).cancel(NOTICE_ID)
+    /** Of one [chat], or all of them. */
+    private fun onClearNotifications(chat: String) {
+        val notices = NotificationManagerCompat.from(this)
+        notices.activeNotifications
+            .filter { it.id == NOTICE_ID && (chat.isEmpty() || it.tag == chat) }
+            .forEach { notices.cancel(it.tag, it.id) }
     }
 
     /**

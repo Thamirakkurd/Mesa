@@ -194,6 +194,17 @@ impl Desk {
         self.all.rows.iter().find(is_it)
     }
 
+    /// The task that works in this chat will wake up the chat that started it, so that one will
+    /// speak of it.
+    pub fn is_told_elsewhere(&self, session_id: &str) -> bool {
+        let is_open = self.all.allowed && self.all.used_today < self.all.per_day;
+        let row = self.runs_in(session_id).filter(|_| is_open);
+        row.is_some_and(|row| {
+            row.state == OwnTaskState::Running
+                && matches!(&row.kind, OwnTaskKind::Task(run) if run.wakes)
+        })
+    }
+
     /// Triggers whose time has come.
     pub fn due(&self, now: u64) -> Vec<OwnTask> {
         let is_due = |row: &&OwnTask| {
@@ -456,7 +467,11 @@ mod tests {
     fn two_tasks_work_at_once_and_none_starts_others() {
         let mut desk = Desk::default();
         for name in ["a", "b", "c"] {
-            desk.start_task(task(name), &place(), format!("ses_{name}"))
+            let new = NewTask {
+                wake_me: name != "b",
+                ..task(name)
+            };
+            desk.start_task(new, &place(), format!("ses_{name}"))
                 .expect("started");
         }
         for _ in 0..2 {
@@ -464,6 +479,9 @@ mod tests {
             desk.get_mut(&next.id).expect("there").state = OwnTaskState::Running;
         }
         assert!(desk.next_task().is_none());
+        assert!(desk.is_told_elsewhere("ses_a"));
+        assert!(!desk.is_told_elsewhere("ses_b"), "nobody asked for it");
+        assert!(!desk.is_told_elsewhere("ses_c"), "it has not begun");
         let inner = Place {
             session_id: "ses_a".to_owned(),
             ..place()

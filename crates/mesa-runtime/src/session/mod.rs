@@ -1114,6 +1114,7 @@ impl Session {
                         self.shared.local_llm().advise_resident();
                         self.prewarm_assistant_speech(true);
                         self.send_app_snapshot().await;
+                        self.open_chat_is_seen().await;
                         self.refresh_stale_models().await;
                     }
                     Some(SessionCmd::SyncMcp) => self.sync_mcp_configs().await,

@@ -356,7 +356,7 @@ impl Session {
         }
         let title = format!("{} waits", row.name);
         let text = "Today's limit for triggers and tasks is reached. In the menu under Tasks and triggers you can let it run.";
-        self.post_notification(&title, text).await;
+        self.notify_about(&row.session_id, &title, text);
         false
     }
 
@@ -472,7 +472,7 @@ impl Session {
             let title = format!("{} is over", row.name);
             let text =
                 "Its chat was not told, because today's limit for triggers and tasks is reached.";
-            self.post_notification(&title, text).await;
+            self.notify_about(&row.session_id, &title, text);
             return;
         }
         let words = self.last_words(&run.runs_in).await;

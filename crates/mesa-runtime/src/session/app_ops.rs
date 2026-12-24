@@ -586,16 +586,7 @@ impl Session {
                     .await;
                 self.emit_active_session_patch().await;
             }
-            ClientBody::SelectSession { session_id } => {
-                // Staged chips belong to the chat they were picked in.
-                self.draft_key = new_id("draft");
-                if !self.attachments.is_empty() {
-                    self.attachments.clear();
-                    self.emit_attachments().await;
-                }
-                self.select_session(session_id);
-                self.emit_active_session_patch().await;
-            }
+            ClientBody::SelectSession { session_id } => self.open_session(session_id).await,
             ClientBody::DeleteSession { session_id } => {
                 // Cancel the stream first; the writer cascades the rows.
                 self.drop_session_generations(&session_id);
@@ -877,6 +868,21 @@ impl Session {
         let id = session.id.clone();
         self.conv(ConvCmd::CreateSession(session));
         self.conv(ConvCmd::SetActiveSession(Some(id)));
+    }
+
+    /// Show another chat, or a new one when `session_id` is empty.
+    pub(super) async fn open_session(&mut self, session_id: String) {
+        // Staged chips belong to the chat they were picked in.
+        self.draft_key = new_id("draft");
+        if !self.attachments.is_empty() {
+            self.attachments.clear();
+            self.emit_attachments().await;
+        }
+        if !session_id.is_empty() {
+            self.clear_notifications(&session_id);
+        }
+        self.select_session(session_id);
+        self.emit_active_session_patch().await;
     }
 
     pub(super) fn select_session(&self, session_id: String) {
