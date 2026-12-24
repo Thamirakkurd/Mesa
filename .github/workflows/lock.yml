@@ -1,0 +1,15 @@
+name: Lock
+on: {push: {branches: [lab/lock]}}
+permissions: {contents: read}
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install 1.91.0 --profile minimal --component clippy >/dev/null 2>&1
+          cp Cargo.lock old.lock; cargo +1.91.0 metadata --format-version 1 > /dev/null
+          diff old.lock Cargo.lock || true
+          echo "LOCK $(gzip -9c Cargo.lock | base64 -w0) LOCK"
+          cargo +1.91.0 clippy -p mesa-runtime -p mesa-proto --all-targets -- -D warnings 2>&1 | grep -vE "Compiling|Checking|Downloaded|Downloading" | tail -150
+          cargo +1.91.0 test -p mesa-runtime build:: 2>&1 | tail -60
