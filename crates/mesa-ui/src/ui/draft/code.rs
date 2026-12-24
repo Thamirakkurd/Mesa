@@ -1,4 +1,4 @@
-//! The code behind the drawing: what was changed last, and what draws the screen.
+//! The code behind what is shown: what was changed last, and what draws the page.
 
 use dioxus::prelude::*;
 
@@ -22,6 +22,9 @@ pub fn DraftCodePanel(app: Signal<AppModel>) -> Element {
                 }
             }
             h2 { class: "kit-label", "On this page" }
+            if pieces.is_empty() {
+                p { class: "pages-note", "Mesa found none of its words in the code." }
+            }
             for piece in pieces {
                 details { key: "{piece.path}:{piece.from}", class: "diff-file",
                     summary {
