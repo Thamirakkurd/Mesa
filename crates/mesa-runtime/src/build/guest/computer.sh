@@ -53,21 +53,6 @@ github_tool() {
     touch "$HOME_OF_TOOLS/gh-$version"
 }
 
-# Many steps of recipes are written in JavaScript.
-node_tool() {
-    local version=v24.24.0 file at=$HOME_OF_TOOLS/node
-    [ -e "$at/$version" ] && return
-    say "tool Node"
-    file=node-$version-linux-arm64.tar.xz
-    fetch "https://nodejs.org/dist/$version/$file" "/tmp/$file" &&
-        fetch "https://nodejs.org/dist/$version/SHASUMS256.txt" /tmp/node.sums &&
-        (cd /tmp && grep " $file\$" node.sums | sha256sum -c --quiet) || fail "Node could not be downloaded"
-    rm -rf "$at" && mkdir -p "$at" && tar -xJf "/tmp/$file" -C "$at" --strip-components=1 ||
-        fail "Node could not be unpacked"
-    rm "/tmp/$file"
-    touch "$at/$version"
-}
-
 rust_tool() {
     if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
         say "tool Rust"
@@ -145,7 +130,8 @@ packages ca-certificates openssl git bzip2 curl g++ gcc make jq tar unzip wget a
     cmake ninja-build openssh-client "openjdk-$JAVA-jdk-headless" qemu-user-static
 stand_ins
 github_tool
-node_tool
+node_tool 24
+rm -rf "$HOME_OF_TOOLS/node" && ln -s "$NODE" "$HOME_OF_TOOLS/node"
 translator
 aapt2
 licences
