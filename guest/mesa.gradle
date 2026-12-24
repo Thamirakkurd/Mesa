@@ -1,0 +1,152 @@
+// Turns the app of a project into a test app that stands beside the real one: its own id, name
+// and a badge on its icon. Nothing of this is written into the project.
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+
+def out = new File(System.getProperty("mesa.out"))
+def testName = System.getProperty("mesa.name")
+def SUFFIX = ".mesatest"
+
+/** The last look at the app's manifest, after all of its parts are joined. */
+abstract class TestManifest extends DefaultTask {
+    static final String ANDROID = "http://schemas.android.com/apk/res/android"
+
+    @InputFile abstract RegularFileProperty getMerged()
+    @OutputFile abstract RegularFileProperty getUpdated()
+    @Input abstract Property<String> getTestId()
+    @Input abstract Property<String> getTestName()
+    @Input abstract Property<Boolean> getHasIcon()
+
+    static List<Element> all(Node from, String... names) {
+        names.collectMany { name ->
+            def list = from.getElementsByTagName(name)
+            (0..<list.length).collect { list.item(it) as Element }
+        }
+    }
+
+    static void change(Element node, String name, Closure<String> to) {
+        if (!node.hasAttributeNS(ANDROID, name)) return
+        def value = to(node.getAttributeNS(ANDROID, name))
+        if (value) node.setAttributeNS(ANDROID, "android:" + name, value)
+    }
+
+    @TaskAction void run() {
+        def id = testId.get()
+        def own = { String name -> name.contains(id) ? name : name + ".mesatest" }
+        def factory = DocumentBuilderFactory.newInstance()
+        factory.namespaceAware = true
+        def page = factory.newDocumentBuilder().parse(merged.get().asFile)
+
+        // Two apps can't offer data or permissions under the same name.
+        def renamed = all(page, "permission").collect { it.getAttributeNS(ANDROID, "name") }.collectEntries { [it, own(it)] }
+        all(page, "permission", "uses-permission").each { change(it, "name") { renamed[it] } }
+        all(page, "*").each { node ->
+            ["permission", "readPermission", "writePermission"].each { change(node, it) { renamed[it] } }
+        }
+        // Those outside of the application belong to other apps, which it only asks.
+        all(page, "provider").findAll { it.parentNode.nodeName == "application" }.each {
+            change(it, "authorities") { it.split(";").collect(own).join(";") }
+        }
+
+        def app = all(page, "application")[0]
+        app.setAttributeNS(ANDROID, "android:label", testName.get())
+        if (hasIcon.get()) app.setAttributeNS(ANDROID, "android:icon", "@mipmap/mesa_test_icon")
+        def starts = all(page, "activity", "activity-alias").findAll { screen ->
+            all(screen, "category").any { it.getAttributeNS(ANDROID, "name") == "android.intent.category.LAUNCHER" }
+        }
+        ([app] + starts).each { node ->
+            change(node, "label") { testName.get() }
+            if (hasIcon.get()) ["icon", "roundIcon"].each { change(node, it) { "@mipmap/mesa_test_icon" } }
+        }
+        TransformerFactory.newInstance().newTransformer()
+            .transform(new DOMSource(page), new StreamResult(updated.get().asFile))
+    }
+}
+
+/** The app's own icon with a badge on it, as resources of the test app. */
+def drawIcon = { File module, File to ->
+    to.deleteDir()
+    def manifest = new File(module, "src/main/AndroidManifest.xml")
+    def found = manifest.exists() ? (manifest.text =~ /android:icon="@(\w+)\/(\w+)"/) : null
+    if (!found?.find()) return false
+    def (kind, name) = [found.group(1), found.group(2)]
+    def layered = new File(module, "src/main/res").listFiles()
+        ?.findAll { it.name.startsWith(kind) }?.sort { it.name }
+        ?.collect { new File(it, name + ".xml") }?.find { it.exists() && it.text.contains("<adaptive-icon") }
+    def part = { String tag -> (layered?.text =~ /(?s)<$tag\b[^>]*android:drawable="([^"]+)"/).with { it.find() ? it.group(1) : null } }
+    def back = layered ? part("background") : "@android:color/white"
+    def front = layered ? part("foreground") : "@$kind/$name"
+    // A layer that is drawn inside of the icon's own file can't be named here.
+    if (!back || !front) return false
+    def android = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+    def write = { String file, String text -> new File(to, file).with { it.parentFile.mkdirs(); it.text = text } }
+    write("mipmap-anydpi-v26/mesa_test_icon.xml", """<adaptive-icon $android>
+        <background android:drawable="$back"/><foreground android:drawable="@drawable/mesa_test_front"/>
+        </adaptive-icon>""")
+    def room = layered ? "" : 'android:left="18dp" android:top="18dp" android:right="18dp" android:bottom="18dp"'
+    write("drawable/mesa_test_front.xml", """<layer-list $android><item $room android:drawable="$front"/>
+        <item android:drawable="@drawable/mesa_test_badge"/></layer-list>""")
+    write("drawable/mesa_test_badge.xml", """<vector $android android:width="108dp" android:height="108dp"
+        android:viewportWidth="108" android:viewportHeight="108">
+        <path android:fillColor="#FFB3261E" android:pathData="M40,65h28a7.5,7.5 0 0 1 0,15h-28a7.5,7.5 0 0 1 0,-15z"/>
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.7" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M39.5,69h5.6M42.3,69v7.2M53,69h-4.4v7.2h4.4M48.6,72.5h3.8M61,70c-1,-1.4 -4.4,-1.5 -4.4,0.6c0,2.4 4.6,1.4 4.6,3.9c0,2.2 -3.8,2.2 -4.8,0.5M63.9,69h5.6M66.7,69v7.2"/>
+        </vector>""")
+    return true
+}
+
+allprojects { p ->
+    // What building makes stays out of the project's folder.
+    def group = gradle.parent ? "part-${rootProject.name}/" : ""
+    layout.buildDirectory.set(new File(out, "build/" + group + (path == ":" ? "root" : path.substring(1).replace(":", "/"))))
+
+    plugins.withId("com.android.application") {
+        def res = new File(out, "res")
+        def hasBadge = drawIcon(projectDir, res)
+        def libraries = new File(out, "jniLibs")
+        def artifact = plugins.getPlugin("com.android.application").class.classLoader
+            .loadClass('com.android.build.api.artifact.SingleArtifact$MERGED_MANIFEST').getField("INSTANCE").get(null)
+        def chosen = null
+        def components = extensions.getByName("androidComponents")
+        def isOld = components.pluginVersion.major < 9
+        // After the app's own words about it, which may add something too.
+        components.finalizeDsl({ android ->
+            android.buildTypes.getByName("debug").with { applicationIdSuffix = (applicationIdSuffix ?: "") + SUFFIX }
+            // Older plugins take folders only here, newer ones only from a variant.
+            if (isOld) android.sourceSets.getByName("debug").with {
+                if (hasBadge) it.res.srcDir(res)
+                it.jniLibs.srcDir(libraries)
+            }
+        } as Action)
+        def debug = components.selector().withBuildType("debug")
+        components.onVariants(debug, { variant ->
+            // An app in several versions: the first one.
+            if (chosen) return
+            chosen = variant.name
+            if (hasBadge && !isOld) variant.sources.res.addStaticSourceDirectory(res.path)
+            if (libraries.isDirectory() && !isOld) variant.sources.jniLibs.addStaticSourceDirectory(libraries.path)
+            def change = tasks.register("mesaManifest", TestManifest) {
+                testId.set(variant.applicationId)
+                it.testName.set(testName)
+                hasIcon.set(hasBadge)
+            }
+            variant.artifacts.use(change).wiredWithFiles({ it.merged }, { it.updated }).toTransform(artifact)
+        } as Action)
+        tasks.register("mesaApp") { dependsOn({ "assemble" + chosen.capitalize() } as java.util.concurrent.Callable) }
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    // The buildscripts of a project are builds of their own.
+    if (gradle.parent) return
+    println "@@ tasks ${graph.allTasks.size()}"
+    graph.allTasks.findAll { it instanceof TestManifest }.each { println "@@ id ${it.testId.get()}" }
+    // Google's list of apps knows the real one only.
+    graph.allTasks.findAll { it.name ==~ /process\w*GoogleServices/ && it.hasProperty("applicationId") }.each {
+        if (it.applicationId instanceof Property) it.applicationId.set(it.applicationId.get() - SUFFIX)
+    }
+}
