@@ -43,8 +43,8 @@ jobs:
             mkdir -p /tmp/p && curl -fsSL "https://github.com/termux/proot/archive/$PROOT_COMMIT.tar.gz" | tar -xz -C /tmp/p --strip-components=1
             sed -i '1i #include <string.h>' /tmp/p/src/extension/ashmem_memfd/ashmem_memfd.c
             CFLAGS="-O2 -DARG_MAX=131072" make -C /tmp/p/src -j4 HAS_LOADER_32BIT= > /tmp/p.log 2>&1 || tail -30 /tmp/p.log
-            sudo chown -R "$USER" /mnt/u
-            env -i GH_TOKEN="$GH_TOKEN" TERM=xterm PROOT_LOADER=/tmp/p/src/loader/loader PROOT_TMP_DIR=/tmp \
+            sudo chown -R "$USER" /mnt/u; mkdir -p /mnt/u/.l2s
+            env -i GH_TOKEN="$GH_TOKEN" TERM=xterm PROOT_LOADER=/tmp/p/src/loader/loader PROOT_TMP_DIR=/tmp PROOT_L2S_DIR=/mnt/u/.l2s \
               /tmp/p/src/proot --kill-on-exit --link2symlink -0 -r /mnt/u -w / -b /dev -b /proc -b /sys -b "$PWD:/workspace/mesa" \
               /bin/bash /workspace/mesa/lab/whole.sh mesa
           fi
