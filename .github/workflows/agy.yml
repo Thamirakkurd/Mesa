@@ -1,0 +1,13 @@
+name: agy lab
+on: { push: { branches: ["lab/codex"] } }
+permissions: { contents: read }
+jobs:
+  agy:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - run: |
+          curl -fsSL https://antigravity.google/cli/install.sh | bash >/dev/null 2>&1; export PATH=$HOME/.local/bin:$PATH
+          agy --version; agy usage --help 2>&1 | head -30
+          export AGY_CLI_DISABLE_AUTO_UPDATE=1 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+          time (sleep 20 | timeout 60 agy usage --json > /tmp/o 2> /tmp/e; echo "code ${PIPESTATUS[1]}"); echo "OUT: $(wc -l < /tmp/o) lines"; head -c 1500 /tmp/o; echo; echo ERR; head -c 1500 /tmp/e
