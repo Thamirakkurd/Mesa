@@ -122,17 +122,43 @@ impl Run {
             "viewModel" | "hiltViewModel" | "koinViewModel" | "getViewModel" | "viewModels"
             | "activityViewModels" | "koinInject" | "inject" | "get" | "koinNavViewModel"
             | "mavericksViewModel" | "injectLazy" => {
+                let ty = args.types.first().cloned().or_else(|| self.take_want());
+                let class = ty.as_ref().and_then(|ty| self.program.class(&ty.name, args.file));
+                let class = class.cloned();
+                let given = args.named("viewModelStoreOwner key factory");
+                let key = given.val("key");
                 if args.trailing && !matches!(name, "viewModels" | "activityViewModels") {
-                    // The app says itself how to make it.
+                    // The app says itself how to make it. Hilt helps it with a factory.
+                    let mut with = Args::default();
+                    if let (Some(class), "hiltViewModel") = (class, name) {
+                        let of = vec![("of", Val::Class(class))];
+                        with = Args::of(vec![Val::thing("ModelMaker", of)]);
+                    }
                     return self
-                        .remember("model", &[], |run| run.call(&work, Args::default()))
+                        .remember("model", &[key], |run| run.call(&work, with))
                         .map(Some);
                 }
-                let ty = args.types.first().cloned().or_else(|| self.take_want());
+                let maker = given.get("factory").cloned().filter(|maker| match maker {
+                    Val::Object(object) => self.function_of(object, "create", 1).is_some(),
+                    maker => maker.is_thing("ModelMaker"),
+                });
+                if let (Some(maker), Some(class)) = (maker, class) {
+                    let with = Args::of(vec![Val::Class(class)]);
+                    return self
+                        .remember("model", &[key], |run| {
+                            run.method(&maker, "create", with, &Scope::new(0, None))
+                        })
+                        .map(Some);
+                }
                 match ty {
                     Some(ty) => self.instance_of(&ty.name, args.file),
                     None => return Ok(None),
                 }
+            }
+            "viewModelFactory" => {
+                let maker = Val::thing("ModelMaker", vec![("make", Val::list(Vec::new()))]);
+                self.call_on(&work, Some(maker.clone()), Args::default())?;
+                maker
             }
             "MutableInteractionSource" => Val::thing("InteractionSource", Vec::new()),
             "FocusRequester" => Val::thing("FocusRequester", Vec::new()),
@@ -398,6 +424,32 @@ impl Run {
             ("Paddings", "asPaddingValues") => on.clone(),
             ("Paddings", _) => return Ok(padding_method(on, name)),
             ("PaneNavigator", _) => return Ok(super::entries::pane_method(on, name, args)),
+            ("ModelMaker", "initializer" | "addInitializer") => {
+                if let Some(Val::List(all)) = on.part("make") {
+                    let of = args.types.first().map_or("", |ty| &ty.name);
+                    let pair = vec![Val::text(of), args.last()];
+                    all.borrow_mut().push(Val::list(pair));
+                }
+                Val::Unit
+            }
+            // `initializer { PostModel(store) }`, or what Hilt makes with some values of the app.
+            ("ModelMaker", _) => match (on.part("of"), on.part("make")) {
+                (Some(Val::Class(class)), _) => self.instance_with(&class, args.values()),
+                (_, Some(all)) => {
+                    let all: Vec<Vec<Val>> =
+                        all.items().unwrap_or_default().iter().filter_map(Val::items).collect();
+                    let wanted = match &first {
+                        Val::Class(class) => class.name.clone(),
+                        _ => "".into(),
+                    };
+                    let one = all.iter().find(|one| one[0].shown() == *wanted).or(all.first());
+                    let Some(make) = one.map(|one| one[1].clone()) else {
+                        return Ok(None);
+                    };
+                    return self.call_on(&make, Some(on.clone()), Args::default()).map(Some);
+                }
+                _ => return Ok(None),
+            },
             ("SearchBarState", "animateToExpanded" | "animateToCollapsed" | "snapTo") => {
                 let is_open = name == "animateToExpanded";
                 let now = if is_open { "Expanded" } else { "Collapsed" };

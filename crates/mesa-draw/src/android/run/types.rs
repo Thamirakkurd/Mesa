@@ -5,6 +5,7 @@ use std::rc::Rc;
 use super::class::{is_error, kind_of};
 use super::Run;
 use crate::android::color::Color;
+use crate::android::scope::Scope;
 use crate::android::library::time;
 use crate::android::value::{Args, Val};
 use crate::examples::{self, COUNT_ON_PHONES as COUNT};
@@ -202,6 +203,11 @@ impl Run {
     pub(super) fn example(&mut self, ty: &Type, name: &Name, file: u32) -> Val {
         let value = self.default_of(ty, file);
         self.fill(&value, Some(ty), name, file);
+        if let (Val::State(state), Some(of)) = (&value, ty.args.first()) {
+            if state.held().is_nothing() && !of.nullable && self.is_record(of, file) {
+                state.set(self.example_of(of, file, name, 0, 0));
+            }
+        }
         value
     }
 
@@ -370,19 +376,51 @@ impl Run {
                 entry: None,
             }))
         } else {
-            let mut args = Args::default();
-            for param in real.params.iter().filter(|param| param.default.is_none()) {
-                let known = self.program.class(&param.ty.name, real.file).cloned();
-                let value = match known {
-                    Some(class) if class.sort != Sort::Enum => self.instance(&class),
-                    _ => self.default_of(&param.ty, real.file),
-                };
-                args.all.push((Some(param.name().into()), value));
-            }
-            self.make(&real, args, None).unwrap_or(Val::Null)
+            self.instance_with(&real, Vec::new())
         };
         self.handed.insert(Rc::as_ptr(class), value.clone());
         value
+    }
+
+    /// The object of the app itself, where many keep what all its pages share.
+    pub fn application(&mut self) -> Option<Val> {
+        let is_one = |class: &&Rc<Class>| {
+            let above = class.above.iter();
+            class.sort == Sort::Class && above.clone().any(|one| one.ty.name.ends_with("Application"))
+        };
+        let class = self.program.classes().find(is_one).cloned()?;
+        if let Some(known) = self.handed.get(&Rc::as_ptr(&class)) {
+            return Some(known.clone());
+        }
+        let made = self.instance(&class);
+        let scope = Scope::new(class.file, None);
+        if let Val::Object(object) = &made {
+            if self.function_of(object, "onCreate", 0).is_some() {
+                let _ = self.method(&made, "onCreate", Args::default(), &scope);
+            }
+        }
+        Some(made)
+    }
+
+    /// A new one, with everything it needs. What only the app can know is `given`, in its order.
+    pub fn instance_with(&mut self, class: &Rc<Class>, given: Vec<Val>) -> Val {
+        let mut given = given.into_iter();
+        let mut args = Args::default();
+        for param in class.params.iter().filter(|param| param.default.is_none()) {
+            let known = self.program.class(&param.ty.name, class.file).cloned();
+            let value = match known {
+                Some(class) if class.sort != Sort::Enum && class.sort != Sort::Data => {
+                    self.instance(&class)
+                }
+                known => match (given.next(), known) {
+                    (Some(value), _) => value,
+                    (None, Some(class)) if class.sort == Sort::Data => self.instance(&class),
+                    _ => self.default_of(&param.ty, class.file),
+                },
+            };
+            args.all.push((Some(param.name().into()), value));
+        }
+        self.make(class, args, None).unwrap_or(Val::Null)
     }
 
     /// Of an interface, the class that does what it says. One with example data is best.

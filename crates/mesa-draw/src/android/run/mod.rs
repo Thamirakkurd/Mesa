@@ -721,6 +721,11 @@ impl Run {
         {
             return Ok(Val::Lib("".into()));
         }
+        if &**name == "application" {
+            if let Some(app) = self.application() {
+                return Ok(app);
+            }
+        }
         Ok(self.miss(name))
     }
 

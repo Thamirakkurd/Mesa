@@ -104,6 +104,11 @@ impl Run {
                 }
             }
             (_, "current") if last.starts_with("Local") => return self.local(last),
+            (_, "applicationContext" | "application") => {
+                if let Some(app) = self.application() {
+                    return app;
+                }
+            }
             ("lifecycle", "currentState") => return Val::Lib("Lifecycle.State.RESUMED".into()),
             ("MaterialTheme", _) => return self.theme(name),
             ("Dp", "Hairline") => return Val::Dp(1.0),
@@ -388,6 +393,7 @@ impl Run {
             // What a class of the app has from the class of Android that it builds on.
             Val::Object(object) => match name {
                 "viewModelScope" | "lifecycleScope" | "coroutineScope" => Some(scope_thing()),
+                "applicationContext" if self.application().is_some() => self.application(),
                 "applicationContext" | "baseContext" | "context" | "resources" | "window"
                 | "assets" => {
                     let known = object.class.above.iter().any(|above| {
@@ -582,6 +588,9 @@ impl Run {
             }
             ("async", _) if work.is_function() => Val::thing("Deferred", vec![("work", work)]),
             ("getSystemService", _) => system_service(args),
+            ("getApplication" | "androidApplication" | "requireApplication", 0) => {
+                return Ok(self.application().or(Some(Val::Lib("Context".into()))));
+            }
             (
                 "getString" | "getColor" | "getDimension" | "getDimensionPixelSize" | "getDrawable"
                 | "getQuantityString" | "getStringArray" | "getText",
