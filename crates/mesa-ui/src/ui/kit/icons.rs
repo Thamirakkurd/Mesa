@@ -182,7 +182,7 @@ impl IconName {
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 44] = [
+    const ALL: [IconName; 45] = [
         IconName::Link,
         IconName::Layout,
         IconName::Undo,
