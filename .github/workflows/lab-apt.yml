@@ -10,9 +10,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {layer: proot, case: fresh, at: "0"}
-          - {layer: proot, case: broken, at: "0"}
-          - {layer: vroot, case: broken, at: "0"}
+          - {layer: proot, case: broken, at: "script"}
+          - {layer: proot, case: broken, at: "damaged"}
+          - {layer: proot, case: broken, at: "half"}
+          - {layer: vroot, case: broken, at: "script"}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -42,7 +43,7 @@ jobs:
             fi
           }
           set +e; set -m
-          if [ ${{ matrix.case }} = broken ]; then run /lab/first.sh; run /lab/broken.sh < /dev/null 2>&1 | cat; exit 0; fi
+          if [ ${{ matrix.case }} = broken ]; then run /lab/first.sh; run /lab/broken.sh ${{ matrix.at }} < /dev/null 2>&1 | cat; exit 0; fi
           run /lab/first.sh ${{ matrix.case }} || echo "### first.sh ended with $?"
           run /lab/tools.sh get
           go() { run /lab/tools.sh < /dev/null 2>&1 | cat > "$1"; }

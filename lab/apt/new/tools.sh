@@ -36,9 +36,26 @@ missing() {
 # By default apt gives dpkg a terminal of its own, and dpkg's messages got lost in it on a phone.
 install() { apt install -y -qq --no-install-recommends -o Dpkg::Use-Pty=0 "$@"; }
 
+# One program that dpkg could not finish keeps all others away, for good. False: there is none.
+mend() {
+    local one script broken
+    dpkg --configure -a
+    broken=($(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk '$1 ~ /^i[FH]/ {print $2}'))
+    [ ${#broken[@]} = 0 ] && return 1
+    for one in "${broken[@]}"; do
+        # Its files are there, which is all that a build needs. Only its own script cannot do its
+        # work inside of an Android app, so it is left out this time.
+        script=$(ls "/var/lib/dpkg/info/$one.postinst" "/var/lib/dpkg/info/${one%%:*}.postinst" 2> /dev/null | head -n 1)
+        [ -z "$script" ] || mv "$script" "$script.mesa"
+        dpkg --configure "$one" || install --reinstall "$one"
+        [ -z "$script" ] || [ -e "$script" ] || mv "$script.mesa" "$script"
+        rm -f "$script.mesa"
+    done
+}
+
 # $1: what no build can do without. The others are good to have: many projects need none of them.
 packages() {
-    local needed=$1 log=$HOME_OF_TOOLS/packages.log one
+    local needed=$1 log=$HOME_OF_TOOLS/packages.log one round
     shift
     local list=($(missing $needed "$@"))
     [ ${#list[@]} = 0 ] && return
@@ -49,11 +66,14 @@ packages() {
     install "${list[@]}" && return
     say "tool Repairing Ubuntu"
     mkdir -p "$HOME_OF_TOOLS"
-    # One program that is broken keeps all others away. So finish what can be finished, and then
-    # install each one alone, and as directly as possible.
     {
-        dpkg --configure -a
-        install -f
+        # A file that was damaged while it was saved would be taken again and again.
+        apt clean
+        for round in 1 2 3 4 5 6 7 8; do
+            mend || [ $round = 1 ] || break
+            install -f
+            install "${list[@]}" && break
+        done
         for one in $(missing "${list[@]}"); do
             say "tool $one" >&3
             install -o Dpkg::Install::Recursive=false "$one"
