@@ -103,6 +103,27 @@ def drawIcon = { File module, File to ->
     return true
 }
 
+/** Asks Mesa's own `sdkmanager` for parts of the Android SDK. */
+def fetchTools = { Collection<String> wanted ->
+    if (!wanted) return
+    def run = (["sdkmanager"] + wanted).execute()
+    run.waitForProcessOutput(System.out, System.err)
+}
+
+// Some projects need Google's C++ tools while Gradle still reads them, and it would fetch the ones
+// for Intel. So all versions that a project names are there before that.
+def hasTools = new File(System.getenv("ANDROID_HOME") ?: "/", "../ndk-r31/ready").exists()
+if (isRecipe && hasTools && !gradle.parent) gradle.settingsEvaluated { settings ->
+    def home = settings.rootDir
+    def files = ["build.gradle", "build.gradle.kts", "app/build.gradle", "app/build.gradle.kts",
+        "gradle.properties", "gradle/libs.versions.toml"].collect { new File(home, it) }
+    // React Native and Flutter choose it for their projects.
+    for (def dir = home; dir; dir = dir.parentFile) files << new File(dir, "node_modules/react-native/gradle/libs.versions.toml")
+    files << new File(System.getenv("FLUTTER_ROOT") ?: "/", "packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt")
+    def versions = files.findAll { it.isFile() }.collectMany { it.text.findAll(/\b\d\d\.\d\.\d{7,8}\b/) } as Set
+    fetchTools(versions.collect { "ndk;" + it })
+}
+
 /** Makes a part of the app fit to Google's C++ tools for ARM computers. */
 def fitTools = { android ->
     // They begin with Android 6. Every phone that has Mesa is newer.
@@ -114,10 +135,7 @@ def fitTools = { android ->
     def wanted = []
     if (parts.cmake.path || parts.ndkBuild.path) wanted << "ndk;" + android.ndkVersion
     if (parts.cmake.path) wanted << "cmake;" + (parts.cmake.version ?: "3.22.1")
-    if (wanted) {
-        def run = (["sdkmanager"] + wanted).execute()
-        run.waitForProcessOutput(System.out, System.err)
-    }
+    fetchTools(wanted)
 }
 
 allprojects { p ->
