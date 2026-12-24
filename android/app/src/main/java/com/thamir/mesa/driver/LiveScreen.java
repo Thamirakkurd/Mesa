@@ -43,11 +43,17 @@ final class LiveScreen extends Binder {
     // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL | TRUSTED
     private static final int FLAGS = 1 | 8 | 64 | 256 | 1024;
     static final String TAG = "mesa-live";
-    /** An app without a window for so long has ended. */
-    private static final long GONE_MS = 700;
-    private static final long LOOK_MS = 400;
-    /** One that starts, or is seen again, may take longer until it has a window. */
-    private static final long BEGIN_MS = 4_000;
+    /** An app without a window for so long has ended. Some start themselves again, which takes a while. */
+    private static final long GONE_MS = 1_300;
+    /** After the button to go back it is clear why there is none. */
+    private static final long LEFT_MS = 400;
+    private static final long BACK_MS = 3_000;
+    private static final long LOOK_MS = 300;
+    /** Longest wait for the first window of an app that has started. A slow phone takes its time. */
+    private static final long START_MS = 20_000;
+    private static final long START_LOOK_MS = 1_500;
+    /** The windows are not all back at once when the screen is seen again. */
+    private static final long AGAIN_MS = 3_000;
     private static final int CRASH_LINES = 40;
 
     /** What {@link Main} lends to this screen. */
@@ -68,6 +74,8 @@ final class LiveScreen extends Binder {
     private volatile Walk walk;
     /** Since when the app has no window, or 0. */
     private long emptySince;
+    private boolean hadWindow;
+    private long backAt;
     /** The time of day at which the app was started. */
     private long startedAt;
     private volatile boolean runs;
@@ -171,6 +179,8 @@ final class LiveScreen extends Binder {
             if (problem == null) {
                 runs = true;
                 emptySince = 0;
+                hadWindow = false;
+                backAt = 0;
                 tell("shown", "", 0);
                 jobs.removeCallbacks(look);
                 jobs.postDelayed(look, LOOK_MS);
@@ -204,23 +214,37 @@ final class LiveScreen extends Binder {
                 return;
             }
             long now = SystemClock.uptimeMillis();
-            boolean hasBegun = seenAt != 0 && now - seenAt > BEGIN_MS;
-            if (!hasBegun || hasWindow()) {
+            boolean isSeen = seenAt != 0 && now - seenAt > AGAIN_MS;
+            boolean isThere = isSeen && hasWindow();
+            hadWindow |= isThere;
+            if (isThere || !isSeen) {
                 emptySince = 0;
             } else if (emptySince == 0) {
                 emptySince = now;
-            } else if (now - emptySince > GONE_MS) {
-                runs = false;
-                isOver = true;
-                String crash = crash();
-                boolean isQuick = System.currentTimeMillis() - startedAt < 2 * BEGIN_MS;
-                // Without a crash, the user has left it with the button to go back.
-                tell(crash.isEmpty() && !isQuick ? "left" : "ended", crash, 0);
+            } else if (isGone(now)) {
                 return;
             }
-            jobs.postDelayed(this, LOOK_MS);
+            jobs.postDelayed(this, hadWindow ? LOOK_MS : START_LOOK_MS);
         }
     };
+
+    /** Whether the app without a window has ended. Then Mesa hears of it. */
+    private boolean isGone(long now) {
+        long limit = !hadWindow ? START_MS : now - backAt < BACK_MS ? LEFT_MS : GONE_MS;
+        boolean isLate = now - emptySince > limit;
+        if (hadWindow && !isLate) {
+            return false;
+        }
+        String crash = crash();
+        if (!isLate && crash.isEmpty()) {
+            return false;
+        }
+        runs = false;
+        isOver = true;
+        // Without a crash, the user has left it with the button to go back.
+        tell(hadWindow && crash.isEmpty() ? "left" : "ended", crash, 0);
+        return true;
+    }
 
     private boolean hasWindow() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -255,7 +279,10 @@ final class LiveScreen extends Binder {
     /** The phone's button to go back. */
     void back() {
         stopWalk();
-        jobs.post(this::pressBack);
+        jobs.post(() -> {
+            backAt = SystemClock.uptimeMillis();
+            pressBack();
+        });
     }
 
     void pressBack() {
