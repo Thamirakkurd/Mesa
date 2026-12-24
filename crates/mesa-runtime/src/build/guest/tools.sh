@@ -170,36 +170,37 @@ cmake_tool() {
 # Flutter as its makers keep it, because they pack it for Intel computers only. $1 is a version
 # such as 3.41.9 or 3.41.x, or the name of a branch.
 flutter_tool() {
-    local version=$1 at link
+    local version=$1
     case $version in
         *.x) version=$(git ls-remote --tags https://github.com/flutter/flutter "${version%x}*" |
             sed 's#.*refs/tags/##' | grep -E '^[0-9.]+$' | sort -V | tail -n 1) ;;
     esac
     [ -n "$version" ] || fail "There is no Flutter $1"
     FLUTTER=$HOME_OF_TOOLS/flutter/$version
-    if [ ! -e "$FLUTTER/.ready" ]; then
-        say "tool Flutter $version"
-        rm -rf "$FLUTTER" && git clone -q --depth 1 -b "$version" https://github.com/flutter/flutter "$FLUTTER" &&
-            "$FLUTTER/bin/flutter" --disable-analytics > /dev/null && "$FLUTTER/bin/flutter" precache --android ||
-            fail "Flutter could not be installed"
-        # Flutter brings its compiler for Intel, but looks for it where the one for ARM would be.
-        for at in "$FLUTTER"/bin/cache/artifacts/engine/android-*/linux-x64; do
-            ln -sfn linux-x64 "${at%/*}/linux-arm64"
-        done
-        # Of an app for several kinds of phones only the one for this phone is needed.
-        link=$FLUTTER/mesa/flutter
-        mkdir -p "${link%/*}"
-        cat > "$link" <<X
-#!/bin/bash
-case " \$* " in
-    *" --target-platform"*) ;;
-    " build apk "*) set -- "\$@" --target-platform android-arm64 ;;
-esac
-exec $FLUTTER/bin/flutter "\$@"
-X
-        chmod +x "$link"
-        touch "$FLUTTER/.ready"
+    [ -e "$FLUTTER/.ready" ] && return
+    say "tool Flutter $version"
+    rm -rf "$FLUTTER" && git clone -q --depth 1 -b "$version" https://github.com/flutter/flutter "$FLUTTER" &&
+        "$FLUTTER/bin/flutter" --disable-analytics > /dev/null || fail "Flutter could not be installed"
+    # Stands before the real one.
+    mkdir -p "$FLUTTER/mesa" && printf '#!/bin/bash\nexec bash %s/flutter.sh %s "$@"\n' "$HERE" "$FLUTTER" > "$FLUTTER/mesa/flutter" &&
+        chmod +x "$FLUTTER/mesa/flutter"
+    touch "$FLUTTER/.ready"
+}
+
+# JavaScript outside of a browser. $1 is the first number of its version. A version stays as it is
+# for a month.
+node_tool() {
+    local list=/tmp/node.sums file from=https://nodejs.org/dist/latest-v$1.x
+    NODE=$HOME_OF_TOOLS/node-$1
+    [ -n "$(find "$NODE/.ready" -mtime -30 2> /dev/null)" ] && return
+    say "tool Node $1"
+    if fetch "$from/SHASUMS256.txt" "$list" && file=$(grep -o "node-v$1[.0-9]*-linux-arm64.tar.xz" "$list"); then
+        fetch "$from/$file" "/tmp/$file" && (cd /tmp && grep " $file\$" "$list" | sha256sum -c --quiet) &&
+            rm -rf "$NODE.new" && mkdir -p "$NODE.new" && tar -xJf "/tmp/$file" -C "$NODE.new" --strip-components=1 &&
+            rm -rf "$NODE" "/tmp/$file" && mv "$NODE.new" "$NODE" && touch "$NODE/.ready" && return
     fi
+    # Without a network the one from last month does.
+    [ -e "$NODE/.ready" ] || fail "Node $1 could not be downloaded"
 }
 
 # Of all files that a build made, the ones of the newest app count, and of those the one for
