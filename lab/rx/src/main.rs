@@ -59,6 +59,7 @@ fn main() {
             .envs([("HOME", "/root"), ("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")])
             .envs([("LANG", "C.UTF-8"), ("PROJECT", project), ("OUT", &place.out), ("HEAP_MB", "2048"), ("JAVA", "17")])
             .env("WANTS", recipe.wants())
+            .env("HANDS", "4")
             .env("GRADLE", std::env::var("GRADLE").unwrap_or_else(|_| "8.13".to_owned()))
             .status();
         assert!(ended.is_ok_and(|ended| ended.success()), "{file} failed");
