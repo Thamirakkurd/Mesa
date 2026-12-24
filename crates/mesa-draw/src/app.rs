@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use crate::android::{self, Phone};
 use crate::look;
 use crate::program::Program;
 use crate::run::Run;
 use crate::rust;
-use crate::seen::{self, Piece};
+use crate::seen::{self, Piece, Unclear};
 
 /// Folders that hold no code of the app.
 const SKIPPED: [&str; 9] = [
@@ -39,12 +40,10 @@ pub enum NoApp {
     Empty,
 }
 
-/// A piece of code that was stepped over.
-#[derive(Debug, Clone)]
-pub struct Unclear {
-    pub path: String,
-    pub line: u32,
-    pub why: String,
+/// The app itself, as the reader of its language runs it.
+enum Engine {
+    Dioxus(Box<Run>),
+    Android(Box<Phone>),
 }
 
 pub struct App {
@@ -56,15 +55,24 @@ pub struct App {
     scripts: Vec<PathBuf>,
     /// When each file was changed last.
     seen: HashMap<PathBuf, (SystemTime, u64)>,
-    run: Run,
+    engine: Engine,
     pub unclear: Vec<Unclear>,
     pictures: HashMap<String, Option<String>>,
+    /// Nothing was drawn yet.
+    is_new: bool,
 }
 
 impl App {
     /// The app of the project in `root`.
     pub fn open(root: &Path) -> Result<Self, NoApp> {
-        let home = find_home(root).ok_or(NoApp::Unknown)?;
+        let dioxus = find_home(root);
+        let modules = if dioxus.is_none() {
+            android::modules(root)
+        } else {
+            Vec::new()
+        };
+        let home = dioxus.clone().or(modules.first().cloned());
+        let home = home.ok_or(NoApp::Unknown)?;
         let mut app = Self {
             root: root.to_path_buf(),
             home,
@@ -72,12 +80,18 @@ impl App {
             styles: Vec::new(),
             scripts: Vec::new(),
             seen: HashMap::new(),
-            run: Run::new(Rc::new(Program::default())),
+            engine: Engine::Dioxus(Box::new(Run::new(Rc::new(Program::default())))),
             unclear: Vec::new(),
             pictures: HashMap::new(),
+            is_new: true,
         };
-        app.read();
-        if app.run.has_root() {
+        let has_root = if dioxus.is_some() {
+            app.read();
+            matches!(&app.engine, Engine::Dioxus(run) if run.has_root())
+        } else {
+            app.read_android()
+        };
+        if has_root {
             Ok(app)
         } else {
             Err(NoApp::Empty)
@@ -85,13 +99,33 @@ impl App {
     }
 
     pub fn set_clock(&mut self, now_ms: i64, ahead_min: i64) {
-        self.run.now_ms = now_ms;
-        self.run.ahead_min = ahead_min;
+        match &mut self.engine {
+            Engine::Dioxus(run) => (run.now_ms, run.ahead_min) = (now_ms, ahead_min),
+            Engine::Android(phone) => {
+                (phone.run.now_ms, phone.run.ahead_min) = (now_ms, ahead_min);
+            }
+        }
     }
 
-    /// Before the first page: whether the phone is in its dark look.
-    pub fn set_dark(&mut self, dark: bool) {
-        self.run.dark = dark;
+    /// Before the first page: whether the phone is in its dark look, and how wide and high
+    /// its screen is.
+    pub fn set_phone(&mut self, dark: bool, (wide, high): (f64, f64)) {
+        match &mut self.engine {
+            Engine::Dioxus(run) => run.dark = dark,
+            Engine::Android(phone) => {
+                // Its first screen may have chosen its colors already.
+                if self.is_new {
+                    phone.forget();
+                }
+                phone.run.dark = dark;
+                if wide > 0.0 && high > 0.0 {
+                    phone.run.ui.screen = (wide, high);
+                }
+                if self.is_new {
+                    phone.start();
+                }
+            }
+        }
     }
 
     /// Read all files. The app stays on the page where it is.
@@ -125,9 +159,37 @@ impl App {
             }));
             program.add(&name, items);
         }
-        self.run.replace(Rc::new(program));
+        if let Engine::Dioxus(run) = &mut self.engine {
+            run.replace(Rc::new(program));
+        }
         self.pictures.clear();
         self.seen = self.stamps();
+    }
+
+    /// Read an app for Android. `false`: it has no interface that can be drawn.
+    fn read_android(&mut self) -> bool {
+        self.code.clear();
+        for module in android::modules(&self.root) {
+            for folder in android::code_folders(&module) {
+                collect(&folder, "kt", &mut self.code);
+            }
+        }
+        self.code.sort();
+        self.code.truncate(MOST_FILES);
+        self.unclear.clear();
+        let files = self.code.iter();
+        let files: Vec<(String, PathBuf)> = files
+            .map(|path| (below(&self.root, path), path.clone()))
+            .collect();
+        let mut phone = Phone::read(&self.root, &files, &mut self.unclear);
+        if let Engine::Android(before) = &mut self.engine {
+            phone.take_over(before);
+        }
+        let starts = phone.start();
+        phone.touch_again();
+        self.engine = Engine::Android(Box::new(phone));
+        self.seen = self.stamps();
+        starts
     }
 
     fn stamps(&self) -> HashMap<PathBuf, (SystemTime, u64)> {
@@ -144,38 +206,75 @@ impl App {
         if self.stamps() == self.seen {
             return false;
         }
-        self.read();
+        match &self.engine {
+            Engine::Dioxus(_) => self.read(),
+            Engine::Android(_) => {
+                self.read_android();
+            }
+        }
         true
     }
 
     /// So many milliseconds have passed since the app was opened.
     pub fn set_time(&mut self, ms: u64) {
-        self.run.clock = ms;
+        match &mut self.engine {
+            Engine::Dioxus(run) => run.clock = ms,
+            Engine::Android(phone) => phone.set_time(ms),
+        }
     }
 
     /// When something changes by itself.
     pub fn next_due(&self) -> Option<u64> {
-        self.run.next_due()
+        match &self.engine {
+            Engine::Dioxus(run) => run.next_due(),
+            Engine::Android(phone) => phone.next_due(),
+        }
     }
 
     /// The page as it is now, as HTML.
     pub fn page(&mut self) -> String {
-        let page = self.run.page();
+        self.is_new = false;
+        let page = match &mut self.engine {
+            Engine::Dioxus(run) => run.page(),
+            Engine::Android(phone) => return phone.page(),
+        };
         self.with_pictures(&page)
     }
 
     /// What the scripts of the app are to do now, as `myMap.show ["here"]`.
     pub fn calls(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.run.calls)
+        match &mut self.engine {
+            Engine::Dioxus(run) => std::mem::take(&mut run.calls),
+            Engine::Android(_) => Vec::new(),
+        }
     }
 
     /// The user has touched things with these numbers, the innermost first.
     pub fn act(&mut self, numbers: &[usize], value: &str) {
-        self.run.act(numbers, value);
+        match &mut self.engine {
+            Engine::Dioxus(run) => run.act(numbers, value),
+            Engine::Android(phone) => phone.act(numbers, value),
+        }
+    }
+
+    /// The phone's button to go back. `false`: the app has nothing to go back to.
+    pub fn go_back(&mut self) -> bool {
+        match &mut self.engine {
+            Engine::Dioxus(_) => false,
+            Engine::Android(phone) => phone.go_back(),
+        }
+    }
+
+    /// The page needs styles now that it had no use for before.
+    pub fn is_restyled(&self) -> bool {
+        matches!(&self.engine, Engine::Android(phone) if phone.is_restyled())
     }
 
     /// All styles of the app, with its fonts and pictures in them.
-    pub fn styles(&self) -> String {
+    pub fn styles(&mut self) -> String {
+        if let Engine::Android(phone) = &mut self.engine {
+            return phone.styles();
+        }
         let mut all = String::new();
         for path in &self.styles {
             if let Ok(text) = fs::read_to_string(path) {
@@ -188,6 +287,9 @@ impl App {
 
     /// The scripts that the app brings for its page. Libraries are left out.
     pub fn scripts(&self) -> Vec<String> {
+        if let Engine::Android(_) = &self.engine {
+            return Phone::scripts();
+        }
         let small = |path: &&PathBuf| {
             let is_library = path.to_string_lossy().ends_with(".min.js");
             !is_library && fs::metadata(path).is_ok_and(|about| about.len() < MOST_SCRIPT_BYTES)
@@ -219,23 +321,31 @@ impl App {
 
     /// The functions that draw `places` (`src/menu.rs:42`), those that draw the most first.
     pub fn code_of(&self, places: &[String]) -> Vec<Piece> {
-        let program = self.run.program();
         let places = places.iter().filter_map(|place| {
             let (path, line) = place.rsplit_once(':')?;
             Some((path, line.parse().ok()?))
         });
-        let functions = seen::functions(places, |path, line| program.at(path, line).cloned());
+        let functions = seen::functions(places, |path, line| match &self.engine {
+            Engine::Dioxus(run) => {
+                let function = run.program().at(path, line)?;
+                Some((function.name.clone(), function.place.line, function.end))
+            }
+            Engine::Android(phone) => {
+                let function = phone.run.program.at(path, line)?;
+                Some((function.name.clone(), function.line, function.end))
+            }
+        });
         let mut texts: HashMap<String, String> = HashMap::new();
         let mut code = Vec::new();
-        for (path, function) in functions {
+        for (path, (name, from, to)) in functions {
             let text = texts
                 .entry(path.clone())
                 .or_insert_with(|| fs::read_to_string(self.root.join(&path)).unwrap_or_default());
             code.push(Piece {
-                name: function.name.to_string(),
-                from: function.place.line,
-                to: function.end,
-                text: seen::lines(text, function.place.line, function.end),
+                name: name.to_string(),
+                from,
+                to,
+                text: seen::lines(text, from, to),
                 path,
             });
         }
@@ -243,12 +353,11 @@ impl App {
     }
 
     pub fn missing(&self) -> Vec<(String, usize)> {
-        let mut all: Vec<_> = self
-            .run
-            .missing
-            .iter()
-            .map(|(what, n)| (what.clone(), *n))
-            .collect();
+        let missing = match &self.engine {
+            Engine::Dioxus(run) => &run.missing,
+            Engine::Android(phone) => &phone.run.missing,
+        };
+        let mut all: Vec<_> = missing.iter().map(|(what, n)| (what.clone(), *n)).collect();
         all.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         all
     }

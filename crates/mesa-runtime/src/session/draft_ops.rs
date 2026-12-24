@@ -23,6 +23,11 @@ impl Session {
                     draft.touch(numbers, value);
                 }
             }
+            ClientBody::BackDraft => {
+                if let Some(draft) = &self.draft {
+                    draft.back();
+                }
+            }
             ClientBody::SeeDraft(places) => {
                 if let Some(draft) = &self.draft {
                     draft.see(places);

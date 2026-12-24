@@ -41,6 +41,9 @@ pub struct DraftPhone {
     /// Minutes that its clock is ahead of UTC.
     pub ahead_min: i32,
     pub dark: bool,
+    /// Its screen, as large as an app sees it.
+    pub wide: u16,
+    pub high: u16,
 }
 
 /// What a page needs besides its own words.

@@ -3,8 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::ast::Function;
-
 /// A function, as it stands in its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Piece {
@@ -16,14 +14,24 @@ pub struct Piece {
     pub text: String,
 }
 
+/// A piece of code that was stepped over.
+#[derive(Debug, Clone)]
+pub struct Unclear {
+    pub path: String,
+    pub line: u32,
+    pub why: String,
+}
+
+/// A function: its name, its first and its last line.
+pub type Found = (Rc<str>, u32, u32);
 /// When a function was found, and those of its lines that are seen.
-type Drawn = (usize, Rc<Function>, HashSet<u32>);
+type Drawn = (usize, Found, HashSet<u32>);
 
 /// The functions that draw `places`, those that draw the most of it first.
 pub fn functions<'a>(
     places: impl Iterator<Item = (&'a str, u32)>,
-    find: impl Fn(&str, u32) -> Option<Rc<Function>>,
-) -> Vec<(String, Rc<Function>)> {
+    find: impl Fn(&str, u32) -> Option<Found>,
+) -> Vec<(String, Found)> {
     // By file and line: which one it was, and how many of its lines are seen.
     let mut lines: HashMap<(String, u32), Drawn> = HashMap::new();
     for (path, line) in places {
@@ -31,7 +39,7 @@ pub fn functions<'a>(
             continue;
         };
         let nth = lines.len();
-        let key = (path.to_owned(), function.place.line);
+        let key = (path.to_owned(), function.1);
         let (_, _, seen) = lines.entry(key).or_insert((nth, function, HashSet::new()));
         seen.insert(line);
     }

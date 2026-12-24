@@ -13,11 +13,13 @@ use tokio::sync::oneshot;
 
 /// How often to look whether a file has changed.
 const LOOK: Duration = Duration::from_millis(400);
-/// Code is run by going down into it, and parts of an interface are nested deeply.
-const STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// A page that is on its way out is still there for so long.
+const SOON_MS: u64 = 500;
 
 enum Ask {
     Touch { numbers: Vec<usize>, value: String },
+    Back,
     See(Vec<String>),
     Code(oneshot::Sender<Vec<Piece>>),
 }
@@ -39,7 +41,7 @@ impl Drawing {
         let (ask, asks) = channel();
         let thread = std::thread::Builder::new()
             .name("draft".to_owned())
-            .stack_size(STACK_BYTES);
+            .stack_size(mesa_draw::STACK_BYTES);
         let started = thread.spawn(move || {
             tell(DraftView::Reading);
             match App::open(&root) {
@@ -58,6 +60,11 @@ impl Drawing {
         let _ = self.ask.send(Ask::Touch { numbers, value });
     }
 
+    /// Go back in the app. It says [`DraftView::Closed`] where there is no way back.
+    pub fn back(&self) {
+        let _ = self.ask.send(Ask::Back);
+    }
+
     /// Remember which lines of the code draw what can be seen now.
     pub fn see(&self, places: Vec<String>) {
         let _ = self.ask.send(Ask::See(places));
@@ -72,7 +79,7 @@ impl Drawing {
 }
 
 fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(DraftView)) {
-    app.set_dark(phone.dark);
+    app.set_phone(phone.dark, (f64::from(phone.wide), f64::from(phone.high)));
     let began = Instant::now();
     let mut looked = began;
     let mut shown = String::new();
@@ -85,16 +92,18 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
         if stale {
             let html = app.page();
             let calls = app.calls();
+            restyled |= app.is_restyled();
             if restyled || html != shown || !calls.is_empty() {
                 shown.clone_from(&html);
+                let look = restyled.then(|| DraftLook {
+                    styles: app.styles(),
+                    scripts: app.scripts(),
+                });
                 let unclear = app.unclear.iter();
                 tell(DraftView::Page(DraftPage {
                     html,
                     calls,
-                    look: restyled.then(|| DraftLook {
-                        styles: app.styles(),
-                        scripts: app.scripts(),
-                    }),
+                    look,
                     unclear: unclear
                         .map(|one| format!("{}:{} {}", one.path, one.line, one.why))
                         .collect(),
@@ -110,6 +119,17 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
                 app.set_time(began.elapsed().as_millis() as u64);
                 app.act(&numbers, &value);
                 stale = true;
+            }
+            Ok(Ask::Back) => {
+                app.set_time(began.elapsed().as_millis() as u64);
+                // An app that has nothing left to go back to does nothing, or ends itself.
+                let did = app.go_back();
+                let moves = app.next_due().is_some_and(|due| due < now + SOON_MS);
+                if did && (moves || app.page() != shown) {
+                    stale = true;
+                } else {
+                    tell(DraftView::Closed);
+                }
             }
             Ok(Ask::See(places)) => seen = places,
             Ok(Ask::Code(reply)) => {
