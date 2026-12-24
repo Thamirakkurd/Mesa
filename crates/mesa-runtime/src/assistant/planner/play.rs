@@ -13,14 +13,12 @@ use mesa_core::assistant::{compact, game, memory};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout, Instant};
 
-use super::batch::{Batch, TurnResult};
+use super::batch::{Batch, TurnResult, NO_CHANGE};
 use super::prompt::looks_like_image_rejection;
+use super::view::{self, Print};
 use super::{PlannerContext, PlannerEvent, PlannerPrompt, PlannerState};
 use crate::assistant::frame_ring::ScreenFrame;
-use crate::assistant::screen::shrink;
 
-/// The longer side of the picture. The small print of a quiz can still be read.
-const PICTURE_EDGE: u32 = 1280;
 /// A model that says nothing for so long has forgotten it.
 const REPLY_LIMIT: Duration = Duration::from_secs(45);
 /// Things fall into their place after a move.
@@ -56,6 +54,7 @@ say \"note\" - a note for yourself, such as a rule you found out, a plan or what
 You get your last notes each time, and the user does not see them.
 X and Y are thousandths of the picture: 0 0 is its upper left corner, 1000 1000 the lower \
 right one. #N is a number from the list.
+A plain grey box in the picture hides something that is not part of the game.
 Write several moves at once only when none of them depends on what the one before it does, \
 such as the letters of a word.
 When it is somebody else's turn, or something still moves or loads, wait.
@@ -84,6 +83,9 @@ struct Game {
     /// What was done last, and what came of it.
     past: VecDeque<String>,
     notes: VecDeque<String>,
+    /// The moves that were made since the last picture, and that picture.
+    made: Option<Made>,
+    print: Option<Print>,
     /// Moves in a row that changed nothing.
     quiet: u32,
     /// Questions in a row without an answer.
@@ -91,6 +93,16 @@ struct Game {
     away: bool,
     ways_back: u32,
     moved: Option<Instant>,
+}
+
+/// The moves of one reply.
+struct Made {
+    moves: String,
+    /// What went wrong with them.
+    problems: String,
+    /// Android noticed a change.
+    changed: bool,
+    only_waits: bool,
 }
 
 fn keep(list: &mut VecDeque<String>, most: usize, next: String) {
@@ -112,6 +124,8 @@ pub async fn play(
         moves: 0,
         past: VecDeque::new(),
         notes: VecDeque::new(),
+        made: None,
+        print: None,
         quiet: 0,
         failures: 0,
         away: false,
@@ -152,10 +166,12 @@ impl Game {
         }
         state.see(&activity, elements);
         let picture = ctx.fresh_screen_frame(state.last_action_seq).await;
-        let picture = match picture {
-            Some(picture) => shrink(picture, PICTURE_EDGE).await,
+        let (picture, print) = match picture {
+            Some(picture) => view::prepare(picture, ctx.device.own_button(), ctx.size()).await,
             None => None,
-        };
+        }
+        .unzip();
+        self.judge(print);
         if picture.is_none() && state.grounder.elements().is_empty() {
             let error = "Mesa cannot see this game: it does not let itself be photographed.";
             return self.fail(error.to_owned(), tell).await;
@@ -231,14 +247,44 @@ impl Game {
             ctx.device.execute(AssistantCmd::PressKey { key }).await;
             ctx.device.wait_screen_change(seq).await;
             self.moved = Some(Instant::now());
-            let what = format!("Your last move opened another app ({app}), and Mesa went back.");
-            keep(&mut self.past, PAST, what);
+            if let Some(made) = self.made.take() {
+                let what = format!(
+                    "{} -> this opened another app ({app}), and Mesa went back",
+                    made.moves
+                );
+                keep(&mut self.past, PAST, what);
+            }
             return;
         }
         if !std::mem::replace(&mut self.away, true) {
             tell(GameNews::Waits);
         }
         sleep(AWAY_PAUSE).await;
+    }
+
+    /// Note what the last moves did, now that the picture after them is there.
+    fn judge(&mut self, print: Option<Print>) {
+        let before = std::mem::replace(&mut self.print, print);
+        let Some(made) = self.made.take() else {
+            return;
+        };
+        let looks_new = match (&before, &self.print) {
+            (Some(before), Some(now)) => now.differs(before),
+            _ => false,
+        };
+        let changed = made.changed || looks_new;
+        self.quiet = if changed || made.only_waits {
+            0
+        } else {
+            self.quiet + 1
+        };
+        let came = match made.problems.trim() {
+            "" if changed => "done",
+            "" => "nothing changed",
+            problems => problems,
+        };
+        let what = format!("{} -> {came}", made.moves);
+        keep(&mut self.past, PAST, what);
     }
 
     fn prompt(
@@ -318,30 +364,19 @@ impl Game {
         let mut quietly = |event: PlannerEvent| log::debug!("assistant: game: {event:?}");
         let end = batch.run(ctx, state, &mut lines, &mut quietly).await;
         self.moved = Some(Instant::now());
-        let only_waits = written.iter().all(|line| line.starts_with("wait"));
-        match end {
-            TurnResult::Continue { completed, issues } => {
-                let made = completed.iter().filter(|step| step.starts_with("Ran"));
-                self.moves += made.count() as u32;
-                let still = issues.contains(super::batch::NO_CHANGE);
-                self.quiet = if still && !only_waits {
-                    self.quiet + 1
-                } else {
-                    0
-                };
-                problems.push_str(issues.trim());
-            }
-            TurnResult::Done(_) | TurnResult::Denied => {}
+        let mut changed = false;
+        if let TurnResult::Continue { completed, issues } = end {
+            let made = completed.iter().filter(|step| step.starts_with("Ran"));
+            self.moves += made.count() as u32;
+            changed = !issues.contains(NO_CHANGE);
+            problems.push_str(issues.replace(NO_CHANGE, "").trim());
         }
-        let came = match problems.trim() {
-            "" => "done".to_owned(),
-            problems => problems.replace('\n', " "),
-        };
-        keep(
-            &mut self.past,
-            PAST,
-            format!("{} -> {came}", written.join(", ")),
-        );
+        self.made = Some(Made {
+            only_waits: written.iter().all(|line| line.starts_with("wait")),
+            moves: written.join(", "),
+            problems: problems.replace('\n', " "),
+            changed,
+        });
         sleep(AFTER_MOVE).await;
     }
 }

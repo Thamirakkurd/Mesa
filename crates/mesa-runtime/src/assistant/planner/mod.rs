@@ -16,6 +16,7 @@ mod play;
 mod prompt;
 mod reply;
 mod run;
+mod view;
 #[cfg(test)]
 mod tests;
 
@@ -169,6 +170,10 @@ pub trait PlannerDevice: Send + Sync {
     fn wait_screen_change(&self, after_seq: u64) -> BoxFuture<'_, bool>;
     /// Size of the screen that was read last, when the device knows it.
     fn screen_size(&self) -> Option<(i32, i32)> {
+        None
+    }
+    /// Where Mesa's own floating button is on the screen, if it can be seen.
+    fn own_button(&self) -> Option<[i32; 4]> {
         None
     }
     /// Whether the screen that was read last is a hint in a bubble that covers the page.

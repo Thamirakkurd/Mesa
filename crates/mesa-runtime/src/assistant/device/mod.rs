@@ -179,6 +179,13 @@ impl PlannerDevice for PilotPlannerDevice {
         *self.size.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn own_button(&self) -> Option<[i32; 4]> {
+        match self.display {
+            Some(_) => None,
+            None => self.pilot.dock_place(),
+        }
+    }
+
     fn shows_tip(&self) -> bool {
         self.tip.load(Ordering::Relaxed)
     }

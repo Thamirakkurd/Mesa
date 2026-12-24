@@ -17,6 +17,8 @@ struct Phone {
     buttons: Vec<&'static str>,
     /// Nothing that is pressed has an effect.
     is_stuck: bool,
+    /// It paints its own picture, and Android notices no change in it.
+    paints: bool,
     done: Mutex<Vec<String>>,
 }
 
@@ -57,8 +59,33 @@ impl PlannerDevice for Phone {
     }
 
     fn wait_screen_change(&self, _: u64) -> BoxFuture<'_, bool> {
-        let changes = !self.is_stuck;
+        let changes = !self.is_stuck && !self.paints;
         Box::pin(async move { changes })
+    }
+
+    /// Every step makes it lighter, unless it is stuck.
+    fn capture_fresh_frame(&self) -> BoxFuture<'_, Option<ScreenFrame>> {
+        let steps = match self.is_stuck {
+            true => 0,
+            false => self.done.lock().unwrap().len() as u8 % 8,
+        };
+        let picture = image::RgbImage::from_pixel(216, 480, image::Rgb([steps * 30; 3]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&picture)
+            .unwrap();
+        let frame = self.paints.then(|| ScreenFrame {
+            seq: 2,
+            width: 216,
+            height: 480,
+            jpeg,
+            captured_at: std::time::Instant::now(),
+            changed: true,
+            diff_score: 0.0,
+            activity: String::new(),
+            hold_generation: 0,
+        });
+        Box::pin(async move { frame })
     }
 }
 
@@ -202,6 +229,33 @@ async fn what_changes_nothing_is_told_and_costs_less() {
     let asked = player.asked.lock().unwrap();
     assert!(asked[2].contains("changed nothing"), "{}", asked[2]);
     assert!(asked.len() < 80, "it slows down: {}", asked.len());
+}
+
+/// Most games: a move shows only in the picture.
+#[tokio::test(start_paused = true)]
+async fn a_game_that_paints_itself_is_seen_to_change() {
+    let phone = Phone {
+        paints: true,
+        ..Phone::default()
+    };
+    let player = Player::new([Ok("tap 500 500")]);
+    play_for(&phone, &player, 60).await;
+    let asked = player.asked.lock().unwrap();
+    assert!(asked.len() > 12, "it keeps its pace: {}", asked.len());
+    let last = asked.last().unwrap();
+    assert!(last.contains("tap 500 500 -> done"), "{last}");
+    assert!(!last.contains("changed nothing"), "{last}");
+
+    let phone = Phone {
+        paints: true,
+        is_stuck: true,
+        ..Phone::default()
+    };
+    let player = Player::new([Ok("tap 500 500")]);
+    play_for(&phone, &player, 60).await;
+    let asked = player.asked.lock().unwrap();
+    assert!(asked[2].contains("tap 500 500 -> nothing changed"));
+    assert!(asked[2].contains("2 moves changed nothing"));
 }
 
 #[tokio::test(start_paused = true)]
