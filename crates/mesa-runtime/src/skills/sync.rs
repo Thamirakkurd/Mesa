@@ -5,7 +5,7 @@
 //! in both directions, so a crafted skill folder cannot escape its root.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mesa_core::SkillRow;
 
@@ -16,26 +16,21 @@ use super::frontmatter::valid_slug;
 pub const MANAGED_MARKER: &str = ".mesa-managed";
 
 /// Harness skill directories inside the Ubuntu rootfs, in sync order:
-/// `agy`, `claude`, then `dsh` (`DSH_HOME=/root/.dsh`).
-pub fn harness_skill_dirs(rootfs: &Path) -> [std::path::PathBuf; 3] {
+/// `agy`, `claude`, `dsh` (`DSH_HOME=/root/.dsh`), then `codex`.
+pub fn harness_skill_dirs(rootfs: &Path) -> [PathBuf; 4] {
     [
         rootfs.join("root/.gemini/config/skills"),
         rootfs.join("root/.claude/skills"),
         rootfs.join("root/.dsh/skills"),
+        rootfs.join("root/.codex/skills"),
     ]
 }
 
-/// Sync every enabled skill into the `agy`, `claude` and `dsh` trees, mirror
+/// Sync every enabled skill into the tree of each CLI (`dirs`), mirror
 /// the built-in pilot workflow skill alongside them, then prune stale
 /// Mesa-managed folders that are no longer enabled.
-pub fn sync_all(
-    skills_root: &Path,
-    agy_dir: &Path,
-    claude_dir: &Path,
-    dsh_dir: &Path,
-    enabled: &[SkillRow],
-) -> Result<(), String> {
-    for dest in [agy_dir, claude_dir, dsh_dir] {
+pub fn sync_all(skills_root: &Path, dirs: &[PathBuf], enabled: &[SkillRow]) -> Result<(), String> {
+    for dest in dirs {
         fs::create_dir_all(dest).map_err(|e| io_err("create harness dir", dest, e))?;
         sync_enabled(skills_root, dest, enabled)?;
         sync_builtin(dest, enabled)?;
@@ -223,7 +218,8 @@ mod tests {
             fs::write(user.join("SKILL.md"), "user").expect("write user SKILL.md");
         }
         let enabled = vec![skill_row("alpha")];
-        sync_all(&skills_root, &agy, &claude, &dsh, &enabled).expect("sync");
+        let dirs = [agy.clone(), claude.clone(), dsh];
+        sync_all(&skills_root, &dirs, &enabled).expect("sync");
         for dest in [&agy, &claude] {
             let alpha = dest.join("alpha");
             assert_eq!(fs::read_to_string(alpha.join("SKILL.md")).unwrap(), "alpha");
@@ -246,14 +242,8 @@ mod tests {
         let user = dest.join("alpha");
         fs::create_dir_all(&user).expect("create user folder");
         fs::write(user.join("SKILL.md"), "user").expect("write user SKILL.md");
-        sync_all(
-            &skills_root,
-            &dest,
-            &dest.join("claude"),
-            &dest.join("dsh"),
-            &[skill_row("alpha")],
-        )
-        .expect("sync");
+        let dirs = [dest.clone(), dest.join("claude")];
+        sync_all(&skills_root, &dirs, &[skill_row("alpha")]).expect("sync");
         assert_eq!(fs::read_to_string(user.join("SKILL.md")).unwrap(), "user");
         assert!(
             !user.join(MANAGED_MARKER).exists(),
@@ -268,21 +258,23 @@ mod tests {
         let skills_root = base.join("skills");
         fs::create_dir_all(&skills_root).expect("skills root");
         let rootfs = base.join("rootfs");
-        let [agy, claude, dsh] = harness_skill_dirs(&rootfs);
+        let dirs = harness_skill_dirs(&rootfs);
+        let [agy, claude, dsh, codex] = &dirs;
         assert!(agy.ends_with("root/.gemini/config/skills"), "{agy:?}");
         assert!(claude.ends_with("root/.claude/skills"), "{claude:?}");
         assert!(dsh.ends_with("root/.dsh/skills"), "{dsh:?}");
+        assert!(codex.ends_with("root/.codex/skills"), "{codex:?}");
         // No enabled rows at all: the built-in still syncs (the sync plan).
-        sync_all(&skills_root, &agy, &claude, &dsh, &[]).expect("sync");
-        for dest in [&agy, &claude, &dsh] {
+        sync_all(&skills_root, &dirs, &[]).expect("sync");
+        for dest in &dirs {
             let builtin = dest.join(BUILTIN_PILOT_SLUG);
             let markdown = fs::read_to_string(builtin.join("SKILL.md")).expect("builtin SKILL.md");
             assert!(markdown.contains("ci_trigger_or_watch"), "{markdown}");
             assert!(builtin.join(MANAGED_MARKER).is_file());
         }
         // A second sync with an empty enabled set must not prune the builtin.
-        sync_all(&skills_root, &agy, &claude, &dsh, &[]).expect("resync");
-        for dest in [&agy, &claude, &dsh] {
+        sync_all(&skills_root, &dirs, &[]).expect("resync");
+        for dest in &dirs {
             assert!(dest.join(BUILTIN_PILOT_SLUG).join("SKILL.md").is_file());
         }
         // An unmanaged user folder under the builtin slug is left alone.
@@ -290,7 +282,7 @@ mod tests {
         fs::remove_dir_all(&user).expect("clear builtin");
         fs::create_dir_all(&user).expect("user folder");
         fs::write(user.join("SKILL.md"), "user builtin").expect("user SKILL.md");
-        sync_all(&skills_root, &agy, &claude, &dsh, &[]).expect("resync");
+        sync_all(&skills_root, &dirs, &[]).expect("resync");
         assert_eq!(
             fs::read_to_string(user.join("SKILL.md")).unwrap(),
             "user builtin"

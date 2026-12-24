@@ -1,8 +1,9 @@
-//! How much of a Claude subscription is used: the 5 hours and the week.
+//! How much of a subscription is used: the 5 hours and the week.
 //!
 //! Claude Code says so after its answers (`rate_limit_event`), and when it is
-//! asked (`get_usage`), which takes no AI and counts for nothing. Google allows
-//! no app to ask `agy` for the same, so nothing here does.
+//! asked (`get_usage`), which takes no AI and counts for nothing. Codex does the
+//! same (see [`super::codex`]). Google allows no app to ask `agy`, so nothing here
+//! does.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 
+use super::codex::codex_plan;
 use super::run::{claude_args, exec_script};
 use crate::ci::rfc3339_to_ms;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
@@ -76,8 +78,44 @@ fn in_order(mut limits: Vec<PlanLimit>) -> Vec<PlanLimit> {
     limits
 }
 
-/// Ask Claude. An empty answer: signed in with a key, and so without a plan.
-pub async fn read_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String> {
+/// Ask a CLI. An empty answer: signed in with a key, and so without a plan.
+pub async fn read_plan(id: HarnessId, launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String> {
+    match id {
+        HarnessId::Codex => codex_plan(launcher).await,
+        _ => claude_plan(launcher).await,
+    }
+}
+
+async fn claude_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String> {
+    let question = json!({
+        "type": "control_request",
+        "request_id": "plan",
+        "request": {"subtype": "get_usage", "skip_behaviors": true},
+    });
+    let args = claude_args("", "", true, None);
+    let answer = ask(launcher, HarnessId::Claude, args, &[question], |line| {
+        line["response"]["request_id"] == "plan"
+    });
+    let answer = &answer.await?["response"];
+    if answer["subtype"] != "success" {
+        return Err("This version of Claude cannot say it. Update it.".to_owned());
+    }
+    let answer = &answer["response"];
+    let limits = from_answer(answer);
+    if limits.is_empty() && answer["rate_limits_available"] == true {
+        return Err("Claude did not say. Send it a message, then it does.".to_owned());
+    }
+    Ok(limits)
+}
+
+/// Start a CLI only to ask it something. It takes no AI, and it ends after the answer.
+pub(super) async fn ask(
+    launcher: &ShellLauncher,
+    id: HarnessId,
+    args: Vec<String>,
+    lines: &[Value],
+    is_answer: impl Fn(&Value) -> bool,
+) -> Result<Value, String> {
     let options = LaunchOptions {
         no_seccomp: false,
         cols: 80,
@@ -85,8 +123,8 @@ pub async fn read_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, Strin
         workspace: None,
         guest_cwd: matches!(launcher, ShellLauncher::Proot { .. }).then(|| "/root".to_owned()),
         exec: Some(GuestExec {
-            script: exec_script(HarnessId::Claude).to_owned(),
-            args: claude_args("", "", true, None),
+            script: exec_script(id).to_owned(),
+            args,
         }),
         extra_env: Vec::new(),
     };
@@ -101,38 +139,26 @@ pub async fn read_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, Strin
         .spawn()
         .map_err(|err| err.to_string())?;
     let mut stdin = child.stdin.take().expect("piped stdin");
-    let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-    let ask = json!({
-        "type": "control_request",
-        "request_id": "plan",
-        "request": {"subtype": "get_usage", "skip_behaviors": true},
-    });
-    let asked = async {
-        stdin.write_all(format!("{ask}\n").as_bytes()).await.ok()?;
+    let mut said = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+    let asked: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let answer = async {
+        stdin.write_all(asked.as_bytes()).await.ok()?;
         stdin.flush().await.ok()?;
-        while let Ok(Some(line)) = lines.next_line().await {
+        while let Ok(Some(line)) = said.next_line().await {
             let line = serde_json::from_str::<Value>(&line).unwrap_or_default();
-            if line["response"]["request_id"] == "plan" {
-                return Some(line["response"].clone());
+            if is_answer(&line) {
+                return Some(line);
             }
         }
         None
     };
-    let answer = timeout(ANSWERS_WITHIN, asked).await;
+    let answer = timeout(ANSWERS_WITHIN, answer).await;
     drop(stdin);
     let _ = timeout(Duration::from_secs(3), child.wait()).await;
     match answer {
-        Ok(Some(answer)) if answer["subtype"] == "success" => {
-            let answer = &answer["response"];
-            let limits = from_answer(answer);
-            if limits.is_empty() && answer["rate_limits_available"] == true {
-                return Err("Claude did not say. Send it a message, then it does.".to_owned());
-            }
-            Ok(limits)
-        }
-        Ok(Some(_)) => Err("This version of Claude cannot say it. Update it.".to_owned()),
-        Ok(None) => Err("Claude ended without an answer".to_owned()),
-        Err(_) => Err("Claude gave no answer".to_owned()),
+        Ok(Some(answer)) => Ok(answer),
+        Ok(None) => Err(format!("{} ended without an answer", id.name())),
+        Err(_) => Err(format!("{} gave no answer", id.name())),
     }
 }
 

@@ -14,12 +14,18 @@ use tokio::sync::oneshot;
 use super::harness_status::end_login;
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
-use crate::harness::{self, LoginCommand, AGY_BIN, CLAUDE_BIN, DSH_BIN};
+use crate::harness::{self, LoginCommand, AGY_BIN, CLAUDE_BIN, CODEX_BIN, DSH_BIN};
 use crate::resources::storage::check_room;
 use crate::ubuntu::{ubuntu_ready, ubuntu_rootfs_dir};
 
-/// What a command-line assistant takes, with Node.js if it needs that, too.
-const INSTALL_BYTES: u64 = 500_000_000;
+/// What a command-line assistant takes while it is installed, with Node.js if it needs that.
+fn install_bytes(id: HarnessId) -> u64 {
+    match id {
+        // The archive lies beside what comes out of it for a while.
+        HarnessId::Codex => 700_000_000,
+        _ => 500_000_000,
+    }
+}
 
 /// Legacy JSON prefs, read once on cold start to import settings written by
 /// older builds. SQLite is now the source of truth for every subsequent write.
@@ -36,6 +42,7 @@ pub(super) struct HarnessPrefs {
     pub agy: HarnessPref,
     pub claude: HarnessPref,
     pub deepseek: HarnessPref,
+    pub codex: HarnessPref,
 }
 
 impl HarnessPrefs {
@@ -52,6 +59,7 @@ impl HarnessPrefs {
             HarnessId::Agy => &self.agy,
             HarnessId::Claude => &self.claude,
             HarnessId::Deepseek => &self.deepseek,
+            HarnessId::Codex => &self.codex,
         }
     }
 
@@ -60,26 +68,17 @@ impl HarnessPrefs {
             HarnessId::Agy => &mut self.agy,
             HarnessId::Claude => &mut self.claude,
             HarnessId::Deepseek => &mut self.deepseek,
+            HarnessId::Codex => &mut self.codex,
         }
     }
 }
 
 /// Fresh, unprobed status for all harness rows.
-pub(super) fn default_harnesses() -> [HarnessInfo; 3] {
-    [
-        HarnessInfo {
-            id: HarnessId::Agy,
-            ..HarnessInfo::default()
-        },
-        HarnessInfo {
-            id: HarnessId::Claude,
-            ..HarnessInfo::default()
-        },
-        HarnessInfo {
-            id: HarnessId::Deepseek,
-            ..HarnessInfo::default()
-        },
-    ]
+pub(super) fn default_harnesses() -> [HarnessInfo; HarnessId::ALL.len()] {
+    HarnessId::ALL.map(|id| HarnessInfo {
+        id,
+        ..HarnessInfo::default()
+    })
 }
 
 impl Session {
@@ -89,11 +88,7 @@ impl Session {
     }
 
     pub(super) fn harness_info_mut(&mut self, id: HarnessId) -> &mut HarnessInfo {
-        match id {
-            HarnessId::Agy => &mut self.harnesses[0],
-            HarnessId::Claude => &mut self.harnesses[1],
-            HarnessId::Deepseek => &mut self.harnesses[2],
-        }
+        &mut self.harnesses[id.index()]
     }
 
     /// Dispatch one UI action; every branch is non-blocking.
@@ -154,7 +149,7 @@ impl Session {
             self.harness_info_mut(id).message = "Install Ubuntu 24.04 first".to_owned();
             return;
         }
-        if let Err(problem) = check_room(&data_dir, INSTALL_BYTES) {
+        if let Err(problem) = check_room(&data_dir, install_bytes(id)) {
             self.harness_info_mut(id).state = HarnessState::Error;
             self.harness_info_mut(id).message = problem;
             return;
@@ -476,7 +471,7 @@ impl Session {
             }
         };
         if rows.is_empty() {
-            for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+            for id in HarnessId::ALL {
                 let pref = self.harness_prefs.get(id);
                 if !pref.permission_mode.is_empty() || !pref.model_override.is_empty() {
                     self.persist_harness_pref(id);
@@ -500,7 +495,7 @@ impl Session {
 
     pub(super) fn read_plan(&mut self, id: HarnessId) {
         let ready = self.harness_info_mut(id).state == HarnessState::Ready;
-        if id != HarnessId::Claude || !ready || self.harness_info_mut(id).plan.reading {
+        if !id.tells_plan() || !ready || self.harness_info_mut(id).plan.reading {
             return;
         }
         let Some(launcher) = self.shared.launcher() else {
@@ -511,7 +506,7 @@ impl Session {
         plan.problem.clear();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            let answer = harness::read_plan(&launcher).await;
+            let answer = harness::read_plan(id, &launcher).await;
             let _ = tx.send(AuxEvent::HarnessPlan { id, answer });
         });
     }
@@ -542,7 +537,7 @@ impl Session {
     }
 
     pub(super) fn load_plans(&mut self) {
-        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+        for id in HarnessId::ALL {
             let kept = fs::read(plan_file(self.shared.data_dir(), id)).ok();
             if let Some(plan) = kept.and_then(|kept| serde_json::from_slice(&kept).ok()) {
                 self.harness_info_mut(id).plan = plan;
@@ -552,7 +547,7 @@ impl Session {
 
     /// Load the cached CLI model discovery rows once on cold start.
     pub(super) async fn load_harness_models(&mut self) {
-        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+        for id in HarnessId::ALL {
             let (reply, receiver) = oneshot::channel();
             self.conv(ConvCmd::LoadHarnessModels {
                 harness: id.as_str().to_owned(),
@@ -566,13 +561,13 @@ impl Session {
         }
     }
 
-    /// Startup sync: probe `agy models` once when the CLI is installed but
-    /// the cached picker list is still empty, and read `dsh`'s
+    /// Startup sync: ask `agy` and Codex for their models once when the CLI is
+    /// installed but the cached picker list is still empty, and read `dsh`'s
     /// `settings.yaml` (or its shipped defaults) the same way. Sign-in state
     /// does not gate the probe: a signed-out CLI simply returns nothing
     /// parseable, and Refresh or a completed sign-in re-probes on top of this.
-    pub(super) fn spawn_agy_models_if_needed(&mut self) {
-        for id in [HarnessId::Agy, HarnessId::Deepseek] {
+    pub(super) fn spawn_missing_models(&mut self) {
+        for id in [HarnessId::Agy, HarnessId::Codex, HarnessId::Deepseek] {
             if !self.harness_installed(id) {
                 continue;
             }
@@ -587,7 +582,7 @@ impl Session {
     ///
     /// Runs quietly through `spawn_blocking`: no line is ever forwarded to the
     /// Setup log, so a missing or hung CLI cannot look like an install failure.
-    /// `agy` probes the guest binary; `dsh` reads its host-side settings file;
+    /// `agy` and Codex are asked; `dsh` reads its host-side settings file;
     /// Claude keeps its curated picker list and discovers nothing.
     pub(super) fn spawn_harness_model_discovery(&mut self, id: HarnessId) {
         if !self.harness_installed(id) {
@@ -595,13 +590,17 @@ impl Session {
         }
         match id {
             HarnessId::Claude => {}
-            HarnessId::Agy => {
+            HarnessId::Agy | HarnessId::Codex => {
                 let Some(launcher) = self.shared.launcher() else {
                     return;
                 };
                 let tx = self.aux_tx.clone();
                 tokio::spawn(async move {
-                    if let Some(models) = harness::probe_agy_models(&launcher).await {
+                    let models = match id {
+                        HarnessId::Codex => harness::codex_models(&launcher).await,
+                        _ => harness::probe_agy_models(&launcher).await,
+                    };
+                    if let Some(models) = models {
                         let _ = tx.send(AuxEvent::HarnessModelsDiscovered { id, models });
                     }
                 });
@@ -655,6 +654,7 @@ pub(super) fn harness_bin(id: HarnessId) -> &'static str {
         HarnessId::Agy => AGY_BIN,
         HarnessId::Claude => CLAUDE_BIN,
         HarnessId::Deepseek => DSH_BIN,
+        HarnessId::Codex => CODEX_BIN,
     }
 }
 
@@ -702,10 +702,15 @@ mod tests {
         let rows = default_harnesses();
         assert_eq!(rows[0].id, HarnessId::Agy);
         assert_eq!(rows[1].id, HarnessId::Claude);
-        assert_eq!(rows[2].id, HarnessId::Deepseek);
+        assert_eq!(rows[2].id, HarnessId::Codex);
+        assert_eq!(rows[3].id, HarnessId::Deepseek);
+        for (place, row) in rows.iter().enumerate() {
+            assert_eq!(row.id.index(), place);
+        }
         assert_eq!(harness_bin(HarnessId::Agy), "agy");
         assert_eq!(harness_bin(HarnessId::Claude), "claude");
         assert_eq!(harness_bin(HarnessId::Deepseek), "dsh");
+        assert_eq!(harness_bin(HarnessId::Codex), "codex");
     }
 
     #[test]
@@ -728,5 +733,16 @@ mod tests {
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink("/root/.local/share/claude/versions/1.0.0", &bin).unwrap();
         assert!(harness_installed_at(dir.path(), HarnessId::Claude));
+        // Codex also has a link in the middle of the way: `current` is the newest version.
+        let home = dir.path().join("root/.codex/packages");
+        std::fs::create_dir_all(home.join("releases/2.0.0/bin")).unwrap();
+        std::fs::write(home.join("releases/2.0.0/bin/codex"), b"binary").unwrap();
+        let link = |to: &str, at: std::path::PathBuf| std::os::unix::fs::symlink(to, at).unwrap();
+        link("/root/.codex/packages/releases/2.0.0", home.join("current"));
+        link(
+            "/root/.codex/packages/current/bin/codex",
+            dir.path().join("root/.local/bin/codex"),
+        );
+        assert!(harness_installed_at(dir.path(), HarnessId::Codex));
     }
 }

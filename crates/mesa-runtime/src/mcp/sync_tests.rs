@@ -108,7 +108,7 @@ fn sync_preserves_unrelated_keys_and_user_mcp_entries() {
     });
     let report =
         sync_all(&rootfs, &workspace, Some(&project()), &servers, &secrets).expect("sync succeeds");
-    assert_eq!(report.files_written, 4);
+    assert_eq!(report.files_written, 5);
 
     let agy = read(&agy_path);
     assert_eq!(agy["theme"], "dark");

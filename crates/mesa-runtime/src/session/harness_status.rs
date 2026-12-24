@@ -56,7 +56,7 @@ pub(super) fn resolve_auth(
 impl Session {
     /// Cheap existence/credential check at cold start; no version or CLI probe.
     pub(super) fn refresh_all_harnesses(&mut self) {
-        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+        for id in HarnessId::ALL {
             if id == HarnessId::Deepseek {
                 self.apply_deepseek_credentials();
             }

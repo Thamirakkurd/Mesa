@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use mesa_proto::{HarnessId, DEEPSEEK_DEFAULT_BASE_URL};
 
-use super::spec::{AGY_BIN, CLAUDE_BIN, DSH_BIN, SENTINEL};
+use super::spec::{AGY_BIN, CLAUDE_BIN, CODEX_BIN, DSH_BIN, SENTINEL};
 
 /// Guest directories that may hold `agy` OAuth state. Verified on device;
 /// each is scanned to depth two under a shared, bounded entry budget.
@@ -27,6 +27,7 @@ pub const AGY_CREDENTIAL_DIRS: [&str; 5] = [
 
 pub const DSH_CREDENTIALS_REL: &str = "root/.dsh/.credentials.yaml";
 
+pub const CODEX_CREDENTIAL_FILE: &str = "root/.codex/auth.json";
 pub const CLAUDE_CREDENTIAL_FILE: &str = "root/.claude/.credentials.json";
 pub const CLAUDE_CONFIG_DIR: &str = "root/.config/claude";
 pub const CLAUDE_STATE_FILE: &str = "root/.claude.json";
@@ -98,6 +99,13 @@ fn scan_credential_dir(dir: &Path, budget: &mut usize) -> Vec<PathBuf> {
 /// Credential files present on disk for one harness. Contents are never read.
 pub fn credential_files(id: HarnessId, rootfs: &Path) -> Vec<PathBuf> {
     let mut budget = MAX_SCAN_ENTRIES;
+    // Presence and size only, never what is inside.
+    let one_file = |file: &str| {
+        let path = rootfs.join(file);
+        let about = fs::metadata(&path);
+        let usable = about.is_ok_and(|about| about.is_file() && about.len() > MIN_CREDENTIAL_BYTES);
+        usable.then_some(path)
+    };
     match id {
         HarnessId::Agy => {
             let mut found = Vec::new();
@@ -107,31 +115,14 @@ pub fn credential_files(id: HarnessId, rootfs: &Path) -> Vec<PathBuf> {
             found
         }
         HarnessId::Claude => {
-            let mut found = Vec::new();
-            let primary = rootfs.join(CLAUDE_CREDENTIAL_FILE);
-            let usable = fs::metadata(&primary)
-                .map(|meta| meta.is_file() && meta.len() > MIN_CREDENTIAL_BYTES)
-                .unwrap_or(false);
-            if usable {
-                found.push(primary);
-            }
+            let mut found: Vec<PathBuf> = one_file(CLAUDE_CREDENTIAL_FILE).into_iter().collect();
             let config_dir = rootfs.join(CLAUDE_CONFIG_DIR);
             found.extend(scan_credential_dir(&config_dir, &mut budget));
             found
         }
-        HarnessId::Deepseek => {
-            // Presence + size only, exactly like the OAuth harnesses: the
-            // file Mesa itself wrote from the vault is the sign-in signal.
-            let primary = rootfs.join(DSH_CREDENTIALS_REL);
-            let usable = fs::metadata(&primary)
-                .map(|meta| meta.is_file() && meta.len() > MIN_CREDENTIAL_BYTES)
-                .unwrap_or(false);
-            if usable {
-                vec![primary]
-            } else {
-                Vec::new()
-            }
-        }
+        // The file that Mesa itself wrote from the vault.
+        HarnessId::Deepseek => one_file(DSH_CREDENTIALS_REL).into_iter().collect(),
+        HarnessId::Codex => one_file(CODEX_CREDENTIAL_FILE).into_iter().collect(),
     }
 }
 
@@ -309,6 +300,7 @@ pub fn clear_dsh_credentials(rootfs: &Path) -> io::Result<()> {
 /// to swap when a harness changes its command surface.
 pub const CLAUDE_STATUS_ARGS: &[&str] = &["auth", "status"];
 pub const AGY_STATUS_ARGS: &[&str] = &["auth", "status"];
+pub const CODEX_STATUS_ARGS: &[&str] = &["login", "status"];
 
 /// Script whose sentinel proves the probe really ran. The CLI is only ever
 /// invoked under `timeout`; without it the guard is a no-op.
@@ -327,9 +319,10 @@ pub fn status_script(id: HarnessId) -> String {
              fi\n\
              echo {SENTINEL}\n"
         ),
-        HarnessId::Agy | HarnessId::Claude => {
+        HarnessId::Agy | HarnessId::Claude | HarnessId::Codex => {
             let (bin, args) = match id {
                 HarnessId::Agy => (AGY_BIN, AGY_STATUS_ARGS),
+                HarnessId::Codex => (CODEX_BIN, CODEX_STATUS_ARGS),
                 _ => (CLAUDE_BIN, CLAUDE_STATUS_ARGS),
             };
             let args = args.join(" ");

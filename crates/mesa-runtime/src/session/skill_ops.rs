@@ -430,8 +430,7 @@ impl Session {
         let enabled: Vec<SkillRow> = data.skills.into_iter().filter(|row| row.enabled).collect();
         let synced = enabled.len();
         let joined = tokio::task::spawn_blocking(move || {
-            let [agy, claude, dsh] = sync::harness_skill_dirs(&rootfs);
-            sync::sync_all(&root, &agy, &claude, &dsh, &enabled)
+            sync::sync_all(&root, &sync::harness_skill_dirs(&rootfs), &enabled)
         })
         .await;
         match joined {

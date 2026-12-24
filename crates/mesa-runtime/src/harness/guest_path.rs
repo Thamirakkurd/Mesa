@@ -15,26 +15,24 @@ const CLI_LINK_DIR: &str = "usr/local/bin";
 
 /// True when a guest-absolute path resolves to a regular file.
 ///
-/// Only the final component is dereferenced. An absolute symlink target
-/// replaces the guest path; a relative target is joined to the guest parent and
-/// normalised by hand, never climbing above `/`. Loops and dangling links
+/// Links are followed as in the guest, also those in the middle of the way: an absolute target
+/// starts at the guest's root again, and nothing climbs above it. Loops and dangling links
 /// resolve to false after at most 16 hops.
 pub fn guest_is_file(rootfs: &Path, guest: &str) -> bool {
     let mut current = normalize_guest(guest);
     for _ in 0..MAX_SYMLINK_HOPS {
-        let host = rootfs.join(current.trim_start_matches('/'));
-        let meta = match fs::symlink_metadata(&host) {
-            Ok(meta) => meta,
-            Err(_) => return false,
+        let ends = current.match_indices('/').skip(1).map(|(at, _)| at);
+        let ends: Vec<usize> = ends.chain([current.len()]).collect();
+        let link = ends.into_iter().find_map(|end| {
+            let host = rootfs.join(current[..end].trim_start_matches('/'));
+            Some((end, fs::read_link(host).ok()?))
+        });
+        let Some((end, target)) = link else {
+            let host = rootfs.join(current.trim_start_matches('/'));
+            return fs::symlink_metadata(host).is_ok_and(|about| about.is_file());
         };
-        if !meta.file_type().is_symlink() {
-            return meta.is_file();
-        }
-        let target = match fs::read_link(&host) {
-            Ok(target) => target,
-            Err(_) => return false,
-        };
-        current = resolve_target(&current, &target);
+        let rest = current[end..].to_owned();
+        current = normalize_guest(&(resolve_target(&current[..end], &target) + &rest));
     }
     false
 }

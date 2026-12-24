@@ -1,4 +1,4 @@
-//! Claude Code `stdio` control-protocol translation (pure).
+//! Questions of a CLI that wait for an answer, and Claude Code's `stdio` form of them (pure).
 //!
 //! Reads one NDJSON `control_request` / `control_cancel_request` line and
 //! builds the `control_response` reply. No process or channel I/O lives
@@ -12,13 +12,15 @@ const PREVIEW_LIMIT: usize = 2000;
 /// Bounded choice-label length.
 const LABEL_LIMIT: usize = 300;
 
-/// A parsed inbound control line from Claude's stdout.
+/// A parsed inbound control line from a CLI's stdout.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ControlLine {
     /// `can_use_tool` request: surface it (or fast-path it) in the session.
     CanUseTool(Box<PendingTool>),
     /// Another `control_request` subtype: reply with an error at once.
     Unsupported { request_id: String, subtype: String },
+    /// Mesa can answer it without the user.
+    Answered(Value),
     /// Claude cancelled a pending prompt.
     Cancel { request_id: String },
     /// Not a control line; handled by the ordinary stream parser.

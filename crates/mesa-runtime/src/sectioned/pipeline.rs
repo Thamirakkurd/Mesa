@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn stage_permission_mode_unblocks_headless_agy_plan_without_weakening_read_only() {
         // Global read-only always forces plan on every harness.
-        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+        for id in HarnessId::ALL {
             assert_eq!(
                 stage_harness_permission_mode(id, "auto", true, true),
                 "plan"

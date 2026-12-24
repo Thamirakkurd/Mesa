@@ -355,14 +355,15 @@ fn chat_turns(prompt: PlannerPrompt) -> Vec<ChatTurn> {
 
 /// The CLI harness backing a provider id, if any.
 ///
-/// `cli-agy`, `cli-claude` and `cli-deepseek` are signed-in CLIs in PRoot, not
-/// HTTP vendors, so they are planned by a [`CliPlannerModel`] and never need an
+/// `cli-agy`, `cli-claude`, `cli-codex` and `cli-deepseek` are signed-in CLIs in
+/// PRoot, not HTTP vendors, so they are planned by a [`CliPlannerModel`] and never need an
 /// API key.
 pub fn harness_for_provider(provider_id: &str) -> Option<HarnessId> {
     match provider_id {
         "cli-agy" => Some(HarnessId::Agy),
         "cli-claude" => Some(HarnessId::Claude),
         "cli-deepseek" => Some(HarnessId::Deepseek),
+        "cli-codex" => Some(HarnessId::Codex),
         _ => None,
     }
 }
@@ -374,6 +375,7 @@ pub fn default_harness_model(id: HarnessId) -> String {
         HarnessId::Agy => "antigravity",
         HarnessId::Claude => "claude",
         HarnessId::Deepseek => "deepseek",
+        HarnessId::Codex => "chatgpt",
     }
     .to_owned()
 }
@@ -598,7 +600,8 @@ impl CliPlannerModel {
             HarnessId::Agy => Some(vec!["agy".to_owned(), "--version".to_owned()]),
             // Claude spawns its persistent stream-json process directly on turn 1,
             // saving a redundant PRoot + Node `--version` cold boot.
-            HarnessId::Claude => None,
+            // Codex is ready in a tenth of a second and says itself what is wrong.
+            HarnessId::Claude | HarnessId::Codex => None,
             HarnessId::Deepseek => Some(vec!["dsh".to_owned(), "--version".to_owned()]),
         };
         Self {
@@ -632,10 +635,14 @@ impl CliPlannerModel {
 
     /// Human label for the harness, e.g. `"Antigravity CLI"`.
     pub fn label(&self) -> &'static str {
-        match self.id {
-            HarnessId::Agy => "Antigravity CLI",
-            HarnessId::Claude => "Claude Code",
-            HarnessId::Deepseek => "DeepSeek CLI",
+        self.id.cli_name()
+    }
+
+    /// The model to ask the CLI for. Its own choice has only a label in Mesa.
+    fn model_flag(&self) -> String {
+        match self.model == default_harness_model(self.id) {
+            true => String::new(),
+            false => self.model.clone(),
         }
     }
 
@@ -823,7 +830,7 @@ impl CliPlannerModel {
                             failure = Some("Claude Code cancelled the turn.".to_owned());
                             break;
                         }
-                        ControlLine::NotControl => {}
+                        ControlLine::Answered(_) | ControlLine::NotControl => {}
                     }
                     for event in proc.parser.on_line(&line) {
                         match event {
@@ -911,7 +918,7 @@ impl PlannerModel for CliPlannerModel {
                 workspace: self.workspace.clone(),
                 guest_cwd: self.guest_cwd.clone(),
                 prompt,
-                model: self.model.clone(),
+                model: self.model_flag(),
                 permission_mode: String::from("read-only"),
                 // The planner never writes workspace files itself: phone actions
                 // go through Mesa's own device adapter and confirmation card.
@@ -1056,7 +1063,7 @@ mod tests {
 
     #[test]
     fn every_harness_has_a_default_model() {
-        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+        for id in HarnessId::ALL {
             assert!(!default_harness_model(id).is_empty());
         }
     }
@@ -1103,6 +1110,7 @@ mod tests {
             default_harness_model(HarnessId::Agy),
         );
         assert_eq!(model.label(), "Antigravity CLI");
+        assert_eq!(model.model_flag(), "", "that is no model of the CLI");
     }
 
     #[tokio::test]

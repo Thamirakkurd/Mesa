@@ -10,7 +10,7 @@ use std::time::Duration;
 use mesa_core::assistant::compact;
 use mesa_core::assistant::lens::{self, Language, Wish, LANGUAGES};
 use mesa_core::now_ms;
-use mesa_proto::{assistant_vendor_for, HarnessId, HarnessState};
+use mesa_proto::{assistant_vendor_for, HarnessState};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -433,9 +433,7 @@ impl super::Session {
             return;
         };
         let name = match harness_for_provider(provider) {
-            Some(HarnessId::Agy) => "Antigravity CLI".to_owned(),
-            Some(HarnessId::Claude) => "Claude CLI".to_owned(),
-            Some(HarnessId::Deepseek) => "DeepSeek CLI".to_owned(),
+            Some(cli) => cli.name().to_owned(),
             None => self.display_name(provider).await,
         };
         let (reply, answer) = oneshot::channel();
@@ -499,12 +497,8 @@ impl super::Session {
             .harnesses
             .iter()
             .find(|cli| cli.state == HarnessState::Ready);
-        let cli = signed_in.map(|cli| match cli.id {
-            HarnessId::Agy => ("cli-agy", cli.id),
-            HarnessId::Claude => ("cli-claude", cli.id),
-            HarnessId::Deepseek => ("cli-deepseek", cli.id),
-        });
-        cli.map(|(provider, id)| Choice::new(provider, &default_harness_model(id)))
+        signed_in
+            .map(|cli| Choice::new(cli.id.provider_id(), &default_harness_model(cli.id)))
             .ok_or_else(|| {
                 "This needs an API key or a signed-in CLI. Add one in Mesa under Providers."
                     .to_owned()

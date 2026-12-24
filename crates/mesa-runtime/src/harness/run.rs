@@ -19,7 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::ansi::strip_ansi;
 use super::background::BackgroundTracker;
-use super::control::{decision_frame, error_frame, parse_control_line, ControlLine, PendingTool};
+use super::codex::{codex_args, CodexParser};
+use super::control::{ControlLine, PendingTool};
 use super::permissions::{permission_args, PermMode};
 use super::spec::AGY_RESUME_FLAG;
 use super::stream::{
@@ -55,11 +56,15 @@ const AGY_EXEC_SCRIPT: &str = "export AGY_CLI_DISABLE_AUTO_UPDATE=1 \
 const DSH_EXEC_SCRIPT: &str = "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED=1; \
      unset ANTHROPIC_API_KEY; \"$@\"; rc=$?; printf '\\n@@MESA_EXIT %d\\n' \"$rc\"; exit \"$rc\"";
 
+/// A key in the environment would come before the user's plan.
+const CODEX_EXEC_SCRIPT: &str = "unset OPENAI_API_KEY CODEX_API_KEY ANTHROPIC_API_KEY; exec \"$@\"";
+
 pub(super) fn exec_script(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => AGY_EXEC_SCRIPT,
         HarnessId::Claude => EXEC_SCRIPT,
         HarnessId::Deepseek => DSH_EXEC_SCRIPT,
+        HarnessId::Codex => CODEX_EXEC_SCRIPT,
     }
 }
 
@@ -211,7 +216,7 @@ pub struct HarnessRun {
     pub steer: Option<UnboundedReceiver<Steer>>,
     /// Extra guest environment (GitHub credentials) for the CLI process.
     pub extra_env: Vec<(String, String)>,
-    /// Where a Claude run sends the approvals and questions it waits for. With
+    /// Where a run sends the approvals and questions it waits for. With
     /// `PermMode::Auto` only questions are left. `None`: nobody can answer.
     pub permission_tx: Option<UnboundedSender<PermissionRequestMsg>>,
     /// Allowlist scope for this run: the owning chat session id. Session
@@ -245,7 +250,7 @@ pub enum Steer {
         /// Pictures and videos for a service. A CLI finds the paths of its files in `text`.
         files: Vec<crate::attachments::StagedAttachment>,
     },
-    /// Take them back, if Claude has not read them yet.
+    /// Take them back, if the CLI has not read them yet.
     Unsay { id: String },
     /// The next message, after the answer.
     Turn(Box<NextTurn>),
@@ -286,7 +291,7 @@ impl Steering {
     /// Whether this CLI gets its prompts on stdin, one after the other.
     fn over_stdin(&self, id: HarnessId) -> bool {
         match id {
-            HarnessId::Claude => true,
+            HarnessId::Claude | HarnessId::Codex => true,
             HarnessId::Agy => self.from_user.is_some(),
             HarnessId::Deepseek => false,
         }
@@ -324,25 +329,25 @@ impl Steering {
     }
 
     /// Pass one on to the running CLI. Without its stdin, the words stay in the chat's queue.
-    fn apply(&mut self, steer: Steer, stdin: Option<&StdinWriter>) {
+    fn apply(
+        &mut self,
+        steer: Steer,
+        stdin: Option<&StdinWriter>,
+        parser: &mut (dyn HarnessParser + Send),
+    ) {
         match steer {
             Steer::Say { id, text, .. } => {
                 if let Some(writer) = stdin {
-                    writer.send_line(&user_frame(&text, Some(&id)));
+                    writer.send_lines(&parser.say(&id, &text));
                     self.unread.push((id, text));
                 }
             }
             Steer::Turn(next) => self.missed = Some(next),
             Steer::Unsay { id } => {
                 self.unread.retain(|(unread, _)| *unread != id);
-                write_control(
-                    stdin,
-                    &serde_json::json!({
-                        "type": "control_request",
-                        "request_id": format!("unsay-{id}"),
-                        "request": {"subtype": "cancel_async_message", "message_uuid": id},
-                    }),
-                );
+                if let Some(writer) = stdin {
+                    writer.send_lines(&parser.unsay(&id));
+                }
             }
         }
     }
@@ -354,30 +359,7 @@ impl Steering {
     }
 }
 
-/// One prompt as a line for the stdin of a CLI.
-fn prompt_frame(id: HarnessId, text: &str) -> serde_json::Value {
-    match id {
-        HarnessId::Agy => serde_json::json!({
-            "event": "user",
-            "message": {"content": text},
-        }),
-        _ => user_frame(text, None),
-    }
-}
-
-/// One user message as a line for Claude's stdin.
-fn user_frame(text: &str, id: Option<&str>) -> serde_json::Value {
-    let mut frame = serde_json::json!({
-        "type": "user",
-        "message": {"role": "user", "content": text},
-    });
-    if let Some(id) = id {
-        frame["uuid"] = id.into();
-    }
-    frame
-}
-
-/// One pending approval handed from a Claude run to the session actor.
+/// One pending approval handed from a run to the session actor.
 pub struct PermissionRequestMsg {
     pub pending: PendingTool,
     /// Turn id; becomes the prompt's `session_id` (UI queue key).
@@ -687,6 +669,8 @@ fn command(run: &HarnessRun, kind: LaunchKind<'_>, over_stdin: bool) -> Result<C
             run.read_only,
             run.resume.as_deref(),
         ),
+        // The model, the mode and the thread go with its first messages.
+        HarnessId::Codex => codex_args(),
     };
     let plan = build_exec_plan(
         &run.launcher,
@@ -749,6 +733,12 @@ impl StdinWriter {
         let mut line = frame.to_string();
         line.push('\n');
         let _ = self.tx.send(line.into_bytes());
+    }
+
+    fn send_lines(&self, frames: &[serde_json::Value]) {
+        for frame in frames {
+            self.send_line(frame);
+        }
     }
 }
 
@@ -822,18 +812,19 @@ async fn pump(
     gate: &mut StartGate,
     steering: &mut Steering,
 ) -> Outcome {
-    if let Some(writer) = stdin.as_ref() {
-        writer.send_line(&prompt_frame(run.id, &run.prompt));
-        // The attempt before this one ended before it read them.
-        for (id, text) in &steering.unread {
-            writer.send_line(&user_frame(text, Some(id)));
-        }
-    }
     let mut parser: Box<dyn HarnessParser + Send> = match run.id {
         HarnessId::Agy => Box::new(AgyParser::default()),
         HarnessId::Claude => Box::new(ClaudeParser::default()),
         HarnessId::Deepseek => Box::new(DshParser::default()),
+        HarnessId::Codex => Box::new(CodexParser::new(run)),
     };
+    if let Some(writer) = stdin.as_ref() {
+        writer.send_lines(&parser.prompt(&run.prompt));
+        // The attempt before this one ended before it read them.
+        for (id, text) in &steering.unread {
+            writer.send_lines(&parser.say(id, text));
+        }
+    }
     let mut outcome = Outcome::default();
     let mut background = BackgroundTracker::default();
     // Since the answer, the CLI waits for the next message until then.
@@ -866,10 +857,12 @@ async fn pump(
                 // The CLI that runs is the evidence.
                 emit(run, GenEventKind::Started);
                 if let Some(writer) = stdin.as_ref() {
-                    writer.send_line(&prompt_frame(run.id, &run.prompt));
+                    writer.send_lines(&parser.prompt(&run.prompt));
                 }
             }
-            PumpAction::Steer(Some(steer)) => steering.apply(steer, stdin.as_ref()),
+            PumpAction::Steer(Some(steer)) => {
+                steering.apply(steer, stdin.as_ref(), &mut *parser);
+            }
             PumpAction::Steer(None) => {
                 // Nobody will say anything any more.
                 if open_until.take().is_some() {
@@ -1032,7 +1025,7 @@ async fn pump_next(
     }
 }
 
-/// Fold one stdout line into `outcome`; interactive Claude approvals
+/// Fold one stdout line into `outcome`; interactive approvals
 /// ride the same stdout pipe and are consumed before parsing. Returns
 /// the terminal state observed on this line (`Done`, `Error`, or `None`).
 async fn pump_line(
@@ -1058,8 +1051,8 @@ async fn pump_line(
     if !line.trim_start().starts_with('{') {
         push_tail(&mut outcome.stdout_tail, line);
     }
-    // Interactive Claude approvals ride the same stdout pipe.
-    if pump_control_line(run, stdin, outcome, line).await {
+    // Interactive approvals ride the same stdout pipe.
+    if pump_control_line(run, parser, stdin, outcome, line).await {
         return LineTerminal::None;
     }
     let mut terminal = LineTerminal::None;
@@ -1071,6 +1064,9 @@ async fn pump_line(
             }
         }
         apply_event(run, outcome, event);
+    }
+    if let Some(writer) = stdin {
+        writer.send_lines(&parser.replies());
     }
     terminal
 }
@@ -1196,28 +1192,31 @@ fn emit_usage(run: &HarnessRun, usage: Usage) {
     );
 }
 
-/// Handle one stdout line as a Claude control line. Returns `true` when
+/// Handle one stdout line as a question of the CLI. Returns `true` when
 /// the line was consumed (approval handled / error replied / cancel noted)
 /// so the pump skips the ordinary parser for it.
 async fn pump_control_line(
     run: &HarnessRun,
+    parser: &mut (dyn HarnessParser + Send),
     stdin: Option<&StdinWriter>,
     outcome: &mut Outcome,
     line: &str,
 ) -> bool {
-    if run.id != HarnessId::Claude {
-        return false;
-    }
-    match parse_control_line(line) {
+    match parser.question(line) {
         ControlLine::CanUseTool(pending) => {
-            handle_can_use_tool(run, stdin, *pending).await;
+            let reply = reply_to(run, &pending).await;
+            write_control(stdin, &parser.decision(&pending, &reply));
+            true
+        }
+        ControlLine::Answered(answer) => {
+            write_control(stdin, &answer);
             true
         }
         ControlLine::Unsupported {
             request_id,
             subtype,
         } => {
-            write_control(stdin, &error_frame(&request_id, &subtype));
+            write_control(stdin, &parser.unsupported(&request_id, &subtype));
             true
         }
         ControlLine::Cancel { .. } => {
@@ -1228,79 +1227,44 @@ async fn pump_control_line(
     }
 }
 
-/// Write one control frame + newline to Claude's stdin and flush.
+/// Write one control frame + newline to the CLI's stdin and flush.
 fn write_control(writer: Option<&StdinWriter>, frame: &serde_json::Value) {
     if let Some(writer) = writer {
         writer.send_line(frame);
     }
 }
 
-/// Block on the session decision for one `can_use_tool` request, then
-/// write the exact reply frame. Plan/read-only `ExitPlanMode` is denied
-/// here without ever prompting. Cancellation of the turn token resolves
-/// as a deny so the pump loop can unwind through its Stop branch.
-async fn handle_can_use_tool(run: &HarnessRun, writer: Option<&StdinWriter>, pending: PendingTool) {
+/// The session's decision on one question of the CLI. Plan/read-only `ExitPlanMode` is denied
+/// here without ever prompting. Cancellation of the turn token resolves as a deny so the pump
+/// loop can unwind through its Stop branch.
+async fn reply_to(run: &HarnessRun, pending: &PendingTool) -> PermissionReply {
+    let refused = |reason: &str| PermissionReply {
+        reason: Some(reason.to_owned()),
+        ..PermissionReply::default()
+    };
     if run.plan_mode && pending.tool_name == "ExitPlanMode" {
-        write_control(
-            writer,
-            &decision_frame(
-                &pending,
-                mesa_proto::PermissionDecision::Deny,
-                Some("Plan mode: stay in plan mode"),
-                &[],
-            ),
-        );
-        return;
+        return refused("Plan mode: stay in plan mode");
     }
     let Some(tx) = run.permission_tx.as_ref() else {
-        write_control(
-            writer,
-            &decision_frame(
-                &pending,
-                mesa_proto::PermissionDecision::Deny,
-                Some("Nobody is there to answer. Decide yourself, and say what you chose."),
-                &[],
-            ),
-        );
-        return;
+        return refused("Nobody is there to answer. Decide yourself, and say what you chose.");
     };
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    if tx
-        .send(PermissionRequestMsg {
-            pending: pending.clone(),
-            message_id: run.message_id.clone(),
-            generation_id: run.generation_id,
-            chat_session_id: run.chat_session_id.clone(),
-            source_label: run.source_label.clone(),
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        write_control(
-            writer,
-            &decision_frame(
-                &pending,
-                mesa_proto::PermissionDecision::Deny,
-                Some("Denied by user"),
-                &[],
-            ),
-        );
-        return;
+    let asked = tx.send(PermissionRequestMsg {
+        pending: pending.clone(),
+        message_id: run.message_id.clone(),
+        generation_id: run.generation_id,
+        chat_session_id: run.chat_session_id.clone(),
+        source_label: run.source_label.clone(),
+        reply: reply_tx,
+    });
+    if asked.is_err() {
+        return PermissionReply::default();
     }
-    let reply = tokio::select! {
+    tokio::select! {
         biased;
         _ = run.token.cancelled() => PermissionReply::default(),
         reply = reply_rx => reply.unwrap_or_default(),
-    };
-    write_control(
-        writer,
-        &decision_frame(
-            &pending,
-            reply.decision,
-            reply.reason.as_deref(),
-            &reply.answers,
-        ),
-    );
+    }
 }
 
 /// A `control_cancel_request` from Claude means the run is being aborted.
@@ -1448,10 +1412,18 @@ fn lost_session(outcome: &Outcome, stderr: &str) -> bool {
     let error = outcome.error.as_deref().unwrap_or_default();
     let said = format!("{error}\n{stderr}\n{}", outcome.stdout_tail).to_ascii_lowercase();
     said.lines().any(|line| {
-        (line.contains("conversation") || line.contains("session"))
-            && ["no conversation found", "not found", "does not exist"]
-                .iter()
-                .any(|missing| line.contains(missing))
+        // Codex writes a thread into a "rollout".
+        ["conversation", "session", "thread"]
+            .iter()
+            .any(|what| line.contains(what))
+            && [
+                "no conversation found",
+                "no rollout found",
+                "not found",
+                "does not exist",
+            ]
+            .iter()
+            .any(|missing| line.contains(missing))
     })
 }
 

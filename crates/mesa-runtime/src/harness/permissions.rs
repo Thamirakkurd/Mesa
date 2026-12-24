@@ -98,6 +98,8 @@ pub fn permission_args(id: HarnessId, mode: PermMode, read_only: bool) -> Vec<St
             args.extend(dsh_permission_args(mode, false));
             args
         }
+        // Its mode goes with each thread, not as an argument.
+        HarnessId::Codex => Vec::new(),
     }
 }
 

@@ -9,6 +9,9 @@ pub const SENTINEL: &str = "MESA_HARNESS_OK";
 pub const AGY_BIN: &str = "agy";
 pub const CLAUDE_BIN: &str = "claude";
 pub const DSH_BIN: &str = "dsh";
+pub const CODEX_BIN: &str = "codex";
+/// OpenAI's installer: one archive, checked against its checksum. A later run gets the newest.
+const CODEX_INSTALLER: &str = "https://chatgpt.com/codex/install.sh";
 
 /// Full guest `PATH` every managed install/update runs with (`HOME=/root`).
 const FULL_PATH: &str = concat!(
@@ -37,6 +40,7 @@ pub fn npm_package(id: HarnessId) -> Option<&'static str> {
         HarnessId::Agy => None,
         HarnessId::Claude => Some("@anthropic-ai/claude-code"),
         HarnessId::Deepseek => Some("@deepseek-ai/dsh"),
+        HarnessId::Codex => Some("@openai/codex"),
     }
 }
 
@@ -71,21 +75,29 @@ pub fn install_script(id: HarnessId) -> String {
         HarnessId::Agy => curl_install_script(
             "curl ca-certificates dbus-x11",
             "https://antigravity.google/cli/install.sh",
+            "bash",
             AGY_BIN,
         ),
         HarnessId::Claude => curl_install_script(
             "curl ca-certificates",
             "https://claude.ai/install.sh",
+            "bash",
             CLAUDE_BIN,
+        ),
+        HarnessId::Codex => curl_install_script(
+            "curl ca-certificates",
+            CODEX_INSTALLER,
+            "CODEX_NON_INTERACTIVE=1 sh",
+            CODEX_BIN,
         ),
     }
 }
 
-fn curl_install_script(packages: &str, url: &str, bin: &str) -> String {
+fn curl_install_script(packages: &str, url: &str, shell: &str, bin: &str) -> String {
     format!(
         "set -euo pipefail\nexec 2>&1\n\
          {preamble}\
-         curl -fsSL {url} | bash\n\
+         curl -fsSL {url} | {shell}\n\
          mkdir -p \"$HOME/.local/bin\"\n\
          export PATH=\"$HOME/.local/bin:$PATH\"\n\
          if ! grep -q '.local/bin' \"$HOME/.profile\" 2>/dev/null; then\n\
@@ -258,6 +270,13 @@ pub fn update_script(id: HarnessId, kind: InstallKind) -> String {
                 npm_bin_link(DSH_BIN)
             ),
         ),
+        HarnessId::Codex => (
+            CODEX_BIN,
+            format!(
+                "echo \"Updating codex...\"\n\
+                 curl -fsSL {CODEX_INSTALLER} | CODEX_NON_INTERACTIVE=1 sh\n"
+            ),
+        ),
     };
     format!(
         "set -euo pipefail\nexec 2>&1\n\
@@ -297,11 +316,17 @@ pub fn login_script(id: HarnessId) -> String {
                  export DEEPSEEK_BASE_URL={DEEPSEEK_DEFAULT_BASE_URL}\n"
             ),
         ),
+        // It waits for the browser on the phone itself, so no code has to be brought back.
+        HarnessId::Codex => (
+            "codex login",
+            "unset OPENAI_API_KEY CODEX_API_KEY\n".to_owned(),
+        ),
     };
+    let program = bin.split(' ').next().unwrap_or(bin);
     format!(
         "{preamble}\
-         if [ ! -x {GUEST_BIN_DIR}/{bin} ]; then \
-         echo '{bin} is not installed'; exit 127; fi\n\
+         if [ ! -x {GUEST_BIN_DIR}/{program} ]; then \
+         echo '{program} is not installed'; exit 127; fi\n\
          exec {GUEST_BIN_DIR}/{bin}\n"
     )
 }
@@ -313,6 +338,7 @@ pub fn login_url_prefixes(id: HarnessId) -> &'static [&'static str] {
         HarnessId::Claude => &["https://claude.ai/", "https://console.anthropic.com/"],
         // DeepSeek auth is a vault API key, not a browser OAuth hand-off.
         HarnessId::Deepseek => &[],
+        HarnessId::Codex => &["https://auth.openai.com/"],
     }
 }
 
@@ -355,7 +381,7 @@ mod tests {
 
     #[test]
     fn install_scripts_are_sentinel_terminated() {
-        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+        for id in HarnessId::ALL {
             let script = install_script(id);
             assert!(script.starts_with("set -euo pipefail\nexec 2>&1"));
             assert!(script.ends_with(&format!("echo {SENTINEL}\n")));
@@ -383,11 +409,16 @@ mod tests {
             "{dsh}"
         );
         assert!(dsh.contains("-ge 19"), "Node >= 22.19 gate missing: {dsh}");
+        let codex = install_script(HarnessId::Codex);
+        let installer =
+            "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh\n";
+        assert!(codex.contains(installer), "{codex}");
+        assert!(update_script(HarnessId::Codex, InstallKind::Unknown).contains(installer));
     }
 
     #[test]
     fn update_scripts_select_the_right_updater_per_kind() {
-        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+        for id in HarnessId::ALL {
             for kind in [InstallKind::Native, InstallKind::Npm, InstallKind::Unknown] {
                 let script = update_script(id, kind);
                 // `-e` makes a failed updater exit before the sentinel.
@@ -476,6 +507,13 @@ mod tests {
         assert!(dsh.contains("DEEPSEEK_BASE_URL=https://api.deepseek.com"));
         assert!(dsh.contains("exec /root/.local/bin/dsh"));
         assert!(login_url_prefixes(HarnessId::Deepseek).is_empty());
+        let codex = login_script(HarnessId::Codex);
+        assert!(codex.contains("unset OPENAI_API_KEY"), "{codex}");
+        assert!(codex.contains("[ ! -x /root/.local/bin/codex ]"), "{codex}");
+        assert!(
+            codex.ends_with("exec /root/.local/bin/codex login\n"),
+            "{codex}"
+        );
         assert!(version_script("dsh").contains("\"/root/.local/bin/dsh\" --version"));
     }
 }

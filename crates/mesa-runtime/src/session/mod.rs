@@ -199,7 +199,7 @@ pub struct Session {
     /// Parsed latest release, kept only in the actor (never on the wire).
     latest_release: Option<ReleaseInfo>,
     /// Non-secret status of all hosted CLI harnesses.
-    harnesses: [HarnessInfo; 3],
+    harnesses: [HarnessInfo; HarnessId::ALL.len()],
     /// Harnesses whose last headless turn reported an auth error. In-memory
     /// only; cleared on a successful probe, verified turn or completed login.
     harness_auth_failed: HashSet<HarnessId>,
@@ -1290,6 +1290,6 @@ impl Session {
         // probe lets the built-in server auto-enable without a manual check.
         self.check_shizuku();
         self.refresh_all_harnesses();
-        self.spawn_agy_models_if_needed();
+        self.spawn_missing_models();
     }
 }

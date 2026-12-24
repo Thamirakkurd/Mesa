@@ -106,7 +106,7 @@ fn bash_command_allowed(prompt: &PermissionPrompt, prefix: &str) -> bool {
 ///   command a chain/redirect/substitution and yields `None`; `` ` `` and `$(`
 ///   are also fatal inside double quotes because the shell still expands them.
 /// - An unterminated quote or a trailing backslash yields `None`.
-fn simple_words(command: &str) -> Option<Vec<String>> {
+pub(super) fn simple_words(command: &str) -> Option<Vec<String>> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
         Normal,
@@ -182,6 +182,87 @@ fn simple_words(command: &str) -> Option<Vec<String>> {
     (!words.is_empty()).then_some(words)
 }
 
+/// Whether a command only looks at things: simple commands of a short list, one after the other,
+/// that write nowhere and start no other program.
+pub(super) fn only_reads(command: &str) -> bool {
+    commands_of(command).is_some_and(|parts| {
+        parts.iter().all(|part| {
+            let words = simple_words(part).unwrap_or_default();
+            let split = words.split_first();
+            split.is_some_and(|(program, args)| reads(program, args))
+        })
+    })
+}
+
+fn reads(program: &str, args: &[String]) -> bool {
+    let none = |bad: &[&str]| {
+        let mut flags = args.iter();
+        flags.all(|arg| !bad.iter().any(|bad| arg.starts_with(bad)))
+    };
+    match program {
+        "cat" | "head" | "tail" | "ls" | "pwd" | "wc" | "nl" | "grep" | "egrep" | "fgrep"
+        | "stat" | "du" | "df" | "which" | "echo" | "basename" | "dirname" | "realpath"
+        | "readlink" | "cd" | "true" => true,
+        "file" => none(&["-C", "--compile"]),
+        "rg" => none(&["--pre", "--hostname-bin"]),
+        "find" => none(&["-exec", "-ok", "-delete", "-fprint", "-fls"]),
+        // `sed -n 10,20p file`: other scripts can write files and run commands.
+        "sed" => match args {
+            [flag, script, files @ ..] => {
+                let lines = script.strip_suffix('p').unwrap_or_default();
+                let is_range = !lines.is_empty()
+                    && lines
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, ',' | '$'));
+                flag == "-n" && is_range && files.iter().all(|file| !file.starts_with('-'))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Cut a line at `&&`, `||`, `;`, `|` and its ends, outside of quotes. `None`: the shell would
+/// make other words of it than the ones that stand there (`{-a,-b}`, `${a@P}`, `$'-a'`).
+fn commands_of(line: &str) -> Option<Vec<String>> {
+    let mut parts = vec![String::new()];
+    let mut quote = None;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let part = parts.last_mut().expect("there is always one");
+        let next = chars.peek().copied();
+        match (quote, ch) {
+            (None, '{') => return None,
+            (None, '$') if matches!(next, Some('{' | '\'' | '"')) => return None,
+            (Some('"'), '$') if next == Some('{') => return None,
+            (None, '\\') | (Some('"'), '\\') => {
+                part.push(ch);
+                part.extend(chars.next());
+            }
+            (None, '\'' | '"') => {
+                quote = Some(ch);
+                part.push(ch);
+            }
+            (Some(open), _) if ch == open => {
+                quote = None;
+                part.push(ch);
+            }
+            (None, ';' | '\n') => parts.push(String::new()),
+            (None, '|') => {
+                let _ = chars.next_if_eq(&'|');
+                parts.push(String::new());
+            }
+            (None, '&') if chars.next_if_eq(&'&').is_some() => parts.push(String::new()),
+            _ => part.push(ch),
+        }
+    }
+    // The end of a line may stand behind its last command.
+    if parts.len() > 1 && parts.last().is_some_and(|part| part.trim().is_empty()) {
+        parts.pop();
+    }
+    Some(parts)
+}
+
 /// Whether `prefix` plus `args` hides a second command behind a flag.
 ///
 /// `git -c core.pager=sh` (and `git --config-env`) inject configuration that
@@ -253,7 +334,7 @@ fn safe_bash_prefix(token: &str) -> bool {
 mod tests {
     use mesa_proto::{PermissionPrompt, PermissionQuestion};
 
-    use super::{bash_command_allowed, session_rule, SessionAllowlist, SessionRule};
+    use super::{bash_command_allowed, only_reads, session_rule, SessionAllowlist, SessionRule};
 
     fn prompt(tool: &str, command: &str) -> PermissionPrompt {
         PermissionPrompt {
@@ -449,6 +530,42 @@ mod tests {
             session_rule(&prompt("Bash", "git add .")),
             Some(SessionRule::BashPrefix("git".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_command_that_only_reads_is_told_from_the_rest() {
+        for command in [
+            "ls -la",
+            "cd src && rg -n 'fn main' | head -20",
+            "sed -n '10,20p' a.rs; sed -n 5p b.rs",
+            "find . -name '*.rs' -not -path './target/*'",
+            "grep -rn \"a && b|c$\" src || true",
+            "cat a.txt;",
+        ] {
+            assert!(only_reads(command), "{command}");
+        }
+        for command in [
+            "",
+            "cat a > b",
+            "cat a & rm b",
+            "ls $(rm b)",
+            "ls && rm b",
+            "find . -delete",
+            "find . -name x -exec rm {} +",
+            "find . -{delete,true}",
+            "find . $'-delete'",
+            "echo ${a:='$(rm b)'} ${a@P}",
+            "echo \"${a@P}\"",
+            "rg --pre ./run x",
+            "sed -i s/a/b/ c",
+            "sed -n '1w out' a",
+            "sed -n 5p -i a",
+            "A=1 cat a",
+            "git log",
+            "bash run.sh",
+        ] {
+            assert!(!only_reads(command), "{command}");
+        }
     }
 
     #[test]

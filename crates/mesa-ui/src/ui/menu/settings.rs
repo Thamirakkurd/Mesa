@@ -249,7 +249,7 @@ fn ProvidersPage(app: Signal<AppModel>) -> Element {
         p { class: "kit-note", "Mesa stores keys in AndroidKeyStore." }
         FieldLabel { text: "Command line · Ubuntu".to_owned() }
         Group {
-            for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+            for id in HarnessId::ALL {
                 Row {
                     key: "{id.as_str()}",
                     label: id.name().to_owned(),

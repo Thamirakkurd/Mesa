@@ -268,8 +268,8 @@ impl Session {
         prompt: &str,
         run_id: &str,
     ) -> Result<(), String> {
-        if !self.harnesses[harness_index(harness)].accepts_turns() {
-            return Err(format!("{} is not ready", harness_label(harness)));
+        if !self.harnesses[harness.index()].accepts_turns() {
+            return Err(format!("{} is not ready", harness.cli_name()));
         }
         let Some(launcher) = self.shared.launcher() else {
             return Err("Shell launcher unavailable".to_owned());
@@ -290,11 +290,7 @@ impl Session {
             None
         };
         let handle = self.tag_table_gen(message_id, session_id, harness.as_str(), model_id, run_id);
-        let table_tx = if harness == HarnessId::Claude {
-            Some(self.permission_tx())
-        } else {
-            None
-        };
+        let table_tx = harness.asks().then(|| self.permission_tx());
         let table_model = selected_harness_model(model_id, "");
         let effort = self.session_harness_effort(harness, session_id).await;
         let run = HarnessRun {
@@ -1101,20 +1097,4 @@ enum TableAction {
     Round2,
     /// Answers are ready: run the Chair with this Round 1 snapshot.
     Chair(Vec<SeatAnswer>),
-}
-
-fn harness_index(id: HarnessId) -> usize {
-    match id {
-        HarnessId::Agy => 0,
-        HarnessId::Claude => 1,
-        HarnessId::Deepseek => 2,
-    }
-}
-
-fn harness_label(id: HarnessId) -> &'static str {
-    match id {
-        HarnessId::Agy => "Antigravity CLI",
-        HarnessId::Claude => "Claude Code",
-        HarnessId::Deepseek => "DeepSeek CLI (dsh)",
-    }
 }
