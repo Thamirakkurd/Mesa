@@ -14,8 +14,9 @@ class H(http.server.BaseHTTPRequestHandler):
         system = " ".join(text(x["content"]) for x in m if x["role"] == "system"); user = text(m[-1]["content"])
         asked[user] = asked.get(user, 0) + 1; slow = b.get("model") == "slow-1" and asked[user] % 2 == 1 and "You play the game" not in system
         if "You play the game" in system:
-            found = re.findall(r"#(\d+) (.*?) @ (\d+) (\d+)", user); good = [n for n, l, *_ in found if re.search(r"right|play|start|new|continue|ok|enter", l, re.I)]
-            out = f'say "round {len(asked)}"\n' + (f"tap #{good[0]}\n" if good else f"tap {[500, 300, 700][len(asked) % 3]} {[520, 700, 860, 610][len(asked) % 4]}\n")
+            found = re.findall(r"#(\d+) (.*?) @ (\d+) (\d+)", user); RIGHT = ("New Zealand", "Blue", "Choir", "59", "Cat"); first = asked.setdefault("game", 0); asked["game"] += 1
+            good = [n for n, l, *_ in found if any(re.search(rf"(^|\W){r}($|\W)", l) for r in RIGHT)] or [n for n, l, *_ in found if re.search(r"(^|\W)(play|start|new|continue|ok|enter)($|\W)", l, re.I)]
+            out = "uncover" if first == 0 else f"tap #{good[0]}\n" if good else "wait 500\n"
         elif "You translate the words" in system: out = "0|English\n" + "\n".join(f"{l.split('|')[0]}|ئەمە وەرگێڕانە" for l in user.splitlines())
         elif "You help somebody with a text" in system: out = "ئەمە وەرگێڕانی کوردییە بۆ ئەو وشانەی کە هەڵبژێردراون."
         else: out = 'done "ok"'
