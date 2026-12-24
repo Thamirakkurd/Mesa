@@ -10,6 +10,7 @@ use super::*;
 /// A run in `mode`, whose thread and first turn have begun.
 fn working(mode: &str) -> CodexParser {
     let mut parser = begun(mode, None);
+    assert_eq!(parser.replies().len(), 2);
     let line = r#"{"id":2,"result":{"thread":{"id":"t1"}}}"#;
     let begins = [
         HarnessEvent::SessionId("t1".to_owned()),
