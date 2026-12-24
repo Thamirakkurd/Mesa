@@ -12,7 +12,7 @@ jobs:
       matrix:
         include:
           - {project: lnreader, layer: proot, from: LNReader/lnreader}
-          - {project: localsend, layer: proot, from: localsend/localsend}
+          - {project: cpp, layer: proot}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     steps:
