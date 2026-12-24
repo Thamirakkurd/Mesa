@@ -94,10 +94,12 @@ impl Desk {
             CHECK_LASTS_DAYS
         };
         let lasts = u64::from(new.lasts_days.unwrap_or(default).clamp(1, 366)) * DAY;
+        // Seven days of "every morning" are seven mornings, not eight.
+        let first_day = (u64::from(every) * MINUTE).min(DAY);
         let trigger = Trigger {
             next_ms,
             every_min: every,
-            ends_ms: next_ms + lasts,
+            ends_ms: next_ms + lasts - first_day,
             check,
             until: words(new.until),
         };
@@ -385,7 +387,7 @@ mod tests {
             desk.woke(&daily.id, next);
             days += 1;
         }
-        assert_eq!(days, 8);
+        assert_eq!(days, 7);
     }
 
     #[test]

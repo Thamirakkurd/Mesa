@@ -2034,10 +2034,13 @@ fn a_model_starts_a_task_and_wakes_up_with_its_answer() {
         "the model wakes up: {:?}",
         own_tasks(&harness)
     );
+    assert!(
+        wait_for(|| own_tasks(&harness).used_today == 2, WAIT),
+        "the task and waking up count"
+    );
     let all = own_tasks(&harness);
     let row = &all.rows[0];
     assert_eq!(row.state, OwnTaskState::Done);
-    assert_eq!(all.used_today, 2, "the task and waking up");
     let words = &woken(&harness)[0];
     assert_eq!(words.session_id, row.session_id);
     assert!(
