@@ -284,11 +284,8 @@ impl Run {
         let padding = Self::padding(view);
         let gravity = number(view, "gravity").map(|n| n as i64);
         if self.draws_itself(on) {
-            let w = dp(self.size_of(view, true));
-            let h = dp(self.size_of(view, false));
-            let lines = self.painted_view(on, w, h)?;
             if matches!(kind, "View" | "Outside") {
-                return Ok(Ui::new(Kind::Lines(lines, (w, h), "fill", None), mods, Vec::new()));
+                return Ok(Ui::new(Kind::Canvas(on.clone()), mods, Vec::new()));
             }
         }
         if kind == "ScrollView" {

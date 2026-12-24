@@ -41,6 +41,8 @@ pub struct Views {
     pub backs: Vec<Val>,
     /// The screen is made of views.
     pub is_on: bool,
+    /// How wide and high the view is that paints itself now, in pixels.
+    pub painted: Option<(f64, f64)>,
     /// Some view was made.
     pub is_used: bool,
 }

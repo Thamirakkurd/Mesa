@@ -149,6 +149,9 @@ impl Run {
 
     /// About how wide or high a view is, in pixels.
     pub(super) fn size_of(&self, view: &Val, is_wide: bool) -> f64 {
+        if let Some((w, h)) = self.views.painted {
+            return if is_wide { w } else { h };
+        }
         let screen = self.ui.screen;
         let whole = if is_wide { screen.0 } else { screen.1 } * DENSITY;
         let name = if is_wide { "width" } else { "height" };
@@ -656,17 +659,16 @@ impl Run {
     }
 
     /// The parts of `LayoutParams`, whose sides have two names each.
-    pub(crate) fn params_member(&self, on: &Val, name: &str) -> Val {
+    pub(crate) fn params_member(&self, on: &Val, name: &str) -> Option<Val> {
         let zero = || Some(Val::Int(0));
-        let known = match name {
+        match name {
             "leftMargin" | "marginStart" => on.part("marginStart").or_else(zero),
             "rightMargin" | "marginEnd" => on.part("marginEnd").or_else(zero),
             "topMargin" | "bottomMargin" => on.part(name).or_else(zero),
             "weight" => on.part(name).or(Some(Val::Float(0.0))),
             "gravity" => on.part(name).or(Some(Val::Int(-1))),
             _ => on.part(name),
-        };
-        known.unwrap_or(Val::Null)
+        }
     }
 
     pub(crate) fn params_set(&self, on: &Val, name: &str, value: Val) {

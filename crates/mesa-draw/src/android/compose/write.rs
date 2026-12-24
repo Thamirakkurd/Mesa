@@ -262,6 +262,10 @@ impl Run {
                 let lines = self.lines_of(work, inner);
                 out.push_str(&lines);
             }
+            let shares = match &ui.kind {
+                Kind::Line(line) => inner.shares(line, &ui.children),
+                _ => None,
+            };
             for child in &ui.children {
                 if let Kind::Pager { .. } = ui.kind {
                     out.push_str("<div class=\"u b page\">");
@@ -270,7 +274,8 @@ impl Run {
                     }
                     out.push_str("</div>");
                 } else {
-                    self.write(out, child, inside, inner);
+                    let room = shares.map_or(inner, |shares| inner.shared(shares, child));
+                    self.write(out, child, inside, room);
                 }
             }
         } else {

@@ -149,13 +149,14 @@ impl Run {
         }
         if let Val::Thing(thing) = on {
             return Ok(match &*thing.kind {
-                "LayoutParams" => Some(self.params_member(on, name)),
+                "LayoutParams" => self.params_member(on, name),
                 "Binding" => self.binding_member(on, name),
                 "Rect" => canvas::rect_member(on, name),
-                "Insets" => Some(match name {
-                    "isConsumed" => Val::Bool(false),
-                    _ => Val::Int(0),
-                }),
+                "Insets" => match name {
+                    "isConsumed" => Some(Val::Bool(false)),
+                    _ if name.starts_with("systemWindow") || name.starts_with("stable") => Some(Val::Int(0)),
+                    _ => None,
+                },
                 "Window" => match name {
                     "decorView" => self.ui.root.clone(),
                     _ => None,

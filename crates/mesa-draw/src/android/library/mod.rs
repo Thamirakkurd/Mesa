@@ -198,9 +198,9 @@ impl Run {
         scope: &Rc<Scope>,
     ) -> Ran {
         let is_package = !path.is_empty()
-            && !name.starts_with(char::is_uppercase)
             && path.split('.').all(|word| word.starts_with(char::is_lowercase));
-        // `com.app.util.combine(…)`, and `kotlinx.coroutines.flow.combine(…)`
+        // `com.app.util.combine(…)`, and `kotlinx.coroutines.flow.combine(…)`, and
+        // `android.widget.ScrollView(…)`
         if is_package {
             return if self.program.has_package(path) {
                 self.call_outer(name, args, scope)

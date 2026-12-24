@@ -370,6 +370,9 @@ impl Run {
 
     /// The lines of an `svg` that the app paints in a place of this size.
     pub(super) fn painted(&mut self, work: &Val, w: f64, h: f64) -> String {
+        if super::super::views::view_of(work).is_some() {
+            return self.painted_view(work, w, h).unwrap_or_default();
+        }
         let scope = draw_scope(w * DENSITY, h * DENSITY);
         let before = std::mem::take(&mut self.ui.canvas);
         let ran = if work.is_thing("Pair") {

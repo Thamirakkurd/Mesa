@@ -150,6 +150,34 @@ pub struct Room {
 
 impl Room {
     /// What is left of it inside of something with these modifiers.
+    /// What one share of the free room in a line is, if parts of it share the room.
+    pub fn shares(&self, line: &Line, children: &[Ui]) -> Option<(bool, f64)> {
+        let whole = if line.down { self.h } else { self.w }?;
+        let mut taken = line.gap * children.len().saturating_sub(1) as f64;
+        let mut shares = 0.0;
+        for one in children.iter().flat_map(|child| &child.mods) {
+            match one {
+                Mod::Weight(share, true) => shares += share,
+                Mod::Width(w, _) if !line.down => taken += w,
+                Mod::Height(h, _) if line.down => taken += h,
+                _ => {}
+            }
+        }
+        (shares > 0.0).then(|| (line.down, (whole - taken).max(0.0) / shares))
+    }
+
+    /// The room of one part of a line in which parts share the room.
+    pub fn shared(mut self, (down, one): (bool, f64), child: &Ui) -> Self {
+        let share = child.mods.iter().find_map(|what| match what {
+            Mod::Weight(share, true) => Some(share * one),
+            _ => None,
+        });
+        if share.is_some() {
+            *(if down { &mut self.h } else { &mut self.w }) = share;
+        }
+        self
+    }
+
     pub fn within(mut self, mods: &[Mod]) -> Self {
         for one in mods {
             match one {

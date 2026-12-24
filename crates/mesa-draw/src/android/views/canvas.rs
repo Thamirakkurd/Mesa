@@ -14,7 +14,8 @@ use crate::run::node::escape;
 
 impl Run {
     /// The lines that a view paints, `w` wide and `h` high.
-    pub(super) fn painted_view(&mut self, view: &Val, w: f64, h: f64) -> Result<String, Leave> {
+    pub(crate) fn painted_view(&mut self, view: &Val, w: f64, h: f64) -> Result<String, Leave> {
+        self.views.painted = Some((w * DENSITY, h * DENSITY));
         let before = std::mem::take(&mut self.ui.canvas);
         let fields = vec![
             ("width", Val::Int((w * DENSITY) as i64)),
@@ -23,11 +24,16 @@ impl Run {
             ("open", Val::list(vec![Val::Int(0)])),
         ];
         let canvas = Val::thing("Canvas", fields);
-        let ran = self.method(view, "onDraw", Args::of(vec![canvas.clone()]), &Scope::new(0, None));
+        let scope = Scope::new(0, None);
+        // Many views make their paths when they learn how large they are.
+        let sizes = [w * DENSITY, h * DENSITY, 0.0, 0.0].map(|n| Val::Int(n as i64));
+        let told = self.method(view, "onSizeChanged", Args::of(sizes.to_vec()), &scope);
+        let ran = told.and_then(|_| self.method(view, "onDraw", Args::of(vec![canvas.clone()]), &scope));
+        self.views.painted = None;
         while self.restore(&canvas) {}
         let lines = std::mem::replace(&mut self.ui.canvas, before);
         ran?;
-        Ok(format!("<g transform=\"scale({})\">{}</g>", short(1.0 / DENSITY), lines.concat()))
+        Ok(lines.concat())
     }
 
     /// Close the groups since the last `save()`. `false`: that was the last one.
@@ -52,7 +58,7 @@ impl Run {
     }
 
     /// How a `Paint` looks: filled or as a line, in which color.
-    fn paint_look(&mut self, paint: &Val) -> String {
+    fn paint_look(&mut self, paint: &Val, is_line: bool) -> String {
         let color = paint.part("color").and_then(|color| color_in(self, &color));
         let mut css = color.map_or_else(|| "#000".to_owned(), |color| {
             let alpha = number(paint, "alpha").map_or(1.0, |alpha| alpha / 255.0);
@@ -71,6 +77,7 @@ impl Run {
         let (cap, join) = (round("strokeCap"), round("strokeJoin").replace("butt", "miter"));
         let line = format!("stroke=\"{css}\" stroke-width=\"{wide}\" stroke-linecap=\"{cap}\" stroke-linejoin=\"{join}\"");
         match paint.part("style").as_ref().map(Val::word) {
+            _ if is_line => line,
             Some("STROKE") => format!("fill=\"none\" {line}"),
             Some("FILL_AND_STROKE") => format!("fill=\"{css}\" {line}"),
             _ => format!("fill=\"{css}\""),
@@ -81,7 +88,7 @@ impl Run {
         let n = |at: usize| args.at(at).float().unwrap_or(0.0);
         let paint = args.values().into_iter().rev().find(|one| one.is_thing("Paint"));
         let look = match &paint {
-            Some(paint) if name.starts_with("draw") => self.paint_look(paint),
+            Some(paint) if name.starts_with("draw") => self.paint_look(paint, name == "drawLine"),
             _ => String::new(),
         };
         let first = args.first();
@@ -134,9 +141,6 @@ impl Run {
                 }
             }
             "drawLine" => {
-                let look = look.replace("fill=\"", "stroke=\"");
-                let wide = paint.as_ref().and_then(|paint| number(paint, "strokeWidth")).unwrap_or(1.0);
-                let look = if look.contains("stroke-width") { look } else { format!("{look} stroke-width=\"{}\"", short(wide.max(1.0))) };
                 let _ = write!(
                     line,
                     "<path d=\"M{} {}L{} {}\" {look}/>",
