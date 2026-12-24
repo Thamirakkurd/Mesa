@@ -197,7 +197,8 @@ impl Desk {
     /// Triggers whose time has come.
     pub fn due(&self, now: u64) -> Vec<OwnTask> {
         let is_due = |row: &&OwnTask| {
-            row.state == OwnTaskState::Waiting
+            self.all.allowed
+                && row.state == OwnTaskState::Waiting
                 && matches!(&row.kind, OwnTaskKind::Trigger(trigger) if trigger.next_ms <= now)
         };
         self.all.rows.iter().filter(is_due).cloned().collect()
@@ -209,7 +210,7 @@ impl Desk {
             .all
             .rows
             .iter()
-            .filter(|row| row.state == OwnTaskState::Waiting);
+            .filter(|row| self.all.allowed && row.state == OwnTaskState::Waiting);
         let times = waiting.filter_map(|row| match &row.kind {
             OwnTaskKind::Trigger(trigger) => Some(trigger.next_ms),
             OwnTaskKind::Task(_) => None,
@@ -282,7 +283,8 @@ impl Desk {
             .filter(|row| row.state == OwnTaskState::Running)
             .count();
         let mut waiting = tasks().filter(|row| row.state == OwnTaskState::Waiting);
-        waiting.next().filter(|_| running < AT_ONCE).cloned()
+        let may_begin = self.all.allowed && running < AT_ONCE;
+        waiting.next().filter(|_| may_begin).cloned()
     }
 
     /// Stop one. A trigger goes, a task stays in the list.
@@ -377,6 +379,11 @@ mod tests {
         let daily = desk.set_trigger(daily, &place(), now).expect("set");
         assert_eq!(desk.next_ms(), Some(now + 20 * MINUTE));
         assert!(desk.due(now).is_empty());
+        // Switched off by the user: all of it waits, and the phone may sleep.
+        desk.all.allowed = false;
+        assert!(desk.due(now + 21 * MINUTE).is_empty());
+        assert_eq!(desk.next_ms(), None);
+        desk.all.allowed = true;
         assert_eq!(desk.due(now + 21 * MINUTE).len(), 1);
         desk.woke(&once.id, now + 21 * MINUTE);
         assert!(desk.get(&once.id).is_none());

@@ -102,6 +102,16 @@ fn state(row: &OwnTask, run: &OwnRun, now: u64) -> String {
     }
 }
 
+/// How it stands, in a few words. `is_on`: the user lets models do this.
+fn how_it_is(row: &OwnTask, now: u64, is_on: bool) -> String {
+    match (&row.kind, &row.state) {
+        (_, OwnTaskState::Waiting) if !is_on => "switched off".to_owned(),
+        (OwnTaskKind::Trigger(trigger), OwnTaskState::Waiting) => when(trigger, now),
+        (OwnTaskKind::Trigger(_), _) => "today's limit is reached".to_owned(),
+        (OwnTaskKind::Task(run), _) => state(row, run, now),
+    }
+}
+
 /// The time, each second while something is running.
 fn use_now(is_running: bool) -> u64 {
     let mut now = use_signal(|| Date::now() as u64);
@@ -193,14 +203,9 @@ pub fn OwnCards(app: Signal<AppModel>, message_id: String) -> Element {
 fn OwnCard(app: Signal<AppModel>, row: OwnTask) -> Element {
     let nav = use_context::<Nav>();
     let now = use_now(row.state == OwnTaskState::Running);
-    let words = match &row.kind {
-        OwnTaskKind::Trigger(_) if row.state == OwnTaskState::Held => {
-            "today's limit is reached".to_owned()
-        }
-        OwnTaskKind::Trigger(trigger) => when(trigger, now),
-        OwnTaskKind::Task(run) => format!("Task · {}", state(&row, run, now)),
-    };
     let is_task = matches!(row.kind, OwnTaskKind::Task(_));
+    let words = how_it_is(&row, now, app.read().own_tasks.allowed);
+    let kind = if is_task { "Task · " } else { "" };
     let to_open = row.clone();
     rsx! {
         div {
@@ -209,7 +214,7 @@ fn OwnCard(app: Signal<AppModel>, row: OwnTask) -> Element {
             span { class: "own-icon", Icon { name: icon(&row), size: 18 } }
             div { class: "own-words",
                 strong { "{row.name}" }
-                small { "{words}" }
+                small { "{kind}{words}" }
             }
             RowButtons { row }
         }
@@ -257,6 +262,7 @@ pub fn summary(app: &AppModel) -> Option<String> {
     let waiting = count(|state| matches!(state, OwnTaskState::Waiting | OwnTaskState::Held));
     match (running, waiting) {
         (0, 0) => None,
+        (0, _) if !app.own_tasks.allowed => Some("Switched off".to_owned()),
         (0, _) => Some(format!("{waiting} waiting")),
         (_, 0) => Some(format!("{running} running")),
         _ => Some(format!("{running} running · {waiting} waiting")),
@@ -301,7 +307,11 @@ pub fn OwnTasksPage(app: Signal<AppModel>) -> Element {
             Group {
                 SwitchRow {
                     label: "Models may do this".to_owned(),
-                    sub: "They decide by themselves if it helps".to_owned(),
+                    sub: match allowed {
+                        true => "They decide by themselves if it helps",
+                        false => "Off: nothing wakes up or begins",
+                    }
+                        .to_owned(),
                     on: allowed,
                     on_toggle: move |()| ask(OwnTasksOp::Allow(!allowed)),
                 }
@@ -331,14 +341,11 @@ fn PageRow(app: Signal<AppModel>, row: OwnTask, now: u64) -> Element {
         let chat = model.sessions.iter().find(|one| one.id == row.session_id);
         chat.map(|chat| chat.title.clone())
     };
-    let mut words = match &row.kind {
-        OwnTaskKind::Trigger(trigger) => {
-            let mut words = vec![capital(&when(trigger, now))];
-            words.extend(ends(trigger, now));
-            words
-        }
-        OwnTaskKind::Task(run) => vec![capital(&state(&row, run, now))],
-    };
+    let is_on = app.read().own_tasks.allowed;
+    let mut words = vec![capital(&how_it_is(&row, now, is_on))];
+    if let OwnTaskKind::Trigger(trigger) = &row.kind {
+        words.extend(ends(trigger, now).filter(|_| is_on));
+    }
     words.extend(chat);
     let words = words.join(" · ");
     let to_open = row.clone();

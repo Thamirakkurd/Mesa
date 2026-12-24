@@ -263,6 +263,7 @@ impl Session {
             OwnTasksOp::Allow(allowed) => {
                 desk.all.allowed = allowed;
                 self.own_tasks_changed().await;
+                self.go_on_with_own_tasks();
                 // The CLIs learn about the tools from their settings.
                 self.sync_mcp_configs().await;
                 return;
@@ -464,6 +465,9 @@ impl Session {
         let OwnTaskKind::Task(run) = &row.kind else {
             return;
         };
+        if !self.own_tasks.desk.all.allowed {
+            return;
+        }
         if !self.own_tasks.desk.count_one(now_ms()) {
             let title = format!("{} is over", row.name);
             let text =
@@ -519,8 +523,8 @@ impl Session {
         let Some(row) = self.own_tasks.desk.get(&id).cloned() else {
             return;
         };
-        // It was stopped or held back in the meantime.
-        if row.state != OwnTaskState::Waiting {
+        // It was held back or switched off in the meantime.
+        if row.state != OwnTaskState::Waiting || !self.own_tasks.desk.all.allowed {
             return;
         }
         let now = now_ms();
