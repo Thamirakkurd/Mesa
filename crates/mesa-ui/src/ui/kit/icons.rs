@@ -49,6 +49,9 @@ pub enum IconName {
     Phone,
     /// A phone that gets an app.
     TryApp,
+    Alarm,
+    /// Work beside the chat.
+    Task,
     Layers,
     Table,
     Sparkle,
@@ -117,6 +120,9 @@ const SETTINGS: &str = r#"<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15
 const MARK: &str = r#"<path class="mk-a" d="M3 21V3h4.5l4.5 8.2v8.2L7.5 11.2V21z"/><path class="mk-c" d="M12 11.2L16.5 3H21v18h-4.5V11.2L12 19.4z"/>"#;
 const PHONE: &str = r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/>"#;
 const TRY_APP: &str = r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M12 7.5v6M9.6 11.2l2.4 2.4 2.4-2.4M10.5 17h3"/>"#;
+const ALARM: &str =
+    r#"<circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.5M5 4.5l-2 2M19 4.5l2 2"/>"#;
+const TASK: &str = r#"<rect x="4" y="4" width="13" height="13" rx="3"/><path d="M20.5 8.5v8a4 4 0 0 1-4 4h-8M7.5 10.7l2.2 2.2 3.8-4.2"/>"#;
 const LAYERS: &str =
     r#"<path d="M12 4l8 4.5-8 4.5-8-4.5z"/><path d="M4 12.5l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5"/>"#;
 const TABLE: &str =
@@ -162,6 +168,8 @@ impl IconName {
             IconName::Mark => MARK,
             IconName::Phone => PHONE,
             IconName::TryApp => TRY_APP,
+            IconName::Alarm => ALARM,
+            IconName::Task => TASK,
             IconName::Layers => LAYERS,
             IconName::Table => TABLE,
             IconName::Sparkle => SPARKLE,
@@ -182,7 +190,7 @@ impl IconName {
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 45] = [
+    const ALL: [IconName; 47] = [
         IconName::Link,
         IconName::Layout,
         IconName::Undo,
@@ -220,6 +228,8 @@ impl IconName {
         IconName::Mark,
         IconName::Phone,
         IconName::TryApp,
+        IconName::Alarm,
+        IconName::Task,
         IconName::Layers,
         IconName::Table,
         IconName::Sparkle,

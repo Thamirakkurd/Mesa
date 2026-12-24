@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use mesa_proto::{McpEnvEntry, McpServerConfig, McpTransport, ProjectSummary};
 use serde_json::{json, Value};
 
-use super::{collect_secrets, sync_all, CLAUDE_PILOT_READONLY_TOOLS};
+use super::{claude_pilot_rules, collect_secrets, sync_all};
 
 fn secret_entry(key: &str, slot: &str) -> McpEnvEntry {
     McpEnvEntry {
@@ -425,7 +425,14 @@ fn allow_rule_is_added_once_and_existing_rules_survive() {
         .any(|rule| rule == "mcp__mesa-pilot__ui_snapshot"));
     assert!(!allow.iter().any(|rule| rule == "mcp__mesa-pilot"));
     assert!(!allow.iter().any(|rule| rule == "mcp__mesa-pilot__tap"));
-    assert_eq!(allow.len(), 2 + CLAUDE_PILOT_READONLY_TOOLS.len());
+    // A trigger can run a command, so Claude asks for that one.
+    assert!(allow
+        .iter()
+        .any(|rule| rule == "mcp__mesa-tasks__start_task"));
+    assert!(!allow
+        .iter()
+        .any(|rule| rule == "mcp__mesa-tasks__set_trigger"));
+    assert_eq!(allow.len(), 2 + claude_pilot_rules().len());
 }
 
 #[test]
@@ -435,10 +442,7 @@ fn allow_rule_creates_missing_claude_settings() {
     sync_all(&rootfs, &workspace, None, &[], &HashMap::new()).expect("sync");
     let settings = read(&rootfs.join("root/.claude/settings.json"));
     let allow = settings["permissions"]["allow"].as_array().expect("allow");
-    let expected: Vec<String> = CLAUDE_PILOT_READONLY_TOOLS
-        .iter()
-        .map(|tool| format!("mcp__mesa-pilot__{tool}"))
-        .collect();
+    let expected = claude_pilot_rules();
     assert_eq!(
         allow,
         &expected.iter().map(|rule| json!(rule)).collect::<Vec<_>>()

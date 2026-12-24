@@ -41,11 +41,16 @@ const CLAUDE_PILOT_READONLY_TOOLS: &[&str] = &[
     "watch_logs",
 ];
 
+/// Those for triggers and tasks. A trigger can run a command, so Claude asks for it as for
+/// any other command.
+const CLAUDE_TASK_TOOLS: [&str; 3] = ["start_task", "list_tasks", "stop_task"];
+
 fn claude_pilot_rules() -> Vec<String> {
-    CLAUDE_PILOT_READONLY_TOOLS
-        .iter()
-        .map(|tool| format!("mcp__mesa-pilot__{tool}"))
-        .collect()
+    let pilot = CLAUDE_PILOT_READONLY_TOOLS.iter();
+    let pilot = pilot.map(|tool| format!("mcp__mesa-pilot__{tool}"));
+    let tasks = CLAUDE_TASK_TOOLS.iter();
+    let tasks = tasks.map(|tool| format!("mcp__{}__{tool}", crate::own_tasks::mcp::SERVER));
+    pilot.chain(tasks).collect()
 }
 
 /// DeepSeek `dsh` settings, relative to the Ubuntu rootfs. YAML is a JSON

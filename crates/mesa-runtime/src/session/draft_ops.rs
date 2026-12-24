@@ -73,9 +73,17 @@ impl Session {
         }
     }
 
+    /// Whether the user talks in this chat while looking at Draft UI.
+    pub(super) async fn is_in_draft(&self, session_id: &str) -> bool {
+        self.draft.is_some() && self.is_open_chat(session_id).await
+    }
+
     /// What goes with a question in Draft UI. `None`: it is closed.
-    pub(super) async fn draft_note(&self) -> Option<&'static str> {
+    pub(super) async fn draft_note(&self, session_id: &str) -> Option<&'static str> {
         let draft = self.draft.as_ref()?;
+        if !self.is_open_chat(session_id).await {
+            return None;
+        }
         let active = self.active_project_id().await;
         (active.as_deref() == Some(draft.project_id.as_str())).then_some(DRAFT_NOTE)
     }

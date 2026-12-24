@@ -20,11 +20,15 @@ impl Session {
     }
 
     /// Begin to capture the exact working tree before a turn starts editing files.
-    pub(super) async fn begin_checkpoint(&self, message_id: &str) -> Option<BeforeTurn> {
+    pub(super) async fn begin_checkpoint(
+        &self,
+        message_id: &str,
+        session_id: &str,
+    ) -> Option<BeforeTurn> {
         let ctx = self.git_context()?;
-        let project_id = self.active_project_id().await?;
-        let dir = self.active_project_dir().await?;
-        let project_dir = ctx.workspace().join(dir);
+        let project = self.project_of_chat(session_id).await?;
+        let project_id = project.id;
+        let project_dir = ctx.workspace().join(project.root_path);
         if !project_dir.join(".git").exists() {
             return None;
         }

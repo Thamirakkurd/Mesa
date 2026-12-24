@@ -92,6 +92,10 @@ impl Session {
             action if action.starts_with("share\t") => {
                 self.on_shared(&action["share\t".len()..]).await;
             }
+            action if action.starts_with("open_chat\t") => {
+                self.on_notification_tapped(&action["open_chat\t".len()..])
+                    .await;
+            }
             action if action.starts_with("lens\t") => {
                 self.on_lens_action(&action["lens\t".len()..]).await;
             }

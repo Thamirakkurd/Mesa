@@ -12,12 +12,13 @@ use crate::conversation::{
     BackupFile, BuildStep, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftPhone, DraftView,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
     HarnessLog, HarnessOp, LocalLlmStatus, LocalTuning, MadePiece, McpServerConfig, McpTestResult,
-    MessagePage, MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary,
-    ProviderInfo, QueuedItemSummary, QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport,
-    RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles,
-    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
-    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
-    TestApp, TestAppOp, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
+    MessagePage, MessageUsage, Notice, OwnTasks, OwnTasksOp, PermissionDecision, PermissionPrompt,
+    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, RecentMediaItem,
+    ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary,
+    SectionedSettings, SentFiles, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary,
+    StorageReport, StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta,
+    TableStart, TableSynthesis, TestApp, TestAppOp, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
+    UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -760,6 +761,8 @@ pub enum ClientBody {
     BackDraft,
     /// The app of the open project as a real app.
     TestApp(TestAppOp),
+    /// The triggers and tasks that models have made.
+    OwnTasks(OwnTasksOp),
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -1004,6 +1007,9 @@ pub enum DaemonBody {
     TestApp(TestApp),
     /// How far building it is, each second.
     TestAppSteps(Vec<BuildStep>),
+    OwnTasks(OwnTasks),
+    /// Go to the chat, whatever is open now.
+    ShowChat,
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

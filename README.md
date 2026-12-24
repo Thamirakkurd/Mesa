@@ -17,6 +17,9 @@ on one phone.
   apps made with Dioxus.
 - **Try it as a real app**: Mesa builds an Android project on the phone itself, its Rust parts
   too, and installs it as a test app beside the one that you use. Its data stay apart.
+- **Tasks and triggers**: a model can wake itself up again, at a time or when a check succeeds,
+  and give work to a task that runs beside the chat. It decides by itself whether that helps.
+  You see all of it in one list, can stop it, and set how often a day it may happen.
 - **Ubuntu 24.04** inside the app, without root: a terminal, Git, Node.js and your projects.
 
 It needs a 64-bit ARM phone with Android 10 or later. The engine is written in Rust, the

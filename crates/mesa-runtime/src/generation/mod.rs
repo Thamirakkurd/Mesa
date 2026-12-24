@@ -705,7 +705,11 @@ fn apply_http_retry(
         // offered; without them the rejection is a plain fatal error.
         Http400Retry::StripToolsWithBanner if current.tool_set.is_some() => {
             *stripped_tools = true;
-            current.tool_set = None;
+            let was_only_desk = current.tool_set.take().is_some_and(|set| set.only_desk);
+            // In a chat without a project nobody misses them.
+            if was_only_desk {
+                return Ok(());
+            }
             emit_note(
                 sink,
                 tools_disabled_notice(failure.status, &failure.body, &failure.message),

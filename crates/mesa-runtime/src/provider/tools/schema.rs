@@ -188,6 +188,16 @@ pub(super) fn offered_tools(set: &ToolSet) -> Vec<(String, String, Value)> {
     if set.files_only {
         contracts.retain(|tool| FILE_TOOLS.contains(&tool.name));
     }
+    if set.only_desk {
+        contracts.clear();
+    }
+    if set.desk.is_some() {
+        contracts.extend(own_tasks::tools().map(|tool| ToolContract {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+        }));
+    }
     let mut out: Vec<(String, String, Value)> = contracts
         .into_iter()
         .map(|contract| {

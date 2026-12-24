@@ -149,6 +149,8 @@ pub enum MenuRoute {
     Home,
     Projects,
     Tools,
+    /// The triggers and tasks of models.
+    OwnTasks,
     Settings,
     Page(SettingsPage),
     Provider(String),
@@ -171,7 +173,7 @@ impl MenuRoute {
             Self::Projects => "projects",
             Self::Tools => "tools",
             Self::Settings => "settings",
-            Self::Page(_) | Self::Provider(_) | Self::Cli(..) => "detail",
+            Self::OwnTasks | Self::Page(_) | Self::Provider(_) | Self::Cli(..) => "detail",
         }
     }
 
@@ -180,6 +182,7 @@ impl MenuRoute {
             Self::Home => "Mesa",
             Self::Projects => "Projects",
             Self::Tools => "Tools",
+            Self::OwnTasks => "Tasks and triggers",
             Self::Settings => "Settings",
             Self::Page(page) => page.title(),
             Self::Provider(_) => "API provider",

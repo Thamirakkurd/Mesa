@@ -324,6 +324,10 @@ impl Session {
 
     /// Apply a host-reported action result; `update` also moves the stage.
     pub(super) async fn on_host_notice(&mut self, scope: &str, ok: bool, text: String) {
+        if scope == super::own_tasks_ops::SCOPE {
+            self.on_own_tasks_ready().await;
+            return;
+        }
         if scope == super::build_ops::SCOPE {
             self.on_test_app_notice(ok, text).await;
             return;

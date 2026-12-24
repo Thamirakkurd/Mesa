@@ -604,6 +604,7 @@ async fn stopped_cli_stays_blocked_until_retired_and_new_cli_starts() {
     use mesa_core::SqliteStore;
     use mesa_proto::{HarnessState, ThinkingLevel};
 
+    use crate::own_tasks::DeskPort;
     use crate::pilot::bridge::start_pilot_bridge;
     use crate::pilot::input::press_key_repeat_command;
     use crate::pilot::rish::DEFAULT_APP_ID;
@@ -645,7 +646,7 @@ async fn stopped_cli_stays_blocked_until_retired_and_new_cli_starts() {
         })
         .await;
 
-    let port = start_pilot_bridge(Arc::clone(&pilot))
+    let port = start_pilot_bridge(Arc::clone(&pilot), DeskPort::new().0)
         .await
         .expect("bridge port");
     let token = pilot.bridge_token();
@@ -955,6 +956,7 @@ impl CliRig {
         use mesa_core::SqliteStore;
         use mesa_proto::HarnessState;
 
+        use crate::own_tasks::DeskPort;
         use crate::pilot::bridge::start_pilot_bridge;
         use crate::pilot::rish::DEFAULT_APP_ID;
         use crate::pilot::PilotService;
@@ -991,7 +993,7 @@ impl CliRig {
                 enabled: true,
             })
             .await;
-        let port = start_pilot_bridge(Arc::clone(&pilot))
+        let port = start_pilot_bridge(Arc::clone(&pilot), DeskPort::new().0)
             .await
             .expect("bridge port");
         let token = pilot.bridge_token();

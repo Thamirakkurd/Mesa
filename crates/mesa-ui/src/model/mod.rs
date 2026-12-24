@@ -12,7 +12,7 @@ use mesa_proto::{
     DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep, DraftCode, FastUbuntu,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
     HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
-    MessagePage, MessageStatus, MessageUsage, NoDraft, Notice, PermissionDecision,
+    MessagePage, MessageStatus, MessageUsage, NoDraft, Notice, OwnTasks, PermissionDecision,
     PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanUsage, ProjectSummary, ProviderInfo,
     QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
     SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
@@ -460,6 +460,8 @@ pub struct AppModel {
     pub draft_code: Vec<DraftCode>,
     /// The app of the project as a real app on this phone.
     pub test_app: TestApp,
+    /// The triggers and tasks that models have made.
+    pub own_tasks: OwnTasks,
     /// The answer that Draft UI shows no more, because the user goes on with the drawing.
     pub draft_read: Option<String>,
     /// Pending jump-to-message target `(session_id, message_id)`; the chat

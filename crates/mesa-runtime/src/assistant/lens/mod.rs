@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use crate::assistant::planner::{PlannerHistoryTurn, PlannerModel, PlannerPrompt};
 use crate::assistant::AssistantWorkerEvent;
 use crate::pilot::PilotService;
+use crate::util::text::plain_words;
 use page::{is_words, Block, Page, Sides};
 use translate::{batches, Piece};
 
@@ -599,12 +600,12 @@ impl Question {
             answer.push_str(delta);
             if said.elapsed() >= SAY_EVERY {
                 said = Instant::now();
-                let line = format!("answer\t0\t{}", plain(&answer));
+                let line = format!("answer\t0\t{}", plain_words(&answer));
                 self.link.pilot.emit_host_request("assistant_say", &line);
             }
         };
         let asked = self.model.stream_structured(prompt, None, &mut say).await;
-        let answer = plain(&answer);
+        let answer = plain_words(&answer);
         match asked {
             Err(error) if answer.is_empty() => News::Failed { error },
             _ if answer.is_empty() => News::Failed {
@@ -617,26 +618,6 @@ impl Question {
             },
         }
     }
-}
-
-/// The dock shows plain text, and some models cannot leave their asterisks.
-fn plain(text: &str) -> String {
-    let lines: Vec<String> = text
-        .trim()
-        .lines()
-        .map(|line| {
-            let line = line.trim_end();
-            // "## Title" is a title, "#news" is a word.
-            let title = line.trim_start_matches('#').strip_prefix(' ');
-            let bare = title.filter(|_| line.starts_with('#')).unwrap_or(line);
-            let item = bare
-                .strip_prefix("* ")
-                .or_else(|| bare.strip_prefix("- "))
-                .map(|rest| format!("• {rest}"));
-            item.unwrap_or_else(|| bare.to_owned()).replace("**", "")
-        })
-        .collect();
-    lines.join("\n")
 }
 
 /// Whether the user said yes on the card, and in time.
@@ -857,7 +838,7 @@ mod tests {
     #[test]
     fn an_answer_is_shown_without_its_signs() {
         assert_eq!(
-            plain("## Opening\n\n* **Saturday**, on foot\n- 5 * 3\n"),
+            plain_words("## Opening\n\n* **Saturday**, on foot\n- 5 * 3\n"),
             "Opening\n\n• Saturday, on foot\n• 5 * 3"
         );
     }

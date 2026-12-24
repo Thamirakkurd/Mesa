@@ -6,10 +6,10 @@
 
 use mesa_core::{new_id, now_ms, Billing, MessageFinal, UsageEvent};
 use mesa_proto::{
-    is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
-    MessageStatus, MessageUsage, ProjectSummary, SessionSummary, StreamDelta, StreamFinished,
-    TableSeatDelta, ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration,
-    ToolTraceResult, LIVE_HINT,
+    is_chat_provider, is_harness_provider, own_words, ChatMessage, DaemonBody, HarnessId,
+    MessageRole, MessageStatus, MessageUsage, ProjectSummary, SessionSummary, StreamDelta,
+    StreamFinished, TableSeatDelta, ThinkingLevel, ToolCallDelta, ToolTraceCall,
+    ToolTraceIteration, ToolTraceResult, LIVE_HINT,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -127,9 +127,12 @@ impl Session {
         // (Anthropic `system`, OpenAI system message, Gemini instructions)
         // and the same project enables the confined PRoot tool loop: an
         // attached workspace always offers tools in Single API mode.
-        let workspace_turn = self.workspace_turn_context().await;
+        let workspace_turn = self.workspace_turn_context(&session_id).await;
         let mut tool_set = None;
         let mut tool_workspace = None;
+        let is_local = crate::provider::is_local_provider(&provider_id);
+        let in_draft = self.is_in_draft(&session_id).await;
+        let desk = self.desk_link(&session_id, &assistant_id);
         if let Some(turn_context) = &workspace_turn {
             turns.insert(
                 0,
@@ -144,7 +147,10 @@ impl Session {
                 && (provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID
                     || self.local_llm_settings.tools_enabled())
             {
-                tool_set = Some(self.api_tool_set(turn_context.pilot_enabled, &assistant_id));
+                let mut set =
+                    self.api_tool_set(turn_context.pilot_enabled, &assistant_id, in_draft);
+                set.desk = desk.clone().filter(|_| !in_draft);
+                tool_set = Some(set);
             }
             tool_workspace = Some(ToolWorkspace {
                 workspace: self.shared.workspace_root(),
@@ -155,13 +161,17 @@ impl Session {
         }
         // Models on the phone are slower with every word before the question, and a change in
         // Draft UI needs none of this.
-        if !crate::provider::is_local_provider(&provider_id) && self.draft.is_none() {
+        if !is_local && !in_draft {
             let hint = match tool_set {
                 Some(_) => format!("{LIVE_HINT}\n{WORK_HINT}"),
                 None => LIVE_HINT.to_owned(),
             };
             let at = usize::from(workspace_turn.is_some());
             turns.insert(at, ChatTurn::new(MessageRole::System, hint));
+        }
+        // A chat without a project can wake up again, too.
+        if workspace_turn.is_none() && !is_local {
+            tool_set = desk.map(ToolSet::desk_only);
         }
         // The (provider_id, model_id) from the frame are authoritative:
         // `resolve_session` already queued UpdateSessionModel before dispatch,
@@ -207,6 +217,8 @@ impl Session {
             usage_billing: String::new(),
             at_ms: now_ms(),
         }));
+        self.own_task_ended(session_id, MessageStatus::Error, Some(&error))
+            .await;
         self.emit(DaemonBody::StreamFinished(StreamFinished {
             session_id: session_id.to_owned(),
             message_id: assistant_id.to_owned(),
@@ -392,7 +404,7 @@ impl Session {
         assistant_id: &str,
     ) -> (Vec<ChatTurn>, String, String) {
         let mut ctx = self.load_generation_context(session_id, provider_id).await;
-        let draft = self.draft_note().await;
+        let draft = self.draft_note(session_id).await;
         if draft.is_some() {
             // A wish is about the app as it is now. The long talk before it only costs tokens.
             forget_all_but(&mut ctx.history, DRAFT_HISTORY);
@@ -435,17 +447,16 @@ impl Session {
     /// Workspace snapshot plus tool-loop inputs for one API turn, outside
     /// `General`. `pilot_enabled` mirrors the registry row only; the live
     /// Shizuku connection is checked again in [`Self::api_tool_set`].
-    pub(super) async fn workspace_turn_context(&mut self) -> Option<WorkspaceTurn> {
-        let project_id = self.active_project_id().await?;
+    pub(super) async fn workspace_turn_context(
+        &mut self,
+        session_id: &str,
+    ) -> Option<WorkspaceTurn> {
+        let project = self.project_of_chat(session_id).await?;
         let data = self.load_app_data().await?;
         let pilot_enabled = data
             .mcp_servers
             .iter()
             .any(|server| server.is_pilot() && server.enabled);
-        let project = data
-            .projects
-            .into_iter()
-            .find(|project| project.id == project_id)?;
         let root_path = project.root_path.trim().trim_matches('/').to_owned();
         let ctx = self.look_at(&project).await?;
         // Pilot CI tools default to this project's origin remote; the
@@ -465,7 +476,7 @@ impl Session {
     /// The Orchestrator Read-only safety switch gates mutating tools
     /// exactly like the harness path; `mesa-pilot` MCP tools join only
     /// when the registry enables the row AND Shizuku is connected now.
-    fn api_tool_set(&self, pilot_enabled: bool, gen_tag: &str) -> ToolSet {
+    fn api_tool_set(&self, pilot_enabled: bool, gen_tag: &str, in_draft: bool) -> ToolSet {
         let read_only = self.section.settings.enabled && self.section.settings.read_only;
         let mut set = if read_only {
             ToolSet::read_only()
@@ -474,7 +485,7 @@ impl Session {
         };
         set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
         set.gen_tag = Some(gen_tag.to_owned());
-        set.files_only = self.draft.is_some();
+        set.files_only = in_draft;
         if pilot_enabled && !set.files_only && self.shared.pilot().status().state.connected() {
             set.mcp = pilot_mcp_defs();
         }
@@ -580,7 +591,7 @@ impl Session {
             .find(|turn| turn.role == MessageRole::User)
             .map_or(String::new(), |turn| turn.content.clone());
         // Answers that change nothing do not have to wait for it.
-        let before = self.begin_checkpoint(message_id).await;
+        let before = self.begin_checkpoint(message_id, session_id).await;
         if let Some(set) = request.tool_set.as_mut() {
             set.before.clone_from(&before);
         }
@@ -603,7 +614,8 @@ impl Session {
         // offered when Shizuku was connected at dispatch time.
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
         // A model without tools has no steps between which it could read anything.
-        let words = request.tool_set.is_some().then(|| {
+        let has_steps = |set: &ToolSet| !set.only_desk;
+        let words = request.tool_set.as_ref().is_some_and(has_steps).then(|| {
             let (say, words) = mpsc::unbounded_channel();
             if let Some(gen) = self.gens.get_mut(message_id) {
                 gen.steer = Some(say);
@@ -1046,12 +1058,16 @@ impl Session {
             && table_run.is_none()
             && status != MessageStatus::Cancelled
             && !self.shared.host_status().ui_foreground
+            && !self.own_tasks.desk.is_told_elsewhere(&session_id)
         {
+            // What a model does by itself says what it is about.
+            let title = own_words(&gen.prompt_hint).map_or("Mesa", |(name, _)| name);
             let body = match status {
-                MessageStatus::Complete => "Reply ready",
+                MessageStatus::Complete if title == "Mesa" => "Reply ready",
+                MessageStatus::Complete => gen.content.as_str(),
                 _ => "Generation failed",
             };
-            self.post_notification("Mesa", body).await;
+            self.notify_about(&session_id, title, body);
         }
         if let Some(run_id) = table_run {
             self.record_gen_usage(&gen, message_id);
@@ -1103,7 +1119,9 @@ impl Session {
         }
         let open = (gen.stays_open && status == MessageStatus::Complete)
             .then(|| (gen.cli.clone(), gen.steer.clone()));
-        self.close_message(gen, message_id, status, error_text)
+        self.close_message(gen, message_id, status, error_text.clone())
+            .await;
+        self.own_task_ended(&session_id, status, error_text.as_deref())
             .await;
         if let Some((Some(setup), Some(say))) = open {
             self.open_cli = Some(OpenCli {
@@ -1257,7 +1275,7 @@ impl Session {
         self.pending_turn_attachments = turn.attachments;
         let below = self.insert_turns(&session_id, &turn.text).await;
         self.pending_turn_attachments.clear();
-        let before = self.begin_checkpoint(&below).await;
+        let before = self.begin_checkpoint(&below, &session_id).await;
         self.gens.insert(below, LiveGen { before, ..next });
     }
 

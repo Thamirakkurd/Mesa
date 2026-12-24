@@ -176,7 +176,10 @@ impl Session {
             .as_deref()
             .and_then(|id| data.projects.iter().find(|project| project.id == id))
             .cloned();
-        let servers = data.mcp_servers.clone();
+        let mut servers = data.mcp_servers.clone();
+        if self.own_tasks.desk.all.allowed {
+            servers.push(crate::own_tasks::mcp::server());
+        }
         let workspace = self.shared.workspace_root();
         let rootfs = crate::ubuntu::ubuntu_rootfs_dir(&data_dir);
         let shared = std::sync::Arc::clone(&self.shared);

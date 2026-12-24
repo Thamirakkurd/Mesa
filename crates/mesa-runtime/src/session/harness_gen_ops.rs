@@ -103,7 +103,7 @@ impl Session {
         // Chips claimed for this turn must not leak into the next one.
         let attachments = std::mem::take(&mut self.pending_turn_attachments);
         let mut prompt = self.harness_prompt(text, &attachments).await;
-        if let Some(note) = self.draft_note().await {
+        if let Some(note) = self.draft_note(session_id).await {
             prompt = format!("{prompt}\n\n{note}");
         }
         let info = &self.harnesses[index(harness)];
@@ -158,9 +158,9 @@ impl Session {
             (with_hints(with(fresh)), None)
         };
         let guest_cwd = self
-            .active_project_dir()
+            .project_of_chat(session_id)
             .await
-            .map(|dir| format!("/workspace/{dir}"));
+            .map(|project| format!("/workspace/{}", project.root_path));
         let Some(launcher) = self.shared.launcher() else {
             self.fail_without_key(
                 assistant_id,
@@ -173,6 +173,8 @@ impl Session {
         let model = selected_harness_model(model_id, &prefs.model_override);
         let pilot_capable = self.is_pilot_capable_harness().await;
         let read_only = self.section.settings.enabled && self.section.settings.read_only;
+        let mut extra_env = crate::git::github_env(self.shared.provider_key("git_pat").as_deref());
+        extra_env.extend(self.own_tasks_env(session_id));
         let setup = CliSetup {
             harness,
             model: model.clone(),
@@ -180,7 +182,7 @@ impl Session {
             read_only,
             effort: harness_effort(harness, thinking),
             guest_cwd: guest_cwd.clone(),
-            extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+            extra_env,
             pilot: pilot_capable,
         };
         // One that is open for another chat, or was started in another way, closes now.
@@ -190,7 +192,7 @@ impl Session {
             .filter(|cli| cli.session_id == session_id && cli.setup == setup)
             .map(|cli| cli.say)
             .filter(|say| !say.is_closed());
-        let before = self.begin_checkpoint(assistant_id).await;
+        let before = self.begin_checkpoint(assistant_id, session_id).await;
         // Mesa does not see when a CLI writes, so the state is taken before it starts.
         if let Some(before) = &before {
             before.taken_soon().await;

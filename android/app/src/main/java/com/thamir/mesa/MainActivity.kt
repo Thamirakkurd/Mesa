@@ -68,6 +68,9 @@ class MainActivity : ComponentActivity() {
 
     /** What another app shared, until the engine can take it. */
     private var shared: SharedIn? = null
+
+    /** The chat of a tapped notification, until the engine can open it. */
+    private var chatToOpen: String? = null
     private var attached = false
 
     /** How often in a row the page did not answer while a live block ran in it. */
@@ -92,7 +95,7 @@ class MainActivity : ComponentActivity() {
         pendingPickId = savedInstanceState?.getString(KEY_PENDING_PICK_ID)
         pendingExportPath = savedInstanceState?.getString(KEY_PENDING_EXPORT_PATH)
         // A rebuilt activity still has the intent that it was first opened with.
-        if (savedInstanceState == null) shared = SharedIn.from(this, intent)
+        if (savedInstanceState == null) takeFrom(intent)
         // Pin to portrait regardless of the system auto-rotate setting
         // (manifest also locks both activities): Pilot app-switches can
         // never rotate Mesa itself.
@@ -897,12 +900,22 @@ class MainActivity : ComponentActivity() {
         // daemon restarted while the service kept running.
         RootfsInstaller.installAsync(applicationContext)
         attached = true
-        deliverShared()
+        deliver()
     }
 
-    /** Hand over what was shared, once the engine knows this page. */
-    private fun deliverShared() {
+    /** What another app shares, or the chat of a notification. */
+    private fun takeFrom(intent: Intent?) {
+        SharedIn.from(this, intent)?.let { shared = it }
+        // Only looked at again in the recent apps.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        chatToOpen = intent.getStringExtra(EXTRA_OPEN_CHAT)?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Hand it over, once the engine knows this page. */
+    private fun deliver() {
         if (!attached) return
+        chatToOpen?.let { MesaNative.nativePilotAction("open_chat\t$it") }
+        chatToOpen = null
         val waiting = shared ?: return
         shared = null
         waiting.deliver { id, uri -> IO_EXECUTOR.execute { stagePicked(id, uri) } }
@@ -924,10 +937,8 @@ class MainActivity : ComponentActivity() {
         // An incoming deep link must not reload the WebView or reset client_epoch.
         super.onNewIntent(intent)
         setIntent(intent)
-        SharedIn.from(this, intent)?.let {
-            shared = it
-            deliverShared()
-        }
+        takeFrom(intent)
+        deliver()
     }
 
     /** Open the assistant sheet as soon as the page can. A cold start takes a moment. */
@@ -1038,11 +1049,10 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    private fun reportHost(fg: Boolean) = MesaNative.nativeReportHostStatus(
-        fg,
-        HostStatusProbe.isBatteryExempt(this),
-        MesaService.running,
-    )
+    private fun reportHost(fg: Boolean) {
+        isOnScreen = fg
+        MesaNative.nativeReportHostStatus(fg, HostStatusProbe.isBatteryExempt(this), MesaService.running)
+    }
 
     override fun onDestroy() {
         MesaLook.forget(onLook)
@@ -1075,6 +1085,13 @@ class MainActivity : ComponentActivity() {
         private const val SILENT_TIMES = 2
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
+        /** Also for the service, which can run without this page. */
+        @Volatile
+        var isOnScreen = false
+            private set
+
+        /** From a notification about a chat. */
+        const val EXTRA_OPEN_CHAT = "mesa.openChat"
         /** Launched from the Quick Settings tile: open straight into the assistant. */
         const val EXTRA_OPEN_ASSISTANT = "mesa.openAssistant"
         private const val OPEN_ASSISTANT_TRIES = 60

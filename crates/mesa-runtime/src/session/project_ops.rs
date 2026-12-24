@@ -99,6 +99,22 @@ impl Session {
             .map(|project| project.root_path)
     }
 
+    /// Whether this is the chat that the user sees.
+    pub(super) async fn is_open_chat(&self, session_id: &str) -> bool {
+        let open = self.load_active_session_id().await.flatten();
+        open.as_deref() == Some(session_id)
+    }
+
+    /// The project that a chat works in: the one that is open for the chat that is open, too.
+    /// Another chat can go on by itself, and stays in its own project.
+    pub(super) async fn project_of_chat(&self, session_id: &str) -> Option<ProjectSummary> {
+        let id = match self.is_open_chat(session_id).await {
+            true => self.active_project_id().await?,
+            false => self.get_session(session_id).await?.project_id?,
+        };
+        self.get_project(&id).await
+    }
+
     /// Create an empty folder and make it the active project.
     pub(super) async fn create_project(&mut self, name: String) {
         if self.create_project_inner(name).await.is_some() {
