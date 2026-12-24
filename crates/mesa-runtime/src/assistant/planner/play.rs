@@ -25,9 +25,21 @@ const REPLY_LIMIT: Duration = Duration::from_secs(45);
 const AFTER_MOVE: Duration = Duration::from_millis(300);
 /// How often it looks whether the game is there again.
 const AWAY_PAUSE: Duration = Duration::from_secs(1);
-/// Another app that comes so soon after a move was opened by it, such as a shop behind an
-/// advertisement. Later it was the user.
+/// A shop or a browser that comes so soon after a move was opened by it: it was behind an
+/// advertisement.
 const OWN_DOING: Duration = Duration::from_secs(6);
+/// Where games send people. The names are parts of those of the apps.
+const ERRANDS: [&str; 9] = [
+    "vending",
+    "market",
+    "store",
+    "samsungapps",
+    "browser",
+    "chrome",
+    "firefox",
+    "android.gms",
+    "play.games",
+];
 /// How often it tries to come back from there by itself.
 const WAYS_BACK: u32 = 3;
 /// Moves and notes that the model is told again.
@@ -45,6 +57,11 @@ const SYSTEM_UI: &str = "com.android.systemui";
 /// The button of its hint "Viewing full screen", which comes when a game opens for the first
 /// time. Nothing else there has a button of this name.
 const HINT_BUTTON: &str = "com.android.systemui:id/ok";
+/// What `compact::app_name` calls it, and the move that may lead there.
+const HOME: &str = "home screen";
+const LEAVES: &str = "key BACK";
+/// Written by the model to see what Mesa's own button covers.
+const UNCOVER: &str = "uncover";
 
 const SYSTEM: &str = "\
 You play the game that is open on the user's Android phone, all by yourself. Nobody answers \
@@ -60,7 +77,8 @@ say \"note\" - a note for yourself, such as a rule you found out, a plan or what
 You get your last notes each time, and the user does not see them.
 X and Y are thousandths of the picture: 0 0 is its upper left corner, 1000 1000 the lower \
 right one. #N is a number from the list.
-A plain grey box in the picture hides something that is not part of the game.
+A plain grey box covers a part of the game. When what you need may be under it, write only: \
+uncover
 Write several moves at once only when none of them depends on what the one before it does, \
 such as the letters of a word.
 When it is somebody else's turn, or something still moves or loads, wait.
@@ -168,7 +186,7 @@ impl Game {
         }
         if self.app.is_empty() {
             let name = compact::app_name(&activity);
-            if app.is_empty() || ["home screen", "mesa"].contains(&name.as_str()) {
+            if app.is_empty() || [HOME, "mesa"].contains(&name.as_str()) {
                 return Err("Open a game first, and then start the game mode.".to_owned());
             }
             self.app.clone_from(&app);
@@ -218,6 +236,11 @@ impl Game {
             return self.fail(error, tell).await;
         }
         self.failures = 0;
+        // The user may have gone somewhere else meanwhile. These moves are for the game.
+        let front = memory::extract_package(&ctx.device.activity().await);
+        if front != self.app && !front.is_empty() {
+            return Ok(());
+        }
         self.make(ctx, state, &reply).await;
         self.tell(tell, "");
         if self.quiet >= VERY_STUCK {
@@ -255,24 +278,35 @@ impl Game {
         app: &str,
         tell: &mut (dyn FnMut(GameNews) + Send),
     ) {
-        let own = self.moved.is_some_and(|at| at.elapsed() < OWN_DOING);
-        if own && !app.is_empty() && self.ways_back < WAYS_BACK {
-            self.ways_back += 1;
-            let seq = ctx.device.frame_seq();
-            let key = "BACK".to_owned();
-            ctx.device.execute(AssistantCmd::PressKey { key }).await;
-            ctx.device.wait_screen_change(seq).await;
-            self.moved = Some(Instant::now());
-            if let Some(made) = self.made.take() {
-                let what = format!(
-                    "{} -> this opened another app ({app}), and Mesa went back",
-                    made.moves
-                );
-                keep(&mut self.past, PAST, what);
-            }
-            return;
+        // What is there at the first look after a move came from this move.
+        let made = self.made.take();
+        let soon = self.moved.is_some_and(|at| at.elapsed() < OWN_DOING);
+        let is_home = compact::app_name(app) == HOME;
+        let led_here = match &made {
+            Some(made) => !is_home || made.moves.contains(LEAVES),
+            None => soon && ERRANDS.iter().any(|name| app.contains(name)),
+        };
+        let own = led_here || self.ways_back > 0;
+        if !own || self.away || app.is_empty() || self.ways_back >= WAYS_BACK {
+            return self.wait_for_it(tell).await;
         }
-        self.wait_for_it(tell).await;
+        self.ways_back += 1;
+        let (way, what) = if is_home {
+            let target = self.app.clone();
+            let what = "this closed the game, and Mesa opened it again".to_owned();
+            (AssistantCmd::Open { target }, what)
+        } else {
+            let key = "BACK".to_owned();
+            let what = format!("this opened another app ({app}), and Mesa went back");
+            (AssistantCmd::PressKey { key }, what)
+        };
+        if let Some(made) = made {
+            keep(&mut self.past, PAST, format!("{} -> {what}", made.moves));
+        }
+        let seq = ctx.device.frame_seq();
+        ctx.device.execute(way).await;
+        ctx.device.wait_screen_change(seq).await;
+        self.moved = Some(Instant::now());
     }
 
     async fn wait_for_it(&mut self, tell: &mut (dyn FnMut(GameNews) + Send)) {
@@ -360,6 +394,11 @@ impl Game {
         let mut written = Vec::new();
         let mut problems = String::new();
         for said in reply.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if said.eq_ignore_ascii_case(UNCOVER) {
+                ctx.device.uncover().await;
+                keep(&mut self.past, PAST, format!("{UNCOVER} -> done"));
+                return;
+            }
             match game::read_move(said, width, height) {
                 Ok(Some(AssistantCmd::Say { text })) => keep(&mut self.notes, NOTES, text),
                 Ok(Some(cmd)) => {

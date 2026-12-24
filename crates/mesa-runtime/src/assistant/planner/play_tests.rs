@@ -22,6 +22,8 @@ struct Phone {
     /// It paints its own picture, and Android notices no change in it.
     paints: bool,
     done: Mutex<Vec<String>>,
+    /// How often Mesa's own button was moved away.
+    uncovered: Mutex<u32>,
 }
 
 impl Phone {
@@ -74,6 +76,11 @@ impl PlannerDevice for Phone {
     fn wait_screen_change(&self, _: u64) -> BoxFuture<'_, bool> {
         let changes = !self.is_stuck && !self.paints;
         Box::pin(async move { changes })
+    }
+
+    fn uncover(&self) -> BoxFuture<'_, ()> {
+        *self.uncovered.lock().unwrap() += 1;
+        Box::pin(async {})
     }
 
     /// Every step makes it lighter, unless it is stuck.
@@ -196,39 +203,46 @@ async fn it_never_buys_and_never_asks() {
     assert!(player.asked.lock().unwrap()[1].contains("never buys"));
 }
 
-#[tokio::test(start_paused = true)]
-async fn it_goes_back_from_a_shop_and_waits_for_the_user() {
-    let shop = "com.android.vending/.Store";
+/// Plays with these apps coming to the front, one for each look: one before the model is
+/// asked, and one before its moves are made. Returns what was done, and whether it waited.
+async fn play_with<const N: usize>(apps: [&'static str; N], says: &'static str) -> (String, bool) {
     let phone = Phone {
-        apps: Mutex::new([GAME, shop, GAME].into()),
+        apps: Mutex::new(apps.into()),
         ..Phone::with_board()
     };
-    let player = Player::new([Ok("tap 500 500"), Ok("wait 9000")]);
-    let (news, _) = play_for(&phone, &player, 8).await;
-    assert_eq!(
-        phone.done.lock().unwrap()[..2],
-        ["tap 540 1200", "key BACK"]
-    );
-    assert!(!news.contains(&GameNews::Waits));
-
-    // Long after the last move it was the user who opened something else.
-    let phone = Phone::with_board();
-    let player = Player::new([Ok("wait 1000")]);
-    play_for(&phone, &player, 1).await;
-    phone
-        .apps
-        .lock()
-        .unwrap()
-        .extend([GAME, "org.chat/.Main", "org.chat/.Main", GAME]);
-    let player = Player::new([Err("busy"), Ok("wait 1000")]);
-    let (news, ended) = play_for(&phone, &player, 40).await;
+    let player = Player::new([Ok(says), Ok("wait 1000")]);
+    let (news, ended) = play_for(&phone, &player, 20).await;
     assert_eq!(ended, None);
-    let waited = news.iter().position(|one| *one == GameNews::Waits);
-    let on = news
-        .iter()
-        .rposition(|one| matches!(one, GameNews::Plays { .. }));
-    assert!(waited.is_some() && waited < on, "{news:?}");
-    assert!(!phone.done.lock().unwrap().contains(&"key BACK".to_owned()));
+    let done = phone.done.lock().unwrap();
+    let done = done.iter().filter(|step| !step.starts_with("wait"));
+    let done = done.cloned().collect::<Vec<_>>().join(", ");
+    (done, news.contains(&GameNews::Waits))
+}
+
+const HOME_PAGE: &str = "com.android.launcher3/.Home";
+
+#[tokio::test(start_paused = true)]
+async fn it_comes_back_from_where_its_own_moves_lead() {
+    let shop = "com.android.vending/.Store";
+    let back = "tap 540 1200, key BACK".to_owned();
+    let (done, waited) = play_with([GAME, GAME, shop], "tap 500 500").await;
+    assert_eq!((done, waited), (back.clone(), false));
+    // The shop took its time.
+    let (done, waited) = play_with([GAME, GAME, GAME, shop, shop], "tap 500 500").await;
+    assert_eq!((done, waited), (back, false));
+    let (done, waited) = play_with([GAME, GAME, HOME_PAGE], "key BACK").await;
+    assert_eq!((done.as_str(), waited), ("key BACK, open org.quiz", false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_touches_nothing_after_the_user_has_left() {
+    let chat = "org.chat/.Main";
+    // Gone while the model was thinking: the answer is for the game only.
+    let (done, waited) = play_with([GAME, chat, chat, chat, GAME], "tap 500 500").await;
+    assert_eq!((done.as_str(), waited), ("", true));
+    // Gone right after a move, by way of the home screen.
+    let (done, waited) = play_with([GAME, GAME, HOME_PAGE, chat, chat, GAME], "tap 500 500").await;
+    assert_eq!((done.as_str(), waited), ("tap 540 1200", true));
 }
 
 #[tokio::test(start_paused = true)]
@@ -249,7 +263,7 @@ async fn it_closes_androids_hint_and_leaves_its_other_windows_alone() {
 
     // The notifications are the user's.
     let notifications = Phone {
-        apps: Mutex::new([GAME, system, system, system, GAME].into()),
+        apps: Mutex::new([GAME, GAME, system, system, system, GAME].into()),
         ..Phone::with_board()
     };
     let player = Player::new([Ok("wait 1000")]);
@@ -288,6 +302,16 @@ async fn a_game_that_paints_itself_is_seen_to_change() {
     assert!(!last.contains("moves changed nothing"), "{last}");
 }
 
+/// Mesa's own button may lie over what the game needs.
+#[tokio::test(start_paused = true)]
+async fn the_model_can_look_under_mesas_button() {
+    let phone = Phone::with_board();
+    let player = Player::new([Ok("uncover"), Ok("tap 500 500")]);
+    play_for(&phone, &player, 10).await;
+    assert_eq!(*phone.uncovered.lock().unwrap(), 1);
+    assert!(player.asked.lock().unwrap()[1].contains("uncover -> done"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_picture_that_stays_the_same_tells_that_nothing_changed() {
     let phone = Phone {
@@ -305,7 +329,7 @@ async fn a_picture_that_stays_the_same_tells_that_nothing_changed() {
 #[tokio::test(start_paused = true)]
 async fn it_ends_only_when_it_cannot_go_on() {
     let home = Phone {
-        apps: Mutex::new(["com.android.launcher3/.Home"].into()),
+        apps: Mutex::new([HOME_PAGE].into()),
         ..Phone::with_board()
     };
     let player = Player::new([Ok("tap 500 500")]);

@@ -176,6 +176,10 @@ pub trait PlannerDevice: Send + Sync {
     fn own_button(&self) -> Option<[i32; 4]> {
         None
     }
+    /// Move that button away, so that the next picture shows what is under it.
+    fn uncover(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
     /// Whether the screen that was read last is a hint in a bubble that covers the page.
     fn shows_tip(&self) -> bool {
         false
