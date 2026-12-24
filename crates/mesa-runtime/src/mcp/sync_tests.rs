@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use mesa_proto::{McpEnvEntry, McpServerConfig, McpTransport, ProjectSummary};
 use serde_json::{json, Value};
 
-use super::{collect_secrets, sync_all, CLAUDE_PILOT_READONLY_TOOLS};
+use super::{claude_pilot_rules, collect_secrets, sync_all};
 
 fn secret_entry(key: &str, slot: &str) -> McpEnvEntry {
     McpEnvEntry {
