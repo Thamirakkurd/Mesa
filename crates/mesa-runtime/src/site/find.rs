@@ -39,6 +39,15 @@ pub enum Way {
 }
 
 impl Way {
+    /// Whether the page changes by itself when a file is saved. For all others Mesa loads it
+    /// again.
+    pub fn follows_files(&self) -> bool {
+        !matches!(
+            self,
+            Self::Files | Self::Django | Self::Flask(_) | Self::Fast(_) | Self::Laravel | Self::Php
+        )
+    }
+
     /// The same for `guest/site.sh`: which way, the file or script, and what it has to be told.
     pub fn settings(&self) -> [(&'static str, &str); 3] {
         let (way, file, tells) = match self {
@@ -105,6 +114,8 @@ const SCRIPTS: [&str; 10] = [
     "dev:frontend",
     "docs:dev",
 ];
+/// Node's version for all who do not ask for another one.
+const NODE: u32 = 24;
 const DEEPEST: usize = 4;
 const SKIPPED: [&str; 12] = [
     "node_modules",
@@ -122,6 +133,33 @@ const SKIPPED: [&str; 12] = [
 ];
 
 impl Site {
+    /// The first number of the version of Node that the site needs.
+    pub fn node(&self, root: &Path) -> u32 {
+        let first = |text: &str| {
+            let text = text.trim_start_matches(|c: char| !c.is_ascii_digit());
+            let end = text.find(|c: char| !c.is_ascii_digit());
+            text[..end.unwrap_or(text.len())].parse::<u32>().ok()
+        };
+        let folders = [root.join(&self.folder), root.to_path_buf()];
+        let named = folders.iter().find_map(|dir| {
+            let files = [".nvmrc", ".node-version"].iter();
+            let mut texts = files.filter_map(|name| fs::read_to_string(dir.join(name)).ok());
+            texts.find_map(|text| first(&text))
+        });
+        // "At least 26", but not "20 or 22".
+        let least = folders.iter().find_map(|dir| {
+            let package = fs::read_to_string(dir.join("package.json")).ok()?;
+            let package: Value = serde_json::from_str(&package).ok()?;
+            let words = package["engines"]["node"].as_str()?;
+            first(words).filter(|least| *least > NODE && !words.contains("||"))
+        });
+        // Older ones than 16 do not exist for all ARM computers.
+        least
+            .or(named)
+            .filter(|version| (16..90).contains(version))
+            .unwrap_or(NODE)
+    }
+
     /// The site that a project is about. `None`: it has none.
     pub fn find(root: &Path) -> Option<Self> {
         let mut all = Vec::new();
@@ -338,15 +376,21 @@ mod tests {
         }
     }
 
-    fn found(name: &str, files: &[(&str, &str)]) -> Option<Site> {
-        let project =
-            Project(std::env::temp_dir().join(format!("mesa-site-{name}-{}", std::process::id())));
-        for (path, text) in files {
-            let path = project.0.join(path);
-            fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
-            fs::write(path, text).expect("a file");
+    impl Project {
+        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+            let name = format!("mesa-site-{name}-{}", std::process::id());
+            let project = Self(std::env::temp_dir().join(name));
+            for (path, text) in files {
+                let path = project.0.join(path);
+                fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
+                fs::write(path, text).expect("a file");
+            }
+            project
         }
-        Site::find(&project.0)
+    }
+
+    fn found(name: &str, files: &[(&str, &str)]) -> Option<Site> {
+        Site::find(&Project::new(name, files).0)
     }
 
     #[test]
@@ -398,6 +442,33 @@ mod tests {
                 folder: "apps/web".to_owned(),
                 way
             })
+        );
+    }
+
+    #[test]
+    fn a_site_gets_the_node_that_it_asks_for() {
+        let version = |name: &str, files: &[(&str, &str)]| {
+            let project = Project::new(name, files);
+            Site {
+                folder: "web".to_owned(),
+                way: Way::Vite,
+            }
+            .node(&project.0)
+        };
+        assert_eq!(version("n0", &[("web/package.json", "{}")]), 24);
+        assert_eq!(
+            version(
+                "n1",
+                &[(".nvmrc", "v20.11.0\n"), ("web/package.json", "{}")]
+            ),
+            20
+        );
+        assert_eq!(version("n2", &[(".nvmrc", "lts/*")]), 24);
+        let engines = |words: &str| format!("{{\"engines\": {{\"node\": \"{words}\"}}}}");
+        assert_eq!(version("n3", &[("web/package.json", &engines(">=26"))]), 26);
+        assert_eq!(
+            version("n4", &[("package.json", &engines("^20 || >=22"))]),
+            24
         );
     }
 
