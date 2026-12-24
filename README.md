@@ -11,13 +11,16 @@ on one phone.
 - **Assistant** that listens, talks, sees the screen and can work in other apps, when you
   allow it. As your phone's digital assistant, it opens with the power button and can
   translate, mark, summarise and explain what is on the screen.
-- **Draft UI** shows the app of a project as a design that you can touch. Mesa draws it from
-  the code itself, without a model. Ask for a change, and the code and the design change
-  together. It reads Android apps in Kotlin, made with Jetpack Compose or with views, and
-  apps made with Dioxus.
-- **Try it as a real app**: Mesa builds an Android project on the phone itself and installs it as
-  a test app beside the one that you use. Its data stay apart. If the project has a recipe for
-  GitHub Actions, Mesa follows it: Rust, C++, web pages and Kotlin, step by step.
+- **Draft UI** shows the app or website of a project while you change it. Ask for a change in
+  the text box below, and the code and what you see change together.
+  - *Real app*: Mesa builds an Android project on the phone itself and runs it live inside of
+    Draft UI, as a test app beside the one that you use. Its data stay apart. If the project has
+    a recipe for GitHub Actions, Mesa follows it: Rust, C++, web pages, Kotlin and Flutter, step
+    by step. Showing the app inside of Mesa needs Shizuku.
+  - *Website*: the project's own server runs on the phone, and only the phone can reach it.
+  - *Drawing*: Mesa draws the app from its code at once, without a build. It reads Android apps
+    in Kotlin, made with Jetpack Compose or with views, and apps made with Dioxus.
+  - *All pages*: Mesa goes through the app or website by itself and shows every page it finds.
 - **Tasks and triggers**: a model can wake itself up again, at a time or when a check succeeds,
   and give work to a task that runs beside the chat. It decides by itself whether that helps.
   You see all of it in one list, can stop it, and set how often a day it may happen.
@@ -53,7 +56,7 @@ Mesa stands on the work of others. Thank you to:
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Another way from speech to text, if you install it | MIT |
 | [xterm.js](https://github.com/xtermjs/xterm.js) | The terminal's screen | MIT |
 | [Dioxus](https://github.com/DioxusLabs/dioxus) | The app's pages | MIT or Apache-2.0 |
-| [Shizuku](https://github.com/RikkaApps/Shizuku) | Lets the assistant work in other apps, if you set it up | Apache-2.0 |
+| [Shizuku](https://github.com/RikkaApps/Shizuku) | Lets the assistant work in other apps, and Draft UI show an app live, if you set it up | Apache-2.0 |
 | [Material Icons](https://github.com/google/material-design-icons) | The icons of the apps that Draft UI shows | Apache-2.0 |
 | [Roboto Flex](https://github.com/googlefonts/roboto-flex) and [Roboto Mono](https://github.com/googlefonts/robotomono) | The app's letters | OFL-1.1 |
 
