@@ -235,7 +235,12 @@ impl Session {
             let workspace = self.shared.workspace_root();
             let target = workspace.join(&project.root_path);
             let ubuntu = crate::ubuntu::ubuntu_rootfs_dir(self.shared.data_dir());
-            let remove = move || remove_project_dir(&workspace, &target, &ubuntu);
+            let folder = project.root_path;
+            let remove = move || {
+                remove_project_dir(&workspace, &target, &ubuntu)?;
+                crate::build::forget(&ubuntu, &folder);
+                io::Result::Ok(())
+            };
             match tokio::task::spawn_blocking(remove).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {

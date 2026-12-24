@@ -7,7 +7,7 @@ use gloo_timers::future::TimeoutFuture;
 use js_sys::{Date, Reflect};
 use mesa_proto::{
     AppPatch, ClientBody, DaemonBody, DaemonFrame, FramePacingPhase, MessageStatus, ProcHealth,
-    StreamDelta,
+    StreamDelta, TestStage,
 };
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
@@ -739,6 +739,10 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
         DaemonBody::FramePacingProbe(phase) => on_frame_pacing_probe(phase),
         DaemonBody::Draft(view) => on_draft(&mut stores.app.write(), view),
         DaemonBody::DraftCode(code) => stores.app.write().draft_code = code,
+        DaemonBody::TestApp(test_app) => stores.app.write().test_app = test_app,
+        DaemonBody::TestAppSteps(steps) => {
+            stores.app.write().test_app.stage = TestStage::Building(steps);
+        }
         _ => {}
     }
 }

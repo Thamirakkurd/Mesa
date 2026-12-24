@@ -23,6 +23,11 @@ pub struct ResourceStatus {
     pub storage_free: u64,
 }
 
+impl StorageReport {
+    /// The part that only building apps needs.
+    pub const BUILD_TOOLS: &'static str = "Tools for building apps";
+}
+
 /// What Mesa keeps in the phone's storage. Counting takes a moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageReport {

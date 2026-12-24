@@ -324,11 +324,16 @@ impl Session {
 
     /// Apply a host-reported action result; `update` also moves the stage.
     pub(super) async fn on_host_notice(&mut self, scope: &str, ok: bool, text: String) {
+        if scope == super::build_ops::SCOPE {
+            self.on_test_app_notice(ok, text).await;
+            return;
+        }
         if scope != "update" {
             self.emit_notice(scope, ok, text).await;
             return;
         }
-        self.update.stage = if ok {
+        // Without words the user said no to Android's question.
+        self.update.stage = if ok || text.is_empty() {
             UpdateStage::Idle
         } else {
             UpdateStage::Error

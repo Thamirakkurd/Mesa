@@ -9,15 +9,15 @@ use serde::{Deserialize, Serialize};
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
     AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
-    BackupFile, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftPhone, DraftView, FileContent,
-    FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
-    LocalLlmStatus, LocalTuning, MadePiece, McpServerConfig, McpTestResult, MessagePage,
-    MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport,
+    BackupFile, BuildStep, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftPhone, DraftView,
+    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
+    HarnessLog, HarnessOp, LocalLlmStatus, LocalTuning, MadePiece, McpServerConfig, McpTestResult,
+    MessagePage, MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary,
+    ProviderInfo, QueuedItemSummary, QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport,
     RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles,
     SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
     StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
-    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
+    TestApp, TestAppOp, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -758,6 +758,8 @@ pub enum ClientBody {
     },
     /// Go back in the app that Draft UI shows. Where it has no way back, Draft UI closes.
     BackDraft,
+    /// The app of the open project as a real app.
+    TestApp(TestAppOp),
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -999,6 +1001,9 @@ pub enum DaemonBody {
     },
     /// The answer to [`ClientBody::ReadMade`].
     Made(MadePiece),
+    TestApp(TestApp),
+    /// How far building it is, each second.
+    TestAppSteps(Vec<BuildStep>),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

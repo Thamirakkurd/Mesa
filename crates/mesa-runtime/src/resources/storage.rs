@@ -188,6 +188,11 @@ pub fn report(data: &Path, around: &[PathBuf]) -> StorageReport {
         ("Chats and pictures", "", count(&chats(data))),
         ("Projects", "", count(&[data.join("workspace")])),
         (
+            StorageReport::BUILD_TOOLS,
+            "",
+            count(&[guest(crate::build::TOOLS)]),
+        ),
+        (
             "Ubuntu",
             "With all tools and programs",
             count(std::slice::from_ref(&ubuntu)),

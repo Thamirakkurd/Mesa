@@ -17,7 +17,7 @@ use mesa_proto::{
     QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
     SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StorageReport, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary,
-    TableSeatDelta, TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ThinkingStep,
+    TableSeatDelta, TableSeatRef, TableStart, TableSynthesis, TestApp, ThinkingLevel, ThinkingStep,
     ToolCallDelta, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
@@ -458,6 +458,8 @@ pub struct AppModel {
     /// What Draft UI shows, and the code of it.
     pub draft_now: DraftNow,
     pub draft_code: Vec<DraftCode>,
+    /// The app of the project as a real app on this phone.
+    pub test_app: TestApp,
     /// The answer that Draft UI shows no more, because the user goes on with the drawing.
     pub draft_read: Option<String>,
     /// Pending jump-to-message target `(session_id, message_id)`; the chat

@@ -10,6 +10,7 @@ mod assistant_voice;
 mod assistant_workflows;
 mod attach_ops;
 mod backup_ops;
+mod build_ops;
 mod checkpoint_ops;
 mod ci_ops;
 mod dictation;
@@ -245,6 +246,8 @@ pub struct Session {
     /// The app that Draft UI shows, and how many were opened.
     draft: Option<crate::draft::Drawing>,
     draft_number: u32,
+    /// The app of a project as a real app beside the user's own.
+    test_app: build_ops::TestAppState,
     /// Assistant (Skydive) settings, status and the running task's cancel handle.
     assistant: assistant_ops::AssistantActor,
     /// Bounded producer half for Assistant worker events.
@@ -699,6 +702,8 @@ pub(crate) enum AuxEvent {
     LocalPorts(Vec<u16>),
     /// The drawing with this number shows something new.
     Draft(u32, mesa_proto::DraftView),
+    /// The build with this number tells something.
+    TestApp(u32, crate::build::News),
 }
 
 /// What a question tells a model about the project, collected before it is asked.
@@ -973,6 +978,7 @@ impl Session {
             },
             draft: None,
             draft_number: 0,
+            test_app: build_ops::TestAppState::default(),
             assistant: assistant_ops::AssistantActor::default(),
             assistant_worker_tx,
             assistant_worker_rx: Some(assistant_worker_rx),
@@ -1137,6 +1143,7 @@ impl Session {
                         self.pilot.reset();
                         self.device_selftest.reset();
                         self.draft = None;
+                        self.test_app = build_ops::TestAppState::default();
                         self.stop_shell("daemon shutdown").await;
                         break;
                     }

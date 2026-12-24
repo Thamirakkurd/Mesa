@@ -172,7 +172,15 @@ class MainActivity : ComponentActivity() {
         }
         portBridge.hostRequestHandler = { kind, payload ->
             when (kind) {
-                "install_update" -> runOnUiThread { UpdateInstaller.install(this, payload) }
+                "install_update" -> runOnUiThread {
+                    AppInstaller.install(this, AppInstaller.What.UPDATE, payload)
+                }
+                "install_app" -> runOnUiThread {
+                    AppInstaller.install(this, AppInstaller.What.TEST_APP, payload)
+                }
+                "open_app" -> runOnUiThread {
+                    packageManager.getLaunchIntentForPackage(payload)?.let(::startActivity)
+                }
                 "open_url" -> runOnUiThread { openExternalUrl(payload) }
                 // The code of a sign-in page, for the CLI that is named in the payload.
                 "read_login_code" -> runOnUiThread {

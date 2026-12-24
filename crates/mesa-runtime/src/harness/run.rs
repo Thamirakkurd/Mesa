@@ -29,6 +29,7 @@ use super::stream::{
 use crate::generation::{GenEvent, GenEventKind};
 use crate::pilot::{LaunchProof, PilotService};
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
+use crate::util::process::stop_group;
 
 const TAIL_LIMIT: usize = 2048;
 
@@ -889,7 +890,7 @@ async fn pump(
             }
             PumpAction::Idle if begins_by.is_some() => {
                 outcome.deaf = true;
-                stop(pgid, child).await;
+                stop_group(pgid, child).await;
                 break;
             }
             PumpAction::Idle => {
@@ -956,7 +957,7 @@ async fn pump(
                 if outcome.cancel_requested {
                     // Tear the process group down with the standard helper.
                     drop(stdin.take());
-                    stop(pgid, child).await;
+                    stop_group(pgid, child).await;
                     outcome.cancelled = true;
                     break;
                 }
@@ -1018,7 +1019,7 @@ async fn pump_next(
         biased;
         _ = run.token.cancelled() => {
             drop(stdin.take());
-            stop(pgid, child).await;
+            stop_group(pgid, child).await;
             PumpAction::Cancelled
         }
         line = lines.recv() => match line {
@@ -1089,7 +1090,7 @@ async fn finish_pump(
     let waited = match timeout(Duration::from_secs(3), child.wait()).await {
         Ok(status) => Some(status),
         Err(_) => {
-            stop(pgid, child).await;
+            stop_group(pgid, child).await;
             None
         }
     };
@@ -1304,33 +1305,9 @@ async fn handle_can_use_tool(run: &HarnessRun, writer: Option<&StdinWriter>, pen
 
 /// A `control_cancel_request` from Claude means the run is being aborted.
 /// Flag it so the pump closes stdin and kills the process group through
-/// [`stop`] (SIGINT → SIGTERM → SIGKILL on the group) instead of ignoring it.
+/// [`stop_group`] (SIGINT → SIGTERM → SIGKILL on the group) instead of ignoring it.
 fn cancel_pending(outcome: &mut Outcome) {
     outcome.cancel_requested = true;
-}
-
-async fn stop(pgid: libc::pid_t, child: &mut Child) {
-    signal(pgid, libc::SIGINT);
-    if timeout(Duration::from_secs(3), child.wait()).await.is_ok() {
-        return;
-    }
-    signal(pgid, libc::SIGTERM);
-    if timeout(Duration::from_secs(2), child.wait()).await.is_ok() {
-        return;
-    }
-    signal(pgid, libc::SIGKILL);
-    let _ = child.wait().await;
-}
-
-fn signal(pgid: libc::pid_t, sig: libc::c_int) {
-    if pgid <= 0 {
-        return;
-    }
-    // SAFETY: `process_group(0)` gave this child its own group, so killpg only
-    // signals the harness and its descendants, never the daemon or its parent.
-    unsafe {
-        libc::killpg(pgid, sig);
-    }
 }
 
 async fn read_stderr(mut reader: ChildStderr) -> String {
