@@ -1,0 +1,57 @@
+name: Sites lab
+on: {push: {branches: [lab/sites]}}
+permissions: {contents: write}
+jobs:
+  site:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {n: vite, from: satnaing/shadcn-admin}
+          - {n: next, from: steven-tey/precedent}
+          - {n: nuxt, from: nuxt/movies}
+          - {n: astro, from: onwidget/astrowind}
+          - {n: svelte, from: sveltejs/realworld}
+          - {n: angular, from: gothinkster/angular-realworld-example-app}
+          - {n: files, from: gabrielecirulli/2048}
+          - {n: django, from: wsvincent/djangox}
+          - {n: laravel, from: laravel/laravel}
+          - {n: jekyll, from: cotes2020/chirpy-starter}
+          - {n: hugo, from: google/docsy-example}
+          - {n: trunk, from: yewstack/yew-trunk-minimal-template}
+          - {n: kuma, from: louislam/uptime-kuma}
+          - {n: excalidraw, from: excalidraw/excalidraw}
+          - {n: stirling, from: Stirling-Tools/Stirling-PDF}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: A bare Ubuntu and PRoot
+        run: |
+          file=$(curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS | grep -o 'ubuntu-base-24.04[.0-9]*-base-arm64.tar.gz' | sort -V | tail -1)
+          curl -fsSL -o base.tgz "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$file"
+          sudo mkdir -p /mnt/u && sudo chown "$USER" /mnt/u && sudo tar -xzf base.tgz -C /mnt/u && rm base.tgz
+          sudo cp /etc/resolv.conf /mnt/u/etc/resolv.conf; sudo mkdir -p /mnt/u/workspace /mnt/u/lab /mnt/u/.l2s; sudo chown -R "$USER" /mnt/u
+          source scripts/proot-pins.env; sudo apt-get install -y -qq libtalloc-dev bc > /dev/null
+          mkdir -p /tmp/p && curl -fsSL "https://github.com/termux/proot/archive/$PROOT_COMMIT.tar.gz" | tar -xz -C /tmp/p --strip-components=1
+          sed -i '1i #include <string.h>' /tmp/p/src/extension/ashmem_memfd/ashmem_memfd.c
+          CFLAGS="-O2 -DARG_MAX=131072" make -C /tmp/p/src -j4 HAS_LOADER_32BIT= > /tmp/p.log 2>&1 || tail -30 /tmp/p.log
+          cargo +stable build -q --release --manifest-path lab/web/finder/Cargo.toml
+          mkdir -p /tmp/w && git clone -q --depth 1 https://github.com/${{ matrix.from }} /tmp/w/site
+          npm install --no-save playwright > /dev/null 2>&1; npx playwright install --with-deps chromium > /dev/null 2>&1; ls node_modules | head -3
+      - name: The site
+        run: bash lab/web/run.sh ${{ matrix.n }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "shot-${{ matrix.n }}", path: out, if-no-files-found: ignore}
+  hand:
+    needs: site
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {pattern: shot-*, merge-multiple: true, path: out}
+      - run: |
+          cd out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Pictures of $GITHUB_SHA" --allow-empty
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/sites-out
