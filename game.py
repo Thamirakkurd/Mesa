@@ -19,7 +19,8 @@ tapped("Close"); time.sleep(1)
 # --- the game
 print(adb("install", "-r", "-g", glob.glob("games/*.apk")[0], t=300)[-40:]); G = "com.shatteredpixel.shatteredpixeldungeon"
 sh(f"monkey -p {G} -c android.intent.category.LAUNCHER 1"); time.sleep(25); keep("20_game")
-sh("input keyevent 219"); time.sleep(4); keep("21_open"); print("CHIPS", where())
+sh("input keyevent 219"); time.sleep(4); keep("21_hint"); say("start the game mode"); time.sleep(8); keep("21_hint_play"); print("HINT", where()); say("stop"); time.sleep(2)
+sh("input tap 895 625"); time.sleep(3); sh("input keyevent 219"); time.sleep(4); keep("21_open"); print("CHIPS", where())
 f = film("game", 60); time.sleep(1)
 if not tapped("Play"): say("start the game mode")
 for i in range(4): time.sleep(3); keep(f"22_plays_{i}")
