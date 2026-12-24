@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use mesa_core::now_ms;
 use mesa_proto::{
-    own_words, DaemonBody, MessageRole, MessageStatus, OwnTask, OwnTaskKind, OwnTaskState,
-    OwnTasksOp, SessionSummary, OWN_TASK, WOKE_UP,
+    DaemonBody, MessageRole, MessageStatus, OwnTask, OwnTaskKind, OwnTaskState, OwnTasksOp,
+    SessionSummary, OWN_TASK, WOKE_UP,
 };
 use tokio::sync::oneshot;
 
@@ -367,15 +367,15 @@ impl Session {
         if !news.is_empty() {
             text = format!("{text}\n\n{news}");
         }
+        // Whoever looks at another chat should know why something happens.
+        if !self.is_open_chat(&chat.id).await && self.shared.host_status().ui_foreground {
+            let words = format!("{} goes on: {}", chat.title, row.name);
+            self.emit_notice(SCOPE, true, words).await;
+        }
         self.say_for_the_user(chat, text).await;
     }
 
     async fn say_for_the_user(&mut self, chat: SessionSummary, text: String) {
-        if !self.is_open_chat(&chat.id).await && self.shared.host_status().ui_foreground {
-            let name = own_words(&text).map_or("", |(name, _)| name);
-            let words = format!("{}: {name}", chat.title);
-            self.emit_notice(SCOPE, true, words).await;
-        }
         // What the user has picked for the next question stays with it.
         let picked = std::mem::take(&mut self.pending_turn_attachments);
         self.on_send_user_message_with_arm(

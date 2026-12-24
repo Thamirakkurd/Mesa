@@ -354,6 +354,54 @@ pub fn ensure_guest_bridge_if_ready(
 mod tests {
     use super::*;
 
+    /// The script that a CLI starts, against the real bridge.
+    #[tokio::test]
+    async fn a_cli_in_a_chat_reaches_its_triggers_and_tasks() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let pilot = Arc::new(PilotService::new(dir.path(), "com.thamir.mesa"));
+        let (desk, mut asks) = DeskPort::new();
+        let port = start_pilot_bridge(Arc::clone(&pilot), desk)
+            .await
+            .expect("a port");
+        let script = dir.path().join("mesa-pilot");
+        std::fs::write(&script, guest_bridge_script(port, &pilot.bridge_token())).expect("a file");
+        let ask = async |chat: &str, line: &str| {
+            let mut cli = tokio::process::Command::new("bash")
+                .arg(&script)
+                .arg(ARGUMENT)
+                .env(CHAT_ENV, chat)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("starts");
+            let mut stdin = cli.stdin.take().expect("stdin");
+            let line = format!("{line}\n");
+            stdin.write_all(line.as_bytes()).await.expect("written");
+            let mut answer = String::new();
+            let mut stdout = BufReader::new(cli.stdout.take().expect("stdout"));
+            stdout.read_line(&mut answer).await.expect("an answer");
+            serde_json::from_str::<serde_json::Value>(&answer).expect("JSON")
+        };
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let tools = ask("ses_1a", list).await;
+        assert_eq!(tools["result"]["tools"][0]["name"], "set_trigger");
+        // Someone has started it by hand in the terminal.
+        let tools = ask("", list).await;
+        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(0));
+
+        let session = tokio::spawn(async move {
+            let asked = asks.recv().await.expect("a question");
+            let _ = asked.reply.send(Ok("nothing".to_owned()));
+            asked.place.session_id
+        });
+        let call =
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tasks"}}"#;
+        let answer = ask("ses_1a", call).await;
+        assert_eq!(answer["result"]["content"][0]["text"], "nothing");
+        assert_eq!(session.await.expect("ends"), "ses_1a");
+    }
+
     #[test]
     fn minted_tokens_are_64_hex_chars_and_unique() {
         let first = mint_bridge_token();
