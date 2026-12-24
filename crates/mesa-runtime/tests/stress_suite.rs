@@ -65,9 +65,10 @@ use mesa_daemon::update::{
 use mesa_daemon::{MesaDaemon, RecordingTransport};
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, AppPatch, AppSnapshot, ChatMessage, ClientBody,
-    ClientFrame, DaemonBody, OrchestratorPipeline, QueuedItemSummary, SectionedRunStatus,
-    SectionedSettings, StreamFinished, TableHandoff, TableHandoffTarget, TableRunStatus,
-    TableSeatRef, TableSeatStatus, TableSeatSummary, TableStart, ThinkingLevel,
+    ClientFrame, DaemonBody, OrchestratorPipeline, OwnTaskKind, OwnTaskState, OwnTasks, OwnTasksOp,
+    QueuedItemSummary, SectionedRunStatus, SectionedSettings, StreamFinished, TableHandoff,
+    TableHandoffTarget, TableRunStatus, TableSeatRef, TableSeatStatus, TableSeatSummary,
+    TableStart, ThinkingLevel,
 };
 use serde_json::{json, Value};
 use support::{Gate, MockHttp, MockOutcome, MockResponse, MockRish};
@@ -1966,6 +1967,155 @@ fn a_queue_goes_on_in_its_order_without_what_was_taken_back() {
     assert!(
         !snapshot.messages.iter().any(|m| m.content == "q3"),
         "cancelled queued turn never persisted"
+    );
+    harness.shutdown();
+}
+
+/// A pretend service whose model sets up what `wish` says, and else only talks.
+fn model_with_own_tasks(wish: &'static str, arguments: Value) -> MockHttp {
+    MockHttp::with_handler(move |request| {
+        let body = request.json();
+        let last = body["messages"].as_array().and_then(|all| all.last());
+        let last = last.cloned().unwrap_or_default();
+        let words = last["content"].as_str().unwrap_or_default();
+        let answer = match last["role"].as_str() {
+            Some("tool") => "It is set up".to_owned(),
+            _ if words.starts_with("[Task: ") => "214 texts are done".to_owned(),
+            _ if words.starts_with("[Woke up: ") => "I am awake".to_owned(),
+            _ => {
+                return MockResponse::sse(&support::openai_tool_sse("c1", wish, arguments.clone()))
+            }
+        };
+        MockResponse::sse(&support::openai_text_sse(&answer))
+    })
+}
+
+fn own_tasks(harness: &Harness) -> OwnTasks {
+    let newest = harness
+        .bodies()
+        .into_iter()
+        .rev()
+        .find_map(|body| match body {
+            DaemonBody::OwnTasks(all) => Some(all),
+            _ => None,
+        });
+    newest.unwrap_or_default()
+}
+
+/// The words that Mesa gave a model in the place of the user.
+fn woken(harness: &Harness) -> Vec<ChatMessage> {
+    let created = harness.bodies().into_iter().filter_map(|body| match body {
+        DaemonBody::MessageCreated(message) => Some(message),
+        _ => None,
+    });
+    let is_it = |message: &ChatMessage| message.content.starts_with("[Woke up: ");
+    created.filter(is_it).collect()
+}
+
+#[test]
+fn a_model_starts_a_task_and_wakes_up_with_its_answer() {
+    let task = json!({ "name": "Texts", "what": "Translate all", "wake_me": true });
+    let mock = model_with_own_tasks("start_task", task);
+    let mut harness = Harness::start("own-task.sqlite3");
+    harness.attach();
+    configure_custom(&mut harness, &mock);
+    send_chat(&mut harness, "", "Translate the texts", "custom", "m");
+    assert!(
+        wait_for(|| own_tasks(&harness).rows.len() == 1, WAIT),
+        "the task is in the list"
+    );
+    // The keys of the services are not there yet, so it does not begin.
+    assert_eq!(own_tasks(&harness).rows[0].state, OwnTaskState::Waiting);
+    harness
+        .daemon
+        .report_host_notice("own_tasks".to_owned(), true, String::new());
+    assert!(
+        wait_for(|| !woken(&harness).is_empty(), WAIT),
+        "the model wakes up: {:?}",
+        own_tasks(&harness)
+    );
+    let all = own_tasks(&harness);
+    let row = &all.rows[0];
+    assert_eq!(row.state, OwnTaskState::Done);
+    assert_eq!(all.used_today, 2, "the task and waking up");
+    let words = &woken(&harness)[0];
+    assert_eq!(words.session_id, row.session_id);
+    assert!(
+        words.content.contains("214 texts are done"),
+        "{}",
+        words.content
+    );
+    let OwnTaskKind::Task(run) = &row.kind else {
+        panic!("{row:?}");
+    };
+    assert_ne!(run.runs_in, row.session_id, "it has a chat of its own");
+    // A task gets no tools to start others.
+    let requests = mock.requests();
+    let of_task = requests.iter().find(|one| {
+        let body = one.json();
+        let all = body["messages"].as_array().cloned().unwrap_or_default();
+        let last = all
+            .last()
+            .and_then(|one| one["content"].as_str().map(str::to_owned));
+        last.is_some_and(|words| words.starts_with("[Task: "))
+    });
+    assert!(of_task.expect("the task asked").json()["tools"].is_null());
+    harness.shutdown();
+}
+
+#[test]
+fn a_trigger_outlives_mesa_and_the_user_can_let_it_run() {
+    let trigger = json!({ "name": "Garden", "what": "Water it", "in_minutes": 30 });
+    let mock = model_with_own_tasks("set_trigger", trigger);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().to_path_buf();
+    let mut harness = Harness::start_at(dir, path.join("trigger.sqlite3"));
+    harness.attach();
+    configure_custom(&mut harness, &mock);
+    send_chat(&mut harness, "", "Think of the garden", "custom", "m");
+    assert!(
+        wait_for(|| own_tasks(&harness).rows.len() == 1, WAIT),
+        "the trigger is in the list"
+    );
+    let alarms = |harness: &Harness| {
+        let asked = harness.transport.host_requests();
+        asked.iter().filter(|(kind, _)| kind == "wake_at").count()
+    };
+    assert!(
+        wait_for(|| alarms(&harness) == 1, WAIT),
+        "the phone knows it"
+    );
+    assert!(wait_for(|| harness.finished().len() == 1, WAIT), "answered");
+
+    let Harness {
+        _dir: dir,
+        db_path,
+        daemon,
+        ..
+    } = harness;
+    daemon.shutdown();
+    drop(daemon);
+    let mut harness = Harness::start_at(dir, db_path);
+    harness.attach();
+    configure_custom(&mut harness, &mock);
+    harness
+        .daemon
+        .report_host_notice("own_tasks".to_owned(), true, String::new());
+    assert!(
+        wait_for(|| own_tasks(&harness).rows.len() == 1, WAIT),
+        "it is there again"
+    );
+    assert!(
+        wait_for(|| alarms(&harness) == 1, WAIT),
+        "and the phone knows it"
+    );
+    assert!(woken(&harness).is_empty(), "it is not time yet");
+    let id = own_tasks(&harness).rows[0].id.clone();
+    harness.send(ClientBody::OwnTasks(OwnTasksOp::RunNow { id }));
+    assert!(wait_for(|| woken(&harness).len() == 1, WAIT), "it wakes up");
+    assert!(
+        wait_for(|| own_tasks(&harness).rows.is_empty(), WAIT),
+        "once was asked for"
     );
     harness.shutdown();
 }
