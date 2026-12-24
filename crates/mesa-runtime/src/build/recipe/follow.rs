@@ -401,6 +401,7 @@ impl<'a, G: Guest> Follower<'a, G> {
         env: &Words,
         more: Words,
     ) -> io::Result<Done> {
+        self.name_rust_helpers();
         let run = self.run_folder();
         let notes = [
             "GITHUB_OUTPUT",
@@ -708,6 +709,23 @@ jobs:
         let expected = "t tj me/star web\nouter hi me/star\nKEY=secret-key\ntool\nyes 1\n2\n";
         assert_eq!(lab.read("got/last"), expected, "{}", here.said);
         assert!(lab.read("all").ends_with("failure success\n"));
+    }
+
+    #[test]
+    fn rusts_helpers_are_found_under_both_names() {
+        let lab = Lab::new("rust");
+        let helpers = lab.0.join("tools/home/.rustup/toolchains/1.91/lib/rustlib");
+        fs::create_dir_all(helpers.join("aarch64-unknown-linux-gnu/bin")).expect("folders");
+        fs::write(
+            helpers.join("aarch64-unknown-linux-gnu/bin/rust-objcopy"),
+            "x",
+        )
+        .expect("a file");
+        let (ended, _) = lab.follow("jobs: {a: {steps: [{run: 'true'}, {run: 'true'}]}}");
+        assert_eq!(ended, Ok(()));
+        assert!(helpers
+            .join("aarch64-unknown-linux-musl/bin/rust-objcopy")
+            .is_file());
     }
 
     #[test]
