@@ -27,3 +27,6 @@ marks("a_first"); sh("input tap 540 300"); time.sleep(1); marks("b_again")
 sh(f"input swipe 540 1200 540 1700 300"); time.sleep(3); keep("03_after")
 sh("am start -W -a android.settings.SETTINGS"); time.sleep(6); sh("input keyevent 219"); time.sleep(4); marks("c_settings"); sh("input keyevent 4"); time.sleep(1)
 print(sh("logcat -d -b crash | tail -30"))
+# The same with Chrome or whatever opens a page.
+sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:5173/about.html"); time.sleep(20); keep("30_page"); adb("logcat", "-c"); sh("input keyevent 219"); time.sleep(4); marks("d_page")
+print(sh("dumpsys webviewupdate | head -12")); print(sh("dumpsys activity activities | grep -m3 ResumedActivity"))
