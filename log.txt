@@ -5,3 +5,19 @@ Success
 Performing Streamed Install
 Success
 screen 1080 2400
+KEPT 00_first
+own 10236:10236
+shizuku sz/shevery-v15.0.r1190-release.apk Performing Streamed Install
+Success
+
+start info: starter begin
+info: killing old process...
+info: use apk path from argv
+info: apk path is /data/app/~~WDQYRnYQffiUfapQbSIpWg==/com.hamondev.shevery-SdGA73K3p8A-MV9viHU3CA==/base.apk
+info: starting server...
+info: shizuku_server pid is 5017
+info: shizuku_starter exit with 0
+
+server shell         5016     1   10757752   1572 do_wait             0 S libshizuku.so
+shell         5017  5016   16446436 168116 do_epoll_wait       0 S shizuku_server
+
