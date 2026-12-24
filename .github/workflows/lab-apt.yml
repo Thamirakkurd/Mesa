@@ -11,7 +11,8 @@ jobs:
       matrix:
         include:
           - {layer: proot, case: fresh, at: "0"}
-          - {layer: proot, case: old, at: "0"}
+          - {layer: proot, case: broken, at: "0"}
+          - {layer: vroot, case: broken, at: "0"}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -21,7 +22,7 @@ jobs:
           file=$(curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS | grep -o 'ubuntu-base-24.04[.0-9]*-base-arm64.tar.gz' | sort -V | tail -1); echo "$file"
           curl -fsSL -o base.tgz "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$file"
           sudo mkdir -p /mnt/w/u && sudo chown "$USER" /mnt/w /mnt/w/u && sudo tar -xzf base.tgz -C /mnt/w/u && rm base.tgz
-          sudo rm -f /mnt/w/u/etc/resolv.conf; sudo cp /etc/resolv.conf /mnt/w/u/etc/resolv.conf; sudo mkdir -p /mnt/w/u/lab /mnt/w/u/.l2s; sudo cp lab/apt/*.sh /mnt/w/u/lab/
+          sudo rm -f /mnt/w/u/etc/resolv.conf; sudo cp /etc/resolv.conf /mnt/w/u/etc/resolv.conf; sudo mkdir -p /mnt/w/u/lab /mnt/w/u/.l2s; sudo cp -r lab/apt/* /mnt/w/u/lab/
           printf 'APT::Sandbox::User "root";\nAcquire::Retries "3";\n' | sudo tee /mnt/w/u/etc/apt/apt.conf.d/99mesa-proot
           sudo chown -R "$USER" /mnt/w/u
           source scripts/proot-pins.env; sudo apt-get install -y -qq libtalloc-dev > /dev/null
@@ -41,6 +42,7 @@ jobs:
             fi
           }
           set +e; set -m
+          if [ ${{ matrix.case }} = broken ]; then run /lab/first.sh; run /lab/broken.sh < /dev/null 2>&1 | cat; exit 0; fi
           run /lab/first.sh ${{ matrix.case }} || echo "### first.sh ended with $?"
           run /lab/tools.sh get
           go() { run /lab/tools.sh < /dev/null 2>&1 | cat > "$1"; }
@@ -54,7 +56,7 @@ jobs:
               for t in 1 2; do go /tmp/b.log; echo "=== try $t: $(grep -c . /tmp/b.log) lines"; grep '^###' /tmp/b.log; grep -n -A3 "^dpkg: \|^E:\|rrors were" /tmp/b.log | head -20; grep -v '^$' /tmp/b.log | tail -3; done
             done
           else
-            go /tmp/b.log; grep -c . /tmp/b.log; grep -n -A3 "^dpkg: \|^E:\|rrors were\|^###" /tmp/b.log | cut -c1-300 | head -40
+            go /tmp/b.log; grep -a "^###\|dpkg --status-fd" /tmp/b.log | cut -c1-420 | head -60
             echo "=== order"; grep -aoE "^(Unpacking|Setting up|Processing triggers for) [^ ]+( \\([^)]*\\) over)?" /tmp/b.log | sed 's/Unpacking/U/;s/Setting up/S/;s/Processing triggers for/T/;s/:arm64//' | tr '\n' ';' | fold -w 900
           fi
           exit 0
