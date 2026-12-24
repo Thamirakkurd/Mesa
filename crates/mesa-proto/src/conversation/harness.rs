@@ -49,6 +49,11 @@ impl HarnessId {
         }
     }
 
+    /// The one with this [`Self::provider_id`].
+    pub fn of_provider(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cli| cli.provider_id() == id)
+    }
+
     /// Chat provider id used to select this harness in the model picker.
     pub fn provider_id(self) -> &'static str {
         match self {

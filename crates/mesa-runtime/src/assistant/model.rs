@@ -355,17 +355,10 @@ fn chat_turns(prompt: PlannerPrompt) -> Vec<ChatTurn> {
 
 /// The CLI harness backing a provider id, if any.
 ///
-/// `cli-agy`, `cli-claude`, `cli-codex` and `cli-deepseek` are signed-in CLIs in
-/// PRoot, not HTTP vendors, so they are planned by a [`CliPlannerModel`] and never need an
-/// API key.
+/// They are signed-in CLIs in PRoot, not HTTP vendors, so they are planned by a
+/// [`CliPlannerModel`] and never need an API key.
 pub fn harness_for_provider(provider_id: &str) -> Option<HarnessId> {
-    match provider_id {
-        "cli-agy" => Some(HarnessId::Agy),
-        "cli-claude" => Some(HarnessId::Claude),
-        "cli-deepseek" => Some(HarnessId::Deepseek),
-        "cli-codex" => Some(HarnessId::Codex),
-        _ => None,
-    }
+    HarnessId::of_provider(provider_id)
 }
 
 /// Model id to report when a harness picker names no model: the harness picks
@@ -1202,7 +1195,7 @@ mod tests {
     fn cli_models_do_not_require_an_http_key() {
         // Documented contract: a harness planner is built without touching the
         // provider key store at all.
-        for provider in ["cli-agy", "cli-claude", "cli-deepseek"] {
+        for provider in HarnessId::ALL.map(HarnessId::provider_id) {
             assert!(
                 harness_for_provider(provider).is_some(),
                 "{provider} must be planned by CliPlannerModel, not the HTTP adapter"

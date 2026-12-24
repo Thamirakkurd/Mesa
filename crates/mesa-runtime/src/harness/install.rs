@@ -242,7 +242,8 @@ fn probe_version_line(stdout: &[u8]) -> Option<String> {
     {
         return None;
     }
-    clean_line(first, 120)
+    // "codex-cli 0.180.0"
+    clean_line(first.trim_start_matches("codex-cli "), 120)
 }
 
 fn command(plan: &crate::shell::ExecPlan) -> Command {
@@ -427,6 +428,11 @@ mod tests {
         assert_eq!(
             probe_version_line(ok.as_bytes()).as_deref(),
             Some("agy 1.2.3")
+        );
+        let codex = format!("codex-cli 0.180.0\n{SENTINEL}\n");
+        assert_eq!(
+            probe_version_line(codex.as_bytes()).as_deref(),
+            Some("0.180.0")
         );
         for bad in [
             format!("{SENTINEL}\n"),

@@ -837,11 +837,9 @@ fn provider_helpers_recognise_curated_ids() {
 
 #[test]
 fn harness_provider_ids_and_auth_errors() {
-    assert_eq!(
-        HARNESS_PROVIDER_IDS,
-        ["cli-agy", "cli-claude", "cli-deepseek"]
-    );
-    for id in HARNESS_PROVIDER_IDS {
+    for cli in HarnessId::ALL {
+        let id = cli.provider_id();
+        assert_eq!(HarnessId::of_provider(id), Some(cli));
         assert!(is_harness_provider(id));
         assert!(is_chat_provider(id));
         assert!(!is_known_provider(id));

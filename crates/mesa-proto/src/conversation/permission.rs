@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::harness::HarnessId;
+
 /// One question of an `AskUserQuestion` permission prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionQuestion {
@@ -84,12 +86,9 @@ pub fn provider_needs_api_key(provider_id: &str) -> bool {
         && !is_harness_provider(provider_id)
 }
 
-/// Provider ids used by the hosted CLI harnesses in chat sessions.
-pub const HARNESS_PROVIDER_IDS: [&str; 3] = ["cli-agy", "cli-claude", "cli-deepseek"];
-
 /// Whether `id` is a hosted CLI harness used as a chat provider.
 pub fn is_harness_provider(id: &str) -> bool {
-    HARNESS_PROVIDER_IDS.contains(&id)
+    HarnessId::of_provider(id).is_some()
 }
 
 /// Whether `id` may own a chat session (an API provider or a CLI harness).
