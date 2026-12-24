@@ -53,3 +53,41 @@ jobs:
               /tmp/p/src/proot --kill-on-exit --link2symlink -0 -r /mnt/u -w / -b /dev -b /proc -b /sys -b /tmp/w:/workspace \
               /bin/bash /workspace/mesa/lab/whole.sh ${{ matrix.project }}
           fi
+      - name: The app for the emulator
+        if: matrix.project == 'mesa'
+        run: |
+          mkdir test && sudo cp /mnt/u/opt/mesa-android/work/mesa/src/android/app/build/outputs/apk/prod/release/app-prod-release.apk test/test.apk && sudo chown "$USER" test/test.apk && ls -l test
+      - if: matrix.project == 'mesa'
+        uses: actions/upload-artifact@v4
+        with: {name: beside-test, path: test, retention-days: 1}
+  beside:
+    needs: phone
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {contents: write, actions: read}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: beside-test, path: test}
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          gh run download 51560289496 -R "$GITHUB_REPOSITORY" -n mesa-arm64 -D real; ls -la real test
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          cores: 4
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash lab/beside.sh
+      - name: Hand over the pictures
+        if: always()
+        run: |
+          mkdir -p out && cd out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Pictures of $GITHUB_SHA" --allow-empty
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/beside-out
