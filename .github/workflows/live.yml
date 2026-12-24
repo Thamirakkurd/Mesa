@@ -11,7 +11,6 @@ jobs:
       matrix:
         include:
           - { api: "36", sz: "RikkaApps/Shizuku", asset: "*.apk", out: "lab/live-mesa-out" }
-          - { api: "37.0", sz: "HmnDev-Tech/shevery", asset: "*release*.apk", out: "lab/live-mesa-out17" }
     steps:
       - uses: actions/checkout@v4
       - env: { GH_TOKEN: "${{ github.token }}" }
