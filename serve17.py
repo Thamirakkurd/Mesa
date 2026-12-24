@@ -15,12 +15,13 @@ class H(http.server.BaseHTTPRequestHandler):
         asked[user] = asked.get(user, 0) + 1; slow = b.get("model") == "slow-1" and asked[user] % 2 == 1 and ("You play the game" not in system or os.path.exists("slowgame"))
         if "You play the game" in system:
             found = re.findall(r"#(\d+) (.*?) @ (\d+) (\d+)", user); RIGHT = ("New Zealand", "Blue", "Choir", "59", "Cat"); first = asked.setdefault("game", 0); asked["game"] += 1
-            good = [n for n, l, *_ in found if any(re.search(rf"(^|\W){r}($|\W)", l) for r in RIGHT)] or [n for n, l, *_ in found if re.search(r"(^|\W)(play|start|new|continue|ok|enter)($|\W)", l, re.I)]
+            good = [n for n, l, *_ in found if any(re.search(rf"(^|\W){r}($|\W)", l) for r in RIGHT)] or [n for n, l, *_ in found if re.fullmatch(r"play|start|new game|continue|ok|enter", l.strip(), re.I)]
+            if "always tap Egypt" in user: good = [n for n, l, *_ in found if "Egypt" in l] or good
             out = "uncover" if first == 0 else f"tap #{good[0]}\n" if good else "wait 500\n"
         elif "You translate the words" in system: out = "0|English\n" + "\n".join(f"{l.split('|')[0]}|ئەمە وەرگێڕانە" for l in user.splitlines())
         elif "You help somebody with a text" in system: out = "ئەمە وەرگێڕانی کوردییە بۆ ئەو وشانەی کە هەڵبژێردراون."
         else: out = 'done "ok"'
-        log.write(json.dumps(dict(t=round(t0, 2), slow=slow, pics=pics, system=system[:40], user=user[-900:], model=b.get("model"))) + "\n"); log.flush()
+        log.write(json.dumps(dict(t=round(t0, 2), slow=slow, pics=pics, system=system[:40], wish="always tap Egypt" in user, user=user[-900:], model=b.get("model"))) + "\n"); log.flush()
         if slow: time.sleep(40)
         try:
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Connection", "close"); self.end_headers(); time.sleep(0.6)
