@@ -237,8 +237,17 @@ fn way_of(dir: &Path) -> Option<(i32, Way)> {
     if has("manage.py") {
         return Some((20, Way::Django));
     }
+    let settings = ["hugo.toml", "hugo.yaml", "hugo.yml", "config.toml"];
+    let settings = settings.map(text).concat().to_lowercase();
+    let is_hugo = settings.contains("baseurl") && dir.join("content").is_dir();
     if let Some(found) = node(&text("package.json")) {
-        return Some(found);
+        // Hugo's sites often have scripts, too, that only start Hugo.
+        if !is_hugo || found.0 > 18 {
+            return Some(found);
+        }
+    }
+    if is_hugo {
+        return Some((18, Way::Hugo));
     }
     if !page.is_empty()
         && ["ts", "js", "mts", "mjs"]
@@ -252,12 +261,6 @@ fn way_of(dir: &Path) -> Option<(i32, Way)> {
     }
     if has("_config.yml") && text("Gemfile").contains("jekyll") {
         return Some((18, Way::Jekyll));
-    }
-    let settings = ["hugo.toml", "hugo.yaml", "hugo.yml", "config.toml"]
-        .map(text)
-        .concat();
-    if settings.to_lowercase().contains("baseurl") && dir.join("content").is_dir() {
-        return Some((18, Way::Hugo));
     }
     if has("index.php") {
         return Some((8, Way::Php));
@@ -492,7 +495,12 @@ mod tests {
             ("app.py", "from flask import Flask"),
         ];
         assert_eq!(way("flask", &flask), Some(Way::Flask("app.py".to_owned())));
-        let hugo = [("hugo.toml", "baseURL = 'x'"), ("content/_index.md", "")];
+        let script = "{\"scripts\": {\"serve\": \"npm run hugo\"}}";
+        let hugo = [
+            ("hugo.toml", "baseURL = 'x'"),
+            ("content/_index.md", ""),
+            ("package.json", script),
+        ];
         assert_eq!(way("hugo", &hugo), Some(Way::Hugo));
         let jekyll = [("_config.yml", ""), ("Gemfile", "gem 'jekyll'")];
         assert_eq!(way("jekyll", &jekyll), Some(Way::Jekyll));
