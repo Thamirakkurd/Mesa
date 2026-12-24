@@ -162,6 +162,10 @@ impl super::Session {
         self.assistant.game.stop = Some(link.stop.clone());
         self.assistant.game.playing.store(true, Ordering::Release);
         self.show_game(&format!("on\t{note}"));
+        if !choice.is_api() {
+            self.emit_assistant_transcript("system", SLOW.to_owned(), true)
+                .await;
+        }
         let ring = self.assistant.active_ring().unwrap_or_default();
         let run_id = link.run_id;
         let events = link.events.clone();
