@@ -146,7 +146,9 @@ fn gradle_tasks(command: &[String]) -> Option<Vec<&str>> {
 /// Whether a recipe starts Gradle by its name and counts on GitHub's computers to have one.
 pub fn wants_gradle(flow: &Workflow) -> bool {
     let mut steps = flow.jobs.iter().flat_map(|job| &job.steps);
-    let brings_it = steps.clone().any(|step| step.uses.contains("gradle"));
+    let brings_it = steps
+        .clone()
+        .any(|step| step.with.contains_key("gradle-version"));
     let is_call = |command: Vec<String>| command.first().is_some_and(|word| word == "gradle");
     !brings_it && steps.any(|step| commands(&step.run).into_iter().any(is_call))
 }
@@ -351,7 +353,9 @@ mod tests {
             let whole = super::super::workflow::read_yaml(&text).expect("yaml");
             wants_gradle(&Workflow::from("a.yml".to_owned(), &whole))
         };
-        assert!(wants_gradle("") && !wants_gradle("{uses: gradle/actions/setup-gradle@v4}, "));
+        let action = "{uses: gradle/actions/setup-gradle@v4}, ";
+        let with_version = action.replace('}', ", with: {gradle-version: '8.9'}}");
+        assert!(wants_gradle("") && wants_gradle(action) && !wants_gradle(&with_version));
     }
 
     #[test]

@@ -737,6 +737,32 @@ jobs:
     }
 
     #[test]
+    fn gradle_comes_from_mesa_and_stays() {
+        let lab = Lab::new("gradle");
+        let own = lab.0.join("tools/own");
+        fs::create_dir_all(&own).expect("folders");
+        let tools = lab.0.join("tools");
+        let make = format!(
+            "gradle_tool() {{ mkdir -p {0}/gradle-$GRADLE/bin && cd {0}/gradle-$GRADLE/bin && \
+             printf '#!/bin/sh\necho %s' \"$GRADLE\" > gradle && chmod +x gradle; }}",
+            tools.display()
+        );
+        fs::write(own.join("tools.sh"), make).expect("a file");
+        let (ended, here) = lab.follow(
+            "
+jobs:
+  app:
+    steps:
+      - {uses: gradle/actions/setup-gradle@v4}
+      - {uses: Gradle/actions/setup-gradle@v4, with: {gradle-version: 8.9}}
+      - {run: gradle > version}
+",
+        );
+        assert_eq!(ended, Ok(()), "{}", here.said);
+        assert_eq!(lab.read("version"), "8.9\n");
+    }
+
+    #[test]
     fn a_mistake_ends_the_job_and_has_a_name() {
         let lab = Lab::new("bad");
         let (ended, here) = lab.follow(

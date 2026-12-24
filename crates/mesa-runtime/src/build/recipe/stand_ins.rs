@@ -45,6 +45,12 @@ impl<G: Guest> Follower<'_, G> {
                 let folder = self.around["ANDROID_NDK_HOME"].clone();
                 Ok(Words::from_iter([("ndk-path".to_owned(), folder)]))
             }
+            // The real one downloads the same version again for each build.
+            "gradle/actions/setup-gradle" | "gradle/gradle-build-action"
+                if said("arguments").is_empty() && !is_moving(&said("gradle-version")) =>
+            {
+                self.gradle(&said("gradle-version")).await?
+            }
             name if NEEDLESS.contains(&name) => Ok(Words::new()),
             _ => return Ok(None),
         };
@@ -253,10 +259,25 @@ impl<G: Guest> Follower<'_, G> {
         format!("{}/artifacts/{}", self.place.out, name.replace('/', "-"))
     }
 
+    async fn gradle(&mut self, version: &str) -> io::Result<Done> {
+        if matches!(version, "" | "wrapper") {
+            return Ok(Ok(Words::new()));
+        }
+        let get = r#"JAVA=17 GRADLE=$1
+            source "$2/own/tools.sh" && gradle_tool && echo "$2/gradle-$1/bin" >> "$GITHUB_PATH""#;
+        let tools = self.place.tools.clone();
+        self.script(get, &[version, &tools]).await
+    }
+
     async fn android(&mut self, parts: &[&str]) -> io::Result<Done> {
         if parts.is_empty() {
             return Ok(Ok(Words::new()));
         }
         self.script("sdkmanager \"$@\"", parts).await
     }
+}
+
+/// Whether a version of Gradle is a word such as `current`, which means another one each month.
+fn is_moving(version: &str) -> bool {
+    version != "wrapper" && version.starts_with(char::is_alphabetic)
 }
