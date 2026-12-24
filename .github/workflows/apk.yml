@@ -6,9 +6,9 @@ jobs:
   build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
-    strategy: { fail-fast: false, matrix: { layer: [vroot], app: [jetcaster] } }
-    name: ${{ matrix.layer }} ${{ matrix.app }}
+    strategy: { fail-fast: false, matrix: { app: [like, terrasync] } }
+    name: ${{ matrix.app }}
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - run: bash host.sh ${{ matrix.layer }} ${{ matrix.app }}
+      - run: bash host2.sh ${{ matrix.app }}
