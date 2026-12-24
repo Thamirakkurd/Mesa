@@ -89,7 +89,7 @@ pub struct Run {
     /// The variables outside of classes that get their value now.
     making: Vec<(u32, Name)>,
     /// The names of the functions that run now, and which ones ran when it had to stop.
-    inside: Vec<Name>,
+    pub inside: Vec<Name>,
     pub stopped: Option<String>,
     /// Where the stack was when this began.
     stack: usize,
@@ -660,12 +660,12 @@ impl Run {
     // ---- names ----
 
     fn name(&mut self, name: &Name, scope: &Rc<Scope>) -> Ran {
+        if let Some(field) = scope.local(name) {
+            let field = field.borrow().clone();
+            return self.read(&field);
+        }
         let mut at = Some(scope);
         while let Some(here) = at {
-            if let Some(field) = here.own(name) {
-                let field = field.borrow().clone();
-                return self.read(&field);
-            }
             if let Some((_, this)) = &here.this {
                 if let Some(value) = self.own_member(this, name, scope)? {
                     return Ok(value);
@@ -799,6 +799,12 @@ impl Run {
                         for other in others {
                             given.push(self.value_of(other)?);
                         }
+                        // `combine(a, b, c) { all -> all[0] }`
+                        if let Val::Closure(closure) = work {
+                            if given.len() > 1 && closure.function.params.len() < 2 {
+                                given = vec![Val::list(given)];
+                            }
+                        }
                         self.call(work, Args::of(given))
                     }
                     From::Or(other, first) => {
@@ -902,20 +908,19 @@ impl Run {
     }
 
     fn assign_name(&mut self, name: &Name, value: Val, scope: &Rc<Scope>) -> Result<(), Leave> {
+        if let Some(field) = scope.local(name) {
+            let held = field.borrow().clone();
+            if held.by {
+                self.set_value(&held.value, value);
+            } else {
+                field.borrow_mut().value = value;
+            }
+            return Ok(());
+        }
         let mut at = Some(scope);
         while let Some(here) = at {
-            if let Some(field) = here.own(name) {
-                let held = field.borrow().clone();
-                if held.by {
-                    self.set_value(&held.value, value);
-                } else {
-                    field.borrow_mut().value = value;
-                }
-                return Ok(());
-            }
             if let Some((_, this)) = &here.this {
-                // A thing of a library takes only parts that it has. Others can be variables
-                // further outside.
+                // A thing of a library takes only parts that it has.
                 let takes = !matches!(this, Val::Thing(_)) || this.part(name).is_some();
                 if takes && self.set_member(this, name, value.clone(), scope)? {
                     return Ok(());

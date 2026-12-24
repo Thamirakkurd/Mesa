@@ -155,8 +155,14 @@ impl Run {
     pub fn tell_watchers(&mut self) {
         let mut all = std::mem::take(&mut self.ui.watchers);
         for one in &mut all {
-            let Ok(value) = self.value_of(&one.of) else {
-                continue;
+            let value = match self.value_of(&one.of) {
+                Ok(value) => value,
+                Err(leave) => {
+                    if let Leave::Throw(what) = leave {
+                        self.miss(&format!("{} in a flow", what.shown()));
+                    }
+                    continue;
+                }
             };
             if !value.same(&one.last) {
                 one.last = value.clone();

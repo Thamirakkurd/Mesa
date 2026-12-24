@@ -310,6 +310,44 @@ impl Run {
                 self.drawn(Ui::new(Kind::Grid(rows, down, across), mods, children), args)
             }
             "HorizontalPager" | "VerticalPager" => return self.pager(name, args).map(Some),
+            "HorizontalUncontainedCarousel" | "HorizontalMultiBrowseCarousel"
+            | "HorizontalCenteredHeroCarousel" => {
+                let given = args.named(match name {
+                    "HorizontalUncontainedCarousel" => {
+                        "state itemWidth modifier itemSpacing flingBehavior userScrollEnabled \
+                         minSmallItemWidth maxSmallItemWidth contentPadding content"
+                    }
+                    "HorizontalMultiBrowseCarousel" => {
+                        "state preferredItemWidth modifier itemSpacing flingBehavior \
+                         userScrollEnabled minSmallItemWidth maxSmallItemWidth contentPadding content"
+                    }
+                    _ => {
+                        "state modifier maxItemWidth itemSpacing flingBehavior userScrollEnabled \
+                         minSmallItemWidth maxSmallItemWidth contentPadding content"
+                    }
+                });
+                let mut mods = mods_of(&given);
+                mods.push(Mod::Scroll(false));
+                mods.push(Mod::Padding(sides_of(&given.val("contentPadding"))));
+                let count = match given.val("state").part("itemCount") {
+                    Some(count) if count.is_function() => self.call(&count, Args::default())?,
+                    count => count.unwrap_or(Val::Null),
+                };
+                let wide = ["itemWidth", "preferredItemWidth", "maxItemWidth"];
+                let wide = wide.iter().find_map(|part| given.float(part)).unwrap_or(280.0);
+                let this = Val::thing("CarouselItemScope", Vec::new());
+                let content = given.val("content");
+                let mut children = Vec::new();
+                for at in 0..count.int().unwrap_or(0).clamp(0, 50) {
+                    let around = vec![Mod::Width(wide, true)];
+                    let inside = self.group(at as u64, |run| {
+                        run.inside(&around, &content, Some(this.clone()), vec![Val::Int(at)])
+                    })?;
+                    children.push(Ui::stack(around, inside));
+                }
+                let gap = given.float("itemSpacing").unwrap_or(0.0);
+                self.drawn(Ui::row(mods, gap, children), args)
+            }
             "Image" | "AsyncImage" | "SubcomposeAsyncImage" | "GlideImage" | "CoilImage"
             | "KamelImage" | "NetworkImage" => {
                 let given = args.named(if name == "Image" {
@@ -431,6 +469,13 @@ impl Run {
                 let given = args.named("content modifier measurePolicy");
                 let mods = mods_of(&given);
                 let children = self.inside(&mods, &given.val("content"), None, Vec::new())?;
+                // Something low is a bar, with its parts side by side.
+                let is_bar = mods.iter().any(|one| matches!(one, Mod::Height(high, _) if *high < 100.0));
+                if is_bar && children.len() > 1 {
+                    let part = |child| Ui::stack(vec![Mod::Weight(1.0, true)], vec![child]);
+                    let children = children.into_iter().map(part).collect();
+                    return self.drawn(Ui::row(mods, 0.0, children), args).map(Some);
+                }
                 self.drawn(Ui::column(mods, 0.0, children), args)
             }
             "SelectionContainer" | "DisableSelection" => {

@@ -5,9 +5,10 @@ use std::rc::Rc;
 use super::class::{is_error, kind_of};
 use super::Run;
 use crate::android::color::Color;
+use crate::android::library::time;
 use crate::android::value::{Args, Val};
 use crate::examples::{self, COUNT_ON_PHONES as COUNT};
-use crate::kotlin::ast::{Class, Name, Sort, Type};
+use crate::kotlin::ast::{Class, Expr, Kind, Member, Name, Sort, Type, Variable};
 
 /// Words in the names of classes that hold example data themselves.
 const PRETENDING: [&str; 7] = ["Fake", "Sample", "Demo", "Mock", "Stub", "Memory", "Preview"];
@@ -21,6 +22,16 @@ fn is_known(name: &str) -> bool {
             | "Map" | "MutableMap" | "Collection" | "Iterable" | "Dp" | "TextUnit" | "Color"
             | "Modifier" | "State" | "MutableState" | "Flow" | "StateFlow" | "Array"
     )
+}
+
+/// `lateinit var podcast: Podcast`: what a class gets after it was made.
+fn given_later(class: &Class) -> impl Iterator<Item = &Variable> {
+    class.members.iter().filter_map(|member| match member {
+        Member::Variable(one) if one.value.is_none() && one.by.is_none() => {
+            (one.getter.is_none() && one.setter.is_none()).then_some(&**one)
+        }
+        _ => None,
+    })
 }
 
 impl Run {
@@ -239,7 +250,10 @@ impl Run {
     /// Whether the app itself says what `ty` is made of.
     fn is_record(&self, ty: &Type, file: u32) -> bool {
         let class = self.program.class(&ty.name, file);
-        class.is_some_and(|class| class.sort == Sort::Data || !class.params.is_empty())
+        class.is_some_and(|class| {
+            let is_data = class.sort == Sort::Data || !class.params.is_empty();
+            is_data || given_later(class).next().is_some()
+        })
     }
 
     pub fn example_of(&mut self, ty: &Type, file: u32, name: &str, nth: i64, deep: usize) -> Val {
@@ -260,6 +274,9 @@ impl Run {
                     return Val::Float(0.25 * (nth + 1) as f64);
                 }
                 return Val::Float(examples::number(&snake, nth, self.now_ms) as f64);
+            }
+            "LocalDateTime" | "OffsetDateTime" | "ZonedDateTime" | "Instant" | "Date" | "LocalDate" => {
+                return time::time(self.now_ms - nth * 86_400_000);
             }
             "Color" => return Val::Color(Color::hsl(200.0 + 50.0 * nth as f64, 0.5, 0.6, 1.0)),
             _ => {}
@@ -297,7 +314,13 @@ impl Run {
 
     fn example_object(&mut self, class: &Rc<Class>, around: &str, nth: i64, deep: usize) -> Val {
         let mut args = Args::default();
-        for param in class.params.iter().filter(|param| param.default.is_none()) {
+        for param in &class.params {
+            // `imageUrl: String? = null` is nicer to see with one.
+            let is_empty = |default: &Expr| matches!(default.kind, Kind::Null);
+            let is_shown = &*param.ty.name == "String" && param.ty.nullable;
+            if param.default.as_ref().is_some_and(|one| !is_shown || !is_empty(one)) {
+                continue;
+            }
             // `Item(val value: String)` is called like the item.
             let name = match param.name() {
                 "value" => around,
@@ -306,7 +329,15 @@ impl Run {
             let value = self.example_of(&param.ty, class.file, name, nth, deep + 1);
             args.all.push((Some(param.name().into()), value));
         }
-        self.make(class, args, None).unwrap_or(Val::Null)
+        let made = self.make(class, args, None).unwrap_or(Val::Null);
+        if let Val::Object(object) = &made {
+            for variable in given_later(class) {
+                let Some(ty) = &variable.ty else { continue };
+                let value = self.example_of(ty, class.file, &variable.name, nth, deep + 1);
+                object.set(&variable.name, value);
+            }
+        }
+        made
     }
 
     // ---- what is handed around ----

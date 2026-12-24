@@ -113,6 +113,19 @@ impl Run {
         Ok(Some(match (name, args.len()) {
             ("get", 1) => get(&first).unwrap_or(Val::Null),
             ("getValue", 1) => return get(&first).ok_or_else(nothing_there).map(Some),
+            // What was handed to a page can be asked for as what it is.
+            ("getString" | "getInt" | "getLong" | "getFloat" | "getBoolean", 1 | 2) => {
+                let held = get(&first).unwrap_or_else(|| args.at(1));
+                let Val::Text(text) = &held else {
+                    return Ok(Some(held));
+                };
+                match name {
+                    "getInt" | "getLong" => Val::Int(text.parse().unwrap_or(0)),
+                    "getFloat" => Val::Float(text.parse().unwrap_or(0.0)),
+                    "getBoolean" => Val::Bool(**text == *"true"),
+                    _ => held,
+                }
+            }
             ("getOrDefault", 2) => get(&first).unwrap_or_else(|| args.at(1)),
             ("getOrElse", 2) => match get(&first) {
                 Some(value) => value,

@@ -227,7 +227,7 @@ impl Run {
                 }
             }
             "border" => border(args),
-            "clip" => vec![Mod::Clip(shape_of(&first))],
+            "maskClip" | "clip" => vec![Mod::Clip(shape_of(&first))],
             "clipToBounds" => vec![Mod::Clip(RECT)],
             "shadow" => {
                 let given = args.named("elevation shape clip ambientColor spotColor");

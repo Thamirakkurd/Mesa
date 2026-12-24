@@ -47,6 +47,19 @@ impl Scope {
         self.vars.borrow_mut().push((name.clone(), field));
     }
 
+    /// The nearest variable of this name. Kotlin looks for all of them before it asks what
+    /// `this` has: in `Person().apply { name = name }` both are the variable outside.
+    pub fn local(&self, name: &str) -> Option<Rc<RefCell<Field>>> {
+        let mut at = Some(self);
+        while let Some(here) = at {
+            if let Some(field) = here.own(name) {
+                return Some(field);
+            }
+            at = here.around.as_deref();
+        }
+        None
+    }
+
     /// One of the variables of this place itself.
     pub fn own(&self, name: &str) -> Option<Rc<RefCell<Field>>> {
         let vars = self.vars.borrow();

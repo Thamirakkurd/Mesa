@@ -76,25 +76,25 @@ impl Run {
 
     /// `name(…)`
     fn call_name(&mut self, name: &Name, args: Args, scope: &Rc<Scope>) -> Ran {
+        if let Some(field) = scope.local(name) {
+            let field = field.borrow().clone();
+            let value = self.read(&field)?;
+            match value {
+                Val::Class(class) => return self.make(&class, args, Some(scope.clone())),
+                Val::Object(_) => {
+                    if let Some(value) = self.own_method(&value, "invoke", &args, scope)? {
+                        return Ok(value);
+                    }
+                }
+                Val::Closure(_) | Val::Reference(_) | Val::Thing(_) | Val::Unknown(_) => {
+                    return self.call(&value, args);
+                }
+                // In `key(all) { … }` nobody means the word that is also called `key`.
+                _ => {}
+            }
+        }
         let mut at = Some(scope);
         while let Some(here) = at {
-            if let Some(field) = here.own(name) {
-                let field = field.borrow().clone();
-                let value = self.read(&field)?;
-                match value {
-                    Val::Class(class) => return self.make(&class, args, Some(here.clone())),
-                    Val::Object(_) => {
-                        if let Some(value) = self.own_method(&value, "invoke", &args, scope)? {
-                            return Ok(value);
-                        }
-                    }
-                    Val::Closure(_) | Val::Reference(_) | Val::Thing(_) | Val::Unknown(_) => {
-                        return self.call(&value, args);
-                    }
-                    // In `key(all) { … }` nobody means the word that is also called `key`.
-                    _ => {}
-                }
-            }
             if let Some((_, this)) = &here.this {
                 if let Some(value) = self.own_method(this, name, &args, scope)? {
                     return Ok(value);

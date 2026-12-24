@@ -104,6 +104,7 @@ impl Run {
                 }
             }
             (_, "current") if last.starts_with("Local") => return self.local(last),
+            ("lifecycle", "currentState") => return Val::Lib("Lifecycle.State.RESUMED".into()),
             ("MaterialTheme", _) => return self.theme(name),
             ("Dp", "Hairline") => return Val::Dp(1.0),
             ("Dp", "Unspecified") => return Val::Dp(f64::NAN),
@@ -300,6 +301,7 @@ impl Run {
             (_, "provides") => Val::thing("Provided", vec![("key", Val::Lib(last.into())), ("value", first)]),
             (_, "getDefault") => Val::Lib(last.into()),
             (_, "getSystemService") => return Ok(system_service(&args)),
+            ("RESUMED", "isAtLeast") => Val::Bool(true),
             (
                 _,
                 "getString" | "getText" | "getColor" | "getDimension" | "getDrawable"

@@ -183,6 +183,11 @@ impl Run {
     /// `rememberPagerState(…)` and its likes.
     fn kept_state(&mut self, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
         let value = match name {
+            "rememberCarouselState" => {
+                let given = args.named("initialItem itemCount");
+                let count = given.get("itemCount").cloned().unwrap_or_else(|| args.last());
+                Val::thing("CarouselState", vec![("itemCount", count)])
+            }
             "rememberPagerState" => {
                 let given = args.named("initialPage initialPageOffsetFraction pageCount");
                 let first = given.get("initialPage").cloned().unwrap_or(Val::Int(0));
@@ -471,6 +476,12 @@ impl Run {
                 value
             }
             ("PaneNavigator", _) => return Ok(super::entries::pane_member(on, name)),
+            ("AnimatedContentScope" | "AnimatedVisibilityScope", "transition") => {
+                let here = Val::Lib("EnterExitState.Visible".into());
+                let fields = vec![("targetState", here.clone()), ("currentState", here)];
+                Val::thing("Transition", fields)
+            }
+            ("NavEntry", "lifecycle") => Val::Lib("NavEntry.lifecycle".into()),
             ("MutableTransitionState" | "SeekableTransitionState", "currentState") => {
                 on.part("targetState").unwrap_or(Val::Null)
             }

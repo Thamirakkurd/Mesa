@@ -483,6 +483,14 @@ impl Run {
                 .as_ref()
                 .is_some_and(|ty| self.could_be(on, ty, one.file))
         });
+        // `fun NavDestination.hasRoute(page: Page) = hasRoute(page.route)`: the inner one is
+        // the library's.
+        let is_within = self.inside.last().is_some_and(|last| **last == *name);
+        if is_within && !added.is_empty() && !matches!(on, Val::Object(_)) {
+            if let Some(value) = self.library_method(on, name, args, scope)? {
+                return Ok(Some(value));
+            }
+        }
         if let Some(function) = best(&added, args) {
             // One that stands in a class can also see its object.
             let around = self.around_added(function, scope);
@@ -549,17 +557,12 @@ impl Run {
             return Ok(value);
         }
         // `builder.block()`, where `block` is a variable with a function.
-        let mut at = Some(scope);
-        while let Some(here) = at {
-            if let Some(field) = here.own(name) {
-                let field = field.borrow().clone();
-                let value = self.read(&field)?;
-                if value.is_function() {
-                    return self.call_on(&value, Some(on.clone()), args);
-                }
-                break;
+        if let Some(field) = scope.local(name) {
+            let field = field.borrow().clone();
+            let value = self.read(&field)?;
+            if value.is_function() {
+                return self.call_on(&value, Some(on.clone()), args);
             }
-            at = here.around.as_ref();
         }
         match on {
             // Something that nobody knows was said about the look. The rest still holds.
