@@ -123,7 +123,8 @@ allprojects { p ->
         extensions.getByName("androidComponents").finalizeDsl({ nativeTools(it) } as Action)
     }
     plugins.withId("com.android.application") {
-        def res = new File(out, "res")
+        // A project may have several apps.
+        def res = new File(out, "res/" + path.substring(1).replace(":", "-"))
         def hasBadge = drawIcon(projectDir, res)
         def libraries = new File(out, "jniLibs")
         def artifact = plugins.getPlugin("com.android.application").class.classLoader

@@ -70,9 +70,11 @@ fn texts_of(root: &Path, step: &Step, deep: usize) -> Vec<String> {
     }
     for word in step.run.split_whitespace() {
         let path = root.join(&step.folder).join(word.trim_matches(['"', '\'']));
+        let end = path.extension().map(|end| end.to_string_lossy());
+        // Gradle's own starter is one, too, but it is long and says nothing.
         let is_script = !word.starts_with('/')
-            && word.contains(['/', '.'])
             && !word.ends_with("gradlew")
+            && matches!(end.as_deref(), None | Some("sh" | "bash"))
             && fs::metadata(&path).is_ok_and(|file| file.is_file() && file.len() < LONGEST);
         if is_script {
             texts.extend(fs::read_to_string(&path));
@@ -97,17 +99,37 @@ fn own_action(root: &Path, step: &Step, deep: usize) -> Vec<Step> {
     }
 }
 
-/// Commands as they are written, one after the other, without remarks.
+/// Commands as they are written, one after the other, without remarks and quotes.
 fn commands(text: &str) -> Vec<Vec<String>> {
-    let text = text.replace("\\\n", " ");
-    let lines = text.lines().flat_map(|line| line.split([';', '|', '&']));
-    let lines = lines.map(|line| line.trim_start_matches(['(', ' ', '\t']));
-    let words = lines.filter(|line| !line.starts_with('#')).map(|line| {
-        let words = line.split_whitespace();
-        let words = words.map(|word| word.trim_matches(['"', '\'']).to_owned());
-        words.collect::<Vec<_>>()
-    });
-    words.filter(|words| !words.is_empty()).collect()
+    let text = text
+        .replace("\\\n", " ")
+        .replace("2>&1", "")
+        .replace(">&2", "");
+    let mut commands = vec![vec![String::new()]];
+    let (mut quote, mut is_remark) = (None, false);
+    for letter in text.chars() {
+        let command = commands.last_mut().expect("there is always one");
+        let word = command.last_mut().expect("there is always one");
+        match letter {
+            '\n' if quote.is_none() => {
+                is_remark = false;
+                commands.push(vec![String::new()]);
+            }
+            _ if is_remark => {}
+            _ if quote == Some(letter) => quote = None,
+            _ if quote.is_some() => word.push(letter),
+            '"' | '\'' => quote = Some(letter),
+            '#' if word.is_empty() => is_remark = true,
+            ';' | '|' | '&' | '(' => commands.push(vec![String::new()]),
+            letter if letter.is_whitespace() => command.push(String::new()),
+            letter => word.push(letter),
+        }
+    }
+    for command in &mut commands {
+        command.retain(|word| !word.is_empty());
+    }
+    commands.retain(|command| !command.is_empty());
+    commands
 }
 
 /// The tasks of a command for Gradle.
@@ -193,73 +215,36 @@ fn is_check(text: &str) -> bool {
 /// Whether a recipe does nothing but start Gradle, and the Rust parts that Mesa builds itself.
 /// `build.sh` is faster then, and knows how to keep what did not change.
 pub fn is_plain(root: &Path, flow: &Workflow) -> bool {
-    const HARMLESS: [&str; 26] = [
-        "[",
-        "[[",
-        "base64",
-        "cat",
-        "chmod",
-        "echo",
-        "else",
-        "exit",
-        "export",
-        "fi",
-        "if",
-        "java",
-        "ls",
-        "mkdir",
-        "printf",
-        "rustc",
-        "rustup",
-        "sdkmanager",
-        "set",
-        "test",
-        "then",
-        "true",
-        "yes",
-        "}",
-        "{",
-        "elif",
-    ];
-    let is_known_action = |uses: &str| {
-        let known = [
-            "checkout",
-            "cache",
-            "setup-java",
-            "gradle",
-            "setup-android",
-            "setup-ndk",
-            "rust",
-        ];
-        uses.starts_with("./") || known.iter().any(|word| uses.contains(word))
-    };
+    // They look at something, or make a tool ready.
+    const HARMLESS: &str = " [ [[ { } base64 cat cd chmod do done echo elif else exit export fi \
+        for grep head if java ls mkdir printf rustc rustup sdkmanager set sort tail test then \
+        true yes ";
+    const READY: [&str; 5] = ["checkout", "cache", "setup-", "gradle", "rust"];
     let is_harmless = |command: &Vec<String>| {
         let words: Vec<&str> = command.iter().map(String::as_str).collect();
-        match words[..] {
-            ["cargo", "ndk" | "install" | "binstall" | "fetch" | "--version", ..] => true,
-            // A setting: NAME=value.
-            [first, ..] => {
-                let is_setting = first.split('=').next().is_some_and(|name| {
-                    first.contains('=')
-                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                });
-                is_setting || HARMLESS.contains(&first) || gradle_tasks(command).is_some()
-            }
-            [] => true,
+        if let ["cargo", what, ..] = words[..] {
+            return " ndk build fetch install binstall --version ".contains(&format!(" {what} "));
         }
+        let first = words.first().copied().unwrap_or("");
+        let name = first.rsplit('/').next().unwrap_or(first);
+        let name = name.trim_end_matches(')');
+        // NAME=value, or a program that is known.
+        let is_setting = first
+            .split_once('=')
+            .is_some_and(|(name, _)| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        is_setting || HARMLESS.contains(&format!(" {name} ")) || gradle_tasks(command).is_some()
     };
-    let steps = |job: &Job| {
-        job.steps.iter().all(|step| {
-            let texts = texts_of(root, step, DEEPEST);
-            let is_known = step.uses.is_empty() || is_known_action(&step.uses);
-            is_known
-                && texts
-                    .iter()
-                    .flat_map(|text| commands(text))
-                    .all(|one| is_harmless(&one))
-        })
+    let is_plain_step = |step: &Step| {
+        let is_own = step.uses.is_empty() || step.uses.starts_with("./");
+        let texts = texts_of(root, step, DEEPEST);
+        let mut commands = texts.iter().flat_map(|text| commands(text));
+        (is_own || READY.iter().any(|word| step.uses.contains(word)))
+            && commands.all(|command| is_harmless(&command))
     };
-    flow.jobs.len() == 1 && flow.jobs.iter().all(steps)
+    let [job] = &flow.jobs[..] else {
+        return false;
+    };
+    job.steps.iter().all(is_plain_step)
 }
 
 /// The job that makes the app, and before it all jobs that hand something over to it.
@@ -491,7 +476,10 @@ jobs:
         assert!(is_plain(
             "plain",
             "{uses: actions/checkout@v4}, {uses: actions/setup-java@v4}, \
-             {run: 'echo \"$KEY\" | base64 -d > key.jks'}, {run: 'cargo ndk -t arm64-v8a build'}, \
+             {run: 'echo \"$KEY\" | base64 -d > key.jks'}, {uses: actions/setup-python@v5}, \
+             {run: 'if [ -z \"$NDK\" ]; then NDK=$(ls -d x | tail -n 1 || true); fi'}, \
+             {run: 'yes | \"$HOME/bin/sdkmanager\" --install \"ndk;27.2\"'}, \
+             {run: 'cd core && cargo ndk -t arm64-v8a build'}, \
              {run: 'chmod +x gradlew && VERSION=2 ./gradlew assembleRelease'}"
         ));
         assert!(!is_plain(
