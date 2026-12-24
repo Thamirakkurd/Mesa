@@ -300,6 +300,10 @@ final class ScreenText {
                 words = found;
             }
         }
+        if (letters && places == null && "button".equals(role(node))) {
+            // Its words may be cut or stand beside a picture. A guess would only be wrong.
+            return true;
+        }
         // Chrome spreads the letters of a button over all of it.
         boolean button = "button".equals(role(node)) && words.width() + 4 >= view.width();
         if (button) {
