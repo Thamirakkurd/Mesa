@@ -11,8 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {project: lnreader, layer: proot, from: LNReader/lnreader}
-          - {project: cpp, layer: proot}
+          - {project: localsend, layer: proot, from: localsend/localsend}
+          - {project: antennapod, layer: proot, from: AntennaPod/AntennaPod}
+          - {project: mihon, layer: proot, from: mihonapp/mihon}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     steps:
