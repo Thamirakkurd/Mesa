@@ -69,6 +69,7 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool, careful
             if name.starts_with("claude-opus-4-7")
                 || name.starts_with("claude-opus-5")
                 || name.starts_with("claude-sonnet-5")
+                || name.starts_with("claude-haiku-5")
             {
                 body["output_config"] = json!({"effort":"low"});
             } else if name.starts_with("claude-sonnet-4")
@@ -172,6 +173,16 @@ mod tests {
         assert!(remove_rejected(&mut body, 400, err));
         assert!(!remove_rejected(&mut body, 400, err));
         assert_eq!(body, json!({"messages":[],"stream":true}));
+    }
+
+    #[test]
+    fn the_newest_claude_models_think_little() {
+        for name in ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"] {
+            let mut body = json!({});
+            let url = "https://api.anthropic.com/v1/messages";
+            assert!(tune(&mut body, url, name, false, false), "{name}");
+            assert_eq!(body, json!({"output_config": {"effort": "low"}}));
+        }
     }
 
     #[test]
