@@ -16,6 +16,7 @@ path = "src/bin/mesa_pilot.rs"
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+serde-saphyr.workspace = true
 log.workspace = true
 mesa-core.workspace = true
 mesa-draw.workspace = true

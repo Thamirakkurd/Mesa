@@ -7,6 +7,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::ubuntu::links::CHAINS;
+
 /// PATH shared by every guest: the interactive Terminal tab, headless
 /// chat runs and install/login probes must resolve CLIs identically.
 const GUEST_PATH: &str = concat!(
@@ -213,6 +215,13 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
                         c_path_env("PROOT_LOADER=", loader)?,
                         c_path_env("PROOT_TMP_DIR=", tmp_dir)?,
                     ];
+                    // Files with several names go where vroot keeps them, too. Otherwise PRoot
+                    // leaves them beside their first name, and they are lost with its folder:
+                    // programs that `cargo install` had just made could not be found.
+                    let chains = rootfs.join(CHAINS);
+                    if chains.is_dir() || fs::create_dir(&chains).is_ok() {
+                        env.push(c_path_env("PROOT_L2S_DIR=", &chains)?);
+                    }
                     if o.no_seccomp {
                         env.push(c_arg("PROOT_NO_SECCOMP=1")?);
                     }
@@ -600,6 +609,21 @@ mod tests {
         assert_eq!(text(&plan.argv), expected_argv);
         assert_eq!(text(&plan.envp), expected_env);
         assert_eq!(plan.program, plan.argv[0]);
+    }
+
+    #[test]
+    fn files_with_several_names_have_a_place_that_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = proot();
+        if let ShellLauncher::Proot { rootfs, .. } = &mut launcher {
+            *rootfs = dir.path().to_owned();
+        }
+        let chains = format!("PROOT_L2S_DIR={}/.l2s", dir.path().display());
+        for _ in 0..2 {
+            let plan = build_exec_plan(&launcher, &options(false)).expect("plan");
+            assert!(text(&plan.envp).contains(&chains));
+        }
+        assert!(dir.path().join(".l2s").is_dir());
     }
 
     #[test]

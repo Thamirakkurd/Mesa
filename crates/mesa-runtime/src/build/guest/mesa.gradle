@@ -7,8 +7,10 @@ import javax.xml.transform.stream.StreamResult
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 
-def out = new File(System.getProperty("mesa.out"))
-def testName = System.getProperty("mesa.name")
+// A recipe starts Gradle by itself, so there it can't be told with a word of Gradle's.
+def isRecipe = System.getenv("MESA_NAME") != null
+def out = new File(System.getenv("MESA_OUT") ?: System.getProperty("mesa.out"))
+def testName = System.getenv("MESA_NAME") ?: System.getProperty("mesa.name")
 def SUFFIX = ".mesatest"
 
 /** The last look at the app's manifest, after all of its parts are joined. */
@@ -99,13 +101,35 @@ def drawIcon = { File module, File to ->
     return true
 }
 
-allprojects { p ->
-    // What building makes stays out of the project's folder.
-    def group = gradle.parent ? "part-${rootProject.name}/" : ""
-    layout.buildDirectory.set(new File(out, "build/" + group + (path == ":" ? "root" : path.substring(1).replace(":", "/"))))
+/** Makes a part of the app fit to Google's C++ tools for ARM computers. */
+def fitTools = { android ->
+    // They begin with Android 6. Every phone that has Mesa is newer.
+    ([android.defaultConfig] + android.productFlavors.toList()).each {
+        if (it.minSdk && it.minSdk < 23) it.minSdk = 23
+    }
+    // C++ parts ask for a version of the tools. Gradle would fetch the ones for Intel.
+    def parts = android.externalNativeBuild
+    def wanted = []
+    if (parts.cmake.path || parts.ndkBuild.path) wanted << "ndk;" + android.ndkVersion
+    if (parts.cmake.path) wanted << "cmake;" + (parts.cmake.version ?: "3.22.1")
+    if (wanted) {
+        def run = (["sdkmanager"] + wanted).execute()
+        run.waitForProcessOutput(System.out, System.err)
+    }
+}
 
+allprojects { p ->
+    // What building makes stays out of the project's folder. A recipe works on a copy, and its
+    // next steps look for the app where it always is.
+    def group = gradle.parent ? "part-${rootProject.name}/" : ""
+    if (!isRecipe) layout.buildDirectory.set(new File(out, "build/" + group + (path == ":" ? "root" : path.substring(1).replace(":", "/"))))
+
+    if (isRecipe) plugins.withId("com.android.library") {
+        extensions.getByName("androidComponents").finalizeDsl({ fitTools(it) } as Action)
+    }
     plugins.withId("com.android.application") {
-        def res = new File(out, "res")
+        // A project may have several apps.
+        def res = new File(out, "res/" + path.substring(1).replace(":", "-"))
         def hasBadge = drawIcon(projectDir, res)
         def libraries = new File(out, "jniLibs")
         def artifact = plugins.getPlugin("com.android.application").class.classLoader
@@ -115,21 +139,27 @@ allprojects { p ->
         def isOld = components.pluginVersion.major < 9
         // After the app's own words about it, which may add something too.
         components.finalizeDsl({ android ->
-            android.buildTypes.getByName("debug").with { applicationIdSuffix = (applicationIdSuffix ?: "") + SUFFIX }
-            // Older plugins take folders only here, newer ones only from a variant.
-            if (isOld) android.sourceSets.getByName("debug").with {
-                if (hasBadge) it.res.srcDir(res)
-                it.jniLibs.srcDir(libraries)
+            def kinds = isRecipe ? android.buildTypes.toList() : [android.buildTypes.getByName("debug")]
+            kinds.each { kind ->
+                kind.applicationIdSuffix = (kind.applicationIdSuffix ?: "") + SUFFIX
+                // The real key is not on the phone.
+                if (isRecipe) kind.signingConfig = android.signingConfigs.getByName("debug")
+                // Older plugins take folders only here, newer ones only from a variant.
+                if (isOld) android.sourceSets.getByName(kind.name).with {
+                    if (hasBadge) it.res.srcDir(res)
+                    it.jniLibs.srcDir(libraries)
+                }
             }
+            if (isRecipe) fitTools(android)
         } as Action)
-        def debug = components.selector().withBuildType("debug")
-        components.onVariants(debug, { variant ->
-            // An app in several versions: the first one.
-            if (chosen) return
+        def all = components.selector()
+        components.onVariants(isRecipe ? all.all() : all.withBuildType("debug"), { variant ->
+            // An app in several versions: the first one, or the ones that the recipe asks for.
+            if (chosen && !isRecipe) return
             chosen = variant.name
             if (hasBadge && !isOld) variant.sources.res.addStaticSourceDirectory(res.path)
             if (libraries.isDirectory() && !isOld) variant.sources.jniLibs.addStaticSourceDirectory(libraries.path)
-            def change = tasks.register("mesaManifest", TestManifest) {
+            def change = tasks.register("mesaManifest" + variant.name.capitalize(), TestManifest) {
                 testId.set(variant.applicationId)
                 it.testName.set(testName)
                 hasIcon.set(hasBadge)
@@ -144,7 +174,6 @@ gradle.taskGraph.whenReady { graph ->
     // The buildscripts of a project are builds of their own.
     if (gradle.parent) return
     println "@@ tasks ${graph.allTasks.size()}"
-    graph.allTasks.findAll { it instanceof TestManifest }.each { println "@@ id ${it.testId.get()}" }
     // Google's list of apps knows the real one only.
     graph.allTasks.findAll { it.name ==~ /process\w*GoogleServices/ && it.hasProperty("applicationId") }.each {
         if (it.applicationId instanceof Property) it.applicationId.set(it.applicationId.get() - SUFFIX)

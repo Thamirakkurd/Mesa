@@ -62,7 +62,9 @@ pub fn TestAppSheet(app: Signal<AppModel>, open: Signal<bool>) -> Element {
                 match stage {
                     TestStage::NoApp => rsx! { p { "This project has no Android app." } },
                     TestStage::Cannot(why) => rsx! { p { "{why}" } },
-                    TestStage::New { tools_mb } => rsx! { Offer { name, tools_mb } },
+                    TestStage::New { tools_mb, parts, minutes } => rsx! {
+                        Offer { name, tools_mb, parts, minutes }
+                    },
                     TestStage::Building(steps) => rsx! { Steps { steps } },
                     stage @ (TestStage::Ready | TestStage::Installing | TestStage::Installed) => rsx! {
                         Beside { name, test_name, icon }
@@ -77,25 +79,50 @@ pub fn TestAppSheet(app: Signal<AppModel>, open: Signal<bool>) -> Element {
 
 /// What will happen, before anything does.
 #[component]
-fn Offer(name: String, tools_mb: u32) -> Element {
+fn Offer(name: String, tools_mb: u32, parts: Vec<String>, minutes: u32) -> Element {
     let size = match tools_mb {
         0..1000 => format!("{} MB", tools_mb.div_ceil(100) * 100),
         _ => format!("{}.{} GB", tools_mb / 1000, tools_mb % 1000 / 100),
+    };
+    // A recipe may take a minute or an hour. Only the last time tells.
+    let is_known = minutes > 0;
+    let last = match minutes {
+        1 => "1 minute".to_owned(),
+        minutes => format!("{minutes} minutes"),
     };
     rsx! {
         p {
             "Mesa builds {name} on this phone and installs it beside the one you use. Your real \
              app and its data stay as they are."
         }
+        if !parts.is_empty() {
+            p { "It does what the project does on GitHub:" }
+            ol { class: "try-parts",
+                for (at , part) in parts.iter().enumerate() {
+                    li { key: "{at}", "{part}" }
+                }
+            }
+        }
         if tools_mb > 0 {
             div { class: "try-fact",
                 span { "The first time" }
-                span { "several minutes, about {size}" }
+                if parts.is_empty() {
+                    span { "several minutes, about {size}" }
+                } else {
+                    span { "it takes long, about {size}" }
+                }
             }
         }
-        div { class: "try-fact",
-            span { if tools_mb > 0 { "After that" } else { "Takes" } }
-            span { "about a minute" }
+        if is_known {
+            div { class: "try-fact",
+                span { "Last time" }
+                span { "{last}" }
+            }
+        } else if parts.is_empty() {
+            div { class: "try-fact",
+                span { if tools_mb > 0 { "After that" } else { "Takes" } }
+                span { "about a minute" }
+            }
         }
         button {
             class: "btn primary",
@@ -129,9 +156,11 @@ fn Steps(steps: Vec<BuildStep>) -> Element {
                         StepState::Waiting => rsx! {},
                     }
                 }
-                span { "{step.name}" }
-                if !step.now.is_empty() {
-                    span { class: "try-now", "{step.now}" }
+                div {
+                    "{step.name}"
+                    if !step.now.is_empty() {
+                        span { class: "try-now", "{step.now}" }
+                    }
                 }
                 if step.state != StepState::Waiting {
                     small { "{clock(step.seconds)}" }

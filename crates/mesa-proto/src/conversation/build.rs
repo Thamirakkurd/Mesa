@@ -20,9 +20,14 @@ pub enum TestStage {
     /// The project has no app that can run on a phone.
     #[default]
     NoApp,
-    /// It can be built. Tools of so many megabytes come first; 0 when all are there.
+    /// It can be built.
     New {
+        /// Tools of so many megabytes come first; 0 when all are there.
         tools_mb: u32,
+        /// The parts of the project's own recipe for GitHub, if Mesa follows it.
+        parts: Vec<String>,
+        /// How long it took last time; 0 when that is not known.
+        minutes: u32,
     },
     /// It can't be built, and why.
     Cannot(String),
