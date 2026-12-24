@@ -302,5 +302,7 @@
 .try-log {
   max-height: 34vh;
   margin: 0;
-  overflow: auto;
+  overflow: hidden auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

@@ -94,7 +94,7 @@ licences() {
 # ---- Rust parts, as `cargo ndk` builds them ----
 
 rust_tools() {
-    packages clang-18 lld-18 llvm-18 libc6-dev
+    packages clang-18 lld-18 libc6-dev
     if ! [ -x /root/.cargo/bin/rustup ]; then
         say "tool Rust"
         fetch https://sh.rustup.rs /tmp/rustup.sh && sh /tmp/rustup.sh -y -q --profile minimal --no-modify-path ||
@@ -128,7 +128,7 @@ rust_parts() {
         CARGO_TARGET_DIR=$at CARGO_TERM_COLOR=never HOST_CC=clang-18 \
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang-18 \
             CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$tool/clang \
-            CC_aarch64_linux_android=$tool/clang CXX_aarch64_linux_android=$tool/clang++ AR_aarch64_linux_android=llvm-ar-18 \
+            CC_aarch64_linux_android=$tool/clang CXX_aarch64_linux_android=$tool/clang++ AR_aarch64_linux_android=ar \
             cargo build --release --target aarch64-linux-android 2>&1 < /dev/null || fail "The Rust part has a mistake"
         cp "$at"/aarch64-linux-android/release/*.so "$OUT/jniLibs/arm64-v8a/" || fail "The Rust part made no library"
     done <<< "$RUST"

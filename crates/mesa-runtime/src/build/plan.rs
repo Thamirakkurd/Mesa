@@ -61,14 +61,14 @@ impl Plan {
         let tools = format!("{}/", &TOOLS[1..]);
         let mut needed = vec![
             (format!("usr/lib/jvm/java-{}-openjdk-arm64", self.java), 300),
-            ("usr/bin/qemu-x86_64-static".to_owned(), 300),
+            ("usr/bin/qemu-x86_64-static".to_owned(), 180),
             (format!("{tools}gradle-{}", self.gradle), 150),
             (format!("{tools}sdk/platforms"), 320),
-            (format!("{tools}gradle-home/caches"), 800),
+            (format!("{tools}gradle-home/caches"), 850),
         ];
         if !self.rust.is_empty() {
-            needed.push(("usr/bin/clang-18".to_owned(), 550));
-            needed.push(("root/.cargo/bin/rustup".to_owned(), 700));
+            needed.push(("usr/bin/clang-18".to_owned(), 300));
+            needed.push(("root/.cargo/bin/rustup".to_owned(), 720));
             needed.push((format!("{tools}ndk/ready"), 90));
         }
         let missing = needed

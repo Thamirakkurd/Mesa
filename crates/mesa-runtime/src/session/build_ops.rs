@@ -242,15 +242,22 @@ impl Session {
         self.keepalive_end();
         let name = self.test_app.app.test_name.clone();
         let (title, body) = match &stage {
-            TestStage::Failed(problem) => (format!("{name} was not built"), problem.what.clone()),
+            TestStage::Failed(_) => (
+                format!("{name} was not built"),
+                "Draft UI shows why.".to_owned(),
+            ),
             _ => (
                 format!("{name} is ready"),
                 "Open Draft UI to install it.".to_owned(),
             ),
         };
-        // Whoever looks at Mesa sees it there.
         if !self.shared.host_status().ui_foreground {
             self.post_notification(&title, &body).await;
+        } else if self.draft.is_none() {
+            // The user is in the chat. Draft UI itself shows it on its button.
+            let is_ready = !matches!(stage, TestStage::Failed(_));
+            let text = format!("{title}. {body}");
+            self.emit_notice(SCOPE, is_ready, text).await;
         }
         self.set_test_stage(stage).await;
     }
