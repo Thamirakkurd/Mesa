@@ -8,4 +8,4 @@ t 9.9.1 sample "Like TV Test" like-test; t 8.9 terra "TerraSync Test" terra-test
 /tmp/gradle-9.9.1/bin/gradle --console=plain -q -p sample :app:assembleDebug; cp sample/app/build/outputs/apk/debug/app-debug.apk $A/like.apk
 /tmp/gradle-8.9/bin/gradle --console=plain -q -p terra :app:assembleDebug; cp terra/app/build/outputs/apk/debug/*.apk $A/terra.apk
 # the same test app from another computer has another key
-rm ~/.android/debug.keystore; rm -rf /tmp/like-test; t 9.9.1 sample "Like TV Test" like-test; mv $A/like-test.apk $A/like-other.apk; ls -la $A
+find ~ -name debug.keystore 2>/dev/null; find ~ -name debug.keystore -delete 2>/dev/null || true; rm -rf /tmp/like-test; t 9.9.1 sample "Like TV Test" like-test; mv $A/like-test.apk $A/like-other.apk; ls -la $A
