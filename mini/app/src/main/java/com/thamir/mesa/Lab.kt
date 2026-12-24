@@ -21,7 +21,7 @@ class LabActivity : Activity() {
             packageManager.getLaunchIntentForPackage(open)?.let(::startActivity)
             return
         }
-        val from = File(getExternalFilesDir(null), intent.getStringExtra("apk") ?: return)
+        val from = File(filesDir, intent.getStringExtra("apk") ?: return)
         val to = File(filesDir, "updates/test-app.apk")
         to.parentFile?.mkdirs()
         from.copyTo(to, overwrite = true)

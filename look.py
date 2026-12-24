@@ -2,8 +2,7 @@ import time
 from phone import *
 M="com.thamir.mesa"
 for a in ("mini","like","terra"): print(a, adb("install","-r","-t",f"apks/{a}.apk",t=120).strip()[-60:])
-sh(f"mkdir -p /sdcard/Android/data/{M}/files")
-for a in ("like-test","terra-test","like-other"): print(adb("push",f"apks/{a}.apk",f"/sdcard/Android/data/{M}/files/{a}.apk").strip()[-80:])
+for a in ("like-test","terra-test","like-other"): adb("push",f"apks/{a}.apk",f"/data/local/tmp/{a}.apk"); print(a, sh(f"run-as {M} sh -c 'mkdir -p files && cat /data/local/tmp/{a}.apk > files/{a}.apk && ls -la files/{a}.apk'").strip())
 sh("settings put system screen_off_timeout 1800000"); sh("input keyevent 82")
 def says(): log("LABSAYS|LabActivity|AndroidRuntime: ",12)
 def ask(apk): sh("logcat -c"); sh(f"am force-stop {M}"); sh(f"am start -W -n {M}/.LabActivity --es apk {apk}"); time.sleep(3)
