@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {project: plain, layer: proot}
+          - {project: other, layer: proot}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     steps:
@@ -36,6 +36,7 @@ jobs:
             ls /tmp/w/cpp; cat /tmp/w/cpp/settings.gradle* | head -60; cat /tmp/w/cpp/gradle/wrapper/gradle-wrapper.properties; grep -rn "ndkVersion\|externalNativeBuild" /tmp/w/cpp --include=*.gradle* --include=*.kt | head -20
           fi
           cp -a lab/plain /tmp/w/plain
+          mkdir /tmp/w/other && cp -a lab/plain/. lab/other/. /tmp/w/other/ && git -C /tmp/w/other init -q -b main && git -C /tmp/w/other add -A && git -C /tmp/w/other -c user.name=a -c user.email=a@localhost commit -qm one
       - name: Build the whole app in it
         env:
           GH_TOKEN: ${{ github.token }}
