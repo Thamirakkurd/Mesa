@@ -184,13 +184,22 @@ fn makes_app(text: &str) -> Option<i32> {
 
 /// Whether a step only looks for mistakes. GitHub does that, and the app is the same without.
 fn is_check(text: &str) -> bool {
+    // Rights for an emulator, which only tests need.
+    if text.contains("/dev/kvm") || text.contains("udevadm") {
+        return true;
+    }
     let commands = commands(text);
     let is_one = |command: &Vec<String>| {
         if let Some(tasks) = gradle_tasks(command) {
-            let checks = ["test", "lint", "check", "detekt", "spotless"];
+            let checks = [
+                "test", "lint", "check", "detekt", "spotless", "verify", "validat", "guard",
+                "kover",
+            ];
             let is_check = |task: &&str| {
                 let task = task.to_lowercase();
-                checks.iter().any(|check| task.contains(check))
+                // Gradle's way to make an emulator ready: `pixel6Api33Setup`.
+                let is_phone = task.contains("api") && task.ends_with("setup");
+                is_phone || checks.iter().any(|check| task.contains(check))
             };
             return !tasks.is_empty() && tasks.iter().all(is_check);
         }
@@ -364,6 +373,9 @@ mod tests {
             "cargo test --all",
             "./gradlew lintDebug testDebugUnitTest",
             "cargo fmt --check\ncargo clippy",
+            "./gradlew verifySqlDelightMigration",
+            "./gradlew :benchmarks:pixel6Api33Setup --info",
+            "echo 'KERNEL==\"kvm\"' | sudo tee /etc/x\nsudo udevadm control --reload-rules\nls /dev/kvm",
         ] {
             assert!(is_check(text), "{text}");
         }

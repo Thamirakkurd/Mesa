@@ -9,6 +9,9 @@ HERE=$HOME_OF_TOOLS/own
 export ANDROID_HOME=$SDK GRADLE_USER_HOME=$HOME_OF_TOOLS/gradle-home
 export JAVA_HOME=/usr/lib/jvm/java-$JAVA-openjdk-arm64
 export PATH=$HOME/.cargo/bin:$PATH
+# The project's files belong to Mesa, and git asks whether that is all right. Many builds ask git
+# for a version.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 
 say() { echo "@@ $*"; }
 fail() { say "fail $*"; exit 1; }
@@ -162,6 +165,41 @@ cmake_tool() {
     done
     ln -sfn "$HOME_OF_TOOLS/bin/ninja" "$at/bin/ninja"
     printf 'Pkg.Desc = CMake %s\nPkg.Revision = %s\nPkg.Path = cmake;%s\n' "$1" "$1" "$1" > "$at/source.properties"
+}
+
+# Flutter as its makers keep it, because they pack it for Intel computers only. $1 is a version
+# such as 3.41.9 or 3.41.x, or the name of a branch.
+flutter_tool() {
+    local version=$1 at link
+    case $version in
+        *.x) version=$(git ls-remote --tags https://github.com/flutter/flutter "${version%x}*" |
+            sed 's#.*refs/tags/##' | grep -E '^[0-9.]+$' | sort -V | tail -n 1) ;;
+    esac
+    [ -n "$version" ] || fail "There is no Flutter $1"
+    FLUTTER=$HOME_OF_TOOLS/flutter/$version
+    if [ ! -e "$FLUTTER/.ready" ]; then
+        say "tool Flutter $version"
+        rm -rf "$FLUTTER" && git clone -q --depth 1 -b "$version" https://github.com/flutter/flutter "$FLUTTER" &&
+            "$FLUTTER/bin/flutter" --disable-analytics > /dev/null && "$FLUTTER/bin/flutter" precache --android ||
+            fail "Flutter could not be installed"
+        # Flutter brings its compiler for Intel, but looks for it where the one for ARM would be.
+        for at in "$FLUTTER"/bin/cache/artifacts/engine/android-*/linux-x64; do
+            ln -sfn linux-x64 "${at%/*}/linux-arm64"
+        done
+        # Of an app for several kinds of phones only the one for this phone is needed.
+        link=$FLUTTER/mesa/flutter
+        mkdir -p "${link%/*}"
+        cat > "$link" <<X
+#!/bin/bash
+case " \$* " in
+    *" --target-platform"*) ;;
+    " build apk "*) set -- "\$@" --target-platform android-arm64 ;;
+esac
+exec $FLUTTER/bin/flutter "\$@"
+X
+        chmod +x "$link"
+        touch "$FLUTTER/.ready"
+    fi
 }
 
 # Of all files that a build made, the ones of the newest app count, and of those the one for

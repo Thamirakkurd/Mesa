@@ -50,8 +50,10 @@ abstract class TestManifest extends DefaultTask {
             ["permission", "readPermission", "writePermission"].each { change(node, it) { renamed[it] } }
         }
         // Those outside of the application belong to other apps, which it only asks.
+        // A name that lies in the app's texts stays as it is: the code reads the same text.
+        def ownData = { String name -> name.startsWith("@") ? name : own(name) }
         all(page, "provider").findAll { it.parentNode.nodeName == "application" }.each {
-            change(it, "authorities") { it.split(";").collect(own).join(";") }
+            change(it, "authorities") { it.split(";").collect(ownData).join(";") }
         }
 
         def app = all(page, "application")[0]

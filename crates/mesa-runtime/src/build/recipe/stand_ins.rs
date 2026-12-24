@@ -45,6 +45,10 @@ impl<G: Guest> Follower<'_, G> {
                 let folder = self.around["ANDROID_NDK_HOME"].clone();
                 Ok(Words::from_iter([("ndk-path".to_owned(), folder)]))
             }
+            "subosito/flutter-action" => {
+                let words = ["flutter-version", "flutter-version-file", "channel"];
+                self.flutter(words.map(said)).await?
+            }
             // The real one downloads the same version again for each build.
             "gradle/actions/setup-gradle" | "gradle/gradle-build-action"
                 if said("arguments").is_empty() && !is_moving(&said("gradle-version")) =>
@@ -267,6 +271,24 @@ impl<G: Guest> Follower<'_, G> {
             source "$2/own/tools.sh" && gradle_tool && echo "$2/gradle-$1/bin" >> "$GITHUB_PATH""#;
         let tools = self.place.tools.clone();
         self.script(get, &[version, &tools]).await
+    }
+
+    /// The real one knows no Flutter for ARM computers.
+    async fn flutter(&mut self, [version, file, channel]: [String; 3]) -> io::Result<Done> {
+        let get = r#"JAVA=17
+            source "$1/own/tools.sh"; cd "$2"; version=${3#v}
+            case $4 in
+                '') ;;
+                *.yaml) version=$(sed -nE 's/^ +flutter: *["'\'']?[>=^ ]*([0-9.]+).*/\1/p' "$4" | head -n 1) ;;
+                *) version=$(jq -r '.flutter // .flutterSdkVersion' "$4") ;;
+            esac
+            case $version in '' | any) version=${5:-stable} ;; esac
+            flutter_tool "$version"
+            printf '%s\n' "$FLUTTER/bin" "$FLUTTER/mesa" "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+            echo "FLUTTER_ROOT=$FLUTTER" >> "$GITHUB_ENV""#;
+        let (tools, source) = (self.place.tools.clone(), self.place.source());
+        self.script(get, &[&tools, &source, &version, &file, &channel])
+            .await
     }
 
     async fn android(&mut self, parts: &[&str]) -> io::Result<Done> {
