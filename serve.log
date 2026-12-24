@@ -1,0 +1,2 @@
+{"t": 1798095953.5, "system": "Mesa, the app this chat is in, can show something live insid", "user": "[Woke up: Water the plants]\nTell the user what to do in the garden now.", "n": 71, "roles": ["system", "user"], "model": "fake-1"}
+{"t": 1798096733.02, "system": "Mesa, the app this chat is in, can show something live insid", "user": "[Woke up: Water the beans]\nTell the user what to do in the garden now.", "n": 70, "roles": ["system", "user", "assistant", "user"], "model": "fake-1"}

@@ -1,0 +1,45 @@
+Performing Streamed Install
+Success
+
+KEPT 00_app
+ses_lab|Garden|custom|fake-1|off|1|1|
+
+== 3. two triggers, and Mesa rests between them
+
+ALARMS RTC_WAKEUP #8: Alarm{79e688e type 0 origWhen 1798095952000 whenElapsed 215578 com.thamir.mesa}
+tag=*walarm*:com.thamir.mesa/.WakeReceiver
+type=RTC_WAKEUP origWhen=2026-12-24 07:05:52.000 window=0 exactAllowReason=policy_permission repeatInterval=0 count=0 flags=0x5
+policyWhenElapsed: requester=+1m24s258ms app_standby=-13s7ms device_idle=-- battery_saver=-13s7ms
+whenElapsed=+1m24s258ms maxWhenElapsed=+1m24s258ms
+PID after kill: ''
+waiting 78 s
+PROCESS BACK 0 s after the time
+ASKED 1 s after the time: [Woke up: Water the plants]
+Tell the user what to do in the garden now.
+NOTES ['android.title=String (Water the plants)', 'android.text=String (Time for the garden: water the tomatoes first, then the beans.)', 'android.title=String (Mesa)']
+SERVICE 1
+ALARMS RTC_WAKEUP #10: Alarm{661dd72 type 0 origWhen 1798096732000 whenElapsed 995578 com.thamir.mesa}
+tag=*walarm*:com.thamir.mesa/.WakeReceiver
+type=RTC_WAKEUP origWhen=2026-12-24 07:18:52.000 window=0 exactAllowReason=policy_permission repeatInterval=0 count=0 flags=0x5
+policyWhenElapsed: requester=+12m51s969ms app_standby=-7s118ms device_idle=-- battery_saver=-7s118ms
+whenElapsed=+12m51s969ms maxWhenElapsed=+12m51s969ms
+RESTS after 592 s; pid '5561 5612 5614'
+ALARMS RTC_WAKEUP #6: Alarm{661dd72 type 0 origWhen 1798096732000 whenElapsed 995578 com.thamir.mesa}
+tag=*walarm*:com.thamir.mesa/.WakeReceiver
+type=RTC_WAKEUP origWhen=2026-12-24 07:18:52.000 window=0 exactAllowReason=policy_permission repeatInterval=0 count=0 flags=0x5
+policyWhenElapsed: requester=+2m58s994ms app_standby=-10m0s93ms device_idle=-- battery_saver=-10m0s93ms
+whenElapsed=+2m58s994ms maxWhenElapsed=+2m58s994ms
+waiting 179 s
+PROCESS BACK -179 s after the time
+ASKED 1 s after the time: [Woke up: Water the beans]
+Tell the user what to do in the garden now.
+NOTES ['android.title=String (Water the beans)', 'android.text=String (Time for the garden: water the tomatoes first, then the beans.)', 'android.title=String (Mesa)']
+SERVICE 1
+KEPT 08_two
+MESSAGES user|[Woke up: Water the plants]
+Tell the user what to do in the garden now.|complete
+assistant|Time for the garden: water the tomatoes first, then the beans.|complete
+user|[Woke up: Water the beans]
+Tell the user what to do in the garden now.|complete
+assistant|Time for the garden: water the tomatoes first, then the beans.|complete
+
