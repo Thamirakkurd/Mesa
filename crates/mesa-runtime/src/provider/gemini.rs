@@ -698,15 +698,15 @@ mod tests {
 
     #[test]
     fn newer_models_are_told_a_level_and_never_a_budget() {
-        for model in [
-            "gemini-helium",
-            "gemini-4-neon",
-            "models/gemini-3.5-flash-lite",
+        for (model, most) in [
+            ("gemini-helium", "xhigh"),
+            ("gemini-4-argon", "high"),
+            ("models/gemini-3.5-flash-lite", "high"),
         ] {
             for (level, name) in [
                 (ThinkingLevel::Low, "low"),
                 (ThinkingLevel::Medium, "medium"),
-                (ThinkingLevel::XHigh, "high"),
+                (ThinkingLevel::XHigh, most),
             ] {
                 let config = thinking_config(level, model).expect("it thinks");
                 assert_eq!(config["thinkingLevel"], name, "{model}");
@@ -723,6 +723,7 @@ mod tests {
             ("gemini-3-flash-preview", "minimal"),
             ("gemini-3.6-flash", "minimal"),
             ("gemini-3.8-flash", "low"),
+            ("gemini-4-helium", "minimal"),
             ("gemini-flash-latest", "low"),
             ("gemini-4-argon", "low"),
             ("gemini-3.1-pro-preview", "low"),
