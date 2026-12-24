@@ -334,6 +334,17 @@ fn a_failure_says_why() {
     assert_eq!(parser.on_line(&ends("failed")), [failed]);
 
     let mut parser = working("");
+    let refused = json!({"message": "Reconnecting... 2/5", "codexErrorInfo":
+        {"responseStreamDisconnected": {"httpStatusCode": 401}}});
+    let params = json!({"threadId": "t1", "error": refused, "willRetry": true});
+    let refused = json!({"method": "error", "params": params}).to_string();
+    assert_eq!(parser.on_line(&refused), []);
+    assert!(matches!(
+        parser.on_line(&refused)[0],
+        HarnessEvent::AuthRequired(_)
+    ));
+
+    let mut parser = working("");
     parser.on_line(&error("Your session has ended", "unauthorized", false));
     assert!(matches!(
         parser.on_line(&ends("failed"))[0],

@@ -346,6 +346,11 @@ impl CodexParser {
         let error = &news["error"];
         if news["willRetry"] == true {
             self.failed_tries += 1;
+            // The first one can be an old token, which Codex renews by itself.
+            if self.failed_tries > 1 && is_refused(error) {
+                let problem = text(&error["message"]);
+                return vec![HarnessEvent::AuthRequired(problem)];
+            }
             // The first ones are over in a moment.
             let note = (self.failed_tries > 1).then(|| {
                 HarnessEvent::Activity("▸ No answer from OpenAI. Trying again".to_owned())
@@ -743,6 +748,14 @@ fn usage(last: &Value) -> Usage {
         cached: count("cachedInputTokens"),
         thinking: count("reasoningOutputTokens"),
     }
+}
+
+/// OpenAI does not know who asks (401).
+fn is_refused(error: &Value) -> bool {
+    let kinds = error["codexErrorInfo"].as_object().into_iter().flatten();
+    kinds
+        .into_iter()
+        .any(|(_, why)| why["httpStatusCode"] == 401)
 }
 
 fn failure_of(error: &Value) -> HarnessEvent {
