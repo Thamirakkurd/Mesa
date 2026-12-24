@@ -15,6 +15,8 @@ else L=($W/proot-$P/src/proot --kill-on-exit --link2symlink -0 -w / -b /dev -b /
 inside() { env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 TMPDIR=/tmp APP=$APP VROOT_FORCE_L2S=1 "${L[@]}" /bin/bash /work/guest2.sh "$@" 2>&1; }
 sudo python3 watch.py $R $R/work/now > /tmp/watch.out 2>&1 &
 inside probe
+echo "RESULT stopped tools:"; echo early > $R/work/now
+for sec in 9 14 26 40; do ( set -m; inside early > /tmp/early.log & P=$!; sleep $sec; kill -INT -- -$P; sleep 2; kill -KILL -- -$P 2>/dev/null; echo "RESULT after $sec s: $(grep '^@@' /tmp/early.log | tail -1), left $(pgrep -fc 'java|qemu|apt|dpkg')" ); done
 for step in first again line; do
   T=$(date +%s); echo $step > $R/work/now
   if [ $step = line ]; then

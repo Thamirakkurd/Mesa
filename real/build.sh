@@ -35,6 +35,8 @@ packages() {
     done
     [ ${#missing[@]} = 0 ] && return
     say "tool Programs of Ubuntu"
+    # An install that was stopped on its way is finished first.
+    dpkg --configure -a > /dev/null 2>&1
     apt update -qq && apt install -y -qq --no-install-recommends "${missing[@]}" ||
         fail "Ubuntu could not install ${missing[*]}"
 }
@@ -79,8 +81,10 @@ gradle_tool() {
     local zip=$HOME_OF_TOOLS/gradle.zip
     fetch "$from" "$zip" && fetch "$from.sha256" "$zip.sha256" || fail "Gradle could not be downloaded"
     echo "$(cat "$zip.sha256")  $zip" | sha256sum -c --quiet || fail "Gradle's file is broken"
-    unzip -q -o "$zip" -d "$HOME_OF_TOOLS" || fail "Gradle could not be unpacked"
-    rm -f "$zip" "$zip.sha256"
+    local new=$HOME_OF_TOOLS/new
+    rm -rf "$new" "$at"
+    unzip -q "$zip" -d "$new" && mv "$new/gradle-$GRADLE" "$at" || fail "Gradle could not be unpacked"
+    rm -rf "$new" "$zip" "$zip.sha256"
 }
 
 # Gradle downloads the parts of the Android SDK by itself. It asks for this first: the user
@@ -99,6 +103,9 @@ rust_tools() {
         say "tool Rust"
         fetch https://sh.rustup.rs /tmp/rustup.sh && sh /tmp/rustup.sh -y -q --profile minimal --no-modify-path ||
             fail "Rust could not be installed"
+    fi
+    if ! rustup toolchain list 2> /dev/null | grep -q aarch64; then
+        rustup -q toolchain install stable --profile minimal || fail "Rust could not be installed"
     fi
     if [ ! -e "$NDK/ready" ]; then
         say "tool Android's libraries"
