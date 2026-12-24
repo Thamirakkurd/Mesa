@@ -142,9 +142,10 @@ ndk_tool() {
 cmake_tool() {
     local at=$SDK/cmake/$1 one
     mkdir -p "$at/bin"
-    for one in cmake ctest cpack ninja; do
+    for one in cmake ctest cpack; do
         ln -sfn "/usr/bin/$one" "$at/bin/$one"
     done
+    ln -sfn "$HOME_OF_TOOLS/bin/ninja" "$at/bin/ninja"
     printf 'Pkg.Desc = CMake %s\nPkg.Revision = %s\nPkg.Path = cmake;%s\n' "$1" "$1" "$1" > "$at/source.properties"
 }
 
