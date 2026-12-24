@@ -27,6 +27,12 @@ jobs:
           sudo mkdir -p /mnt/u && sudo chown "$USER" /mnt/u && sudo tar -xzf base.tgz -C /mnt/u && rm base.tgz
           sudo cp /etc/resolv.conf /mnt/u/etc/resolv.conf; sudo mkdir -p /mnt/u/workspace/mesa
           df -h / /mnt | cat; nproc; free -g | head -2
+      - name: Which finished engines GitHub still has
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.total_count, (.artifacts[] | select(.name | startswith("engine-")) | [.name, .expired, .created_at, .expires_at, .size_in_bytes] | @tsv)' || true
+          for n in speech compute; do gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100&page=2" --jq '.artifacts[].name' | sort | uniq -c | sort -rn | head -5; done || true
       - name: Build the whole app in it
         env:
           GH_TOKEN: ${{ github.token }}

@@ -26,7 +26,7 @@ o=(-o APT::Architecture=amd64 -o APT::Architectures::=amd64 -o Dir::State=$w/sta
 apt-get "${o[@]}" update -qq && (cd $w && apt-get "${o[@]}" download -qq libc6:amd64 libgcc-s1:amd64 libstdc++6:amd64 zlib1g:amd64) || fail "x86 libraries"
 for one in $w/*.deb; do dpkg-deb -x $one $T/x86; done
 [ -e $T/x86/lib64 ] || ln -s usr/lib64 $T/x86/lib64; [ -e $T/x86/lib ] || ln -s usr/lib $T/x86/lib
-gcc -O2 -Wall -shared -fPIC -o $T/intel.so $HERE/intel.c || fail "intel.c"
+gcc -O2 -Wall -U_FORTIFY_SOURCE -fno-stack-protector -shared -fPIC -nostdlib -o $T/intel.so $HERE/intel.c || fail "intel.c"
 export LD_PRELOAD=$T/intel.so
 mark "Intel programs"
 
@@ -62,7 +62,7 @@ cd $S && git config --global --add safe.directory '*' && git status --short | he
 mkdir -p $T/cache /root/.config/act; printf -- '--container-daemon-socket=-\n' > /root/.config/act/actrc
 ACT_DISABLE_VERSION_CHECK=1 timeout 9000 $T/act push -W lab/recipe.yml -j package -P ubuntu-24.04=-self-hosted \
     --artifact-server-path $T/work/mesa/artifacts --artifact-server-addr 127.0.0.1 \
-    --cache-server-path $T/cache --cache-server-addr 127.0.0.1 --action-cache-path $T/actions \
+    --concurrent-jobs 1 --cache-server-path $T/cache --cache-server-addr 127.0.0.1 --action-cache-path $T/actions \
     --env ANDROID_HOME=$SDK --env ANDROID_SDK_ROOT=$SDK --env LD_PRELOAD=$T/intel.so --env CI=true \
     ${GH_TOKEN:+-s GITHUB_TOKEN="$GH_TOKEN"} 2>&1 | while IFS= read -r line; do echo "$((SECONDS - began)) $line"; done
 echo "act ended with ${PIPESTATUS[0]}"
