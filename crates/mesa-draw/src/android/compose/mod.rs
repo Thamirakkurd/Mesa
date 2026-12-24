@@ -255,7 +255,7 @@ impl Run {
                 return;
             }
             Tell::Pull => {
-                self.pulled(&work, value.parse().unwrap_or(0.0));
+                self.pulled(numbers, value.parse().unwrap_or(0.0));
                 return;
             }
             Tell::Value(ref value) => Args::of(vec![value.clone()]),
@@ -270,17 +270,25 @@ impl Run {
         }
     }
 
-    /// Tell who follows the finger how far it went, before and after the list has moved.
-    fn pulled(&mut self, who: &Val, down: f64) {
+    /// Tell all who follow the finger how far it went, before and after the list has moved.
+    /// They stand around each other: before it the outermost one hears of it first.
+    fn pulled(&mut self, numbers: &[usize], down: f64) {
+        let follows = |n: &usize| match self.ui.actions.get(*n) {
+            Some((who, Tell::Pull)) => Some(who.clone()),
+            _ => None,
+        };
+        let inner: Vec<Val> = numbers.iter().filter_map(follows).collect();
         let y = down * super::library::number::DENSITY;
         let source = || Val::Lib("NestedScrollSource.UserInput".into());
+        let none = || effect::offset(0.0, 0.0);
+        let before = vec![effect::offset(0.0, y), source()];
+        let after = vec![none(), effect::offset(0.0, y), source()];
+        let all = inner.iter().rev().map(|who| (who, "onPreScroll", &before));
+        let all = all.chain(inner.iter().map(|who| (who, "onPostScroll", &after)));
         let scope = Scope::new(0, None);
         self.fresh(true);
-        let none = || effect::offset(0.0, 0.0);
-        let before = Args::of(vec![effect::offset(0.0, y), source()]);
-        let after = Args::of(vec![none(), effect::offset(0.0, y), source()]);
-        for (name, args) in [("onPreScroll", before), ("onPostScroll", after)] {
-            if let Err(leave) = self.method(who, name, args, &scope) {
+        for (who, name, args) in all {
+            if let Err(leave) = self.method(who, name, Args::of(args.clone()), &scope) {
                 self.note(&leave, name);
             }
         }

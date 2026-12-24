@@ -22,7 +22,10 @@ body { font: 400 14px/normal sans-serif; -webkit-user-select: none; user-select:
 .g { display: grid; align-items: start; grid-auto-rows: max-content; }
 .g > * { min-width: 0; }
 .across > *, .down > * { flex-shrink: 0; }
-.down, .across, .pages { scrollbar-width: none; overscroll-behavior: contain; }
+.down, .across, .pages { scrollbar-width: none; }
+/* A finger that goes the other way belongs to the list around this one. */
+.down { overscroll-behavior: auto contain; }
+.across, .pages:not(.down) { overscroll-behavior: contain auto; }
 .down::-webkit-scrollbar, .across::-webkit-scrollbar, .pages::-webkit-scrollbar { display: none; }
 .across.r, .r.across > * { max-width: none; }
 .across > * { max-width: none; }

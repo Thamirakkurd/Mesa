@@ -24,8 +24,8 @@ pub struct Touched {
 struct Touch {
     /// Which page it was, as a number: what looks the same is the same.
     page: u64,
-    /// `None`: the phone's button to go back.
-    on: Option<Thing>,
+    /// What lay there, the innermost first. Nothing: it was the phone's button to go back.
+    on: Vec<Thing>,
     value: String,
 }
 
@@ -115,10 +115,10 @@ impl Phone {
     }
 
     pub fn act(&mut self, numbers: &[usize], value: &str) {
-        let first = numbers.first();
         let all = things(&self.touched.page);
-        let on = all.into_iter().find(|one| Some(&one.number) == first);
-        if on.is_some() {
+        let of = |number: &usize| all.iter().find(|one| one.number == *number).cloned();
+        let on: Vec<Thing> = numbers.iter().filter_map(of).collect();
+        if !on.is_empty() {
             self.remember(on, value);
         }
         self.run.act(numbers, value);
@@ -130,7 +130,7 @@ impl Phone {
         if went {
             self.touched.add(Touch {
                 page,
-                on: None,
+                on: Vec::new(),
                 value: String::new(),
             });
         }
@@ -149,26 +149,26 @@ impl Phone {
         hasher.finish()
     }
 
-    fn remember(&mut self, on: Option<Thing>, value: &str) {
+    fn remember(&mut self, on: Vec<Thing>, value: &str) {
         let done = self.touched.done;
         self.touched.all.truncate(done);
         let last = self.touched.all.last_mut();
-        if let (Some(last), Some(on)) = (last, &on) {
-            if last
-                .on
-                .as_ref()
-                .is_some_and(|before| before.mark == on.mark)
-            {
-                match on.more {
+        if let (Some(last), Some(first)) = (last, on.first()) {
+            if last.on.first().is_some_and(|one| one.mark == first.mark) {
+                match first.more {
                     More::New => {}
                     More::Instead => {
                         value.clone_into(&mut last.value);
                         return;
                     }
                     More::Further => {
-                        let sum = |one: &str| one.parse().unwrap_or(0.0);
-                        last.value = (sum(&last.value) + sum(value)).to_string();
-                        return;
+                        let far = |one: &str| one.parse().unwrap_or(0.0);
+                        let (before, now): (f64, f64) = (far(&last.value), far(value));
+                        // The other way is another movement.
+                        if before * now >= 0.0 {
+                            last.value = (before + now).to_string();
+                            return;
+                        }
                     }
                 }
             }
@@ -189,16 +189,14 @@ impl Phone {
         for touch in all.iter_mut().take_while(|_| few) {
             self.page();
             touch.page = self.page_number();
-            match &touch.on {
-                None => {
+            let page = &self.touched.page;
+            let numbers: Option<Vec<usize>> = touch.on.iter().map(|one| one.now_on(page)).collect();
+            match numbers {
+                None => break,
+                Some(numbers) if numbers.is_empty() => {
                     self.run.go_back();
                 }
-                Some(thing) => {
-                    let Some(number) = thing.now_on(&self.touched.page) else {
-                        break;
-                    };
-                    self.run.act(&[number], &touch.value);
-                }
+                Some(numbers) => self.run.act(&numbers, &touch.value),
             }
             self.run.clock += REST_MS;
             self.touched.ahead_ms += REST_MS;

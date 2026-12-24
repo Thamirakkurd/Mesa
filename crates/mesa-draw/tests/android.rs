@@ -405,3 +405,65 @@ class MainActivity : AppCompatActivity() {
     tap(&mut app, ">No<");
     assert!(!page(&mut app).contains("Stay?"));
 }
+
+#[test]
+fn a_finger_is_felt_by_everything_around_it() {
+    let dir = project(&[(
+        "java/org/example/bars/Main.kt",
+        r#"
+package org.example.bars
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        setContent { Page() }
+    }
+}
+
+@Composable
+fun follow(told: (Float) -> Unit) = remember {
+    object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            told(available.y)
+            return Offset.Zero
+        }
+    }
+}
+
+@Composable
+fun Page() {
+    var bar by remember { mutableStateOf(true) }
+    var way by remember { mutableStateOf("still") }
+    Column(Modifier.nestedScroll(follow { bar = it > 0f })) {
+        Column(Modifier.nestedScroll(follow { way = if (it > 0f) "down" else "up" })) { Text("List $way") }
+        if (bar) Text("Bar")
+    }
+}
+"#,
+    )]);
+    let mut app = App::open(dir.path()).expect("an app");
+    let first = page(&mut app);
+    let numbers = first.match_indices("data-on-change=\"").map(|(at, name)| {
+        let number = first[at + name.len()..].split('"').next();
+        number
+            .and_then(|number| number.parse().ok())
+            .expect("number")
+    });
+    let mut inner: Vec<usize> = numbers.collect();
+    inner.reverse();
+    assert_eq!(inner.len(), 2);
+    app.act(&inner, "-30");
+    let up = page(&mut app);
+    assert!(up.contains("List up") && !up.contains(">Bar<"), "{up}");
+    // The same after the code has changed.
+    let path = dir
+        .path()
+        .join("app/src/main/java/org/example/bars/Main.kt");
+    let code = std::fs::read_to_string(&path)
+        .expect("code")
+        .replace("\"List", "\"All");
+    std::fs::write(&path, code).expect("write");
+    assert!(app.refresh());
+    let new = page(&mut app);
+    assert!(new.contains("All up") && !new.contains(">Bar<"), "{new}");
+}
