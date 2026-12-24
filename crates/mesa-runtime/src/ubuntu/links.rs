@@ -1,6 +1,6 @@
 //! Files in Ubuntu that have more than one name.
 //!
-//! Android forbids such hard links to apps. The layer below Ubuntu (vroot) therefore keeps
+//! Android forbids such hard links to apps. The layer below Ubuntu (vroot or PRoot) therefore keeps
 //! the file in the rootfs's `.l2s` folder, and each of its names is a link that leads there:
 //! `name` → `.l2s/.l2s.name0001` → `.l2s/.l2s.name0001.0002`. The last number says how many
 //! names there are. When Mesa deletes a folder without Ubuntu, it has to count the names
@@ -13,7 +13,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 /// Where the layer keeps the files that have more than one name.
-const CHAINS: &str = ".l2s";
+pub const CHAINS: &str = ".l2s";
 
 /// Delete a folder that programs in Ubuntu have written to. Returns the bytes of linked files
 /// that went with it, which are not below `dir` itself.
