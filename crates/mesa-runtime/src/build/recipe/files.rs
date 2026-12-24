@@ -61,7 +61,9 @@ pub fn find(root: &Path, patterns: &[String]) -> Vec<PathBuf> {
 
 fn parts(pattern: &str) -> Vec<&str> {
     let parts = pattern.split('/');
-    parts.filter(|part| !part.is_empty() && *part != ".").collect()
+    parts
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect()
 }
 
 fn is_open(part: &str) -> bool {
@@ -108,7 +110,9 @@ pub fn fits_name(pattern: &str, name: &str) -> bool {
             let Some(letter) = name.next() else {
                 return false;
             };
-            let set = (first == '[').then(|| letters.as_str().split_once(']')).flatten();
+            let set = (first == '[')
+                .then(|| letters.as_str().split_once(']'))
+                .flatten();
             let (is_it, rest) = match set {
                 Some((set, rest)) => (is_in(set, letter), rest.to_owned()),
                 None => (first == '?' || first == letter, rest(&letters)),
@@ -121,9 +125,9 @@ pub fn fits_name(pattern: &str, name: &str) -> bool {
 fn is_in(set: &str, letter: char) -> bool {
     let letters: Vec<char> = set.trim_start_matches(['!', '^']).chars().collect();
     let is_not = set.starts_with(['!', '^']);
-    let spans = letters.windows(3).any(|three| {
-        three[1] == '-' && (three[0]..=three[2]).contains(&letter)
-    });
+    let spans = letters
+        .windows(3)
+        .any(|three| three[1] == '-' && (three[0]..=three[2]).contains(&letter));
     (spans || letters.contains(&letter)) != is_not
 }
 
@@ -148,7 +152,12 @@ mod tests {
     #[test]
     fn files_are_found_in_githubs_order() {
         let root = std::env::temp_dir().join(format!("mesa-files-{}", std::process::id()));
-        for (name, text) in [("a/one.txt", "1"), ("a/two.md", "2"), ("a/b/three.txt", "3"), ("four.txt", "4")] {
+        for (name, text) in [
+            ("a/one.txt", "1"),
+            ("a/two.md", "2"),
+            ("a/b/three.txt", "3"),
+            ("four.txt", "4"),
+        ] {
             let path = root.join(name);
             fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
             fs::write(path, text).expect("a file");
@@ -156,12 +165,26 @@ mod tests {
         let names = |patterns: &[&str]| {
             let patterns: Vec<String> = patterns.iter().map(|&one| one.to_owned()).collect();
             let found = find(&root, &patterns).into_iter();
-            let names = found.map(|path| path.strip_prefix(&root).expect("inside").to_string_lossy().into_owned());
+            let names = found.map(|path| {
+                path.strip_prefix(&root)
+                    .expect("inside")
+                    .to_string_lossy()
+                    .into_owned()
+            });
             names.collect::<Vec<_>>()
         };
-        assert_eq!(names(&["**/*.txt"]), ["a/b/three.txt", "a/one.txt", "four.txt"]);
-        assert_eq!(names(&["four.txt", "a"]), ["four.txt", "a/b/three.txt", "a/one.txt", "a/two.md"]);
-        assert_eq!(names(&["a/**", "!a/b/**", "a/b/three.txt"]), ["a/one.txt", "a/two.md"]);
+        assert_eq!(
+            names(&["**/*.txt"]),
+            ["a/b/three.txt", "a/one.txt", "four.txt"]
+        );
+        assert_eq!(
+            names(&["four.txt", "a"]),
+            ["four.txt", "a/b/three.txt", "a/one.txt", "a/two.md"]
+        );
+        assert_eq!(
+            names(&["a/**", "!a/b/**", "a/b/three.txt"]),
+            ["a/one.txt", "a/two.md"]
+        );
         assert_eq!(names(&["none/*"]), Vec::<String>::new());
         assert_eq!(hash(&root, &["none/*".to_owned()]), "");
         let made = |text: &str| Sha256::digest(text.as_bytes());

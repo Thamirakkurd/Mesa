@@ -8,7 +8,7 @@ SDK=$HOME_OF_TOOLS/sdk
 HERE=$HOME_OF_TOOLS/own
 export ANDROID_HOME=$SDK GRADLE_USER_HOME=$HOME_OF_TOOLS/gradle-home
 export JAVA_HOME=/usr/lib/jvm/java-$JAVA-openjdk-arm64
-export PATH=/root/.cargo/bin:$PATH
+export PATH=$HOME/.cargo/bin:$PATH
 
 say() { echo "@@ $*"; }
 fail() { say "fail $*"; exit 1; }

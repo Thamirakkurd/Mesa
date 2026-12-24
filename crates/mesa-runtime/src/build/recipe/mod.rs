@@ -14,12 +14,13 @@ mod workflow;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::{fs, io};
 
 use serde_json::{json, Map, Value};
 
-use self::workflow::Workflow;
+use self::workflow::{Job, Step, Workflow};
 
-pub use self::follow::{Follower, Guest, Mistake, Place, Program};
+pub use self::follow::{Follower, Guest, Place, Program};
 
 /// GitHub's computers have this version when nobody asks for another one.
 pub const JAVA: u8 = 17;
@@ -37,7 +38,7 @@ pub struct Recipe {
 pub struct Now {
     /// What the test app is called.
     pub test_name: String,
-    /// The user's key for GitHub if the project is their own, or empty.
+    /// The user's key for GitHub if the project is their own. Empty otherwise.
     pub token: String,
     /// How many programs may work at the same time.
     pub hands: usize,
@@ -46,9 +47,78 @@ pub struct Now {
     pub facts: HashMap<String, String>,
 }
 
+impl Now {
+    /// `github`: the user's name there, and their key.
+    pub fn read(
+        place: &Place,
+        test_name: String,
+        hands: usize,
+        github: Option<(String, String)>,
+    ) -> io::Result<Self> {
+        let facts = fs::read_to_string(place.seen(&format!("{}/facts", place.out)))?;
+        let facts = facts.lines().filter_map(|line| line.split_once('='));
+        let facts = facts.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let mut now = Self {
+            test_name,
+            hands,
+            facts: facts.collect(),
+            token: String::new(),
+        };
+        // Nobody looks after what a recipe does with the key, so it is only for the user's own.
+        if let (Some((name, key)), Some((owner, _))) = (github, now.project()) {
+            if owner.eq_ignore_ascii_case(&name) {
+                now.token = key;
+            }
+        }
+        Ok(now)
+    }
+
+    /// The owner and the name of the project, if it is on GitHub.
+    fn project(&self) -> Option<(&str, &str)> {
+        let origin = self
+            .facts
+            .get("origin")?
+            .trim_end_matches('/')
+            .trim_end_matches(".git");
+        let starts = [
+            "https://github.com/",
+            "git@github.com:",
+            "ssh://git@github.com/",
+        ];
+        let place = starts.iter().find_map(|start| origin.strip_prefix(start))?;
+        place.split_once('/')
+    }
+}
+
 impl Recipe {
     pub fn find(root: &Path) -> Option<Self> {
         choose::find(root).map(|flow| Self { flow })
+    }
+
+    /// For a project that has written nothing down: one command in one of its folders.
+    pub fn of_command(command: &str, folder: &str) -> Self {
+        let step = Step {
+            name: command.to_owned(),
+            run: command.to_owned(),
+            folder: folder.to_owned(),
+            ..Step::default()
+        };
+        let job = Job {
+            id: "app".to_owned(),
+            name: "App".to_owned(),
+            steps: vec![step],
+            ..Job::default()
+        };
+        let flow = Workflow {
+            jobs: vec![job],
+            ..Workflow::default()
+        };
+        Self { flow }
+    }
+
+    /// Whether it does nothing that `build.sh` can't do.
+    pub fn is_plain(&self, root: &Path) -> bool {
+        choose::is_plain(root, &self.flow)
     }
 
     /// The file that it is written in.
@@ -67,13 +137,20 @@ impl Recipe {
         if has(&["ndk"]) {
             wants.push("ndk");
         }
+        if choose::wants_gradle(&self.flow) {
+            wants.push("gradle");
+        }
         wants.join(" ")
     }
 
     /// The names of its jobs, in their order.
     pub fn jobs(&self) -> Vec<String> {
         let nobody = Follower::new(&self.flow, Place::default(), Nobody);
-        self.flow.jobs.iter().map(|job| nobody.name_of(job)).collect()
+        self.flow
+            .jobs
+            .iter()
+            .map(|job| nobody.name_of(job))
+            .collect()
     }
 
     pub fn follower<G: Guest>(&self, place: Place, guest: G, now: &Now) -> Follower<'_, G> {
@@ -87,10 +164,7 @@ impl Recipe {
     /// What GitHub would tell about the project and this run.
     fn github(&self, place: &Place, now: &Now) -> Map<String, Value> {
         let fact = |name: &str| now.facts.get(name).map_or("", String::as_str);
-        let origin = fact("origin").trim_end_matches('/').trim_end_matches(".git");
-        let mut parts = origin.rsplit(['/', ':']);
-        let project = parts.next().filter(|name| !name.is_empty()).unwrap_or("app");
-        let owner = parts.next().filter(|name| !name.is_empty()).unwrap_or("me");
+        let (owner, project) = now.project().unwrap_or(("me", "app"));
         let (event, is_tag) = self.event();
         let (kind, folder, name) = match (is_tag, fact("tag"), fact("branch")) {
             (true, "", _) => ("tag", "tags", "v0.0.1"),
@@ -143,11 +217,11 @@ impl Recipe {
     /// What every program of GitHub's computers finds around it.
     fn around(&self, place: &Place, now: &Now) -> Map<String, Value> {
         let tools = &place.tools;
-        let sdk = format!("{tools}/sdk");
+        let (sdk, home) = (format!("{tools}/sdk"), place.home());
         let java = format!("/usr/lib/jvm/java-{JAVA}-openjdk-arm64");
         let path = [
             &format!("{tools}/bin"),
-            "/root/.cargo/bin",
+            &format!("{home}/.cargo/bin"),
             &format!("{tools}/node/bin"),
             &format!("{sdk}/cmdline-tools/latest/bin"),
             &format!("{sdk}/platform-tools"),
@@ -157,7 +231,9 @@ impl Recipe {
         let hands = now.hands.max(1).to_string();
         let mut around = HashMap::from([
             ("PATH", path.join(":")),
-            ("HOME", "/root".to_owned()),
+            ("HOME", home.clone()),
+            // Java looks for a home by itself.
+            ("ANDROID_USER_HOME", format!("{home}/.android")),
             ("LANG", "C.UTF-8".to_owned()),
             ("CI", "true".to_owned()),
             ("GITHUB_ACTIONS", "true".to_owned()),
@@ -187,12 +263,19 @@ impl Recipe {
             ("MESA_OUT", place.out.clone()),
         ]);
         if self.wants().contains("ndk") {
-            let names = ["ANDROID_NDK", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK_LATEST_HOME"];
+            let names = [
+                "ANDROID_NDK",
+                "ANDROID_NDK_HOME",
+                "ANDROID_NDK_ROOT",
+                "ANDROID_NDK_LATEST_HOME",
+            ];
             around.extend(names.map(|name| (name, format!("{sdk}/ndk/{NDK}"))));
         }
         around.insert("ANDROID_HOME", sdk);
         let around = around.into_iter();
-        around.map(|(name, value)| (name.to_owned(), json!(value))).collect()
+        around
+            .map(|(name, value)| (name.to_owned(), json!(value)))
+            .collect()
     }
 }
 
@@ -200,11 +283,14 @@ impl Recipe {
 struct Nobody;
 
 impl Guest for Nobody {
-    async fn run(&mut self, _: Program) -> std::io::Result<bool> {
+    async fn run(&mut self, _: Program) -> io::Result<bool> {
         Ok(false)
     }
     fn job(&mut self, _: &str) {}
     fn step(&mut self, _: &str) {}
+    fn said(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -213,12 +299,18 @@ mod tests {
 
     fn recipe(text: &str) -> Recipe {
         let whole = workflow::read_yaml(text).expect("yaml");
-        Recipe { flow: Workflow::from("ci.yml".to_owned(), &whole) }
+        Recipe {
+            flow: Workflow::from("ci.yml".to_owned(), &whole),
+        }
     }
 
     #[test]
     fn a_recipe_learns_about_the_project() {
-        let place = Place { out: "/out".to_owned(), tools: "/tools".to_owned(), ..Place::default() };
+        let place = Place {
+            out: "/out".to_owned(),
+            tools: "/tools".to_owned(),
+            ..Place::default()
+        };
         let fact = |name: &str, value: &str| (name.to_owned(), value.to_owned());
         let now = Now {
             facts: HashMap::from([
@@ -231,12 +323,49 @@ mod tests {
         };
         let asked = |on: &str| recipe(&format!("on: {on}\njobs: {{}}")).github(&place, &now);
         let push = asked("{push: {branches: ['**'], tags: ['v*']}}");
-        assert_eq!((&push["repository"], &push["ref"]), (&json!("Me/Star"), &json!("refs/heads/try")));
-        assert_eq!((&push["workspace"], &push["run_number"]), (&json!("/out/src"), &json!("7")));
+        assert_eq!(
+            (&push["repository"], &push["ref"]),
+            (&json!("Me/Star"), &json!("refs/heads/try"))
+        );
+        assert_eq!(
+            (&push["workspace"], &push["run_number"]),
+            (&json!("/out/src"), &json!("7"))
+        );
         let tag = asked("{push: {tags: ['v*']}}");
-        assert_eq!((&tag["event_name"], &tag["ref"]), (&json!("push"), &json!("refs/tags/v2.1")));
+        assert_eq!(
+            (&tag["event_name"], &tag["ref"]),
+            (&json!("push"), &json!("refs/tags/v2.1"))
+        );
         let hand = asked("{push: {tags: ['v*']}, workflow_dispatch: }");
-        assert_eq!((&hand["event_name"], &hand["ref_type"]), (&json!("workflow_dispatch"), &json!("branch")));
+        assert_eq!(
+            (&hand["event_name"], &hand["ref_type"]),
+            (&json!("workflow_dispatch"), &json!("branch"))
+        );
+    }
+
+    #[test]
+    fn the_key_is_only_for_projects_of_the_user() {
+        let out = std::env::temp_dir().join(format!("mesa-now-{}", std::process::id()));
+        fs::create_dir_all(&out).expect("a folder");
+        let place = Place {
+            rootfs: "/".into(),
+            out: out.to_string_lossy().into_owned(),
+            ..Place::default()
+        };
+        let key = |origin: &str| {
+            fs::write(out.join("facts"), format!("branch=main\norigin={origin}\n"))
+                .expect("a file");
+            let user = Some(("Me".to_owned(), "secret".to_owned()));
+            Now::read(&place, "Star Test".to_owned(), 2, user)
+                .expect("facts")
+                .token
+        };
+        assert_eq!(key("git@github.com:me/star.git"), "secret");
+        assert_eq!(key("https://github.com/Me/star"), "secret");
+        assert_eq!(key("https://github.com/other/me"), "");
+        assert_eq!(key("https://elsewhere.com/me/star"), "");
+        assert_eq!(key(""), "");
+        fs::remove_dir_all(&out).expect("an end");
     }
 
     #[test]
@@ -244,6 +373,9 @@ mod tests {
         let plain = recipe("on: push\njobs: {a: {steps: [{run: ./gradlew assembleDebug}]}}");
         assert_eq!(plain.wants(), "");
         let native = recipe("on: push\njobs: {a: {name: 'For ${{ matrix.x }}', strategy: {matrix: {x: [arm64]}}, steps: [{run: cargo ndk build}]}}");
-        assert_eq!((native.wants().as_str(), native.jobs()), ("rust ndk", vec!["For arm64".to_owned()]));
+        assert_eq!(
+            (native.wants().as_str(), native.jobs()),
+            ("rust ndk", vec!["For arm64".to_owned()])
+        );
     }
 }

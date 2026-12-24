@@ -75,9 +75,16 @@ pub fn read_yaml(text: &str) -> Result<Value, String> {
 /// as GitHub does not run it either.
 pub fn read_all(root: &Path) -> Vec<Workflow> {
     let files = fs::read_dir(root.join(".github/workflows"));
-    let paths = files.into_iter().flatten().flatten().map(|file| file.path());
+    let paths = files
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|file| file.path());
     let mut paths: Vec<PathBuf> = paths
-        .filter(|path| path.extension().is_some_and(|end| end == "yml" || end == "yaml"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|end| end == "yml" || end == "yaml")
+        })
         .collect();
     paths.sort();
     let read = |path: &PathBuf| {
@@ -109,7 +116,8 @@ pub fn read_action(folder: &Path) -> Result<Action, String> {
     };
     let each = |part: &str, word: &str| {
         let all = map_of(&whole[part]).into_iter();
-        all.map(|(name, about)| (name, about[word].clone())).collect()
+        all.map(|(name, about)| (name, about[word].clone()))
+            .collect()
     };
     Ok(Action {
         inputs: each("inputs", "default"),
@@ -256,18 +264,30 @@ jobs:
         let flow = Workflow::from("app.yml".to_owned(), &whole);
         assert_eq!((&*flow.name, flow.jobs.len()), ("app.yml", 2));
         assert_eq!(flow.on["push"]["tags"], json!(["v*"]));
-        assert_eq!((to_text(&flow.env["API"]), to_text(&flow.env["FAST"])), ("29".into(), "true".into()));
+        assert_eq!(
+            (to_text(&flow.env["API"]), to_text(&flow.env["FAST"])),
+            ("29".into(), "true".into())
+        );
         let app = flow.job("app").expect("a job");
         assert_eq!((&*app.name, &*app.runs_on), ("app", "self-hosted linux"));
         assert_eq!(app.needs, ["web"]);
         let [checkout, run] = &app.steps[..] else {
             panic!("{:?}", app.steps);
         };
-        assert_eq!((&*checkout.name, to_text(&checkout.with["fetch-depth"])), ("actions/checkout@v4", "0".into()));
-        assert_eq!((&*run.name, &*run.run, &*run.shell), ("one", "one\ntwo\n", "bash"));
+        assert_eq!(
+            (&*checkout.name, to_text(&checkout.with["fetch-depth"])),
+            ("actions/checkout@v4", "0".into())
+        );
+        assert_eq!(
+            (&*run.name, &*run.run, &*run.shell),
+            ("one", "one\ntwo\n", "bash")
+        );
         assert_eq!((&*run.folder, &run.may_fail), ("android", &json!(true)));
         let pages = &flow.job("web").expect("a job").steps[0];
-        assert_eq!((&*pages.id, &*pages.condition, &*pages.shell), ("p", "always()", "sh"));
+        assert_eq!(
+            (&*pages.id, &*pages.condition, &*pages.shell),
+            ("p", "always()", "sh")
+        );
     }
 
     #[test]
@@ -287,8 +307,14 @@ jobs:
         assert_eq!(steps.outputs["said"], json!("${{ steps.a.outputs.b }}"));
         assert!(matches!(steps.kind, ActionKind::Steps(steps) if steps[0].run == "ls"));
         let script = read("runs: {using: node20, main: dist/index.js, post: dist/end.js}");
-        assert_eq!(script.kind, ActionKind::Script(vec!["dist/index.js".to_owned()]));
-        assert_eq!(read("runs: {using: docker, image: x}").kind, ActionKind::Container);
+        assert_eq!(
+            script.kind,
+            ActionKind::Script(vec!["dist/index.js".to_owned()])
+        );
+        assert_eq!(
+            read("runs: {using: docker, image: x}").kind,
+            ActionKind::Container
+        );
         fs::remove_dir_all(&dir).expect("an end");
     }
 }

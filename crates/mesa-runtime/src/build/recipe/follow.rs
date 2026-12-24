@@ -31,6 +31,8 @@ pub trait Guest: Send {
     fn job(&mut self, name: &str);
     /// It works on this step now.
     fn step(&mut self, name: &str);
+    /// What the last program said about its mistake.
+    fn said(&self) -> Vec<String>;
 }
 
 /// Where everything lies. All paths are Ubuntu's own, except for `rootfs`.
@@ -50,6 +52,11 @@ impl Place {
         format!("{}/src", self.out)
     }
 
+    /// The home of recipes, as `guest/computer.sh` makes it.
+    pub fn home(&self) -> String {
+        format!("{}/home", self.tools)
+    }
+
     /// The same path as Mesa sees it.
     pub fn seen(&self, path: &str) -> PathBuf {
         self.rootfs.join(path.trim_start_matches('/'))
@@ -60,24 +67,12 @@ impl Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mistake {
     pub step: String,
-    /// What Mesa knows about it. Empty when the programs have said it themselves.
-    pub why: String,
+    /// What Mesa knows about it, or what the program has said.
+    pub why: Vec<String>,
 }
 
-/// How a step ended.
-pub struct Done {
-    pub is_well: bool,
-    pub outputs: Words,
-}
-
-impl Done {
-    pub fn well() -> Self {
-        Self {
-            is_well: true,
-            outputs: Words::new(),
-        }
-    }
-}
+/// What a step leaves for others, or what went wrong.
+pub type Done = Result<Words, Vec<String>>;
 
 /// The steps of a job, or those of an action.
 #[derive(Default)]
@@ -180,13 +175,20 @@ impl<'a, G: Guest> Follower<'a, G> {
         for part in [&self.flow.env, &job.env] {
             match self.filled(part, &level, &self.env) {
                 Ok(env) => self.env.extend(env),
-                Err(why) => return Ok(Err(Mistake { step: name, why })),
+                Err(why) => {
+                    return Ok(Err(Mistake {
+                        step: name,
+                        why: vec![why],
+                    }))
+                }
             }
         }
         let temp = format!("{}/temp", self.place.out);
         let clean = "rm -rf \"$1\" && mkdir -p \"$1\" \"$2\" \"$3\"";
         let folders = [&temp, &self.run_folder(), &self.tool_cache()];
-        self.script(clean, &folders.map(String::as_str)).await?;
+        if let Err(why) = self.script(clean, &folders.map(String::as_str)).await? {
+            return Ok(Err(Mistake { step: name, why }));
+        }
 
         self.steps(&job.steps, &mut level, Words::new()).await?;
         if let Some(mistake) = level.mistake {
@@ -228,7 +230,7 @@ impl<'a, G: Guest> Follower<'a, G> {
                 self.note(step, level, "skipped", "skipped", Words::new());
                 return Ok(());
             }
-            (Err(why), _) | (_, Err(why)) => Err(why),
+            (Err(why), _) | (_, Err(why)) => Err(vec![why]),
             (Ok(true), Ok(own)) => {
                 self.guest.step(&name);
                 let inner = join(outer, &own);
@@ -240,17 +242,16 @@ impl<'a, G: Guest> Follower<'a, G> {
                 }
             }
         };
-        let (is_well, outputs, why) = match ended {
-            Ok(done) => (done.is_well, done.outputs, String::new()),
-            Err(why) => (false, Words::new(), why),
-        };
         let may_fail = fill(&to_text(&step.may_fail), &self.asked(level, &env));
         let may_fail = may_fail.is_ok_and(|text| text == "true");
-        let outcome = if is_well { "success" } else { "failure" };
-        let end = if is_well || may_fail { "success" } else { "failure" };
-        self.note(step, level, outcome, end, outputs);
-        if !is_well && !may_fail && level.mistake.is_none() {
-            level.mistake = Some(Mistake { step: name, why });
+        match ended {
+            Ok(outputs) => self.note(step, level, "success", "success", outputs),
+            Err(_) if may_fail => self.note(step, level, "failure", "success", Words::new()),
+            Err(why) => {
+                self.note(step, level, "failure", "failure", Words::new());
+                let mistake = Mistake { step: name, why };
+                level.mistake.get_or_insert(mistake);
+            }
         }
         Ok(())
     }
@@ -263,26 +264,20 @@ impl<'a, G: Guest> Follower<'a, G> {
         }
     }
 
-    async fn commands(
-        &mut self,
-        step: &Step,
-        level: &Level,
-        env: &Words,
-    ) -> io::Result<Result<Done, String>> {
+    async fn commands(&mut self, step: &Step, level: &Level, env: &Words) -> io::Result<Done> {
         let asked = self.asked(level, env);
-        let filled = (fill(&step.run, &asked), fill(&step.folder, &asked));
-        let (Ok(text), Ok(folder)) = &filled else {
-            let (one, other) = filled;
-            return Ok(Err(one.err().or(other.err()).unwrap_or_default()));
-        };
         let file = format!("{}/commands", self.run_folder());
-        fs::write(self.place.seen(&file), text)?;
-        let words = match shell_words(&step.shell, &file) {
-            Ok(words) => words,
-            Err(why) => return Ok(Err(why)),
+        let filled = fill(&step.run, &asked).and_then(|text| {
+            let folder = fill(&step.folder, &asked)?;
+            Ok((text, folder, shell_words(&step.shell, &file)?))
+        });
+        let (text, folder, words) = match filled {
+            Ok(filled) => filled,
+            Err(why) => return Ok(Err(vec![why])),
         };
-        let folder = below(&self.place.source(), folder);
-        self.start(words, folder, level, env, Words::new()).await.map(Ok)
+        fs::write(self.place.seen(&file), text)?;
+        let folder = below(&self.place.source(), &folder);
+        self.start(words, folder, level, env, Words::new()).await
     }
 
     async fn action(
@@ -291,57 +286,53 @@ impl<'a, G: Guest> Follower<'a, G> {
         level: &Level,
         env: &Words,
         inner: Words,
-    ) -> io::Result<Result<Done, String>> {
+    ) -> io::Result<Done> {
         let given = match self.filled(&step.with, level, env) {
             Ok(given) => given,
-            Err(why) => return Ok(Err(why)),
+            Err(why) => return Ok(Err(vec![why])),
         };
-        if let Some(done) = self.stand_in(&step.uses, &given, level, env).await? {
+        if let Some(done) = self.stand_in(&step.uses, &given).await? {
             return Ok(done);
         }
         let (folder, is_own) = match step.uses.strip_prefix("./") {
             Some(folder) => (below(&self.place.source(), folder), level.is_own),
             None => match self.fetch(&step.uses).await? {
                 Ok(folder) => (folder, false),
-                Err(why) => return Ok(Err(why)),
+                Err(why) => return Ok(Err(vec![why])),
             },
-        };
-        let action = match read_action(&self.place.seen(&folder)) {
-            Ok(action) => action,
-            Err(why) => return Ok(Err(format!("{}: {why}", step.uses))),
         };
         let mut inside = Level {
             folder,
             is_own,
             ..Level::default()
         };
-        let inputs = match self.filled(&action.inputs, &inside, env) {
-            Ok(usual) => usual,
-            Err(why) => return Ok(Err(why)),
+        let read = read_action(&self.place.seen(&inside.folder)).and_then(|action| {
+            let usual = self.filled(&action.inputs, &inside, env)?;
+            Ok((action, usual))
+        });
+        let (action, usual) = match read {
+            Ok(read) => read,
+            Err(why) => return Ok(Err(vec![format!("{}: {why}", step.uses)])),
         };
-        // Names of inputs are the same with upper case.
-        inside.inputs = inputs;
+        inside.inputs = usual;
         for (name, value) in given {
-            let known = inside.inputs.keys().find(|known| known.eq_ignore_ascii_case(&name));
+            // Upper case makes no difference in the names of inputs.
+            let known = inside
+                .inputs
+                .keys()
+                .find(|known| known.eq_ignore_ascii_case(&name));
             let name = known.cloned().unwrap_or(name);
             inside.inputs.insert(name, value);
         }
         match action.kind {
-            ActionKind::Container => Ok(Err(format!(
-                "{} needs Docker, which does not run on a phone",
-                step.uses
-            ))),
+            ActionKind::Container => Ok(Err(vec![no_docker(&step.uses)])),
             ActionKind::Steps(steps) => {
                 self.steps(&steps, &mut inside, inner).await?;
                 if let Some(mistake) = inside.mistake {
-                    // An empty reason stands for what the programs have said.
-                    return Ok(match mistake.why.is_empty() {
-                        true => Ok(Done { is_well: false, outputs: Words::new() }),
-                        false => Err(mistake.why),
-                    });
+                    return Ok(Err(mistake.why));
                 }
                 let outputs = self.filled(&action.outputs, &inside, &self.env);
-                Ok(outputs.map(|outputs| Done { is_well: true, outputs }))
+                Ok(outputs.map_err(|why| vec![why]))
             }
             ActionKind::Script(scripts) => {
                 let more = inside.inputs.iter().map(|(name, value)| {
@@ -349,15 +340,16 @@ impl<'a, G: Guest> Follower<'a, G> {
                     (format!("INPUT_{name}"), value.clone())
                 });
                 let more: Words = more.collect();
-                let mut all = Done::well();
+                let mut all = Words::new();
                 for script in scripts {
                     let words = vec!["node".to_owned(), below(&inside.folder, &script)];
                     let source = self.place.source();
-                    let done = self.start(words, source, &inside, env, more.clone()).await?;
-                    all.outputs.extend(done.outputs);
-                    all.is_well &= done.is_well;
-                    if !all.is_well {
-                        break;
+                    match self
+                        .start(words, source, &inside, env, more.clone())
+                        .await?
+                    {
+                        Ok(outputs) => all.extend(outputs),
+                        Err(why) => return Ok(Err(why)),
                     }
                 }
                 Ok(Ok(all))
@@ -373,7 +365,7 @@ impl<'a, G: Guest> Follower<'a, G> {
             return Ok(Err(format!("Mesa does not know what {uses} is")));
         };
         if uses.starts_with("docker:") {
-            return Ok(Err(format!("{uses} needs Docker, which does not run on a phone")));
+            return Ok(Err(no_docker(uses)));
         }
         let kind = format!("{owner}-{project}-{}", version.replace('/', "-"));
         let folder = format!("{}/actions/{kind}", self.place.tools);
@@ -384,20 +376,20 @@ impl<'a, G: Guest> Follower<'a, G> {
                 curl -fsSL --retry 4 "$2" | tar -xz --strip-components=1 -C "$1.new" &&
                 rm -rf "$1" && mv "$1.new" "$1" && touch "$1/.ready" && exit
             [ -e "$1/.ready" ]"#;
-        if !self.script(get, &[&folder, &address]).await? {
+        if self.script(get, &[&folder, &address]).await?.is_err() {
             return Ok(Err(format!("{uses} could not be downloaded")));
         }
         Ok(Ok(below(&folder, parts.next().unwrap_or(""))))
     }
 
     /// A few commands of Mesa's own.
-    pub async fn script(&mut self, text: &str, given: &[&str]) -> io::Result<bool> {
+    pub async fn script(&mut self, text: &str, given: &[&str]) -> io::Result<Done> {
         let mut words = vec!["bash", "-euo", "pipefail", "-c", text, "mesa"];
         words.extend(given);
         let words = words.into_iter().map(str::to_owned).collect();
         let (level, none) = (Level::default(), Words::new());
-        let done = self.start(words, "/".to_owned(), &level, &none, Words::new()).await?;
-        Ok(done.is_well)
+        self.start(words, "/".to_owned(), &level, &none, Words::new())
+            .await
     }
 
     /// Start a program as GitHub would, and read what it leaves for the steps after it.
@@ -410,7 +402,13 @@ impl<'a, G: Guest> Follower<'a, G> {
         more: Words,
     ) -> io::Result<Done> {
         let run = self.run_folder();
-        let notes = ["GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"];
+        let notes = [
+            "GITHUB_OUTPUT",
+            "GITHUB_ENV",
+            "GITHUB_PATH",
+            "GITHUB_STATE",
+            "GITHUB_STEP_SUMMARY",
+        ];
         fs::create_dir_all(self.place.seen(&run))?;
         let mut all = self.around.clone();
         for note in notes {
@@ -427,25 +425,30 @@ impl<'a, G: Guest> Follower<'a, G> {
         }
         all.extend(join(env, &more));
         let path = self.path.iter().rev().cloned();
-        let usual = env.get("PATH").map_or_else(|| to_text(&self.around["PATH"]), to_text);
+        let usual = env
+            .get("PATH")
+            .map_or_else(|| to_text(&self.around["PATH"]), to_text);
         let path = path.chain([usual]).collect::<Vec<_>>().join(":");
         all.insert("PATH".to_owned(), json!(path));
-        let env = all.iter().map(|(name, value)| (name.clone(), to_text(value)));
+        let env = all
+            .iter()
+            .map(|(name, value)| (name.clone(), to_text(value)));
         let program = Program {
             words,
             folder,
             env: env.collect(),
         };
-        let is_well = self.guest.run(program).await?;
+        if !self.guest.run(program).await? {
+            return Ok(Err(self.guest.said()));
+        }
         let left = |note: &str| {
             let bytes = fs::read(self.place.seen(&format!("{run}/{note}")));
             String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
         };
         let (env, path) = (left("GITHUB_ENV"), left("GITHUB_PATH"));
-        let outputs = noted(&left("GITHUB_OUTPUT"));
         self.env.extend(noted(&env));
         self.path.extend(path.lines().map(str::to_owned));
-        Ok(Done { is_well, outputs })
+        Ok(Ok(noted(&left("GITHUB_OUTPUT"))))
     }
 
     pub fn run_folder(&self) -> String {
@@ -460,7 +463,9 @@ impl<'a, G: Guest> Follower<'a, G> {
     fn inputs(&self) -> Words {
         let asked = &self.flow.on["workflow_dispatch"]["inputs"];
         let usual = asked.as_object().into_iter().flatten();
-        usual.map(|(name, about)| (name.clone(), about["default"].clone())).collect()
+        usual
+            .map(|(name, about)| (name.clone(), about["default"].clone()))
+            .collect()
     }
 
     fn asked(&self, level: &Level, env: &Words) -> Asked {
@@ -507,6 +512,10 @@ impl<'a, G: Guest> Follower<'a, G> {
     }
 }
 
+fn no_docker(uses: &str) -> String {
+    format!("{uses} needs Docker, which does not run on a phone")
+}
+
 /// How GitHub starts a shell for the commands in a file.
 fn shell_words(shell: &str, file: &str) -> Result<Vec<String>, String> {
     let words = match shell {
@@ -515,14 +524,19 @@ fn shell_words(shell: &str, file: &str) -> Result<Vec<String>, String> {
         "sh" => "sh -e {0}",
         "python" => "python3 {0}",
         "pwsh" | "powershell" | "cmd" => {
-            return Err(format!("This step is written for Windows' {shell}, which the phone does not have"))
+            return Err(format!(
+                "This step is written for Windows' {shell}, which the phone does not have"
+            ))
         }
         other => other,
     };
-    Ok(words.split_whitespace().map(|word| word.replace("{0}", file)).collect())
+    Ok(words
+        .split_whitespace()
+        .map(|word| word.replace("{0}", file))
+        .collect())
 }
 
-fn below(folder: &str, path: &str) -> String {
+pub fn below(folder: &str, path: &str) -> String {
     let path = path.trim_start_matches("./").trim_end_matches('/');
     match path {
         "" | "." => folder.to_owned(),
@@ -536,7 +550,9 @@ fn noted(text: &str) -> Words {
     let mut noted = Words::new();
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
-        let long = line.split_once("<<").filter(|(name, _)| !name.contains('='));
+        let long = line
+            .split_once("<<")
+            .filter(|(name, _)| !name.contains('='));
         if let Some((name, end)) = long {
             let value = lines.by_ref().take_while(|line| *line != end);
             let value = value.collect::<Vec<_>>().join("\n");
@@ -550,7 +566,9 @@ fn noted(text: &str) -> Words {
 
 /// Whether a word of a step says yes.
 pub fn says_yes(words: &Words, name: &str) -> bool {
-    words.get(name).is_some_and(|value| is_true(value) && to_text(value) != "false")
+    words
+        .get(name)
+        .is_some_and(|value| is_true(value) && to_text(value) != "false")
 }
 
 #[cfg(test)]
@@ -562,8 +580,9 @@ mod tests {
     #[derive(Default)]
     struct Here {
         jobs: Vec<String>,
-        steps: Vec<String>,
         said: String,
+        /// Where the words of the last step begin.
+        last: usize,
     }
 
     impl Guest for Here {
@@ -583,8 +602,12 @@ mod tests {
             self.jobs.push(name.to_owned());
         }
 
-        fn step(&mut self, name: &str) {
-            self.steps.push(name.to_owned());
+        fn step(&mut self, _: &str) {
+            self.last = self.said.len();
+        }
+
+        fn said(&self) -> Vec<String> {
+            self.said[self.last..].lines().map(str::to_owned).collect()
         }
     }
 
@@ -598,7 +621,8 @@ mod tests {
 
     impl Lab {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("mesa-follow-{name}-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("mesa-follow-{name}-{}", std::process::id()));
             fs::create_dir_all(dir.join("out/src")).expect("folders");
             Self(dir)
         }
@@ -625,7 +649,9 @@ mod tests {
             };
             let mut follower = Follower::new(&flow, place, Here::default());
             follower.token = "secret-key".to_owned();
-            follower.around.insert("PATH".to_owned(), json!("/usr/bin:/bin"));
+            follower
+                .around
+                .insert("PATH".to_owned(), json!("/usr/bin:/bin"));
             let github = json!({"repository": "me/star", "ref_name": "main", "event": {}});
             follower.github = github.as_object().cloned().unwrap_or_default();
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -692,20 +718,26 @@ jobs:
 jobs:
   app:
     steps:
-      - {name: Compile, run: 'false'}
+      - {name: Compile, run: 'echo here; echo oh no >&2; false'}
       - {run: touch never}
-      - {if: always(), run: touch cleaned}
+      - {if: always(), run: touch cleaned; echo clean}
   later:
     needs: [app]
     steps: [{run: touch never}]
 ",
         );
-        let mistake = Mistake { step: "Compile".to_owned(), why: String::new() };
+        let why = vec!["here".to_owned(), "oh no".to_owned()];
+        let mistake = Mistake {
+            step: "Compile".to_owned(),
+            why,
+        };
         assert_eq!(ended, Err(mistake));
         assert_eq!(here.jobs, ["app"]);
         assert!(lab.0.join("out/src/cleaned").exists() && !lab.0.join("out/src/never").exists());
         let (ended, _) = lab.follow("jobs: {a: {steps: [{uses: 'docker://alpine', name: Box}]}}");
-        assert!(matches!(ended, Err(mistake) if mistake.step == "Box" && mistake.why.contains("Docker")));
+        assert!(
+            matches!(ended, Err(mistake) if mistake.step == "Box" && mistake.why[0].contains("Docker"))
+        );
         let (ended, _) = lab.follow("jobs: {a: {steps: [{run: '${{ nope( }}'}]}}");
         assert!(matches!(ended, Err(mistake) if !mistake.why.is_empty()));
     }

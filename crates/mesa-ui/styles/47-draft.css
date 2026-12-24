@@ -209,6 +209,18 @@
   font: 400 14px/20px var(--sans);
 }
 
+.try-parts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 22px;
+  font: 500 15px/20px var(--sans);
+}
+
+.try-parts li::marker {
+  color: var(--p);
+}
+
 .try-step {
   display: flex;
   align-items: center;

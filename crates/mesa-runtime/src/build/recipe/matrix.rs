@@ -35,11 +35,20 @@ fn kinds(matrix: &Value) -> Vec<Map<String, Value>> {
         kinds = kinds.iter().flat_map(with).collect();
     }
     let listed = |name: &str| {
-        let list = matrix.get(name).and_then(Value::as_array).into_iter().flatten();
-        list.filter_map(Value::as_object).cloned().collect::<Vec<_>>()
+        let list = matrix
+            .get(name)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        list.filter_map(Value::as_object)
+            .cloned()
+            .collect::<Vec<_>>()
     };
     let is_in = |some: &Map<String, Value>, kind: &Map<String, Value>| {
-        some.iter().all(|(name, value)| kind.get(name).is_some_and(|own| to_text(own) == to_text(value)))
+        some.iter().all(|(name, value)| {
+            kind.get(name)
+                .is_some_and(|own| to_text(own) == to_text(value))
+        })
     };
     kinds.retain(|kind| !listed("exclude").iter().any(|out| is_in(out, kind)));
     let own = kinds.clone();
@@ -48,7 +57,9 @@ fn kinds(matrix: &Value) -> Vec<Map<String, Value>> {
         let mut is_new = true;
         for (kind, first) in kinds.iter_mut().zip(&own) {
             let known = more.iter().filter(|(name, _)| first.contains_key(*name));
-            if !first.is_empty() && is_in(&known.map(|(a, b)| (a.clone(), b.clone())).collect(), first) {
+            if !first.is_empty()
+                && is_in(&known.map(|(a, b)| (a.clone(), b.clone())).collect(), first)
+            {
                 *kind = join(kind, &more);
                 is_new = false;
             }
@@ -75,11 +86,15 @@ mod tests {
             json!({"abi": "arm64-v8a", "type": "Release"})
         );
         assert_eq!(
-            fits(json!({"include": [{"os": "windows-latest"}, {"os": "ubuntu-latest", "to": "android"}]})),
+            fits(
+                json!({"include": [{"os": "windows-latest"}, {"os": "ubuntu-latest", "to": "android"}]})
+            ),
             json!({"os": "ubuntu-latest", "to": "android"})
         );
         assert_eq!(
-            fits(json!({"os": ["macos-15", "ubuntu-24.04"], "include": [{"os": "ubuntu-24.04", "flags": "-x"}]})),
+            fits(
+                json!({"os": ["macos-15", "ubuntu-24.04"], "include": [{"os": "ubuntu-24.04", "flags": "-x"}]})
+            ),
             json!({"os": "ubuntu-24.04", "flags": "-x"})
         );
         assert_eq!(

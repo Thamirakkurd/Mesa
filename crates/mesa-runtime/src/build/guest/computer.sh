@@ -5,8 +5,11 @@
 # Mesa sets:
 #   PROJECT  the folder of the project           OUT       where the copy goes, and what is made
 #   HEAP_MB  how much memory each Java may use   JAVA      the version of Java
-#   WANTS    what the recipe speaks of: rust, ndk
+#   WANTS    what the recipe speaks of: rust, ndk, gradle
+#   GRADLE   the version of Gradle, if the recipe wants one
 set -uo pipefail
+# Recipes change settings and versions as if nobody else used the computer. This home is only theirs.
+export HOME=/opt/mesa-android/home
 source "$(dirname "$(readlink -f "$0")")/tools.sh"
 BIN=$HOME_OF_TOOLS/bin
 
@@ -62,7 +65,7 @@ node_tool() {
 }
 
 rust_tool() {
-    [ -x /root/.cargo/bin/rustup ] && return
+    [ -x "$HOME/.cargo/bin/rustup" ] && return
     say "tool Rust"
     fetch https://sh.rustup.rs /tmp/rustup.sh && sh /tmp/rustup.sh -y -q --profile minimal --no-modify-path ||
         fail "Rust could not be installed"
@@ -121,7 +124,7 @@ facts() {
     echo "runs=$(($(sed -n 's/^runs=//p' "$OUT/facts" 2> /dev/null) + 1))"
 }
 
-mkdir -p "$HOME_OF_TOOLS" "$OUT"
+mkdir -p "$HOME" "$OUT"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 say "step tools"
 packages ca-certificates openssl git bzip2 curl g++ gcc make jq tar unzip wget autoconf automake libtool \
@@ -137,6 +140,11 @@ licences
 android_sdk
 case " $WANTS " in *" ndk "*) ndk_tool "$USUAL_NDK" ;; esac
 case " $WANTS " in *" rust "*) rust_tool ;; esac
+case " $WANTS " in *" gradle "*)
+    gradle_tool
+    ln -sfn "$HOME_OF_TOOLS/gradle-$GRADLE/bin/gradle" "$BIN/gradle"
+    ;;
+esac
 gradle_settings
 say "tool A copy of the project"
 copy || fail "The project could not be copied"

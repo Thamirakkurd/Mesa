@@ -122,6 +122,17 @@ async fn read_json(response: reqwest::Response, what: &str) -> Result<String, St
     Err(format!("HTTP {}: {detail}", status.as_u16()))
 }
 
+/// The name of the user that the stored token belongs to (`GET /user`).
+pub async fn fetch_login(client: &Client, token: &str) -> Result<String, String> {
+    let user_url = format!("{GITHUB_API}/user");
+    let user_response = github_get(client, &user_url, token)
+        .send()
+        .await
+        .map_err(|err| format!("user request failed: {err}"))?;
+    let user_body = read_json(user_response, "/user").await?;
+    Ok(parse_user_login(&user_body).unwrap_or_default())
+}
+
 /// Fetch `(login, repos)` for the stored token (`GET /user` + `/user/repos`).
 pub async fn fetch_repos(
     client: &Client,
@@ -131,13 +142,7 @@ pub async fn fetch_repos(
     if token.is_empty() {
         return Err("Connect GitHub first".to_owned());
     }
-    let user_url = format!("{GITHUB_API}/user");
-    let user_response = github_get(client, &user_url, token)
-        .send()
-        .await
-        .map_err(|err| format!("user request failed: {err}"))?;
-    let user_body = read_json(user_response, "/user").await?;
-    let login = parse_user_login(&user_body).unwrap_or_default();
+    let login = fetch_login(client, token).await?;
     let repos_url = format!(
         "{GITHUB_API}/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100"
     );
