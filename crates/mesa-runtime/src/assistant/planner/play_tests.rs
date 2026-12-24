@@ -234,6 +234,13 @@ async fn it_comes_back_from_where_its_own_moves_lead() {
     assert_eq!((done.as_str(), waited), ("key BACK, open org.quiz", false));
 }
 
+/// The game was just opened, and Android still names what was there before.
+#[tokio::test(start_paused = true)]
+async fn it_waits_a_moment_for_the_game() {
+    let (done, waited) = play_with([HOME_PAGE, "", HOME_PAGE, GAME], "tap 500 500").await;
+    assert_eq!((done.as_str(), waited), ("tap 540 1200", false));
+}
+
 #[tokio::test(start_paused = true)]
 async fn it_touches_nothing_after_the_user_has_left() {
     let chat = "org.chat/.Main";
@@ -329,7 +336,7 @@ async fn a_picture_that_stays_the_same_tells_that_nothing_changed() {
 #[tokio::test(start_paused = true)]
 async fn it_ends_only_when_it_cannot_go_on() {
     let home = Phone {
-        apps: Mutex::new([HOME_PAGE].into()),
+        apps: Mutex::new([HOME_PAGE; 9].into()),
         ..Phone::with_board()
     };
     let player = Player::new([Ok("tap 500 500")]);

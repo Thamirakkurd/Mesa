@@ -40,6 +40,8 @@ const ERRANDS: [&str; 9] = [
     "android.gms",
     "play.games",
 ];
+/// How often it looks for a game at the start. A slow phone tells late what is open.
+const FIRST_LOOKS: u32 = 5;
 /// How often it tries to come back from there by itself.
 const WAYS_BACK: u32 = 3;
 /// Moves and notes that the model is told again.
@@ -117,6 +119,8 @@ struct Game {
     away: bool,
     ways_back: u32,
     moved: Option<Instant>,
+    /// Looks at the start that showed no game.
+    looks: u32,
 }
 
 /// The moves of one reply.
@@ -155,6 +159,7 @@ pub async fn play(
         away: false,
         ways_back: 0,
         moved: None,
+        looks: 0,
     };
     loop {
         if let Err(error) = game.turn(&ctx, state, tell).await {
@@ -187,7 +192,12 @@ impl Game {
         if self.app.is_empty() {
             let name = compact::app_name(&activity);
             if app.is_empty() || [HOME, "mesa"].contains(&name.as_str()) {
-                return Err("Open a game first, and then start the game mode.".to_owned());
+                self.looks += 1;
+                if self.looks == FIRST_LOOKS {
+                    return Err("Open a game first, and then start the game mode.".to_owned());
+                }
+                sleep(AWAY_PAUSE).await;
+                return Ok(());
             }
             self.app.clone_from(&app);
         }
