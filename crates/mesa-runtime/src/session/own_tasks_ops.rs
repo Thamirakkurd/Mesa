@@ -64,6 +64,8 @@ impl Session {
     /// Android says that Mesa is awake and has the keys of the services.
     pub(super) async fn on_own_tasks_ready(&mut self) {
         self.own_tasks.is_ready = true;
+        // A backup brings triggers that this phone does not know yet.
+        self.set_alarm();
         self.on_own_tasks_tick().await;
     }
 
