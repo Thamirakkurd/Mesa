@@ -159,7 +159,8 @@ case $WAY in
     fast) python_site 'fastapi[standard]'; serve fastapi dev --host 127.0.0.1 --port "$PORT" "$FILE" ;;
     streamlit)
         python_site streamlit
-        serve streamlit run "$FILE" --server.address 127.0.0.1 --server.port "$PORT" --server.headless true
+        serve streamlit run "$FILE" --server.address 127.0.0.1 --server.port "$PORT" --server.headless true \
+            --server.runOnSave true
         ;;
     php) packages php-cli; cd "$AT" && serve php -S "127.0.0.1:$PORT" ;;
     laravel)
