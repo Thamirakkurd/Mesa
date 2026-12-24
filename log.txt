@@ -21,3 +21,6 @@ info: shizuku_starter exit with 0
 server shell         5039     1   15893088 136040 do_epoll_wait       0 S shizuku_server
 u0_a219       5050   481   16490960 114336 0                   0 S moe.shizuku.privileged.api
 
+KEPT 01_chat
+UI []
+KEPT 30_page
