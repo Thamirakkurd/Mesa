@@ -15,6 +15,8 @@ on one phone.
   the code itself, without a model. Ask for a change, and the code and the design change
   together. It reads Android apps in Kotlin, made with Jetpack Compose or with views, and
   apps made with Dioxus.
+- **Try it as a real app**: Mesa builds an Android project on the phone itself, its Rust parts
+  too, and installs it as a test app beside the one that you use. Its data stay apart.
 - **Ubuntu 24.04** inside the app, without root: a terminal, Git, Node.js and your projects.
 
 It needs a 64-bit ARM phone with Android 10 or later. The engine is written in Rust, the
