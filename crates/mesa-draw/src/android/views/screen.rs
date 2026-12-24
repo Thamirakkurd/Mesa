@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::super::run::{set_part, Leave, Run};
 use super::super::scope::Scope;
-use super::super::value::{Args, Object, Val};
+use super::super::value::{changed, Args, Object, Val};
 use super::dialog::dialog_of;
 use super::{bitmap, canvas, drawable, method, set_field, view_of};
 use crate::kotlin::ast::Class;
@@ -105,6 +105,7 @@ impl Run {
             open: std::mem::take(&mut self.views.open),
             is_on: self.views.is_on,
         };
+        changed();
         self.views.before.push(before);
         if !self.open_screen(&class, Some(intent.clone())) {
             return self.end_screen();
@@ -118,6 +119,7 @@ impl Run {
             return false;
         };
         self.ui.root = before.root;
+        changed();
         self.views.screen = before.screen;
         self.views.open = before.open;
         self.views.is_on = before.is_on;
@@ -380,6 +382,7 @@ impl Run {
                 "Snackbar" => match name {
                     "show" => {
                         let text = on.part("text").map(|text| text.shown().to_string());
+                        changed();
                         self.ui.toast = Some((text.unwrap_or_default(), self.clock + 4000));
                         Ok(Some(Val::Unit))
                     }

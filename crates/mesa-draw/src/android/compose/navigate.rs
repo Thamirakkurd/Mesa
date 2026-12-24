@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::super::modifier::Mod;
 use super::super::run::{set_part, Leave, Run};
 use super::super::scope::Scope;
-use super::super::value::{Args, Val};
+use super::super::value::{changed, Args, Val};
 use super::layout::mods_of;
 use super::number_of;
 use super::ui::Ui;
@@ -225,6 +225,7 @@ impl Run {
                 let Some(Val::List(stack)) = on.part("stack") else {
                     return Ok(Some(Val::Unit));
                 };
+                changed();
                 let mut stack = stack.borrow_mut();
                 if stack.is_empty() {
                     stack.extend(on.part("start"));
@@ -256,6 +257,7 @@ impl Run {
                 let Some(Val::List(stack)) = on.part("stack") else {
                     return Ok(Some(Val::Bool(false)));
                 };
+                changed();
                 let mut stack = stack.borrow_mut();
                 let can = stack.len() > 1;
                 if can {

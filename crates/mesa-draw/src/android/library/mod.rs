@@ -13,7 +13,7 @@ use std::rc::Rc;
 use super::color::Color;
 use super::run::{failure, Leave, Pause, Ran, Run};
 use super::scope::Scope;
-use super::value::{Args, From, Val};
+use super::value::{changed, Args, From, Val};
 use super::views;
 
 /// Things of libraries that are made with their parts, and how those are called.
@@ -751,6 +751,7 @@ impl Run {
             }
             ("show", 0) if on.is_thing("Toast") => {
                 let text = on.part("text").unwrap_or(Val::Null);
+                changed();
                 self.ui.toast = Some((self.written(&text), self.clock + 3000));
                 Val::Unit
             }

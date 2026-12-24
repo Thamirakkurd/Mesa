@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::super::modifier::Mod;
 use super::super::run::{Leave, Ran, Run};
-use super::super::value::{Args, Val};
+use super::super::value::{changed, Args, Val};
 use super::layout::mods_of;
 use super::number_of;
 use super::ui::Ui;
@@ -227,12 +227,16 @@ pub fn pane_method(on: &Val, name: &str, args: &Args) -> Option<Val> {
                 ("contentKey", key.clone()),
                 ("content", key),
             ];
+            changed();
             stack
                 .borrow_mut()
                 .push(Val::thing("PaneDestination", fields));
             Val::Unit
         }
-        "navigateBack" => Val::Bool(stack.borrow_mut().pop().is_some()),
+        "navigateBack" => {
+            changed();
+            Val::Bool(stack.borrow_mut().pop().is_some())
+        }
         "canNavigateBack" => Val::Bool(!stack.borrow().is_empty()),
         _ => return None,
     })

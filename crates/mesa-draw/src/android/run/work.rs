@@ -72,7 +72,8 @@ impl Run {
 
     /// When the next work is due.
     pub fn next_due(&self) -> Option<u64> {
-        self.later.iter().map(|work| work.due).min()
+        let message = self.ui.toast.as_ref().map(|(_, until)| *until);
+        self.later.iter().map(|work| work.due).chain(message).min()
     }
 
     /// Give up work that was begun.

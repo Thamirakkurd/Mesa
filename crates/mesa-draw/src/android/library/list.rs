@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::super::run::{failure, Leave, Run};
 use super::super::scope::Scope;
-use super::super::value::{entry, range, Args, Pairs, Val};
+use super::super::value::{changed, entry, range, Args, Pairs, Val};
 
 fn nothing_there() -> Leave {
     Leave::Throw(failure("NoSuchElementException", Val::Null))
@@ -102,6 +102,19 @@ impl Run {
         args: &Args,
     ) -> Result<Option<Val>, Leave> {
         let first = args.first();
+        let changes = [
+            "put",
+            "set",
+            "remove",
+            "clear",
+            "getOrPut",
+            "compute",
+            "plusAssign",
+            "minusAssign",
+        ];
+        if changes.iter().any(|one| name.starts_with(one)) {
+            changed();
+        }
         let get = |key: &Val| {
             let all = all.borrow();
             let found = all.iter().find(|(known, _)| known.same(key));
@@ -253,6 +266,7 @@ impl Run {
     ) -> Result<Option<Val>, Leave> {
         if let Val::List(_) | Val::Set(_) = on {
             if let Some(value) = self.change_list(on, name, args)? {
+                changed();
                 return Ok(Some(value));
             }
         }

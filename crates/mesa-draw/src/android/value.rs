@@ -534,8 +534,23 @@ impl State {
     }
 
     pub fn set(&self, value: Val) {
+        if !self.value.borrow().same(&value) {
+            changed();
+        }
         *self.value.borrow_mut() = value;
     }
+}
+
+thread_local!(static CHANGES: Cell<u64> = const { Cell::new(0) });
+
+/// Something that can be seen may have become different.
+pub fn changed() {
+    CHANGES.set(CHANGES.get() + 1);
+}
+
+/// How often that was so. While it stays, a page needs no new drawing.
+pub fn changes() -> u64 {
+    CHANGES.get()
 }
 
 /// Do something with values in values, unless they go on without end.

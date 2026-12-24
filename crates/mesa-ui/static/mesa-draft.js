@@ -22,6 +22,7 @@
     main.id = 'main';
     var typed = 0;
     var looking = 0;
+    var seen = '';
     var worn = '';
 
     function post(message) {
@@ -185,10 +186,10 @@
 
     // What can be seen now: the lines of the code that draw it.
     function lookLater() {
-      window.clearTimeout(looking);
-      looking = window.setTimeout(look, 260);
+      if (!looking) { looking = window.setTimeout(look, 260); }
     }
     function look() {
+      looking = 0;
       var places = [];
       document.querySelectorAll('[data-src]').forEach(function (one) {
         if (places.length > 600) { return; }
@@ -200,7 +201,11 @@
         if (!top || !(one.contains(top) || top.contains(one))) { return; }
         places.push(one.getAttribute('data-src'));
       });
-      post({ seen: Array.from(new Set(places)) });
+      places = Array.from(new Set(places));
+      if (places.join() !== seen) {
+        seen = places.join();
+        post({ seen: places });
+      }
     }
 
     Object.keys(EVENTS).forEach(function (type) {

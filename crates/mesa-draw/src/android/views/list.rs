@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::super::run::{set_part, Leave, Run};
 use super::super::scope::Scope;
-use super::super::value::{Args, Object, Val};
+use super::super::value::{changed, Args, Object, Val};
 use super::{find, flag, set, set_field, view_of};
 
 /// More rows than this are never on a page.
@@ -493,6 +493,7 @@ impl Run {
             "navigateUp" | "popBackStack" => {
                 let mut last = None;
                 if let Some(Val::List(stack)) = on.part("stack") {
+                    changed();
                     let mut stack = stack.borrow_mut();
                     if stack.len() > 1 {
                         stack.pop();
@@ -670,6 +671,7 @@ impl Run {
                 let dialog = super::dialog::new_dialog("sheet");
                 set_field(&dialog, "items", names);
                 set_field(&dialog, "onItem", Val::thing("Choice", vec![("of", list)]));
+                changed();
                 self.views.open.push(dialog);
             }
             _ => {}

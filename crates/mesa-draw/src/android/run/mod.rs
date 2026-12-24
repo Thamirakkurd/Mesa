@@ -1029,7 +1029,15 @@ pub fn failure(kind: &str, message: Val) -> Val {
 pub fn set_part(thing: &super::value::Thing, name: &str, value: Val) {
     let mut fields = thing.fields.borrow_mut();
     match fields.iter_mut().find(|(known, _)| **known == *name) {
-        Some((_, held)) => *held = value,
-        None => fields.push((name.into(), value)),
+        Some((_, held)) => {
+            if !held.same(&value) {
+                super::value::changed();
+            }
+            *held = value;
+        }
+        None => {
+            super::value::changed();
+            fields.push((name.into(), value));
+        }
     }
 }

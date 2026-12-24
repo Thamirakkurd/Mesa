@@ -624,7 +624,8 @@ impl Run {
 
     /// Put a gradient into the drawing and give its name.
     fn gradient(&mut self, paint: &Paint) -> String {
-        let id = self.next_number();
+        // The same gradient has the same name on every page: only what is new is sent.
+        let id = super::number_of(format!("{paint:?}"));
         let (stops, open, close) = match paint {
             Paint::Linear(stops, from, to) => {
                 let edge = |n: f64| {

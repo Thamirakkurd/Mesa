@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::super::modifier::Mod;
 use super::super::run::{set_part, Leave, Ran, Run};
 use super::super::scope::Scope;
-use super::super::value::{Args, Val};
+use super::super::value::{changed, Args, Val};
 use super::navigate::nav_member;
 use super::number_of;
 use super::ui::Ui;
@@ -422,6 +422,7 @@ impl Run {
                 let text = args.named("message actionLabel").val("message");
                 let text = self.written(&text);
                 if !matches!(&*text, "" | "null") {
+                    changed();
                     self.ui.toast = Some((text, self.clock + 4000));
                 }
                 Val::Lib("SnackbarResult.Dismissed".into())

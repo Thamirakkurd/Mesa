@@ -34,12 +34,22 @@ use super::library::flow::Watcher;
 use super::modifier::{Mod, Tell};
 use super::run::{Leave, Ran, Run};
 use super::scope::Scope;
-use super::value::{Args, Val};
+use super::value::{changes, Args, Val};
 use crate::kotlin::ast::{Function, Name};
 
 /// The icons and shapes that the page needs, and what moves in it.
 pub const STYLES: &str = include_str!("compose.css");
 pub const SCRIPT: &str = include_str!("compose.js");
+
+/// So long a page can stand while the app works beside it.
+const LONGEST_MS: u64 = 1000;
+
+/// A page as it was drawn last, how often something had changed by then, and when that was.
+struct Drawn {
+    page: String,
+    changes: u64,
+    clock: u64,
+}
 
 /// Something remembered from one drawing to the next.
 struct Slot {
@@ -79,6 +89,8 @@ pub struct Compose {
     pub toast: Option<(String, u64)>,
     /// What going back does.
     back: Vec<Val>,
+    /// The page, until a finger touches it.
+    drawn: Option<Drawn>,
     /// How the dialog that lies on top goes away.
     away: Option<Val>,
     /// The families of letters that the app brings: their names and files.
@@ -116,6 +128,7 @@ impl Default for Compose {
             watchers: Vec::new(),
             toast: None,
             back: Vec::new(),
+            drawn: None,
             away: None,
             fonts: Vec::new(),
             signs: Vec::new(),
@@ -137,16 +150,40 @@ impl Run {
 
     /// The page as it is now.
     pub fn page(&mut self) -> String {
-        let mut page = self.draw();
+        // Most of what an app does by itself, such as looking at a clock, changes nothing.
+        let known = self.ui.drawn.take();
+        let mut drawn = known.unwrap_or_else(|| self.draw_now());
         // What was put off can change what there is to see.
         for _ in 0..6 {
             self.tell_watchers();
-            if !self.do_later() {
+            let any = self.do_later();
+            if self.is_out_of_date(&drawn) {
+                drawn = self.draw_now();
+            }
+            if !any {
                 break;
             }
-            page = self.draw();
         }
+        let page = drawn.page.clone();
+        self.ui.drawn = Some(drawn);
         page
+    }
+
+    fn draw_now(&mut self) -> Drawn {
+        let page = self.draw();
+        Drawn {
+            page,
+            changes: changes(),
+            clock: self.clock,
+        }
+    }
+
+    fn is_out_of_date(&self, drawn: &Drawn) -> bool {
+        let is_over = |(_, until): &(String, u64)| *until <= self.clock;
+        drawn.changes != changes()
+            || self.ui.toast.as_ref().is_some_and(is_over)
+            // Not everything that an app can change is known here.
+            || self.clock >= drawn.clock + LONGEST_MS
     }
 
     fn draw(&mut self) -> String {
@@ -230,6 +267,7 @@ impl Run {
 
     /// The user has touched something: do what belongs to the innermost of these.
     pub fn act(&mut self, numbers: &[usize], value: &str) {
+        self.ui.drawn = None;
         let action = numbers.first().and_then(|n| self.ui.actions.get(*n));
         let Some((work, tell)) = action.cloned() else {
             return;
@@ -494,6 +532,7 @@ impl Run {
 
     /// Going back: `true` if the app did something.
     pub fn go_back(&mut self) -> bool {
+        self.ui.drawn = None;
         if self.views.is_on {
             return self.screen_back();
         }

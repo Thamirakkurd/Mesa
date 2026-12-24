@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::super::library::number::DENSITY;
 use super::super::run::{set_part, Leave, Run};
 use super::super::scope::Scope;
-use super::super::value::{Args, Val};
+use super::super::value::{changed, Args, Val};
 use super::super::xml::Tag;
 use super::{set, set_field, view_of};
 
@@ -315,6 +315,7 @@ impl Run {
                     )?;
                 }
             }
+            changed();
             self.views.open.push(on.clone());
         }
         if let Some(who) = dialog.part("onShow") {
@@ -325,6 +326,7 @@ impl Run {
 
     pub(super) fn close_dialog(&mut self, on: &Val) -> Result<(), Leave> {
         let was_open = self.is_open(on);
+        changed();
         self.views.open.retain(|one| !same(one, on));
         let who = dialog_of(on).and_then(|dialog| dialog.part("onDismiss"));
         if let (Some(who), true) = (who, was_open) {

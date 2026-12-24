@@ -467,3 +467,53 @@ fun Page() {
     let new = page(&mut app);
     assert!(new.contains("All up") && !new.contains(">Bar<"), "{new}");
 }
+
+#[test]
+fn a_page_is_new_only_when_something_has_changed() {
+    let dir = project(&[(
+        "java/org/example/clock/Main.kt",
+        r#"
+package org.example.clock
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        setContent { Page() }
+    }
+}
+
+@Composable
+fun Page() {
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        var looks = 0
+        while (true) {
+            delay(100)
+            looks++
+            if (looks % 5 == 0) seconds++
+        }
+    }
+    Canvas(Modifier.size(40.dp)) {
+        drawCircle(Brush.linearGradient(listOf(Color.Red, Color.Blue)))
+    }
+    Text("Second $seconds")
+}
+"#,
+    )]);
+    let mut app = App::open(dir.path()).expect("an app");
+    let mut pages = Vec::new();
+    for step in 0..10 {
+        app.set_time(step * 100);
+        pages.push(app.page());
+        assert!(app.next_due().is_some());
+    }
+    assert!(
+        pages[0].contains("url(#g") && pages[0].contains("Second 0"),
+        "{}",
+        pages[0]
+    );
+    assert_eq!(pages[0], pages[4]);
+    assert!(pages[9].contains("Second 1"), "{}", pages[9]);
+    pages.dedup();
+    assert_eq!(pages.len(), 2);
+}

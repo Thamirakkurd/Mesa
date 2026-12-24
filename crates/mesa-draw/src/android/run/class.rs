@@ -811,7 +811,12 @@ fn put_field(object: &Object, name: &Name, value: Val, by: bool) {
     let mut fields = object.fields.borrow_mut();
     let field = crate::android::value::Field { value, by };
     match fields.iter_mut().find(|(known, _)| known == name) {
-        Some((_, held)) => *held = field,
+        Some((_, held)) => {
+            if !held.value.same(&field.value) {
+                crate::android::value::changed();
+            }
+            *held = field;
+        }
         None => fields.push((name.clone(), field)),
     }
 }
