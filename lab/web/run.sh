@@ -18,6 +18,6 @@ for round in first again; do
   echo "listens:"; ss -ltnp | grep -vE "127.0.0.5|systemd|sshd" | awk '{print $4, $6}' | tail -n +2
   if [ $round = again ]; then node lab/web/shoot.js http://127.0.0.1:$ready/ $N $W/site; fi
   du -sm /mnt/u/opt/mesa-android/sites/site $W/site | cat
-  pkill -P $P; kill $P; wait $P 2>/dev/null; sleep 2; pkill -f "mnt/u" ; sleep 1
+  pkill -9 -f /tmp/p/src/proot; sleep 1; for p in $(ls -d /proc/[0-9]*); do [ "$(readlink $p/root 2>/dev/null)" = / ] && grep -qa MESA_PORTS $p/environ 2>/dev/null && kill -9 ${p#/proc/}; done; wait $P 2>/dev/null; sleep 2; : > /mnt/u/opt/mesa-android/sites/site/ports; ss -ltn | grep -c 4870
 done
 exit 0
