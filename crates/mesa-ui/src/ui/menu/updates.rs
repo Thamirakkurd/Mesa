@@ -6,7 +6,7 @@ use mesa_proto::{ClientBody, UpdateStage};
 use crate::bridge;
 use crate::model::AppModel;
 
-/// Render inside Diagnostics; every action is a non-blocking control frame.
+/// Every action is a non-blocking control frame.
 #[component]
 pub fn UpdatesCard(app: Signal<AppModel>) -> Element {
     let update = app.read().update.clone();

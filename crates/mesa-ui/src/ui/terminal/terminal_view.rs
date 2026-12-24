@@ -1,7 +1,5 @@
 //! Full-height xterm.js host. The status line lives in the header; setup
 //! progress and errors cover the terminal with a state card.
-//!
-//! Spike 2 gates live in the Diagnostics sheet.
 
 use dioxus::prelude::*;
 use mesa_proto::{ClientBody, ProcHealth, RootfsProgress, RootfsStage, SHELL_STREAM_ID};
@@ -51,8 +49,7 @@ pub fn TerminalView(health: Signal<Option<ProcHealth>>, app: Signal<AppModel>) -
     });
 
     // A shell that once produced a prompt but is no longer alive gets exactly
-    // one automatic restart on entering Terminal. Seccomp stays on by default;
-    // the explicit PROOT_NO_SECCOMP fallback lives in the Diagnostics sheet.
+    // one automatic restart on entering Terminal.
     use_effect(move || {
         if (nav.view)() != View::Terminal || spawned() {
             return;

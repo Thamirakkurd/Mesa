@@ -4,7 +4,6 @@
 //! WebSocket fallback can implement this same trait without touching the
 //! session actor or the daemon lifecycle.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use thiserror::Error;
@@ -22,9 +21,6 @@ pub enum TransportError {
 pub trait Transport: Send + Sync + 'static {
     /// Deliver one already-framed binary payload.
     fn send(&self, frame: &[u8]) -> Result<(), TransportError>;
-
-    /// Ask the host to simulate a WebView renderer crash.
-    fn request_renderer_crash(&self) -> Result<(), TransportError>;
 
     /// Report one Spike 2 host lifecycle event (`kind`, `value`) to Kotlin.
     fn host_event(&self, kind: u32, value: u32) -> Result<(), TransportError>;
@@ -55,7 +51,6 @@ pub struct RecordingTransport {
     host_events: Mutex<Vec<(u32, u32)>>,
     key_events: Mutex<Vec<(String, bool)>>,
     host_requests: Mutex<Vec<(String, String)>>,
-    crashes: AtomicUsize,
 }
 
 impl RecordingTransport {
@@ -69,11 +64,6 @@ impl RecordingTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    /// Number of synthetic crash requests observed.
-    pub fn crash_requests(&self) -> usize {
-        self.crashes.load(Ordering::SeqCst)
     }
 
     /// Copy of every `(kind, value)` host event observed so far.
@@ -109,11 +99,6 @@ impl Transport for RecordingTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(frame.to_vec());
-        Ok(())
-    }
-
-    fn request_renderer_crash(&self) -> Result<(), TransportError> {
-        self.crashes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 

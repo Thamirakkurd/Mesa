@@ -24,8 +24,6 @@ import java.io.File
 /** Bridge from the native daemon's outbound pump to the current renderer. */
 interface FrameSink {
     fun onFrame(frame: ByteArray)
-    fun onCrashRequested()
-    fun onHostEvent(kind: Int, value: Int)
     fun onHostRequest(kind: String, payload: String)
 }
 
@@ -224,11 +222,6 @@ class MesaService : Service() {
         sink?.onFrame(frame)
     }
 
-    /** Called from the daemon when the UI requests a synthetic renderer crash. */
-    fun onRendererCrashRequested() {
-        sink?.onCrashRequested()
-    }
-
     /** Called from the native daemon when a host side-effect is requested. */
     fun onHostRequest(kind: String, payload: String) {
         // Notifications must not depend on a live renderer: onDestroy clears
@@ -342,10 +335,6 @@ class MesaService : Service() {
                 onAssistantStatus(payload)
                 sink?.onHostRequest(kind, payload)
             }
-            // Full Device Self-Test Keystore probe: handled here (like
-            // notify) so it survives a destroyed Activity; the crypto runs
-            // on a background thread (see runKeystoreSelfTest).
-            "selftest_keystore" -> runKeystoreSelfTest()
             else -> sink?.onHostRequest(kind, payload)
         }
     }
@@ -393,27 +382,10 @@ class MesaService : Service() {
         )
     }
 
-    /** Run the Keystore sentinel probe off the native callback thread. */
-    private fun runKeystoreSelfTest() {
-        Thread {
-            val failure = ProviderKeyStore.selfTest()
-            if (failure == null) {
-                MesaNative.nativeDeviceSelfTestResult(
-                    "keystore",
-                    true,
-                    "sentinel encrypt/read/delete ok",
-                )
-            } else {
-                MesaNative.nativeDeviceSelfTestResult("keystore", false, failure)
-            }
-        }.start()
-    }
-
     /** Called from a permanently attached native JVM daemon thread. */
     fun onHostEvent(kind: Int, value: Int) {
         when (kind) {
             HOST_EVENT_SESSIONS -> onSessions(value)
-            HOST_EVENT_REQUEST_BATTERY_EXEMPTION -> sink?.onHostEvent(kind, value)
             HOST_EVENT_PILOT_ACTIVE -> onPilotActive(value)
             HOST_EVENT_SPEECH_WORKER -> onSpeechWorker(value)
             else -> Log.i(TAG, "unhandled host event $kind=$value")
@@ -793,8 +765,7 @@ class MesaService : Service() {
         const val ACTION_PILOT_STOP = "com.thamir.mesa.PILOT_STOP"
         const val ACTION_PILOT_BACK = "com.thamir.mesa.PILOT_BACK"
         const val HOST_EVENT_SESSIONS = 1
-        const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2
-        // 3 reserved (removed Google OAuth); 4 reserved (unused).
+        // 2, 3 and 4 are no longer used.
         const val HOST_EVENT_PILOT_ACTIVE = 5
         const val HOST_EVENT_SPEECH_WORKER = 6
 

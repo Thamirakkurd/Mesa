@@ -1,4 +1,4 @@
-//! Tuning constants for the Spike 1 daemon and the Spike 2 PPK monitor.
+//! Tuning constants of the daemon.
 
 use std::time::Duration;
 
@@ -6,8 +6,6 @@ use std::time::Duration;
 pub const INBOUND_CAPACITY: usize = 1024;
 /// Bound on stamped outbound frames waiting for the transport pump.
 pub const OUTBOUND_CAPACITY: usize = 512;
-/// How often the writer thread flushes buffered deltas.
-pub const FLUSH_INTERVAL: Duration = Duration::from_millis(300);
 /// Total capacity of the bounded PTY replay ring.
 pub const PTY_RING_CAPACITY: usize = 256 * 1024;
 /// Initial credit window handed to the client, in bytes.
@@ -16,14 +14,12 @@ pub const PTY_CREDIT_WINDOW: u32 = 128 * 1024;
 pub const PTY_MAX_CHUNK: usize = 16 * 1024;
 /// Ring tail replayed to a freshly attached renderer.
 pub const PTY_REPLAY_TAIL: usize = 64 * 1024;
-/// Maximum ANSI bytes generated per PTY tick.
-pub const PTY_PRODUCE_BUDGET: usize = 32 * 1024;
-/// Chat token batch cadence (~30 Hz coalescing at the wire boundary).
+/// How often streamed text is sent to the page (~30 Hz).
 pub const CHAT_TICK: Duration = Duration::from_millis(33);
-/// PTY production cadence (~250 Hz).
+/// How soon the rest of a large terminal output follows.
 pub const PTY_TICK: Duration = Duration::from_millis(4);
-/// Telemetry cadence.
-pub const STATS_TICK: Duration = Duration::from_millis(1000);
+/// How often the small jobs of the daemon run.
+pub const CHORES_TICK: Duration = Duration::from_millis(1000);
 /// How often the PPK monitor rescans `/proc` for descendants and zombies.
 pub const PROC_SCAN_INTERVAL: Duration = Duration::from_secs(3);
 /// How often the reaper polls for reaped children (SIGKILL telemetry).
@@ -43,9 +39,7 @@ pub const SHELL_OUTPUT_CHANNEL: usize = 8;
 pub const SHELL_READ_CHUNK: usize = PTY_MAX_CHUNK;
 /// Host event carrying the current number of active PTY sessions.
 pub const HOST_EVENT_SESSIONS: u32 = 1;
-/// Host event asking Kotlin to request a battery-optimization exemption.
-pub const HOST_EVENT_REQUEST_BATTERY_EXEMPTION: u32 = 2;
-// 3 is reserved (removed Google OAuth); 4 is reserved (unused).
+// 2, 3 and 4 are no longer used.
 /// Host event reporting whether an agent/pilot run is active (`1` while any
 /// generation, harness or self-test run is live, `0` once none is). Kotlin
 /// holds the partial WakeLock and foreground notification on it exactly like

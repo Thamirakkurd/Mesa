@@ -1,150 +1,7 @@
 use mesa_core::{
-    now_ms, tail_on_char_boundary, ConversationStore, HarnessPrefRow, RunStatus, SessionSummary,
-    SqliteStore, Store, StoreError, Transition, SCHEMA_VERSION,
+    now_ms, tail_on_char_boundary, ConversationStore, HarnessPrefRow, SessionSummary, SqliteStore,
+    Store, SCHEMA_VERSION,
 };
-
-fn transition(run_id: u64, to: RunStatus) -> Transition {
-    Transition {
-        run_id,
-        to,
-        at_ms: now_ms(),
-    }
-}
-
-#[test]
-fn push_delta_buffers_without_writing() {
-    let mut store = SqliteStore::open_in_memory().unwrap();
-    store.push_delta(1, "hello ");
-    store.push_delta(1, "world");
-    assert_eq!(store.pending_len(), 2);
-    assert!(store.debug_event_kinds(1).unwrap().is_empty());
-}
-
-#[test]
-fn has_pending_deltas_tracks_push_flush_and_commit() {
-    let mut store = SqliteStore::open_in_memory().unwrap();
-    assert!(!store.has_pending_deltas());
-    store
-        .commit_transition(&transition(1, RunStatus::Running))
-        .unwrap();
-    store.push_delta(1, "hello ");
-    assert!(store.has_pending_deltas());
-    store.push_delta(1, "world");
-    assert!(store.has_pending_deltas());
-    assert_eq!(store.flush_deltas().unwrap(), 2);
-    assert!(!store.has_pending_deltas());
-    // A terminal transition flushes its deltas too, clearing the flag.
-    store.push_delta(1, "tail");
-    assert!(store.has_pending_deltas());
-    store
-        .commit_transition(&transition(1, RunStatus::Completed))
-        .unwrap();
-    assert!(!store.has_pending_deltas());
-}
-
-#[test]
-fn flush_deltas_writes_and_clears() {
-    let mut store = SqliteStore::open_in_memory().unwrap();
-    store
-        .commit_transition(&transition(1, RunStatus::Running))
-        .unwrap();
-    store.push_delta(1, "a");
-    store.push_delta(1, "b");
-    assert_eq!(store.flush_deltas().unwrap(), 2);
-    assert_eq!(store.pending_len(), 0);
-    assert_eq!(
-        store.debug_event_kinds(1).unwrap(),
-        vec!["transition", "delta", "delta"]
-    );
-}
-
-#[test]
-fn commit_transition_preserves_delta_order() {
-    let mut store = SqliteStore::open_in_memory().unwrap();
-    store
-        .commit_transition(&transition(1, RunStatus::Running))
-        .unwrap();
-    store.push_delta(1, "first");
-    store.push_delta(1, "second");
-    store
-        .commit_transition(&transition(1, RunStatus::Completed))
-        .unwrap();
-    assert_eq!(store.pending_len(), 0);
-    assert_eq!(
-        store.debug_event_kinds(1).unwrap(),
-        vec!["transition", "delta", "delta", "transition"]
-    );
-}
-
-#[test]
-fn invalid_transition_keeps_pending_and_writes_nothing() {
-    let mut store = SqliteStore::open_in_memory().unwrap();
-    store
-        .commit_transition(&transition(1, RunStatus::Running))
-        .unwrap();
-    store
-        .commit_transition(&transition(1, RunStatus::Completed))
-        .unwrap();
-    store.push_delta(1, "late");
-    let err = store
-        .commit_transition(&transition(1, RunStatus::Running))
-        .unwrap_err();
-    assert!(matches!(err, StoreError::InvalidTransition { .. }));
-    assert_eq!(store.pending_len(), 1);
-    assert_eq!(
-        store.debug_event_kinds(1).unwrap(),
-        vec!["transition", "transition"]
-    );
-}
-
-#[test]
-fn foreign_key_failure_rolls_back_and_retains_pending() {
-    let mut store = SqliteStore::open_in_memory().unwrap();
-    store.push_delta(1, "for run 1");
-    store.push_delta(99, "orphan");
-    let err = store
-        .commit_transition(&transition(1, RunStatus::Running))
-        .unwrap_err();
-    assert!(matches!(err, StoreError::Sqlite(_)));
-    assert_eq!(store.pending_len(), 2);
-    assert!(store.debug_event_kinds(1).unwrap().is_empty());
-    assert!(store.debug_event_kinds(99).unwrap().is_empty());
-}
-
-#[test]
-fn crash_recovery_marks_running_interrupted() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("mesa.sqlite3");
-    {
-        let mut store = SqliteStore::open(&path).unwrap();
-        store
-            .commit_transition(&transition(7, RunStatus::Running))
-            .unwrap();
-        store.push_delta(7, "flushed ");
-        store.flush_deltas().unwrap();
-        store.push_delta(7, "lost on crash");
-    }
-    let mut store = SqliteStore::open(&path).unwrap();
-    assert_eq!(store.mark_stale_running_interrupted().unwrap(), 1);
-    let snapshot = store.load_snapshot().unwrap();
-    assert_eq!(snapshot.runs.len(), 1);
-    assert_eq!(snapshot.runs[0].run_id, 7);
-    assert_eq!(snapshot.runs[0].status, RunStatus::Interrupted);
-    assert_eq!(snapshot.runs[0].text, "flushed ");
-}
-
-#[test]
-fn snapshot_includes_unflushed_pending_text() {
-    let mut store = SqliteStore::open_in_memory().unwrap();
-    store
-        .commit_transition(&transition(3, RunStatus::Running))
-        .unwrap();
-    store.push_delta(3, "persisted ");
-    store.flush_deltas().unwrap();
-    store.push_delta(3, "pending");
-    let snapshot = store.load_snapshot().unwrap();
-    assert_eq!(snapshot.runs[0].text, "persisted pending");
-}
 
 #[test]
 fn tail_on_char_boundary_handles_multibyte() {
@@ -172,7 +29,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 24);
+    assert_eq!(SCHEMA_VERSION, 25);
 }
 
 #[test]
@@ -835,7 +692,7 @@ fn schema_is_v17_and_search_tracks_updates_and_deletes() {
     use mesa_core::MessageRole;
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 24);
+    assert_eq!(SCHEMA_VERSION, 25);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     store
         .create_session(&hist_session("s-search", "Parser work", 10))
@@ -1113,8 +970,8 @@ fn export_data_feeds_markdown_export() {
 
 /// Checkpoint 4: a genuine V1 database (Spike schema only, `user_version=1`)
 /// replays every migration step to `SCHEMA_VERSION` on open, preserving the
-/// V1 run/event/proc-event history (V1 tables are never rewritten) and
-/// leaving the store fully usable at the latest version.
+/// V1 proc-event history and leaving the store fully usable at the latest
+/// version. The runs of the first stress tests go.
 #[test]
 fn migration_v1_replays_to_latest_and_preserves_history() {
     use mesa_core::{MessageRole, ProcEventKind};
@@ -1180,12 +1037,16 @@ CREATE INDEX IF NOT EXISTS proc_events_kind ON proc_events(kind, id);
     }
     let mut store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 24);
-    // V1 history survives untouched (the tables are never rewritten).
-    assert_eq!(
-        store.debug_event_kinds(7).unwrap(),
-        vec!["transition", "delta"]
-    );
+    assert_eq!(SCHEMA_VERSION, 25);
+    let left: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('runs', 'events')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
     let proc_event = store
         .latest_proc_event(ProcEventKind::ShellSpawned)
         .unwrap()

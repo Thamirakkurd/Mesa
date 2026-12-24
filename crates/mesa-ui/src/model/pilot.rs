@@ -1,4 +1,4 @@
-//! Shizuku / pilot status and the device self-tests.
+//! Shizuku / pilot status and its self-test.
 
 use super::*;
 
@@ -14,28 +14,5 @@ impl AppModel {
     pub fn apply_pilot_selftest(&mut self, report: PilotSelfTestReport) {
         self.pilot_selftest = Some(report);
         self.pilot_selftest_running = false;
-    }
-
-    /// Upsert one live Full Device Self-Test step (Running, then its
-    /// verdict) and mark the run active while steps stream in.
-    pub fn apply_device_selftest_step(&mut self, step: DeviceSelfTestStep) {
-        if step.status == DeviceSelfTestStatus::Running {
-            self.device_selftest_running = true;
-        }
-        match self
-            .device_selftest_steps
-            .iter_mut()
-            .find(|row| row.step == step.step)
-        {
-            Some(existing) => *existing = step,
-            None => self.device_selftest_steps.push(step),
-        }
-    }
-
-    /// Store the final Full Device Self-Test Markdown and clear the
-    /// running flag the Run button set when the run started.
-    pub fn apply_device_selftest_report(&mut self, report: DeviceSelfTestReport) {
-        self.device_selftest_markdown = Some(report.markdown);
-        self.device_selftest_running = false;
     }
 }

@@ -5,10 +5,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mesa_daemon::config::PTY_CREDIT_WINDOW;
 use mesa_daemon::{global, MesaDaemon, RecordingTransport, Transport};
 use mesa_proto::{
-    decode_daemon_frame, encode_client_frame, AckCredits, ClientBody, ClientFrame, DaemonBody,
+    decode_daemon_frame, encode_client_frame, ClientBody, ClientFrame, DaemonBody, ThinkingLevel,
 };
 
 fn wait_for(condition: impl Fn() -> bool, timeout: Duration) -> bool {
@@ -40,14 +39,16 @@ fn bodies(transport: &RecordingTransport) -> Vec<DaemonBody> {
         .collect()
 }
 
-fn pty_bytes(transport: &RecordingTransport) -> usize {
-    bodies(transport)
-        .iter()
-        .filter_map(|body| match body {
-            DaemonBody::PtyChunk(chunk) => Some(chunk.data.len()),
-            _ => None,
-        })
-        .sum()
+/// Whether the page was told of a chat with this name.
+fn has_chat(transport: &RecordingTransport, title: &str) -> bool {
+    let is_it = |chat: &mesa_proto::SessionSummary| chat.title == title;
+    bodies(transport).iter().any(|body| match body {
+        DaemonBody::AppSnapshot(app) => app.sessions.iter().any(is_it),
+        DaemonBody::AppPatch(mesa_proto::AppPatch::ActiveSession { session, .. }) => {
+            session.as_ref().is_some_and(is_it)
+        }
+        _ => false,
+    })
 }
 
 fn db(name: &str) -> (tempfile::TempDir, PathBuf) {
@@ -67,7 +68,7 @@ fn attach_bumps_epoch_and_replays_snapshot() {
     assert!(wait_for(
         || bodies(&transport)
             .iter()
-            .any(|body| matches!(body, DaemonBody::StateSnapshot(_))),
+            .any(|body| matches!(body, DaemonBody::AppSnapshot(_))),
         Duration::from_secs(3),
     ));
     daemon.shutdown();
@@ -80,90 +81,19 @@ fn stale_epoch_frames_are_dropped_but_current_frames_flow() {
     let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
     let epoch = daemon.attach_client();
 
-    send(
-        &daemon,
-        0,
-        1,
-        ClientBody::StartChatFlood {
-            tokens_per_sec: 1000,
-            max_tokens: 1000,
-        },
-    );
-    thread::sleep(Duration::from_millis(300));
-    assert!(!bodies(&transport)
-        .iter()
-        .any(|body| matches!(body, DaemonBody::ChatDeltaBatch(_))));
-
-    send(
-        &daemon,
-        epoch,
-        2,
-        ClientBody::StartChatFlood {
-            tokens_per_sec: 1000,
-            max_tokens: 1000,
-        },
-    );
+    let chat = |title: &str| ClientBody::CreateSession {
+        title: title.to_owned(),
+        provider_id: String::new(),
+        model_id: String::new(),
+        thinking_level: ThinkingLevel::Off,
+    };
+    send(&daemon, 0, 1, chat("From before"));
+    send(&daemon, epoch, 2, chat("From now"));
     assert!(wait_for(
-        || bodies(&transport)
-            .iter()
-            .any(|body| matches!(body, DaemonBody::ChatDeltaBatch(_))),
+        || has_chat(&transport, "From now"),
         Duration::from_secs(3),
     ));
-    daemon.shutdown();
-}
-
-#[test]
-fn pty_credits_pause_and_resume_the_stream() {
-    let transport = Arc::new(RecordingTransport::new());
-    let (_dir, path) = db("pty.sqlite3");
-    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
-    let epoch = daemon.attach_client();
-    send(
-        &daemon,
-        epoch,
-        1,
-        ClientBody::StartPtyFlood { stream_id: 7 },
-    );
-
-    assert!(wait_for(
-        || bodies(&transport).iter().any(|body| matches!(
-            body,
-            DaemonBody::StatsTick(tick) if tick.pty_pause_count > 0
-        )),
-        Duration::from_secs(4),
-    ));
-    let before = pty_bytes(&transport);
-    assert!(before > 0);
-    assert!(before <= PTY_CREDIT_WINDOW as usize);
-
-    send(
-        &daemon,
-        epoch,
-        2,
-        ClientBody::AckCredits(AckCredits {
-            stream_id: 7,
-            bytes: PTY_CREDIT_WINDOW,
-        }),
-    );
-    assert!(wait_for(
-        || pty_bytes(&transport) > before,
-        Duration::from_secs(3),
-    ));
-    assert!(pty_bytes(&transport) <= 2 * PTY_CREDIT_WINDOW as usize);
-    daemon.shutdown();
-}
-
-#[test]
-fn synthetic_crash_reaches_the_transport() {
-    let transport = Arc::new(RecordingTransport::new());
-    let (_dir, path) = db("crash.sqlite3");
-    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
-    let epoch = daemon.attach_client();
-    send(&daemon, epoch, 1, ClientBody::TriggerSyntheticCrash);
-    assert!(wait_for(
-        || transport.crash_requests() == 1,
-        Duration::from_secs(3),
-    ));
+    assert!(!has_chat(&transport, "From before"));
     daemon.shutdown();
 }
 

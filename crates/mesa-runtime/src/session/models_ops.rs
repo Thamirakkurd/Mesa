@@ -271,12 +271,6 @@ impl Session {
             AuxEvent::PilotSelfTest(report) => {
                 self.on_pilot_selftest(report).await;
             }
-            AuxEvent::DeviceSelfTestStep(step) => {
-                self.on_device_selftest_step(step).await;
-            }
-            AuxEvent::DeviceSelfTestComplete => {
-                self.on_device_selftest_complete().await;
-            }
             AuxEvent::LocalPorts(ports) => {
                 self.emit(DaemonBody::LocalPorts(ports)).await;
             }

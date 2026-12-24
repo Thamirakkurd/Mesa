@@ -6,7 +6,6 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-futures-core.workspace = true
 mesa-proto.workspace = true
 quick-xml = "0.37"
 rusqlite.workspace = true

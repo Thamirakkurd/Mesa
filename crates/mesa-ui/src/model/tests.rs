@@ -723,41 +723,6 @@ fn pilot_selftest_applier_stores_report_and_clears_running() {
 }
 
 #[test]
-fn device_selftest_appliers_upsert_steps_and_store_report() {
-    use mesa_proto::{DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep};
-
-    let mut model = AppModel::default();
-    let running = DeviceSelfTestStep {
-        step: "keystore".to_owned(),
-        status: DeviceSelfTestStatus::Running,
-        ms: 0,
-        detail: String::new(),
-    };
-    model.apply_device_selftest_step(running);
-    assert!(model.device_selftest_running);
-    assert_eq!(model.device_selftest_steps.len(), 1);
-    model.apply_device_selftest_step(DeviceSelfTestStep {
-        step: "keystore".to_owned(),
-        status: DeviceSelfTestStatus::Pass,
-        ms: 42,
-        detail: "sentinel ok".to_owned(),
-    });
-    assert_eq!(model.device_selftest_steps.len(), 1);
-    assert_eq!(
-        model.device_selftest_steps[0].status,
-        DeviceSelfTestStatus::Pass
-    );
-    model.apply_device_selftest_report(DeviceSelfTestReport {
-        markdown: "# Mesa Full Device Self-Test\n".to_owned(),
-    });
-    assert!(!model.device_selftest_running);
-    assert_eq!(
-        model.device_selftest_markdown.as_deref(),
-        Some("# Mesa Full Device Self-Test\n")
-    );
-}
-
-#[test]
 fn table_live_text_streams_in_the_stream_signal_and_drops_when_settled() {
     use super::{table_status_settled, ActiveStreamState};
     use mesa_proto::{TableRunStatus, TableSeatDelta};

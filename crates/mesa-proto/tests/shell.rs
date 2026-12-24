@@ -1,4 +1,4 @@
-//! Spike 2 wire additions: shell commands, host actions and `ProcHealth`.
+//! Messages about the shell: its commands and `ProcHealth`.
 
 use mesa_proto::*;
 
@@ -69,7 +69,7 @@ fn sample_health() -> ProcHealth {
 }
 
 #[test]
-fn spike2_client_variants_round_trip() {
+fn shell_commands_round_trip() {
     roundtrip_client(ClientBody::SpawnShell {
         stream_id: SHELL_STREAM_ID,
         cols: 120,
@@ -88,7 +88,6 @@ fn spike2_client_variants_round_trip() {
     roundtrip_client(ClientBody::KillShell {
         stream_id: SHELL_STREAM_ID,
     });
-    roundtrip_client(ClientBody::HostAction(HostAction::RequestBatteryExemption));
 }
 
 #[test]
@@ -115,18 +114,9 @@ fn shell_spawned_round_trips() {
 
 #[test]
 fn postcard_variant_indices_are_backward_clean() {
-    let stop = client_bytes(ClientBody::StopFlood);
-    assert_eq!(stop.len(), HEADER_LEN + 1);
-    assert_eq!(stop[0], lane::CONTROL);
-    assert_eq!(stop[HEADER_LEN], 3);
-
-    let stats = daemon_bytes(DaemonBody::StatsTick(StatsTick::default()));
-    assert_eq!(stats[0], lane::CONTROL);
-    assert_eq!(stats[HEADER_LEN], 3);
-
     let health = daemon_bytes(DaemonBody::ProcHealth(sample_health()));
     assert_eq!(health[0], lane::CONTROL);
-    assert_eq!(health[HEADER_LEN], 4);
+    assert_eq!(health[HEADER_LEN], 1);
 
     let spawned = daemon_bytes(DaemonBody::ShellSpawned(ShellSpawned {
         stream_id: SHELL_STREAM_ID,
@@ -134,7 +124,7 @@ fn postcard_variant_indices_are_backward_clean() {
         pid: 200,
     }));
     assert_eq!(spawned[0], lane::CONTROL);
-    assert_eq!(spawned[HEADER_LEN], 5);
+    assert_eq!(spawned[HEADER_LEN], 2);
 
     let spawn = client_bytes(ClientBody::SpawnShell {
         stream_id: SHELL_STREAM_ID,
@@ -143,7 +133,7 @@ fn postcard_variant_indices_are_backward_clean() {
         no_seccomp: false,
     });
     assert_eq!(spawn[0], lane::CONTROL);
-    assert_eq!(spawn[HEADER_LEN], 6);
+    assert_eq!(spawn[HEADER_LEN], 1);
 
     assert_eq!(SHELL_STREAM_ID, 2);
 }

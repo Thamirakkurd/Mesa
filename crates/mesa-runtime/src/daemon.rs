@@ -65,7 +65,7 @@ pub struct MesaDaemon {
 }
 
 impl MesaDaemon {
-    /// Open the store, recover stale runs and start all background workers.
+    /// Open the store and start all background workers.
     pub fn start(db_path: &Path, transport: Arc<dyn Transport>) -> Result<Arc<Self>, DaemonError> {
         // Orphaned PRoot tracees must re-parent here so `ReapMode::All` can
         // collect them; on host builds no subreaper is installed.
@@ -90,10 +90,6 @@ impl MesaDaemon {
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let mut store = SqliteStore::open(db_path)?;
-        let interrupted = store.mark_stale_running_interrupted()?;
-        if interrupted > 0 {
-            log::info!("marked {interrupted} stale runs as interrupted");
-        }
         let interrupted_messages = store.mark_streaming_messages_interrupted()?;
         if interrupted_messages > 0 {
             log::info!("marked {interrupted_messages} streaming messages as interrupted");
@@ -178,11 +174,7 @@ impl MesaDaemon {
 
     /// Non-blocking inbound handoff used directly on the JNI callback thread.
     pub fn on_message(&self, frame: Vec<u8>) -> bool {
-        if self.inbound_tx.try_send(frame).is_ok() {
-            return true;
-        }
-        self.shared.stats.note_dropped_inbound();
-        false
+        self.inbound_tx.try_send(frame).is_ok()
     }
 
     pub fn epoch(&self) -> u64 {
@@ -252,15 +244,6 @@ impl MesaDaemon {
         self.cmd_tx
             .send(SessionCmd::HostNotice { scope, ok, text })
             .is_ok()
-    }
-
-    /// Deliver one Full Device Self-Test host-probe reply (`keystore` /
-    /// `frames`) to the waiting probe task. The detail is a non-secret
-    /// verdict string from the Kotlin shim; key bytes never cross here.
-    pub fn device_selftest_result(&self, kind: &str, ok: bool, detail: &str) {
-        if !self.shared.complete_selftest_waiter(kind, ok, detail) {
-            log::debug!("device self-test probe reply for `{kind}` had no waiter");
-        }
     }
 
     /// Forward a pilot notification/overlay action (`stop` /
@@ -451,15 +434,10 @@ async fn pump_loop(shared: Arc<Shared>, mut outbound_rx: mpsc::Receiver<Vec<u8>>
         let current = shared.current_epoch();
         let fresh = matches!(peek_epoch(&bytes), Some(epoch) if epoch == current && current != 0);
         if !fresh {
-            shared.stats.note_dropped_outbound();
             continue;
         }
-        match shared.transport.send(&bytes) {
-            Ok(()) => shared.stats.note_outbound_frame(),
-            Err(err) => {
-                shared.stats.note_dropped_outbound();
-                log::error!("outbound delivery failed: {err}");
-            }
+        if let Err(err) = shared.transport.send(&bytes) {
+            log::error!("outbound delivery failed: {err}");
         }
     }
 }

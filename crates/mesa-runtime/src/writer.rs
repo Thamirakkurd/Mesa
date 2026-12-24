@@ -5,27 +5,17 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
 
-use mesa_core::{ConversationStore, ProcEvent, RunId, SqliteStore, Store, StoreError, Transition};
-use mesa_proto::StateSnapshot;
+use mesa_core::{ConversationStore, ProcEvent, SqliteStore, Store, StoreError};
 use tokio::sync::oneshot;
 
-use crate::config::FLUSH_INTERVAL;
 use crate::conv_writer::{handle_conv, ConvCmd};
 
 /// Commands accepted by the writer thread.
 pub enum WriterCmd {
-    Delta {
-        run_id: RunId,
-        text: String,
-    },
-    Commit(Transition),
-    Flush,
-    Snapshot(oneshot::Sender<Result<StateSnapshot, StoreError>>),
-    /// Persist one PPK observation immediately, without touching run deltas.
+    /// Persist one observation about a process.
     ProcEvent(ProcEvent),
     /// Mutate or load Phase 1 conversation state on this same thread.
     Conv(Box<ConvCmd>),
@@ -57,50 +47,17 @@ pub fn spawn_writer(
 }
 
 fn writer_loop(mut store: SqliteStore, db_path: PathBuf, rx: Receiver<WriterCmd>) {
-    let mut next_flush = Instant::now() + FLUSH_INTERVAL;
-    loop {
-        // Idle (nothing buffered): block on the channel with no timeout so
-        // the thread never wakes up just to find an empty delta buffer.
-        // The timed wait below exists only while deltas are pending.
-        if !store.has_pending_deltas() {
-            next_flush = Instant::now() + FLUSH_INTERVAL;
-            match rx.recv() {
-                Ok(WriterCmd::Shutdown) => break,
-                Ok(cmd) => handle_command(&mut store, &db_path, cmd),
-                Err(_) => break,
-            }
-            continue;
+    // Without commands the thread sleeps.
+    while let Ok(cmd) = rx.recv() {
+        if matches!(cmd, WriterCmd::Shutdown) {
+            break;
         }
-        let wait = next_flush.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(wait) {
-            Ok(WriterCmd::Shutdown) => break,
-            Ok(cmd) => handle_command(&mut store, &db_path, cmd),
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        if Instant::now() >= next_flush {
-            flush_store(&mut store);
-            next_flush = Instant::now() + FLUSH_INTERVAL;
-        }
+        handle_command(&mut store, &db_path, cmd);
     }
-    flush_store(&mut store);
 }
 
 fn handle_command(store: &mut SqliteStore, db_path: &Path, cmd: WriterCmd) {
     match cmd {
-        WriterCmd::Delta { run_id, text } => store.push_delta(run_id, &text),
-        WriterCmd::Commit(t) => {
-            if let Err(err) = store.commit_transition(&t) {
-                log::error!("writer commit failed: {err}");
-            }
-        }
-        WriterCmd::Flush => flush_store(store),
-        WriterCmd::Snapshot(reply) => {
-            let snapshot = store.load_snapshot();
-            if reply.send(snapshot).is_err() {
-                log::debug!("snapshot receiver was dropped");
-            }
-        }
         WriterCmd::ProcEvent(ev) => {
             if let Err(err) = store.record_proc_event(&ev) {
                 log::error!("writer proc event failed: {err}");
@@ -129,7 +86,6 @@ fn handle_command(store: &mut SqliteStore, db_path: &Path, cmd: WriterCmd) {
 
 /// Write a self-contained snapshot, creating the destination's parent folder.
 fn vacuum_to(store: &mut SqliteStore, dest: &Path) -> Result<(), StoreError> {
-    flush_store(store);
     if let Some(parent) = dest.parent() {
         io_error(std::fs::create_dir_all(parent))?;
     }
@@ -146,7 +102,6 @@ fn replace_database(
     if let Some(parent) = safety_backup.parent() {
         io_error(std::fs::create_dir_all(parent))?;
     }
-    flush_store(store);
 
     // Take the live connection offline before touching its files. Until
     // `db_path` is reopened, the writer holds only an in-memory placeholder;
@@ -215,12 +170,6 @@ fn remove_sidecars(db_path: &Path) -> Result<(), StoreError> {
 
 fn io_error<T>(result: io::Result<T>) -> Result<T, StoreError> {
     result.map_err(|err| StoreError::Corrupt(format!("filesystem failure: {err}")))
-}
-
-fn flush_store<S: Store>(store: &mut S) {
-    if let Err(err) = store.flush_deltas() {
-        log::error!("writer flush failed: {err}");
-    }
 }
 
 #[cfg(test)]

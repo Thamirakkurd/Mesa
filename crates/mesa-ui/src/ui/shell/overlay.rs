@@ -9,7 +9,6 @@
 pub enum Overlay {
     None,
     ModelPicker,
-    Diagnostics,
     Git,
     Commit,
     Release,

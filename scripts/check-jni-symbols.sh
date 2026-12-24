@@ -21,9 +21,8 @@ fi
 # Every `external fun` is checked, including `nativePilotAction` (pilot
 # notification/pill actions) added with the Live Update shims,
 # `nativePreviewConsole` (preview WebView console lines, Section 8),
-# `nativeSpeechEvent` (voice-to-prompt callbacks, Section 9),
-# `nativeDeviceSelfTestResult` (Full Device Self-Test host-probe verdicts,
-# Checkpoint 5) and `SpeechNative.nativeServe` (isolated `:speech` worker).
+# `nativeSpeechEvent` (voice-to-prompt callbacks, Section 9) and
+# `SpeechNative.nativeServe` (isolated `:speech` worker).
 names="$(grep -oE 'external fun [a-zA-Z]+' "$KT" | awk '{ print $3 }')"
 if [[ -z "$names" ]]; then
     echo "ERROR: no external fun declarations found in $KT" >&2

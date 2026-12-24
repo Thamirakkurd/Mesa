@@ -23,7 +23,7 @@
   var KEY_NUL = String.fromCharCode(0);
   // Control punctuation in char-code form so this file stays free of escapes.
   var CTRL_PUNCT = String.fromCharCode(64, 91, 92, 93, 94, 95);
-  var CHAT_SCROLLERS = ['chat-scroller', 'stress-scroller', 'chat-viewport'];
+  var CHAT_SCROLLERS = ['chat-scroller', 'chat-viewport'];
 
   var state = {
     port: null,
@@ -38,12 +38,6 @@
     fitAddon: null,
     webgl: null,
     resizeObserver: null,
-    droppedStale: 0,
-    frames: 0,
-    ptyBytes: 0,
-    fps: 0,
-    msgPerSec: 0,
-    ptyBytesPerSec: 0,
     pinned: {},
     gliding: null,
     ctrlArmed: false,
@@ -51,55 +45,8 @@
     appearance: 'light'
   };
 
-  var framesAtSample = 0;
-  var ptyBytesAtSample = 0;
-  var rafCount = 0;
-  var sampleAt = 0;
-
-  /* ---- frame-pacing perf capture (Full Device Self-Test) --------------- */
-  // Armed by the daemon's FramePacingProbe(Begin) for exactly one flood
-  // window; samples are raw microsecond durations read back by Rust.
-  var PERF_CAP = 4096;
-  var perf = { armed: false, handler: [], commit: [], raf: [], commitAt: 0, lastRaf: 0 };
   var framePromise = null;
   var frameTimer = null;
-
-  function perfPush(list, ms) {
-    if (list.length < PERF_CAP) {
-      list.push(Math.round(ms * 1000));
-    }
-  }
-
-  function commitBegin() {
-    perf.commitAt = performance.now();
-  }
-
-  function commitEnd() {
-    if (perf.commitAt > 0) {
-      if (perf.armed) {
-        perfPush(perf.commit, performance.now() - perf.commitAt);
-      }
-      perf.commitAt = 0;
-    }
-  }
-
-  function perfBegin() {
-    perf.handler.length = 0;
-    perf.commit.length = 0;
-    perf.raf.length = 0;
-    perf.commitAt = 0;
-    perf.lastRaf = 0;
-    perf.armed = true;
-    demandSampling();
-  }
-
-  function perfTake(kind) {
-    return new Uint32Array(perf[kind] || []);
-  }
-
-  function perfEnd() {
-    perf.armed = false;
-  }
 
   // One shared promise resolving on the next animation frame, or after
   // 250ms when the document is hidden and rAF is paused (the Rust drain
@@ -239,11 +186,7 @@
     }
     state.port = port;
     port.onmessage = function (event) {
-      var t0 = perf.armed ? performance.now() : 0;
       onFrame(event.data);
-      if (perf.armed) {
-        perfPush(perf.handler, performance.now() - t0);
-      }
     };
   }
 
@@ -264,7 +207,6 @@
     // Never roll the epoch backwards: older frames are dropped, a fresh
     // higher epoch is accepted below.
     if (epoch < state.epoch) {
-      state.droppedStale += 1;
       return;
     }
     if (epoch > state.epoch) {
@@ -278,7 +220,6 @@
         } catch (ignored) { /* not open yet */ }
       }
     }
-    state.frames += 1;
     var lane = dv.getUint8(0);
     if (lane === LANE_PTY) {
       onPty(data, dv, epoch);
@@ -298,7 +239,6 @@
     }
     var streamId = dv.getUint32(HEADER_LEN, true);
     var bytes = new Uint8Array(data, PTY_OFFSET);
-    state.ptyBytes += bytes.length;
     if (state.term) {
       writeTerm(streamId, bytes, epochAtWrite);
     } else {
@@ -1027,52 +967,6 @@
     scheduleFit();
   }
 
-  /* ---- frame-rate and throughput sampling ------------------------------ */
-
-  function sampleFrame(now) {
-    if (perf.armed && perf.lastRaf > 0) {
-      perfPush(perf.raf, now - perf.lastRaf);
-    }
-    perf.lastRaf = now;
-    rafCount += 1;
-    if (!perf.armed && now - lastDemand > SAMPLE_IDLE_MS) {
-      // Nobody (Diagnostics/HUD) asked for a measurement lately: stop the loop.
-      sampling = false;
-      state.fps = 0;
-      return;
-    }
-    if (now - sampleAt >= 1000) {
-      var seconds = (now - sampleAt) / 1000;
-      state.fps = rafCount / seconds;
-      state.msgPerSec = (state.frames - framesAtSample) / seconds;
-      state.ptyBytesPerSec = (state.ptyBytes - ptyBytesAtSample) / seconds;
-      framesAtSample = state.frames;
-      ptyBytesAtSample = state.ptyBytes;
-      rafCount = 0;
-      sampleAt = now;
-    }
-    window.requestAnimationFrame(sampleFrame);
-  }
-
-  // The measurement loop runs only while Diagnostics/HUD polls fps() and
-  // friends (or a perf capture is armed); it idles out after a few seconds.
-  var SAMPLE_IDLE_MS = 3000;
-  var sampling = false;
-  var lastDemand = 0;
-
-  function demandSampling() {
-    lastDemand = performance.now();
-    if (sampling) return;
-    sampling = true;
-    rafCount = 0;
-    framesAtSample = state.frames;
-    ptyBytesAtSample = state.ptyBytes;
-    window.requestAnimationFrame(function (now) {
-      sampleAt = now;
-      window.requestAnimationFrame(sampleFrame);
-    });
-  }
-
   /* ---- public API (called from wasm-bindgen and Kotlin) ---------------- */
 
   // Android Back callback asks Dioxus to close the topmost sheet first.
@@ -1117,18 +1011,9 @@
     setMotion: setMotion,
     refreshColours: refreshTermTheme,
     repinChat: repinChat,
-    fps: function () { demandSampling(); return state.fps; },
-    msgPerSec: function () { demandSampling(); return state.msgPerSec; },
-    ptyBytesPerSec: function () { demandSampling(); return state.ptyBytesPerSec; },
-    droppedStale: function () { return state.droppedStale; },
     onTermInput: function (cb) { state.onTermInput = cb; },
     onTermResize: function (cb) { state.onTermResize = cb; },
     nextFrame: nextFrame,
-    commitBegin: commitBegin,
-    commitEnd: commitEnd,
-    perfBegin: perfBegin,
-    perfTake: perfTake,
-    perfEnd: perfEnd,
     termCols: function () { return state.term ? state.term.cols : 80; },
     termRows: function () { return state.term ? state.term.rows : 24; }
   };

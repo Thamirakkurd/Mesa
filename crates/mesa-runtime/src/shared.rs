@@ -7,12 +7,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use mesa_proto::{encode_daemon_frame, DaemonBody, ProtoError};
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::sync::oneshot;
 
 use crate::host::{HostStatus, OsExitReason};
 use crate::own_tasks::{DeskAsk, DeskPort};
 use crate::shell::ShellLauncher;
-use crate::stats::Stats;
 use crate::transport::Transport;
 
 /// Epoch fencing, monotonic sequencing and lock-free telemetry.
@@ -25,11 +23,6 @@ pub struct Shared {
     last_os_exit: Mutex<Option<OsExitReason>>,
     /// Decrypted provider keys, resident only in daemon memory.
     provider_keys: Mutex<HashMap<String, String>>,
-    /// One-shot waiters for host-probe replies (Full Device Self-Test),
-    /// keyed by probe kind (`keystore`, `frames`). The Kotlin shim answers
-    /// over the `nativeDeviceSelfTestResult` JNI callback; only the
-    /// boolean + a non-secret detail string ever cross this map.
-    selftest_waiters: Mutex<HashMap<String, oneshot::Sender<(bool, String)>>>,
     /// Loopback URL ports recently printed to a PTY (`(port, seen_ms)`),
     /// newest last, capped at 16; Tier 3 discovery hints. Ports only —
     /// the PTY text itself is never retained here.
@@ -55,7 +48,6 @@ pub struct Shared {
     /// stale PCM/frames immediately without queuing onto the control channel.
     assistant_run_id: AtomicU64,
     dictation_id: AtomicU64,
-    pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
 
@@ -91,7 +83,6 @@ impl Shared {
             shell_setup: Mutex::new(String::new()),
             last_os_exit: Mutex::new(None),
             provider_keys: Mutex::new(HashMap::new()),
-            selftest_waiters: Mutex::new(HashMap::new()),
             recent_pty_ports: Mutex::new(VecDeque::new()),
             data_dir,
             guest_jobs: crate::ubuntu::GuestJobs::default(),
@@ -104,7 +95,6 @@ impl Shared {
             whisper_server: Arc::new(crate::voice_server::WhisperServerService::new()),
             assistant_run_id: AtomicU64::new(0),
             dictation_id: AtomicU64::new(0),
-            stats: Stats::default(),
             transport,
         }
     }
@@ -408,26 +398,6 @@ impl Shared {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .cloned()
-    }
-
-    /// Park a one-shot waiter for the next host-probe reply of `kind`
-    /// (replacing any stale waiter from an earlier, timed-out probe).
-    pub fn register_selftest_waiter(&self, kind: &str, tx: oneshot::Sender<(bool, String)>) {
-        self.selftest_waiters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(kind.to_owned(), tx);
-    }
-
-    /// Deliver one host-probe reply to its waiter; `false` when nobody is
-    /// waiting (late reply after the probe already timed out).
-    pub fn complete_selftest_waiter(&self, kind: &str, ok: bool, detail: &str) -> bool {
-        let waiter = self
-            .selftest_waiters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(kind);
-        waiter.is_some_and(|tx| tx.send((ok, detail.to_owned())).is_ok())
     }
 
     /// Note any loopback URL ports printed in one PTY chunk (dev-server

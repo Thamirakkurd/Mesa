@@ -39,16 +39,6 @@ pub const SHELL_STREAM_ID: u32 = 2;
 #[allow(clippy::large_enum_variant)]
 pub enum ClientBody {
     AckCredits(AckCredits),
-    StartChatFlood {
-        tokens_per_sec: u32,
-        max_tokens: u32,
-    },
-    StartPtyFlood {
-        stream_id: u32,
-    },
-    StopFlood,
-    TriggerSyntheticCrash,
-    RequestSnapshot,
     SpawnShell {
         stream_id: u32,
         cols: u16,
@@ -67,7 +57,6 @@ pub enum ClientBody {
     KillShell {
         stream_id: u32,
     },
-    HostAction(HostAction),
     /// List every persisted session for the navigation drawer.
     ListSessions,
     /// Create a session; the daemon answers with an `AppSnapshot`.
@@ -553,14 +542,6 @@ pub enum ClientBody {
     /// screenshot, then return); answered with
     /// [`DaemonBody::PilotSelfTest`]. No LLM is involved.
     TestBackgroundPilot,
-    /// Run the one-tap Full Device Self-Test in Diagnostics (Keystore,
-    /// PRoot, frame pacing, background pilot, files/preview, backup dry
-    /// run); answered with live [`DaemonBody::DeviceSelfTestStep`] frames
-    /// and a final [`DaemonBody::DeviceSelfTestReport`]. Zero LLM tokens.
-    RunDeviceSelfTest,
-    /// Raw WebView-side timings answering a `FramePacingProbe::Report`
-    /// during the self-test frame flood (microseconds per sample).
-    FramePacingJsSamples(FramePacingJsSamples),
     /// Answer one pending permission prompt (`AllowOnce` /
     /// `AllowForSession` / `Deny`); `answers` carries `AskUserQuestion`
     /// question-text → chosen-label pairs.
@@ -765,12 +746,6 @@ pub enum ClientBody {
     OwnTasks(OwnTasksOp),
 }
 
-/// Host-side actions that require the Kotlin shell rather than the daemon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HostAction {
-    RequestBatteryExemption,
-}
-
 /// Credit returned for a PTY stream after the client consumed `bytes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AckCredits {
@@ -786,16 +761,13 @@ pub struct DaemonFrame {
     pub body: DaemonBody,
 }
 
-/// Snapshot, streaming and telemetry payloads emitted by the daemon.
+/// Snapshot and streaming payloads emitted by the daemon.
 ///
 /// append-only: postcard encodes variant index, so new variants go last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum DaemonBody {
-    StateSnapshot(StateSnapshot),
-    ChatDeltaBatch(ChatDeltaBatch),
     PtyChunk(PtyChunk),
-    StatsTick(StatsTick),
     ProcHealth(ProcHealth),
     ShellSpawned(ShellSpawned),
     /// Full authoritative state on attach or renderer reattach.
@@ -918,19 +890,6 @@ pub enum DaemonBody {
     /// One small authoritative change (session switch, toggle, provider or
     /// skill edit) without a full `AppSnapshot` replay.
     AppPatch(AppPatch),
-    /// One live step of the Full Device Self-Test (reported when the step
-    /// starts with [`DeviceSelfTestStatus::Running`], then again with its
-    /// final verdict). Append-only: new variants go last so postcard
-    /// indexes of older variants hold.
-    DeviceSelfTestStep(DeviceSelfTestStep),
-    /// Final Full Device Self-Test report as copyable Markdown (timings,
-    /// pass/fail/skip counts and device info). Sent once per run, after
-    /// the last step frame.
-    DeviceSelfTestReport(DeviceSelfTestReport),
-    /// Phase marker around the self-test frame flood: `Begin` arms the
-    /// WebView perf capture, `Report` asks the UI to send its samples back
-    /// as [`ClientBody::FramePacingJsSamples`].
-    FramePacingProbe(FramePacingPhase),
     /// What Draft UI shows.
     Draft(DraftView),
     /// The code of what can be seen in Draft UI.
@@ -1113,90 +1072,6 @@ pub struct PilotSelfTestStep {
     pub detail: String,
 }
 
-/// Lifecycle status of one Full Device Self-Test step.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeviceSelfTestStatus {
-    /// The step is currently executing (live progress frame).
-    #[default]
-    Running,
-    /// The step ran and met its expectation.
-    Pass,
-    /// The step ran and missed its expectation (see the step detail).
-    Fail,
-    /// The step could not run here (prerequisite missing, e.g. Shizuku
-    /// not connected); this is not a failure of the device.
-    Skip,
-}
-
-impl DeviceSelfTestStatus {
-    /// Short label for reports (`running`/`pass`/`fail`/`skip`).
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Pass => "pass",
-            Self::Fail => "fail",
-            Self::Skip => "skip",
-        }
-    }
-}
-
-/// One live step of the Full Device Self-Test.
-///
-/// Sent twice per step: once as [`DeviceSelfTestStatus::Running`] when the
-/// step starts and once with the final verdict. `detail` is non-secret by
-/// construction — verdicts, counts, timings and failure classes only, never
-/// key/token values.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceSelfTestStep {
-    /// Stable step name (for example `keystore`, `proot_killpg`,
-    /// `frame_pacing`, `pilot_screenshot`, `backup_dry_run`).
-    #[serde(default)]
-    pub step: String,
-    /// Current lifecycle status of the step.
-    #[serde(default)]
-    pub status: DeviceSelfTestStatus,
-    /// Wall-clock milliseconds the step took (0 while running).
-    #[serde(default)]
-    pub ms: u64,
-    /// Detail line: measured values on pass, the real reason on
-    /// fail/skip. Never carries a secret value.
-    #[serde(default)]
-    pub detail: String,
-}
-
-/// Final Full Device Self-Test report: the copyable Markdown summary
-/// (device info, per-step timings/verdicts and pass/fail/skip counts)
-/// produced once the run finishes.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceSelfTestReport {
-    /// Markdown report text (`# Mesa Full Device Self-Test …`).
-    #[serde(default)]
-    pub markdown: String,
-}
-
-/// Phase marker the daemon sends around the self-test frame flood.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FramePacingPhase {
-    /// Arm the WebView perf capture before the flood starts.
-    Begin,
-    /// Collect the capture and report the samples back to the daemon.
-    Report,
-}
-
-/// Raw WebView-side timings (microseconds) captured between
-/// [`FramePacingPhase::Begin`] and [`FramePacingPhase::Report`]:
-/// per-message `onmessage` handler time, per-rAF Rust commit time, and
-/// rAF intervals.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FramePacingJsSamples {
-    /// `onmessage` handler durations, in microseconds.
-    pub handler_us: Vec<u32>,
-    /// rAF-batched Rust commit durations, in microseconds.
-    pub commit_us: Vec<u32>,
-    /// `requestAnimationFrame` intervals, in microseconds.
-    pub raf_us: Vec<u32>,
-}
-
 /// Control event emitted whenever a new PTY shell session starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellSpawned {
@@ -1205,59 +1080,11 @@ pub struct ShellSpawned {
     pub pid: u32,
 }
 
-/// Authoritative state used on attach and after a renderer crash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StateSnapshot {
-    pub runs: Vec<RunSnapshot>,
-}
-
-/// One run's persisted text and lifecycle state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunSnapshot {
-    pub run_id: u64,
-    pub status: RunStatus,
-    pub text: String,
-}
-
-/// Lifecycle state of a run; `Running` is converted to `Interrupted` on boot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum RunStatus {
-    Running,
-    Completed,
-    Interrupted,
-    Failed,
-}
-
-/// A coalesced batch of chat tokens, keyed by `first_token` for gap detection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatDeltaBatch {
-    pub run_id: u64,
-    pub first_token: u64,
-    pub token_count: u32,
-    pub text: String,
-    pub sent_at_ms: u64,
-}
-
 /// Raw terminal bytes for a bounded PTY stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtyChunk {
     pub stream_id: u32,
     pub data: Vec<u8>,
-}
-
-/// Live Spike 1 telemetry counters.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatsTick {
-    pub chat_tokens_per_sec: u32,
-    pub pty_bytes_per_sec: u64,
-    pub pty_queue_depth: u32,
-    pub pty_in_flight: u32,
-    pub pty_window: u32,
-    pub pty_pause_count: u64,
-    pub outbound_queue_depth: u32,
-    pub dropped_stale: u64,
-    pub dropped_inbound: u64,
-    pub crash_requests: u32,
 }
 
 /// Compact PPK/PTY health snapshot emitted on the control lane.

@@ -74,19 +74,6 @@ fn latest_proc_event_ignores_other_kinds() {
 }
 
 #[test]
-fn record_proc_event_does_not_touch_pending_deltas() {
-    let mut store = SqliteStore::open_in_memory().unwrap();
-    store.push_delta(7, "still buffered");
-    assert_eq!(store.pending_len(), 1);
-    store
-        .record_proc_event(&event(ProcEventKind::Teardown, 42, 0, "killpg", 500))
-        .unwrap();
-    assert_eq!(store.pending_len(), 1);
-    assert_eq!(store.recent_proc_events(5).unwrap().len(), 1);
-    assert!(store.debug_event_kinds(7).unwrap().is_empty());
-}
-
-#[test]
 fn proc_events_survive_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mesa.sqlite3");
