@@ -11,14 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {project: antennapod, layer: proot, from: AntennaPod/AntennaPod}
-          - {project: newpipe, layer: proot, from: TeamNewPipe/NewPipe}
-          - {project: nowinandroid, layer: proot, from: android/nowinandroid}
-          - {project: readyou, layer: proot, from: ReadYouApp/ReadYou}
           - {project: localsend, layer: proot, from: localsend/localsend}
-          - {project: mihon, layer: proot, from: mihonapp/mihon}
-          - {project: breezy, layer: proot, from: breezy-weather/breezy-weather}
-          - {project: lnreader, layer: proot, from: LNReader/lnreader}
+          - {project: ndk, layer: proot}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     steps:
@@ -67,7 +61,7 @@ jobs:
             fi
             env -i GH_TOKEN="$GH_TOKEN" TERM=xterm PROOT_LOADER=/tmp/p/src/loader/loader PROOT_TMP_DIR=/tmp PROOT_L2S_DIR=/mnt/u/.l2s \
               /tmp/p/src/proot --kill-on-exit --link2symlink -0 -r /mnt/u -w / -b /dev -b /proc -b /sys -b /tmp/w:/workspace \
-              /bin/bash /workspace/mesa/lab/${{ matrix.project == 'plain' && 'plain.sh' || 'whole.sh' }} ${{ matrix.project }}
+              /bin/bash /workspace/mesa/lab/${{ matrix.project == 'ndk' && 'ndk.sh' || 'whole.sh' }} ${{ matrix.project }}
           fi
       - name: The app for the emulator
         if: matrix.project == 'mesa'
