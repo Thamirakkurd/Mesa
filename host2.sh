@@ -1,5 +1,5 @@
 # host2.sh APP: runs Mesa's own build scripts inside of Mesa's Ubuntu, under Android's rules for calls
-APP=$1; W=$HOME/w; R=$W/rootfs; mkdir -p $W/tmp $R/work
+APP=$1; LAYER=${2:-vroot}; W=$HOME/w; R=$W/rootfs; mkdir -p $W/tmp $R/work
 U=$(curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ | grep -o 'ubuntu-base-24.04[.0-9]*-base-arm64.tar.gz' | sort -V | tail -1)
 curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$U | tar xz -C $R --no-same-owner --exclude='dev/*'
 chmod -R u+rwX $R; mkdir -p $R/work $R/dev $R/proc $R/sys $R/opt/mesa-android/own $R/workspace; rm -f $R/etc/resolv.conf; printf "nameserver 8.8.8.8\nnameserver 1.1.1.1\n" > $R/etc/resolv.conf
@@ -8,10 +8,11 @@ cp real/* $R/opt/mesa-android/own/; cp guest2.sh $R/work/
 if [ $APP = like ]; then cp -r sample $R/workspace/app; else git clone -q --depth 1 https://github.com/Thamirakkurd/TerraSync-Rust $R/workspace/app; fi
 (cd $R/workspace/app; [ -d .git ] || { git init -q; git add -A; git -c user.name=m -c user.email=m@m commit -qm x; }; git rev-parse --short HEAD)
 sudo apt-get update -qq; sudo apt-get install -y -qq libtalloc-dev clang lld llvm >/dev/null
-bash mesa/scripts/build-vroot.sh $W/bin >/dev/null || exit 1
+bash mesa/scripts/build-vroot.sh $W/bin >/dev/null || exit 1; sudo apt-get install -y -qq proot >/dev/null
 python3 allowed.py || exit 1
-inside() { env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 TMPDIR=/tmp APP=$APP VROOT_FORCE_L2S=1 \
-  python3 likephone.py /tmp/allowed.txt $W/bin/libvroot.so --kill-on-exit --link2symlink --strict-id0 -r $R -w / -b /sys -k 6.6.30-android15 /bin/bash /work/guest2.sh "$@" 2>&1; }
+if [ $LAYER = vroot ]; then L=(python3 likephone.py /tmp/allowed.txt $W/bin/libvroot.so --kill-on-exit --link2symlink --strict-id0 -r $R -w / -b /sys -k 6.6.30-android15)
+else L=(proot --kill-on-exit --link2symlink -0 -w / -b /dev -b /proc -b /sys -r $R); fi
+inside() { env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 TMPDIR=/tmp APP=$APP VROOT_FORCE_L2S=1 "${L[@]}" /bin/bash /work/guest2.sh "$@" 2>&1; }
 sudo python3 watch.py $R $R/work/now > /tmp/watch.out 2>&1 &
 inside probe
 for step in first again line; do
@@ -24,6 +25,9 @@ for step in first again line; do
   echo "RESULT $APP $step: $(( $(date +%s) - T )) s, $(grep -c '^> Task' /tmp/$step.log) task lines"; grep "^@@" /tmp/$step.log | sed 's/^/RESULT /'
   sleep 2; echo "RESULT left running: $(pgrep -fc 'java|qemu' || true)"
 done
+echo "RESULT stop in the middle:"; echo stop > $R/work/now; F=$R/workspace/app/$F; cp $F /tmp/keep.kt; sed -i '$a private const val MESA_LINE_2 = "x"' $F
+( set -m; inside stop > /tmp/stop.log & P=$!; sleep 9; ps -o pid=,comm= --ppid $P | head -3; echo "RESULT running: $(pgrep -fc 'java|qemu')"; kill -INT -- -$P; sleep 1; echo "RESULT 1 s after INT: $(pgrep -fc 'java|qemu')"; sleep 2; kill -TERM -- -$P 2>/dev/null; sleep 2; echo "RESULT after TERM: $(pgrep -fc 'java|qemu')"; tail -2 /tmp/stop.log )
+echo mistake > $R/work/now; cp /tmp/keep.kt $F; echo 'val wrong: Int = nothing(3)' >> $F; inside mistake > /tmp/mistake.log; grep -n "^e:\|What went wrong\|^@@" -A3 /tmp/mistake.log | sed 's/^/RESULT /'; cp /tmp/keep.kt $F
 sudo touch /tmp/watch.stop; sleep 3; cat /tmp/watch.out
 echo "RESULT the project's own folder:"; (cd $R/workspace/app; git status --short --ignored | sed 's/^/RESULT   /')
 inside look | sed 's/^/RESULT /'

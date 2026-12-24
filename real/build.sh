@@ -34,7 +34,7 @@ packages() {
         [ "$(dpkg-query -W -f='${Status}' "$one" 2>/dev/null)" = "install ok installed" ] || missing+=("$one")
     done
     [ ${#missing[@]} = 0 ] && return
-    say "tool ${missing[*]}"
+    say "tool Programs of Ubuntu"
     apt update -qq && apt install -y -qq --no-install-recommends "${missing[@]}" ||
         fail "Ubuntu could not install ${missing[*]}"
 }
@@ -44,7 +44,7 @@ packages() {
 aapt2() {
     local at=$HOME_OF_TOOLS/aapt2 x86=$HOME_OF_TOOLS/x86 work
     if [ ! -e "$x86/ready" ]; then
-        say "tool aapt2"
+        say "tool The packer of apps"
         work=$(mktemp -d) && mkdir -p "$work/state/lists/partial" "$work/cache/archives/partial" "$x86"
         echo "deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg]" \
             "http://archive.ubuntu.com/ubuntu noble main" > "$work/list"
@@ -119,7 +119,6 @@ X
 
 rust_parts() {
     local dir at tool=$NDK/bin
-    rm -rf "$OUT/jniLibs"
     mkdir -p "$OUT/jniLibs/arm64-v8a"
     while read -r dir; do
         cd "$PROJECT/$dir" || fail "$dir is not there"
@@ -152,6 +151,7 @@ app() {
 }
 
 mkdir -p "$HOME_OF_TOOLS" "$OUT"
+rm -rf "$OUT/jniLibs"
 say "step tools"
 packages ca-certificates curl unzip "openjdk-$JAVA-jdk-headless" qemu-user-static
 gradle_tool
