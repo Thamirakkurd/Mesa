@@ -433,3 +433,22 @@
 12-24 20:53:39.528 I/mesa    ( 5339): mesa_daemon::session::game_ops: assistant: playing with custom/slow-1
 12-24 20:53:39.736 I/NotificationListener( 3097): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
 12-24 20:54:34.139 I/MesaSpike( 5339): unhandled host request: assistant_status
+12-24 20:54:34.796 I/LAB     ( 5339): AT	Mesa Assistant. Playing. The microphone is on. Tap to open, hold to turn off.	613	2053
+12-24 20:54:35.052 I/NotificationListener( 3097): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 20:54:36.088 E/AppOps  (  681): attributionTag  not declared in manifest of com.thamir.mesa
+12-24 20:54:36.088 E/AppOps  (  681): attributionTag  not declared in manifest of com.thamir.mesa
+12-24 20:54:36.089 E/AppOps  (  681): attributionTag  not declared in manifest of com.thamir.mesa
+12-24 20:54:36.089 E/AppOps  (  681): attributionTag  not declared in manifest of com.thamir.mesa
+12-24 20:54:36.148 E/AppOps  (  681): attributionTag  not declared in manifest of com.thamir.mesa
+12-24 20:54:36.149 E/AppOps  (  681): attributionTag  not declared in manifest of com.thamir.mesa
+12-24 20:54:36.194 W/ActivityManager(  681): FGS type change for com.thamir.mesa/.MesaService from 1073741952 to 1073741824
+12-24 20:54:36.238 I/MesaSpike( 5339): unhandled host request: assistant_draw
+12-24 20:54:36.239 I/MesaSpike( 5339): unhandled host request: assistant_confirm
+12-24 20:54:36.240 I/mesa    ( 5339): mesa_daemon::session::assistant_handlers: assistant: stopped
+12-24 20:54:36.243 I/MesaSpike( 5339): unhandled host request: assistant_status
+12-24 20:54:36.353 I/mesa    ( 5339): mesa_daemon::assistant: assistant: worker exited run=1
+12-24 20:54:36.419 I/NotificationListener( 3097): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 20:54:36.545 I/NotificationListener( 3097): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 20:54:36.669 I/NotificationListener( 3097): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 20:54:37.723 D/CoreBackPreview(  681): Window{8e31f92 u0 Mesa Assistant}: Setting back callback null
+12-24 20:54:37.878 D/CoreBackPreview(  681): Window{7c87906 u0 Mesa Assistant}: Setting back callback null
