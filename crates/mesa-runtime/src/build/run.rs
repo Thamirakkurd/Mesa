@@ -199,15 +199,32 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
         })
     }
 
+    /// The project, and no other one, is there for a program that starts in it.
     fn options(&self) -> LaunchOptions {
         LaunchOptions {
             no_seccomp: false,
             cols: 100,
             rows: 30,
             workspace: Some(self.place.workspace.clone()),
-            guest_cwd: Some("/".to_owned()),
+            guest_cwd: Some(format!("/workspace/{}", self.place.folder)),
             exec: None,
             extra_env: Vec::new(),
+        }
+    }
+
+    /// A recipe works on the copy. It sees no project at all.
+    fn recipe_options(&self, program: Program) -> LaunchOptions {
+        // Names of settings may have signs in recipes that Mesa's own way of starting refuses.
+        let env = program.env.into_iter();
+        let env = env.map(|(name, value)| format!("{name}={value}"));
+        LaunchOptions {
+            workspace: None,
+            guest_cwd: Some(program.folder),
+            exec: Some(GuestExec {
+                script: "exec env \"$@\"".to_owned(),
+                args: env.chain(program.words).collect(),
+            }),
+            ..self.options()
         }
     }
 
@@ -265,19 +282,7 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
 
 impl<F: Fn(News) + Send + Sync> Guest for &mut Ubuntu<'_, F> {
     async fn run(&mut self, program: Program) -> io::Result<bool> {
-        // Names of settings may have signs in recipes that Mesa's own way of starting refuses.
-        let env = program
-            .env
-            .into_iter()
-            .map(|(name, value)| format!("{name}={value}"));
-        let options = LaunchOptions {
-            guest_cwd: Some(program.folder),
-            exec: Some(GuestExec {
-                script: "exec env \"$@\"".to_owned(),
-                args: env.chain(program.words).collect(),
-            }),
-            ..self.options()
-        };
+        let options = self.recipe_options(program);
         Ok(matches!(self.follow(&options).await?, Ended::Quiet(true)))
     }
 
@@ -535,6 +540,32 @@ mod tests {
             hands: 2,
             github: None,
         }
+    }
+
+    #[test]
+    fn only_the_scripts_of_mesa_see_the_project() {
+        let place = place(Path::new("/ubuntu"), "");
+        let ubuntu = Ubuntu {
+            place: &place,
+            tell: &|_| {},
+            stopped: oneshot::channel().1,
+            log: Log::new("/workspace/star"),
+        };
+        let own = ubuntu.options();
+        assert_eq!(own.guest_cwd.as_deref(), Some("/workspace/star"));
+        let recipe = ubuntu.recipe_options(Program {
+            words: vec!["make".to_owned()],
+            folder: "/opt/src".to_owned(),
+            env: vec![("INPUT_JAVA-VERSION".to_owned(), "17".to_owned())],
+        });
+        assert_eq!(
+            (recipe.workspace, recipe.guest_cwd.as_deref()),
+            (None, Some("/opt/src"))
+        );
+        assert_eq!(
+            recipe.exec.map(|exec| exec.args),
+            Some(vec!["INPUT_JAVA-VERSION=17".to_owned(), "make".to_owned()])
+        );
     }
 
     #[tokio::test]
