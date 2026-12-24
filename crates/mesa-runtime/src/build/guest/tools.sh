@@ -167,12 +167,14 @@ cmake_tool() {
 # Of all files that a build made, the ones of the newest app count, and of those the one for
 # this phone.
 hand_over() {
-    local all one
+    local all one id
     all=$(xargs -d '\n' -r ls -t 2> /dev/null | grep -v androidTest)
     one=$(head -n 1 <<< "$all")
     [ -n "$one" ] || fail "There is no app after building"
     all=$(grep -F "${one%/outputs/*}/" <<< "$all")
     one=$(grep -m1 arm64 <<< "$all" || grep -m1 universal <<< "$all" || echo "$one")
-    say "id $("$AAPT2" dump packagename "$one")"
+    # Gradle writes the id down beside the app.
+    id=$(sed -n 's/.*"applicationId": "\(.*\)".*/\1/p' "${one%/*}/output-metadata.json" 2> /dev/null | head -n 1)
+    say "id ${id:-$("$AAPT2" dump packagename "$one")}"
     say "apk $one"
 }
