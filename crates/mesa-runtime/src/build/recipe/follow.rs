@@ -151,17 +151,8 @@ impl<'a, G: Guest> Follower<'a, G> {
         Ok(Ok(()))
     }
 
-    /// The name of a job, with what differs between its kinds filled in.
-    pub fn name_of(&self, job: &Job) -> String {
-        let level = Level {
-            matrix: matrix::choose(&job.matrix),
-            ..Level::default()
-        };
-        fill(&job.name, &self.asked(&level, &Words::new())).unwrap_or_else(|_| job.name.clone())
-    }
-
     async fn job(&mut self, job: &Job) -> io::Result<Result<(), Mistake>> {
-        let name = self.name_of(job);
+        let name = name_of(job);
         self.guest.job(&name);
         let mut level = Level {
             is_own: true,
@@ -511,6 +502,17 @@ impl<'a, G: Guest> Follower<'a, G> {
         };
         words.iter().map(one).collect()
     }
+}
+
+/// The name of a job, with what differs between its kinds filled in. It is shown before
+/// anything runs, so nothing else is known.
+pub fn name_of(job: &Job) -> String {
+    let asked = Asked {
+        names: json!({"matrix": matrix::choose(&job.matrix)}),
+        is_well: true,
+        source: PathBuf::new(),
+    };
+    fill(&job.name, &asked).unwrap_or_else(|_| job.name.clone())
 }
 
 fn no_docker(uses: &str) -> String {

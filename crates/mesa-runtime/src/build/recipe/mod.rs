@@ -145,12 +145,7 @@ impl Recipe {
 
     /// The names of its jobs, in their order.
     pub fn jobs(&self) -> Vec<String> {
-        let nobody = Follower::new(&self.flow, Place::default(), Nobody);
-        self.flow
-            .jobs
-            .iter()
-            .map(|job| nobody.name_of(job))
-            .collect()
+        self.flow.jobs.iter().map(follow::name_of).collect()
     }
 
     pub fn follower<G: Guest>(&self, place: Place, guest: G, now: &Now) -> Follower<'_, G> {
@@ -276,20 +271,6 @@ impl Recipe {
         around
             .map(|(name, value)| (name.to_owned(), json!(value)))
             .collect()
-    }
-}
-
-/// Nothing runs while names are looked up.
-struct Nobody;
-
-impl Guest for Nobody {
-    async fn run(&mut self, _: Program) -> io::Result<bool> {
-        Ok(false)
-    }
-    fn job(&mut self, _: &str) {}
-    fn step(&mut self, _: &str) {}
-    fn said(&self) -> Vec<String> {
-        Vec::new()
     }
 }
 
