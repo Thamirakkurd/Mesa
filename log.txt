@@ -5,3 +5,19 @@ Success
 Performing Streamed Install
 Success
 screen 1080 2400
+KEPT 00_first
+own 10218:10218
+shizuku sz/shizuku-v13.6.0.r1086.2650830c-release.apk Performing Streamed Install
+Success
+
+start info: starter begin
+info: killing old process...
+info: use apk path from argv
+info: apk path is /data/app/~~BmDDMcxBoTBZO2KNaP-swQ==/moe.shizuku.privileged.api-fZyw-fZ0rm6tjjLbbE9PyQ==/base.apk
+info: starting server...
+info: shizuku_server pid is 5039
+info: shizuku_starter exit with 0
+
+server shell         5039     1   15893088 136040 do_epoll_wait       0 S shizuku_server
+u0_a219       5050   481   16490960 114336 0                   0 S moe.shizuku.privileged.api
+
