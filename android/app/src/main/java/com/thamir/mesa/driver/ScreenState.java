@@ -58,7 +58,7 @@ public final class ScreenState {
 
     /**
      * How long a web page needs to find out where its letters are. A fast phone needs 45 ms.
-     * After the longest time they are looked for in a picture.
+     * After the longest time Mesa looks for them in a picture, to mark some of them.
      */
     private static final long LETTERS_MS = 45;
     private static final long LETTERS_LONGEST_MS = 90;
@@ -373,7 +373,8 @@ public final class ScreenState {
         Rect screen = readAll(displayId, text, top);
         if (text.early) {
             SystemClock.sleep(LETTERS_MS);
-            Bitmap picture = source.picture(displayId);
+            // While a translation lies on the page, the picture would only show that.
+            Bitmap picture = letters ? source.picture(displayId) : null;
             text = new ScreenText(letters, keyboard(), LETTERS_LONGEST_MS, picture);
             screen = readAll(displayId, text, top);
             if (picture != null) {
