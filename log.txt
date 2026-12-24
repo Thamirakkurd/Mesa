@@ -1,0 +1,60 @@
+12-24 11:21:23.234  3496  3680 W libc    : Access denied finding property "vendor.mesa.vk.trace.frame"
+12-24 11:21:23.246  3496  3680 W libc    : Access denied finding property "vendor.mesa.vk.wsi.headless.swa"
+12-24 11:21:23.301  3496  3496 D nativeloader: Load /data/app/~~swmsROpGOlxbbuBh0my0Lg==/com.thamir.mesa.mesatest-jMs-wv4dwVAmOW5f2H5fsg==/lib/arm64/libmesa_daemon.so using class loader ns clns-9 (caller=/data/app/~~swmsROpGOlxbbuBh0my0Lg==/com.thamir.mesa.mesatest-jMs-wv4dwVAmOW5f2H5fsg==/base.apk): ok
+12-24 11:21:26.206   671  2350 D CoreBackPreview: Window{2bce6a u0 com.thamir.mesa.mesatest/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@d583a6a, mPriority=-1, mIsAnimationCallback=false, mOverrideBehavior=0}
+12-24 11:21:26.213  3496  3818 D ProfileInstaller: Installing profile for com.thamir.mesa.mesatest
+12-24 11:21:26.215  3496  3806 I mesa    : mesa_daemon::session::models_ops: gpt-5 is gone; using gpt-6.2-sol
+12-24 11:21:26.237  3496  3806 I mesa    : mesa_daemon::session::models_ops: gemini-2.5-flash is gone; using gemini-3.5-flash-lite
+12-24 11:21:26.212  3496  3496 W mesa-tokio: type=1400 audit(0.0:23): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=840 scontext=u:r:untrusted_app:s0:c217,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa.mesatest
+12-24 11:21:26.228  3496  3496 W mesa-tokio: type=1400 audit(0.0:24): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=840 scontext=u:r:untrusted_app:s0:c217,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa.mesatest
+12-24 11:21:26.228  3496  3496 W mesa-tokio: type=1400 audit(0.0:25): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=840 scontext=u:r:untrusted_app:s0:c217,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com.thamir.mesa.mesatest
+12-24 11:21:26.692  3496  3816 I mesa    : mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-24 11:21:26.703  3496  3816 I mesa    : mesa_daemon::jni_bootstrap: shell setup: installing rootfs alpine-3.21.3
+12-24 11:21:26.712  3496  3806 I MesaSpike: unhandled host request: assistant_status
+12-24 11:21:26.912   671   696 W system_server: Failed to determine oat file name for dex location /data/app/~~swmsROpGOlxbbuBh0my0Lg==/com.thamir.mesa.mesatest-jMs-wv4dwVAmOW5f2H5fsg==/base.apk: Dalvik cache directory does not exist
+12-24 11:21:26.918   671   696 I ActivityTaskManager: Displayed com.thamir.mesa.mesatest/com.thamir.mesa.MainActivity for user 0: +10s668ms
+12-24 11:21:27.173  3496  3806 I MesaSpike: unhandled host request: assistant_status
+12-24 11:21:27.220  3496  3804 I MesaSpike: unhandled host request: assistant_status
+12-24 11:21:27.381   671   800 I ImeTracker: com.thamir.mesa.mesatest:2ddeb3c: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-24 11:21:27.388  3496  3506 I r.mesa.mesatest: Background concurrent mark compact GC freed 3642KB AllocSpace bytes, 19(696KB) LOS objects, 49% free, 3473KB/6947KB, paused 216us,67.113ms total 259.847ms
+12-24 11:21:27.391  3496  3496 I ImeTracker: com.thamir.mesa.mesatest:2ddeb3c: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-24 11:21:27.400  1694  1694 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=com.thamir.mesa.mesatest, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-24 11:21:27.451   671  1182 W PackageConfigPersister: App-specific configuration not found for packageName: com.thamir.mesa.mesatest and userId: 0
+12-24 11:21:28.524   671  1177 D CoreBackPreview: Window{2bce6a u0 com.thamir.mesa.mesatest/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@93734b0, mPriority=0, mIsAnimationCallback=true, mOverrideBehavior=0}
+12-24 11:21:28.587  3496  3800 I MesaSpike: unhandled host request: assistant_status
+12-24 11:21:28.733  3496  3816 I mesa    : mesa_daemon::jni_bootstrap: shell setup: ready
+12-24 11:21:28.736  3496  3816 I MesaSpike: shell bootstrap ready
+12-24 11:21:28.743  3496  3846 I mesa    : mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-24 11:21:28.772  3496  3846 I mesa    : mesa_daemon::jni_bootstrap: shell setup: ready
+12-24 11:21:28.889  3496  3846 I MesaSpike: shell bootstrap ready
+12-24 11:21:29.029  3496  3847 I mesa    : mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-24 11:21:29.030  3496  3847 I mesa    : mesa_daemon::jni_bootstrap: shell setup: ready
+12-24 11:21:29.030  3496  3847 I MesaSpike: shell bootstrap ready
+12-24 11:21:29.037  3496  3866 I mesa    : mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-24 11:21:29.038  3496  3866 I mesa    : mesa_daemon::jni_bootstrap: shell setup: ready
+12-24 11:21:29.075  3496  3866 I MesaSpike: shell bootstrap ready
+12-24 11:21:29.804  1357  1357 I NotificationListener: Handling notification state refresh for com.thamir.mesa.mesatest#0
+12-24 11:21:29.805  1357  1393 D LauncherAppsCallbackImpl: onPackageAdded triggered for packageName=com.thamir.mesa, user=UserHandle{0}
+12-24 11:21:29.805  1357  1393 D PackageUpdatedTask: Package updated: mOp=ADD packages=[com.thamir.mesa], user=UserHandle{0}
+12-24 11:21:32.854  1357  1393 D SessionCommitReceiver: Removing unneeded PromiseIcon for package: com.thamir.mesa, install reason: 0, alreadyAddedPromiseIcon: false
+12-24 11:21:38.769  1357  1357 I NotificationListener: Handling notification state refresh for com.thamir.mesa.mesatest#0
+12-24 11:21:42.285  1357  1393 D PackageUpdatedTask: Package updated: mOp=UPDATE packages=[com.thamir.mesa], user=UserHandle{0}
+12-24 11:21:42.418  1357  1393 D AlphabeticIndexCompat: computeSectionName: cs: Mesa sectionName: M
+12-24 11:21:42.922  1357  1393 D SessionCommitReceiver: Removing unneeded PromiseIcon for package: com.thamir.mesa.mesatest, install reason: 0, alreadyAddedPromiseIcon: false
+12-24 11:21:43.419  4276  4369 W libc    : Access denied finding property "vendor.mesa.log"
+12-24 11:21:43.419  4276  4369 W libc    : Access denied finding property "vendor.mesa.log.file"
+12-24 11:21:43.419  4276  4369 E MESA    : Failed to open rendernode: No such file or directory
+12-24 11:21:43.464  4276  4369 W libc    : Access denied finding property "vendor.mesa.vk.trace.per.submit"
+12-24 11:21:43.464  4276  4369 W libc    : Access denied finding property "vendor.mesa.gallium.print.optio"
+12-24 11:21:43.464  4276  4369 W libc    : Access denied finding property "vendor.mesa.vk.trace.frame"
+12-24 11:21:43.482  4276  4369 W libc    : Access denied finding property "vendor.mesa.vk.wsi.headless.swa"
+12-24 11:21:44.311  3496  3806 I mesa    : mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa.mesatest/files/ubuntu
+12-24 11:21:44.321  3496  3806 I mesa    : mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:37579
+12-24 11:21:44.384  3496  3806 I mesa    : mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-24 11:21:45.002  1357  1393 D LauncherAppsCallbackImpl: onPackageAdded triggered for packageName=com.thamir.mesa.mesatest, user=UserHandle{0}
+12-24 11:21:45.002  1357  1393 D PackageUpdatedTask: Package updated: mOp=ADD packages=[com.thamir.mesa.mesatest], user=UserHandle{0}
+12-24 11:21:45.152  1357  1393 D PackageUpdatedTask: Package updated: mOp=UPDATE packages=[com.thamir.mesa.mesatest], user=UserHandle{0}
+12-24 11:21:45.236  1357  1393 D AlphabeticIndexCompat: computeSectionName: cs: Mesa Test sectionName: M
+12-24 11:21:45.546  1357  1357 I NotificationListener: received notification posted event - com.thamir.mesa.mesatest#UserHandle{0},category=-1
+12-24 11:21:48.409  1357  1357 I NotificationListener: received notification posted event - com.thamir.mesa.mesatest#UserHandle{0},category=-1
+12-24 11:21:48.417  1357  1357 I NotificationListener: received notification posted event - com.thamir.mesa.mesatest#UserHandle{0},category=-1
