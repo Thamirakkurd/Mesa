@@ -159,10 +159,30 @@ final class LiveScreen extends Binder {
         }
         screen = made;
         id = made.getDisplay().getDisplayId();
+        keepKeyboardHere();
         component = app;
         seenAt = SystemClock.uptimeMillis();
         start();
         return id;
+    }
+
+    /**
+     * Show the keyboard on this screen when somebody types into the app. Then the app makes room for
+     * it by itself, as on a whole phone. Else it would come on the phone's own screen, over the app.
+     */
+    private void keepKeyboardHere() {
+        try {
+            Object windows = Main.service("window", "android.view.IWindowManager$Stub");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // 0 is WindowManager.DISPLAY_IME_POLICY_LOCAL.
+                windows.getClass().getMethod("setDisplayImePolicy", int.class, int.class).invoke(windows, id, 0);
+            } else {
+                windows.getClass().getMethod("setShouldShowIme", int.class, boolean.class)
+                        .invoke(windows, id, true);
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "the keyboard comes on the phone's own screen", err);
+        }
     }
 
     /** Start the app, or start it again. */

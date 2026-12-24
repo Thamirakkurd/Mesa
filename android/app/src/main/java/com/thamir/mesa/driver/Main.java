@@ -752,7 +752,7 @@ public final class Main {
     }
 
     /** One of Android's own services, or null when it cannot be reached. */
-    private static Object service(String name, String stubClass) {
+    static Object service(String name, String stubClass) {
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
             IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, name);

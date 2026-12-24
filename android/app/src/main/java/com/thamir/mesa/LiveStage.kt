@@ -12,7 +12,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.FrameLayout
 import java.io.ByteArrayOutputStream
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -141,15 +140,13 @@ class LiveStage(private val activity: Activity, private val page: () -> WebView?
     }
 
     private fun lay(view: View) {
-        // A keyboard that leaves little room must not turn the app on its side.
-        val tall = if (view is LiveApp) max(gap.height(), gap.width() * 11 / 10) else gap.height()
         val now = view.layoutParams as LayoutParams
         if (now.leftMargin == gap.left && now.topMargin == gap.top &&
-            now.width == gap.width() && now.height == tall
+            now.width == gap.width() && now.height == gap.height()
         ) {
             return
         }
-        view.layoutParams = LayoutParams(gap.width(), tall).apply {
+        view.layoutParams = LayoutParams(gap.width(), gap.height()).apply {
             leftMargin = gap.left
             topMargin = gap.top
         }
