@@ -41,13 +41,15 @@ static const char *look_up(const char *name, char *found, size_t room) {
     }
 }
 
-#define TRANSLATED(argv, path)                                                   \
-    int count = 0;                                                               \
-    while (argv[count]) count++;                                                 \
-    char *more[count + 7];                                                       \
-    char *start[] = {QEMU, "-L", LIBRARIES, "-0", count ? argv[0] : (char *)path, (char *)path}; \
-    memcpy(more, start, sizeof start);                                           \
-    memcpy(more + 6, argv + (count > 0), (count - (count > 0) + 1) * sizeof *more);
+// The translated program itself must not load this file: it is made for ARM.
+#define TRANSLATED(argv, path)                                                         \
+    char *start[] = {QEMU, "-U", "LD_PRELOAD", "-L", LIBRARIES, "-0",                  \
+                     argv[0] ? argv[0] : (char *)path, (char *)path};                  \
+    int first = sizeof start / sizeof *start, count = 0;                               \
+    while (argv[count]) count++;                                                       \
+    char *more[first + count + 1];                                                     \
+    memcpy(more, start, sizeof start);                                                 \
+    memcpy(more + first, argv + (count > 0), (count - (count > 0) + 1) * sizeof *more);
 
 int execve(const char *path, char *const argv[], char *const env[]) {
     static int (*real)(const char *, char *const[], char *const[]);
