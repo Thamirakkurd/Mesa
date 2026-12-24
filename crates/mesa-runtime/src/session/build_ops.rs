@@ -340,21 +340,16 @@ fn test_app_file(data: &Path) -> PathBuf {
 /// Bring the steps up to date. `began`: when the one that runs now did.
 fn go_on(steps: &mut [BuildStep], began: &mut Option<Instant>, news: News) {
     if let News::Step(name) = &news {
-        let name = match name.as_str() {
-            "tools" => "Tools",
-            "rust" => "Rust part",
-            "app" => "App",
-            // A part of the project's recipe.
-            name => name,
+        // A recipe may have a part that is called as one of Mesa's own.
+        let is_next = |step: &BuildStep| step.state == StepState::Waiting && step.name == *name;
+        let Some(at) = steps.iter().position(is_next) else {
+            return;
         };
-        let at = steps.iter().position(|step| step.name == name);
-        for step in &mut steps[..at.unwrap_or(0)] {
+        for step in &mut steps[..at] {
             step.state = StepState::Done;
             step.now.clear();
         }
-        if let Some(step) = at.and_then(|at| steps.get_mut(at)) {
-            step.state = StepState::Running;
-        }
+        steps[at].state = StepState::Running;
         *began = Some(Instant::now());
         return;
     }
@@ -378,7 +373,7 @@ mod tests {
 
     #[test]
     fn steps_follow_each_other() {
-        let names = ["Tools", "Web pages", "App", "Install"];
+        let names = ["Tools", "Tools", "app", "Install"];
         let mut steps: Vec<BuildStep> = names
             .map(|name| BuildStep {
                 name: name.to_owned(),
@@ -389,10 +384,12 @@ mod tests {
         let mut hear = |news: News| go_on(&mut steps, &mut began, news);
         // Nothing runs yet.
         hear(News::Tick);
-        hear(News::Step("tools".to_owned()));
+        hear(News::Step("Tools".to_owned()));
         hear(News::Now("Gradle 8.9".to_owned()));
         hear(News::Tick);
-        hear(News::Step("Web pages".to_owned()));
+        // This one is the project's own.
+        hear(News::Step("Tools".to_owned()));
+        hear(News::Now("Make a tool".to_owned()));
         hear(News::Step("app".to_owned()));
         hear(News::Percent(40));
         let states = steps.iter().map(|step| step.state).collect::<Vec<_>>();

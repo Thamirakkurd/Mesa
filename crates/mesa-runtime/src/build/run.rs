@@ -38,7 +38,7 @@ const GITHUB_LIMIT: Duration = Duration::from_secs(10);
 /// What a build tells while it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
-    /// The next part begins: `tools`, `rust`, `app`, or a job of the recipe by its name.
+    /// The next part begins, by the name that the user sees.
     Step(String),
     /// It works on this now.
     Now(String),
@@ -483,14 +483,14 @@ mod tests {
     #[test]
     fn a_build_tells_its_steps_and_how_far_it_is() {
         let news = read(
-            "@@ step tools\n@@ tool Gradle 8.9\n@@ step app\n@@ tasks 4\n@@ id com.star.mesatest\n\
+            "@@ step Tools\n@@ tool Gradle 8.9\n@@ step App\n@@ tasks 4\n@@ id com.star.mesatest\n\
              > Task :app:one\n> Task :app:two UP-TO-DATE\nw: a warning\n> Task :app:three\n\
              > Task :app:four\n@@ apk /opt/a.apk\n@@ done",
         );
         let expected = [
-            News::Step("tools".to_owned()),
+            News::Step("Tools".to_owned()),
             News::Now("Gradle 8.9".to_owned()),
-            News::Step("app".to_owned()),
+            News::Step("App".to_owned()),
             News::Percent(25),
             News::Percent(50),
             News::Percent(75),
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn mistakes_in_kotlin_and_rust_are_named_with_their_place() {
         let kotlin = problem(
-            "@@ step app\nw: file:///workspace/star/app/A.kt:1:1 old\n\
+            "@@ step App\nw: file:///workspace/star/app/A.kt:1:1 old\n\
              e: file:///workspace/star/app/A.kt:9:5 Unresolved reference 'sun'.\n\
              FAILURE: Build failed with an exception.\n* What went wrong:\nCompilation error\n\
              @@ fail The app has a mistake",
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(kotlin.what, "The app has a mistake");
         assert_eq!(kotlin.lines, ["app/A.kt:9:5 Unresolved reference 'sun'."]);
         let rust = problem(
-            "@@ step rust\nwarning: unused\n --> src/a.rs:1:1\n\
+            "@@ step Rust part\nwarning: unused\n --> src/a.rs:1:1\n\
              error[E0425]: cannot find value `sun`\n --> src/lib.rs:4:5\n  |\n@@ fail x",
         );
         assert_eq!(
@@ -529,10 +529,10 @@ mod tests {
     #[test]
     fn without_a_mistake_in_the_code_gradle_says_what_is_wrong() {
         let said = problem(
-            "@@ step app\nmuch\n* What went wrong:\nNo matching client found.\n\n* Try:\n> x\n@@ fail y",
+            "@@ step App\nmuch\n* What went wrong:\nNo matching client found.\n\n* Try:\n> x\n@@ fail y",
         );
         assert_eq!(said.lines, ["No matching client found."]);
-        let last = problem("@@ step tools\none\n\ntwo\n@@ fail z");
+        let last = problem("@@ step Tools\none\n\ntwo\n@@ fail z");
         assert_eq!(last.lines, ["one", "two"]);
     }
 
@@ -595,8 +595,8 @@ mod tests {
             }
         };
         // What it leaves running does not hold anything up.
-        let made = follow("echo '@@ step app'; echo '@@ apk /a.apk'; echo '@@ done'; sleep 60 &");
-        assert_eq!(last().await, News::Step("app".to_owned()));
+        let made = follow("echo '@@ step App'; echo '@@ apk /a.apk'; echo '@@ done'; sleep 60 &");
+        assert_eq!(last().await, News::Step("App".to_owned()));
         assert!(matches!(last().await, News::Made { file, .. } if file == "/a.apk"));
         drop(made);
         let gone = follow("echo 'out of memory'; exit 9");
