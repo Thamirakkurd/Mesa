@@ -16,4 +16,4 @@ print("== 6. from another computer"); ask("like-other.apk"); time.sleep(2); show
 print("== 7. TerraSync"); ask("terra-test.apk"); tap("Install",exact=True,wait=8); says()
 print("== 8. open"); sh("logcat -c"); sh(f"am force-stop {M}"); sh(f"am start -n {M}/.LabActivity --es open com.example.like.mesatest"); time.sleep(4); show(6); shot("open"); says()
 print(sh("pm list packages | grep -i 'like\\|terra'"))
-sh("input keyevent 3"); time.sleep(2); sh("input swipe 540 1900 540 500 200"); time.sleep(3); show(60); shot("all",700)
+sh("input keyevent 3"); time.sleep(2); sh("input swipe 540 1400 540 200 300"); time.sleep(3); show(60); shot("all",700)
