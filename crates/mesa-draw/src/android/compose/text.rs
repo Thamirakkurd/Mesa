@@ -148,7 +148,7 @@ impl Run {
     }
 
     /// The name of a family of letters for CSS. Those of the app itself come with the page.
-    fn family_of(&mut self, family: &Val) -> Option<String> {
+    pub(crate) fn family_of(&mut self, family: &Val) -> Option<String> {
         match family.word() {
             "Serif" => return Some("serif".to_owned()),
             "Monospace" => return Some("monospace".to_owned()),

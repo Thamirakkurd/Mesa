@@ -10,6 +10,7 @@ pub mod time;
 use std::rc::Rc;
 
 use super::color::Color;
+use super::views;
 use super::run::{failure, Leave, Pause, Ran, Run};
 use super::scope::Scope;
 use super::value::{Args, From, Val};
@@ -97,7 +98,31 @@ impl Run {
             };
             Val::thing(kind, vec![(a, Val::Float(x)), (b, Val::Float(y))])
         };
+        if name.ends_with(char::is_uppercase) {
+            if let Some(n) = views::constant(path, name) {
+                return Val::Int(n);
+            }
+        }
         match (last, name) {
+            ("Color", _) if name.ends_with(char::is_uppercase) && Color::known(name).is_some() => {
+                return Val::Int(Color::known(name).map_or(0, Color::argb));
+            }
+            ("displayMetrics", _) => {
+                let (w, h) = self.ui.screen;
+                match name {
+                    "density" | "scaledDensity" => return Val::Float(number::DENSITY),
+                    "densityDpi" => return Val::Int(480),
+                    "widthPixels" => return Val::Int((w * number::DENSITY) as i64),
+                    "heightPixels" => return Val::Int((h * number::DENSITY) as i64),
+                    _ => {}
+                }
+            }
+            ("configuration", "uiMode") => return Val::Int(if self.dark { 0x21 } else { 0x11 }),
+            ("Build", "MANUFACTURER" | "BRAND") => return Val::text("Android"),
+            ("Build", "MODEL" | "DEVICE" | "PRODUCT") => return Val::text("Phone"),
+            ("configuration", "orientation") => return Val::Int(1),
+            ("configuration", "fontScale") => return Val::Float(1.0),
+            ("configuration", "layoutDirection") => return Val::Int(0),
             ("Color", _) => {
                 if let Some(color) = Color::known(name) {
                     return Val::Color(color);
@@ -182,6 +207,9 @@ impl Run {
             } else {
                 self.library_call(name, args, scope)
             };
+        }
+        if let Some(value) = self.view_lib_method(path, name, &args)? {
+            return Ok(value);
         }
         let last = path.rsplit('.').next().unwrap_or("");
         let first = args.first();
@@ -306,6 +334,16 @@ impl Run {
             (_, "provides") => Val::thing("Provided", vec![("key", Val::Lib(last.into())), ("value", first)]),
             (_, "getDefault") => Val::Lib(last.into()),
             (_, "getSystemService") => return Ok(system_service(&args)),
+            // Here the app may do everything that it asks for.
+            (_, "checkSelfPermission" | "checkPermission") => Val::Int(0),
+            (_, "isProviderEnabled" | "isLocationEnabled") => Val::Bool(true),
+            (_, "shouldShowRequestPermissionRationale") => Val::Bool(false),
+            ("Looper", _) => Val::Lib("Looper".into()),
+            ("ValueAnimator", "areAnimatorsEnabled") => Val::Bool(true),
+            ("ConcurrentHashMap" | "Collections", "newKeySet" | "newSetFromMap" | "synchronizedSet") => {
+                Val::set(first.items().unwrap_or_default())
+            }
+            ("Collections", "synchronizedList" | "synchronizedMap" | "unmodifiableList") => first,
             ("RESUMED", "isAtLeast") => Val::Bool(true),
             (
                 _,
@@ -348,6 +386,23 @@ impl Run {
         name: &str,
         scope: &Rc<Scope>,
     ) -> Result<Option<Val>, Leave> {
+        if let (Val::Reference(reference), "isInitialized") = (on, name) {
+            // `lateinit var view: View` has nothing yet, or something.
+            let held = match &reference.0 {
+                Some(of) => self.own_member(of, &reference.1, scope)?,
+                None => None,
+            };
+            let is_there = held.is_some_and(|held| match held {
+                Val::Text(text) => !text.is_empty(),
+                held => !held.is_nothing(),
+            });
+            return Ok(Some(Val::Bool(is_there)));
+        }
+        if let Val::Thing(_) | Val::Object(_) = on {
+            if let Some(value) = self.outside_member(on, name)? {
+                return Ok(Some(value));
+            }
+        }
         Ok(match on {
             Val::State(_) if name == "value" || name.ends_with("Value") => {
                 return self.value_of(on).map(Some)
@@ -418,6 +473,38 @@ impl Run {
         args: &Args,
         scope: &Rc<Scope>,
     ) -> Result<Option<Val>, Leave> {
+        if let (Val::Thing(thing), true) = (on, on.is_thing("Atomic")) {
+            let before = on.part("value").unwrap_or(Val::Null);
+            let sum = |n: i64| Val::Int(before.int().unwrap_or(0) + n);
+            let by = args.first().int().unwrap_or(0);
+            let (after, gives) = match name {
+                "get" => return Ok(Some(before)),
+                "set" | "lazySet" => (args.first(), Val::Unit),
+                "getAndSet" => (args.first(), before.clone()),
+                "incrementAndGet" => (sum(1), sum(1)),
+                "decrementAndGet" => (sum(-1), sum(-1)),
+                "getAndIncrement" => (sum(1), before.clone()),
+                "getAndDecrement" => (sum(-1), before.clone()),
+                "addAndGet" => (sum(by), sum(by)),
+                "getAndAdd" => (sum(by), before.clone()),
+                "compareAndSet" => {
+                    let is_so = before.same(&args.first());
+                    (if is_so { args.at(1) } else { before.clone() }, Val::Bool(is_so))
+                }
+                "updateAndGet" => {
+                    let after = self.call(&args.first(), Args::of(vec![before.clone()]))?;
+                    (after.clone(), after)
+                }
+                _ => return Ok(None),
+            };
+            super::run::set_part(thing, "value", after);
+            return Ok(Some(gives));
+        }
+        if let Val::Thing(_) | Val::Object(_) = on {
+            if let Some(value) = self.outside_method(on, name, args, scope)? {
+                return Ok(Some(value));
+            }
+        }
         let known = match on {
             Val::Text(text) => {
                 let text = text.clone();
@@ -680,6 +767,11 @@ impl Run {
         if let Some(value) = number::call(name, &args) {
             return Ok(value);
         }
+        if name.starts_with(char::is_uppercase) {
+            if let Some(value) = self.view_call(name, &args)? {
+                return Ok(value);
+            }
+        }
         if let Some(value) = self.plain_call(name, &args)? {
             return Ok(value);
         }
@@ -745,8 +837,24 @@ impl Run {
             ("ArrayList" | "LinkedList" | "ArrayDeque" | "CopyOnWriteArrayList", 0 | 1) => {
                 Val::list(first.items().unwrap_or_default())
             }
-            ("HashSet" | "LinkedHashSet", 0 | 1) => Val::set(first.items().unwrap_or_default()),
-            ("HashMap" | "LinkedHashMap" | "ConcurrentHashMap" | "TreeMap", _) => {
+            ("CopyOnWriteArraySet" | "HashSet" | "LinkedHashSet" | "TreeSet", 0 | 1) => {
+                Val::set(first.items().unwrap_or_default())
+            }
+            ("arrayOfNulls", 1) => {
+                let count = usize::try_from(first.int().unwrap_or(0)).unwrap_or(0).min(10_000);
+                Val::list(vec![Val::Null; count])
+            }
+            ("AtomicInteger" | "AtomicLong" | "AtomicBoolean" | "AtomicReference", _) => {
+                let first = match (name, &first) {
+                    ("AtomicInteger" | "AtomicLong", Val::Null) => Val::Int(0),
+                    ("AtomicBoolean", Val::Null) => Val::Bool(false),
+                    _ => first,
+                };
+                Val::thing("Atomic", vec![("value", first)])
+            }
+            ("JSONObject", 0 | 1) => Val::map(Vec::new()),
+            ("JSONArray", 0 | 1) => Val::list(first.items().filter(|_| !matches!(first, Val::Text(_))).unwrap_or_default()),
+            ("HashMap" | "LinkedHashMap" | "ConcurrentHashMap" | "TreeMap" | "WeakHashMap", _) => {
                 let all = first.items().unwrap_or_default();
                 let part = |value: &Val, name: &str| value.part(name).unwrap_or(Val::Null);
                 let pairs = all.iter().map(|one| (part(one, "key"), part(one, "value")));
@@ -858,6 +966,10 @@ impl Run {
 
 /// Of all that the phone could do, the drawing only says that there is a network.
 fn system_service(args: &Args) -> Val {
+    let of_location = |one: &Val| matches!(one, Val::Lib(path) if path.to_lowercase().contains("location"));
+    if args.values().iter().any(of_location) {
+        return Val::Lib("LocationManager".into());
+    }
     let mut asked = args.types.iter().map(|ty| ty.name.to_string()).collect::<String>();
     for value in args.values() {
         match value {

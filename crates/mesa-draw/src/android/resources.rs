@@ -19,9 +19,16 @@ pub struct Resources {
     plurals: HashMap<String, Vec<(String, String)>>,
     /// Files by kind and name.
     files: HashMap<(String, String), PathBuf>,
+    /// The styles: what they build on, and what they say.
+    styles: HashMap<String, (Option<String>, Vec<(String, String)>)>,
+    dark_styles: HashMap<String, (Option<String>, Vec<(String, String)>)>,
+    /// Files that were read already.
+    tags: RefCell<HashMap<(String, String), Option<Rc<Tag>>>>,
     /// What was made from files already.
     made: RefCell<HashMap<String, Option<Rc<Drawing>>>>,
     pub version: String,
+    /// The name of the theme of the app.
+    pub theme: Option<String>,
 }
 
 /// A picture of the app.
@@ -32,8 +39,13 @@ pub enum Drawing {
     Picture(String),
 }
 
+/// `Theme.App` for `@style/Theme.App`, `colorPrimary` for `android:colorPrimary`.
+fn bare(name: &str) -> &str {
+    name.rsplit(['/', ':']).next().unwrap_or(name)
+}
+
 /// The words of a text in a resource file: escapes are resolved, quotes and extra spaces gone.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let text = text.trim();
     let quoted = text.len() > 1 && text.starts_with('"') && text.ends_with('"');
     let text = if quoted {
@@ -134,6 +146,24 @@ impl Resources {
                     let all = tag.children.iter().map(one);
                     self.plurals.entry(name).or_insert_with(|| all.collect());
                 }
+                "style" => {
+                    // `Theme.App.Dark` builds on `Theme.App`, also without saying so.
+                    let above = match tag.get("parent") {
+                        Some(above) => Some(bare(above).to_owned()),
+                        None => name.rsplit_once('.').map(|(above, _)| above.to_owned()),
+                    };
+                    let one = |one: &Tag| {
+                        let name = one.get("name").unwrap_or("");
+                        (bare(name).to_owned(), plain(&one.words()))
+                    };
+                    let all = tag.children.iter().map(one).collect();
+                    let styles = if is_dark {
+                        &mut self.dark_styles
+                    } else {
+                        &mut self.styles
+                    };
+                    styles.entry(name).or_insert((above, all));
+                }
                 kind => {
                     let kind = tag.get("type").unwrap_or(kind).to_owned();
                     let values = if is_dark {
@@ -203,6 +233,55 @@ impl Resources {
             None if value == "@android:color/transparent" => Color::known("Transparent"),
             None => Color::from_hex(value),
         }
+    }
+
+    /// Everything that a style says, also what it has from those it builds on. What stands
+    /// first counts.
+    pub fn style(&self, name: &str, dark: bool) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = Vec::new();
+        let mut name = Some(bare(name).to_owned());
+        for _ in 0..12 {
+            let Some(now) = name else { break };
+            let night = dark.then(|| self.dark_styles.get(&now)).flatten();
+            let Some((above, own)) = night.or_else(|| self.styles.get(&now)) else {
+                break;
+            };
+            for (part, value) in own {
+                if !all.iter().any(|(known, _)| known == part) {
+                    all.push((part.clone(), value.clone()));
+                }
+            }
+            name = above.clone();
+        }
+        all
+    }
+
+    /// Whether a style builds on one with this word in its name.
+    pub fn builds_on(&self, name: &str, word: &str) -> bool {
+        let mut name = Some(bare(name).to_owned());
+        for _ in 0..12 {
+            let Some(now) = name else { break };
+            if now.contains(word) {
+                return true;
+            }
+            name = self.styles.get(&now).and_then(|(above, _)| above.clone());
+        }
+        false
+    }
+
+    /// The outermost tag of a file: a layout, a menu, a drawing.
+    pub fn tag(&self, kind: &str, name: &str) -> Option<Rc<Tag>> {
+        let key = (kind.to_owned(), name.to_owned());
+        if let Some(known) = self.tags.borrow().get(&key) {
+            return known.clone();
+        }
+        let file = self.files.get(&key).or_else(|| {
+            (kind == "drawable").then(|| self.file("mipmap", name)).flatten()
+        });
+        let file = file.filter(|file| file.extension().is_some_and(|ending| ending == "xml"));
+        let made = file.and_then(|file| xml::read(&fs::read_to_string(file).ok()?)).map(Rc::new);
+        self.tags.borrow_mut().insert(key, made.clone());
+        made
     }
 
     pub fn file(&self, kind: &str, name: &str) -> Option<&PathBuf> {
@@ -369,7 +448,7 @@ fn vector_part(
                 own.or(inner)
             };
             let fill = paint("fillColor").map(|own| tint.map_or(own, |tint| tint.alpha(own.a)));
-            let fill = fill.map(|c| c.alpha(c.a * number("fillAlpha", 1.0)));
+            let fill = fill.map(|c| c.alpha(c.a * number("fillAlpha", 1.0))).filter(|c| c.a > 0.0);
             let _ = write!(
                 all,
                 "<path d=\"{}\" fill=\"{}\"",

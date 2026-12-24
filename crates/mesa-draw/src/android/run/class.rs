@@ -6,6 +6,7 @@ use super::call::{best, returned};
 use super::{set_part, Leave, Ran, Run, DEPTH};
 use crate::android::scope::Scope;
 use crate::android::value::{Args, Object, Val};
+use crate::android::views;
 use crate::kotlin::ast::{Class, Function, Member, Name, Sort, Variable};
 
 impl Run {
@@ -144,6 +145,12 @@ impl Run {
                 }
                 Some(_) => {}
                 None => {
+                    if let Some(first) = above.args.first().filter(|_| above.ty.name.ends_with("Holder")) {
+                        let row = self.eval(&first.value, &scope)?;
+                        object.add(&"itemView".into(), row, false);
+                    } else if let Some((name, part)) = self.outside_part(&above.ty.name, &Args::default()) {
+                        object.add(&name.into(), part, false);
+                    }
                     if let (Some(first), true) = (above.args.first(), is_error(&above.ty.name)) {
                         let message = self.eval(&first.value, &scope)?;
                         object.add(&"message".into(), message, false);
@@ -273,7 +280,7 @@ impl Run {
     // ---- what belongs to a value ----
 
     /// `on.name`, if the app or a library says what that is.
-    pub(super) fn own_member(
+    pub(crate) fn own_member(
         &mut self,
         on: &Val,
         name: &str,
@@ -662,7 +669,10 @@ impl Run {
                     }
                     at = self.program.around(&class).cloned();
                 }
-                Ok(false)
+                // A class that builds on a view.
+                Ok(object.field("a view").is_some()
+                    && views::Views::takes(on, name)
+                    && self.outside_set(on, name, &value)?)
             }
             Val::Class(class) => {
                 if let Some(companion) = &class.companion {
@@ -676,7 +686,9 @@ impl Run {
                 Ok(true)
             }
             Val::Thing(thing) => {
-                set_part(thing, name, value);
+                if !self.outside_set(on, name, &value)? {
+                    set_part(thing, name, value);
+                }
                 Ok(true)
             }
             _ => Ok(false),

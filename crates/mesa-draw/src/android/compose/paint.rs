@@ -223,7 +223,7 @@ pub fn scale_of(value: &Val) -> &'static str {
 
 impl Run {
     /// What a painter, an icon, or the address of a picture shows.
-    pub(super) fn picture(&mut self, from: &Val, fit: &'static str, tint: Option<Color>) -> Kind {
+    pub(crate) fn picture(&mut self, from: &Val, fit: &'static str, tint: Option<Color>) -> Kind {
         let color = tint.filter(|tint| !tint.none).map(Color::css);
         match from {
             Val::Lib(path) if path.starts_with("Icons") || path.contains(".Icons.") => {
@@ -648,7 +648,7 @@ fn dashes(effect: &Val) -> String {
 }
 
 /// A part of an ellipse, from an angle on, clockwise from the right.
-fn arc(at: (f64, f64), r: (f64, f64), from: f64, sweep: f64, whole: bool) -> String {
+pub fn arc(at: (f64, f64), r: (f64, f64), from: f64, sweep: f64, whole: bool) -> String {
     let point = |angle: f64| {
         let turn = angle.to_radians();
         (at.0 + r.0 * turn.cos(), at.1 + r.1 * turn.sin())

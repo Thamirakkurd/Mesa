@@ -14,6 +14,7 @@ use super::program::Program;
 use super::resources::Resources;
 use super::scope::Scope;
 use super::value::{Args, Closure, Field, From, Val};
+use super::views::Views;
 use crate::kotlin::ast::{Class, Expr, For, Kind, Name, Names, Piece, Step, Test, Type, When};
 
 pub use self::class::is_error;
@@ -65,6 +66,8 @@ pub struct Run {
     pub resources: Rc<Resources>,
     /// What is on the screen, and what it remembers.
     pub ui: Compose,
+    /// What is only there if the app is made of views.
+    pub views: Views,
     /// The values of variables outside of classes.
     variables: HashMap<(u32, Name), Field>,
     /// What there is one of: objects, companions, the values of an enum.
@@ -103,6 +106,7 @@ impl Run {
             program,
             resources,
             ui: Compose::default(),
+            views: Views::default(),
             variables: HashMap::new(),
             singles: HashMap::new(),
             entries: HashMap::new(),
@@ -926,7 +930,7 @@ impl Run {
         while let Some(here) = at {
             if let Some((_, this)) = &here.this {
                 // A thing of a library takes only parts that it has.
-                let takes = !matches!(this, Val::Thing(_)) || this.part(name).is_some();
+                let takes = Self::outside_takes(this, name);
                 if takes && self.set_member(this, name, value.clone(), scope)? {
                     return Ok(());
                 }

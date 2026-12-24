@@ -198,6 +198,9 @@ impl Run {
                 }
             }
             Val::Object(_) => self.method(what, "invoke", args, &Scope::new(0, None)),
+            Val::Thing(thing) if &*thing.kind == "Touch" => {
+                self.touched(what, &args).map(|()| Val::Unit)
+            }
             Val::Thing(thing) if &*thing.kind == "EntryProviderScope" => {
                 self.entry_of(what, args.first())
             }

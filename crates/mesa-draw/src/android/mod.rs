@@ -9,6 +9,7 @@ mod resources;
 mod run;
 mod scope;
 mod value;
+mod views;
 mod xml;
 
 use std::fmt::Write;
@@ -19,7 +20,7 @@ use std::rc::Rc;
 use self::program::Program;
 use self::resources::Resources;
 use self::run::Run;
-use self::value::{Args, Val};
+use self::value::Val;
 use crate::kotlin;
 use crate::look;
 use crate::seen::Unclear;
@@ -103,6 +104,7 @@ impl Phone {
         let folders: Vec<PathBuf> = folders.filter(|path| path.is_dir()).collect();
         let mut resources = Resources::read(&folders);
         resources.version = version_of(&modules).unwrap_or_else(|| "1.0".to_owned());
+        resources.theme = theme_of(&modules);
         let mut program = Program::default();
         for (name, path) in files {
             let Ok(text) = fs::read_to_string(path) else {
@@ -190,6 +192,20 @@ impl Phone {
     }
 }
 
+/// The theme that the manifest names, that of the first screen before that of all.
+fn theme_of(modules: &[PathBuf]) -> Option<String> {
+    let text = fs::read_to_string(modules.first()?.join("src/main/AndroidManifest.xml")).ok()?;
+    let root = xml::read(&text)?;
+    let app = root.children.iter().find(|tag| &*tag.name == "application")?;
+    let is_first = |tag: &&xml::Tag| {
+        &*tag.name == "activity" && tag.children.iter().flat_map(|filter| &filter.children).any(|one| {
+            one.get("name").is_some_and(|name| name.ends_with(".LAUNCHER"))
+        })
+    };
+    let screen = app.children.iter().find(is_first).and_then(|tag| tag.get("theme"));
+    screen.or(app.get("theme")).map(str::to_owned)
+}
+
 /// `versionName = "1.2"` in the build file.
 fn version_of(modules: &[PathBuf]) -> Option<String> {
     let text = ["build.gradle.kts", "build.gradle"].iter().find_map(|name| {
@@ -215,18 +231,7 @@ impl Run {
             .collect();
         screens.sort_by_key(|class| (!class.name.contains("Main"), class.name.len(), class.name.clone()));
         for class in &screens {
-            self.ui.root = None;
-            let Ok(screen) = self.make(class, Args::default(), None) else {
-                continue;
-            };
-            let scope = scope::Scope::new(class.file, None);
-            for name in ["attachBaseContext", "onCreate"] {
-                let args = Args::of(vec![Val::Null]);
-                if let Err(leave) = self.method(&screen, name, args, &scope) {
-                    self.note(&leave, &class.name);
-                }
-            }
-            if self.ui.root.is_some() {
+            if self.open_screen(class, None) {
                 return;
             }
         }

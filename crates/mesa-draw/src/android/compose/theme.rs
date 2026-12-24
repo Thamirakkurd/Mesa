@@ -183,7 +183,10 @@ impl Run {
     }
 
     /// A color of the theme by its name.
-    pub(super) fn color(&mut self, name: &str) -> Color {
+    pub(crate) fn color(&mut self, name: &str) -> Color {
+        if let Some(own) = self.views.colors.get(name) {
+            return *own;
+        }
         let old = self.is_old();
         let colors = self.theme(if old { "colors" } else { "colorScheme" });
         let found = colors.part(name).or_else(|| {

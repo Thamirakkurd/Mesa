@@ -8,6 +8,7 @@ use crate::android::color::Color;
 use crate::android::scope::Scope;
 use crate::android::library::time;
 use crate::android::value::{Args, Val};
+use crate::android::views;
 use crate::examples::{self, COUNT_ON_PHONES as COUNT};
 use crate::kotlin::ast::{Class, Expr, Kind, Member, Name, Sort, Type, Variable};
 
@@ -84,6 +85,9 @@ impl Run {
             }
             Val::Thing(thing) => {
                 let kind = &*thing.kind;
+                if views::view_of(value).is_some() {
+                    return views::is_kind(kind, name);
+                }
                 kind == name
                     || kind.rsplit('.').next() == Some(name)
                     || (is_error(kind) && matches!(name, "Exception" | "Throwable"))

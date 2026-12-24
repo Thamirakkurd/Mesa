@@ -1,12 +1,13 @@
 //! Compose: what the functions of the app put on the screen, and what they remember.
 
+pub mod bridge;
 mod effect;
 mod entries;
 mod layout;
 mod material;
 mod modify;
 mod navigate;
-mod paint;
+pub mod paint;
 mod text;
 mod theme;
 pub mod ui;
@@ -72,7 +73,7 @@ pub struct Compose {
     /// Dialogs and menus, on top of everything.
     above: Vec<Above>,
     /// Lines that the app paints now.
-    canvas: Vec<String>,
+    pub canvas: Vec<String>,
     /// Who began the work that is done now.
     pub working: Option<u64>,
     pub watchers: Vec<Watcher>,
@@ -196,6 +197,12 @@ impl Run {
         };
         self.ui.room = vec![whole];
         self.ui.out = vec![Vec::new()];
+        if self.views.is_on {
+            let (shown, above) = self.draw_views(&root);
+            self.ui.drawing = false;
+            self.forget();
+            return self.write_page(shown, above);
+        }
         let ran = self.call(&root, Args::default());
         if let Err(leave) = ran {
             self.note(&leave, "the app");
@@ -506,6 +513,9 @@ impl Run {
 
     /// Going back: `true` if the app did something.
     pub fn go_back(&mut self) -> bool {
+        if self.views.is_on {
+            return self.screen_back();
+        }
         let Some(work) = self.ui.back.last().cloned() else {
             return false;
         };

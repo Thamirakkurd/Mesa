@@ -126,6 +126,25 @@ impl Run {
                     _ => held,
                 }
             }
+            // `JSONObject`
+            ("optString", 1 | 2) => match get(&first) {
+                Some(held) => Val::text(held.shown()),
+                None if args.len() == 2 => args.at(1),
+                None => Val::text(""),
+            },
+            ("optInt" | "optLong" | "optDouble" | "optBoolean", 1 | 2) => {
+                let or = if args.len() == 2 {
+                    args.at(1)
+                } else if name == "optBoolean" {
+                    Val::Bool(false)
+                } else {
+                    Val::Int(0)
+                };
+                get(&first).unwrap_or(or)
+            }
+            ("optJSONObject" | "optJSONArray" | "opt", 1) => get(&first).unwrap_or(Val::Null),
+            ("getJSONObject" | "getJSONArray" | "getDouble", 1) => get(&first).unwrap_or(Val::Null),
+            ("has", 1) => Val::Bool(get(&first).is_some()),
             ("getOrDefault", 2) => get(&first).unwrap_or_else(|| args.at(1)),
             ("getOrElse", 2) => match get(&first) {
                 Some(value) => value,
