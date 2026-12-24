@@ -11,10 +11,11 @@ def tapped(label):
 def film(name, s): return subprocess.Popen(["adb", "shell", f"screenrecord --size 540x1200 --bit-rate 3000000 --time-limit {s} /sdcard/{name}.mp4"])
 def fetch(f, name): f.wait(); adb("pull", f"/sdcard/{name}.mp4", f"out/{name}.mp4", t=90)
 # --- a translation of marked words. The first question gets no answer for 40 seconds.
-sh("input keyevent 219"); time.sleep(9); marks("a_first"); sh("input tap 540 1230"); time.sleep(2); keep("10_marked"); print("BUTTONS", where())
+sh("input keyevent 219"); time.sleep(9); marks("a_first"); sh("input tap 540 1470"); time.sleep(2); keep("10_marked"); print("BUTTONS", where())
 f = film("translate", 25); time.sleep(1); t = time.time(); tapped("Translate"); time.sleep(2)
 for i in range(6): print(round(time.time() - t, 1), [x[0][:40] for x in where()][:12], flush=True); keep(f"11_{i}"); time.sleep(1)
 fetch(f, "translate"); keep("12_answer")
+tapped("Close"); time.sleep(1)
 # --- the game
 print(adb("install", "-r", "-g", glob.glob("games/*.apk")[0], t=300)[-40:]); G = "com.shatteredpixel.shatteredpixeldungeon"
 sh(f"monkey -p {G} -c android.intent.category.LAUNCHER 1"); time.sleep(25); keep("20_game")
