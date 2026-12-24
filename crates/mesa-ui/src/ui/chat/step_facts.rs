@@ -619,7 +619,7 @@ fn size_in(result: &str) -> String {
 mod tests {
     use mesa_proto::ToolCallDelta;
 
-    use super::{Body, Kind, Progress, Step};
+    use super::{main_command, Body, Kind, Progress, Step};
 
     fn step(name: &str, arguments: &str, result: &str) -> Step {
         Step::of(&ToolCallDelta {
