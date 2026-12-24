@@ -383,7 +383,7 @@ pub fn version_script(bin: &str) -> String {
 mod tests {
     use super::{
         agy_mode_flag, install_script, login_script, login_url_prefixes, npm_package,
-        update_script, version_script, InstallKind, SENTINEL,
+        update_script, version_script, InstallKind, CODEX_ONLY_NEWEST, SENTINEL,
     };
     use mesa_proto::HarnessId;
 
