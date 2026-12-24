@@ -34,6 +34,7 @@ mod mcp_ops;
 mod models_ops;
 mod notify_ops;
 mod orchestrator;
+mod own_tasks_ops;
 mod permission_ops;
 mod picture_ops;
 mod pilot_ops;
@@ -248,6 +249,8 @@ pub struct Session {
     draft_number: u32,
     /// The app of a project as a real app beside the user's own.
     test_app: build_ops::TestAppState,
+    /// The triggers and tasks that models have made.
+    own_tasks: own_tasks_ops::OwnTasksState,
     /// Assistant (Skydive) settings, status and the running task's cancel handle.
     assistant: assistant_ops::AssistantActor,
     /// Bounded producer half for Assistant worker events.
@@ -704,6 +707,15 @@ pub(crate) enum AuxEvent {
     Draft(u32, mesa_proto::DraftView),
     /// The build with this number tells something.
     TestApp(u32, crate::build::News),
+    /// Something of the triggers and tasks may begin.
+    OwnTasksGoOn,
+    /// This task is over, and the model that started it goes on.
+    OwnTaskWakes(String),
+    /// What a check has printed.
+    OwnCheck {
+        id: String,
+        printed: String,
+    },
 }
 
 /// What a question tells a model about the project, collected before it is asked.
@@ -979,6 +991,7 @@ impl Session {
             draft: None,
             draft_number: 0,
             test_app: build_ops::TestAppState::default(),
+            own_tasks: own_tasks_ops::OwnTasksState::default(),
             assistant: assistant_ops::AssistantActor::default(),
             assistant_worker_tx,
             assistant_worker_rx: Some(assistant_worker_rx),
@@ -1071,6 +1084,9 @@ impl Session {
             .assistant_worker_rx
             .take()
             .expect("assistant worker receiver is taken exactly once");
+        // Without its sender this one is silent.
+        let asks = self.shared.take_desk_asks();
+        let mut desk_asks = asks.unwrap_or_else(|| crate::own_tasks::DeskPort::new().1);
         let mut assistant_audio_rx = self.assistant_audio_rx.take();
         let assistant_frame_slot = self.assistant_frame_slot.take();
 
@@ -1155,6 +1171,7 @@ impl Session {
                 Some(ev) = gen_rx.recv() => self.on_gen_event(ev).await,
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
+                Some(ask) = desk_asks.recv() => self.on_desk_ask(ask).await,
                 Some(ev) = assistant_worker_rx.recv() => self.on_assistant_worker_event(ev).await,
                 Some(sound) = async {
                     match assistant_audio_rx.as_mut() {
@@ -1200,7 +1217,10 @@ impl Session {
                     self.stats_at = Instant::now();
                     self.on_stats_tick(elapsed).await;
                 }
-                _ = proc_tick.tick() => self.on_proc_tick().await,
+                _ = proc_tick.tick() => {
+                    self.on_proc_tick().await;
+                    self.on_own_tasks_tick().await;
+                }
                 _ = reap_tick.tick() => self.on_reap_tick().await,
                 _ = ci_tick.tick() => self.on_ci_tick(),
                 // Disabled while the ring cannot hold a whole chunk: the reader

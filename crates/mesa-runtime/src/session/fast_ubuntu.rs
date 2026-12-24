@@ -159,9 +159,16 @@ async fn start_in_project(layer: &ShellLauncher) -> Result<(), String> {
     std::fs::create_dir_all(projects.join("mesa-try")).map_err(|err| err.to_string())?;
     let place = "/workspace/mesa-try";
     let script = "echo MESA_TRY_OK";
-    let (said, wrong) = guest_output_in(layer, script, TRY_TIMEOUT, Some(projects), place)
-        .await
-        .ok_or("A project didn't answer")?;
+    let (said, wrong) = guest_output_in(
+        layer,
+        script,
+        TRY_TIMEOUT,
+        Some(projects),
+        place,
+        Vec::new(),
+    )
+    .await
+    .ok_or("A project didn't answer")?;
     if String::from_utf8_lossy(&said).contains("MESA_TRY_OK") {
         return Ok(());
     }

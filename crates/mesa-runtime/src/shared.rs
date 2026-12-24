@@ -6,9 +6,11 @@ use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mesa_proto::{encode_daemon_frame, DaemonBody, ProtoError};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 
 use crate::host::{HostStatus, OsExitReason};
+use crate::own_tasks::{DeskAsk, DeskPort};
 use crate::shell::ShellLauncher;
 use crate::stats::Stats;
 use crate::transport::Transport;
@@ -42,6 +44,9 @@ pub struct Shared {
     pilot: Arc<crate::pilot::PilotService>,
     /// Loopback port of the daemon's MCP bridge; 0 until it is bound.
     pilot_port: AtomicU16,
+    /// The way to the triggers and tasks of models, and what comes out at its end.
+    desk: DeskPort,
+    desk_asks: Mutex<Option<UnboundedReceiver<DeskAsk>>>,
     /// Managed local `llama-server` child (guest PRoot, loopback only).
     local_llm: Arc<crate::local_llm::LocalLlmService>,
     /// Managed local `whisper-server` child (guest PRoot, loopback only).
@@ -77,6 +82,7 @@ impl Shared {
         app_id: String,
         pilot: Arc<crate::pilot::PilotService>,
     ) -> Self {
+        let (desk, desk_asks) = DeskPort::new();
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
@@ -92,6 +98,8 @@ impl Shared {
             app_id: Mutex::new(app_id),
             pilot,
             pilot_port: AtomicU16::new(0),
+            desk,
+            desk_asks: Mutex::new(Some(desk_asks)),
             local_llm: Arc::new(crate::local_llm::LocalLlmService::new()),
             whisper_server: Arc::new(crate::voice_server::WhisperServerService::new()),
             assistant_run_id: AtomicU64::new(0),
@@ -293,6 +301,16 @@ impl Shared {
     /// Shared first-party Shizuku bridge service.
     pub fn pilot(&self) -> Arc<crate::pilot::PilotService> {
         Arc::clone(&self.pilot)
+    }
+
+    pub fn desk(&self) -> &DeskPort {
+        &self.desk
+    }
+
+    /// The session takes this once.
+    pub fn take_desk_asks(&self) -> Option<UnboundedReceiver<DeskAsk>> {
+        let asks = self.desk_asks.lock();
+        asks.unwrap_or_else(PoisonError::into_inner).take()
     }
 
     /// Loopback port of the in-daemon MCP bridge (0 when unavailable).

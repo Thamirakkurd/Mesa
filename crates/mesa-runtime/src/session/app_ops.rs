@@ -118,6 +118,7 @@ impl Session {
         .await;
         self.emit_tts_download().await;
         self.emit_fast_ubuntu().await;
+        self.emit_own_tasks().await;
         let tts_list_json =
             serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
         self.emit_setting_patch("tts_installed_voices", tts_list_json)
@@ -444,6 +445,7 @@ impl Session {
             | ClientBody::LoadDraftCode
             | ClientBody::BackDraft) => self.on_draft_command(command).await,
             ClientBody::TestApp(op) => self.on_test_app(op).await,
+            ClientBody::OwnTasks(op) => self.on_own_tasks_command(op).await,
             other => self.on_conversation_command(other).await,
         }
     }
@@ -597,6 +599,7 @@ impl Session {
             ClientBody::DeleteSession { session_id } => {
                 // Cancel the stream first; the writer cascades the rows.
                 self.drop_session_generations(&session_id);
+                self.forget_own_tasks_of(&session_id).await;
                 self.sync_pilot_status().await;
                 self.clear_permissions_for_session(&session_id).await;
                 self.clear_session_permissions(&session_id);

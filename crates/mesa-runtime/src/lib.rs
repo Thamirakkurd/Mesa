@@ -28,6 +28,7 @@ pub mod harness;
 pub mod host;
 pub mod local_llm;
 pub mod mcp;
+pub mod own_tasks;
 pub mod pilot;
 pub mod procmon;
 pub mod project_import;

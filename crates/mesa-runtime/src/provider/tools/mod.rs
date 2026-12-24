@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use super::video_tool;
 use crate::files::tree::{safe_join, MAX_LISTING_ENTRIES};
 use crate::git::read_guest_output;
+use crate::own_tasks::{self, DeskLink};
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
 use crate::util::args::{optional_str, required_str};
 use crate::util::shell::shell_quote;
@@ -110,6 +111,10 @@ pub struct ToolSet {
     pub pilot_owner: Option<crate::pilot::PilotOwner>,
     /// The state of the project before this turn. Tools that can change files wait for it.
     pub before: Option<crate::git::BeforeTurn>,
+    /// Lets the model wake up again and start tasks.
+    pub desk: Option<DeskLink>,
+    /// The chat has no project, so there is nothing for the other tools.
+    pub only_desk: bool,
 }
 
 impl ToolSet {
@@ -123,6 +128,17 @@ impl ToolSet {
             gen_tag: None,
             pilot_owner: None,
             before: None,
+            desk: None,
+            only_desk: false,
+        }
+    }
+
+    /// For a chat without a project.
+    pub fn desk_only(desk: DeskLink) -> Self {
+        Self {
+            desk: Some(desk),
+            only_desk: true,
+            ..Self::read_only()
         }
     }
 
@@ -136,6 +152,8 @@ impl ToolSet {
             gen_tag: None,
             pilot_owner: None,
             before: None,
+            desk: None,
+            only_desk: false,
         }
     }
 }
@@ -243,7 +261,7 @@ pub const MUTATING_TOOLS: [&str; 3] = ["write_file", "edit_file", "run_command"]
 /// Whether a call of `name` can change something, going by its name. MCP tools and those of
 /// a CLI may do anything.
 pub fn is_acting(name: &str) -> bool {
-    !READ_ONLY_TOOLS.contains(&name)
+    !READ_ONLY_TOOLS.contains(&name) && !own_tasks::is_tool(name)
 }
 
 /// Whether `name` is a mutating builtin refused in read-only mode.

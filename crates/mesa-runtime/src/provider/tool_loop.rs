@@ -27,6 +27,7 @@ use super::tools::{
     execute_builtin, is_acting, is_builtin_tool, is_mutating_pilot_tool, run_command_async,
     ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
 };
+use crate::own_tasks::is_tool;
 use crate::pilot::mcp::PilotServer;
 use crate::pilot::{PilotOwner, PilotService};
 
@@ -395,6 +396,17 @@ async fn execute_one(
             return run_command_async(call, set, workspace, token).await;
         }
         return execute_builtin_blocking(call, set, workspace).await;
+    }
+    if let Some(desk) = set.desk.as_ref().filter(|_| is_tool(&call.name)) {
+        let answer = desk.call(&call.name, &call.arguments).await;
+        let is_error = answer.is_err();
+        return ToolResultData {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: answer.unwrap_or_else(|problem| problem),
+            is_error,
+            images: Vec::new(),
+        };
     }
     // Read-only turns never execute a state-changing Pilot tool, even if the
     // model names one that was filtered out of its schema.

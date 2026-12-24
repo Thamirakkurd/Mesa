@@ -130,7 +130,10 @@ impl MesaDaemon {
         // Bind the loopback MCP bridge before the actor starts so an early
         // `agy`/`claude` MCP handshake cannot race the daemon boot.
         let pilot_port = runtime
-            .block_on(crate::pilot::bridge::start_pilot_bridge(shared.pilot()))
+            .block_on(crate::pilot::bridge::start_pilot_bridge(
+                shared.pilot(),
+                shared.desk().clone(),
+            ))
             .unwrap_or_else(|err| {
                 log::error!("mesa-pilot bridge did not start: {err}");
                 0

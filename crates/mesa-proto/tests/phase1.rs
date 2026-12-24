@@ -1594,6 +1594,31 @@ fn draft_ui_frames_round_trip() {
         }),
         unclear: vec!["src/menu.rs:7 expected ;".to_owned()],
     })));
+    roundtrip_client(ClientBody::OwnTasks(OwnTasksOp::RunNow {
+        id: "trg_1".to_owned(),
+    }));
+    let trigger = OwnTask {
+        id: "trg_1".to_owned(),
+        name: "Look".to_owned(),
+        what: "Look at the checks".to_owned(),
+        session_id: "ses_1".to_owned(),
+        message_id: "msg_1".to_owned(),
+        kind: OwnTaskKind::Trigger(Trigger {
+            next_ms: 5,
+            every_min: 2,
+            ends_ms: 9,
+            check: "true".to_owned(),
+            until: "when GitHub is done".to_owned(),
+        }),
+        state: OwnTaskState::Failed("no".to_owned()),
+    };
+    roundtrip_daemon(DaemonBody::OwnTasks(OwnTasks {
+        rows: vec![trigger, OwnTask::default()],
+        ..OwnTasks::default()
+    }));
+    let woken = format!("{WOKE_UP}Look]\nLook at it\nagain");
+    assert_eq!(own_words(&woken), Some(("Look", "Look at it\nagain")));
+    assert_eq!(own_words("[Woke up"), None);
     roundtrip_client(ClientBody::TestApp(TestAppOp::RemoveTools));
     let step = BuildStep {
         name: "App".to_owned(),

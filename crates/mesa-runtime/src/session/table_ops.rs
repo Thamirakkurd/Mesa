@@ -365,7 +365,7 @@ impl Session {
         let mut tool_set = None;
         let mut tool_workspace = None;
         if read_only_ctx {
-            if let Some(workspace) = self.workspace_turn_context().await {
+            if let Some(workspace) = self.workspace_turn_context(session_id).await {
                 turns.push(ChatTurn::new(MessageRole::System, workspace.block));
                 // Read-only workspace context also offers the read-only
                 // tools (never write/run), so a seat can inspect the repo.

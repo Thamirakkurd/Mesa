@@ -28,16 +28,21 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{mcp::PilotServer, PilotService};
+use crate::own_tasks::mcp::{ARGUMENT, CHAT_ENV};
+use crate::own_tasks::{DeskPort, Place};
 
 /// JSON key of the mandatory bridge authentication line.
 const BRIDGE_AUTH_KEY: &str = "mesa_bridge_auth";
 /// JSON key of the launch acknowledgement, carried by the same first line.
 const LAUNCH_ACK_KEY: &str = "mesa_launch_ack";
+/// JSON key of the chat whose model wants its triggers and tasks, instead of the pilot.
+const TASKS_KEY: &str = "mesa_tasks_of";
 
 /// Largest single JSON-RPC line accepted from a guest.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Idle timeout for one bridge connection.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+const TASKS_IDLE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Length in bytes of a minted bridge token (32 random bytes, hex encoded).
 const BRIDGE_TOKEN_BYTES: usize = 32;
@@ -90,6 +95,8 @@ enum BridgeAuth {
     Authenticated,
     /// Bridge token plus a launch acknowledgement nonce.
     AuthenticatedWithLaunch(String),
+    /// Bridge token, for the triggers and tasks of this chat.
+    Tasks(String),
 }
 
 /// True when `line` starts with an HTTP verb followed by a space or the end.
@@ -116,6 +123,9 @@ fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
     if !constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
         return None;
     }
+    if let Some(chat) = object.get(TASKS_KEY) {
+        return Some(BridgeAuth::Tasks(chat.as_str()?.to_owned()));
+    }
     match object.get(LAUNCH_ACK_KEY) {
         None => Some(BridgeAuth::Authenticated),
         Some(ack) => ack
@@ -125,7 +135,7 @@ fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
 }
 
 /// Bind a loopback listener on a random port and serve MCP on it.
-pub async fn start_pilot_bridge(pilot: Arc<PilotService>) -> Result<u16, String> {
+pub async fn start_pilot_bridge(pilot: Arc<PilotService>, desk: DeskPort) -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|err| format!("cannot bind the mesa-pilot bridge: {err}"))?;
@@ -146,9 +156,9 @@ pub async fn start_pilot_bridge(pilot: Arc<PilotService>) -> Result<u16, String>
                     // so an old connection can never resume on a new run.
                     let server = Arc::new(base.clone().with_bridge_lease(pilot.bridge_lease()));
                     let service = Arc::clone(&pilot);
-                    let expected = token.clone();
+                    let (expected, desk) = (token.clone(), desk.clone());
                     tokio::spawn(async move {
-                        serve_connection(stream, server, service, expected).await;
+                        serve_connection(stream, server, service, desk, expected).await;
                     });
                 }
                 Err(err) => {
@@ -169,6 +179,7 @@ async fn serve_connection(
     stream: TcpStream,
     server: Arc<PilotServer>,
     pilot: Arc<PilotService>,
+    desk: DeskPort,
     expected: String,
 ) {
     let (read_half, mut write_half) = stream.into_split();
@@ -195,14 +206,29 @@ async fn serve_connection(
         let _ = write_half.shutdown().await;
         return;
     };
-    if let BridgeAuth::AuthenticatedWithLaunch(nonce) = auth {
-        if !pilot.acknowledge_launch(&nonce) {
-            log::debug!("mesa-pilot bridge ignored a launch acknowledgement");
+    let mut own_tasks = None;
+    match auth {
+        BridgeAuth::AuthenticatedWithLaunch(nonce) => {
+            if !pilot.acknowledge_launch(&nonce) {
+                log::debug!("mesa-pilot bridge ignored a launch acknowledgement");
+            }
         }
+        BridgeAuth::Tasks(session_id) => {
+            own_tasks = Some(desk.link(Place {
+                session_id,
+                ..Place::default()
+            }));
+        }
+        BridgeAuth::Authenticated => {}
     }
+    // A model may think for long before it wants to wake up again.
+    let idle = match own_tasks {
+        Some(_) => TASKS_IDLE_TIMEOUT,
+        None => IDLE_TIMEOUT,
+    };
     loop {
         buffer.clear();
-        let read = tokio::time::timeout(IDLE_TIMEOUT, reader.read_until(b'\n', &mut buffer)).await;
+        let read = tokio::time::timeout(idle, reader.read_until(b'\n', &mut buffer)).await;
         match read {
             Ok(Ok(0)) => return,
             Ok(Ok(_)) => {}
@@ -217,7 +243,11 @@ async fn serve_connection(
             continue;
         }
         let line = String::from_utf8_lossy(&buffer);
-        let Some(response) = server.handle_line(line.trim()).await else {
+        let response = match &own_tasks {
+            Some(desk) => crate::own_tasks::mcp::handle_line(line.trim(), desk).await,
+            None => server.handle_line(line.trim()).await,
+        };
+        let Some(response) = response else {
             continue;
         };
         if write_half.write_all(response.as_bytes()).await.is_err() {
@@ -247,7 +277,10 @@ pub fn guest_bridge_script(port: u16, token: &str) -> String {
          echo \"mesa-pilot bridge unavailable on 127.0.0.1:$PORT\" >&2; exit 1; }}\n\
          # The bridge requires this token as its first line; the CLI that\n\
          # started this script may also pass its launch token down.\n\
-         if [ -n \"${{MESA_PILOT_LAUNCH:-}}\" ]; then\n\
+         if [ \"${{1:-}}\" = {ARGUMENT} ]; then\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{TASKS_KEY}\":\"%s\"}}\\n' \
+         \"$MESA_BRIDGE_TOKEN\" \"${{{CHAT_ENV}//[^A-Za-z0-9_-]/}}\" >&3\n\
+         elif [ -n \"${{MESA_PILOT_LAUNCH:-}}\" ]; then\n\
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{LAUNCH_ACK_KEY}\":\"%s\"}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" \"$MESA_PILOT_LAUNCH\" >&3\n\
          else\n\
