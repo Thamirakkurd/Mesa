@@ -84,6 +84,12 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
     let mut looked = began;
     let mut shown = String::new();
     let mut seen = Vec::new();
+    // Files that the reader does not understand from the start. The project builds with them, so
+    // that is no mistake of the user's.
+    let mut known: Vec<String> = app.unclear.iter().map(|one| one.path.clone()).collect();
+    if !known.is_empty() {
+        log::info!("the drawing is made without all of {}", known.join(", "));
+    }
     // Something may look different now, and the styles too.
     let (mut stale, mut restyled) = (true, true);
     loop {
@@ -99,7 +105,7 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
                     styles: app.styles(),
                     scripts: app.scripts(),
                 });
-                let unclear = app.unclear.iter();
+                let unclear = app.unclear.iter().filter(|one| !known.contains(&one.path));
                 tell(DraftView::Page(DraftPage {
                     html,
                     calls,
@@ -143,6 +149,7 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
         if looked.elapsed() >= LOOK {
             looked = Instant::now();
             if app.refresh() {
+                known.retain(|path| app.unclear.iter().any(|one| one.path == *path));
                 (stale, restyled) = (true, true);
             }
         }

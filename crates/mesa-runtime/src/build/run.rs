@@ -18,10 +18,11 @@ use crate::harness::strip_ansi;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 use crate::util::process::{merge_output, start, stop_group};
 
-const SCRIPTS: [(&str, &str); 8] = [
+const SCRIPTS: [(&str, &str); 9] = [
     ("app.sh", include_str!("guest/app.sh")),
     ("build.sh", include_str!("guest/build.sh")),
     ("computer.sh", include_str!("guest/computer.sh")),
+    ("flutter.sh", include_str!("guest/flutter.sh")),
     ("intel.c", include_str!("guest/intel.c")),
     ("mesa.gradle", include_str!("guest/mesa.gradle")),
     ("sdkmanager.sh", include_str!("guest/sdkmanager.sh")),
