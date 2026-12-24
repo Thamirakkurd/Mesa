@@ -19,9 +19,21 @@ sh("settings put global hide_error_dialogs 1"); sh(f"appops set {P} SYSTEM_ALERT
 sh(f"am force-stop {P}"); sh(f"am start -W -n {A}"); time.sleep(16); keep("01_chat"); print("UI", [n["t"][:40] for n in ui()][:20])
 def say(text): sh(f"su 0 am startservice -n {P}/.MesaService --es lab_task '{text}'")
 def marks(name):
-    sh(f"su 0 rm -f {FILES}/lab_marks.json"); adb("logcat", "-c"); say("select text"); time.sleep(5)
+    sh(f"su 0 rm -f {FILES}/lab_marks.json"); adb("logcat", "-c"); say("select text")
+    for _ in range(25):
+        time.sleep(1)
+        if len(sh(f"su 0 cat {FILES}/lab_marks.json")) > 20: break
+    time.sleep(1.5)
     open(f"out/{name}.json", "w").write(sh(f"su 0 cat {FILES}/lab_marks.json")); raw = adb("exec-out", "screencap", "-p", raw=True); open(f"out/{name}.png", "wb").write(raw)
     print(f"== {name}\n" + sh("logcat -d -v brief | grep -E 'LAB|lens|ScreenText'")[-6000:], flush=True)
+def where():
+    adb("logcat", "-c"); sh(f"su 0 am startservice -n {P}/.MesaService --es lab_where 1"); time.sleep(1)
+    out = [l.split("\t") for l in adb("logcat", "-d", "-s", "LAB", "-v", "raw").splitlines()]
+    return [(f[1], int(f[2]), int(f[3])) for f in out if len(f) == 4 and f[0] == "AT"]
+def tapped(label):
+    f = [x for x in where() if label.lower() in x[0].lower()]; print("TAP", label, f[:1], flush=True)
+    if f: sh(f"input tap {f[0][1]} {f[0][2]}")
+    return bool(f)
 def drag(a, b, ms=900): sh(f"input motionevent DOWN {a[0]} {a[1]}"); [sh(f"input motionevent MOVE {a[0] + (b[0] - a[0]) * k // 6} {a[1] + (b[1] - a[1]) * k // 6}") for k in range(1, 7)]; sh(f"input motionevent UP {b[0]} {b[1]}")
 def shot(name): raw = adb("exec-out", "screencap", "-p", raw=True); open(f"out/{name}.png", "wb").write(raw)
 def word(marks, w, nth=0):
@@ -39,12 +51,13 @@ a, b = word(m, "setup"), word(m, "make"); print("DRAG", a, b)
 if a and b: drag(a, b); time.sleep(2); shot("a_marked")
 a = word(m, "couldn")
 if a: sh(f"input tap {a[0]} {a[1]}"); time.sleep(2); shot("a_tapped")
-marks("b_again"); sh("input keyevent 4"); time.sleep(2)
-sh(f"input swipe 540 700 540 1500 300"); time.sleep(3); sh("input keyevent 219"); time.sleep(4); marks("c_list"); m = found("c_list"); print([(b["t"][:30], b.get("n"), "c" in b) for b in m]); sh("input keyevent 4"); time.sleep(1)
+marks("b_again"); tapped("Close"); time.sleep(2)
+sh(f"input swipe 540 700 540 1500 300"); time.sleep(3); sh("input keyevent 219"); time.sleep(4); marks("c_list"); m = found("c_list"); print([(b["t"][:30], b.get("n"), "c" in b) for b in m]); tapped("Close"); time.sleep(1)
 sh("am start -W -a android.settings.SETTINGS"); time.sleep(6); sh("input keyevent 219"); time.sleep(4); marks("d_settings"); sh("input keyevent 4"); time.sleep(1)
 # A page in Chrome, in English and Kurdish.
 sh("echo 'chrome --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line"); sh("am set-debug-app --persistent com.android.chrome")
-sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:5173/words.html -n com.android.chrome/com.google.android.apps.chrome.Main"); time.sleep(25); keep("30_page"); sh("input keyevent 219"); time.sleep(5); marks("e_page"); m = found("e_page"); print([(b["t"][:30], b.get("n"), "c" in b) for b in m])
+sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:5173/words.html -n com.android.chrome/com.google.android.apps.chrome.Main"); time.sleep(25); keep("30_page"); sh("input keyevent 219"); time.sleep(5); marks("e_page"); m = found("e_page"); a = word(m, "No thanks")
+if a: tapped("Close"); time.sleep(1); sh(f"input tap {a[0]} {a[1]}"); time.sleep(8); keep("31_page"); sh("input keyevent 219"); time.sleep(4); marks("e_page"); m = found("e_page"); print([(b["t"][:30], b.get("n"), "c" in b) for b in m])
 a, b = word(m, "bridge"), word(m, "Saturday"); print("DRAG", a, b)
 if a and b: drag(a, b); time.sleep(2); shot("e_marked")
 print(sh("logcat -d -b crash | tail -30"))
