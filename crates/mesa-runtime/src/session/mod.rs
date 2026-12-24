@@ -56,11 +56,11 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    AppearanceMode, CiRun, DaemonBody, DevToolInfo, FastUbuntu, GitHubDeviceFlow, GitHubRepo,
-    GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, PlanLimit,
-    QueuedItemSummary, QuotaSettings, RootfsProgress, SectionedRunSummary, SectionedSettings,
-    ShizukuStatus, StorageReport, ThinkingLevel, TurnCheckpointSummary, UpdateStatus,
-    SHELL_STREAM_ID,
+    own_words, AppearanceMode, CiRun, DaemonBody, DevToolInfo, FastUbuntu, GitHubDeviceFlow,
+    GitHubRepo, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult,
+    PlanLimit, QueuedItemSummary, QuotaSettings, RootfsProgress, SectionedRunSummary,
+    SectionedSettings, ShizukuStatus, StorageReport, ThinkingLevel, TurnCheckpointSummary,
+    UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -751,7 +751,10 @@ impl QueuedTurn {
         QueuedItemSummary {
             id: self.id.clone(),
             session_id: self.session_id.clone(),
-            text: self.text.clone(),
+            // What Mesa says to a model is known by its name.
+            text: own_words(&self.text)
+                .map_or(&*self.text, |(name, _)| name)
+                .to_owned(),
             attachment_count: self.attachments.len() as u32,
             handed_over: self.handed_to.is_some(),
             now: self.now,

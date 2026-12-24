@@ -739,6 +739,7 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
         DaemonBody::FramePacingProbe(phase) => on_frame_pacing_probe(phase),
         DaemonBody::Draft(view) => on_draft(&mut stores.app.write(), view),
         DaemonBody::DraftCode(code) => stores.app.write().draft_code = code,
+        DaemonBody::OwnTasks(own_tasks) => stores.app.write().own_tasks = own_tasks,
         DaemonBody::TestApp(test_app) => stores.app.write().test_app = test_app,
         DaemonBody::TestAppSteps(steps) => {
             stores.app.write().test_app.stage = TestStage::Building(steps);

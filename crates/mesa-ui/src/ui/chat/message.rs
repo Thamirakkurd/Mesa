@@ -7,8 +7,9 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, live_title, AttachmentSummary, ClientBody, HarnessId, HarnessOp,
-    MessageRole, MessageStatus, ToolCallDelta, TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
+    auth_required_harness, live_title, own_words, AttachmentSummary, ClientBody, HarnessId,
+    HarnessOp, MessageRole, MessageStatus, ToolCallDelta, TurnCheckpointSummary,
+    AUTH_REQUIRED_PREFIX,
 };
 
 use crate::bridge;
@@ -19,6 +20,7 @@ use crate::ui::chat::picture_view::{is_picture, open_picture};
 use crate::ui::chat::step_facts::Step;
 use crate::ui::chat::steps::{live_activity, step_summary, StepLine};
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::own_tasks::{OwnCards, OwnMark};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
@@ -101,7 +103,9 @@ pub fn MessageRow(
     let dom_id = format!("msg-{key}");
     rsx! {
         div { key: "{key}", id: "{dom_id}", class: "{class}",
-            if is_user {
+            if is_user && own_words(&view.msg.content).is_some() {
+                OwnMark { text: view.msg.content.clone(), at_ms: created }
+            } else if is_user {
                 UserBubble {
                     app,
                     stream,
@@ -111,6 +115,7 @@ pub fn MessageRow(
                 }
             } else {
                 AssistantBody { app, stream, overlay, view: view.clone(), is_last, footer }
+                OwnCards { app, message_id: key.clone() }
             }
             if let Some(pill) = pill {
                 CheckpointPill { app, overlay, pill }

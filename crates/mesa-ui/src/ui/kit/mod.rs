@@ -299,6 +299,7 @@ fn toast_scope(scope: &str) -> bool {
             | "local_llm"
             | "git"
             | "test_app"
+            | "own_tasks"
     )
 }
 

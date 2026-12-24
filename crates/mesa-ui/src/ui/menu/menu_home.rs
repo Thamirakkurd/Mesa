@@ -17,6 +17,7 @@ use crate::ui::kit::stack::use_page_stack;
 use crate::ui::kit::{ListRow, Press};
 use crate::ui::menu::cli::CliPage;
 use crate::ui::menu::settings::{ProviderEditor, SettingsPageBody};
+use crate::ui::own_tasks::{self, OwnTasksPage};
 use crate::ui::shell::nav::{ActionTarget, MenuRoute, Nav, SettingsPage, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -40,6 +41,7 @@ pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                     MenuRoute::Home => rsx! { MenuHome { app, overlay } },
                     MenuRoute::Projects => rsx! { ProjectList { app, overlay } },
                     MenuRoute::Tools => rsx! { ToolsGroup { app, overlay } },
+                    MenuRoute::OwnTasks => rsx! { OwnTasksPage { app } },
                     MenuRoute::Settings => rsx! { SettingsList { overlay } },
                     MenuRoute::Page(page) => rsx! { SettingsPageBody { app, page } },
                     MenuRoute::Provider(id) => rsx! {
@@ -143,9 +145,30 @@ fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         div { class: "page",
             AssistantShortcut { app, overlay }
             MenuSearch { app }
+            OwnTasksRow { app }
             ProjectsGroup { app, overlay }
             RecentsGroup { app }
             div { class: "menu-version", "Mesa {version}" }
+        }
+    }
+}
+
+/// Only while something of it is running or waiting.
+#[component]
+fn OwnTasksRow(app: Signal<AppModel>) -> Element {
+    let nav = use_context::<Nav>();
+    let Some(value) = own_tasks::summary(&app.read()) else {
+        return rsx! {};
+    };
+    rsx! {
+        Group { class: "own-row",
+            Row {
+                icon: IconName::Alarm,
+                label: "Tasks and triggers".to_owned(),
+                sub: value,
+                end: RowEnd::Chevron,
+                on_tap: move |_| nav.push(MenuRoute::OwnTasks),
+            }
         }
     }
 }
@@ -481,16 +504,25 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
 
 #[component]
 fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+    let nav = use_context::<Nav>();
     let model = app.read();
     let watching = model.ci.watching;
     let mcp = model.enabled_mcp_count();
     let skills = model.skills.iter().filter(|row| row.enabled).count();
     let installed = model.dev_tools.iter().filter(|row| row.installed).count();
     let total = model.dev_tools.len();
+    let own = own_tasks::summary(&model);
     rsx! {
         div { class: "page menu-index",
             div { class: "section-label", "Extend Mesa" }
             Group {
+                Row {
+                    icon: IconName::Alarm,
+                    label: "Tasks and triggers".to_owned(),
+                    sub: own.unwrap_or_else(|| "What models set up by themselves".to_owned()),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| nav.push(MenuRoute::OwnTasks),
+                }
                 Row {
                     icon: IconName::Sparkle,
                     label: "Skills Hub".to_owned(),
