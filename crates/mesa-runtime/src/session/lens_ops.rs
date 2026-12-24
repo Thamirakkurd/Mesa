@@ -531,7 +531,6 @@ impl super::Session {
 
     /// The services that have a key, each with the model to use for `job`.
     async fn words_apis(&self, job: &Job) -> Vec<Choice> {
-        let rare = matches!(job, Job::Translate(to) if is_rare(to));
         let providers = self.load_app_data().await.map(|data| data.providers);
         let mut found = Vec::new();
         for config in providers.unwrap_or_default() {
@@ -543,9 +542,12 @@ impl super::Session {
             if !usable {
                 continue;
             }
-            let quick = (!rare)
-                .then(|| self.quick_model_of(id, "", false))
-                .flatten();
+            let quick = match job {
+                Job::Translate(to) if is_rare(to) => None,
+                // The very smallest ones do not see much in a picture.
+                Job::Play => self.quick_model_of(id, "", true),
+                _ => self.quick_model_of(id, "", false),
+            };
             let model = quick.unwrap_or_else(|| config.default_model.clone());
             if !model.trim().is_empty() {
                 found.push(Choice::new(id, &model));
