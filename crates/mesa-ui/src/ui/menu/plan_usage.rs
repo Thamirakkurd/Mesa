@@ -27,8 +27,9 @@ pub fn PlanCards(app: Signal<AppModel>) -> Element {
     let app_now = app.read();
     let ready = HarnessId::ALL.into_iter().filter_map(|id| {
         let cli = app_now.harnesses.get(&id)?;
-        let ready = cli.installed && cli.state == HarnessState::Ready;
-        (id.tells_plan() && ready).then(|| (id, cli.plan.clone()))
+        // One that was signed out by itself stays, and says so.
+        let shown = cli.state == HarnessState::Ready || !cli.plan.problem.is_empty();
+        (id.tells_plan() && cli.installed && shown).then(|| (id, cli.plan.clone()))
     });
     let ready: Vec<(HarnessId, PlanUsage)> = ready.collect();
     rsx! {

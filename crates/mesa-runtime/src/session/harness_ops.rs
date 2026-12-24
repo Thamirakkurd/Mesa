@@ -508,8 +508,8 @@ impl Session {
     }
 
     pub(super) fn read_plan(&mut self, id: HarnessId) {
-        let ready = self.harness_info_mut(id).state == HarnessState::Ready;
-        if !id.tells_plan() || !ready || self.harness_info_mut(id).plan.reading {
+        let info = self.harness_info_mut(id);
+        if !id.tells_plan() || !info.accepts_turns() || info.plan.reading {
             return;
         }
         let Some(launcher) = self.shared.launcher() else {

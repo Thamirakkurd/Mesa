@@ -19,7 +19,8 @@ const RIGHTS: [(&str, &str); 3] = [
     ("Change files", "It reads and changes files by itself"),
     ("Everything", "It also runs commands without asking"),
 ];
-const OWN_RIGHTS: (&str, &str) = ("CLI default", "The CLI's own setting");
+/// Without a choice, the engine lets a CLI work alone in a chat.
+const OWN_RIGHTS: (&str, &str) = ("CLI default", "Everything, without asking");
 /// Signs in front of the chosen row in the menus of the CLIs.
 const MARKERS: [char; 6] = ['>', '❯', '›', '▸', '▶', '→'];
 

@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 use mesa_proto::{
-    HarnessId, HarnessModelEntry, PermissionDecision, PlanLimit, ToolCallDelta, THINKING_LEVELS,
+    slug_with_level, split_level_suffix, HarnessId, HarnessModelEntry, PermissionDecision,
+    PlanLimit, ToolCallDelta, THINKING_LEVELS,
 };
 use serde_json::{json, Map, Value};
 
@@ -90,12 +91,8 @@ fn model_and_effort(slug: &str) -> (Option<String>, Option<String>) {
     if matches!(slug, "" | "default") {
         return (None, None);
     }
-    let level = THINKING_LEVELS.iter().find_map(|level| {
-        let model = slug.strip_suffix(level)?.strip_suffix('-')?;
-        Some((model.to_owned(), (*level).to_owned()))
-    });
-    match level {
-        Some((model, level)) => (Some(model), Some(level)),
+    match split_level_suffix(slug) {
+        Some((model, level)) => (Some(model.to_owned()), Some(level.to_owned())),
         None => (Some(slug.to_owned()), None),
     }
 }
@@ -839,7 +836,7 @@ fn models_of(said: &Value) -> Vec<HarnessModelEntry> {
             .iter()
             .filter(|level| offers.contains(level))
             .map(|level| HarnessModelEntry {
-                slug: format!("{slug}-{level}"),
+                slug: slug_with_level(&slug, level),
                 display_name: name.clone(),
             })
             .collect::<Vec<_>>();

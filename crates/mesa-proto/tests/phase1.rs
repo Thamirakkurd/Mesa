@@ -1172,6 +1172,35 @@ fn discovered_models_survive_the_wire_and_extend_the_picker() {
     assert_eq!(future, "Future Model 9");
     assert_eq!(format_harness_model_label(&entries, "default"), "Default");
 
+    // The two highest have a sign of their own, so that a name is never read as one.
+    let entry = |slug: &str, name: &str| HarnessModelEntry {
+        slug: slug.to_owned(),
+        display_name: name.to_owned(),
+    };
+    let codex = [
+        entry("gpt-6-sol@ultra", "GPT-6-Sol"),
+        entry("gpt-6-sol-high", "GPT-6-Sol"),
+        entry("gpt-6-sol@max", "GPT-6-Sol"),
+        entry("gpt-5.1-codex-max", "GPT-5.1-Codex-Max"),
+        entry("gpt-6-luna-high", "GPT-6-Luna"),
+        entry("gpt-6-luna@max", "GPT-6-Luna"),
+    ];
+    let groups = group_harness_models(&codex);
+    let levels = |group: &GroupedHarnessModel| {
+        let levels = group.variants.iter().map(|variant| variant.level.clone());
+        levels.collect::<Vec<_>>()
+    };
+    assert_eq!(levels(&groups[0]), ["high", "max", "ultra"]);
+    assert_eq!(groups[1].base_slug, "gpt-5.1-codex-max");
+    assert_eq!(levels(&groups[1]), [""]);
+    assert_eq!(resolve_grouped_slug(&groups[2], "ultra"), "gpt-6-luna@max");
+    let ultra = format_harness_model_label(&codex, "gpt-6-sol@ultra");
+    assert_eq!(ultra, "GPT-6-Sol · Ultra");
+    for level in THINKING_LEVELS {
+        let slug = slug_with_level("model", level);
+        assert_eq!(split_level_suffix(&slug), Some(("model", level)));
+    }
+
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         harnesses: vec![agy],
         ..sample_snapshot()

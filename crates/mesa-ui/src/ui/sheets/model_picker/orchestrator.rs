@@ -6,7 +6,10 @@
 //! which syncs the legacy mirror strings.
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, OrchestratorPipeline, SectionedSettings};
+use mesa_proto::{
+    thinking_level_label, thinking_level_pill, ClientBody, OrchestratorPipeline, SectionedSettings,
+    THINKING_LEVELS,
+};
 
 use super::pages::effort_label;
 use super::{Page, Role};
@@ -89,18 +92,14 @@ pub(super) fn role_options(app: &AppModel) -> Vec<(String, String)> {
     options
 }
 
-/// Split a trailing effort level (`· Low`/`· Medium`/`· High`/`· XHigh`) off a
-/// role option label so the model name stays full-width and the effort badge is
-/// never clipped on the right edge.
+/// Split a trailing effort level (`· Low` … `· Ultra`) off a role option label so
+/// the model name stays full-width and the effort badge is never clipped on the
+/// right edge.
 pub(super) fn split_role_display(label: &str) -> (String, String) {
-    for (suffix, badge) in [
-        (" · XHigh", "XHigh"),
-        (" · High", "High"),
-        (" · Medium", "Med"),
-        (" · Low", "Low"),
-    ] {
-        if let Some(head) = label.strip_suffix(suffix) {
-            return (head.to_owned(), badge.to_owned());
+    for level in THINKING_LEVELS {
+        let head = label.strip_suffix(thinking_level_label(level));
+        if let Some(head) = head.and_then(|head| head.strip_suffix(" · ")) {
+            return (head.to_owned(), thinking_level_pill(level).to_owned());
         }
     }
     (label.to_owned(), String::new())
@@ -360,6 +359,10 @@ mod tests {
                 "Antigravity CLI (agy) · Gemini 4 Neon".into(),
                 "XHigh".into()
             )
+        );
+        assert_eq!(
+            split_role_display("ChatGPT (Codex) · GPT-6-Sol · Ultra"),
+            ("ChatGPT (Codex) · GPT-6-Sol".into(), "Ultra".into())
         );
         assert_eq!(
             split_role_display("OpenCode Go · muse-ember-1.1-free"),
