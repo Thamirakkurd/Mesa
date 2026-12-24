@@ -1,0 +1,175 @@
+Performing Streamed Install
+Success
+
+KEPT 00_app
+
+== 1. closed and asleep
+
+KEPT 01_open
+ALARMS RTC_WAKEUP #10: Alarm{dc4992f type 0 origWhen 1798092436000 whenElapsed 331687 com.thamir.mesa}
+tag=*walarm*:com.thamir.mesa/.WakeReceiver
+type=RTC_WAKEUP origWhen=2026-12-24 06:07:16.000 window=0 exactAllowReason=policy_permission repeatInterval=0 count=0 flags=0x5
+policyWhenElapsed: requester=+3m2s412ms app_standby=-10s852ms device_idle=-- battery_saver=-10s852ms
+whenElapsed=+3m2s412ms maxWhenElapsed=+3m2s412ms
+CAN EXACT 
+PID after kill: ''
+ALARMS RTC_WAKEUP #10: Alarm{dc4992f type 0 origWhen 1798092436000 whenElapsed 331687 com.thamir.mesa}
+tag=*walarm*:com.thamir.mesa/.WakeReceiver
+type=RTC_WAKEUP origWhen=2026-12-24 06:07:16.000 window=0 exactAllowReason=policy_permission repeatInterval=0 count=0 flags=0x5
+policyWhenElapsed: requester=+2m57s235ms app_standby=-16s29ms device_idle=-- battery_saver=-2s15ms
+whenElapsed=+2m57s235ms maxWhenElapsed=+2m57s235ms
+IDLE Now forced in to deep idle mode
+waiting 175 s
+PROCESS BACK 1 s after the time
+!! nobody asked
+12-24 06:04:02.084 W/libproot.so( 4915): type=1400 audit(0.0:39): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:04:02.084 W/libproot.so( 4915): type=1400 audit(0.0:40): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:04:02.084 W/libproot.so( 4915): type=1400 audit(0.0:41): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:04:02.156 W/libproot.so( 4914): type=1400 audit(0.0:42): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:04:02.160 W/libproot.so( 4914): type=1400 audit(0.0:43): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:04:02.645 I/mesa    ( 4797): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:04:02.851 I/mesa    ( 4797): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:04:02.872 I/mesa    ( 4797): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:04:02.886 I/mesa    ( 4797): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:04:02.905 I/mesa    ( 4797): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:04:04.694 D/ProfileInstaller( 4797): Skipping profile installation for com.thamir.mesa
+12-24 06:04:13.842 I/NotificationListener( 1352): Handling notification state refresh for com.thamir.mesa#0
+12-24 06:04:14.177 V/WindowManager(  674):         {WCT{RemoteToken{6cffc46 Task{78d43d3 #9 type=standard A=10216:com.thamir.mesa}}} m=TO_BACK f=NONE leash=Surface(name=Task=9)/@0x5db2e88 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) epz=Point(1080, 24
+12-24 06:04:14.916 D/CoreBackPreview(  674): Window{65c48de u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@cd07059, mPriority=-1, mIsAnimationCallback
+12-24 06:04:16.741 I/WindowManager(  674): WIN DEATH: Window{65c48de u0 com.thamir.mesa/com.thamir.mesa.MainActivity}
+12-24 06:04:16.742 D/ConnectivityService(  674): releasing NetworkRequest [ REQUEST id=175, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10216 RequestorUid: 10216 RequestorPkg: com.thamir.mesa UnderlyingNetwork
+12-24 06:04:16.743 I/ActivityManager(  674): Process com.thamir.mesa (pid 4797) has died: fg +50 FGS 
+12-24 06:04:16.745 I/AndroidRuntime( 4822): VM exiting with result code 0, cleanup skipped.
+12-24 06:04:16.757 W/UsageStatsService(  674): Unexpected activity event reported! (com.thamir.mesa/com.thamir.mesa.MainActivity event : 23 instanceId : 167926544)
+12-24 06:04:16.764 I/NotificationListener( 1352): received notification removed event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 06:07:16.011 I/ActivityManager(  674): Start proc 6065:com.thamir.mesa/u0a216 for broadcast {com.thamir.mesa/com.thamir.mesa.WakeReceiver}
+12-24 06:07:16.035 I/com.thamir.mesa( 6065): Using CollectorTypeCMC GC.
+12-24 06:07:16.036 W/com.thamir.mesa( 6065): Unexpected CPU variant for x86: x86_64.
+12-24 06:07:16.036 W/com.thamir.mesa( 6065): Known variants: atom, sandybridge, silvermont, goldmont, goldmont-plus, goldmont-without-sha-xsaves, tremont, kabylake, alderlake, default
+12-24 06:07:16.115 E/com.thamir.mesa( 6065): Not starting debugger since process cannot load the jdwp agent.
+12-24 06:07:16.138 D/nativeloader( 6065): Configuring clns-9 for other apk /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWivNh8A==/base.apk. target_sdk_version=36, uses_libraries=, library_path=/data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.tha
+12-24 06:07:16.159 I/com.thamir.mesa( 6065): AssetManager2(0x7b0cf0c96118) locale list changing from [] to [en-US]
+12-24 06:07:16.162 V/GraphicsEnvironment( 6065): com.thamir.mesa is not listed in per-application setting
+12-24 06:07:16.162 V/GraphicsEnvironment( 6065): com.thamir.mesa is not listed in ANGLE allowlist or settings, returning default
+12-24 06:07:16.169 I/ActivityManager(  674): Background started FGS: Allowed [callingPackage: com.thamir.mesa; callingUid: 10216; uidState: RCVR; uidBFSL: n/a; intent: Intent { xflg=0x4 cmp=com.thamir.mesa/.MesaService }; code:ALARM_MANAGER_WHILE_IDLE; tempAll
+12-24 06:07:16.173 W/ActivityManager(  674): Foreground service started from background can not have location/camera/microphone access: service com.thamir.mesa/.MesaService
+12-24 06:07:16.228 D/nativeloader( 6065): Load /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWivNh8A==/lib/arm64/libmesa_daemon.so using class loader ns clns-9 (caller=/data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWi
+12-24 06:07:16.381 I/NotificationListener( 1352): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 06:07:16.494 I/mesa    ( 6065): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35623
+12-24 06:07:16.492 W/com.thamir.mesa( 6065): type=1400 audit(0.0:46): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=833 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com
+12-24 06:07:16.492 W/com.thamir.mesa( 6065): type=1400 audit(0.0:47): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=833 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com
+12-24 06:07:16.492 W/com.thamir.mesa( 6065): type=1400 audit(0.0:48): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=833 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com
+12-24 06:07:16.530 I/mesa    ( 6065): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-24 06:07:16.532 W/ActivityManager(  674): Foreground service started from background can not have location/camera/microphone access: service com.thamir.mesa/.MesaService
+12-24 06:07:16.540 I/mesa    ( 6065): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-24 06:07:16.556 I/mesa    ( 6065): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35623
+12-24 06:07:16.556 I/mesa    ( 6065): mesa_daemon::jni_bootstrap: shell setup: ready
+12-24 06:07:16.672 I/mesa    ( 6065): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:07:16.721 I/mesa    ( 6065): mesa_daemon::session::skill_ops: synced 0 skills into all harnesses
+12-24 06:07:16.740 I/NotificationListener( 1352): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 06:07:16.872 W/libproot.so( 6091): type=1400 audit(0.0:49): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:07:16.872 W/libproot.so( 6091): type=1400 audit(0.0:50): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:07:16.872 W/libproot.so( 6091): type=1400 audit(0.0:51): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:07:16.872 W/libproot.so( 6092): type=1400 audit(0.0:52): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:07:16.872 W/libproot.so( 6092): type=1400 audit(0.0:53): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:07:16.872 W/libproot.so( 6092): type=1400 audit(0.0:54): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:07:16.925 I/mesa    ( 6065): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:07:16.989 I/mesa    ( 6065): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:07:22.141 D/ProfileInstaller( 6065): Skipping profile installation for com.thamir.mesa
+12-24 06:07:36.832 W/libproot.so( 6097): type=1400 audit(0.0:55): avc:  denied  { write } for  name="tombstoned_crash" dev="tmpfs" ino=1170 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:tombstoned_crash_socket:s0 tclass=sock_file permis
+12-24 06:07:36.836 W/libproot.so( 6097): type=1400 audit(0.0:56): avc:  denied  { read } for  name="u:object_r:misctrl_prop:s0" dev="tmpfs" ino=260 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:misctrl_prop:s0 tclass=file permissive=0 a
+12-24 06:07:36.968 F/DEBUG   ( 6097): Cmdline: /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWivNh8A==/lib/arm64/libproot.so /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa
+12-24 06:07:36.968 F/DEBUG   ( 6097):  mesa
+12-24 06:07:36.964 W/libproot.so( 6097): type=1400 audit(0.0:57): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:07:36.964 W/libproot.so( 6097): type=1400 audit(0.0:58): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+NOTES ['android.title=String (Mesa)']
+IDLE STATE IDLE
+KEPT 02_shade
+SERVICE 
+!! not found: Menu
+KEPT 03_menu
+!! not found: Garden
+KEPT 04_chat
+UI: Mesa | New chat | Draft UI | New chat | Good morning | General | Add an API key | Scroll to latest | Ask Mesa | Add attachment | fake-1 | Voice input | Chat | Files | Terminal | Menu
+MESSAGES 
+== 2. the phone was switched off
+
+ALARMS RTC_WAKEUP #8: Alarm{d77028c type 0 origWhen 1798092943000 whenElapsed 838687 com.thamir.mesa}
+tag=*walarm*:com.thamir.mesa/.WakeReceiver
+type=RTC_WAKEUP origWhen=2026-12-24 06:15:43.000 window=0 exactAllowReason=policy_permission repeatInterval=0 count=0 flags=0x5
+policyWhenElapsed: requester=+6m44s612ms app_standby=-10s699ms device_idle=-- battery_saver=-10s699ms
+whenElapsed=+6m44s612ms maxWhenElapsed=+6m44s612ms
+--
+type=RTC_WAKEUP tag=*walarm*:com.thamir.mesa/.WakeReceiver
+policyWhenElapsed: requester=-1m36s529ms app_standby=-1m41s528ms device_idle=-1m41s529ms battery_saver=-1m41s528ms
+
+Top Alarms:
++3s446ms running, 0 wakeups, 1 alarms: 1000:android
+BOOTED, pid ''
+ALARMS 
+waiting 358 s
+PROCESS BACK -349 s after the time
+!! nobody asked
+12-24 06:09:17.792 V/StorageManagerService(  658): Package com.thamir.mesa does not have legacy storage
+12-24 06:09:18.153 D/AccessibilityManagerService(  658): Ignoring non-encryption-aware service ComponentInfo{com.thamir.mesa/com.thamir.mesa.MesaAccessibilityService}
+12-24 06:09:21.506 D/AccessibilityManagerService(  658): Ignoring non-encryption-aware service ComponentInfo{com.thamir.mesa/com.thamir.mesa.MesaAccessibilityService}
+12-24 06:09:22.512 D/AccessibilityManagerService(  658): Ignoring non-encryption-aware service ComponentInfo{com.thamir.mesa/com.thamir.mesa.MesaAccessibilityService}
+12-24 06:09:54.100 I/ActivityManager(  658): Start proc 3025:com.thamir.mesa/u0a216 for broadcast {com.thamir.mesa/com.thamir.mesa.WakeReceiver}
+12-24 06:09:54.110 I/com.thamir.mesa( 3025): Using CollectorTypeCMC GC.
+12-24 06:09:54.111 W/com.thamir.mesa( 3025): Unexpected CPU variant for x86: x86_64.
+12-24 06:09:54.111 W/com.thamir.mesa( 3025): Known variants: atom, sandybridge, silvermont, goldmont, goldmont-plus, goldmont-without-sha-xsaves, tremont, kabylake, alderlake, default
+12-24 06:09:54.254 E/com.thamir.mesa( 3025): Not starting debugger since process cannot load the jdwp agent.
+12-24 06:09:54.448 D/nativeloader( 3025): Configuring clns-9 for other apk /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWivNh8A==/base.apk. target_sdk_version=36, uses_libraries=, library_path=/data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.tha
+12-24 06:09:54.636 I/com.thamir.mesa( 3025): AssetManager2(0x7518e7699a78) locale list changing from [] to [en-US]
+12-24 06:09:54.638 V/GraphicsEnvironment( 3025): com.thamir.mesa is not listed in per-application setting
+12-24 06:09:54.638 V/GraphicsEnvironment( 3025): com.thamir.mesa is not listed in ANGLE allowlist or settings, returning default
+12-24 06:10:00.636 D/ProfileInstaller( 3025): Skipping profile installation for com.thamir.mesa
+12-24 06:10:24.658 D/ActivityManager(  658): freezing 3025 com.thamir.mesa
+12-24 06:15:43.001 D/ActivityManager(  658): sync unfroze 3025 com.thamir.mesa for 3
+12-24 06:15:43.004 V/ActivityThread( 3025): getPackageInfo() caused update to cached ApplicationInfo for package com.thamir.mesa
+12-24 06:15:43.004 I/com.thamir.mesa( 3025): AssetManager2(0x7518e76a20d8) locale list changing from [] to [en-US]
+12-24 06:15:43.018 I/ActivityManager(  658): Background started FGS: Allowed [callingPackage: com.thamir.mesa; callingUid: 10216; uidState: RCVR; uidBFSL: n/a; intent: Intent { xflg=0x4 cmp=com.thamir.mesa/.MesaService }; code:ALARM_MANAGER_WHILE_IDLE; tempAll
+12-24 06:15:43.028 W/ActivityManager(  658): Foreground service started from background can not have location/camera/microphone access: service com.thamir.mesa/.MesaService
+12-24 06:15:43.094 D/nativeloader( 3025): Load /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWivNh8A==/lib/arm64/libmesa_daemon.so using class loader ns clns-9 (caller=/data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWi
+12-24 06:15:43.238 I/NotificationListener( 1044): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 06:15:43.583 I/mesa    ( 3025): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:40155
+12-24 06:15:43.580 W/com.thamir.mesa( 3025): type=1400 audit(0.0:27): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=871 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com
+12-24 06:15:43.580 W/com.thamir.mesa( 3025): type=1400 audit(0.0:28): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=871 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com
+12-24 06:15:43.580 W/com.thamir.mesa( 3025): type=1400 audit(0.0:29): avc:  denied  { getattr } for  path="/dev/pmsg0" dev="tmpfs" ino=871 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:pmsg_device:s0 tclass=chr_file permissive=0 app=com
+12-24 06:15:43.667 I/mesa    ( 3025): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-24 06:15:43.667 W/ActivityManager(  658): Foreground service started from background can not have location/camera/microphone access: service com.thamir.mesa/.MesaService
+12-24 06:15:43.684 I/mesa    ( 3025): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-24 06:15:43.705 I/mesa    ( 3025): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:40155
+12-24 06:15:43.705 I/mesa    ( 3025): mesa_daemon::jni_bootstrap: shell setup: ready
+12-24 06:15:43.835 I/mesa    ( 3025): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:15:43.873 I/NotificationListener( 1044): received notification posted event - com.thamir.mesa#UserHandle{0},category=-1
+12-24 06:15:43.892 I/mesa    ( 3025): mesa_daemon::session::skill_ops: synced 0 skills into all harnesses
+12-24 06:15:44.044 W/libproot.so( 4404): type=1400 audit(0.0:30): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:15:44.044 W/libproot.so( 4404): type=1400 audit(0.0:31): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:15:44.044 W/libproot.so( 4404): type=1400 audit(0.0:32): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:15:44.064 W/libproot.so( 4405): type=1400 audit(0.0:33): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:15:44.118 I/mesa    ( 3025): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:15:44.169 I/mesa    ( 3025): mesa_daemon::session::mcp_ops: synced 3 MCP servers into 3 config files
+12-24 06:16:04.012 W/libproot.so( 4410): type=1400 audit(0.0:36): avc:  denied  { write } for  name="tombstoned_crash" dev="tmpfs" ino=1159 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:tombstoned_crash_socket:s0 tclass=sock_file permis
+12-24 06:16:04.020 W/libproot.so( 4410): type=1400 audit(0.0:37): avc:  denied  { read } for  name="u:object_r:misctrl_prop:s0" dev="tmpfs" ino=260 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:misctrl_prop:s0 tclass=file permissive=0 a
+12-24 06:16:04.117 F/DEBUG   ( 4410): Cmdline: /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWivNh8A==/lib/arm64/libproot.so /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa
+12-24 06:16:04.117 F/DEBUG   ( 4410):  mesa
+12-24 06:16:04.112 W/libproot.so( 4410): type=1400 audit(0.0:38): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:16:04.112 W/libproot.so( 4410): type=1400 audit(0.0:39): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:16:14.016 W/libproot.so( 4408): type=1400 audit(0.0:40): avc:  denied  { write } for  name="tombstoned_crash" dev="tmpfs" ino=1159 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:tombstoned_crash_socket:s0 tclass=sock_file permis
+12-24 06:16:14.020 W/libproot.so( 4408): type=1400 audit(0.0:41): avc:  denied  { read } for  name="u:object_r:misctrl_prop:s0" dev="tmpfs" ino=260 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:misctrl_prop:s0 tclass=file permissive=0 a
+12-24 06:16:14.112 F/DEBUG   ( 4408): Cmdline: /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWivNh8A==/lib/arm64/libproot.so /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa
+12-24 06:16:14.112 F/DEBUG   ( 4408):  mesa
+12-24 06:16:14.108 W/libproot.so( 4408): type=1400 audit(0.0:42): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:16:14.108 W/libproot.so( 4408): type=1400 audit(0.0:43): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:16:14.124 W/libproot.so( 4471): type=1400 audit(0.0:44): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:16:14.124 W/libproot.so( 4471): type=1400 audit(0.0:45): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:16:34.068 W/libproot.so( 4473): type=1400 audit(0.0:47): avc:  denied  { write } for  name="tombstoned_crash" dev="tmpfs" ino=1159 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:tombstoned_crash_socket:s0 tclass=sock_file permis
+12-24 06:16:34.072 W/libproot.so( 4473): type=1400 audit(0.0:48): avc:  denied  { read } for  name="u:object_r:misctrl_prop:s0" dev="tmpfs" ino=260 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:misctrl_prop:s0 tclass=file permissive=0 a
+12-24 06:16:34.160 F/DEBUG   ( 4473): Cmdline: /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa-i7367xl0c7fEBVXWivNh8A==/lib/arm64/libproot.so /data/app/~~X5uGZ6WGyOVsVn4pCtj9Mw==/com.thamir.mesa
+12-24 06:16:34.160 F/DEBUG   ( 4473):  mesa
+12-24 06:16:34.156 W/libproot.so( 4473): type=1400 audit(0.0:49): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+12-24 06:16:34.156 W/libproot.so( 4473): type=1400 audit(0.0:50): avc:  denied  { read } for  name="u:object_r:userdebug_or_eng_prop:s0" dev="tmpfs" ino=375 scontext=u:r:untrusted_app:s0:c216,c256,c512,c768 tcontext=u:object_r:userdebug_or_eng_prop:s0 tclass=f
+NOTES ['android.title=String (Mesa)']
+KEPT 05_after
+12-24 06:09:17.744 I/AndroidRuntime(  938): VM exiting with result code 0, cleanup skipped.

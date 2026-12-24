@@ -34,7 +34,7 @@ print(adb("install", "-g", *glob.glob("apk/*.apk"), t=240)); adb("logcat", "-G",
 sh(f"am start -W -n {P}/.MainActivity"); time.sleep(20); keep("00_app"); sh(f"am force-stop {P}"); time.sleep(2)
 own = sh(f"stat -c %u:%g {FILES}/mesa.db").strip()
 print(sql("""INSERT OR REPLACE INTO provider_configs(provider_id,display_name,base_url,enabled,default_model,custom_models_json) VALUES('custom','Test service','http://10.0.2.2:9100/v1',1,'fake-1','["fake-1"]');
-INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms,project_id) SELECT 'ses_lab','Garden','custom','fake-1',thinking_level,1,1,NULL FROM (SELECT 0 AS thinking_level);
+INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms,project_id) SELECT 'ses_lab','Garden','custom','fake-1',thinking_level,1,1,NULL FROM (SELECT 'off' AS thinking_level);
 SELECT * FROM sessions;"""))
 print("== 1. closed and asleep"); at = seed("Water the plants", 200)
 sh(f"am start -W -n {P}/.MainActivity"); time.sleep(14); keep("01_open"); alarms(); print("CAN EXACT", sh(f"appops get {P} | grep -i alarm"))
