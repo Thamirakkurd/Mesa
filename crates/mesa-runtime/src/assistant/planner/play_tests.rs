@@ -15,6 +15,8 @@ const GAME: &str = "org.quiz/.Main";
 struct Phone {
     apps: Mutex<VecDeque<&'static str>>,
     buttons: Vec<&'static str>,
+    /// The name that developers gave to all of them.
+    resource_id: &'static str,
     /// Nothing that is pressed has an effect.
     is_stuck: bool,
     /// It paints its own picture, and Android notices no change in it.
@@ -43,6 +45,7 @@ impl PlannerDevice for Phone {
         let all = numbered.map(|(index, text)| ElementNode {
             index,
             text: (*text).to_owned(),
+            resource_id: self.resource_id.to_owned(),
             clickable: true,
             enabled: true,
             cx: 540,
@@ -226,6 +229,34 @@ async fn it_goes_back_from_a_shop_and_waits_for_the_user() {
         .rposition(|one| matches!(one, GameNews::Plays { .. }));
     assert!(waited.is_some() && waited < on, "{news:?}");
     assert!(!phone.done.lock().unwrap().contains(&"key BACK".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_closes_androids_hint_and_leaves_its_other_windows_alone() {
+    let system = "com.android.systemui/.Window";
+    let hint = Phone {
+        apps: Mutex::new([system, GAME].into()),
+        buttons: vec!["Got it"],
+        resource_id: HINT_BUTTON,
+        ..Phone::default()
+    };
+    let player = Player::new([Ok("wait 1000")]);
+    let (news, ended) = play_for(&hint, &player, 20).await;
+    assert_eq!(ended, None);
+    assert_eq!(hint.done.lock().unwrap()[0], "tap 540 240");
+    assert!(!news.contains(&GameNews::Waits));
+    assert!(!player.asked.lock().unwrap().is_empty());
+
+    // The notifications are the user's.
+    let notifications = Phone {
+        apps: Mutex::new([GAME, system, system, system, GAME].into()),
+        ..Phone::with_board()
+    };
+    let player = Player::new([Ok("wait 1000")]);
+    let (news, _) = play_for(&notifications, &player, 20).await;
+    assert!(news.contains(&GameNews::Waits));
+    let done = notifications.done.lock().unwrap();
+    assert!(done.iter().all(|step| step.starts_with("wait")), "{done:?}");
 }
 
 #[tokio::test(start_paused = true)]

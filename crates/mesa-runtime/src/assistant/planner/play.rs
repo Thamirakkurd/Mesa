@@ -40,6 +40,12 @@ const VERY_STUCK: u32 = 6;
 /// So many failures one after the other are no hiccup any more.
 const MOST_FAILURES: u32 = 10;
 
+/// The status bar and all that Android itself puts over an app.
+const SYSTEM_UI: &str = "com.android.systemui";
+/// The button of its hint "Viewing full screen", which comes when a game opens for the first
+/// time. Nothing else there has a button of this name.
+const HINT_BUTTON: &str = "com.android.systemui:id/ok";
+
 const SYSTEM: &str = "\
 You play the game that is open on the user's Android phone, all by yourself. Nobody answers \
 you, and you never stop: when a round is over, start the next one. When the game needs \
@@ -149,9 +155,20 @@ impl Game {
     ) -> Result<(), String> {
         let (activity, elements) = ctx.device.read_activity_and_elements().await;
         let app = memory::extract_package(&activity);
+        if app == SYSTEM_UI {
+            let hint = elements.iter().find(|el| el.resource_id == HINT_BUTTON);
+            match hint.map(|button| (button.cx, button.cy)) {
+                Some((x, y)) => {
+                    ctx.device.execute(AssistantCmd::Tap { x, y }).await;
+                    sleep(AWAY_PAUSE).await;
+                }
+                None => self.wait_for_it(tell).await,
+            }
+            return Ok(());
+        }
         if self.app.is_empty() {
             let name = compact::app_name(&activity);
-            if app.is_empty() || ["home screen", "mesa", "systemui"].contains(&name.as_str()) {
+            if app.is_empty() || ["home screen", "mesa"].contains(&name.as_str()) {
                 return Err("Open a game first, and then start the game mode.".to_owned());
             }
             self.app.clone_from(&app);
@@ -239,8 +256,7 @@ impl Game {
         tell: &mut (dyn FnMut(GameNews) + Send),
     ) {
         let own = self.moved.is_some_and(|at| at.elapsed() < OWN_DOING);
-        let elsewhere = !app.is_empty() && app != "com.android.systemui";
-        if own && elsewhere && self.ways_back < WAYS_BACK {
+        if own && !app.is_empty() && self.ways_back < WAYS_BACK {
             self.ways_back += 1;
             let seq = ctx.device.frame_seq();
             let key = "BACK".to_owned();
@@ -256,6 +272,10 @@ impl Game {
             }
             return;
         }
+        self.wait_for_it(tell).await;
+    }
+
+    async fn wait_for_it(&mut self, tell: &mut (dyn FnMut(GameNews) + Send)) {
         if !std::mem::replace(&mut self.away, true) {
             tell(GameNews::Waits);
         }

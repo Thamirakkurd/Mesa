@@ -185,6 +185,7 @@ impl super::Session {
     }
 
     async fn game_over(&mut self, error: String) {
+        log::info!("assistant: the game mode ended: {error}");
         self.assistant.game.end();
         self.show_game("");
         self.words_done(error);
