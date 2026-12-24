@@ -19,7 +19,7 @@ const [, , url, name, root] = process.argv;
     const seen = await p.waitForFunction(w => document.body.innerText.toLowerCase().includes(w.toLowerCase()), other, { timeout: 15000 }).then(() => true, () => false);
     console.log('@@@ change of', JSON.stringify(word), 'in', path.relative(root, file), seen ? `seen by itself after ${Date.now() - s} ms` : 'not seen by itself');
     if (!seen) { await p.reload(); await p.waitForTimeout(3000); console.log('@@@ after loading again:', await p.evaluate(w => document.body.innerText.toLowerCase().includes(w.toLowerCase()), other)); }
-    fs.writeFileSync(file, text); if (seen) break;
+    fs.writeFileSync(file, text); break;
   }
-  await b.close();
+  await b.close(); process.exit(0);
 })().catch(e => { console.log('shoot', e); process.exit(0); });
