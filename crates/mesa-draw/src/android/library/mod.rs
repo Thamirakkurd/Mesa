@@ -15,10 +15,12 @@ use super::scope::Scope;
 use super::value::{Args, From, Val};
 
 /// Things of libraries that are made with their parts, and how those are called.
-const MADE_OF: [(&str, &str); 34] = [
+const MADE_OF: [(&str, &str); 36] = [
     ("Pair", "first second"),
     ("Triple", "first second third"),
     ("Offset", "x y"),
+    ("PointF", "x y"),
+    ("Point", "x y"),
     ("IntOffset", "x y"),
     ("DpOffset", "x y"),
     ("Size", "width height"),
@@ -164,6 +166,17 @@ impl Run {
         args: Args,
         scope: &Rc<Scope>,
     ) -> Ran {
+        let is_package = !path.is_empty()
+            && !name.starts_with(char::is_uppercase)
+            && path.split('.').all(|word| word.starts_with(char::is_lowercase));
+        // `com.app.util.combine(…)`, and `kotlinx.coroutines.flow.combine(…)`
+        if is_package {
+            return if self.program.has_package(path) {
+                self.call_outer(name, args, scope)
+            } else {
+                self.library_call(name, args, scope)
+            };
+        }
         let last = path.rsplit('.').next().unwrap_or("");
         let first = args.first();
         let now = self.now_ms + self.ahead_min * 60_000;
@@ -297,7 +310,14 @@ impl Run {
             // The bars of the phone are not in the drawing.
             (_, "asPaddingValues") => super::compose::no_paddings(),
             _ if path.contains("WindowInsets") && name.starts_with("get") => Val::Int(0),
-            _ if path.contains("WindowInsets") => Val::Lib(path.into()),
+            // Only what the app adds itself to the bars of the phone is there.
+            _ if path.contains("WindowInsets") => {
+                let zero = super::compose::no_paddings();
+                return match name {
+                    "add" | "union" => Ok(edges_with(&zero, name, &first)),
+                    _ => Ok(zero),
+                };
+            }
             _ => {
                 if let Some(value) = self.compose_lib(last, name, &args)? {
                     return Ok(value);
@@ -737,7 +757,7 @@ impl Run {
             }
             ("buildList", _) => return self.built(Val::list(Vec::new()), &work).map(Some),
             ("buildSet", _) => return self.built(Val::set(Vec::new()), &work).map(Some),
-            ("buildMap", _) => return self.built(Val::map(Vec::new()), &work).map(Some),
+            ("buildMap", _) | ("metadata", 1) if work.is_function() => return self.built(Val::map(Vec::new()), &work).map(Some),
             ("buildString", _) => {
                 let builder = Val::thing("Builder", vec![("text", Val::text(""))]);
                 let built = self.built(builder, &work)?;
@@ -828,11 +848,35 @@ impl Run {
 /// Of all that the phone could do, the drawing only says that there is a network.
 fn system_service(args: &Args) -> Val {
     let mut asked = args.types.iter().map(|ty| ty.name.to_string()).collect::<String>();
-    args.values().iter().for_each(|value| asked.push_str(&value.shown()));
+    for value in args.values() {
+        match value {
+            Val::Lib(path) => asked.push_str(&path),
+            other => asked.push_str(&other.shown()),
+        }
+    }
     if asked.to_lowercase().contains("connectivity") {
         return Val::thing("Network", Vec::new());
     }
     Val::Null
+}
+
+/// `WindowInsets.statusBars.add(WindowInsets(top = 56.dp))`
+pub fn edges_with(on: &Val, name: &str, other: &Val) -> Val {
+    let sides = |of: &Val| {
+        ["start", "top", "end", "bottom"].map(|side| {
+            of.part(side).and_then(|part| part.float()).unwrap_or(0.0)
+        })
+    };
+    let (mut all, more) = (sides(on), sides(other));
+    for (one, more) in all.iter_mut().zip(more) {
+        match name {
+            "add" => *one += more,
+            "union" => *one = one.max(more),
+            "exclude" => *one = (*one - more).max(0.0),
+            _ => {}
+        }
+    }
+    super::compose::paddings_of(all)
 }
 
 fn scope_thing() -> Val {

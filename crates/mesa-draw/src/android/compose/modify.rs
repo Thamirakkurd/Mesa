@@ -333,6 +333,9 @@ impl Run {
             }
             // They say something about the bars of the phone, which are not in the drawing, or
             // about fingers and keys. Those that nobody knows change nothing either.
+            "windowInsetsPadding" => vec![Mod::Padding(sides_of(&args.first()))],
+            "windowInsetsTopHeight" => vec![Mod::Height(sides_of(&args.first())[1], false)],
+            "windowInsetsBottomHeight" => vec![Mod::Height(sides_of(&args.first())[3], false)],
             _ if NOTHING_TO_SEE.contains(&name) => Vec::new(),
             _ => return Ok(None),
         };
@@ -449,7 +452,7 @@ pub fn density() -> Val {
     Val::thing("Density", vec![("density", px), ("fontScale", Val::Float(1.0))])
 }
 
-const NOTHING_TO_SEE: [&str; 44] = [
+const NOTHING_TO_SEE: [&str; 41] = [
     "statusBarsPadding",
     "navigationBarsPadding",
     "systemBarsPadding",
@@ -459,9 +462,6 @@ const NOTHING_TO_SEE: [&str; 44] = [
     "safeGesturesPadding",
     "displayCutoutPadding",
     "captionBarPadding",
-    "windowInsetsPadding",
-    "windowInsetsTopHeight",
-    "windowInsetsBottomHeight",
     "windowInsetsStartWidth",
     "windowInsetsEndWidth",
     "consumeWindowInsets",

@@ -483,6 +483,26 @@ impl Run {
                 self.drawn(Ui::stack(mods, vec![inside]), args).map(Some)
             }
             "Scaffold" => self.scaffold(args).map(Some),
+            "NavigationSuiteScaffoldLayout" => {
+                let given = args.named("navigationSuite layoutType content");
+                let page = self.inside(&[], &given.val("content"), None, vec![])?;
+                let mut parts = vec![Ui::stack(vec![Mod::Weight(1.0, true), Mod::FillWidth(1.0)], page)];
+                parts.extend(self.inside(&[], &given.val("navigationSuite"), None, vec![])?);
+                let whole = vec![Mod::FillWidth(1.0), Mod::FillHeight(1.0)];
+                self.drawn(Ui::column(whole, 0.0, parts), args).map(Some)
+            }
+            "ExpandedDockedSearchBar" | "ExpandedFullScreenSearchBar"
+            | "ExpandedFullScreenContainedSearchBar" => {
+                let given = args.named("state inputField modifier content");
+                let now = given.val("state").part("currentValue").unwrap_or(Val::Null);
+                if now.word() == "Expanded" {
+                    let mut all = self.inside(&[], &given.val("inputField"), None, vec![])?;
+                    all.extend(self.inside(&[], &given.val("content"), scope_of("ColumnScope"), vec![])?);
+                    let close = Val::Reference(Rc::new((Some(given.val("state")), "animateToCollapsed".into())));
+                    self.above("dialog", vec![Ui::column(Vec::new(), 0.0, all)], Some(close), None);
+                }
+                Ok(Some(Val::Unit))
+            }
             "NavigationSuiteScaffold" => {
                 let given = args.named(
                     "navigationSuiteItems modifier layoutType navigationSuiteColors \
@@ -1448,28 +1468,48 @@ impl Run {
             let children = self.inside(&mods, &input, None, vec![])?;
             return self.drawn(Ui::centered(mods, children), args);
         }
-        mods.push(Mod::Padding([16.0, 0.0, 16.0, 0.0]));
+        self.search_field(args, mods)
+    }
+
+    /// What is typed into a search bar, with the pictures at its sides.
+    pub(super) fn search_field(&mut self, args: &Args, mut mods: Vec<Mod>) -> Result<Val, Leave> {
+        let given = args.named(
+            "query onQueryChange onSearch expanded onExpandedChange modifier enabled \
+             placeholder leadingIcon trailingIcon textFieldState",
+        );
+        mods.push(Mod::Padding([4.0, 0.0, 4.0, 0.0]));
         let grey = self.color("onSurfaceVariant");
         let mut parts = self.colored(grey, None, &[], &given.val("leadingIcon"), None, vec![])?;
         let mut both = Vec::new();
-        let query = given.val("query");
+        let state = given.get("textFieldState").cloned();
+        let query = match &state {
+            Some(state) => state.part("text").unwrap_or(Val::Null),
+            None => given.val("query"),
+        };
         if query.shown().is_empty() || query.is_nothing() {
             both = self.colored(grey, Some("bodyLarge"), &[], &given.val("placeholder"), None, vec![])?;
         }
-        let plain = Args {
-            all: vec![
+        let mut plain = Args::default();
+        plain.all.push((Some("singleLine".into()), Val::Bool(true)));
+        match state {
+            Some(state) => plain.all.push((Some("state".into()), state)),
+            None => plain.all.extend([
                 (Some("value".into()), query),
                 (Some("onValueChange".into()), given.val("onQueryChange")),
-                (Some("singleLine".into()), Val::Bool(true)),
-            ],
-            ..Args::default()
-        };
+            ]),
+        }
         let looks = self.type_style("bodyLarge");
         let field = self.field(&plain.named("value onValueChange singleLine state enabled readOnly keyboardOptions keyboardActions visualTransformation maxLines minLines"), &looks);
         both.push(Ui::new(Kind::Field(Box::new(field)), vec![Mod::FillWidth(1.0)], Vec::new()));
         parts.push(Ui::new(Kind::Stack("center", "start"), vec![Mod::Weight(1.0, true)], both));
         parts.extend(self.colored(grey, None, &[], &given.val("trailingIcon"), None, vec![])?);
-        self.drawn(Ui::row(mods, 16.0, parts), args)
+        for (at, part) in parts.iter_mut().enumerate() {
+            if at != 1 && !matches!(part.kind, Kind::Stack(..)) {
+                let icon = std::mem::replace(part, Ui::space(Vec::new()));
+                *part = Ui::centered(vec![Mod::AtLeast(Some(48.0), None)], vec![icon]);
+            }
+        }
+        self.drawn(Ui::row(mods, 0.0, parts), args)
     }
 }
 

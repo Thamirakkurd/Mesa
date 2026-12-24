@@ -25,10 +25,11 @@ impl Run {
         };
         // A thing with a state, which is the same one in every drawing.
         let known = match name {
-            "remember" | "rememberSaveable" | "retain" => {
+            "remember" | "rememberSaveable" | "rememberSerializable" | "retain" => {
                 let mut keys = Vec::new();
                 for (name, value) in &args.all[..args.len().saturating_sub(1)] {
-                    let skipped = ["saver", "stateSaver", "key"];
+                    let skipped =
+                        ["saver", "stateSaver", "key", "serializer", "stateSerializer", "configuration"];
                     if !name.as_deref().is_some_and(|name| skipped.contains(&name)) {
                         keys.push(value.clone());
                     }
@@ -261,6 +262,22 @@ impl Run {
                     make(self)?
                 }
             }
+            "rememberDecoratedNavEntries" | "rememberSceneState" => {
+                return self.entry_call(name, args);
+            }
+            "rememberSearchBarState" | "rememberContainedSearchBarState" => {
+                self.remember("search", &[], |_| {
+                    let now = Val::Lib("SearchBarValue.Collapsed".into());
+                    let fields = vec![("currentValue", now)];
+                    Ok(Val::thing("SearchBarState", fields))
+                })?
+            }
+            _ if name.starts_with("remember") && name.ends_with("PaneScaffoldNavigator") => {
+                self.remember("panes", &[], |_| {
+                    let stack = vec![("stack", Val::list(Vec::new()))];
+                    Ok(Val::thing("PaneNavigator", stack))
+                })?
+            }
             "rememberNavBackStack" => {
                 let keys = args.values();
                 self.remember("back stack", &[], |_| Ok(Val::list(keys)))?
@@ -319,7 +336,10 @@ impl Run {
             }
             ("SnackbarHostState", "showSnackbar") => {
                 let text = args.named("message actionLabel").val("message");
-                self.ui.toast = Some((self.written(&text), self.clock + 4000));
+                let text = self.written(&text);
+                if !matches!(&*text, "" | "null") {
+                    self.ui.toast = Some((text, self.clock + 4000));
+                }
                 Val::Lib("SnackbarResult.Dismissed".into())
             }
             ("Animatable", "animateTo" | "snapTo" | "animateDecay") => {
@@ -367,7 +387,18 @@ impl Run {
             ("TextStyle" | "SpanStyle", "toSpanStyle" | "toParagraphStyle" | "toTextStyle") => {
                 on.clone()
             }
+            ("Paddings", "add" | "union" | "exclude" | "only") => {
+                super::super::library::edges_with(on, name, &first)
+            }
+            ("Paddings", "asPaddingValues") => on.clone(),
             ("Paddings", _) => return Ok(padding_method(on, name)),
+            ("PaneNavigator", _) => return Ok(super::entries::pane_method(on, name, args)),
+            ("SearchBarState", "animateToExpanded" | "animateToCollapsed" | "snapTo") => {
+                let is_open = name == "animateToExpanded";
+                let now = if is_open { "Expanded" } else { "Collapsed" };
+                set_part(thing, "currentValue", Val::Lib(format!("SearchBarValue.{now}").into()));
+                Val::Unit
+            }
             ("Lazy list", _) => return self.lazy_method(on, name, args),
             _ => {
                 if let Some(value) = self.nav_method(on, name, args)? {
@@ -439,6 +470,7 @@ impl Run {
                 set_part(thing, "made", value.clone());
                 value
             }
+            ("PaneNavigator", _) => return Ok(super::entries::pane_member(on, name)),
             ("MutableTransitionState" | "SeekableTransitionState", "currentState") => {
                 on.part("targetState").unwrap_or(Val::Null)
             }

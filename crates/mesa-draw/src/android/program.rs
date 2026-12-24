@@ -82,6 +82,13 @@ impl Program {
         self.imports.get(&(file, name.into()))
     }
 
+    /// Whether the app has files in this package. The first word of the path can be missing.
+    pub fn has_package(&self, path: &str) -> bool {
+        self.packages.iter().any(|known| {
+            known.strip_suffix(path).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        })
+    }
+
     /// Which one `name` means in the file `from`: its own, an imported one, one of the same
     /// package, or any.
     fn choose<'a, T>(&self, all: &'a [(u32, Rc<T>)], name: &str, from: u32) -> Option<&'a Rc<T>> {

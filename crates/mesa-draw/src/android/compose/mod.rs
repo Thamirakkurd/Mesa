@@ -14,6 +14,10 @@ mod write;
 
 pub use self::material::default_of;
 
+pub fn paddings_of([start, top, end, bottom]: [f64; 4]) -> Val {
+    layout::paddings(start, top, end, bottom)
+}
+
 pub fn no_paddings() -> Val {
     layout::paddings(0.0, 0.0, 0.0, 0.0)
 }

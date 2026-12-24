@@ -106,6 +106,12 @@ impl Run {
             ("AnnotatedString", "Builder") => Val::thing("Words", vec![("html", Val::text("")), ("text", Val::text(""))]),
             ("TabRowDefaults", _) => Val::Unit,
             ("GridItemSpan", _) => thing_of(name, args),
+            ("SearchBarDefaults", "InputField") if self.ui.drawing => {
+                let given = args.named("modifier");
+                let mut mods = mods_of(&given);
+                mods.push(Mod::AtLeast(None, Some(56.0)));
+                return self.search_field(args, mods).map(Some);
+            }
             _ => return Ok(None),
         }))
     }
@@ -121,7 +127,7 @@ impl Run {
             return Ok(Some(value));
         }
         match name {
-            "PaddingValues" => {
+            "PaddingValues" | "WindowInsets" => {
                 let [start, top, end, bottom] = sides(args);
                 return Ok(Some(paddings(start, top, end, bottom)));
             }
@@ -419,6 +425,7 @@ impl Run {
                 let kind = Kind::Stack(down.unwrap_or("start"), across.unwrap_or("start"));
                 self.drawn(Ui::new(kind, mods, children), args)
             }
+            _ if name.contains("PaneScaffold") => return self.panes(name, args).map(Some),
             "Layout" | "SubcomposeLayout" => {
                 // How it places its content is worked out from sizes that only the phone knows.
                 let given = args.named("content modifier measurePolicy");

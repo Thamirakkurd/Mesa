@@ -126,7 +126,7 @@ impl Run {
         let given = args.named(
             "backStack modifier contentAlignment onBack entryDecorators sceneStrategy \
              sharedTransitionScope sizeTransform transitionSpec popTransitionSpec \
-             predictivePopTransitionSpec entryProvider",
+             predictivePopTransitionSpec entryProvider entries sceneState",
         );
         let stack = given.val("backStack");
         let entries = given.get("entries").or(match &stack {
@@ -163,4 +163,68 @@ impl Run {
         }
         Ok(Val::Unit)
     }
+
+    /// A list and what belongs to one of it: on a phone there is only one of both.
+    pub(super) fn panes(&mut self, name: &str, args: &Args) -> Ran {
+        let (first, second) = if name.contains("Supporting") {
+            ("mainPane", "supportingPane")
+        } else {
+            ("listPane", "detailPane")
+        };
+        let given = args.named(match (name.starts_with("Navigable"), first) {
+            (true, "mainPane") => "navigator mainPane supportingPane modifier extraPane",
+            (true, _) => "navigator listPane detailPane modifier extraPane",
+            (_, "mainPane") => "directive value mainPane supportingPane modifier extraPane",
+            _ => "directive value listPane detailPane modifier extraPane",
+        });
+        let navigator = ["navigator", "value", "directive"].iter().find_map(|part| {
+            given.get(part).filter(|value| value.is_thing("PaneNavigator")).cloned()
+        });
+        let now = navigator.as_ref().and_then(|on| all(&on.part("stack")?).pop());
+        let role = now.and_then(|now| now.part("pane")).unwrap_or(Val::Null);
+        let shown = match role.word() {
+            "Detail" | "Supporting" | "Secondary" => second,
+            "Extra" | "Tertiary" => "extraPane",
+            _ => first,
+        };
+        let mods = mods_of(&given);
+        let this = Val::thing("ThreePaneScaffoldPaneScope", Vec::new());
+        let children = self.group(number_of(shown), |run| {
+            run.inside(&mods, &given.val(shown), Some(this), Vec::new())
+        })?;
+        self.show(Ui::stack(mods, children), args);
+        if let (Some(navigator), true) = (navigator, shown != first) {
+            let back = Val::Reference(Rc::new((Some(navigator), "navigateBack".into())));
+            self.ui.back.insert(0, back);
+        }
+        Ok(Val::Unit)
+    }
+}
+
+/// `navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, id)`
+pub fn pane_method(on: &Val, name: &str, args: &Args) -> Option<Val> {
+    let Some(Val::List(stack)) = on.part("stack") else {
+        return None;
+    };
+    Some(match name {
+        "navigateTo" => {
+            let given = args.named("pane contentKey content");
+            let key = given.get("contentKey").or(given.get("content")).cloned();
+            let key = key.unwrap_or(Val::Null);
+            let fields = vec![("pane", given.val("pane")), ("contentKey", key.clone()), ("content", key)];
+            stack.borrow_mut().push(Val::thing("PaneDestination", fields));
+            Val::Unit
+        }
+        "navigateBack" => Val::Bool(stack.borrow_mut().pop().is_some()),
+        "canNavigateBack" => Val::Bool(!stack.borrow().is_empty()),
+        _ => return None,
+    })
+}
+
+pub fn pane_member(on: &Val, name: &str) -> Option<Val> {
+    Some(match name {
+        "currentDestination" => all(&on.part("stack")?).pop().unwrap_or(Val::Null),
+        "scaffoldValue" | "scaffoldDirective" | "scaffoldState" => on.clone(),
+        _ => return None,
+    })
 }
