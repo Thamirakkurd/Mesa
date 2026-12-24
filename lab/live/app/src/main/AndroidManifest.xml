@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Live lab" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".LabActivity" android:exported="true" android:windowSoftInputMode="adjustNothing"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode|density">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity>
+        <!-- Only the shell may knock here: no app gets this permission. -->
+        <provider android:name=".LiveLink" android:authorities="com.thamir.mesa.live.link" android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
+    </application>
+</manifest>

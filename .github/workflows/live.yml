@@ -1,0 +1,42 @@
+name: Live lab
+on: {push: {branches: [lab/live]}}
+permissions: {contents: write}
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.14.3'}
+      - name: The lab's app
+        run: cd lab/live && gradle -q :app:assembleDebug && cp app/build/outputs/apk/debug/app-debug.apk live.apk
+      - name: Real apps
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          cd lab/live && mkdir apks
+          gh release download -R localsend/localsend -p '*android-x64.apk' -D apks || true
+          for p in com.junkfood.seal de.danoeh.antennapod; do
+            v=$(curl -fsSL https://f-droid.org/api/v1/packages/$p | jq .suggestedVersionCode); curl -fsSL -o apks/$p.apk "https://f-droid.org/repo/${p}_$v.apk" || echo "no $p $v"
+          done
+          gh release download -R JunkFood02/Seal -p '*x86_64*.apk' -D /tmp/seal && rm -f apks/com.junkfood.seal.apk && mv /tmp/seal/*.apk apks/seal.apk; ls -la apks
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          cores: 4
+          disable-animations: false
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
+          script: cd lab/live && bash live.sh
+      - name: Hand over the pictures
+        if: always()
+        run: |
+          cd lab/live/out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Pictures of $GITHUB_SHA" --allow-empty
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/live-out
