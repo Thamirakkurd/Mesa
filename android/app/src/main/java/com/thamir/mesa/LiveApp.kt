@@ -24,6 +24,9 @@ class LiveApp(context: Context, private val component: String) :
     SurfaceView(context), SurfaceHolder.Callback {
     init {
         holder.addCallback(this)
+        // The page has to know when the keyboard is not there for its own text box.
+        isFocusableInTouchMode = true
+        defaultFocusHighlightEnabled = false
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) = Unit

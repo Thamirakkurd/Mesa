@@ -23,8 +23,8 @@ final class Walk {
     private static final int DEEPEST = 5;
     private static final int MOST_TAPS = 16;
     private static final int MOST_WORDS = 60;
-    /** Longest wait for an app that has started, while it shows nothing, or next to nothing. */
-    private static final long NOTHING_MS = 30_000;
+    /** Longest wait for an app that has started, and then for something that can be read. */
+    private static final long NOTHING_MS = 60_000;
     private static final long LITTLE_MS = 8_000;
     /** Longest wait for a page to be all there. On one with a video that never comes. */
     private static final long STEADY_MS = 4_000;
@@ -204,7 +204,7 @@ final class Walk {
         }
         String old = String.join("\n", before.parts);
         for (String word : words(screen.root()).split("\n")) {
-            if (!word.isEmpty() && !old.contains(word)) {
+            if (!word.isEmpty() && !old.contains(word) && !BACK.matcher(word).matches()) {
                 return word;
             }
         }
@@ -240,11 +240,12 @@ final class Walk {
 
     /** What is there once the app has something to show. On a slow phone that takes its time. */
     private Set<String> ready() {
-        long from = SystemClock.uptimeMillis();
-        for (int found = parts().size(); found < 3 && !stopped; found = parts().size()) {
-            if (SystemClock.uptimeMillis() - from > (found == 0 ? NOTHING_MS : LITTLE_MS)) {
-                break;
-            }
+        long end = SystemClock.uptimeMillis() + NOTHING_MS;
+        while (!screen.hasWindow() && !stopped && SystemClock.uptimeMillis() < end) {
+            SystemClock.sleep(400);
+        }
+        end = SystemClock.uptimeMillis() + LITTLE_MS;
+        while (parts().size() < 3 && !stopped && SystemClock.uptimeMillis() < end) {
             SystemClock.sleep(400);
         }
         return steady();

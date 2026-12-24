@@ -178,9 +178,6 @@ final class LiveScreen extends Binder {
             String problem = launch();
             if (problem == null) {
                 runs = true;
-                emptySince = 0;
-                hadWindow = false;
-                backAt = 0;
                 tell("shown", "", 0);
                 jobs.removeCallbacks(look);
                 jobs.postDelayed(look, LOOK_MS);
@@ -198,6 +195,9 @@ final class LiveScreen extends Binder {
             return "The screen is closed";
         }
         String said = run("am", "start", "-S", "-W", "--display", String.valueOf(display), "-n", component);
+        emptySince = 0;
+        hadWindow = false;
+        backAt = 0;
         for (String line : said.split("\n")) {
             if (line.startsWith("Error") || line.contains("Exception")) {
                 return line;
@@ -246,7 +246,7 @@ final class LiveScreen extends Binder {
         return true;
     }
 
-    private boolean hasWindow() {
+    boolean hasWindow() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return true;
         }
