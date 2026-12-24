@@ -1,0 +1,35 @@
+name: Live Mesa
+on: { push: { branches: ["lab/live-mesa"] } }
+permissions: { contents: write, actions: read }
+concurrency: { group: live-mesa, cancel-in-progress: true }
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir apk apps sz
+          for i in $(seq 1 120); do gh run download "$(cat run_id)" -R "$GITHUB_REPOSITORY" -n mesa-arm64 -D apk && break; sleep 12; done; ls -la apk
+          gh release download -R RikkaApps/Shizuku -p '*.apk' -D sz
+          gh release download -R localsend/localsend -p '*android-x64.apk' -D apps
+          gh release download -R JunkFood02/Seal -p '*x86_64*.apk' -D apps; ls -la sz apps
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          cores: 4
+          disable-animations: false
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash live.sh
+      - name: Hand over
+        if: always()
+        run: |
+          mkdir -p out && cd out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Pictures of $GITHUB_SHA" --allow-empty
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/live-mesa-out
