@@ -144,19 +144,6 @@ allprojects { p ->
     def group = gradle.parent ? "part-${rootProject.name}/" : ""
     if (!isRecipe) layout.buildDirectory.set(new File(out, "build/" + group + (path == ":" ? "root" : path.substring(1).replace(":", "/"))))
 
-    // React Native does not know ARM computers. Its compiler for Intel runs here like all others.
-    if (isRecipe) plugins.withId("com.facebook.react") {
-        def react = extensions.findByName("react")
-        for (def dir = projectDir; dir && react; dir = dir.parentFile) {
-            def found = ["hermes-compiler/hermesc", "react-native/sdks/hermesc"]
-                .collect { new File(dir, "node_modules/$it/linux64-bin/hermesc") }.find { it.isFile() }
-            if (found) {
-                react.hermesCommand.set(found.path)
-                break
-            }
-        }
-    }
-
     if (isRecipe) plugins.withId("com.android.library") {
         extensions.getByName("androidComponents").finalizeDsl({ fitTools(it) } as Action)
     }
@@ -203,10 +190,28 @@ allprojects { p ->
     }
 }
 
+/** React Native's compiler, which exists for Intel. It runs here like all other Intel programs. */
+def findHermes = { File from ->
+    for (def dir = from; dir; dir = dir.parentFile) {
+        def own = new File(dir, "node_modules/react-native")
+        if (!own.exists()) continue
+        // Some packers keep what belongs to a package beside the place where it really lies.
+        def places = [new File(own, "sdks"), new File(own.canonicalFile.parentFile, "hermes-compiler"), new File(own.parentFile, "hermes-compiler")]
+        return places.collect { new File(it, "hermesc/linux64-bin/hermesc") }.find { it.isFile() }?.path
+    }
+    return null
+}
+
 gradle.taskGraph.whenReady { graph ->
     // The buildscripts of a project are builds of their own.
     if (gradle.parent) return
     println "@@ tasks ${graph.allTasks.size()}"
+    // React Native does not know ARM computers, and gives up where it has to choose a program.
+    if (isRecipe) graph.allTasks.findAll { it.hasProperty("hermesCommand") }.each {
+        def named = it.hermesCommand.getOrElse("")
+        def found = named ? named.replace("%OS-BIN%", "linux64-bin") : findHermes(it.project.projectDir)
+        if (found) it.hermesCommand.set(found)
+    }
     // Google's list of apps knows the real one only.
     graph.allTasks.findAll { it.name ==~ /process\w*GoogleServices/ && it.hasProperty("applicationId") }.each {
         if (it.applicationId instanceof Property) it.applicationId.set(it.applicationId.get() - SUFFIX)
