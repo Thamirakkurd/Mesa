@@ -121,6 +121,14 @@ fn gradle_tasks(command: &[String]) -> Option<Vec<&str>> {
     Some(after.filter(|word| !word.starts_with('-')).collect())
 }
 
+/// Whether a recipe starts Gradle by its name and counts on GitHub's computers to have one.
+pub fn wants_gradle(flow: &Workflow) -> bool {
+    let mut steps = flow.jobs.iter().flat_map(|job| &job.steps);
+    let brings_it = steps.clone().any(|step| step.uses.contains("gradle"));
+    let is_call = |command: Vec<String>| command.first().is_some_and(|word| word == "gradle");
+    !brings_it && steps.any(|step| commands(&step.run).into_iter().any(is_call))
+}
+
 /// Whether commands make an Android app, and how sure that is.
 fn makes_app(text: &str) -> Option<i32> {
     let worth = |command: Vec<String>| {
@@ -165,13 +173,93 @@ fn is_check(text: &str) -> bool {
         let words: Vec<&str> = command.iter().map(String::as_str).collect();
         matches!(
             words[..],
-            ["cargo", "test" | "clippy" | "fmt" | "deny" | "audit" | "nextest", ..]
-                | ["npm" | "pnpm" | "yarn", "test" | "lint", ..]
-                | ["npm" | "pnpm" | "yarn", "run", "test" | "lint" | "check", ..]
+            [
+                "cargo",
+                "test" | "clippy" | "fmt" | "deny" | "audit" | "nextest",
+                ..
+            ] | ["npm" | "pnpm" | "yarn", "test" | "lint", ..]
+                | [
+                    "npm" | "pnpm" | "yarn",
+                    "run",
+                    "test" | "lint" | "check",
+                    ..
+                ]
                 | ["flutter", "test" | "analyze", ..]
         )
     };
     !commands.is_empty() && commands.iter().all(is_one)
+}
+
+/// Whether a recipe does nothing but start Gradle, and the Rust parts that Mesa builds itself.
+/// `build.sh` is faster then, and knows how to keep what did not change.
+pub fn is_plain(root: &Path, flow: &Workflow) -> bool {
+    const HARMLESS: [&str; 26] = [
+        "[",
+        "[[",
+        "base64",
+        "cat",
+        "chmod",
+        "echo",
+        "else",
+        "exit",
+        "export",
+        "fi",
+        "if",
+        "java",
+        "ls",
+        "mkdir",
+        "printf",
+        "rustc",
+        "rustup",
+        "sdkmanager",
+        "set",
+        "test",
+        "then",
+        "true",
+        "yes",
+        "}",
+        "{",
+        "elif",
+    ];
+    let is_known_action = |uses: &str| {
+        let known = [
+            "checkout",
+            "cache",
+            "setup-java",
+            "gradle",
+            "setup-android",
+            "setup-ndk",
+            "rust",
+        ];
+        uses.starts_with("./") || known.iter().any(|word| uses.contains(word))
+    };
+    let is_harmless = |command: &Vec<String>| {
+        let words: Vec<&str> = command.iter().map(String::as_str).collect();
+        match words[..] {
+            ["cargo", "ndk" | "install" | "binstall" | "fetch" | "--version", ..] => true,
+            // A setting: NAME=value.
+            [first, ..] => {
+                let is_setting = first.split('=').next().is_some_and(|name| {
+                    first.contains('=')
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+                is_setting || HARMLESS.contains(&first) || gradle_tasks(command).is_some()
+            }
+            [] => true,
+        }
+    };
+    let steps = |job: &Job| {
+        job.steps.iter().all(|step| {
+            let texts = texts_of(root, step, DEEPEST);
+            let is_known = step.uses.is_empty() || is_known_action(&step.uses);
+            is_known
+                && texts
+                    .iter()
+                    .flat_map(|text| commands(text))
+                    .all(|one| is_harmless(&one))
+        })
+    };
+    flow.jobs.len() == 1 && flow.jobs.iter().all(steps)
 }
 
 /// The job that makes the app, and before it all jobs that hand something over to it.
@@ -234,7 +322,10 @@ fn artifacts(root: &Path, steps: &[Step], action: &str, deep: usize) -> Vec<Stri
 
 fn fit(one: &str, other: &str) -> bool {
     let start = |name: &str| name.trim_end_matches('*').to_owned();
-    match (one.ends_with('*') || one.is_empty(), other.ends_with('*') || other.is_empty()) {
+    match (
+        one.ends_with('*') || one.is_empty(),
+        other.ends_with('*') || other.is_empty(),
+    ) {
         (false, false) => one == other,
         (true, false) => other.starts_with(&start(one)),
         (false, true) => one.starts_with(&start(other)),
@@ -254,7 +345,10 @@ mod tests {
         for (text, worth) in [
             ("./gradlew assembleRelease", Some(5)),
             ("gradle --no-daemon :app:assembleProdRelease", Some(5)),
-            ("cd android && ./gradlew \\\n  clean app:assembleDebug", Some(4)),
+            (
+                "cd android && ./gradlew \\\n  clean app:assembleDebug",
+                Some(4),
+            ),
             ("./gradlew build --stacktrace", Some(2)),
             ("./gradlew assembleDebugAndroidTest lint", None),
             ("# ./gradlew assembleDebug", None),
@@ -266,14 +360,31 @@ mod tests {
         ] {
             assert_eq!(makes_app(text), worth, "{text}");
         }
+        let wants_gradle = |uses: &str| {
+            let text =
+                format!("jobs: {{a: {{steps: [{uses}{{run: cd a && gradle assembleDebug}}]}}}}");
+            let whole = super::super::workflow::read_yaml(&text).expect("yaml");
+            wants_gradle(&Workflow::from("a.yml".to_owned(), &whole))
+        };
+        assert!(wants_gradle("") && !wants_gradle("{uses: gradle/actions/setup-gradle@v4}, "));
     }
 
     #[test]
     fn checks_are_told_apart_from_work() {
-        for text in ["cargo test --all", "./gradlew lintDebug testDebugUnitTest", "cargo fmt --check\ncargo clippy"] {
+        for text in [
+            "cargo test --all",
+            "./gradlew lintDebug testDebugUnitTest",
+            "cargo fmt --check\ncargo clippy",
+        ] {
             assert!(is_check(text), "{text}");
         }
-        for text in ["", "cargo test\ncargo build", "./gradlew test assembleDebug", "./gradlew", "npm run build"] {
+        for text in [
+            "",
+            "cargo test\ncargo build",
+            "./gradlew test assembleDebug",
+            "./gradlew",
+            "npm run build",
+        ] {
             assert!(!is_check(text), "{text}");
         }
     }
@@ -330,7 +441,8 @@ jobs:
       - {run: bash scripts/app.sh}
       - {run: gh release create x a.apk}
 ";
-        let other = "on: push\njobs: {x: {runs-on: macos-15, steps: [{run: ./gradlew assembleRelease}]}}";
+        let other =
+            "on: push\njobs: {x: {runs-on: macos-15, steps: [{run: ./gradlew assembleRelease}]}}";
         let web = "runs: {using: composite, steps: [{uses: actions/upload-artifact@v4, with: {name: pages, path: out}}]}";
         let store = "runs: {using: composite, steps: [{uses: actions/upload-artifact@v4, with: {name: 'engine-${{ inputs.name }}', path: out}}]}";
         let project = Project::new(
@@ -347,8 +459,15 @@ jobs:
         let flow = find(&project.0).expect("a recipe");
         assert_eq!(flow.file, "ci.yml");
         let ids: Vec<&str> = flow.jobs.iter().map(|job| &*job.id).collect();
-        let place = |id| ids.iter().position(|one| *one == id).unwrap_or_else(|| panic!("{ids:?}"));
-        assert!(ids.len() == 4 && place("icons") < place("engine") && place("app") == 3, "{ids:?}");
+        let place = |id| {
+            ids.iter()
+                .position(|one| *one == id)
+                .unwrap_or_else(|| panic!("{ids:?}"))
+        };
+        assert!(
+            ids.len() == 4 && place("icons") < place("engine") && place("app") == 3,
+            "{ids:?}"
+        );
         let last = flow.jobs.last().expect("the app");
         assert_eq!(last.steps.len(), 4);
         assert_eq!(last.steps[3].run, "bash scripts/app.sh");
@@ -362,6 +481,29 @@ jobs:
         assert_eq!(find(Path::new("/nowhere")), None);
     }
 
+    #[test]
+    fn a_recipe_that_only_starts_gradle_is_plain() {
+        let is_plain = |name: &str, steps: &str| {
+            let ci = format!("on: push\njobs: {{a: {{runs-on: ubuntu-latest, steps: [{steps}]}}}}");
+            let project = Project::new(name, &[(".github/workflows/ci.yml", &ci)]);
+            super::is_plain(&project.0, &find(&project.0).expect("a recipe"))
+        };
+        assert!(is_plain(
+            "plain",
+            "{uses: actions/checkout@v4}, {uses: actions/setup-java@v4}, \
+             {run: 'echo \"$KEY\" | base64 -d > key.jks'}, {run: 'cargo ndk -t arm64-v8a build'}, \
+             {run: 'chmod +x gradlew && VERSION=2 ./gradlew assembleRelease'}"
+        ));
+        assert!(!is_plain(
+            "web",
+            "{run: npm run build}, {run: ./gradlew assembleRelease}"
+        ));
+        assert!(!is_plain(
+            "maps",
+            "{uses: other/maps@v1}, {run: ./gradlew assembleRelease}"
+        ));
+    }
+
     /// Mesa builds itself.
     #[test]
     fn mesas_own_recipe_is_understood() {
@@ -369,8 +511,16 @@ jobs:
         let flow = find(&root).expect("a recipe");
         let ids: Vec<&str> = flow.jobs.iter().map(|job| &*job.id).collect();
         assert_eq!(ids.last(), Some(&"package"));
-        assert!(ids.contains(&"web-bundle") && ids.contains(&"native-payload") && ids.len() == 3, "{ids:?}");
-        let last = flow.jobs.last().and_then(|job| job.steps.last()).expect("a step");
+        assert!(
+            ids.contains(&"web-bundle") && ids.contains(&"native-payload") && ids.len() == 3,
+            "{ids:?}"
+        );
+        let last = flow
+            .jobs
+            .last()
+            .and_then(|job| job.steps.last())
+            .expect("a step");
         assert!(last.run.contains("assembleProdRelease"));
+        assert!(!is_plain(&root, &flow));
     }
 }

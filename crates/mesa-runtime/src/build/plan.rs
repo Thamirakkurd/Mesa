@@ -1,16 +1,21 @@
 //! Reads from a project how its Android app is built: which Gradle, which Java, which parts in
-//! Rust. A project often says it only to GitHub, so its workflows are read, too.
+//! Rust. A project often says it only to GitHub, so its workflows are read, too, and where they
+//! do more than that, Mesa does all of it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use mesa_draw::AndroidApp;
 
+use super::recipe::Recipe;
 use super::TOOLS;
 
-/// Everything that `build.sh` has to know.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Everything that a build has to know.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
+    /// What the project does on GitHub, if the app needs more than `build.sh` can do. The words
+    /// below for Gradle and Rust are of no use then.
+    pub recipe: Option<Recipe>,
     /// The folder of the whole build below the project, or empty.
     pub home: String,
     /// The part that makes the app, as Gradle names it: `:app`.
@@ -58,18 +63,31 @@ impl Plan {
 
     /// So many megabytes of tools are not in Ubuntu yet. Measured with a small and a large app.
     pub fn missing_mb(&self, rootfs: &Path) -> u32 {
-        let tools = format!("{}/", &TOOLS[1..]);
+        let tools = &TOOLS[1..];
         let mut needed = vec![
             (format!("usr/lib/jvm/java-{}-openjdk-arm64", self.java), 300),
             ("usr/bin/qemu-x86_64-static".to_owned(), 180),
-            (format!("{tools}gradle-{}", self.gradle), 150),
-            (format!("{tools}sdk/platforms"), 320),
-            (format!("{tools}gradle-home/caches"), 850),
+            (format!("{tools}/sdk/platforms"), 320),
+            (format!("{tools}/gradle-home/caches"), 850),
         ];
-        if !self.rust.is_empty() {
+        if let Some(recipe) = &self.recipe {
+            let wants = recipe.wants();
+            needed.push(("usr/bin/gawk".to_owned(), 330));
+            needed.push((format!("{tools}/node"), 190));
+            needed.push((format!("{tools}/sdk/cmdline-tools"), 160));
+            if wants.contains("ndk") {
+                needed.push((format!("{tools}/ndk-r31/ready"), 2080));
+            }
+            if wants.contains("rust") {
+                needed.push((format!("{tools}/home/.cargo/bin/rustup"), 1300));
+            }
+        } else {
+            needed.push((format!("{tools}/gradle-{}", self.gradle), 150));
+        }
+        if self.recipe.is_none() && !self.rust.is_empty() {
             needed.push(("usr/bin/clang-18".to_owned(), 300));
             needed.push(("root/.cargo/bin/rustup".to_owned(), 720));
-            needed.push((format!("{tools}ndk/ready"), 90));
+            needed.push((format!("{tools}/ndk/ready"), 90));
         }
         let missing = needed
             .iter()
@@ -78,44 +96,76 @@ impl Plan {
     }
 
     pub fn read(root: &Path) -> Buildable {
-        let Some(app) = AndroidApp::read(root) else {
-            return Buildable::NoApp;
+        let recipe = Recipe::find(root);
+        let app = AndroidApp::read(root);
+        let home = app.as_ref().and_then(|app| home_of(root, &app.module));
+        let (Some(app), Some(home)) = (app, home) else {
+            // Its Android part may only come to be while it is built.
+            return recipe.map_or(Buildable::NoApp, |recipe| {
+                Buildable::Yes(Plan {
+                    recipe: Some(recipe),
+                    name: folder_name(root),
+                    gradle: gradle_version(root, root, ""),
+                    java: JAVA[0],
+                    ..Plan::default()
+                })
+            });
         };
         let name = match app.name.trim() {
             "" => "App",
             name => name,
         }
         .to_owned();
-        let Some(home) = home_of(root, &app.module) else {
-            return Buildable::NoApp;
-        };
         let files = BuildFiles::read(&home, &app.module);
-        if let Some(why) = files.hindrance() {
-            return Buildable::No {
-                name,
-                why: why.to_owned(),
-            };
-        }
         let module = app.module.strip_prefix(&home).unwrap_or(Path::new(""));
-        let part = module.to_string_lossy().replace('/', ":");
+        let module = format!(":{}", module.to_string_lossy().replace('/', ":"));
         let relative = home.strip_prefix(root).unwrap_or(Path::new(""));
-        Buildable::Yes(Plan {
+        let mut plan = Plan {
+            recipe: recipe.filter(|recipe| files.has_cpp() || !recipe.is_plain(root)),
             home: relative.to_string_lossy().into_owned(),
-            module: format!(":{part}"),
+            module,
             name,
             icon: app.icon.unwrap_or_default(),
             gradle: gradle_version(root, &home, &files.text),
             java: java_version(&home, &files.text),
             rust: rust_parts(root, &home, &app.module),
             min_sdk: min_sdk(&files.text),
-        })
+        };
+        if files.has_cpp() && plan.recipe.is_none() {
+            if !plan.rust.is_empty() {
+                let why = "This app has parts in C++ and in Rust. To build both, Mesa needs a \
+                           recipe for GitHub in the project. The AI can write one.";
+                return Buildable::No {
+                    name: plan.name,
+                    why: why.to_owned(),
+                };
+            }
+            let command = format!("gradle {}:assembleDebug", plan.module);
+            plan.recipe = Some(Recipe::of_command(&command, &plan.home));
+        }
+        Buildable::Yes(plan)
     }
+}
+
+/// What a project is called when its app does not say it.
+fn folder_name(root: &Path) -> String {
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let mut letters = name.chars();
+    let first = letters.next().map(|first| first.to_uppercase().to_string());
+    first.unwrap_or_default() + letters.as_str()
 }
 
 /// How much memory each Java may take, when so many bytes are free. Two of them run at the same
 /// time, and Android ends apps that take too much.
 pub fn heap_mb(free: u64) -> u64 {
     ((free >> 20) / 4).clamp(768, 2048)
+}
+
+/// How many programs may work at the same time: one for each part of the processor, but each of
+/// them may need more than a gigabyte.
+pub fn hands(free: u64) -> usize {
+    let parts = std::thread::available_parallelism().map_or(4, usize::from);
+    parts.min((free >> 30) as usize).max(2)
 }
 
 /// The folder with the settings of Gradle, on the way from the app up to the project.
@@ -143,14 +193,8 @@ impl BuildFiles {
         Self { text }
     }
 
-    fn hindrance(&self) -> Option<&'static str> {
-        if self.text.contains("externalNativeBuild") {
-            return Some(
-                "A part of this app is written in C++. Mesa can't build that on the phone yet.",
-            );
-        }
-        let is_mesa = self.text.contains("\"com.thamir.mesa\"");
-        is_mesa.then_some("Mesa's own engines need a larger computer. GitHub builds them.")
+    fn has_cpp(&self) -> bool {
+        self.text.contains("externalNativeBuild")
     }
 }
 
@@ -448,6 +492,7 @@ mod tests {
         ]);
         assert_eq!(plan.missing_mb(full.path()), 0);
         assert_eq!((heap_mb(1 << 30), heap_mb(12 << 30)), (768, 2048));
+        assert_eq!(hands(1 << 30), 2);
     }
 
     #[test]
@@ -456,15 +501,42 @@ mod tests {
             Plan::read(project(&[("src/main.rs", "")]).path()),
             Buildable::NoApp
         ));
-        let dir = project(&[
+        let cpp = "android { externalNativeBuild { cmake {} } }";
+        let mut files = vec![
             ("settings.gradle", ""),
-            (
-                "app/build.gradle",
-                "android { externalNativeBuild { cmake {} } }",
-            ),
+            ("app/build.gradle", cpp),
             ("app/src/main/AndroidManifest.xml", MANIFEST),
-            ("app/src/main/java/A.kt", ""),
+        ];
+        let made = plan(&project(&files)).recipe.expect("a recipe");
+        assert_eq!(
+            (made.jobs(), made.wants()),
+            (vec!["App".to_owned()], "gradle".to_owned())
+        );
+        files.extend([
+            ("app/src/main/java/A.kt", LOADS),
+            ("core/Cargo.toml", CRATE),
         ]);
-        assert!(matches!(Plan::read(dir.path()), Buildable::No { why, .. } if why.contains("C++")));
+        let both = Plan::read(project(&files).path());
+        assert!(matches!(both, Buildable::No { why, .. } if why.contains("C++")));
+    }
+
+    #[test]
+    fn a_recipe_is_followed_where_it_does_more() {
+        let plain = "on: push\njobs: {a: {steps: [{run: ./gradlew assembleDebug}]}}";
+        let web =
+            "on: push\njobs: {a: {steps: [{run: npm run build}, {run: ./gradlew assembleDebug}]}}";
+        let ci = ".github/workflows/ci.yml";
+        let mut files = vec![
+            ("settings.gradle", ""),
+            ("app/build.gradle", ""),
+            ("app/src/main/AndroidManifest.xml", MANIFEST),
+            (ci, plain),
+        ];
+        assert_eq!(plan(&project(&files)).recipe, None);
+        files[3].1 = web;
+        assert!(plan(&project(&files)).recipe.is_some());
+        // Tools like Tauri write the Android part while they build.
+        let bare = plan(&project(&[(ci, web)]));
+        assert!(bare.recipe.is_some() && !bare.name.is_empty());
     }
 }

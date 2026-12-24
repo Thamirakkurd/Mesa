@@ -199,7 +199,9 @@ impl Reader<'_> {
 
     fn needs(&mut self, sign: &'static str) -> Result<(), String> {
         let found = self.takes(&[sign]);
-        found.map(|_| ()).ok_or_else(|| format!("\"{sign}\" is missing"))
+        found
+            .map(|_| ())
+            .ok_or_else(|| format!("\"{sign}\" is missing"))
     }
 
     fn either(&mut self) -> Result<Value, String> {
@@ -403,7 +405,11 @@ fn call(name: &str, given: &[Value], scope: &dyn Scope) -> Result<Value, String>
         "case" => {
             let mut pairs = given.chunks_exact(2);
             let found = pairs.find(|pair| is_true(&pair[0])).map(|pair| &pair[1]);
-            let other = if given.len() % 2 == 1 { given.last() } else { None };
+            let other = if given.len() % 2 == 1 {
+                given.last()
+            } else {
+                None
+            };
             found.or(other).cloned().unwrap_or(Value::Null)
         }
         _ => return Err(format!("Mesa does not know {name}() in a recipe")),
@@ -425,7 +431,9 @@ fn format_text(text: &str, values: &[Value]) -> Result<String, String> {
         }
         let end = rest.find('}').unwrap_or(0);
         let value = rest[..end].parse().ok().and_then(|n: usize| values.get(n));
-        made.push_str(&to_text(value.ok_or("format() asks for a value that is not there")?));
+        made.push_str(&to_text(
+            value.ok_or("format() asks for a value that is not there")?,
+        ));
         rest = &rest[end + 1..];
     }
     made.push_str(rest);
@@ -526,13 +534,23 @@ mod tests {
         assert!(holds("env.NDK == '28.2'", true) && !holds("env.NDK == '28.2'", false));
         assert!(holds("always()", false) && holds("${{ failure() }}", false));
         assert!(!holds("${{ failure() }}", true));
-        assert!(holds("!cancelled() && steps.cache-it.outcome == 'success'", false));
+        assert!(holds(
+            "!cancelled() && steps.cache-it.outcome == 'success'",
+            false
+        ));
         assert!(!holds("${{ needs.core.outputs.up == 'true' }}", true));
     }
 
     #[test]
     fn what_makes_no_sense_is_said() {
-        for text in ["${{ a", "${{ 'a }}", "${{ (1 }}", "${{ secret() }}", "${{ 1 2 }}", "${{ # }}"] {
+        for text in [
+            "${{ a",
+            "${{ 'a }}",
+            "${{ (1 }}",
+            "${{ secret() }}",
+            "${{ 1 2 }}",
+            "${{ # }}",
+        ] {
             assert!(fill(text, &told(true)).is_err(), "{text}");
         }
     }

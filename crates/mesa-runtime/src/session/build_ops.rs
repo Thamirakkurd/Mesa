@@ -7,12 +7,13 @@ use std::time::Instant;
 use mesa_proto::{BuildProblem, BuildStep, DaemonBody, StepState, TestApp, TestAppOp, TestStage};
 
 use super::{AuxEvent, Session};
-use crate::build::{self, Buildable, News, Plan};
+use crate::build::{self, Buildable, News, Plan, Recipe};
 use crate::resources::{memory, storage::check_room};
 use crate::ubuntu::{links, ubuntu_ready, ubuntu_rootfs_dir};
 
-/// What building takes besides the tools.
+/// What building takes besides the tools, and what a whole recipe takes.
 const ROOM_MB: u32 = 400;
+const RECIPE_ROOM_MB: u32 = 4000;
 /// The name that Android's answers about the test app carry.
 pub(super) const SCOPE: &str = "test_app";
 
@@ -26,7 +27,9 @@ pub(super) struct TestAppState {
     /// The build that runs, and which one it is.
     running: Option<build::Build>,
     number: u32,
+    /// When the step that runs now began, and when the whole build did.
     began: Option<Instant>,
+    started: Option<Instant>,
     /// What Android calls the test app.
     id: String,
     /// Another project is open now. Its page must not show this app.
@@ -115,6 +118,7 @@ impl Session {
     async fn read_test_app(&self, folder: &str) -> (TestApp, Plan) {
         let root = self.shared.workspace_root().join(folder);
         let rootfs = ubuntu_rootfs_dir(self.shared.data_dir());
+        let project = folder.to_owned();
         let read = move || match Plan::read(&root) {
             Buildable::Yes(plan) => {
                 let app = TestApp {
@@ -123,6 +127,8 @@ impl Session {
                     icon: plan.icon.clone(),
                     stage: TestStage::New {
                         tools_mb: plan.missing_mb(&rootfs),
+                        parts: plan.recipe.as_ref().map_or(Vec::new(), Recipe::jobs),
+                        minutes: build::last_minutes(&rootfs, &project),
                     },
                     ..TestApp::default()
                 };
@@ -148,20 +154,28 @@ impl Session {
         // The code may have changed since the last look.
         self.test_app.app.stage = TestStage::NoApp;
         self.look_at_test_app().await;
-        let TestStage::New { tools_mb } = self.test_app.app.stage else {
+        let TestStage::New { tools_mb, .. } = self.test_app.app.stage else {
             return;
         };
         let data = self.shared.data_dir().to_path_buf();
-        let room = u64::from(tools_mb + ROOM_MB) * 1_000_000;
+        let own_room = match &self.test_app.plan.recipe {
+            Some(_) => RECIPE_ROOM_MB,
+            None => ROOM_MB,
+        };
+        let room = u64::from(tools_mb + own_room) * 1_000_000;
         let problem = match (self.shared.launcher(), check_room(&data, room)) {
             (Some(launcher), Ok(())) if ubuntu_ready(&data) => {
                 let free = memory::free_and_total().map_or(0, |(free, _)| free);
+                let key = self.shared.pilot().github_token();
+                let github = (!key.is_empty()).then(|| (self.http_client(), key));
                 let place = build::Place {
                     launcher,
                     rootfs: ubuntu_rootfs_dir(&data),
                     workspace: self.shared.workspace_root(),
                     folder: self.test_app.folder.clone(),
                     heap_mb: build::heap_mb(free),
+                    hands: build::hands(free),
+                    github,
                 };
                 self.start_build(place).await;
                 return;
@@ -184,12 +198,15 @@ impl Session {
         state.running = Some(build::build(&state.plan, place, move |news| {
             let _ = tell.send(AuxEvent::TestApp(number, news));
         }));
-        let mut names = vec!["Tools", "App", "Install"];
-        if !state.plan.rust.is_empty() {
-            names.insert(1, "Rust part");
-        }
+        state.started = Some(Instant::now());
+        let parts = match &state.plan.recipe {
+            Some(recipe) => recipe.jobs(),
+            None if state.plan.rust.is_empty() => vec!["App".to_owned()],
+            None => vec!["Rust part".to_owned(), "App".to_owned()],
+        };
+        let names = [vec!["Tools".to_owned()], parts, vec!["Install".to_owned()]].concat();
         let steps = names.into_iter().map(|name| BuildStep {
-            name: name.to_owned(),
+            name,
             ..BuildStep::default()
         });
         let steps = steps.collect();
@@ -204,6 +221,11 @@ impl Session {
         match news {
             News::Made { file, id } => {
                 state.id = id;
+                let minutes = state
+                    .started
+                    .map_or(0, |at| at.elapsed().as_secs().div_ceil(60));
+                let rootfs = ubuntu_rootfs_dir(self.shared.data_dir());
+                build::note_minutes(&rootfs, &state.folder, minutes as u32);
                 self.take_test_app(&file).await;
             }
             News::Failed(problem) => {
@@ -321,7 +343,9 @@ fn go_on(steps: &mut [BuildStep], began: &mut Option<Instant>, news: News) {
         let name = match name.as_str() {
             "tools" => "Tools",
             "rust" => "Rust part",
-            _ => "App",
+            "app" => "App",
+            // A part of the project's recipe.
+            name => name,
         };
         let at = steps.iter().position(|step| step.name == name);
         for step in &mut steps[..at.unwrap_or(0)] {
@@ -339,7 +363,10 @@ fn go_on(steps: &mut [BuildStep], began: &mut Option<Instant>, news: News) {
         return;
     };
     match news {
-        News::Now(what) => step.now = what,
+        News::Now(what) => {
+            step.now = what;
+            step.percent = 0;
+        }
         News::Percent(percent) => step.percent = percent,
         _ => step.seconds = began.map_or(0, |began| began.elapsed().as_secs() as u32),
     }
@@ -351,7 +378,7 @@ mod tests {
 
     #[test]
     fn steps_follow_each_other() {
-        let names = ["Tools", "Rust part", "App", "Install"];
+        let names = ["Tools", "Web pages", "App", "Install"];
         let mut steps: Vec<BuildStep> = names
             .map(|name| BuildStep {
                 name: name.to_owned(),
@@ -365,6 +392,7 @@ mod tests {
         hear(News::Step("tools".to_owned()));
         hear(News::Now("Gradle 8.9".to_owned()));
         hear(News::Tick);
+        hear(News::Step("Web pages".to_owned()));
         hear(News::Step("app".to_owned()));
         hear(News::Percent(40));
         let states = steps.iter().map(|step| step.state).collect::<Vec<_>>();
