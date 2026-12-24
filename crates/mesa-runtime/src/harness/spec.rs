@@ -434,7 +434,7 @@ mod tests {
         }
         let left = || {
             let all = std::fs::read_dir(at.join("releases")).expect("releases");
-            all.map(|one| one.expect("release").file_name()).count()
+            all.count()
         };
         let clean = || {
             let script = format!("set -euo pipefail\n{CODEX_ONLY_NEWEST}");
