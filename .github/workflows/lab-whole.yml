@@ -15,12 +15,10 @@ jobs:
           - {project: newpipe, layer: proot, from: TeamNewPipe/NewPipe}
           - {project: nowinandroid, layer: proot, from: android/nowinandroid}
           - {project: readyou, layer: proot, from: ReadYouApp/ReadYou}
-          - {project: seal, layer: proot, from: JunkFood02/Seal}
           - {project: localsend, layer: proot, from: localsend/localsend}
           - {project: mihon, layer: proot, from: mihonapp/mihon}
-          - {project: wikipedia, layer: proot, from: wikimedia/apps-android-wikipedia}
-          - {project: tusky, layer: proot, from: tuskyapp/Tusky}
           - {project: breezy, layer: proot, from: breezy-weather/breezy-weather}
+          - {project: lnreader, layer: proot, from: LNReader/lnreader}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     steps:
