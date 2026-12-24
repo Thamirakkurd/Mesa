@@ -614,7 +614,8 @@ impl Session {
         // offered when Shizuku was connected at dispatch time.
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
         // A model without tools has no steps between which it could read anything.
-        let words = request.tool_set.is_some().then(|| {
+        let has_steps = |set: &ToolSet| !set.only_desk;
+        let words = request.tool_set.as_ref().is_some_and(has_steps).then(|| {
             let (say, words) = mpsc::unbounded_channel();
             if let Some(gen) = self.gens.get_mut(message_id) {
                 gen.steer = Some(say);
