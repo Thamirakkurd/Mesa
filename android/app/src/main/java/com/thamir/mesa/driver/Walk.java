@@ -28,6 +28,9 @@ final class Walk {
     private static final long LITTLE_MS = 8_000;
     /** Longest wait for a page to be all there. On one with a video that never comes. */
     private static final long STEADY_MS = 4_000;
+    /** Longest wait for something to happen after a tap, which many do not answer, and after Back. */
+    private static final long TAP_MS = 800;
+    private static final long BACK_MS = 3_000;
     /** So much of two looks has to be the same: for one page at two times, and for a page at rest. */
     private static final int SAME_PAGE = 60;
     private static final int AT_REST = 95;
@@ -127,10 +130,11 @@ final class Walk {
             if (next == null) {
                 return;
             }
+            Set<String> before = parts();
             if (!next.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 continue;
             }
-            Set<String> now = steady();
+            Set<String> now = after(before, TAP_MS);
             if (now.isEmpty()) {
                 now = ready();
             }
@@ -154,8 +158,9 @@ final class Walk {
             if (isAt(page)) {
                 return true;
             }
+            Set<String> before = parts();
             screen.pressBack();
-            steady();
+            after(before, BACK_MS);
         }
         if (isAt(page)) {
             return true;
@@ -181,8 +186,9 @@ final class Walk {
         for (String label : way) {
             for (Target one : targets()) {
                 if (one.label.equals(label)) {
+                    Set<String> before = parts();
                     one.node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                    steady();
+                    after(before, TAP_MS);
                     break;
                 }
             }
@@ -247,6 +253,15 @@ final class Walk {
         end = SystemClock.uptimeMillis() + LITTLE_MS;
         while (parts().size() < 3 && !stopped && SystemClock.uptimeMillis() < end) {
             SystemClock.sleep(400);
+        }
+        return steady();
+    }
+
+    /** What is there once something has happened, or did not in all that time. */
+    private Set<String> after(Set<String> before, long most) {
+        long end = SystemClock.uptimeMillis() + most;
+        while (!stopped && SystemClock.uptimeMillis() < end && isSame(parts(), before, AT_REST)) {
+            SystemClock.sleep(80);
         }
         return steady();
     }
