@@ -22,6 +22,9 @@ final class Walk {
     private static final int DEEPEST = 5;
     private static final int MOST_TAPS = 16;
     private static final int MOST_WORDS = 60;
+    /** Longest wait for an app that has started, while it shows nothing, or next to nothing. */
+    private static final long NOTHING_MS = 30_000;
+    private static final long LITTLE_MS = 8_000;
     /** Taps on these lead back to where it came from. */
     private static final Pattern BACK = Pattern.compile(
             "(?i)back|navigate up|close|cancel|collapse|dismiss");
@@ -78,11 +81,13 @@ final class Walk {
             return;
         }
         Set<String> first = ready();
-        if (!first.isEmpty()) {
-            explore(add(first, new ArrayList<>(), "Start"));
-            if (!stopped) {
-                screen.launch();
-            }
+        if (stopped || screen.root() == null) {
+            return;
+        }
+        // A game has nothing that can be read. Its first page is one to look at all the same.
+        explore(add(first, new ArrayList<>(), "Start"));
+        if (!stopped) {
+            screen.launch();
         }
     }
 
@@ -203,9 +208,13 @@ final class Walk {
         return both * 10 >= (one.size() + other.size() - both) * 6;
     }
 
-    /** What is there once the app has something to show. */
+    /** What is there once the app has something to show. On a slow phone that takes its time. */
     private Set<String> ready() {
-        for (int i = 0; i < 30 && parts().size() < 3 && !stopped; i++) {
+        long from = SystemClock.uptimeMillis();
+        for (int found = parts().size(); found < 3 && !stopped; found = parts().size()) {
+            if (SystemClock.uptimeMillis() - from > (found == 0 ? NOTHING_MS : LITTLE_MS)) {
+                break;
+            }
             SystemClock.sleep(400);
         }
         settle();

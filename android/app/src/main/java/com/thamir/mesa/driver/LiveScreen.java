@@ -46,8 +46,11 @@ final class LiveScreen extends Binder {
     /** An app that shows nothing for so long has ended. */
     private static final long GONE_MS = 2_500;
     private static final long LOOK_MS = 1_000;
-    /** So long an app may take to leave after the button to go back. */
-    private static final long LEAVE_MS = 900;
+    /** An app that goes so soon after the button to go back has left because of it. */
+    private static final long LEAVE_MS = 5_000;
+    /** Then nobody should look at an empty screen for long. */
+    private static final long LEFT_MS = 300;
+    private static final long QUICK_LOOK_MS = 100;
     private static final int CRASH_LINES = 40;
 
     /** What {@link Main} lends to this screen. */
@@ -68,6 +71,9 @@ final class LiveScreen extends Binder {
     private volatile Walk walk;
     /** Since when the app shows nothing, or 0. */
     private long emptySince;
+    private long backAt;
+    /** The time of day at which the app was started. */
+    private long startedAt;
     private boolean runs;
 
     LiveScreen(Hands hands) {
@@ -153,10 +159,12 @@ final class LiveScreen extends Binder {
             if (id == 0) {
                 return;
             }
+            startedAt = System.currentTimeMillis();
             String problem = launch();
             if (problem == null) {
                 runs = true;
                 emptySince = 0;
+                backAt = 0;
                 tell("shown", "", 0);
                 jobs.removeCallbacks(look);
                 jobs.postDelayed(look, LOOK_MS);
@@ -181,7 +189,10 @@ final class LiveScreen extends Binder {
         return null;
     }
 
-    /** Look now and then whether the app is still there. One that has crashed leaves nothing. */
+    /**
+     * Look now and then whether the app is still there. One that has crashed leaves nothing, and
+     * so does one that the user has left with the button to go back.
+     */
     private final Runnable look = new Runnable() {
         @Override
         public void run() {
@@ -189,23 +200,26 @@ final class LiveScreen extends Binder {
                 return;
             }
             long now = SystemClock.uptimeMillis();
+            boolean mayLeave = backAt != 0 && now - backAt < LEAVE_MS;
             if (root() != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 emptySince = 0;
             } else if (emptySince == 0) {
                 emptySince = now;
-            } else if (now - emptySince > GONE_MS) {
+            } else if (now - emptySince > (mayLeave ? LEFT_MS : GONE_MS)) {
                 runs = false;
-                tell("ended", crash(), 0);
+                String crash = crash();
+                tell(mayLeave && crash.isEmpty() ? "left" : "ended", crash, 0);
                 return;
             }
-            jobs.postDelayed(this, LOOK_MS);
+            jobs.postDelayed(this, mayLeave ? QUICK_LOOK_MS : LOOK_MS);
         }
     };
 
-    /** What Android wrote down when the app crashed, or nothing. */
+    /** What Android wrote down when the app crashed since it was started, or nothing. */
     private String crash() {
         String name = component.split("/")[0];
-        String[] all = run("logcat", "-b", "crash", "-d", "-v", "raw", "-t", "300").split("\n");
+        String since = startedAt / 1000 + ".000";
+        String[] all = run("logcat", "-b", "crash", "-d", "-v", "raw", "-T", since).split("\n");
         int from = -1;
         for (int i = 0; i < all.length; i++) {
             if (all[i].startsWith("Process: " + name)) {
@@ -224,20 +238,9 @@ final class LiveScreen extends Binder {
         stopWalk();
         jobs.post(() -> {
             pressBack();
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                return;
-            }
-            long end = SystemClock.uptimeMillis() + LEAVE_MS;
-            int empty = 0;
-            while (SystemClock.uptimeMillis() < end) {
-                SystemClock.sleep(100);
-                empty = root() == null ? empty + 1 : 0;
-                if (empty == 3) {
-                    runs = false;
-                    tell("left", "", 0);
-                    return;
-                }
-            }
+            backAt = SystemClock.uptimeMillis();
+            jobs.removeCallbacks(look);
+            jobs.post(look);
         });
     }
 

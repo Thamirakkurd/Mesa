@@ -354,7 +354,12 @@ impl DriverClient {
     /// Give Mesa's window a screen for the app in Draft UI. It starts the driver.
     pub async fn open_live(&self) -> Result<(), String> {
         self.wanted.store(true, Ordering::Release);
-        self.start().await?;
+        // The user waits for it, so a failure a moment ago does not count, and one is not the end.
+        *lock(&self.failed_at) = None;
+        if self.start().await.is_err() {
+            *lock(&self.failed_at) = None;
+            self.start().await?;
+        }
         let window = format!("LIVE {}.live", *lock(&self.app_id));
         self.live(window).await?;
         self.is_live.store(true, Ordering::Release);
