@@ -25,13 +25,6 @@ fn header(lane: u8) -> Vec<u8> {
     bytes
 }
 
-fn roundtrip_client(body: ClientBody) {
-    let frame = client(body);
-    let bytes = encode_client_frame(&frame).expect("client frame encodes");
-    let decoded = decode_client_frame(&bytes).expect("client frame decodes");
-    assert_eq!(decoded, frame);
-}
-
 fn roundtrip_daemon(body: DaemonBody) {
     let frame = daemon(body);
     let bytes = encode_daemon_frame(&frame).expect("daemon frame encodes");
