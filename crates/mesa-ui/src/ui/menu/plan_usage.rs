@@ -7,6 +7,7 @@ use mesa_proto::{ClientBody, HarnessId, HarnessOp, HarnessState, PlanLimit, Plan
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::menu::cli::account;
 use crate::ui::shell::nav::{Nav, View};
 
 const MINUTE_MS: u64 = 60_000;
@@ -31,7 +32,9 @@ pub fn PlanCards(app: Signal<AppModel>) -> Element {
         let cli = app_now.harnesses.get(&id)?;
         (cli.installed && cli.state == HarnessState::Ready).then(|| (id, cli.plan.clone()))
     });
-    let ready: Vec<(HarnessId, PlanUsage)> = ready.collect();
+    let mut ready: Vec<(HarnessId, PlanUsage)> = ready.collect();
+    // What can be read comes first.
+    ready.sort_by_key(|(id, _)| !id.tells_plan());
     rsx! {
         for (id, plan) in ready {
             if id.tells_plan() {
@@ -59,7 +62,7 @@ fn PlanCard(id: HarnessId, plan: PlanUsage) -> Element {
             read_plan(id);
         }
     });
-    let name = id.name();
+    let name = account(id);
     let note = if plan.reading {
         format!("Asking {name}…")
     } else if !plan.problem.is_empty() {

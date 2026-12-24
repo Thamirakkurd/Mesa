@@ -136,6 +136,9 @@ fn CliStart(app: Signal<AppModel>, info: HarnessInfo) -> Element {
         }
         if !info.installed || failed {
             if !info.installed && !failed {
+                if id == HarnessId::Codex {
+                    GroupNote { text: "OpenAI's Codex, with your ChatGPT plan.".to_owned() }
+                }
                 GroupNote { text: "It runs in Mesa's Ubuntu and needs up to 500 MB.".to_owned() }
             }
             button {
@@ -160,7 +163,7 @@ fn CliStart(app: Signal<AppModel>, info: HarnessInfo) -> Element {
 }
 
 /// Whose account it is.
-fn account(id: HarnessId) -> &'static str {
+pub fn account(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => "Google",
         HarnessId::Claude => "Claude",

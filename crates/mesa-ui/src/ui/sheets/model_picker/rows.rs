@@ -91,6 +91,11 @@ fn harness_rows(
         selected: owned && matches!(selection.model_id.trim(), "" | "default"),
         shelf: Shelf::Newest,
     }];
+    // OpenAI's own start is low or medium, and more takes much more of the plan.
+    let first_level = match HarnessId::parse(provider_id) {
+        Some(HarnessId::Codex) => "medium",
+        _ => "high",
+    };
     rows.extend(models.iter().map(|group| {
         let duplicate = models
             .iter()
@@ -101,7 +106,7 @@ fn harness_rows(
             .iter()
             .find(|variant| variant.slug == selection.model_id)
             .map(|variant| variant.level.as_str())
-            .unwrap_or("high");
+            .unwrap_or(first_level);
         PickRow {
             provider: provider_id.to_owned(),
             slug: resolve_grouped_slug(group, current),
