@@ -1,5 +1,6 @@
 package com.thamir.mesa.driver;
 
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
@@ -47,13 +48,15 @@ final class ScreenText {
     private final int keyboard;
     /** How long it may still wait for letters, all in all. */
     private long patience;
+    /** The screen, to look for letters that a web page does not tell about, or null. */
+    private final Bitmap picture;
     final JSONArray blocks = new JSONArray();
     final JSONArray ahead = new JSONArray();
     private int aheadLength;
 
     /**
-     * A web page did not say where its letters are. Chrome finds that out when it is first
-     * asked, and knows it a moment later.
+     * A web page did not say where its letters are. Older ones find that out when they are
+     * first asked, and know it a moment later. Newer ones tell nobody but screen readers.
      */
     boolean early;
 
@@ -61,11 +64,13 @@ final class ScreenText {
      * @param letters also tell the place of every letter, to select some of them
      * @param keyboard the upper edge of the open keyboard, or 0. It covers what is below.
      * @param patience how many milliseconds it may wait for a web page to find its letters
+     * @param picture the screen as it is now, for those that it does not find, or null
      */
-    ScreenText(boolean letters, int keyboard, long patience) {
+    ScreenText(boolean letters, int keyboard, long patience, Bitmap picture) {
         this.letters = letters;
         this.keyboard = keyboard;
         this.patience = patience;
+        this.picture = picture;
     }
 
     /** Read everything under {@code node}. Tells whether there was any text. */
@@ -82,7 +87,7 @@ final class ScreenText {
             StringBuilder text = new StringBuilder();
             List<RectF> places = new ArrayList<>();
             boolean known = join(node, text, places, 0);
-            return add(node, text.toString(), known ? places : null);
+            return add(node, text.toString(), known ? places : seen(node, text.toString()));
         }
         boolean any = false;
         for (int i = 0; i < node.getChildCount(); i++) {
@@ -98,7 +103,30 @@ final class ScreenText {
             return true;
         }
         RectF[] places = places(node, text.length());
-        return add(node, text, places == null ? null : Arrays.asList(places));
+        return add(node, text, places != null ? Arrays.asList(places)
+                : role.isEmpty() ? null : seen(node, text));
+    }
+
+    /** Where the letters are in the picture, or null if they are not found there. */
+    private List<RectF> seen(AccessibilityNodeInfo node, String text) {
+        Rect area = new Rect();
+        node.getBoundsInScreen(area);
+        if (picture == null || !node.isVisibleToUser()
+                || !area.intersect(0, 0, picture.getWidth(), picture.getHeight())) {
+            return null;
+        }
+        int[] pixels = new int[area.width() * area.height()];
+        picture.getPixels(pixels, 0, area.width(), area.left, area.top, area.width(), area.height());
+        int[] found = InkLetters.find(pixels, area.width(), area.height(), text);
+        if (found == null) {
+            return null;
+        }
+        List<RectF> places = new ArrayList<>();
+        for (int i = 0; i < found.length; i += 4) {
+            places.add(found[i + 2] <= found[i] ? null : new RectF(area.left + found[i],
+                    area.top + found[i + 1], area.left + found[i + 2], area.top + found[i + 3]));
+        }
+        return places;
     }
 
     private static boolean tellsLetters(AccessibilityNodeInfo node) {
@@ -166,10 +194,7 @@ final class ScreenText {
         return known;
     }
 
-    /**
-     * Where each letter is on the screen, null for one that cannot be seen. Chrome does not
-     * know it when it is asked for the first time.
-     */
+    /** Where each letter is on the screen, null for one that cannot be seen. */
     private RectF[] places(AccessibilityNodeInfo node, int length) {
         if (length == 0 || !node.isVisibleToUser() || !tellsLetters(node)) {
             return null;

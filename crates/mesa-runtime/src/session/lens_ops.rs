@@ -286,6 +286,8 @@ impl super::Session {
             }
             Wish::Select => {
                 self.assistant.words.marked.take();
+                // Mesa looks at a picture of the page, and frames of the last time would be in it.
+                self.lens_host("lens_select", "");
                 if let Some(link) = self.lens_link() {
                     tokio::spawn(link.select());
                 }

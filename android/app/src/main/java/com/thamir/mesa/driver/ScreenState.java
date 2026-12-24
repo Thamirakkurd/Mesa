@@ -1,5 +1,6 @@
 package com.thamir.mesa.driver;
 
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -56,11 +57,11 @@ public final class ScreenState {
     public static final String COVERED = "covered by the assistant";
 
     /**
-     * How long a web page may take to find out where its letters are. A fast phone needs 45 ms.
-     * To mark some of them the places matter most, and a guess is no good.
+     * How long a web page needs to find out where its letters are. A fast phone needs 45 ms.
+     * After the longest time they are looked for in a picture.
      */
     private static final long LETTERS_MS = 45;
-    private static final long LETTERS_LONGEST_MS = 1_200;
+    private static final long LETTERS_LONGEST_MS = 90;
 
     /** Where the windows come from: UiAutomation or an accessibility service. */
     public interface Source {
@@ -74,6 +75,11 @@ public final class ScreenState {
          * report changes up to 100 ms late, and until then the memory is out of date.
          */
         void refresh();
+
+        /** What one display shows now, or null when no picture of it can be taken. */
+        default Bitmap picture(int displayId) {
+            return null;
+        }
     }
 
     private final Source source;
@@ -362,13 +368,17 @@ public final class ScreenState {
         long seen = version();
         source.refresh();
         Front top = new Front();
-        // The first look asks for all letters at once. The second waits for those that are late.
-        ScreenText text = new ScreenText(letters, keyboard(), 0);
+        // The first look asks for all letters at once. The second finds those that are missing.
+        ScreenText text = new ScreenText(letters, keyboard(), 0, null);
         Rect screen = readAll(displayId, text, top);
         if (text.early) {
             SystemClock.sleep(LETTERS_MS);
-            text = new ScreenText(letters, keyboard(), letters ? LETTERS_LONGEST_MS : LETTERS_MS);
+            Bitmap picture = source.picture(displayId);
+            text = new ScreenText(letters, keyboard(), LETTERS_LONGEST_MS, picture);
             screen = readAll(displayId, text, top);
+            if (picture != null) {
+                picture.recycle();
+            }
         }
         JSONObject payload = new JSONObject();
         payload.put("v", seen);
