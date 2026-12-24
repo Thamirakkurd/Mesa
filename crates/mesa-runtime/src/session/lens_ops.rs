@@ -365,6 +365,11 @@ impl super::Session {
     }
 
     pub(super) async fn begin_job(&mut self, job: Job) {
+        if !self.assistant.status.error.is_empty() {
+            // The same error can come again, and then it has to be told again.
+            self.assistant.status.error.clear();
+            self.emit_assistant_status().await;
+        }
         // A conversation goes on with the model that knows it.
         let known = match &job {
             Job::Ask { about, .. } => self.known_talk(about),

@@ -138,6 +138,15 @@ async fn texts_only_leave_the_phone_after_a_yes() {
 }
 
 #[tokio::test]
+async fn the_same_error_is_told_again() {
+    let (mut session, transport, _dir) = rig();
+    session.assistant.status.error = "No network".to_owned();
+    session.on_lens_action("summarise").await;
+    let status = told(&transport, "assistant_status");
+    assert!(status[0].contains(r#""error":"""#), "{status:?}");
+}
+
+#[tokio::test]
 async fn a_no_ends_it() {
     let (mut session, _transport, _dir) = rig();
     session.on_lens_action("summarise").await;
