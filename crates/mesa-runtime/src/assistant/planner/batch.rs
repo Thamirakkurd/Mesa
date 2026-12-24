@@ -186,6 +186,15 @@ impl Batch {
         }
     }
 
+    /// The same for a model that took its time: the page may be another one by now, so each
+    /// control is looked for again.
+    pub fn after_a_while(task: &str) -> Self {
+        Self {
+            moved: true,
+            ..Self::for_task(task)
+        }
+    }
+
     /// Run every line until the reply ends or a step calls for a new plan.
     pub async fn run(
         &mut self,
@@ -1078,15 +1087,21 @@ impl Batch {
                 }
                 self.refresh(ctx, state).await;
                 let elements = state.grounder.elements();
-                let mut same = elements.iter().filter(|el| same_item(el, &planned));
-                let found = same.next().cloned();
-                // Two identical rows cannot be told apart after a change.
-                match (found, same.next()) {
-                    (Some(found), None) => Ok(Some(found)),
-                    _ => Err(format!(
-                        "The screen changed, so #{index} must be chosen again"
-                    )),
-                }
+                let same: Vec<_> = elements
+                    .iter()
+                    .filter(|el| same_item(el, &planned))
+                    .collect();
+                let in_place = |el: &&&ElementNode| (el.cx, el.cy) == (planned.cx, planned.cy);
+                // Two identical rows cannot be told apart after a change, unless one of them
+                // is still where it was.
+                let found = match same[..] {
+                    [one] => Some(one),
+                    _ => same.iter().find(in_place).copied(),
+                };
+                found
+                    .cloned()
+                    .map(Some)
+                    .ok_or_else(|| format!("The screen changed, so #{index} must be chosen again"))
             }
             // Raw coordinates get the same checks as the control under them.
             AssistantCmd::Tap { x, y }

@@ -53,7 +53,12 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool, careful
                 || name.contains("helium")
             {
                 json!({"thinkingLevel": "minimal"})
-            } else if name.starts_with("gemini-3") || name.starts_with("gemini-4") {
+            } else if name.starts_with("gemini-3")
+                || name.starts_with("gemini-4")
+                || name.starts_with("gemini-flash")
+                || name.starts_with("gemini-pro")
+            {
+                // The last two are names for the newest: "gemini-flash-latest".
                 json!({"thinkingLevel": "low"})
             } else {
                 return false;
@@ -64,6 +69,7 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool, careful
             if name.starts_with("claude-opus-4-7")
                 || name.starts_with("claude-opus-5")
                 || name.starts_with("claude-sonnet-5")
+                || name.starts_with("claude-haiku-5")
             {
                 body["output_config"] = json!({"effort":"low"});
             } else if name.starts_with("claude-sonnet-4")
@@ -167,6 +173,27 @@ mod tests {
         assert!(remove_rejected(&mut body, 400, err));
         assert!(!remove_rejected(&mut body, 400, err));
         assert_eq!(body, json!({"messages":[],"stream":true}));
+    }
+
+    #[test]
+    fn the_newest_claude_models_think_little() {
+        for name in ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"] {
+            let mut body = json!({});
+            let url = "https://api.anthropic.com/v1/messages";
+            assert!(tune(&mut body, url, name, false, false), "{name}");
+            assert_eq!(body, json!({"output_config": {"effort": "low"}}));
+        }
+    }
+
+    #[test]
+    fn a_name_for_the_newest_gemini_is_quick_too() {
+        let url = "https://generativelanguage.googleapis.com";
+        for name in ["gemini-flash-latest", "gemini-3.8-flash"] {
+            let mut body = json!({});
+            assert!(tune(&mut body, url, name, false, false), "{name}");
+            let thinking = &body["generationConfig"]["thinkingConfig"];
+            assert_eq!(thinking["thinkingLevel"], "low");
+        }
     }
 
     #[test]

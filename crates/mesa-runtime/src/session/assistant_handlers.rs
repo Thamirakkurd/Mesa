@@ -39,8 +39,9 @@ impl super::Session {
                 self.stop_assistant().await;
             }
             ClientBody::AssistantSendText { text } => {
-                self.stop_game().await;
-                self.send_assistant_text(text).await;
+                if !self.tell_player(&text).await {
+                    self.send_assistant_text(text).await;
+                }
             }
             ClientBody::TestAssistantNpu { cancel } => {
                 self.test_assistant_npu(cancel).await;
@@ -470,7 +471,9 @@ impl super::Session {
                                 }
                             }
                             if let Some(err) = err_opt {
+                                // Listening clears the error, so it is told before that.
                                 self.assistant.status.error = err;
+                                self.emit_assistant_status().await;
                             }
                             self.resume_continuous_voice_listening().await;
                         }

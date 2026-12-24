@@ -76,6 +76,25 @@ fn a_service_is_told_from_a_cli_and_the_phone() {
     assert!(!Choice::new("local-gguf", "x").is_api());
 }
 
+#[test]
+fn a_game_is_not_played_by_a_cli_when_a_service_can() {
+    let cli = || Choice::new("cli-claude", "x");
+    let (openai, gemini) = (Choice::new("openai", "a"), Choice::new("gemini", "b"));
+    let apis = || vec![openai.clone(), gemini.clone()];
+    let google = ["google".to_owned()];
+    let provider = |choice: Choice| choice.provider;
+    assert_eq!(provider(quick_enough(cli(), apis(), &google)), "gemini");
+    assert_eq!(provider(quick_enough(cli(), apis(), &[])), "openai");
+    assert_eq!(
+        provider(quick_enough(cli(), Vec::new(), &google)),
+        "cli-claude"
+    );
+    assert_eq!(
+        provider(quick_enough(openai.clone(), apis(), &google)),
+        "openai"
+    );
+}
+
 #[tokio::test]
 async fn without_a_language_the_user_chooses_one() {
     let (mut session, transport, _dir) = rig();
@@ -116,6 +135,15 @@ async fn texts_only_leave_the_phone_after_a_yes() {
     };
     assert_eq!(vendor, "openai");
     assert!(matches!(job, Job::Translate(to) if to.id == "fr"));
+}
+
+#[tokio::test]
+async fn the_same_error_is_told_again() {
+    let (mut session, transport, _dir) = rig();
+    session.assistant.status.error = "No network".to_owned();
+    session.on_lens_action("summarise").await;
+    let status = told(&transport, "assistant_status");
+    assert!(status[0].contains(r#""error":"""#), "{status:?}");
 }
 
 #[tokio::test]

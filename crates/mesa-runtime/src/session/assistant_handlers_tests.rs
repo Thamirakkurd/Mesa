@@ -1445,6 +1445,40 @@ async fn continuous_voice_resumes_listening_after_task_and_after_tts_done() {
 }
 
 #[tokio::test]
+async fn an_error_is_told_while_the_microphone_is_on() {
+    use crate::assistant::AssistantWorkerEvent;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, transport, _dir) = live_rig();
+    session.assistant.settings.backend = AssistantBackendKind::Planner;
+    let (run_id, _) = session
+        .assistant
+        .begin_run(AssistantMode::Act, AssistantBackendKind::Planner);
+    session
+        .on_assistant_audio_state(run_id, 1, "started".to_owned(), String::new())
+        .await;
+    session
+        .on_assistant_worker_event(AssistantWorkerEvent::TaskCompleted {
+            run_id,
+            task_id: 1,
+            summary: String::new(),
+            label: String::new(),
+            error: "No network".to_owned(),
+            keeps_ready: true,
+            timing: String::new(),
+        })
+        .await;
+    let requests = transport.host_requests();
+    let told = requests
+        .iter()
+        .any(|(kind, status)| kind == "assistant_status" && status.contains("No network"));
+    assert!(told, "{requests:?}");
+    assert_eq!(session.assistant.status.label, "Listening");
+    assert_eq!(session.assistant.status.error, "");
+    session.stop_assistant().await;
+}
+
+#[tokio::test]
 async fn continuous_voice_recovers_silently_from_empty_speech() {
     use crate::assistant::AssistantWorkerEvent;
     use mesa_proto::{AssistantBackendKind, AssistantMode};
