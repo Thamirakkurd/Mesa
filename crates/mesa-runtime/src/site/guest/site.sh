@@ -48,26 +48,31 @@ has_list() {
     return 1
 }
 
-node_site() {
-    local root=$AT packer=npm
+PACKER=npm
+node_packages() {
+    local root=$AT
     node_tool "$NODE_IS"
     export PATH=$NODE/bin:$PATH
     # Several sites of a project share one list of packages, at its top.
     while [ "$root" != "$PROJECT" ] && ! has_list "$root"; do root=${root%/*}; done
     has_list "$root" || root=$AT
-    if [ -e "$root/pnpm-lock.yaml" ]; then packer=pnpm
-    elif [ -e "$root/yarn.lock" ]; then packer=yarn
-    elif [ -e "$root/bun.lock" ] || [ -e "$root/bun.lockb" ]; then packer=bun
+    if [ -e "$root/pnpm-lock.yaml" ]; then PACKER=pnpm
+    elif [ -e "$root/yarn.lock" ]; then PACKER=yarn
+    elif [ -e "$root/bun.lock" ] || [ -e "$root/bun.lockb" ]; then PACKER=bun
     fi
-    case $packer in
-        pnpm | yarn) corepack enable "$packer" || fail "$packer could not be made ready" ;;
+    case $PACKER in
+        pnpm | yarn)
+            # Newer ones than 24 come without it.
+            command -v corepack > /dev/null || npm install -g corepack > /dev/null
+            corepack enable "$PACKER" || fail "$PACKER could not be made ready"
+            ;;
         bun) command -v bun > /dev/null || { say "tool Bun"; npm install -g bun > /dev/null || fail "Bun could not be installed"; } ;;
     esac
     cd "$root" || fail "The site is not there"
     if ! is_done packages package.json "${LISTS[@]}" || [ ! -d node_modules ]; then
         say "step Packages"
         # The versions that the project has chosen, or the newest that fit where it has chosen none.
-        case $packer in
+        case $PACKER in
             npm) npm ci --no-audit --no-fund || npm install --no-audit --no-fund ;;
             pnpm) pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile ;;
             yarn) yarn install --immutable || yarn install --frozen-lockfile || yarn install ;;
@@ -76,12 +81,16 @@ node_site() {
         [ -n "${NOTE:-}" ] && note_done
     fi
     cd "$AT" || fail "The site is not there"
+}
+
+node_site() {
+    node_packages
     if [ "$WAY" = vite ]; then
         serve node_modules/.bin/vite $TELLS
-    elif [ $packer = npm ]; then
+    elif [ $PACKER = npm ]; then
         serve npm run "$FILE" ${TELLS:+-- $TELLS}
     else
-        serve $packer run "$FILE" $TELLS
+        serve $PACKER run "$FILE" $TELLS
     fi
 }
 
@@ -174,6 +183,9 @@ case $WAY in
     hugo)
         release_tool hugo https://github.com/gohugoio/hugo/releases/download/v0.172.4/hugo_0.172.4_linux-arm64.tar.gz \
             71d0878bd8bc87d4e7ea287286cba5d2d12bb54a81f58a630323fe425eb8c0a6
+        # Themes may be parts in Go, and styles may need packages.
+        [ -e "$AT/go.mod" ] && packages golang-go
+        [ -e "$AT/package.json" ] && node_packages
         cd "$AT" && serve hugo server --bind 127.0.0.1 --port "$PORT" --destination "$OUT/pages"
         ;;
     trunk | dioxus)
