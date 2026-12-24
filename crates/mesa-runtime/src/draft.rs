@@ -95,14 +95,15 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
             restyled |= app.is_restyled();
             if restyled || html != shown || !calls.is_empty() {
                 shown.clone_from(&html);
+                let look = restyled.then(|| DraftLook {
+                    styles: app.styles(),
+                    scripts: app.scripts(),
+                });
                 let unclear = app.unclear.iter();
                 tell(DraftView::Page(DraftPage {
                     html,
                     calls,
-                    look: restyled.then(|| DraftLook {
-                        styles: app.styles(),
-                        scripts: app.scripts(),
-                    }),
+                    look,
                     unclear: unclear
                         .map(|one| format!("{}:{} {}", one.path, one.line, one.why))
                         .collect(),

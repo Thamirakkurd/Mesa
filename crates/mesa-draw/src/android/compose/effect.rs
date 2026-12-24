@@ -6,6 +6,7 @@ use super::super::modifier::Mod;
 use super::super::run::{set_part, Leave, Ran, Run};
 use super::super::scope::Scope;
 use super::super::value::{Args, Val};
+use super::navigate::nav_member;
 use super::number_of;
 use super::ui::Ui;
 
@@ -676,7 +677,7 @@ impl Run {
                 let text = on.part("text").map(|text| text.shown()).unwrap_or_default();
                 Val::Int(text.chars().count() as i64)
             }
-            _ => return self.nav_member(on, name),
+            _ => return Ok(nav_member(on, name)),
         }))
     }
 

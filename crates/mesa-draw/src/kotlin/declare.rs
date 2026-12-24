@@ -376,10 +376,10 @@ impl Reader {
                         reader.take_sign("?");
                         reader.sign(".")?;
                     }
-                    let is_last = !reader.is_sign_at(1, ".")
-                        && !reader.is_sign_at(1, "?.")
-                        && !(reader.is_sign_at(1, "<") && reader.is_sign_at(4, "."));
-                    if is_last {
+                    let goes_on = reader.is_sign_at(1, ".")
+                        || reader.is_sign_at(1, "?.")
+                        || reader.is_sign_at(1, "<") && reader.is_sign_at(4, ".");
+                    if !goes_on {
                         ty = Type {
                             name: path.pop().unwrap_or_default(),
                             args,

@@ -274,7 +274,7 @@ impl Run {
                 Val::Bool(can)
             }
             ("NavController", "currentBackStackEntryAsState") => {
-                let now = self.nav_member(on, "currentBackStackEntry")?;
+                let now = nav_member(on, "currentBackStackEntry");
                 Val::state(now.unwrap_or(Val::Null))
             }
             ("NavEntry", "toRoute") => on.part("given").unwrap_or(Val::Null),
@@ -291,52 +291,51 @@ impl Run {
             _ => return Ok(None),
         }))
     }
+}
 
-    pub(super) fn nav_member(&mut self, on: &Val, name: &str) -> Result<Option<Val>, Leave> {
-        let Val::Thing(thing) = on else {
-            return Ok(None);
-        };
-        Ok(Some(match (&*thing.kind, name) {
-            ("NavController", "currentBackStackEntry") => {
-                let Some(now) = top(on) else {
-                    return Ok(Some(Val::Null));
-                };
-                if let (Val::Thing(entry), None) = (&now, now.part("destination")) {
-                    let route = route_of(&now.part("given").unwrap_or(Val::Null));
-                    let to = Val::thing("NavDestination", vec![("route", Val::text(route))]);
-                    set_part(entry, "destination", to);
-                }
-                now
+/// `controller.currentDestination` and everything else that can be asked about pages.
+pub(super) fn nav_member(on: &Val, name: &str) -> Option<Val> {
+    let Val::Thing(thing) = on else {
+        return None;
+    };
+    Some(match (&*thing.kind, name) {
+        ("NavController", "currentBackStackEntry") => {
+            let Some(now) = top(on) else {
+                return Some(Val::Null);
+            };
+            if let (Val::Thing(entry), None) = (&now, now.part("destination")) {
+                let route = route_of(&now.part("given").unwrap_or(Val::Null));
+                let to = Val::thing("NavDestination", vec![("route", Val::text(route))]);
+                set_part(entry, "destination", to);
             }
-            ("NavController", "currentDestination") => {
-                let now = self
-                    .nav_member(on, "currentBackStackEntry")?
-                    .unwrap_or(Val::Null);
-                now.part("destination").unwrap_or(Val::Null)
-            }
-            ("NavController", "previousBackStackEntry") => {
-                let stack = on
-                    .part("stack")
-                    .and_then(|all| all.items())
-                    .unwrap_or_default();
-                let before = stack
-                    .len()
-                    .checked_sub(2)
-                    .and_then(|at| stack.get(at))
-                    .cloned();
-                before.unwrap_or(Val::Null)
-            }
-            ("NavController", "graph") => on.clone(),
-            ("NavController", "startDestinationId" | "startDestinationRoute" | "id") => {
-                let start = on.part("start").and_then(|start| start.part("given"));
-                start.unwrap_or(Val::Null)
-            }
-            ("NavEntry", "savedStateHandle") => on.part("arguments").unwrap_or(Val::Null),
-            ("NavDestination", "hierarchy") => Val::list(vec![on.clone()]),
-            ("NavDestination", "id") => on.part("route").unwrap_or(Val::Null),
-            _ => return Ok(None),
-        }))
-    }
+            now
+        }
+        ("NavController", "currentDestination") => {
+            let now = nav_member(on, "currentBackStackEntry")?;
+            now.part("destination").unwrap_or(Val::Null)
+        }
+        ("NavController", "previousBackStackEntry") => {
+            let stack = on
+                .part("stack")
+                .and_then(|all| all.items())
+                .unwrap_or_default();
+            let before = stack
+                .len()
+                .checked_sub(2)
+                .and_then(|at| stack.get(at))
+                .cloned();
+            before.unwrap_or(Val::Null)
+        }
+        ("NavController", "graph") => on.clone(),
+        ("NavController", "startDestinationId" | "startDestinationRoute" | "id") => {
+            let start = on.part("start").and_then(|start| start.part("given"));
+            start.unwrap_or(Val::Null)
+        }
+        ("NavEntry", "savedStateHandle") => on.part("arguments").unwrap_or(Val::Null),
+        ("NavDestination", "hierarchy") => Val::list(vec![on.clone()]),
+        ("NavDestination", "id") => on.part("route").unwrap_or(Val::Null),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
