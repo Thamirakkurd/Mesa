@@ -123,6 +123,20 @@ fn quick_model(provider: &str, offered: &[String], rare: bool) -> Option<String>
     })
 }
 
+/// A CLI needs many seconds for each answer, and a game does not wait so long. A service with
+/// a key does, if there is one: rather one that may see the screen already.
+fn quick_enough(chosen: Choice, apis: Vec<Choice>, disclosed: &[String]) -> Choice {
+    if chosen.is_api() {
+        return chosen;
+    }
+    let is_known = |choice: &&Choice| {
+        let vendor = assistant_vendor_for(&choice.provider);
+        disclosed.iter().any(|seen| seen == vendor)
+    };
+    let quick = apis.iter().find(is_known).or(apis.first());
+    quick.cloned().unwrap_or(chosen)
+}
+
 /// Small models know these languages less well than the large ones.
 fn is_rare(language: &Language) -> bool {
     matches!(language.id, "ckb" | "kmr" | "kmr-Arab")
@@ -356,13 +370,17 @@ impl super::Session {
             Job::Ask { about, .. } => self.known_talk(about),
             Job::Translate(_) | Job::Play => None,
         };
-        let choice = match known {
+        let mut choice = match known {
             Some(choice) => choice,
             None => match self.words_choice(&job).await {
                 Ok(choice) => choice,
                 Err(error) => return self.words_done(error),
             },
         };
+        if matches!(job, Job::Play) {
+            let apis = self.words_apis(&job).await;
+            choice = quick_enough(choice, apis, &self.assistant.settings.disclosed_providers);
+        }
         let vendor = assistant_vendor_for(&choice.provider).to_owned();
         if !self
             .assistant
