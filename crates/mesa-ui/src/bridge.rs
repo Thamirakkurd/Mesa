@@ -42,6 +42,13 @@ extern "C" {
         styles: &str,
         scripts: Option<Vec<String>>,
     );
+    #[wasm_bindgen(js_namespace = mesaStage, js_name = open)]
+    pub fn stage_open(id: &str);
+    /// Whether one can see through the gap.
+    #[wasm_bindgen(js_namespace = mesaStage, js_name = show)]
+    pub fn stage_show(is_open: bool);
+    #[wasm_bindgen(js_namespace = mesaStage, js_name = close)]
+    pub fn stage_close();
     #[wasm_bindgen(js_namespace = mesaDraft, js_name = isDark)]
     fn js_is_dark() -> bool;
     #[wasm_bindgen(js_namespace = mesaDraft, js_name = stop)]

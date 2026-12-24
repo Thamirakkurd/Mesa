@@ -13,7 +13,7 @@
   flex: 1 1 auto;
 }
 
-:is(.git-output, .devtools-log pre, .preview-console, .code-box, .diff-pre, .perm-command, .perm-preview) {
+:is(.git-output, .devtools-log pre, .code-box, .diff-pre, .perm-command, .perm-preview) {
   max-height: 42vh;
   margin: 10px 0;
   padding: 14px 16px;
@@ -442,8 +442,6 @@ button.tl-step:active {
 }
 
 .devtools-head,
-.preview-head-row,
-.preview-open-row,
 .ci-controls {
   display: flex;
   align-items: center;
@@ -451,8 +449,7 @@ button.tl-step:active {
   margin-bottom: 12px;
 }
 
-.devtools-head,
-.preview-head-row {
+.devtools-head {
   justify-content: space-between;
 }
 
@@ -484,7 +481,6 @@ button.tl-step:active {
 
 .mcp-row-actions,
 .skill-actions,
-.preview-ports,
 .git-projects {
   display: flex;
   flex-wrap: wrap;
@@ -572,20 +568,6 @@ button.tl-step:active {
 
 .diff-pre {
   margin: 0 -8px 12px;
-}
-
-.preview-port-chip {
-  min-height: 48px;
-  padding: 0 20px;
-  border-radius: 24px;
-  background: var(--glass-in);
-  font: 700 16px/1.2 var(--mono);
-}
-
-.preview-console-toggle {
-  min-height: 48px;
-  padding: 0 8px;
-  font: 700 15px/1.2 var(--sans);
 }
 
 .level-row {

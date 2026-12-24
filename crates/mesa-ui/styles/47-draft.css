@@ -1,4 +1,4 @@
-/* Draft UI: the app of a project as a drawing, with the text box below it. */
+/* Draft UI: the app of a project, its website or a drawing, with the text box below it. */
 .draft-btn .icon {
   color: var(--p);
 }
@@ -161,23 +161,198 @@
   order: 0;
 }
 
-/* ---- the app as a real app ---- */
-.try-btn.waits::after {
-  position: absolute;
-  top: 9px;
-  right: 9px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--p);
-  content: "";
+/* ---- the name and its menu ---- */
+.draft-title {
+  padding-right: 2px;
 }
 
+.draft-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 52px;
+  border-radius: 26px;
+  text-align: left;
+}
+
+.draft-name .head-chev {
+  place-items: center;
+  width: 38px;
+  color: var(--soft);
+}
+
+.draft-builds {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--p);
+  font-weight: 700;
+}
+
+/* A ring that fills. */
+.draft-builds i {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: conic-gradient(var(--p) var(--done), color-mix(in oklab, var(--p) 24%, transparent) 0);
+  -webkit-mask: radial-gradient(circle 4px, transparent 98%, #000);
+  mask: radial-gradient(circle 4px, transparent 98%, #000);
+}
+
+/* Below it is no page that could shine through, but another app. */
+.draft-menu {
+  width: min(280px, calc(100vw - 28px));
+  padding: 8px;
+  background: var(--s1);
+}
+
+.draft-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 54px;
+  padding: 0 14px;
+  border-radius: 24px;
+  font: 600 16px/1.2 var(--sans);
+  text-align: left;
+}
+
+.draft-row.on {
+  background: var(--pc);
+  color: var(--on-pc);
+}
+
+.draft-row > span {
+  flex: 1;
+}
+
+.draft-row small {
+  display: block;
+  margin-top: 2px;
+  color: var(--soft);
+  font: 500 13px/1.25 var(--sans);
+}
+
+.draft-row.on small {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.draft-menu hr {
+  width: calc(100% - 28px);
+  margin: 8px 14px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+/* ---- the gap for a live app or website ---- */
+/* Nothing of the page may lie there. Around the gap the view paints its colour, and with that
+   the round corners. */
+:root[data-gap="open"],
+:root[data-gap="open"] body,
+:root[data-gap="open"] .draft-view,
+.live-gap.on {
+  background: transparent;
+}
+
+:root[data-gap="open"] :is(#scene, .app > .topbar, .app > .stage, .app > .dock) {
+  visibility: hidden;
+}
+
+:root[data-gap="open"] .app::before,
+:root[data-gap="open"] .app::after {
+  display: none;
+}
+
+.live-gap.on {
+  box-shadow: 0 0 0 100vmax var(--bg);
+  contain: none;
+}
+
+/* The keyboard writes into what is live, which then needs its room above it. */
+:root[data-gap-types="on"] .live-gap {
+  bottom: calc(var(--ime) + 10px);
+}
+
+:root[data-gap-types="on"] .draft-view .dock {
+  visibility: hidden;
+}
+
+.live-gap > .try-app {
+  height: 100%;
+  align-content: safe center;
+  padding: 24px 20px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
+.live-gap h2 {
+  margin: 0;
+  font: var(--t-head);
+  overflow-wrap: anywhere;
+}
+
+.try-app .try-waits {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+
+.try-waits .icon {
+  color: var(--p);
+}
+
+/* ---- all pages ---- */
+.pages-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px 14px;
+  color: var(--soft);
+}
+
+.pages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 12px;
+  margin: 0 6px 16px;
+}
+
+.pages button {
+  overflow: hidden;
+  padding: 3px;
+  font: 600 13px/1.25 var(--sans);
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pages :is(img, i) {
+  display: block;
+  width: 100%;
+  aspect-ratio: 0.52;
+  margin-bottom: 8px;
+  border-radius: 16px;
+  background: var(--s2);
+  box-shadow: 0 0 0 1px var(--line);
+  object-fit: cover;
+  object-position: top;
+}
+
+.pages .on img {
+  box-shadow: 0 0 0 3px var(--p);
+}
+
+.pages + .btn {
+  width: 100%;
+}
+
+/* ---- what a build needs, and how far it is ---- */
 .try-app {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  padding: 2px 10px 4px;
 }
 
 .try-app p {

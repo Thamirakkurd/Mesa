@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
-    DraftCode, FastUbuntu, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult,
-    GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig,
-    McpTestResult, MessagePage, MessageStatus, MessageUsage, NoDraft, Notice, OwnTasks,
-    PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit,
+    DraftCode, DraftLive, FastUbuntu, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo,
+    GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LivePage, LocalLlmStatus,
+    McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage, NoDraft, Notice,
+    OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit,
     ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport,
     RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary,
     ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
@@ -397,10 +397,6 @@ pub struct AppModel {
     pub files_draft: String,
     /// Whether the code viewer is in Quick Edit mode.
     pub files_editing: bool,
-    /// Listening loopback ports from the latest `LocalPorts` answer.
-    pub local_ports: Vec<u16>,
-    /// Preview console lines received so far (bounded to the last 500).
-    pub preview_console: Vec<String>,
     /// Voice-to-prompt engine selection (`speech` default, `whisper`).
     pub voice_engine: String,
     /// True when `whisper-cli` and its model were detected in the guest.
@@ -450,6 +446,11 @@ pub struct AppModel {
     pub permission_note: String,
     /// What Draft UI shows, and the code of it.
     pub draft_now: DraftNow,
+    /// The app itself or the website in Draft UI. `None` until the daemon has looked.
+    pub draft_live: Option<DraftLive>,
+    /// Its pages, and the one that was opened last.
+    pub live_pages: Vec<LivePage>,
+    pub live_page: u32,
     pub draft_code: Vec<DraftCode>,
     /// The app of the project as a real app on this phone.
     pub test_app: TestApp,
@@ -461,9 +462,6 @@ pub struct AppModel {
     /// pane scrolls (paging older messages in) until the row exists.
     pub scroll_target: Option<(String, String)>,
 }
-
-/// Preview console lines kept in the UI model.
-const MAX_PREVIEW_CONSOLE_LINES: usize = 500;
 
 impl AppModel {
     /// Restore the local, non-secret UI preferences before the first snapshot.

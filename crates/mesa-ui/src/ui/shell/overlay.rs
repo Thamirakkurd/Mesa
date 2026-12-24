@@ -20,7 +20,6 @@ pub enum Overlay {
     Diff,
     Ci,
     NewProject,
-    Preview,
     Steps,
     Assistant,
     /// A live block over the whole screen.

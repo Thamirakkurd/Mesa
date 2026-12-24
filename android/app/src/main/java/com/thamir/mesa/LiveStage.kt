@@ -146,7 +146,12 @@ class LiveStage(private val activity: Activity, private val page: () -> WebView?
             val (x, y) = event.x.toInt() to event.y.toInt()
             isBelow = view != null && gap.contains(x, y) && above.none { it.contains(x, y) }
             // The keyboard types where the finger was last.
-            if (isBelow) view?.requestFocus() else if (view?.hasFocus() == true) page()?.requestFocus()
+            if (isBelow) {
+                view?.requestFocus()
+                page()?.evaluateJavascript("window.mesaStage && mesaStage.touched()", null)
+            } else if (view?.hasFocus() == true) {
+                page()?.requestFocus()
+            }
         }
         if (view == null || !isBelow) return super.dispatchTouchEvent(event)
         val own = MotionEvent.obtain(event)
