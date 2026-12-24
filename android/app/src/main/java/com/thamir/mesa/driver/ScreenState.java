@@ -369,14 +369,17 @@ public final class ScreenState {
         source.refresh();
         Front top = new Front();
         // The first look asks for all letters at once. The second finds those that are missing.
+        long labBegan = SystemClock.uptimeMillis();
         ScreenText text = new ScreenText(letters, keyboard(), 0, null);
         Rect screen = readAll(displayId, text, top);
+        if (letters) android.util.Log.i("LAB", "texts early=" + text.early + " " + (SystemClock.uptimeMillis() - labBegan) + " ms " + text.lab);
         if (text.early) {
             SystemClock.sleep(LETTERS_MS);
             // While a translation lies on the page, the picture would only show that.
             Bitmap picture = letters ? source.picture(displayId) : null;
             text = new ScreenText(letters, keyboard(), LETTERS_LONGEST_MS, picture);
             screen = readAll(displayId, text, top);
+        if (letters) android.util.Log.i("LAB", "texts early=" + text.early + " " + (SystemClock.uptimeMillis() - labBegan) + " ms " + text.lab);
             text.dropCovered();
             if (picture != null) {
                 picture.recycle();

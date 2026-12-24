@@ -308,6 +308,7 @@ internal class LensOverlay(private val ctx: Context, private val host: Host) {
 
     /** The engine's `lens_select`: the words that can be marked, or nothing to end it. */
     fun mark(payload: String) {
+        java.io.File(ctx.filesDir, "lab_marks.json").writeText(payload)
         if (payload.isEmpty()) return endMarking()
         val blocks = try {
             val all = JSONArray(payload)

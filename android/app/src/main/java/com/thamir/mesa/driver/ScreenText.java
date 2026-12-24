@@ -58,6 +58,7 @@ final class ScreenText {
     /** Buttons and text boxes. */
     private final List<Rect> controls = new ArrayList<>();
     private int aheadLength;
+    final StringBuilder lab = new StringBuilder();
 
     /**
      * A web page did not say where its letters are. Older ones find that out when they are
@@ -264,6 +265,7 @@ final class ScreenText {
     }
 
     private boolean add(AccessibilityNodeInfo node, String text, List<RectF> places) throws Exception {
+        if (letters && node.isVisibleToUser()) lab.append("[").append(role(node)).append(places == null ? " NO " : " ok ").append(node.getChildCount()).append(" ").append(text, 0, Math.min(18, text.length())).append("]");
         if (!hasLetters(text)) {
             return false;
         }
