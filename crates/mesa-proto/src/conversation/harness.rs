@@ -11,14 +11,30 @@ pub enum HarnessId {
     Agy,
     Claude,
     Deepseek,
+    /// OpenAI's Codex, for whoever has a ChatGPT plan.
+    Codex,
 }
 
 impl HarnessId {
+    /// All of them, in the order of the lists that the user sees.
+    pub const ALL: [Self; 4] = [Self::Agy, Self::Claude, Self::Codex, Self::Deepseek];
+
+    /// Its place in [`Self::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Self::Agy => 0,
+            Self::Claude => 1,
+            Self::Codex => 2,
+            Self::Deepseek => 3,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Agy => "agy",
             Self::Claude => "claude",
             Self::Deepseek => "deepseek",
+            Self::Codex => "codex",
         }
     }
 
@@ -28,8 +44,14 @@ impl HarnessId {
             "agy" | "cli-agy" => Some(Self::Agy),
             "claude" | "cli-claude" => Some(Self::Claude),
             "deepseek" | "dsh" | "cli-deepseek" | "cli-dsh" => Some(Self::Deepseek),
+            "codex" | "cli-codex" => Some(Self::Codex),
             _ => None,
         }
+    }
+
+    /// The one with this [`Self::provider_id`].
+    pub fn of_provider(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cli| cli.provider_id() == id)
     }
 
     /// Chat provider id used to select this harness in the model picker.
@@ -38,6 +60,7 @@ impl HarnessId {
             Self::Agy => "cli-agy",
             Self::Claude => "cli-claude",
             Self::Deepseek => "cli-deepseek",
+            Self::Codex => "cli-codex",
         }
     }
 
@@ -47,7 +70,34 @@ impl HarnessId {
             Self::Agy => "Antigravity",
             Self::Claude => "Claude Code",
             Self::Deepseek => "DeepSeek",
+            Self::Codex => "ChatGPT",
         }
+    }
+
+    /// The same for a sentence about the program, as when it has to be installed.
+    pub fn cli_name(self) -> &'static str {
+        match self {
+            Self::Agy => "Antigravity CLI",
+            Self::Claude => "Claude Code",
+            Self::Deepseek => "DeepSeek CLI",
+            Self::Codex => "Codex CLI",
+        }
+    }
+
+    /// Whether its sign-in page ends with a code that the user brings back. The page of the
+    /// others tells the program itself, which runs on the same phone.
+    pub fn login_has_code(self) -> bool {
+        self != Self::Codex
+    }
+
+    /// Whether it stops and asks before it does something that its mode does not allow.
+    pub fn asks(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex)
+    }
+
+    /// Whether it has a plan, and says how much of it is used. DeepSeek works with a key.
+    pub fn tells_plan(self) -> bool {
+        self != Self::Deepseek
     }
 
     /// Display name used in the top header model picker.
@@ -56,6 +106,7 @@ impl HarnessId {
             Self::Agy => "Antigravity CLI (agy)",
             Self::Claude => "Claude Code",
             Self::Deepseek => "DeepSeek CLI (dsh)",
+            Self::Codex => "ChatGPT (Codex)",
         }
     }
 
@@ -65,7 +116,7 @@ impl HarnessId {
         match self {
             Self::Agy => &["plan", "accept-edits", "auto"],
             Self::Claude => &["plan", "acceptEdits", "bypassPermissions"],
-            Self::Deepseek => &["read-only", "workspace-write", "danger-full-access"],
+            Self::Deepseek | Self::Codex => &["read-only", "workspace-write", "danger-full-access"],
         }
     }
 
@@ -154,7 +205,7 @@ pub struct HarnessInfo {
     /// CLI build than the installed `--version`. Cleared after an update.
     #[serde(default)]
     pub update_available: bool,
-    /// How much of the subscription is used. Only Claude says it.
+    /// How much of the subscription is used, if it says so.
     #[serde(default)]
     pub plan: PlanUsage,
 }
@@ -174,11 +225,27 @@ pub struct PlanUsage {
 /// One limit, for example the one of 5 hours.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanLimit {
-    /// Its name in the CLI: `five_hour`, `seven_day`, `seven_day_opus`.
+    /// Its name in the CLI: `five_hour`, `seven_day`, `seven_day_opus`, or its length:
+    /// `hours_24`.
     pub key: String,
     pub percent: u8,
     /// `0` when the CLI did not say.
     pub resets_at_ms: u64,
+    /// The models that it counts, if others have limits of their own: `Gemini Models`.
+    #[serde(default)]
+    pub group: String,
+}
+
+impl PlanUsage {
+    /// The limits that count for a model, by its slug.
+    pub fn of_model(&self, model: &str) -> Vec<&PlanLimit> {
+        let maker = model.split('-').next().unwrap_or_default().to_lowercase();
+        let counts = |limit: &&PlanLimit| {
+            let group = limit.group.to_lowercase();
+            group.is_empty() || (!maker.is_empty() && group.split(' ').any(|word| word == maker))
+        };
+        self.limits.iter().filter(counts).collect()
+    }
 }
 
 impl PlanLimit {
@@ -186,6 +253,11 @@ impl PlanLimit {
         match self.key.as_str() {
             "five_hour" => "5 hours".to_owned(),
             "seven_day" => "Week".to_owned(),
+            other if other.starts_with("hours_") => match other["hours_".len()..].parse::<u32>() {
+                Ok(hours) if hours >= 48 && hours % 24 == 0 => format!("{} days", hours / 24),
+                Ok(hours) => format!("{hours} hours"),
+                Err(_) => "Limit".to_owned(),
+            },
             other => {
                 let model = other.trim_start_matches("seven_day_").replace('_', " ");
                 let mut letters = model.chars();
@@ -238,7 +310,7 @@ impl HarnessInfo {
     /// a unique non-empty override.
     pub fn picker_models(&self) -> Vec<String> {
         let mut models: Vec<String> = match self.id {
-            HarnessId::Agy => vec!["default".to_owned()],
+            HarnessId::Agy | HarnessId::Codex => vec!["default".to_owned()],
             HarnessId::Claude => ["default", "fable", "opus", "sonnet", "haiku"]
                 .into_iter()
                 .map(str::to_owned)

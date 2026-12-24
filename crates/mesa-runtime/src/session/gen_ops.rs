@@ -33,6 +33,8 @@ use crate::provider::{
 
 /// How many pictures of earlier messages a service gets again.
 const PICTURES_AGAIN: usize = 4;
+/// Antigravity is asked for its plan after an answer, but not more often than this.
+const AGY_PLAN_AGE_MS: u64 = 3 * 60_000;
 
 /// So many messages go with a question in Draft UI: the last two with their answers, itself,
 /// and the empty answer below it.
@@ -683,8 +685,8 @@ impl Session {
         let mut cli_session = None;
         let mut tool_call_event = false;
         let kind = match kind {
-            GenEventKind::Plan(limits) => {
-                return self.keep_plan(HarnessId::Claude, limits, false).await;
+            GenEventKind::Plan(id, limits) => {
+                return self.keep_plan(id, limits, false).await;
             }
             GenEventKind::TryingAgain(reason) => {
                 let text = format!("No answer yet: {reason}. Trying again…");
@@ -755,7 +757,7 @@ impl Session {
                     None
                 }
                 // Handled above: it belongs to no answer.
-                GenEventKind::Plan(_) | GenEventKind::TryingAgain(_) => None,
+                GenEventKind::Plan(..) | GenEventKind::TryingAgain(_) => None,
                 GenEventKind::Steerable => {
                     gen.steerable = true;
                     ready = true;
@@ -1116,6 +1118,10 @@ impl Session {
             // own finalize even while sibling sections keep the host active.
             self.keepalive_end();
             return;
+        }
+        // The other CLIs say after an answer how much of the plan is used.
+        if gen.provider_id == HarnessId::Agy.provider_id() {
+            self.read_plan_if_older(HarnessId::Agy, AGY_PLAN_AGE_MS);
         }
         let open = (gen.stays_open && status == MessageStatus::Complete)
             .then(|| (gen.cli.clone(), gen.steer.clone()));

@@ -55,7 +55,7 @@ impl Billing {
 
 /// Classify one turn's billing from its provider, harness and model ids.
 ///
-/// CLI harnesses (`cli-agy`/`cli-claude`/`cli-deepseek`, or a bare harness
+/// CLI harnesses (`cli-agy`, `cli-claude` and the others, or a bare harness
 /// name) are subscription, `local-gguf` is local, and any model id ending in
 /// `:free` (OpenRouter's free tier) is free; everything else is metered.
 pub fn billing_for(provider_id: &str, harness: &str, model_id: &str) -> Billing {

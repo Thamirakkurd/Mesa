@@ -85,10 +85,11 @@ pub fn MessageRow(
     let footer = if app.read().usage_footer_enabled && !is_user {
         let app = app.read();
         // The plan is as it is now, so it stands below the newest answer only.
-        let claude = HarnessId::parse(&app.selection.provider_id) == Some(HarnessId::Claude);
-        let info = app.harnesses.get(&HarnessId::Claude);
-        let plan = info.filter(|_| is_last && claude).map(|cli| &cli.plan);
-        let used = crate::model::usage_footer_text(&view.msg, plan, js_sys::Date::now() as u64);
+        let cli = HarnessId::parse(&app.selection.provider_id).filter(|_| is_last);
+        let cli = cli.and_then(|id| app.harnesses.get(&id));
+        let limits = cli.map(|cli| cli.plan.of_model(&app.selection.model_id));
+        let limits = limits.unwrap_or_default();
+        let used = crate::model::usage_footer_text(&view.msg, &limits, js_sys::Date::now() as u64);
         let waited = stream.peek().first_words.get(&view.msg.id).copied();
         match (used, waited) {
             (Some(used), Some(ms)) => Some(format!(

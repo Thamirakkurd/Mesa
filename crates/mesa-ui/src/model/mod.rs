@@ -13,7 +13,7 @@ use mesa_proto::{
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
     HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
     MessagePage, MessageStatus, MessageUsage, NoDraft, Notice, OwnTasks, PermissionDecision,
-    PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanUsage, ProjectSummary, ProviderInfo,
+    PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit, ProjectSummary, ProviderInfo,
     QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
     SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StorageReport, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary,

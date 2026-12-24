@@ -612,45 +612,44 @@ fn usage_footer_and_formatting() {
     assert_eq!(super::compact_tokens(1200), "1.2k");
     assert_eq!(super::compact_tokens(3_400_000), "3.4M");
     assert_eq!(
-        super::usage_footer_text(&msg(), None, 0).as_deref(),
+        super::usage_footer_text(&msg(), &[], 0).as_deref(),
         Some("1.2k in · 800 cached · 340 out · $0.0042")
     );
     let mut sub = msg();
     sub.usage_billing = "subscription".to_owned();
     sub.usage_cost_micro_usd = 0;
     assert_eq!(
-        super::usage_footer_text(&sub, None, 0).as_deref(),
+        super::usage_footer_text(&sub, &[], 0).as_deref(),
         Some("1.2k in · 800 cached · 340 out · $0.00 (Subscription)")
     );
     let limit = |key: &str, percent, resets_at_ms| mesa_proto::PlanLimit {
         key: key.to_owned(),
         percent,
         resets_at_ms,
+        group: String::new(),
     };
-    let plan = mesa_proto::PlanUsage {
-        limits: vec![
-            limit("five_hour", 42, 100),
-            limit("seven_day", 13, 900),
-            limit("seven_day_opus", 7, 0),
-        ],
-        ..mesa_proto::PlanUsage::default()
-    };
+    let limits = [
+        limit("five_hour", 42, 100),
+        limit("seven_day", 13, 900),
+        limit("seven_day_opus", 7, 0),
+    ];
+    let limits: Vec<_> = limits.iter().collect();
     // The 5 hours are over at 500: they start again with nothing used.
     assert_eq!(
-        super::usage_footer_text(&sub, Some(&plan), 500).as_deref(),
+        super::usage_footer_text(&sub, &limits, 500).as_deref(),
         Some("1.2k in · 800 cached · 340 out\n5 hours 0% · Week 13%")
     );
     let mut bare = msg();
     bare.input_tokens = None;
     bare.output_tokens = None;
     bare.usage_billing = String::new();
-    assert_eq!(super::usage_footer_text(&bare, None, 0), None);
+    assert_eq!(super::usage_footer_text(&bare, &[], 0), None);
     let mut free = msg();
     free.input_tokens = None;
     free.output_tokens = None;
     free.usage_billing = "free".to_owned();
     assert_eq!(
-        super::usage_footer_text(&free, None, 0).as_deref(),
+        super::usage_footer_text(&free, &[], 0).as_deref(),
         Some("$0.00 (Free)")
     );
 }

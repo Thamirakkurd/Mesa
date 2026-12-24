@@ -26,6 +26,8 @@ pub const CLAUDE_CONFIG_REL: &str = "root/.claude.json";
 /// reads `permissions.allow` rules from.
 pub const CLAUDE_SETTINGS_REL: &str = "root/.claude/settings.json";
 
+const PILOT_SERVER: &str = "mesa-pilot";
+
 /// Read-only Pilot inspection tools auto-allowed in Claude settings.
 ///
 /// Mutating or destructive Pilot tools (taps, text input, app installs,
@@ -45,17 +47,31 @@ const CLAUDE_PILOT_READONLY_TOOLS: &[&str] = &[
 /// any other command.
 const CLAUDE_TASK_TOOLS: [&str; 3] = ["start_task", "list_tasks", "stop_task"];
 
+/// The tools of Mesa's own servers that need no question. `None`: a server of the user.
+pub(crate) fn free_tools(server: &str) -> Option<&'static [&'static str]> {
+    match server {
+        PILOT_SERVER => Some(CLAUDE_PILOT_READONLY_TOOLS),
+        crate::own_tasks::mcp::SERVER => Some(&CLAUDE_TASK_TOOLS),
+        _ => None,
+    }
+}
+
 fn claude_pilot_rules() -> Vec<String> {
-    let pilot = CLAUDE_PILOT_READONLY_TOOLS.iter();
-    let pilot = pilot.map(|tool| format!("mcp__mesa-pilot__{tool}"));
-    let tasks = CLAUDE_TASK_TOOLS.iter();
-    let tasks = tasks.map(|tool| format!("mcp__{}__{tool}", crate::own_tasks::mcp::SERVER));
-    pilot.chain(tasks).collect()
+    let servers = [PILOT_SERVER, crate::own_tasks::mcp::SERVER].into_iter();
+    let rules = servers.flat_map(|server| {
+        let tools = free_tools(server).unwrap_or_default().iter();
+        tools.map(move |tool| format!("mcp__{server}__{tool}"))
+    });
+    rules.collect()
 }
 
 /// DeepSeek `dsh` settings, relative to the Ubuntu rootfs. YAML is a JSON
 /// superset, so the JSON document written here parses as YAML in `dsh`.
 pub const DSH_CONFIG_REL: &str = "root/.dsh/settings.yaml";
+
+/// What Codex gets with each thread (see [`crate::harness`]), relative to the Ubuntu rootfs.
+/// Its own `config.toml` stays the user's.
+pub(crate) const CODEX_CONFIG_REL: &str = "root/.codex/mesa-mcp.json";
 
 /// Sidecar listing the server names Mesa inserted into one target file.
 const MANAGED_FILE: &str = ".mesa_managed_mcp.json";
@@ -105,6 +121,7 @@ pub fn collect_secrets(
 ///
 /// * Antigravity: enabled global servers and enabled active-project servers.
 /// * Claude Code: enabled global servers (`oauthAccount`, `projects`, ... kept).
+/// * Codex: like Antigravity, in a file of Mesa's own.
 /// * DeepSeek `dsh`: like Antigravity, best-effort (see below).
 /// * Active project: enabled project-scoped servers in `<project>/.mcp.json`.
 pub fn sync_all(
@@ -138,6 +155,10 @@ pub fn sync_all(
     report.add(
         sync_target(&rootfs.join(CLAUDE_CONFIG_REL), &global, secrets)?,
         global.len(),
+    );
+    report.add(
+        sync_target(&rootfs.join(CODEX_CONFIG_REL), &agy, secrets)?,
+        agy.len(),
     );
     // Claude Code rejects MCP tools it has not been told to allow, and it
     // only reads `permissions.allow` from `~/.claude/settings.json` (a rule

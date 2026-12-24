@@ -1,13 +1,11 @@
 //! How much of a subscription is used: the 5 hours and the week.
 
 use dioxus::prelude::*;
-use gloo_timers::future::TimeoutFuture;
 use js_sys::Date;
 use mesa_proto::{ClientBody, HarnessId, HarnessOp, HarnessState, PlanLimit, PlanUsage};
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::shell::nav::{Nav, View};
 
 const MINUTE_MS: u64 = 60_000;
 const DAY_MS: u64 = 24 * 60 * MINUTE_MS;
@@ -26,60 +24,73 @@ fn clock(at_ms: u64) -> String {
 /// The plans of the installed CLIs, above what the keys cost.
 #[component]
 pub fn PlanCards(app: Signal<AppModel>) -> Element {
-    let info = |id: HarnessId| app.read().harnesses.get(&id).cloned();
-    let signed_in =
-        |id: HarnessId| info(id).filter(|cli| cli.installed && cli.state == HarnessState::Ready);
-    // What is on the screen is never older than a minute.
-    use_hook(|| {
-        let known = info(HarnessId::Claude).map_or(0, |cli| cli.plan.at_ms);
-        if known + MINUTE_MS < Date::now() as u64 {
-            read_plan();
-        }
+    let app_now = app.read();
+    let ready = HarnessId::ALL.into_iter().filter_map(|id| {
+        let cli = app_now.harnesses.get(&id)?;
+        let ready = cli.installed && cli.state == HarnessState::Ready;
+        (id.tells_plan() && ready).then(|| (id, cli.plan.clone()))
     });
-    let claude = signed_in(HarnessId::Claude);
-    let agy = signed_in(HarnessId::Agy).is_some();
+    let ready: Vec<(HarnessId, PlanUsage)> = ready.collect();
     rsx! {
-        if let Some(claude) = claude {
-            ClaudePlan { plan: claude.plan }
-        }
-        if agy {
-            AgyPlan { app }
+        for (id, plan) in ready {
+            PlanCard { key: "{id.name()}", id, plan }
         }
     }
 }
 
-fn read_plan() {
+fn read_plan(harness: HarnessId) {
     bridge::send_body(ClientBody::HarnessCommand {
-        harness: HarnessId::Claude,
+        harness,
         op: HarnessOp::ReadPlan,
     });
 }
 
+/// The plan of a CLI.
 #[component]
-fn ClaudePlan(plan: PlanUsage) -> Element {
+fn PlanCard(id: HarnessId, plan: PlanUsage) -> Element {
+    // What is on the screen is never older than a minute.
+    use_hook(|| {
+        if plan.at_ms + MINUTE_MS < Date::now() as u64 {
+            read_plan(id);
+        }
+    });
+    // It is a plan of Claude, not of one of its programs.
+    let name = id.name().trim_end_matches(" Code");
     let note = if plan.reading {
-        "Asking Claude…".to_owned()
+        format!("Asking {name}…")
     } else if !plan.problem.is_empty() {
         plan.problem.clone()
     } else if plan.limits.is_empty() {
-        "Claude is signed in with a key. It has no plan.".to_owned()
+        format!("{name} is signed in with a key. It has no plan.")
     } else {
-        format!("Claude said this at {}", clock(plan.at_ms))
+        format!("{name} said this at {}", clock(plan.at_ms))
     };
+    let mut groups: Vec<(String, Vec<PlanLimit>)> = Vec::new();
+    for limit in plan.limits {
+        match groups.last_mut() {
+            Some((group, limits)) if *group == limit.group => limits.push(limit),
+            _ => groups.push((limit.group.clone(), vec![limit])),
+        }
+    }
     rsx! {
         section { class: "usage-overview",
             div { class: "plan-head",
-                h3 { class: "menu-group-title", "Claude plan" }
+                h3 { class: "menu-group-title", "{name} plan" }
                 button {
                     class: "text-btn",
                     r#type: "button",
                     disabled: plan.reading,
-                    onclick: move |_| read_plan(),
+                    onclick: move |_| read_plan(id),
                     "Refresh"
                 }
             }
-            for limit in plan.limits {
-                PlanRow { key: "{limit.key}", limit }
+            for (group, limits) in groups {
+                if !group.is_empty() {
+                    strong { key: "{group}", class: "plan-group", "{group}" }
+                }
+                for limit in limits {
+                    PlanRow { key: "{group} {limit.key}", limit }
+                }
             }
             span { class: "assistant-caption", role: "status", "{note}" }
         }
@@ -112,33 +123,6 @@ fn PlanRow(limit: PlanLimit) -> Element {
             }
             if !again.is_empty() {
                 span { class: "assistant-caption", "{again}" }
-            }
-        }
-    }
-}
-
-/// Google tells its own programs only, and lets no app ask them. The user may.
-#[component]
-fn AgyPlan(app: Signal<AppModel>) -> Element {
-    let nav = use_context::<Nav>();
-    rsx! {
-        section { class: "usage-overview",
-            h3 { class: "menu-group-title", "Antigravity plan" }
-            span { class: "assistant-caption",
-                "Google lets no other app read this. Its own command shows it: Mesa types it in the Terminal, and you press Enter."
-            }
-            button {
-                class: "btn",
-                r#type: "button",
-                onclick: move |_| {
-                    nav.select(app, View::Terminal);
-                    spawn(async move {
-                        // Opening the Terminal can start its shell again.
-                        TimeoutFuture::new(700).await;
-                        bridge::type_in_shell("agy usage");
-                    });
-                },
-                "Open in Terminal"
             }
         }
     }

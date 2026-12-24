@@ -361,6 +361,8 @@ fn a_session_that_is_gone_is_recognized() {
     assert!(lost_session(&failed(gone), ""));
     assert!(lost_session(&Outcome::default(), gone));
     assert!(lost_session(&failed("conversation c-1 not found"), ""));
+    let gone = "no rollout found for thread id 01a2";
+    assert!(lost_session(&failed(gone), ""));
     assert!(!lost_session(&failed("quota exceeded"), "file not found"));
     let answered = Outcome {
         emitted_text: true,
@@ -418,7 +420,7 @@ fn terminal_error_closes_stdin_even_after_done_or_text() {
 
 #[test]
 fn guest_start_script_resolves_the_cli_but_prints_nothing_before_it_runs() {
-    for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+    for id in HarnessId::ALL {
         for token in [None, Some("0123456789abcdef0123456789abcdef")] {
             let script = guest_start_script(exec_script(id), token);
             // A readable error for a program that cannot be found ...

@@ -1001,7 +1001,7 @@ impl Session {
             || context.read_only
             || crate::harness::effective_perm_mode(&stage_permission_mode, false)
                 == Some(crate::harness::PermMode::Plan);
-        let stage_tx = if harness_id == HarnessId::Claude
+        let stage_tx = if harness_id.asks()
             && crate::harness::effective_perm_mode(&stage_permission_mode, context.read_only)
                 != Some(crate::harness::PermMode::Auto)
         {

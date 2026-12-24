@@ -20,7 +20,7 @@ index 740f425..90ad24d 100644
  #define __NR_geteuid            175
  #define __NR_getgid             176
 diff --git a/include/vr_types.h b/include/vr_types.h
-index 45417a6..a732711 100644
+index 45417a6..acfb13d 100644
 --- a/include/vr_types.h
 +++ b/include/vr_types.h
 @@ -253,6 +253,12 @@ struct vr_dirent64 {
@@ -54,11 +54,29 @@ index 45417a6..a732711 100644
  #define PR_SET_NAME             15
  #define PR_GET_SECCOMP          21
  #define PR_SET_SECCOMP          22
+@@ -503,6 +512,7 @@ struct vr_cap_data {
+ #define AT_SECURE       23
+ #define AT_RANDOM       25
+ #define AT_EXECFN       31
++#define AT_MINSIGSTKSZ  51
+ 
+ typedef struct {
+     uint8_t  e_ident[EI_NIDENT];
 diff --git a/include/vroot.h b/include/vroot.h
-index b88c2ae..d9f2d3a 100644
+index b88c2ae..0606d60 100644
 --- a/include/vroot.h
 +++ b/include/vroot.h
-@@ -109,6 +109,10 @@ void vr_proc_arm_dontfork(void);
+@@ -80,6 +80,9 @@ struct vr_proc_state {
+     struct vr_ksigaction guest_sigsys;
+ };
+ 
++/* What guests learn as the least size of a stack for signals (AT_MINSIGSTKSZ). */
++#define VR_MINSIGSTKSZ  32768
++
+ /* Lockless async-signal-reentrant path scratch arena (keeps stack frames < 2 KiB
+  * for Go 32 KiB g0 sigaltstack and glibc posix_spawn vfork stacks) */
+ struct vr_arena {
+@@ -109,6 +112,10 @@ void vr_proc_arm_dontfork(void);
  bool vr_in_vfork_child(void);
  void vr_vfs_init(void);
  void vr_dircache_invalidate_all(void);
@@ -69,7 +87,7 @@ index b88c2ae..d9f2d3a 100644
  int  vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode,
                         char out_host[VR_PATH_MAX], char out_guest[VR_PATH_MAX]);
  int  vr_detranslate_path(const char *host_path, char out_guest[VR_PATH_MAX]);
-@@ -120,11 +124,20 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
+@@ -120,11 +127,20 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
  
  /* l2s.c */
  bool vr_is_l2s_target(const char *link_target);
@@ -93,7 +111,7 @@ index b88c2ae..d9f2d3a 100644
  int  vr_l2s_statx_fixup(const char *host_path, unsigned int mask, struct vr_statx *stx);
  long vr_l2s_linkat(const char *old_host, const char *new_host);
 diff --git a/src/elf.c b/src/elf.c
-index 19d6e0c..26274ae 100644
+index 19d6e0c..61472f9 100644
 --- a/src/elf.c
 +++ b/src/elf.c
 @@ -200,9 +200,19 @@ int vr_prepare_and_exec(int dirfd, const char *guest_path,
@@ -143,6 +161,19 @@ index 19d6e0c..26274ae 100644
      char **final_envp = (char **)SCRATCH_ALLOC((size_t)(envc + 2) * sizeof(char *));
      char *hd_env = (char *)SCRATCH_ALLOC(48);
      if (!final_envp || !hd_env) {
+@@ -730,6 +730,12 @@ void vr_complete_handoff_and_jump(uintptr_t raw_sp, int handoff_fd) {
+         case AT_GID:    auxv[i + 1] = g_proc.cred.rgid;    break;
+         case AT_EGID:   auxv[i + 1] = g_proc.cred.egid;    break;
+         case AT_SECURE: auxv[i + 1] = 0;                   break;
++        /* A call from a guest's signal handler can come here by a signal, too, and both frames
++         * have to fit on the stack that the guest made for signals. */
++        case AT_MINSIGSTKSZ:
++            if (auxv[i + 1] < VR_MINSIGSTKSZ)
++                auxv[i + 1] = VR_MINSIGSTKSZ;
++            break;
+         default: break;
+         }
+     }
 diff --git a/src/l2s.c b/src/l2s.c
 index 693d4f4..6f8402c 100644
 --- a/src/l2s.c
@@ -1164,10 +1195,10 @@ index 1996fa0..ba1f0ee 100644
  
      /* Initialize child runtime state */
 diff --git a/src/seccomp.c b/src/seccomp.c
-index 3afb9ac..db96ead 100644
+index 3afb9ac..472a838 100644
 --- a/src/seccomp.c
 +++ b/src/seccomp.c
-@@ -80,6 +80,7 @@ static const int k_base_trap_nrs[] = {
+@@ -80,18 +80,18 @@ static const int k_base_trap_nrs[] = {
      __NR_newfstatat,
      __NR_statx,
      __NR_name_to_handle_at,
@@ -1175,6 +1206,40 @@ index 3afb9ac..db96ead 100644
      /* Execution & process */
      __NR_execve,
      __NR_execveat,
+     __NR_uname,
+-    /* Sockets (AF_UNIX sun_path & fake NETLINK_ROUTE fds); socket, accept4 and
+-     * recvfrom are argument-filtered in vr_install_seccomp. */
++    /* Sockets (AF_UNIX sun_path & fake NETLINK_ROUTE fds); socket, accept4, recvfrom
++     * and sendto are argument-filtered in vr_install_seccomp. */
+     __NR_bind,
+     __NR_connect,
+     __NR_accept,
+     __NR_getsockname,
+     __NR_getpeername,
+-    __NR_sendto,
+     __NR_sendmsg,
+     __NR_recvmsg,
+ };
+@@ -303,6 +303,19 @@ int vr_install_seccomp(void) {
+     emit_trap_if_arg_set(prog, &idx, __NR_accept4, 1);              /* peer sockaddr out */
+     emit_trap_if_arg_set(prog, &idx, __NR_recvfrom, 4);             /* source sockaddr out */
+     emit_trap_if_arg_set(prog, &idx, __NR_utimensat, 1);            /* path (NULL = futimens) */
++    /* sendto without an address needs no translation. Only a request to a fake NETLINK_ROUTE fd
++     * must be seen: it has a header of 16 bytes, and is small. The one byte that programs send
++     * to themselves from a signal handler goes past here, too. */
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendto, 0, 9);
++    prog[idx++] = VR_BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg_offset(4));
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 6);
++    prog[idx++] = VR_BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg_offset(4) + 4);
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 4);
++    prog[idx++] = VR_BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg_offset(2));
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 16, 0, 1);
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 4097, 0, 1);
++    prog[idx++] = VR_BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
++    prog[idx++] = VR_BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+     if (g_cfg.id_mode != VR_ID_NONE) {
+         /* getsockopt(fd, SOL_SOCKET, SO_PEERCRED, ...): peer uid/gid rewrite */
+         prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getsockopt, 0, 6);
 diff --git a/src/trap.c b/src/trap.c
 index f37ca4a..e0ea432 100644
 --- a/src/trap.c
@@ -1488,3 +1553,74 @@ index 6cfcf22..f3ad0eb 100644
  
      vr_strlcpy(out_host, cur_host, VR_PATH_MAX);
      if (orig_trailing_slash) {
+diff --git a/tests/guest_torture.c b/tests/guest_torture.c
+index 51889eb..efae817 100644
+--- a/tests/guest_torture.c
++++ b/tests/guest_torture.c
+@@ -21,6 +21,7 @@
+ #include <sys/wait.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
++#include <sys/auxv.h>
+ #include <sys/mman.h>
+ #include <sys/syscall.h>
+ 
+@@ -794,6 +795,49 @@ static void *nonleader_exec_thread(void *arg) {
+     _exit(99);
+ }
+ 
++/* A stack for signals, as small as programs make them. A call from the handler comes to vroot
++ * by a signal, too, and both have to fit. */
++static int g_wake[2];
++
++static void on_wake(int sig) {
++    char one = 1;
++    if (send(g_wake[1], &one, 1, MSG_NOSIGNAL) != 1)
++        _exit(sig);
++}
++
++static void on_look(int sig) {
++    if (access("/etc/vroot_marker", R_OK) != 0)
++        _exit(sig);
++    on_wake(sig);
++}
++
++static void test_small_signal_stacks(void) {
++    size_t least = getauxval(AT_MINSIGSTKSZ);
++    CHECK(least >= 32768, "programs learn that %zu bytes are enough", least);
++    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, g_wake) == 0, "socketpair");
++    /* musl's SIGSTKSZ, for a handler that sends one byte; then one for any call. */
++    const struct { size_t size; void (*handler)(int); } cases[] = {{12288, on_wake}, {least, on_look}};
++    for (size_t i = 0; i < 2; i++) {
++        size_t size = cases[i].size;
++        char *room = mmap(NULL, 4096 + size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++        CHECK(room != MAP_FAILED && mprotect(room + 4096, size, PROT_READ | PROT_WRITE) == 0, "mmap");
++        stack_t small = {.ss_sp = room + 4096, .ss_size = size}, before;
++        CHECK(sigaltstack(&small, &before) == 0, "sigaltstack");
++        struct sigaction act = {.sa_handler = cases[i].handler, .sa_flags = SA_ONSTACK | SA_RESTART}, old;
++        CHECK(sigaction(SIGUSR2, &act, &old) == 0, "sigaction");
++        for (int n = 0; n < 200; n++) {
++            char one = 0;
++            CHECK(raise(SIGUSR2) == 0, "raise");
++            CHECK(read(g_wake[0], &one, 1) == 1 && one == 1, "the byte of the handler");
++        }
++        CHECK(sigaction(SIGUSR2, &old, NULL) == 0 && sigaltstack(&before, NULL) == 0, "put back");
++        munmap(room, 4096 + size);
++    }
++    close(g_wake[0]);
++    close(g_wake[1]);
++    printf("  [PASS] Suite 8: Calls from handlers on small signal stacks\n");
++}
++
+ static void test_multithread_exec_and_spawn(void) {
+     int pfd[2];
+     CHECK(pipe2(pfd, O_CLOEXEC) == 0, "pipe2 O_CLOEXEC");
+@@ -885,6 +929,7 @@ int main(void) {
+     test_trap_concurrency_and_code_integrity();
+     test_signal_reentrancy_and_fifo_eintr();
+     test_multithread_exec_and_spawn();
+-    printf("=== ALL 7 TORTURE SUITES PASSED ===\n");
++    test_small_signal_stacks();
++    printf("=== ALL 8 TORTURE SUITES PASSED ===\n");
+     return 0;
+ }

@@ -184,7 +184,9 @@
   color: var(--on);
   text-align: left;
   scroll-snap-align: start;
-  transition: border-radius 0.25s, background-color 0.25s;
+  transition:
+    border-radius 0.25s,
+    background-color 0.25s;
 }
 
 .project-card:active {
@@ -652,7 +654,9 @@
   overflow: hidden;
   border-radius: 22px;
   box-shadow: 0 0 0 0 var(--p);
-  transition: border-radius 0.4s var(--spring), box-shadow 0.2s;
+  transition:
+    border-radius 0.4s var(--spring),
+    box-shadow 0.2s;
 }
 
 .scene-pick-art svg {
@@ -663,7 +667,9 @@
 
 .scene-pick.on .scene-pick-art {
   border-radius: 32px;
-  box-shadow: 0 0 0 3px var(--bg), 0 0 0 6px var(--p);
+  box-shadow:
+    0 0 0 3px var(--bg),
+    0 0 0 6px var(--p);
 }
 
 .scene-pick.on {
@@ -747,6 +753,14 @@
 .usage-overview .menu-group-title {
   margin: 0;
   font: var(--t-head);
+}
+
+/* Whose limits follow, where one plan has several. */
+.plan-group {
+  margin-top: 6px;
+  color: var(--p);
+  font: var(--t-sub);
+  font-weight: 600;
 }
 
 .plan-row {

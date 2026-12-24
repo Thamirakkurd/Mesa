@@ -8,13 +8,17 @@ use std::collections::HashMap;
 use mesa_proto::{HarnessId, PlanLimit, ToolCallDelta};
 use serde_json::Value;
 
+use super::control::{decision_frame, error_frame, parse_control_line, ControlLine, PendingTool};
+use super::run::PermissionReply;
+
 /// Whether `line` is the structured initialization record the running CLI
 /// itself prints at startup, which only a CLI that really executed can emit:
 /// Claude Code's `{"type":"system","subtype":"init","session_id":"…"}` and
 /// `agy`'s `{"event":"init","conversation_id":"…"}`. Both require the id the
 /// CLI assigned, so a stray JSON line is never mistaken for it. DeepSeek's
 /// headless profile streams plain text with no such record: it never matches,
-/// and its start is proven through the bridge acknowledgement instead.
+/// and its start is proven through the bridge acknowledgement instead. Codex answers Mesa's
+/// first message with its own name.
 ///
 /// This is deliberately separate from the parsers (it never changes what they
 /// emit) and it only inspects shape: no text is forwarded or logged.
@@ -37,6 +41,7 @@ pub fn is_init_line(id: HarnessId, line: &str) -> bool {
                 && string(&value, "conversation_id").is_some()
         }
         HarnessId::Deepseek => false,
+        HarnessId::Codex => value["result"]["userAgent"].is_string(),
     }
 }
 
@@ -95,9 +100,45 @@ impl std::ops::Sub for Usage {
     }
 }
 
-/// Incremental NDJSON parser for one harness.
+/// How one CLI speaks: what its lines mean, and what goes to its stdin. A CLI that gets its
+/// prompt as an argument reads nothing there.
 pub trait HarnessParser {
     fn on_line(&mut self, line: &str) -> Vec<HarnessEvent>;
+
+    /// The lines that give it a prompt.
+    fn prompt(&mut self, _text: &str) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// More words of the user while it works. It says with `id` when it has read them.
+    fn say(&mut self, _id: &str, _text: &str) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// Take them back, if it has not read them yet.
+    fn unsay(&mut self, _id: &str) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// What it has to be told because of its last line.
+    fn replies(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// Whether the line is a question that has to be answered.
+    fn question(&mut self, _line: &str) -> ControlLine {
+        ControlLine::NotControl
+    }
+
+    /// The line that answers it.
+    fn decision(&self, _pending: &PendingTool, _reply: &PermissionReply) -> Value {
+        Value::Null
+    }
+
+    /// The answer to a question that Mesa does not know.
+    fn unsupported(&self, _request_id: &str, _what: &str) -> Value {
+        Value::Null
+    }
 }
 
 /// Whether a terminal error means the CLI needs a fresh sign-in.
@@ -173,7 +214,7 @@ fn terminal(text: String, is_error: bool, usage: Usage) -> Vec<HarnessEvent> {
     out
 }
 
-fn truncate_chars(text: &str, limit: usize) -> String {
+pub(super) fn truncate_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         text.to_owned()
     } else {
@@ -266,6 +307,51 @@ impl HarnessParser for ClaudeParser {
             _ => Vec::new(),
         }
     }
+
+    fn prompt(&mut self, text: &str) -> Vec<Value> {
+        vec![user_frame(text, None)]
+    }
+
+    fn say(&mut self, id: &str, text: &str) -> Vec<Value> {
+        vec![user_frame(text, Some(id))]
+    }
+
+    fn unsay(&mut self, id: &str) -> Vec<Value> {
+        vec![serde_json::json!({
+            "type": "control_request",
+            "request_id": format!("unsay-{id}"),
+            "request": {"subtype": "cancel_async_message", "message_uuid": id},
+        })]
+    }
+
+    fn question(&mut self, line: &str) -> ControlLine {
+        parse_control_line(line)
+    }
+
+    fn decision(&self, pending: &PendingTool, reply: &PermissionReply) -> Value {
+        decision_frame(
+            pending,
+            reply.decision,
+            reply.reason.as_deref(),
+            &reply.answers,
+        )
+    }
+
+    fn unsupported(&self, request_id: &str, what: &str) -> Value {
+        error_frame(request_id, what)
+    }
+}
+
+/// One user message as a line for Claude's stdin.
+fn user_frame(text: &str, id: Option<&str>) -> Value {
+    let mut frame = serde_json::json!({
+        "type": "user",
+        "message": {"role": "user", "content": text},
+    });
+    if let Some(id) = id {
+        frame["uuid"] = id.into();
+    }
+    frame
 }
 
 impl ClaudeParser {
@@ -437,6 +523,10 @@ impl HarnessParser for AgyParser {
             "result" => self.result(value.get("result").unwrap_or(&null)),
             _ => Vec::new(),
         }
+    }
+
+    fn prompt(&mut self, text: &str) -> Vec<Value> {
+        vec![serde_json::json!({"event": "user", "message": {"content": text}})]
     }
 }
 

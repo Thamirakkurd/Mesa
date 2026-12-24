@@ -1,5 +1,5 @@
 """Runs inside the guest: what Mesa needs from the layer under Ubuntu."""
-import os, shutil, stat, subprocess, sys, time
+import os, shutil, socket, stat, struct, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 W = "/work"
@@ -234,6 +234,20 @@ def world():
     same(["/dev/shm/mesa-test"], "x", 1)
     os.remove("/dev/shm/mesa-test")
     assert not [name for name in os.listdir("/dev/shm") if "mesa" in name], os.listdir("/dev/shm")
+    # Which networks there are. The layer answers that itself, as Android tells apps nothing.
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) as asks:
+        asks.bind((0, 0))
+        asks.settimeout(5)
+        for number, ask in enumerate((asks.send, lambda what: asks.sendto(what, (0, 0)))):
+            ask(struct.pack("=IHHII16x", 32, 18, 0x301, number, 0))
+            assert struct.unpack_from("=I", asks.recv(65536), 8) == (number,), number
+            while struct.unpack_from("=H", asks.recv(65536, socket.MSG_PEEK), 4) != (3,):
+                asks.recv(65536)
+            asks.recv(65536)
+    ours, theirs = socket.socketpair()
+    for size in (1, 15, 16, 4096, 4097, 100_000):
+        assert ours.send(b"x" * size) == size and theirs.recv(size, socket.MSG_WAITALL) == b"x" * size
+    ours.close(), theirs.close()
     # What a shell command says, with a pipe behind its output and with a file.
     for command, answer in {
         "cat <(echo from a pipe)": "from a pipe",

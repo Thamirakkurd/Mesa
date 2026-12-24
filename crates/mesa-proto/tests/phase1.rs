@@ -837,11 +837,9 @@ fn provider_helpers_recognise_curated_ids() {
 
 #[test]
 fn harness_provider_ids_and_auth_errors() {
-    assert_eq!(
-        HARNESS_PROVIDER_IDS,
-        ["cli-agy", "cli-claude", "cli-deepseek"]
-    );
-    for id in HARNESS_PROVIDER_IDS {
+    for cli in HarnessId::ALL {
+        let id = cli.provider_id();
+        assert_eq!(HarnessId::of_provider(id), Some(cli));
         assert!(is_harness_provider(id));
         assert!(is_chat_provider(id));
         assert!(!is_known_provider(id));
@@ -854,6 +852,7 @@ fn harness_provider_ids_and_auth_errors() {
         (HarnessId::Agy, "agy"),
         (HarnessId::Claude, "claude"),
         (HarnessId::Deepseek, "deepseek"),
+        (HarnessId::Codex, "codex"),
     ] {
         assert_eq!(id.as_str(), name);
         assert_eq!(HarnessId::parse(name), Some(id));
@@ -863,7 +862,56 @@ fn harness_provider_ids_and_auth_errors() {
     }
     assert_eq!(auth_required_harness("plain error"), None);
     assert_eq!(auth_required_harness("auth-required:unknown x"), None);
-    assert_eq!(HarnessId::parse("codex"), None);
+    assert_eq!(HarnessId::parse("copilot"), None);
+    for (place, id) in HarnessId::ALL.into_iter().enumerate() {
+        assert_eq!(id.index(), place);
+    }
+}
+
+#[test]
+fn a_plan_limit_has_a_name() {
+    let name = |key: &str| {
+        let limit = PlanLimit {
+            key: key.to_owned(),
+            ..PlanLimit::default()
+        };
+        limit.name()
+    };
+    assert_eq!(name("five_hour"), "5 hours");
+    assert_eq!(name("seven_day"), "Week");
+    assert_eq!(name("seven_day_opus"), "Week, Opus");
+    assert_eq!(name("hours_24"), "24 hours");
+    assert_eq!(name("hours_720"), "30 days");
+}
+
+#[test]
+fn a_model_has_the_limits_of_its_group() {
+    let limit = |group: &str| PlanLimit {
+        key: "seven_day".to_owned(),
+        group: group.to_owned(),
+        ..PlanLimit::default()
+    };
+    let groups = ["Gemini Models", "Claude and GPT models"];
+    let google = PlanUsage {
+        limits: groups.map(limit).to_vec(),
+        ..PlanUsage::default()
+    };
+    let of = |model: &str| {
+        let limits = google.of_model(model);
+        let groups = limits.iter().map(|limit| limit.group.clone());
+        groups.collect::<Vec<_>>()
+    };
+    assert_eq!(of("gemini-4-pro-high"), ["Gemini Models"]);
+    assert_eq!(of("claude-opus-5-high"), ["Claude and GPT models"]);
+    assert_eq!(of("gpt-oss-120b"), ["Claude and GPT models"]);
+    // Nobody knows which one that is.
+    assert_eq!(of("default"), Vec::<String>::new());
+    // One plan for all models has no groups.
+    let claude = PlanUsage {
+        limits: vec![limit("")],
+        ..PlanUsage::default()
+    };
+    assert_eq!(claude.of_model("default").len(), 1);
 }
 
 #[test]
@@ -879,6 +927,10 @@ fn harness_permission_modes_are_normalized_per_harness() {
     assert_eq!(
         HarnessId::Deepseek.permission_modes(),
         &["read-only", "workspace-write", "danger-full-access"]
+    );
+    assert_eq!(
+        HarnessId::Codex.permission_modes(),
+        HarnessId::Deepseek.permission_modes()
     );
     assert_eq!(
         HarnessId::Deepseek.normalize_permission_mode("workspace-write"),

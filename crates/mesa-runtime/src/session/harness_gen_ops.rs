@@ -12,27 +12,12 @@ use crate::attachments::{guest_path_for, AttachmentKind, StagedAttachment};
 use crate::conv_writer::ConvCmd;
 use crate::harness::{self, HarnessRun, NextTurn, Steer};
 
-fn index(id: HarnessId) -> usize {
-    match id {
-        HarnessId::Agy => 0,
-        HarnessId::Claude => 1,
-        HarnessId::Deepseek => 2,
-    }
-}
-
-fn label(id: HarnessId) -> &'static str {
-    match id {
-        HarnessId::Agy => "Antigravity CLI",
-        HarnessId::Claude => "Claude Code",
-        HarnessId::Deepseek => "DeepSeek CLI (dsh)",
-    }
-}
-
 fn harness_source_prefix(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => "Antigravity",
         HarnessId::Claude => "Claude",
         HarnessId::Deepseek => "DeepSeek",
+        HarnessId::Codex => "ChatGPT",
     }
 }
 
@@ -106,17 +91,20 @@ impl Session {
         if let Some(note) = self.draft_note(session_id).await {
             prompt = format!("{prompt}\n\n{note}");
         }
-        let info = &self.harnesses[index(harness)];
+        let info = &self.harnesses[harness.index()];
         let not_installed =
             !info.accepts_turns() && (!info.installed || info.state == HarnessState::NotInstalled);
         if !info.accepts_turns() {
             let error = if not_installed {
                 format!(
                     "{} is not installed. Open Providers & Models to install it.",
-                    label(harness)
+                    harness.cli_name()
                 )
             } else {
-                format!("{} is still setting up. Try again shortly.", label(harness))
+                format!(
+                    "{} is still setting up. Try again shortly.",
+                    harness.cli_name()
+                )
             };
             self.fail_without_key(assistant_id, session_id, error).await;
             return;
@@ -218,7 +206,7 @@ impl Session {
         let is_open = went_on.is_some();
         let say = went_on.unwrap_or(say);
         let stays = match harness {
-            HarnessId::Claude => true,
+            HarnessId::Claude | HarnessId::Codex => true,
             HarnessId::Agy => !self.agy_one_prompt,
             // It ends with its answer.
             HarnessId::Deepseek => false,
@@ -235,8 +223,8 @@ impl Session {
         let plan_mode = read_only
             || crate::harness::effective_perm_mode(&prefs.permission_mode, false)
                 == Some(crate::harness::PermMode::Plan);
-        // With auto-approve, only Claude's own questions come this way.
-        let permission_tx = (harness == HarnessId::Claude).then(|| self.permission_tx());
+        // With auto-approve, only the model's own questions come this way.
+        let permission_tx = harness.asks().then(|| self.permission_tx());
         let model_label = selected_harness_model(model_id, &prefs.model_override);
         // Quick / General chats (`guest_cwd == None`) never mount `/workspace`
         // so they cannot access any project directory.

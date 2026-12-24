@@ -109,6 +109,8 @@ impl Chat {
         for info in &mut session.harnesses {
             info.installed = true;
             info.state = HarnessState::Ready;
+            // Its plan is known: it is not started only to ask for that.
+            info.plan.at_ms = mesa_core::now_ms();
         }
         let events = session.gen_rx.take().expect("the event channel");
         Self {

@@ -282,8 +282,8 @@ fn needles_for(id: HarnessId) -> Needles {
     match id {
         HarnessId::Agy => AGY_NEEDLES,
         HarnessId::Claude => CLAUDE_NEEDLES,
-        // DeepSeek auth is a vault API key; there is no PTY wizard to drive.
-        HarnessId::Deepseek => &[],
+        // DeepSeek auth is a vault API key, and Codex only waits for the browser.
+        HarnessId::Deepseek | HarnessId::Codex => &[],
     }
 }
 
@@ -291,7 +291,7 @@ fn complete_needles(id: HarnessId) -> &'static [&'static str] {
     match id {
         HarnessId::Agy => &["type your message", "gemini-", "? for shortcuts"],
         HarnessId::Claude => &["? for shortcuts"],
-        HarnessId::Deepseek => &[],
+        HarnessId::Deepseek | HarnessId::Codex => &[],
     }
 }
 

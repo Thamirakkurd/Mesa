@@ -136,6 +136,9 @@ fn CliStart(app: Signal<AppModel>, info: HarnessInfo) -> Element {
         }
         if !info.installed || failed {
             if !info.installed && !failed {
+                if id == HarnessId::Codex {
+                    GroupNote { text: "OpenAI's Codex, with your ChatGPT plan.".to_owned() }
+                }
                 GroupNote { text: "It runs in Mesa's Ubuntu and needs up to 500 MB.".to_owned() }
             }
             button {
@@ -165,6 +168,7 @@ fn account(id: HarnessId) -> &'static str {
         HarnessId::Agy => "Google",
         HarnessId::Claude => "Claude",
         HarnessId::Deepseek => "DeepSeek",
+        HarnessId::Codex => "ChatGPT",
     }
 }
 
@@ -263,11 +267,13 @@ fn Step(
 }
 
 /// Three steps: open the page, bring its code back, wait. Mesa answers what the CLI asks
-/// between them, and shows only what it does not know.
+/// between them, and shows only what it does not know. Some pages need no code: they tell the
+/// CLI themselves.
 #[component]
 fn SignIn(info: HarnessInfo) -> Element {
     let id = info.id;
     let asks = !info.question.is_empty();
+    let has_code = id.login_has_code();
     let step = match info.login {
         LoginStep::Starting => LoginStep::Starting,
         // It asks only when it has all it needs from the page, also without a code.
@@ -295,6 +301,8 @@ fn SignIn(info: HarnessInfo) -> Element {
                     p {
                         if step == LoginStep::Starting {
                             "{id.name()} is starting…"
+                        } else if !has_code {
+                            "Mesa opens {account(id)}'s page. There is nothing to copy."
                         } else {
                             "Mesa opens {account(id)}'s page. At the end it shows a code."
                         }
@@ -331,10 +339,18 @@ fn SignIn(info: HarnessInfo) -> Element {
             Step {
                 number: 2,
                 turn: turn(step == LoginStep::Code, checking),
-                title: if checking { "Code sent".to_owned() } else { "Bring the code back".to_owned() },
-                if step == LoginStep::Code {
+                waits: step == LoginStep::Code && !has_code,
+                title: match (has_code, checking) {
+                    (true, true) => "Code sent",
+                    (true, false) => "Bring the code back",
+                    (false, true) => "Page finished",
+                    (false, false) => "Finish it on the page",
+                }.to_owned(),
+                if step == LoginStep::Code && !has_code {
+                    p { "Then come back here. Mesa sees by itself that you are signed in." }
+                } else if step == LoginStep::Code {
                     CodeField { id, problem: info.message.clone() }
-                } else if checking && asks {
+                } else if checking && asks && has_code {
                     button {
                         class: "cli-again",
                         r#type: "button",
@@ -350,7 +366,7 @@ fn SignIn(info: HarnessInfo) -> Element {
                 title: if checking && asks {
                     format!("{} asks something", id.name())
                 } else if checking {
-                    "Checking the code…".to_owned()
+                    "Checking…".to_owned()
                 } else {
                     "Ready".to_owned()
                 },

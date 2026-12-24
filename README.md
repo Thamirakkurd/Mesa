@@ -3,11 +3,11 @@
 Mesa is an Android app that brings AI chat, an assistant and a real Linux terminal together
 on one phone.
 
-- **Chat** with models that run on the phone itself, with your own API keys, or with the
-  Claude Code and Antigravity command-line tools. An answer can hold something live: a button
-  to press, a chart, a small tool. You can go on talking while a model works: it answers,
-  puts your wish on its list of tasks and goes on. Other apps can share pictures, files,
-  links and text into a new chat.
+- **Chat** with models that run on the phone itself, with your own API keys, or with your
+  Claude, ChatGPT or Google plan through their own command-line tools (Claude Code, Codex and
+  Antigravity). An answer can hold something live: a button to press, a chart, a small tool.
+  You can go on talking while a model works: it answers, puts your wish on its list of tasks
+  and goes on. Other apps can share pictures, files, links and text into a new chat.
 - **Assistant** that listens, talks, sees the screen and can work in other apps, when you
   allow it. As your phone's digital assistant, it opens with the power button and can
   translate, mark, summarise and explain what is on the screen.
@@ -56,5 +56,5 @@ Mesa stands on the work of others. Thank you to:
 | [Material Icons](https://github.com/google/material-design-icons) | The icons of the apps that Draft UI shows | Apache-2.0 |
 | [Roboto Flex](https://github.com/googlefonts/roboto-flex) and [Roboto Mono](https://github.com/googlefonts/robotomono) | The app's letters | OFL-1.1 |
 
-Claude, Antigravity, Ubuntu and the other names belong to their owners. Mesa is not made or
-approved by them.
+Claude, ChatGPT, Codex, Antigravity, Ubuntu and the other names belong to their owners. Mesa
+is not made or approved by them.
