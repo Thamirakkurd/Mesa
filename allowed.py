@@ -16,13 +16,12 @@ allow = calls(get("SYSCALLS.TXT")) | calls(get("SECCOMP_ALLOWLIST_COMMON.TXT")) 
 block = calls(get("SECCOMP_BLOCKLIST_COMMON.TXT")) | calls(get("SECCOMP_BLOCKLIST_APP.TXT"))
 text = subprocess.run(["gcc", "-E", "-dM", "-include", "asm/unistd.h", "-x", "c", "/dev/null"], capture_output=True, text=True).stdout
 nr = {}
-raw = dict(re.findall(r"#define __NR(?:3264)?_(\w+) (\S+)", text))
-for name, value in raw.items():
-    m = re.match(r"__NR3264_(\w+)$", value)
-    if m: value = raw.get(m[1], value)
+shared = dict(re.findall(r"#define __NR3264_(\w+) (\d+)", text))
+for name, value in re.findall(r"#define __NR_(\w+) (\S+)", text):
+    value = shared.get(value.replace("__NR3264_", ""), value)
     if value.isdigit(): nr[name] = int(value)
 got = {nr[n] for n in allow - block if n in nr}
 open("/tmp/allowed.txt", "w").write(" ".join(map(str, sorted(got))))
 import sys
 print("RESULT Android allows apps", len(got), "calls; not known here:", sorted(n for n in allow - block if n not in nr)[:20])
-print("RESULT not allowed:", sorted(n for n, v in nr.items() if v not in got and v < 470)[:400])
+print("RESULT not allowed:", ' '.join(sorted(n for n, v in nr.items() if v not in got and v < 470)))

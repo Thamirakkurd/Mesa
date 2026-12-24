@@ -13,6 +13,7 @@ python3 allowed.py || exit 1
 inside() { env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 TMPDIR=/tmp APP=$APP VROOT_FORCE_L2S=1 \
   python3 likephone.py /tmp/allowed.txt $W/bin/libvroot.so --kill-on-exit --link2symlink --strict-id0 -r $R -w / -b /sys -k 6.6.30-android15 /bin/bash /work/guest2.sh "$@" 2>&1; }
 sudo python3 watch.py $R $R/work/now > /tmp/watch.out 2>&1 &
+inside probe
 for step in first again line; do
   T=$(date +%s); echo $step > $R/work/now
   if [ $step = line ]; then

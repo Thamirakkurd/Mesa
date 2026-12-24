@@ -5,8 +5,8 @@
 #   PROJECT  the folder of the project           OUT      where everything goes that is made
 #   GRADLE   the version of Gradle               JAVA     the version of Java
 #   MODULE   such as :app                        NAME     what the test app is called
-#   RUST     its Rust parts, one in each line: the folder, a tab, what else Cargo is told
-#   MIN_SDK  the oldest Android that it runs on  HEAP_MB  how much memory each Java may use
+#   RUST     folders of its Rust parts, or none  MIN_SDK  the oldest Android that it runs on
+#   HEAP_MB  how much memory each Java may use
 set -uo pipefail
 
 HOME_OF_TOOLS=/opt/mesa-android
@@ -118,20 +118,19 @@ X
 }
 
 rust_parts() {
-    local dir more at tool=$NDK/bin
+    local dir at tool=$NDK/bin
     rm -rf "$OUT/jniLibs"
     mkdir -p "$OUT/jniLibs/arm64-v8a"
-    while IFS=$'\t' read -r dir more; do
+    while read -r dir; do
         cd "$PROJECT/$dir" || fail "$dir is not there"
         rustup target add aarch64-linux-android > /dev/null 2>&1 ||
             fail "Rust's part for Android could not be downloaded"
         at=$OUT/rust/${dir//\//-}
-        # shellcheck disable=SC2086 # several words
         CARGO_TARGET_DIR=$at CARGO_TERM_COLOR=never HOST_CC=clang-18 \
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang-18 \
             CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$tool/clang \
             CC_aarch64_linux_android=$tool/clang CXX_aarch64_linux_android=$tool/clang++ AR_aarch64_linux_android=llvm-ar-18 \
-            cargo build --release --target aarch64-linux-android $more 2>&1 < /dev/null || fail "The Rust part has a mistake"
+            cargo build --release --target aarch64-linux-android 2>&1 < /dev/null || fail "The Rust part has a mistake"
         cp "$at"/aarch64-linux-android/release/*.so "$OUT/jniLibs/arm64-v8a/" || fail "The Rust part made no library"
     done <<< "$RUST"
 }
