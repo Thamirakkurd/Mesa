@@ -11,7 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {project: other, layer: proot}
+          - {project: mesa, layer: proot}
+          - {project: other, layer: vroot}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     steps:
