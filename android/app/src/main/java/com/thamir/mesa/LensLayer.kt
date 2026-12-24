@@ -40,8 +40,8 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
     }
 
     /** One text whose letters can be marked. */
-    private class Words(val text: String, val places: Array<RectF?>) {
-        val box = RectF().apply { places.forEach { place -> place?.let(::union) } }
+    private class Words(val text: String, val places: Array<RectF?>, whole: Rect? = null) {
+        val box = whole?.let(::RectF) ?: RectF().apply { places.forEach { place -> place?.let(::union) } }
         val rtl = text.firstOrNull { it.isLetter() }?.let { Character.getDirectionality(it) in RTL } == true
     }
 
@@ -189,7 +189,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
             val patch = translated[block.text]
             val words = when {
                 patch != null -> Words(patch.words, patch.places())
-                else -> Words(block.text, block.places() ?: guessed(block))
+                else -> block.places()?.let { Words(block.text, it) } ?: Words(block.text, guessed(block), block.view)
             }
             words.takeIf { !it.box.isEmpty }
         }
