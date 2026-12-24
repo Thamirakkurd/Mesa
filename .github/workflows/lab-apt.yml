@@ -1,0 +1,51 @@
+name: Apt lab
+on:
+  push:
+    branches: [lab/apt]
+permissions:
+  contents: read
+jobs:
+  phone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {layer: proot, case: fresh}
+          - {layer: proot, case: old}
+          - {layer: proot, case: stopped}
+          - {layer: vroot, case: old}
+          - {layer: vroot, case: stopped}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bare Ubuntu and the layer below it
+        run: |
+          file=$(curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS | grep -o 'ubuntu-base-24.04[.0-9]*-base-arm64.tar.gz' | sort -V | tail -1); echo "$file"
+          curl -fsSL -o base.tgz "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$file"
+          sudo mkdir -p /mnt/u && sudo chown "$USER" /mnt/u && sudo tar -xzf base.tgz -C /mnt/u && rm base.tgz
+          sudo rm -f /mnt/u/etc/resolv.conf; sudo cp /etc/resolv.conf /mnt/u/etc/resolv.conf; sudo mkdir -p /mnt/u/lab /mnt/u/.l2s; sudo cp lab/apt/*.sh /mnt/u/lab/
+          printf 'APT::Sandbox::User "root";\nAcquire::Retries "3";\n' | sudo tee /mnt/u/etc/apt/apt.conf.d/99mesa-proot
+          sudo chown -R "$USER" /mnt/u
+          source scripts/proot-pins.env; sudo apt-get install -y -qq libtalloc-dev > /dev/null
+          mkdir -p /tmp/p && curl -fsSL "https://github.com/termux/proot/archive/$PROOT_COMMIT.tar.gz" | tar -xz -C /tmp/p --strip-components=1
+          sed -i '1i #include <string.h>' /tmp/p/src/extension/ashmem_memfd/ashmem_memfd.c
+          CFLAGS="-O2 -DARG_MAX=131072" make -C /tmp/p/src -j4 HAS_LOADER_32BIT= > /tmp/p.log 2>&1 || tail -30 /tmp/p.log
+          [ ${{ matrix.layer }} = proot ] || { sudo apt-get install -y -qq clang lld llvm > /dev/null; bash scripts/build-vroot.sh /tmp/v > /tmp/v.log 2>&1 || tail /tmp/v.log; }
+      - name: Install
+        run: |
+          E=(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive TMPDIR=/tmp TERM=xterm-256color)
+          run() {
+            if [ ${{ matrix.layer }} = vroot ]; then
+              env -i "${E[@]}" VROOT_FORCE_L2S=1 /tmp/v/libvroot.so --kill-on-exit --link2symlink --strict-id0 -w / -k "$(uname -r)" -b /sys -r /mnt/u /bin/bash "$@"
+            else
+              env -i "${E[@]}" PROOT_LOADER=/tmp/p/src/loader/loader PROOT_TMP_DIR=/tmp PROOT_L2S_DIR=/mnt/u/.l2s \
+                /tmp/p/src/proot --kill-on-exit --link2symlink -0 -w / -b /dev -b /proc -b /sys -r /mnt/u /bin/bash "$@"
+            fi
+          }
+          run /lab/first.sh ${{ matrix.case }} || echo "### first.sh ended with $?"
+          if [ ${{ matrix.case }} = stopped ]; then
+            for s in 12 25 40; do timeout -s KILL $s bash -c "$(declare -f run); $(declare -p E); run /lab/tools.sh" > /dev/null 2>&1; echo "### stopped after $s s"; pkill -9 proot; pkill -9 dpkg; sleep 1; done
+          fi
+          run /lab/tools.sh; echo "### tools.sh ended with $?"
+          run /lab/tools.sh; echo "### a second time: $?"
