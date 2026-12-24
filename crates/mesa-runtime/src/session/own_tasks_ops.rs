@@ -466,7 +466,8 @@ impl Session {
         };
         if !self.own_tasks.desk.count_one(now_ms()) {
             let title = format!("{} is over", row.name);
-            let text = "Its chat was not told, because today's limit for triggers and tasks is reached.";
+            let text =
+                "Its chat was not told, because today's limit for triggers and tasks is reached.";
             self.post_notification(&title, text).await;
             return;
         }
