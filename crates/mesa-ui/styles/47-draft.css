@@ -245,6 +245,11 @@
 }
 
 /* ---- the gap for a live app or website ---- */
+/* A menu above it hides it completely. */
+:root[data-gap="open"] {
+  --solid: var(--s1);
+}
+
 /* Nothing of the page may lie there. Around the gap the view paints its colour, and with that
    the round corners. */
 :root[data-gap="open"],
