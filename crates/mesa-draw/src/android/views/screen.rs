@@ -6,7 +6,7 @@ use super::super::run::{set_part, Leave, Run};
 use super::super::scope::Scope;
 use super::super::value::{Args, Object, Val};
 use super::dialog::dialog_of;
-use super::{canvas, drawable, method, set_field, view_of};
+use super::{bitmap, canvas, drawable, method, set_field, view_of};
 use crate::kotlin::ast::Class;
 
 /// A screen that another one lies on now.
@@ -304,6 +304,7 @@ impl Run {
                     }
                     Ok(Some(Val::Unit))
                 }
+                "Bitmap" => Ok(bitmap::method(on, name)),
                 "Canvas" => self.canvas_method(on, name, args),
                 "Paint" => Ok(self.paint_tool(on, name, args)),
                 "Rect" => Ok(canvas::rect_method(on, name, args)),

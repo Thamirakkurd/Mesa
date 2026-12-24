@@ -8,6 +8,7 @@ mod program;
 mod resources;
 mod run;
 mod scope;
+mod touched;
 mod value;
 mod views;
 mod xml;
@@ -20,6 +21,7 @@ use std::rc::Rc;
 use self::program::Program;
 use self::resources::Resources;
 use self::run::Run;
+use self::touched::Touched;
 use self::value::Val;
 use crate::kotlin;
 use crate::look;
@@ -32,8 +34,11 @@ const ROUNDED: &[u8] = include_bytes!("../../assets/icons-rounded.woff2");
 /// An Android app that is being shown.
 pub struct Phone {
     pub run: Run,
-    /// How many pictures and fonts the styles held when they were asked for last.
+    /// The styles as they were told last, and how many signs, fonts and pictures they hold.
+    /// More is only added at their end, so that a page can keep what it has.
+    styles: String,
     told: (usize, usize, usize),
+    touched: Touched,
 }
 
 /// The parts of a project with code of the app: the folders with a `src/main`.
@@ -120,7 +125,9 @@ impl Phone {
         }
         Self {
             run: Run::new(Rc::new(program), Rc::new(resources)),
+            styles: compose::STYLES.to_owned(),
             told: (0, 0, 0),
+            touched: Touched::default(),
         }
     }
 
@@ -132,7 +139,15 @@ impl Phone {
         (run.now_ms, run.ahead_min) = (before.run.now_ms, before.run.ahead_min);
         run.dark = before.run.dark;
         run.ui.changed();
-        self.told = before.told;
+        (self.styles, self.told) = (std::mem::take(&mut before.styles), before.told);
+        self.touched = std::mem::take(&mut before.touched);
+    }
+
+    /// As if the app had never been started.
+    pub fn forget(&mut self) {
+        let run = Run::new(self.run.program.clone(), self.run.resources.clone());
+        let before = std::mem::replace(&mut self.run, run);
+        (self.run.now_ms, self.run.ahead_min) = (before.now_ms, before.ahead_min);
     }
 
     /// Start the app: what its first screen does when it is made. `false`: there is no interface.
@@ -154,9 +169,10 @@ impl Phone {
 
     /// The styles, with the fonts and the pictures that were used so far.
     pub fn styles(&mut self) -> String {
-        self.told = self.now();
-        let mut all = compose::STYLES.to_owned();
-        for font in &self.run.ui.signs {
+        let now = self.now();
+        let (signs, fonts, pictures) = std::mem::replace(&mut self.told, now);
+        let all = &mut self.styles;
+        for font in &self.run.ui.signs[signs..] {
             let bytes = match *font {
                 "mo" => OUTLINED,
                 "mr" => ROUNDED,
@@ -168,7 +184,7 @@ impl Phone {
                 look::data_of("font/woff2", bytes)
             );
         }
-        for (what, path) in &self.run.ui.fonts {
+        for (what, path) in &self.run.ui.fonts[fonts..] {
             let mut parts = what.split('|');
             let name = parts.next().unwrap_or("");
             let weight = parts.next().unwrap_or("400");
@@ -181,10 +197,10 @@ impl Phone {
                 );
             }
         }
-        for (at, picture) in self.run.ui.pictures.iter().enumerate() {
+        for (at, picture) in self.run.ui.pictures.iter().enumerate().skip(pictures) {
             let _ = writeln!(all, ".pic{at}{{background-image:url({picture})}}");
         }
-        all
+        self.styles.clone()
     }
 
     pub fn scripts() -> Vec<String> {

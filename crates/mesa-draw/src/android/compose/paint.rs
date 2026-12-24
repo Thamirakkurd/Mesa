@@ -257,6 +257,7 @@ impl Run {
                     let lines = from.part("lines").map(|l| l.shown()).unwrap_or_default();
                     Kind::Lines(lines, (w, h), fit, color)
                 }
+                "Bitmap" => super::super::views::bitmap::drawn(from, fit, color),
                 "ColorPainter" => {
                     let paint = given(from, "color", 0).and_then(|color| paint_of(&color));
                     let color = paint.map_or_else(String::new, |paint| paint.css());
@@ -265,7 +266,7 @@ impl Run {
                 }
                 // `ImageRequest.Builder(context).data(url).build()`
                 _ => {
-                    let data = ["data", "model", "url", "0"].iter().find_map(|name| from.part(name));
+                    let data = ["data", "model", "url", "image", "0"].iter().find_map(|name| from.part(name));
                     match data {
                         Some(data) if !data.is_nothing() => self.picture(&data, fit, tint),
                         _ => Kind::Picture(String::new(), fit),

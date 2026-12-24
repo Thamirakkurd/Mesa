@@ -84,7 +84,7 @@ impl Run {
         }
     }
 
-    pub(super) fn canvas_method(&mut self, on: &Val, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
+    pub(super) fn paint_with(&mut self, on: &Val, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
         let n = |at: usize| args.at(at).float().unwrap_or(0.0);
         let paint = args.values().into_iter().rev().find(|one| one.is_thing("Paint"));
         let look = match &paint {
@@ -197,7 +197,8 @@ impl Run {
                 );
                 self.begin(on, &how);
             }
-            "clipRect" | "clipPath" | "clipOutPath" | "drawBitmap" | "drawPoint" | "drawPoints"
+            "drawBitmap" => line = super::bitmap::on_canvas(args).unwrap_or_default(),
+            "clipRect" | "clipPath" | "clipOutPath" | "drawPoint" | "drawPoints"
             | "drawTextOnPath" | "setBitmap" => {}
             _ => return Ok(None),
         }

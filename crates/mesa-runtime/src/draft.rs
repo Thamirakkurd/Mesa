@@ -13,8 +13,6 @@ use tokio::sync::oneshot;
 
 /// How often to look whether a file has changed.
 const LOOK: Duration = Duration::from_millis(400);
-/// Code is run by going down into it, and parts of an interface are nested deeply.
-const STACK_BYTES: usize = 64 * 1024 * 1024;
 
 enum Ask {
     Touch { numbers: Vec<usize>, value: String },
@@ -39,7 +37,7 @@ impl Drawing {
         let (ask, asks) = channel();
         let thread = std::thread::Builder::new()
             .name("draft".to_owned())
-            .stack_size(STACK_BYTES);
+            .stack_size(mesa_draw::STACK_BYTES);
         let started = thread.spawn(move || {
             tell(DraftView::Reading);
             match App::open(&root) {
@@ -72,7 +70,7 @@ impl Drawing {
 }
 
 fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(DraftView)) {
-    app.set_dark(phone.dark);
+    app.set_phone(phone.dark, (f64::from(phone.wide), f64::from(phone.high)));
     let began = Instant::now();
     let mut looked = began;
     let mut shown = String::new();
@@ -85,6 +83,7 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
         if stale {
             let html = app.page();
             let calls = app.calls();
+            restyled |= app.is_restyled();
             if restyled || html != shown || !calls.is_empty() {
                 shown.clone_from(&html);
                 let unclear = app.unclear.iter();

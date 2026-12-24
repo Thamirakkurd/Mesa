@@ -1559,6 +1559,8 @@ fn draft_ui_frames_round_trip() {
     roundtrip_client(ClientBody::OpenDraft(DraftPhone {
         ahead_min: -180,
         dark: true,
+        wide: 392,
+        high: 850,
     }));
     roundtrip_client(ClientBody::TouchDraft {
         numbers: vec![3, 1],

@@ -30,8 +30,16 @@ pub fn open_draft(mut app: Signal<AppModel>, nav: Nav) {
     open.set(true);
     // JavaScript counts from the wall clock to UTC.
     let ahead_min = -js_sys::Date::new_0().get_timezone_offset() as i32;
-    let dark = bridge::is_dark();
-    bridge::send_body(ClientBody::OpenDraft(DraftPhone { ahead_min, dark }));
+    let size = |name: &str| {
+        let size = Reflect::get(&js_sys::global(), &JsValue::from_str(name));
+        size.ok().and_then(|size| size.as_f64()).unwrap_or(0.0) as u16
+    };
+    bridge::send_body(ClientBody::OpenDraft(DraftPhone {
+        ahead_min,
+        dark: bridge::is_dark(),
+        wide: size("innerWidth"),
+        high: size("innerHeight"),
+    }));
 }
 
 /// The daemon has something new to show.
@@ -225,7 +233,8 @@ fn NothingToDraw(why: NoDraft) -> Element {
         NoDraft::Unknown => rsx! {
             div { class: "draft-note",
                 strong { "Mesa cannot draw this app yet" }
-                "It reads interfaces written with Dioxus. Other languages come later."
+                "It reads Android apps written in Kotlin (Compose or views) and apps written with \
+                 Dioxus. Other languages come later."
             }
         },
     }

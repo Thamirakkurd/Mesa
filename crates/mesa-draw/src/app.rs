@@ -107,13 +107,20 @@ impl App {
         }
     }
 
-    /// Before the first page: whether the phone is in its dark look.
-    pub fn set_dark(&mut self, dark: bool) {
+    /// Before the first page: whether the phone is in its dark look, and how wide and high
+    /// its screen is.
+    pub fn set_phone(&mut self, dark: bool, (wide, high): (f64, f64)) {
         match &mut self.engine {
             Engine::Dioxus(run) => run.dark = dark,
             Engine::Android(phone) => {
-                phone.run.dark = dark;
                 // Its first screen may have chosen its colors already.
+                if self.is_new {
+                    phone.forget();
+                }
+                phone.run.dark = dark;
+                if wide > 0.0 && high > 0.0 {
+                    phone.run.ui.screen = (wide, high);
+                }
                 if self.is_new {
                     phone.start();
                 }
@@ -179,6 +186,7 @@ impl App {
             phone.take_over(before);
         }
         let starts = phone.start();
+        phone.touch_again();
         self.engine = Engine::Android(Box::new(phone));
         self.seen = self.stamps();
         starts
@@ -211,7 +219,7 @@ impl App {
     pub fn set_time(&mut self, ms: u64) {
         match &mut self.engine {
             Engine::Dioxus(run) => run.clock = ms,
-            Engine::Android(phone) => phone.run.clock = ms,
+            Engine::Android(phone) => phone.set_time(ms),
         }
     }
 
@@ -219,7 +227,7 @@ impl App {
     pub fn next_due(&self) -> Option<u64> {
         match &self.engine {
             Engine::Dioxus(run) => run.next_due(),
-            Engine::Android(phone) => phone.run.next_due(),
+            Engine::Android(phone) => phone.next_due(),
         }
     }
 
@@ -228,7 +236,7 @@ impl App {
         self.is_new = false;
         let page = match &mut self.engine {
             Engine::Dioxus(run) => run.page(),
-            Engine::Android(phone) => return phone.run.page(),
+            Engine::Android(phone) => return phone.page(),
         };
         self.with_pictures(&page)
     }
@@ -245,7 +253,7 @@ impl App {
     pub fn act(&mut self, numbers: &[usize], value: &str) {
         match &mut self.engine {
             Engine::Dioxus(run) => run.act(numbers, value),
-            Engine::Android(phone) => phone.run.act(numbers, value),
+            Engine::Android(phone) => phone.act(numbers, value),
         }
     }
 

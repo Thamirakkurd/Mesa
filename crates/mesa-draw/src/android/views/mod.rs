@@ -1,6 +1,7 @@
 //! The older way to make an interface: views that the code makes itself, or that stand in the
 //! layout files of the app.
 
+pub mod bitmap;
 mod canvas;
 mod dialog;
 mod drawable;
@@ -378,7 +379,7 @@ impl Run {
         if name.ends_with("LayoutParams") {
             return Ok(Some(new_params(args)));
         }
-        if let Some(value) = canvas::call(name, args) {
+        if let Some(value) = bitmap::call("", name, args).or_else(|| canvas::call(name, args)) {
             return Ok(Some(value));
         }
         if let Some(value) = self.dialog_call(name, args) {
@@ -404,6 +405,9 @@ impl Run {
         args: &Args,
     ) -> Result<Option<Val>, Leave> {
         let last = path.rsplit('.').next().unwrap_or("");
+        if let Some(value) = bitmap::call(last, name, args) {
+            return Ok(Some(value));
+        }
         Ok(Some(match (last, name) {
             (_, "LayoutParams" | "MarginLayoutParams") => new_params(args),
             ("View", "generateViewId") => Val::Int(0x100_0000 + self.next_number() as i64),

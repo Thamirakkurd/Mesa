@@ -17,13 +17,12 @@
       keyup: 'keyup', pointerdown: 'pointerdown', pointerup: 'pointerup', pointercancel: 'pointercancel',
       contextmenu: 'contextmenu', focusin: 'focus', focusout: 'blur'
     };
-    var styles = document.createElement('style');
     // Dioxus draws into the element with this name. What scripts add stands beside it.
     var main = document.createElement('div');
     main.id = 'main';
     var typed = 0;
     var looking = 0;
-    document.head.appendChild(styles);
+    var worn = '';
 
     function post(message) {
       message.live = 'more';
@@ -135,6 +134,23 @@
       lookLater();
     }
 
+    // Mostly there is only more than before, such as a new picture. What is there stays as it is:
+    // a font that is read again would be gone for a moment.
+    function wear(styles) {
+      if (styles === worn) { return; }
+      var rest = styles;
+      if (worn && styles.indexOf(worn) === 0) {
+        rest = styles.slice(worn.length);
+      } else {
+        document.querySelectorAll('style.worn').forEach(function (one) { one.remove(); });
+      }
+      var more = document.createElement('style');
+      more.className = 'worn';
+      more.textContent = rest;
+      document.head.appendChild(more);
+      worn = styles;
+    }
+
     function dress(root) {
       if (!root) { return; }
       var page = document.documentElement;
@@ -216,7 +232,7 @@
       if (event.source !== window.parent) { return; }
       var message = event.data || {};
       if (!main.parentNode) { document.body.appendChild(main); }
-      if (typeof message.styles === 'string') { styles.textContent = message.styles; }
+      if (typeof message.styles === 'string') { wear(message.styles); }
       dress(message.root);
       if (message.scripts) {
         run(message.scripts);
