@@ -354,8 +354,13 @@ impl Run {
                     Ok(Some(Val::Unit))
                 }
                 "Window" => {
-                    if let ("setBackgroundDrawable", Some(dialog)) = (name, on.part("of")) {
-                        set_field(&dialog, "background", args.first());
+                    let what = match name {
+                        "setBackgroundDrawable" | "setBackgroundDrawableResource" => "background",
+                        "setGravity" => "gravity",
+                        _ => return Ok(Some(Val::Unit)),
+                    };
+                    if let Some(dialog) = on.part("of") {
+                        set_field(&dialog, what, args.first());
                     }
                     Ok(Some(Val::Unit))
                 }

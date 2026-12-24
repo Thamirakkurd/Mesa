@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use super::super::library::number::DENSITY;
 use super::super::run::{set_part, Leave, Run};
 use super::super::scope::Scope;
 use super::super::value::{Args, Val};
@@ -125,6 +126,10 @@ impl Run {
                 put(&name[3..].to_lowercase(), first);
                 on.clone()
             }
+            "setCustomTitle" => {
+                put("head", first);
+                on.clone()
+            }
             "setView" => {
                 let view = if self.is_layout(&first) {
                     self.inflated(&first, None, false)?
@@ -189,6 +194,20 @@ impl Run {
                 Val::Unit
             }
             "isShowing" => Val::Bool(self.is_open(on)),
+            // The words of the dialog as a view, so that the app can change it.
+            "findViewById" | "requireViewById" if first.word() == "message" => {
+                let text = dialog.part("message").unwrap_or(Val::Null);
+                if text.is_nothing() {
+                    return Ok(Some(Val::Null));
+                }
+                if let Some(known) = dialog.part("words") {
+                    return Ok(Some(known));
+                }
+                let made = self.new_view("TextView").unwrap_or(Val::Null);
+                set(&made, "text", text);
+                put("words", made.clone());
+                made
+            }
             "findViewById" | "requireViewById" => {
                 let content = dialog.part("content").unwrap_or(Val::Null);
                 self.find_by_id(&content, &first).unwrap_or(Val::Null)
@@ -217,7 +236,6 @@ impl Run {
             | "setOutsideTouchable"
             | "setAnimationStyle"
             | "setAdapter"
-            | "setCustomTitle"
             | "setBackgroundDrawable"
             | "setCheckable" => on.clone(),
             _ => return Ok(None),
@@ -247,16 +265,38 @@ impl Run {
         self.views.open.iter().any(|one| same(one, on))
     }
 
-    /// A button of a dialog as a view, so that the app can change it.
+    /// A button of a dialog as a view, so that the app can change it and the bar it stands in.
     fn dialog_button(&mut self, dialog: &Val, which: i64) -> Val {
-        let name = format!("button {which}");
-        if let Some(known) = dialog.part(&name) {
-            return known;
+        let name = |which: i64| format!("button {which}");
+        if dialog.part("bar").is_none() {
+            let bar = self.new_view("LinearLayout").unwrap_or(Val::Null);
+            for side in ["paddingStart", "paddingTop", "paddingEnd", "paddingBottom"] {
+                set(&bar, side, Val::Int((24.0 * DENSITY) as i64));
+            }
+            set(&bar, "gravity", Val::Int(0x10));
+            let known = super::show::buttons(dialog);
+            let size = |wide: i64, share: f64| {
+                let all = [Val::Int(wide), Val::Int(-2), Val::Float(share)];
+                super::new_params(&Args::of(all.to_vec()))
+            };
+            for which in [-3, 0, -2, -1] {
+                if which == 0 {
+                    let gap = self.new_view("View").unwrap_or(Val::Null);
+                    self.add_view(&bar, &Args::of(vec![gap, size(0, 1.0)]));
+                    continue;
+                }
+                let made = self.new_view("MaterialButton").unwrap_or(Val::Null);
+                set(&made, "variant", Val::text("text"));
+                match known.iter().find(|(.., one)| *one == which) {
+                    Some((text, ..)) => set(&made, "text", text.clone()),
+                    None => set(&made, "visibility", Val::Int(8)),
+                }
+                self.add_view(&bar, &Args::of(vec![made.clone(), size(-2, 0.0)]));
+                set_field(dialog, &name(which), made);
+            }
+            set_field(dialog, "bar", bar);
         }
-        let made = self.new_view("MaterialButton").unwrap_or(Val::Null);
-        set(&made, "variant", Val::text("text"));
-        set_field(dialog, &name, made.clone());
-        made
+        dialog.part(&name(which)).unwrap_or(Val::Null)
     }
 
     fn open_dialog(&mut self, on: &Val, dialog: &Val) -> Result<(), Leave> {

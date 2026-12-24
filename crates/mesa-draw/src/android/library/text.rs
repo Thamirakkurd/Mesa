@@ -177,7 +177,15 @@ impl Run {
             }
             ("repeat", 1) => Val::text(text.repeat(count.min(1000))),
             ("reversed", 0) => Val::text(text.chars().rev().collect::<String>()),
-            ("format" | "formatted", _) => Val::text(format(text, &args.values())),
+            ("format" | "formatted", _) => {
+                // `"%02d".format(Locale.US, minutes)`
+                let of_place = |one: &Val| matches!(one, Val::Lib(path) if path.contains("Locale"));
+                let mut all = args.values();
+                if all.first().is_some_and(of_place) {
+                    all.remove(0);
+                }
+                Val::text(format(text, &all))
+            }
             ("toInt" | "toLong" | "toShort", _) => {
                 Val::Int(text.trim().parse().unwrap_or_default())
             }

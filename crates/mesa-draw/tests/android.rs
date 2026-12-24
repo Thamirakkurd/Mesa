@@ -360,3 +360,48 @@ class MainActivity : ComponentActivity() {
     let styles = app.styles();
     assert!(styles.contains("@font-face") && !app.is_restyled());
 }
+
+#[test]
+fn a_dialog_can_have_its_own_look_and_place() {
+    let dir = project(&[(
+        "java/org/example/ask/Main.kt",
+        r##"
+package org.example.ask
+
+class MainActivity : AppCompatActivity() {
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        setContentView(LinearLayout(this))
+        val head = TextView(this).apply { text = "%02d:%02d".format(Locale.US, 8, 5) }
+        val dialog = AlertDialog.Builder(this).setCustomTitle(head).setMessage("Stay?")
+            .setPositiveButton("Yes", null).setNegativeButton("No", null).create()
+        dialog.setOnShowListener {
+            val card = GradientDrawable().apply { setColor(Color.parseColor("#ABCDEF")) }
+            dialog.window?.let { window ->
+                window.setBackgroundDrawable(InsetDrawable(card, 30, 0, 30, 30))
+                window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            }
+            dialog.findViewById<TextView>(android.R.id.message)?.textSize = 21f
+            val yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            (yes.layoutParams as? ViewGroup.MarginLayoutParams)?.let { it.marginStart = 24 }
+        }
+        dialog.show()
+    }
+}
+"##,
+    )]);
+    let mut app = App::open(dir.path()).expect("an app");
+    let shown = page(&mut app);
+    for words in [
+        "above dialog own low",
+        ">08:05<",
+        "background:#abcdef",
+        "padding:0px 10px 10px 10px",
+        "font-size:21px",
+        "padding:0px 0px 0px 8px",
+    ] {
+        assert!(shown.contains(words), "{words} in {shown}");
+    }
+    tap(&mut app, ">No<");
+    assert!(!page(&mut app).contains("Stay?"));
+}

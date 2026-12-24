@@ -1657,7 +1657,10 @@ impl Run {
         );
         let mut parts = Vec::new();
         let sides = |top: f64, bottom: f64| Mod::Padding([24.0, top, 24.0, bottom]);
-        if !title.is_empty() {
+        let head = dialog.part("head").filter(|head| !head.is_nothing());
+        if let Some(head) = &head {
+            parts.extend(self.view_ui(head, In::Down, false)?);
+        } else if !title.is_empty() {
             let css = format!("font-size:24px;line-height:32px;color:{on_surface};");
             parts.push(Ui::stack(
                 vec![sides(24.0, 0.0)],
@@ -1666,11 +1669,16 @@ impl Run {
         }
         if !message.is_empty() {
             let css = format!("font-size:14px;line-height:20px;color:{grey};");
-            let top = if title.is_empty() { 24.0 } else { 16.0 };
-            parts.push(Ui::stack(
-                vec![sides(top, 0.0)],
-                vec![words(message, css, None, false)],
-            ));
+            let top = match (&head, title.is_empty()) {
+                (Some(_), _) => 8.0,
+                (None, true) => 24.0,
+                (None, false) => 16.0,
+            };
+            let own = match dialog.part("words") {
+                Some(own) => self.view_ui(&own, In::Down, false)?,
+                None => Some(words(message, css, None, false)),
+            };
+            parts.push(Ui::stack(vec![sides(top, 0.0)], own.into_iter().collect()));
         }
         // A view that is the whole dialog brings its own look.
         let is_bare = parts.is_empty() && content.is_some() && buttons(&dialog).is_empty();
@@ -1687,17 +1695,7 @@ impl Run {
             ];
             // The app has asked for this button, and may have painted it.
             if let Some(own) = dialog.part(&format!("button {which}")) {
-                if own.part("text").is_none() {
-                    super::set(&own, "text", text);
-                }
                 super::set(&own, "touch", touch("button", what));
-                if let Some(button) = self.view_ui(&own, In::Across, false)? {
-                    if which == -3 {
-                        row.insert(0, button);
-                    } else {
-                        row.push(button);
-                    }
-                }
                 continue;
             }
             let html = self.html(&text);
@@ -1717,7 +1715,9 @@ impl Run {
                 row.push(button);
             }
         }
-        if row.len() > 1 {
+        if let Some(bar) = dialog.part("bar") {
+            parts.extend(self.view_ui(&bar, In::Down, false)?);
+        } else if row.len() > 1 {
             row.sort_by_key(|_| 0);
             parts.push(Ui::row(
                 vec![Mod::FillWidth(1.0), sides(24.0, 24.0)],
@@ -1744,11 +1744,16 @@ impl Run {
             .as_ref()
             .and_then(view_of)
             .is_some_and(|view| view.part("background").is_some());
+        let has_own = own.is_some();
         match own {
-            Some(look) => {
+            Some(mut look) => {
                 if let Some(shape) = look.shape {
                     mods.pop();
                     mods.push(Mod::Clip(shape));
+                }
+                // The room beside it lies outside of what is cut off.
+                if matches!(look.mods.first(), Some(Mod::Padding(_))) {
+                    mods.insert(mods.len() - 1, look.mods.remove(0));
                 }
                 mods.extend(look.mods);
             }
@@ -1756,7 +1761,15 @@ impl Run {
             None => mods.push(flat(back, &shape)),
         }
         mods.push(Mod::Scroll(true));
-        let look = if is_sheet { "sheet" } else { "dialog" };
+        let gravity = number(&dialog, "gravity").map_or(0, |n| n as i64);
+        let is_low = places(gravity).0 == Some("end");
+        let look = match (is_sheet, has_own, is_low) {
+            (true, ..) => "sheet",
+            (_, true, true) => "dialog own low",
+            (_, true, false) => "dialog own",
+            (_, false, true) => "dialog low",
+            _ => "dialog",
+        };
         Ok(Some((look, vec![Ui::column(mods, 0.0, parts)])))
     }
 
@@ -1920,7 +1933,7 @@ impl Run {
 }
 
 /// The buttons of a dialog: their words, what they do, and which ones they are.
-fn buttons(dialog: &Val) -> Vec<(Val, Val, i64)> {
+pub(super) fn buttons(dialog: &Val) -> Vec<(Val, Val, i64)> {
     let all = dialog
         .part("buttons")
         .and_then(|all| all.items())

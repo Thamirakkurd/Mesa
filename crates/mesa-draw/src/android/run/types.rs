@@ -116,6 +116,8 @@ impl Run {
                 kind == name
                     || kind.rsplit('.').next() == Some(name)
                     || (is_error(kind) && matches!(name, "Exception" | "Throwable"))
+                    // One kind stands for those of all layouts.
+                    || kind == "LayoutParams" && name.ends_with("LayoutParams")
                     || (name == "IntRange" || name == "ClosedRange") && kind == "Range"
                     || name == "Shape" && matches!(kind, "Round" | "Cut")
             }

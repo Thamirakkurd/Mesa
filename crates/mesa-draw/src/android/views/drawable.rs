@@ -61,7 +61,17 @@ pub fn call(name: &str, args: &Args) -> Option<Val> {
             "LayerDrawable",
             vec![("layers", Val::list(first.items().unwrap_or_default()))],
         ),
-        "InsetDrawable" => Val::thing("LayerDrawable", vec![("layers", Val::list(vec![first]))]),
+        "InsetDrawable" => {
+            let side = |at: usize| match args.at(at) {
+                Val::Null => args.at(1),
+                own => own,
+            };
+            let sides = vec![side(1), side(2), side(3), side(4)];
+            Val::thing(
+                "InsetDrawable",
+                vec![("inner", first), ("sides", Val::list(sides))],
+            )
+        }
         "StateListDrawable" => {
             Val::thing("StateListDrawable", vec![("states", Val::list(Vec::new()))])
         }
@@ -349,6 +359,18 @@ impl Run {
             }
             Val::Thing(thing) => match &*thing.kind {
                 "GradientDrawable" => return self.look_of_shape(from, states),
+                // What stands in front of it stands within these sides too.
+                "InsetDrawable" => {
+                    let sides = from
+                        .part("sides")
+                        .and_then(|all| all.items())
+                        .unwrap_or_default();
+                    let side = |at: usize| sides.get(at).and_then(Val::float).map_or(0.0, dp);
+                    let inner = from.part("inner").unwrap_or(Val::Null);
+                    look = self.look_behind(&inner, states, deep + 1);
+                    let sides = Mod::Padding([side(0), side(1), side(2), side(3)]);
+                    look.mods.insert(0, sides);
+                }
                 "LayerDrawable" => {
                     for layer in from
                         .part("layers")

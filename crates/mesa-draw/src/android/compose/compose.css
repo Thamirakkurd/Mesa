@@ -74,13 +74,16 @@ textarea.f { field-sizing: content; }
 .veil { grid-area: 1 / 1; background: rgb(0 0 0 / .32); animation: come .2s; }
 .menu > .veil, .popup > .veil { background: none; }
 .dialog > .on { place-items: center; padding: 24px; animation: come .2s; }
+.dialog.own > .on { padding: 0; }
+.dialog.low > .on { align-items: end; }
 .sheet > .on { align-items: end; justify-items: center; animation: rise .3s cubic-bezier(.05, .7, .1, 1); }
 .sheet > .on > * { max-height: 90%; }
 @keyframes rise { from { transform: translateY(60%); opacity: 0; } }
 .drawer > .on { justify-items: start; padding-right: 56px; animation: slide .3s cubic-bezier(.05, .7, .1, 1); }
 @keyframes slide { from { transform: translateX(-60%); opacity: 0; } }
 .menu > .on, .popup > .on { position: absolute; max-height: 90%; overflow: visible; animation: come .12s; }
-.toast { position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%); z-index: 200; max-width: 84%;
+.toast { position: fixed; inset: auto 0 72px; z-index: 200; width: fit-content; max-width: 84%; margin: 0 auto;
+  box-sizing: border-box; pointer-events: none;
   padding: 12px 18px; border-radius: 24px; font: 14px/20px sans-serif; background: #323232; color: #fff;
   animation: come .2s; }
 

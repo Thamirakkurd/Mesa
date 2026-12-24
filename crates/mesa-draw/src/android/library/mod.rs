@@ -540,7 +540,12 @@ impl Run {
             super::run::set_part(thing, "value", after);
             return Ok(Some(gives));
         }
-        if let Val::Thing(_) | Val::Object(_) = on {
+        // `dialog.window?.let { … }` is the same for everything there is.
+        let is_block = matches!(
+            name,
+            "let" | "also" | "apply" | "run" | "takeIf" | "takeUnless"
+        ) && args.last().is_function();
+        if let (Val::Thing(_) | Val::Object(_), false) = (on, is_block) {
             if let Some(value) = self.outside_method(on, name, args)? {
                 return Ok(Some(value));
             }
