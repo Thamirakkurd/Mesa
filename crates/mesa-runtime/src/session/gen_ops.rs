@@ -149,7 +149,7 @@ impl Session {
             {
                 let mut set =
                     self.api_tool_set(turn_context.pilot_enabled, &assistant_id, in_draft);
-                set.desk = desk.filter(|_| !in_draft);
+                set.desk = desk.clone().filter(|_| !in_draft);
                 tool_set = Some(set);
             }
             tool_workspace = Some(ToolWorkspace {

@@ -126,7 +126,14 @@ class MesaService : Service() {
                 keysLoaded = true
                 Handler(Looper.getMainLooper()).post {
                     onKeysLoadedListener?.invoke()
+                    WakeAlarm.tell()
                     if (AssistantStart.engineReady()) restAfterwards = true
+                    if (wokenByAlarm) {
+                        wokenByAlarm = false
+                        restAfterwards = true
+                        // There may be nothing to do.
+                        restLater()
+                    }
                 }
             }
         }.start()
@@ -232,6 +239,7 @@ class MesaService : Service() {
                 if (parts.size == 2) onNotify(parts[0], parts[1])
             }
             "clear_notifications" -> onClearNotifications()
+            "wake_at" -> WakeAlarm.set(this, payload.toLongOrNull() ?: 0)
             // Live pilot progress must not depend on a live renderer either:
             // the notification and the pill are rendered here, without a sink.
             "pilot_status" -> onPilotStatus(payload)
@@ -342,8 +350,8 @@ class MesaService : Service() {
     }
 
     /**
-     * Only the assistant started this service, without a page. It stays for a while, so that
-     * the next press of the power button is answered at once, and then ends.
+     * Only the assistant or an alarm started this service, without a page. It stays for a
+     * while, so that the next press of the power button is answered at once, and then ends.
      */
     private var restAfterwards = false
     private val rest = Runnable {
@@ -612,6 +620,7 @@ class MesaService : Service() {
         // A swipe-away during this run stops the service now that the
         // run has ended (the notification re-post below is moot then).
         if (stopIfTaskRemovedAndIdle()) return
+        if (!isActive) restLater()
         if (isActive && !wasActive) {
             promoteForeground(activeSessions)
         } else {
@@ -760,6 +769,10 @@ class MesaService : Service() {
          */
         @Volatile
         var onKeysLoadedListener: (() -> Unit)? = null
+
+        /** Nobody has opened Mesa: a model asked to be woken. */
+        @Volatile
+        var wokenByAlarm = false
 
         /** Ids the daemon asked to persist while the initial load was running. */
         private val persistedDuringLoad: MutableSet<String> =
