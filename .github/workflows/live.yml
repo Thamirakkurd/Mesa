@@ -28,8 +28,8 @@ jobs:
           disable-animations: false
           emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
           script: bash live.sh
+        env: { TOKEN: "${{ github.token }}" }
       - name: Hand over
         if: always()
-        run: |
-          mkdir -p out && cd out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Pictures of $GITHUB_SHA" --allow-empty
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/live-mesa-out
+        env: { TOKEN: "${{ github.token }}" }
+        run: bash hand.sh

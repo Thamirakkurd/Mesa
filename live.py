@@ -1,7 +1,7 @@
 """Draft UI with live apps and a website, in the whole Mesa on Android 16."""
 from phone import *
 import glob, json, os, re, sqlite3, subprocess, sys, zipfile
-A = f"{P}/.MainActivity"; FILES = f"/data/data/{P}/files"
+T0 = time.time(); A = f"{P}/.MainActivity"; FILES = f"/data/data/{P}/files"
 def keep(name):
     for i in range(4):
         raw = adb("exec-out", "screencap", "-p", raw=True)
@@ -11,6 +11,7 @@ def keep(name):
     im.resize((540, int(im.height * 540 / im.width))).save(f"out/{name}.jpg", quality=82); print("KEPT", name, flush=True)
 def at(fx, fy): x, y = int(W * fx), int(H * fy); sh(f"input tap {x} {y}")
 def button(title, wait=2):
+    print(f"[{int(time.time() - T0)} s]", end=" ")
     f = [n for n in ui() if n["t"].lower() == title.lower()] or [n for n in ui() if title.lower() in n["t"].lower()]
     if not f: print("!! no button", title, [n["t"][:30] for n in ui()][:40], flush=True); return False
     n = f[-1]; print("BUTTON", title, n["b"], flush=True); sh(f"input tap {n['x']} {n['y']}"); time.sleep(wait); return True
