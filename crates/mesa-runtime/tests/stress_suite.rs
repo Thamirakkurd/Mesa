@@ -2067,6 +2067,21 @@ fn a_model_starts_a_task_and_wakes_up_with_its_answer() {
 }
 
 #[test]
+fn a_check_gives_no_commands_to_a_model_that_has_none() {
+    let trigger = json!({ "name": "Wait", "what": "Look", "check": "id" });
+    let mock = model_with_own_tasks("set_trigger", trigger);
+    let mut harness = Harness::start("own-check.sqlite3");
+    harness.attach();
+    configure_custom(&mut harness, &mock);
+    send_chat(&mut harness, "", "Tell me when it is done", "custom", "m");
+    assert!(wait_for(|| harness.finished().len() == 1, WAIT), "answered");
+    let asked = mock.requests().last().expect("asked twice").body_text();
+    assert!(asked.contains("this chat can't run any"), "{asked}");
+    assert!(own_tasks(&harness).rows.is_empty());
+    harness.shutdown();
+}
+
+#[test]
 fn a_trigger_outlives_mesa_and_the_user_can_let_it_run() {
     let trigger = json!({ "name": "Garden", "what": "Water it", "in_minutes": 30 });
     let mock = model_with_own_tasks("set_trigger", trigger);

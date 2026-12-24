@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use mesa_core::now_ms;
 use mesa_proto::{
-    DaemonBody, MessageRole, MessageStatus, OwnTask, OwnTaskKind, OwnTaskState, OwnTasksOp,
-    SessionSummary, OWN_TASK, WOKE_UP,
+    is_harness_provider, DaemonBody, MessageRole, MessageStatus, OwnTask, OwnTaskKind,
+    OwnTaskState, OwnTasksOp, SessionSummary, OWN_TASK, WOKE_UP,
 };
 use tokio::sync::oneshot;
 
@@ -139,8 +139,8 @@ impl Session {
         if self.get_session(&place.session_id).await.is_none() {
             return Err("this works only in a chat of Mesa".to_owned());
         }
-        if new.check.is_some() && self.is_read_only() {
-            return Err("a check runs a command, and this chat may only read".to_owned());
+        if new.check.is_some() && !self.may_run_commands(&place.session_id).await {
+            return Err("a check runs a command, and this chat can't run any".to_owned());
         }
         let row = self.own_tasks.desk.set_trigger(new, place, now_ms())?;
         self.own_tasks_changed().await;
@@ -579,8 +579,12 @@ impl Session {
         may.then(|| (CHAT_ENV.to_owned(), session_id.to_owned()))
     }
 
-    fn is_read_only(&self) -> bool {
-        self.section.settings.enabled && self.section.settings.read_only
+    /// A check must give a model nothing that it does not have in this chat anyway.
+    async fn may_run_commands(&self, session_id: &str) -> bool {
+        let may_only_read = self.section.settings.enabled && self.section.settings.read_only;
+        let chat = self.get_session(session_id).await;
+        let is_cli = chat.is_some_and(|chat| is_harness_provider(&chat.provider_id));
+        !may_only_read && (is_cli || self.project_of_chat(session_id).await.is_some())
     }
 }
 
