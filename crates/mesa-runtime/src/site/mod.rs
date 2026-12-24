@@ -85,14 +85,6 @@ fn out_folder(project: &str) -> String {
     format!("{TOOLS}/sites/{project}")
 }
 
-/// Whether the site of a project was started before, so that its tools and packages are there.
-pub fn was_started(rootfs: &Path, project: &str) -> bool {
-    rootfs
-        .join(&out_folder(project)[1..])
-        .join("ports")
-        .exists()
-}
-
 /// Delete what is kept for the site of a project. The project itself is gone already.
 pub fn forget(rootfs: &Path, project: &str) {
     let out = rootfs.join(&out_folder(project)[1..]);
@@ -457,8 +449,8 @@ mod tests {
                     .display()
             ),
         );
-        let file = dir.path().join("shop/index.html");
-        for folder in [file.parent(), place.ports_file().parent()] {
+        let (file, ports) = (dir.path().join("shop/index.html"), place.ports_file());
+        for folder in [file.parent(), ports.parent()] {
             fs::create_dir_all(folder.expect("a folder")).expect("folders");
         }
         fs::write(&file, "one").expect("a file");
@@ -475,11 +467,11 @@ mod tests {
         assert!(news.try_recv().is_err());
         fs::write(&file, "two").expect("a file");
         assert_eq!(next(&mut news).await, News::Changed);
-        assert!(was_started(dir.path(), "shop") && !was_started(dir.path(), "blog"));
         drop(running);
         forget(dir.path(), "..");
+        assert!(ports.exists());
         forget(dir.path(), "shop");
-        assert!(!was_started(dir.path(), "shop"));
+        assert!(!ports.exists());
     }
 
     #[tokio::test]
