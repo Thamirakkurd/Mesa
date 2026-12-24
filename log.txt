@@ -21,3 +21,14 @@ info: shizuku_starter exit with 0
 server shell         5016     1   10757752   1572 do_wait             0 S libshizuku.so
 shell         5017  5016   16446436 168116 do_epoll_wait       0 S shizuku_server
 
+KEPT 01_chat
+UI ["Pixel Launcher isn't responding", 'Close app', 'Wait']
+KEPT 02_open
+== a_first
+I/LAB     ( 5662): texts early=false 903 ms 
+I/LAB     ( 5662): texts early=true 3879 ms [button NO 0 The app of this pr][genericContainer NO 0 Continue.][paragraph NO 0 I’ll inspect the p][genericContainer NO 0 And now?][paragraph NO 0 The project files ][button NO 0 fake-1]
+I/LAB     ( 5662): texts early=true 4475 ms [button NO 0 The app of this pr][genericContainer ok 0 Continue.][paragraph ok 0 I’ll inspect the p][genericContainer ok 0 And now?][paragraph ok 0 The project files ][button ok 0 fake-1]
+I/adbd    ( 5002): adbd service requested 'shell,v2,raw:logcat -d -v brief | grep -E 'LAB|lens|ScreenText''
+
+[('Continue.', 1, 52, True), ('I’ll inspect the project’s set', 3, 50, True), ('And now?', 1, 52, True), ('The project files don’t contai', 4, 50, True), ('fake-1', 1, 47, True)]
+DRAG [569, 691] [446, 753]
