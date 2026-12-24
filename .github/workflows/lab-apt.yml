@@ -23,10 +23,10 @@ jobs:
         run: |
           file=$(curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS | grep -o 'ubuntu-base-24.04[.0-9]*-base-arm64.tar.gz' | sort -V | tail -1); echo "$file"
           curl -fsSL -o base.tgz "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$file"
-          sudo mkdir -p /mnt/u && sudo chown "$USER" /mnt/u && sudo tar -xzf base.tgz -C /mnt/u && rm base.tgz
-          sudo rm -f /mnt/u/etc/resolv.conf; sudo cp /etc/resolv.conf /mnt/u/etc/resolv.conf; sudo mkdir -p /mnt/u/lab /mnt/u/.l2s; sudo cp lab/apt/*.sh /mnt/u/lab/
-          printf 'APT::Sandbox::User "root";\nAcquire::Retries "3";\n' | sudo tee /mnt/u/etc/apt/apt.conf.d/99mesa-proot
-          sudo chown -R "$USER" /mnt/u
+          sudo mkdir -p /mnt/w/u && sudo chown "$USER" /mnt/w /mnt/w/u && sudo tar -xzf base.tgz -C /mnt/w/u && rm base.tgz
+          sudo rm -f /mnt/w/u/etc/resolv.conf; sudo cp /etc/resolv.conf /mnt/w/u/etc/resolv.conf; sudo mkdir -p /mnt/w/u/lab /mnt/w/u/.l2s; sudo cp lab/apt/*.sh /mnt/w/u/lab/
+          printf 'APT::Sandbox::User "root";\nAcquire::Retries "3";\n' | sudo tee /mnt/w/u/etc/apt/apt.conf.d/99mesa-proot
+          sudo chown -R "$USER" /mnt/w/u
           source scripts/proot-pins.env; sudo apt-get install -y -qq libtalloc-dev > /dev/null
           mkdir -p /tmp/p && curl -fsSL "https://github.com/termux/proot/archive/$PROOT_COMMIT.tar.gz" | tar -xz -C /tmp/p --strip-components=1
           sed -i '1i #include <string.h>' /tmp/p/src/extension/ashmem_memfd/ashmem_memfd.c
@@ -37,22 +37,22 @@ jobs:
           E=(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive TMPDIR=/tmp TERM=xterm-256color)
           run() {
             if [ ${{ matrix.layer }} = vroot ]; then
-              env -i "${E[@]}" VROOT_FORCE_L2S=1 /tmp/v/libvroot.so --kill-on-exit --link2symlink --strict-id0 -w / -k "$(uname -r)" -b /sys -r /mnt/u /bin/bash "$@"
+              env -i "${E[@]}" VROOT_FORCE_L2S=1 /tmp/v/libvroot.so --kill-on-exit --link2symlink --strict-id0 -w / -k "$(uname -r)" -b /sys -r /mnt/w/u /bin/bash "$@"
             else
-              env -i "${E[@]}" PROOT_LOADER=/tmp/p/src/loader/loader PROOT_TMP_DIR=/tmp PROOT_L2S_DIR=/mnt/u/.l2s \
-                /tmp/p/src/proot --kill-on-exit --link2symlink -0 -w / -b /dev -b /proc -b /sys -r /mnt/u /bin/bash "$@"
+              env -i "${E[@]}" PROOT_LOADER=/tmp/p/src/loader/loader PROOT_TMP_DIR=/tmp PROOT_L2S_DIR=/mnt/w/u/.l2s \
+                /tmp/p/src/proot --kill-on-exit --link2symlink -0 -w / -b /dev -b /proc -b /sys -r /mnt/w/u /bin/bash "$@"
             fi
           }
-          set +e
+          set +e; set -m
           run /lab/first.sh ${{ matrix.case }} || echo "### first.sh ended with $?"
           run /lab/tools.sh get
           go() { run /lab/tools.sh < /dev/null 2>&1 | cat > "$1"; }
           if [ ${{ matrix.case }} = stopped ]; then
-            cp -a /mnt/u /mnt/base
+            cp -a /mnt/w/u /mnt/w/base
             for s in ${{ matrix.at }}; do
-              sudo rm -rf /mnt/u; cp -a /mnt/base /mnt/u
-              setsid bash -c "$(declare -f run go); $(declare -p E); go /tmp/a.log" & leader=$!
-              sleep "$s"; kill -KILL -- -$leader; pkill -KILL proot; pkill -KILL libvroot; sudo pkill -KILL -f /mnt/u; sleep 1
+              sudo rm -rf /mnt/w/u; cp -a /mnt/w/base /mnt/w/u
+              bash -c "$(declare -f run go); $(declare -p E); go /tmp/a.log" & leader=$!
+              sleep "$s"; kill -KILL -- -$leader; pkill -KILL proot; pkill -KILL libvroot; sleep 1
               echo; echo "######## killed after $s s, it was here: $(grep -v '^$' /tmp/a.log | tail -1)"
               for t in 1 2; do go /tmp/b.log; echo "=== try $t: $(grep -c . /tmp/b.log) lines"; grep '^###' /tmp/b.log; grep -n -A3 "^dpkg: \|^E:\|rrors were" /tmp/b.log | head -20; grep -v '^$' /tmp/b.log | tail -3; done
             done
