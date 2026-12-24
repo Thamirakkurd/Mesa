@@ -213,3 +213,5 @@ jobs:
         MESA_REQUIRE_SIGNING: ${{ env.IS_RELEASE == 'true' || env.HAS_KEYSTORE == 'true' }}
         MESA_ALLOW_DEBUG_SIGNING: ${{ env.IS_RELEASE != 'true' && env.HAS_KEYSTORE != 'true' }}
       run: gradle --no-daemon :app:assembleProdRelease
+    - name: Keep the app
+      run: mkdir -p /opt/mesa-android/kept && cp $(find android -name "*.apk" -path "*outputs*") /opt/mesa-android/kept/ && ls -l /opt/mesa-android/kept

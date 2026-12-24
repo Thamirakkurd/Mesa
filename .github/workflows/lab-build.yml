@@ -33,7 +33,7 @@ jobs:
         run: |
           if [ "${{ matrix.layer }}" = chroot ]; then
             for d in proc sys dev; do sudo mount --rbind /$d /mnt/u/$d; done; sudo mount --bind "$PWD" /mnt/u/workspace/mesa
-            sudo env -i GH_TOKEN="$GH_TOKEN" TERM=xterm chroot /mnt/u /bin/bash /workspace/mesa/lab/full.sh
+            sudo env -i GH_TOKEN="$GH_TOKEN" TERM=xterm /usr/sbin/chroot /mnt/u /bin/bash /workspace/mesa/lab/full.sh
           else
             source scripts/proot-pins.env
             sudo apt-get install -y -qq libtalloc-dev > /dev/null
