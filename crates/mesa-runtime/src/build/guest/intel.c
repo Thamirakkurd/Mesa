@@ -24,7 +24,7 @@ static int is_intel(const char *path) {
     return full && !memcmp(head, "\177ELF\2", 5) && head[18] == 62 && head[19] == 0;
 }
 
-// Where the shell would find a program that is named without a folder.
+// Where the shell would find a program that is named without a folder, or nothing.
 static const char *look_up(const char *name, char *found, size_t room) {
     const char *path = getenv("PATH");
     if (strchr(name, '/') || !path) return name;
@@ -37,7 +37,7 @@ static const char *look_up(const char *name, char *found, size_t room) {
             if (!access(found, X_OK)) return found;
         }
         path += length;
-        if (!*path) return name;
+        if (!*path) return "";
     }
 }
 
