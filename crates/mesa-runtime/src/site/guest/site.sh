@@ -141,6 +141,11 @@ export PATH=$HOME_OF_TOOLS/bin:$PATH
 say "step Tools"
 packages ca-certificates curl git gcc libc6-dev unzip xz-utils
 example_settings
+# Parts of a project that lie in repositories of their own are often left out when it is cloned.
+if [ -e "$PROJECT/.gitmodules" ] && git -C "$PROJECT" submodule status 2> /dev/null | grep -q '^-'; then
+    say "tool Parts of the project"
+    git -C "$PROJECT" submodule update --init --recursive --depth 1 2>&1
+fi
 TELLS=${TELLS//\$PORT/$PORT}
 case $WAY in
     node | vite) node_site ;;

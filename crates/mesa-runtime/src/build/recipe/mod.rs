@@ -143,7 +143,8 @@ impl Recipe {
         if has(&["cargo", "rust", "tauri", "dioxus"]) {
             wants.push("rust");
         }
-        if self.has_cpp || has(&["ndk"]) {
+        // React Native and Flutter have parts in C++.
+        if self.has_cpp || has(&["ndk", "expo", "react-native", "flutter"]) {
             wants.push("ndk");
         }
         if choose::wants_gradle(&self.flow) {
