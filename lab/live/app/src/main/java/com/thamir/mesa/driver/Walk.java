@@ -83,7 +83,6 @@ final class Walk {
         }
         if (app.equals(shown()) && same(parts(), page.parts)) return true;
         if (over()) return false;
-        new ProcessBuilder("am", "force-stop", app).start().waitFor();
         start(); ready();
         for (String label : page.way) {
             Target it = null; for (Target one : targets()) if (one.label.equals(label)) { it = one; break; }
@@ -107,7 +106,16 @@ final class Walk {
 
     private void start() throws Exception {
         starts++;
-        new ProcessBuilder("am", "start", "-W", "--display", String.valueOf(id), "-n", component).redirectErrorStream(true).start().waitFor();
+        Process made = new ProcessBuilder("am", "start", "-S", "-W", "--display", String.valueOf(id), "-n", component).redirectErrorStream(true).start();
+        String said = new String(made.getInputStream().readAllBytes()); made.waitFor();
+        if (starts > 1) {
+            SystemClock.sleep(1500);
+            android.util.SparseArray<List<AccessibilityWindowInfo>> all = ui.getWindowsOnAllDisplays(); StringBuilder text = new StringBuilder();
+            for (int i = 0; i < all.size(); i++) { text.append(all.keyAt(i)).append(":"); for (AccessibilityWindowInfo w : all.valueAt(i)) text.append(w.getType()).append(w.getRoot() == null ? "-" : "+").append(w.getTitle()).append(","); }
+            System.out.println("start again: " + said.replace("\n", " ") + " | windows " + text);
+            Process look = new ProcessBuilder("sh", "-c", "dumpsys display | grep -E 'mesa-live' | grep -oE 'state [A-Z]+|committedState [A-Z]+' | tail -3; dumpsys activity activities | grep -E 'Display #|ResumedActivity' | head").redirectErrorStream(true).start();
+            System.out.println("  " + new String(look.getInputStream().readAllBytes()).replace("\n", " ; "));
+        }
     }
 
     private void settle() { try { ui.waitForIdle(300, 2500); } catch (Exception ignored) { } }
