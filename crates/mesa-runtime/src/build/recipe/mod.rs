@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use self::workflow::{Job, Step, Workflow};
 
-pub use self::follow::{Follower, Guest, Mistake, Place, Program};
+pub use self::follow::{Follower, Guest, Place, Program};
 
 /// GitHub's computers have this version when nobody asks for another one.
 pub const JAVA: u8 = 17;

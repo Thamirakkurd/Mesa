@@ -132,7 +132,7 @@ impl Session {
                     },
                     ..TestApp::default()
                 };
-                (app, plan)
+                (app, *plan)
             }
             Buildable::No { name, why } => {
                 let app = TestApp {

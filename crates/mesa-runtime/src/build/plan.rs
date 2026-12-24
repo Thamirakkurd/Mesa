@@ -30,7 +30,7 @@ pub struct Plan {
 }
 
 pub enum Buildable {
-    Yes(Plan),
+    Yes(Box<Plan>),
     /// There is an app, but something stands in the way.
     No {
         name: String,
@@ -102,13 +102,13 @@ impl Plan {
         let (Some(app), Some(home)) = (app, home) else {
             // Its Android part may only come to be while it is built.
             return recipe.map_or(Buildable::NoApp, |recipe| {
-                Buildable::Yes(Plan {
+                Buildable::Yes(Box::new(Plan {
                     recipe: Some(recipe),
                     name: folder_name(root),
                     gradle: gradle_version(root, root, ""),
                     java: JAVA[0],
                     ..Plan::default()
-                })
+                }))
             });
         };
         let name = match app.name.trim() {
@@ -143,7 +143,7 @@ impl Plan {
             let command = format!("gradle {}:assembleDebug", plan.module);
             plan.recipe = Some(Recipe::of_command(&command, &plan.home));
         }
-        Buildable::Yes(plan)
+        Buildable::Yes(Box::new(plan))
     }
 }
 
@@ -402,7 +402,7 @@ mod tests {
 
     fn plan(dir: &tempfile::TempDir) -> Plan {
         match Plan::read(dir.path()) {
-            Buildable::Yes(plan) => plan,
+            Buildable::Yes(plan) => *plan,
             Buildable::No { why, .. } => panic!("{why}"),
             Buildable::NoApp => panic!("no app"),
         }
@@ -506,6 +506,7 @@ mod tests {
             ("settings.gradle", ""),
             ("app/build.gradle", cpp),
             ("app/src/main/AndroidManifest.xml", MANIFEST),
+            ("app/src/main/java/A.kt", ""),
         ];
         let made = plan(&project(&files)).recipe.expect("a recipe");
         assert_eq!(
@@ -530,10 +531,11 @@ mod tests {
             ("settings.gradle", ""),
             ("app/build.gradle", ""),
             ("app/src/main/AndroidManifest.xml", MANIFEST),
+            ("app/src/main/java/A.kt", ""),
             (ci, plain),
         ];
         assert_eq!(plan(&project(&files)).recipe, None);
-        files[3].1 = web;
+        files[4].1 = web;
         assert!(plan(&project(&files)).recipe.is_some());
         // Tools like Tauri write the Android part while they build.
         let bare = plan(&project(&[(ci, web)]));
