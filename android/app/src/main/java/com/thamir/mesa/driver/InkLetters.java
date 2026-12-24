@@ -226,6 +226,9 @@ final class InkLetters {
 
     /** How tall lines are. Rows of dots and rules are not counted. */
     private static double tall(List<Line> lines) {
+        if (lines.isEmpty()) {
+            return 0;
+        }
         int[] heights = new int[lines.size()];
         for (int i = 0; i < heights.length; i++) {
             heights[i] = lines.get(i).bottom - lines.get(i).top;
@@ -360,7 +363,7 @@ final class InkLetters {
     private double borderOfAll(List<Line> lines) {
         List<Integer> gaps = gaps(lines);
         int others = gaps.size() - (words.size() - lines.size());
-        if (others <= 0) {
+        if (others <= 0 || gaps.isEmpty()) {
             return 0.5;
         }
         int widest = gaps.get(Math.min(others, gaps.size()) - 1);
