@@ -234,7 +234,8 @@ impl Session {
         };
         self.set_test_stage(TestStage::Failed(BuildProblem {
             what: problem,
-            lines: Vec::new(),
+            ours: true,
+            ..BuildProblem::default()
         }))
         .await;
     }
@@ -308,7 +309,8 @@ impl Session {
             Ok(_) => TestStage::Ready,
             Err(err) => TestStage::Failed(BuildProblem {
                 what: format!("The app was made, but could not be copied: {err}"),
-                lines: Vec::new(),
+                ours: true,
+                ..BuildProblem::default()
             }),
         };
         let is_made = stage == TestStage::Ready;

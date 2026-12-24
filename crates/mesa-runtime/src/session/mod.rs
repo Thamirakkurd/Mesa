@@ -17,6 +17,7 @@ mod dictation;
 mod draft_ops;
 mod fast_ubuntu;
 mod files_ops;
+mod game_ops;
 mod gen_ops;
 mod git_ops;
 mod handlers;
@@ -1136,6 +1137,8 @@ impl Session {
                         self.answer_assistant_confirm(&confirm_id, approved).await;
                     }
                     Some(SessionCmd::AssistantText { text }) => {
+                        // Whoever types does not mean the game, and wants something else now.
+                        self.stop_game().await;
                         self.send_assistant_text(text).await;
                     }
                     Some(SessionCmd::AssistantAudioState {

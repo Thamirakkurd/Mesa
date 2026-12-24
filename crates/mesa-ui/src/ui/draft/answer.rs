@@ -88,13 +88,15 @@ pub fn DraftAnswer(
             div { class: "draft-answer",
                 p { "{what}." }
                 p { class: "draft-facts", "{first}" }
-                button {
-                    class: "text-btn",
-                    r#type: "button",
-                    onclick: move |_| {
-                        send_words(app, overlay, &ask);
-                    },
-                    "Ask to fix it"
+                if !problem.ours {
+                    button {
+                        class: "text-btn",
+                        r#type: "button",
+                        onclick: move |_| {
+                            send_words(app, overlay, &ask);
+                        },
+                        "Ask to fix it"
+                    }
                 }
             }
         };

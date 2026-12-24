@@ -96,6 +96,10 @@ impl Session {
                 self.on_notification_tapped(&action["open_chat\t".len()..])
                     .await;
             }
+            "game\tstart" => self.start_game().await,
+            "game\tstop" => {
+                self.stop_game().await;
+            }
             action if action.starts_with("lens\t") => {
                 self.on_lens_action(&action["lens\t".len()..]).await;
             }

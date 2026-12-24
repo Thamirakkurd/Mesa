@@ -15,7 +15,7 @@ NDK=$HOME_OF_TOOLS/ndk
 # ---- Rust parts, as `cargo ndk` builds them ----
 
 rust_tools() {
-    packages clang-18 lld-18 libc6-dev
+    packages "clang-18 lld-18 libc6-dev"
     if ! [ -x /root/.cargo/bin/rustup ]; then
         say "tool Rust"
         fetch https://sh.rustup.rs /tmp/rustup.sh && sh /tmp/rustup.sh -y -q --profile minimal --no-modify-path ||
@@ -45,7 +45,7 @@ rust_parts() {
     local dir at tool=$NDK/bin
     mkdir -p "$OUT/jniLibs/arm64-v8a"
     while read -r dir; do
-        cd "$PROJECT/$dir" || fail "$dir is not there"
+        cd "$PROJECT/$dir" || mistake "$dir is not there"
         rustup target add aarch64-linux-android > /dev/null 2>&1 ||
             fail "Rust's part for Android could not be downloaded"
         at=$OUT/rust/${dir//\//-}
@@ -53,8 +53,8 @@ rust_parts() {
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang-18 \
             CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$tool/clang \
             CC_aarch64_linux_android=$tool/clang CXX_aarch64_linux_android=$tool/clang++ AR_aarch64_linux_android=ar \
-            cargo build --release --target aarch64-linux-android 2>&1 < /dev/null || fail "The Rust part has a mistake"
-        cp "$at"/aarch64-linux-android/release/*.so "$OUT/jniLibs/arm64-v8a/" || fail "The Rust part made no library"
+            cargo build --release --target aarch64-linux-android 2>&1 < /dev/null || mistake "The Rust part has a mistake"
+        cp "$at"/aarch64-linux-android/release/*.so "$OUT/jniLibs/arm64-v8a/" || mistake "The Rust part made no library"
     done <<< "$RUST"
 }
 
@@ -66,14 +66,14 @@ app() {
         --no-configuration-cache --project-cache-dir "$OUT/gradle" -Pkotlin.project.persistent.dir="$OUT/kotlin" -Dmesa.out="$OUT" -Dmesa.name="$NAME" \
         -Dorg.gradle.jvmargs="-Xmx${HEAP_MB}m -Dfile.encoding=UTF-8" \
         -Pkotlin.daemon.jvmargs="-Xmx${HEAP_MB}m" \
-        -Pandroid.aapt2FromMavenOverride=$AAPT2 "$MODULE:mesaApp" 2>&1 || fail "The app has a mistake"
+        -Pandroid.aapt2FromMavenOverride=$AAPT2 "$MODULE:mesaApp" 2>&1 || mistake "The app has a mistake"
     find "$OUT/build" -path '*/outputs/apk/*' -name '*.apk' | hand_over
 }
 
 mkdir -p "$HOME_OF_TOOLS" "$OUT"
 rm -rf "$OUT/jniLibs"
 say "step Tools"
-packages ca-certificates curl git unzip "openjdk-$JAVA-jdk-headless" qemu-user-static
+packages "ca-certificates curl git unzip openjdk-$JAVA-jdk-headless qemu-user-static"
 gradle_tool
 licences
 intel

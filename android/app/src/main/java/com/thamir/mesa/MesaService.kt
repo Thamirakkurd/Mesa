@@ -318,6 +318,8 @@ class MesaService : Service() {
             "assistant_dock_keyboard" -> AssistantDockOverlay.get(this).setKeyboard(payload.toIntOrNull() ?: 0)
             "assistant_say" -> AssistantDockOverlay.get(this).say(payload)
             "assistant_chips" -> AssistantDockOverlay.get(this).choice(payload)
+            "assistant_app" -> AssistantDockOverlay.get(this).openApp(payload)
+            "assistant_game" -> AssistantDockOverlay.get(this).playing(payload)
             // It could not start, and says why.
             "assistant_page" -> AssistantStart.page(this, payload)
             "assistant_default" -> AssistantRole.choose(this)

@@ -3,6 +3,7 @@
 //! The conversation runs on its own task ([`LiveSession`]). Sound goes straight from
 //! there to the speaker; only what the user can see passes through the session.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use mesa_core::assistant::lens::Wish;
@@ -23,6 +24,8 @@ struct Host {
     transport: Arc<dyn crate::transport::Transport>,
     events: mpsc::Sender<AssistantWorkerEvent>,
     phone: tools::Phone,
+    /// Mesa plays a game.
+    playing: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -47,6 +50,10 @@ impl LiveHost for Host {
         self.ask("assistant_audio_out", &audio::encode(&pcm));
     }
 
+    fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::Acquire)
+    }
+
     fn hush(&self) {
         self.ask("assistant_audio_flush", "");
     }
@@ -65,6 +72,14 @@ impl LiveHost for Host {
 
     fn run(&self, call: ToolCall, heard: String, stop: CancellationToken) -> BoxFuture<'_, String> {
         Box::pin(async move {
+            if self.is_playing() {
+                return "Mesa plays a game. Do nothing and say nothing until the user says stop."
+                    .to_owned();
+            }
+            if call.name == "game" {
+                self.update(LiveUpdate::Play).await;
+                return "Mesa plays now. Say nothing.".to_owned();
+            }
             if call.name == "words" {
                 return self.words(&call).await;
             }
@@ -124,6 +139,7 @@ impl super::Session {
             run_id,
             transport,
             events,
+            playing: self.assistant.game.flag(),
             phone: tools::Phone {
                 mode: settings.mode,
                 device: Arc::new(device),
@@ -146,6 +162,7 @@ impl super::Session {
     pub(super) async fn on_live_update(&mut self, update: LiveUpdate) {
         let state = match update {
             LiveUpdate::Wish(wish) => return self.grant(wish, true).await,
+            LiveUpdate::Play => return self.start_game().await,
             // It has nothing more to do, but Mesa is still answering about some words.
             LiveUpdate::Connected | LiveUpdate::Waiting if self.assistant.words.is_answering() => {
                 return;
@@ -160,6 +177,13 @@ impl super::Session {
                 text,
                 last,
             } => {
+                if self.assistant.game.is_on() {
+                    // Only a "stop" counts. All else may be the sound of the game.
+                    if last && speaker == Speaker::User {
+                        self.is_about_game(&text).await;
+                    }
+                    return;
+                }
                 let role = match speaker {
                     Speaker::User => "user",
                     Speaker::Model => "assistant",

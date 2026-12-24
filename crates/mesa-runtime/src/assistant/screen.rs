@@ -200,7 +200,7 @@ impl ScreenInput {
 
 /// Thumbnailing runs off the session thread. Preserve the source aspect ratio
 /// and actual JPEG dimensions, including for previews with a rotated display.
-async fn shrink(mut frame: ScreenFrame, edge: u32) -> Option<ScreenFrame> {
+pub(super) async fn shrink(mut frame: ScreenFrame, edge: u32) -> Option<ScreenFrame> {
     if frame.width.max(frame.height) <= edge {
         return Some(frame);
     }

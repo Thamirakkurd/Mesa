@@ -12,6 +12,7 @@
 mod ahead;
 mod annotate;
 mod batch;
+mod play;
 mod prompt;
 mod reply;
 mod run;
@@ -37,6 +38,7 @@ pub use ahead::Idle;
 pub use annotate::draw_cmd_to_item;
 pub use batch::run_commands;
 pub use mesa_core::assistant::compact::OWN_SHEET;
+pub use play::{play, GameNews};
 use prompt::truncate_history;
 pub use run::{run_planner, REPLACES};
 
@@ -412,6 +414,8 @@ pub struct PlannerState {
     scrolled: Option<scroll::Way>,
     /// The app that was open last. "Play it" from Mesa's own sheet is about that one.
     last_app: String,
+    /// Mesa plays a game by itself, and nobody is asked for a yes.
+    playing: bool,
 }
 
 impl PlannerState {

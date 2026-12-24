@@ -161,6 +161,9 @@ internal class DockChips(private val ctx: Context, private val pressed: (Chip) -
             Chip("Summarise", R.drawable.ic_dock_sum, "lens\tsummarise"),
         )
 
+        /** The same while a game is open. */
+        val PLAY = Chip("Play", R.drawable.ic_dock_play, "game\tstart")
+
         /** The engine's choice: a line for each, with the words before its action. */
         fun read(lines: String): List<Chip> = lines.lines().mapNotNull { line ->
             val words = line.substringBefore('\t')

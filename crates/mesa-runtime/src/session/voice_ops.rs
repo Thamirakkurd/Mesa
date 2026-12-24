@@ -114,7 +114,7 @@ impl Session {
         }
     }
 
-    async fn stored(&self, key: &str) -> Option<String> {
+    pub(super) async fn stored(&self, key: &str) -> Option<String> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetMeta {
             key: key.to_owned(),

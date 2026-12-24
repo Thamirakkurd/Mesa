@@ -18,6 +18,9 @@ internal enum class Pill {
 
     /** The user marks words on the page. */
     MARK,
+
+    /** Mesa plays a game. It takes as little of the screen as it can. */
+    GAME,
 }
 
 /** What the pill says and offers. */
@@ -124,13 +127,13 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
         val (words, small, button) = text
         title.newest = next == Pill.HEAR
         title.lines = when (next) {
-            Pill.LENS, Pill.OPEN -> 1
+            Pill.LENS, Pill.OPEN, Pill.GAME -> 1
             Pill.WORK, Pill.MARK -> 2
             else -> 3
         }
         note.lines = when (next) {
             Pill.ASK, Pill.TELL -> 3
-            Pill.OPEN, Pill.MARK -> 2
+            Pill.OPEN, Pill.MARK, Pill.GAME -> 2
             else -> 1
         }
         val talks = next == Pill.TELL
@@ -143,13 +146,14 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
         shape.picture = when (next) {
             Pill.LENS -> R.drawable.ic_dock_translate
             Pill.MARK -> R.drawable.ic_dock_select
+            Pill.GAME -> R.drawable.ic_dock_play
             else -> R.drawable.ic_dock_mic
         }
         val seen = { yes: Boolean -> if (yes) VISIBLE else GONE }
         word.text = button
         word.visibility = seen(button.isNotEmpty())
         keys.visibility = seen(next == Pill.OPEN || next == Pill.MARK)
-        stop.visibility = seen(next == Pill.HEAR || next == Pill.WORK || next == Pill.LENS)
+        stop.visibility = seen(next == Pill.HEAR || next == Pill.WORK || next == Pill.LENS || next == Pill.GAME)
         close.visibility = seen(next == Pill.MARK)
         val asks = if (next == Pill.ASK) VISIBLE else GONE
         no.visibility = asks
@@ -163,7 +167,7 @@ internal class DockPill(private val ctx: Context, private val on: Actions) : Vie
         if (kind == Pill.REST) return (button + 2 * edge) to (button + 2 * edge)
         val room = roomIn(most)
         // From hearing to working only the words change. The glass stands still.
-        val full = kind != Pill.DONE
+        val full = kind != Pill.DONE && kind != Pill.GAME
         val words = if (full) room else max(head.widthIn(room), note.widthIn(room))
         val width = most - room + words
         return width to (2 * edge + rowHeight(words) + if (kind == Pill.ASK) askHeight + ctx.dpi(8f) else 0)

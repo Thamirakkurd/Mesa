@@ -3,6 +3,8 @@ package com.thamir.mesa
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -65,6 +67,15 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
     /** How many words are marked, or -1 while none can be marked. */
     private var marked = -1
 
+    /** Mesa plays a game: how it goes. */
+    private var game: PillWords? = null
+
+    /** The game is not on the screen, and Mesa waits for it. */
+    private var gameWaits = false
+
+    /** The app that is open is a game. */
+    private var isGame = false
+
     /** The answers are about words on the screen, and the panel stays open for more. */
     private var asking = false
 
@@ -126,7 +137,8 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             awaited = !mic
             freshUntil = SystemClock.uptimeMillis() + if (awaited) START_MS else FRESH_MS
             if (label.isEmpty() || !running) label = "Starting"
-            offer(DockChips.FIRST)
+            isGame = false
+            offer(first())
             if (!window.showing && !stand()) return@post
             if (window.open) window.closePanel()
             render(now = true)
@@ -139,6 +151,47 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         offered = next
         offeredUntil = SystemClock.uptimeMillis() + time
         later(time + 20L)
+    }
+
+    /** What is offered when the assistant opens. */
+    private fun first() = if (isGame) listOf(DockChips.PLAY) + DockChips.FIRST else DockChips.FIRST
+
+    /** The engine's `assistant_app`: the app that is open. */
+    fun openApp(name: String) {
+        val found = try {
+            ctx.packageManager.getApplicationInfo(name, 0).category == ApplicationInfo.CATEGORY_GAME
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+        main.post {
+            if (isGame == found) return@post
+            val before = first()
+            isGame = found
+            if (offered != before) return@post
+            offered = first()
+            render()
+        }
+    }
+
+    /** The engine's `assistant_game`: "on" or "away" and a tab before the words, or nothing. */
+    fun playing(line: String) {
+        main.post {
+            gameWaits = line.startsWith("away\t")
+            game = if (line.isEmpty()) {
+                null
+            } else {
+                PillWords(if (gameWaits) "Paused" else "Playing", line.substringAfter('\t'))
+            }
+            if (game != null) {
+                freshUntil = 0L
+                offered = emptyList()
+                told = null
+                hearing = ""
+                if (shown?.kind != Pill.GAME && window.open) window.closePanel()
+            }
+            window.pill.keepScreenOn = game != null && !gameWaits
+            render()
+        }
     }
 
     /** The engine's `assistant_chips`: a choice, such as the languages. */
@@ -235,6 +288,8 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             card = null
             mic = false
             asking = false
+            game = null
+            window.pill.keepScreenOn = false
             freshUntil = 0L
             offered = emptyList()
             talk.clear()
@@ -453,7 +508,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         awaited = false
         if (freshUntil == 0L) return
         freshUntil = SystemClock.uptimeMillis() + FRESH_MS
-        offer(DockChips.FIRST)
+        offer(first())
     }
 
     /** How loud the voice is, from 0 to 1. */
@@ -481,6 +536,8 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             val warning = if (left <= WARNINGS[0]) "$left seconds left" else ""
             return Shown(Pill.ASK, PillWords(ask.words + "?", warning.ifEmpty { ask.reason }))
         }
+        // The microphone hears the game, too, so what it understands is not shown.
+        game?.let { return Shown(Pill.GAME, it) }
         if (hearing.isNotBlank()) return Shown(Pill.HEAR, PillWords(hearing.trim()))
         told?.let { return Shown(it.kind, PillWords(it.words, it.note)) }
         if (label == "Paused") return Shown(Pill.WORK, PillWords("Paused", "Say “continue”"))
@@ -555,7 +612,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         window.pill.show(next.kind, next.text, describe())
         // The small button still tells that a translation lies on the page.
         if (next.kind == Pill.REST && to.isNotEmpty()) window.pill.shape.picture = R.drawable.ic_dock_translate
-        window.pill.shape.working = busy() && label != "Paused"
+        window.pill.shape.working = if (game != null) !gameWaits else busy() && label != "Paused"
         if (!window.open) window.refit()
         if (chips.showing) chips.follow(window.place())
     }
@@ -565,6 +622,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         val paused = label == "Paused"
         val (quiet, strong) = when {
             card != null -> "No" to "Yes"
+            game != null -> null to "Stop"
             paused -> "Stop" to "Continue"
             busy -> (if (planner) "Pause" else null) to "Stop"
             else -> "Turn off" to if (mic) "Mute" else "Talk"
@@ -594,6 +652,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
 
     private fun title(): String = when {
         card != null -> "Waiting for your yes"
+        game != null -> game?.words.orEmpty()
         hearing.isNotBlank() -> "Listening"
         label == "Thinking" && steps.isNotEmpty() -> "Working"
         label == "Transcribing" -> "Thinking"
@@ -690,7 +749,12 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
 
     override fun toggleVoice() = action("assistant_toggle_mic")
 
-    override fun stopTask() = when (shown?.kind) {
+    override fun stopTask() = when {
+        game != null -> action("game\tstop")
+        else -> stopShown()
+    }
+
+    private fun stopShown() = when (shown?.kind) {
         Pill.LENS -> action("lens\toriginal")
         Pill.MARK -> leaveMarking()
         else -> action("assistant_cancel_task")

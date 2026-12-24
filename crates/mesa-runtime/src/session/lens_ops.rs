@@ -80,9 +80,9 @@ struct Talk {
 
 /// The model that works on the words.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Choice {
-    provider: String,
-    model: String,
+pub(super) struct Choice {
+    pub provider: String,
+    pub model: String,
 }
 
 impl Choice {
@@ -93,7 +93,7 @@ impl Choice {
         }
     }
 
-    fn is_api(&self) -> bool {
+    pub fn is_api(&self) -> bool {
         !is_local_provider(&self.provider) && harness_for_provider(&self.provider).is_none()
     }
 }
@@ -148,7 +148,9 @@ impl super::Session {
             // There is nothing to show it on, and only Mesa's own page can put it right.
             let reason = self.assistant.status.error.clone();
             self.lens_host("assistant_page", &reason);
+            return;
         }
+        self.tell_open_app();
     }
 
     fn lens_host(&self, kind: &str, payload: &str) {
@@ -346,11 +348,11 @@ impl super::Session {
         })
     }
 
-    async fn begin_job(&mut self, job: Job) {
+    pub(super) async fn begin_job(&mut self, job: Job) {
         // A conversation goes on with the model that knows it.
         let known = match &job {
             Job::Ask { about, .. } => self.known_talk(about),
-            Job::Translate(_) => None,
+            Job::Translate(_) | Job::Play => None,
         };
         let choice = match known {
             Some(choice) => choice,
@@ -374,6 +376,7 @@ impl super::Session {
             return;
         };
         match job {
+            Job::Play => self.play(&choice, link).await,
             Job::Translate(to) => {
                 let model = match self.words_model(&choice, link.stop.clone()).await {
                     Ok(model) => model,
@@ -455,11 +458,15 @@ impl super::Session {
         };
         let (reply, answer) = oneshot::channel();
         let run_id = link.run_id;
+        let (what, when) = match job {
+            Job::Play => ("pictures of the game", "play"),
+            _ => ("words from your screen", "translate or ask"),
+        };
         let card = AssistantWorkerEvent::ConfirmRequested {
             run_id,
             confirm_id: format!("words-{run_id}-{}", now_ms()),
-            summary: format!("Send words from your screen to {name}"),
-            reason: "Only when you translate or ask. Mesa will not ask again".to_owned(),
+            summary: format!("Send {what} to {name}"),
+            reason: format!("Only when you {when}. Mesa will not ask again"),
             countdown_s: YES_LIMIT.as_secs(),
             reply,
         };
@@ -559,7 +566,7 @@ impl super::Session {
             .or_else(|| pick(&catalog_models(provider)))
     }
 
-    async fn words_model(
+    pub(super) async fn words_model(
         &mut self,
         choice: &Choice,
         stop: CancellationToken,
@@ -592,7 +599,7 @@ impl super::Session {
         )))
     }
 
-    async fn api_model(
+    pub(super) async fn api_model(
         &mut self,
         provider: &str,
         model: &str,
@@ -613,7 +620,7 @@ impl super::Session {
     }
 
     /// Be ready for something else, and say what went wrong, if something did.
-    fn words_done(&self, error: String) {
+    pub(super) fn words_done(&self, error: String) {
         self.queue(AssistantWorkerEvent::TaskCompleted {
             run_id: self.assistant.active_run_id(),
             task_id: 0,
@@ -630,7 +637,7 @@ impl super::Session {
         match news {
             News::Allowed { vendor, job } => {
                 self.accept_assistant_disclosure(vec![vendor]).await;
-                if matches!(job, Job::Translate(_)) {
+                if matches!(job, Job::Translate(_) | Job::Play) {
                     // The card made it busy, and nobody is waiting for an answer now.
                     self.words_done(String::new());
                 }

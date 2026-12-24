@@ -121,7 +121,8 @@ pub fn serve(site: &Site, place: Place, tell: impl Fn(News) + Send + Sync + 'sta
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => tell(News::Failed(BuildProblem {
                 what: format!("The site could not be started: {err}"),
-                lines: Vec::new(),
+                ours: true,
+                ..BuildProblem::default()
             })),
         }
     });

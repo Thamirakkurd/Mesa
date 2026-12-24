@@ -69,11 +69,16 @@ pub enum About {
     Words(String),
 }
 
-/// Work that needs a model for texts.
+/// Work that needs a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     Translate(&'static Language),
-    Ask { question: String, about: About },
+    Ask {
+        question: String,
+        about: About,
+    },
+    /// Play the game that is open.
+    Play,
 }
 
 /// What the session learns from here.

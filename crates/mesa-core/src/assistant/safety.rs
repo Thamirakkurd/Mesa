@@ -324,6 +324,20 @@ fn risky_element(el: &ElementNode) -> Option<String> {
     vague.then(|| risky_label(id)).flatten()
 }
 
+/// Every word on an element, or in its dialog, that needs care.
+pub(super) fn matched_risks(el: &ElementNode) -> Vec<&'static str> {
+    let read = [&el.text, &el.content_desc, &el.hint, &el.dialog_text];
+    let terms = RISKY_ACTION_TERMS.iter().chain(&ACCOUNT_TERMS);
+    let mut found: Vec<&'static str> = terms
+        .copied()
+        .filter(|term| read.iter().any(|text| matches_any(text, &[term]).is_some()))
+        .collect();
+    if is_credential_target(el).is_some() {
+        found.push("password");
+    }
+    found
+}
+
 /// Whether Enter in this field looks something up instead of sending it.
 fn is_search_field(el: &ElementNode) -> bool {
     const TERMS: [&str; 9] = [

@@ -97,6 +97,11 @@ pub enum AssistantWorkerEvent {
         text: String,
         done: bool,
     },
+    /// Mesa plays a game by itself.
+    Game {
+        run_id: u64,
+        news: planner::GameNews,
+    },
     /// After `Microphone::finish`: all of it has become text.
     SpeechOver {
         run_id: u64,
@@ -215,6 +220,7 @@ impl AssistantWorkerEvent {
             | Self::NpuFailed { run_id, .. }
             | Self::Lesson { run_id, .. }
             | Self::SpeechText { run_id, .. }
+            | Self::Game { run_id, .. }
             | Self::SpeechOver { run_id }
             | Self::SpeechStatus { run_id, .. }
             | Self::Initialized { run_id }

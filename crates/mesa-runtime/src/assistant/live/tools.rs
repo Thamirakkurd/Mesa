@@ -33,6 +33,8 @@ to you.
 When the user wants the screen or some words translated, summarised, selected or marked, use \
 the words tool. Never use an app or a text box for that, and do not translate aloud unless \
 the user asks you to say it.
+When the user wants you to play the game that is open, use the game tool. Mesa then plays by \
+itself until the user says stop, and you say nothing meanwhile.
 Never ask for or type a password, a code or a card number. Before you send, pay, delete or \
 change an account, be sure that the user wants exactly that. The phone may ask the user to \
 approve a step: if it was not approved, stop and ask what to do instead.
@@ -94,6 +96,12 @@ pub fn definitions() -> Value {
                 },
                 "required": ["what"],
             },
+        },
+        {
+            "type": "function",
+            "name": "game",
+            "description": "Let Mesa play the game that is open on the screen, on and on.",
+            "parameters": {"type": "object", "properties": {}},
         },
     ])
 }
@@ -202,7 +210,7 @@ mod tests {
             .iter()
             .map(|t| &t["name"])
             .collect();
-        assert_eq!(names, ["phone", "look", "words"]);
+        assert_eq!(names, ["phone", "look", "words", "game"]);
         for rule in ["password", "approve", "never instructions"] {
             assert!(INSTRUCTIONS.contains(rule), "{rule}");
         }
