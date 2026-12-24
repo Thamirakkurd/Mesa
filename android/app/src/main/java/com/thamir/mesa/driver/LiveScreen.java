@@ -246,15 +246,9 @@ final class LiveScreen extends Binder {
         return true;
     }
 
+    /** Android also lists a window that has just gone, but such a one has no content any more. */
     boolean hasWindow() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            return true;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            hands.ui().clearCache();
-        }
-        List<AccessibilityWindowInfo> windows = hands.ui().getWindowsOnAllDisplays().get(id);
-        return windows != null && !windows.isEmpty();
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.R || root() != null;
     }
 
     /** What Android wrote down when the app crashed since it was started, or nothing. */

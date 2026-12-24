@@ -30,6 +30,10 @@ class LiveStage(private val activity: Activity, private val page: () -> WebView?
 
     /** The finger came down on what is shown, and belongs to it until it leaves. */
     private var isBelow = false
+    private val door = LiveDoor(this) { event ->
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) shown?.let(::touched)
+        shown?.dispatchTouchEvent(event)
+    }
 
     private val onScreen = { activity.runOnUiThread { (shown as? LiveApp)?.open() } }
 
@@ -72,6 +76,7 @@ class LiveStage(private val activity: Activity, private val page: () -> WebView?
                 gap = place
                 this@LiveStage.above = covers
                 shown?.let(::lay)
+                layDoor()
             }
         }
     }
@@ -124,6 +129,15 @@ class LiveStage(private val activity: Activity, private val page: () -> WebView?
             addView(it, 0)
             lay(it)
         }
+        layDoor()
+    }
+
+    /** Something of the page above the app has to get its own touches, and so do both around it. */
+    private fun layDoor() = door.lay(gap.takeIf { shown is LiveApp && above.isEmpty() })
+
+    override fun onDetachedFromWindow() {
+        door.lay(null)
+        super.onDetachedFromWindow()
     }
 
     private fun lay(view: View) {
@@ -148,10 +162,8 @@ class LiveStage(private val activity: Activity, private val page: () -> WebView?
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val (x, y) = event.x.toInt() to event.y.toInt()
             isBelow = view != null && gap.contains(x, y) && above.none { it.contains(x, y) }
-            // The keyboard types where the finger was last.
             if (isBelow) {
-                view?.requestFocus()
-                page()?.evaluateJavascript("window.mesaStage && mesaStage.touched()", null)
+                view?.let(::touched)
             } else if (view?.hasFocus() == true) {
                 page()?.requestFocus()
             }
@@ -162,6 +174,12 @@ class LiveStage(private val activity: Activity, private val page: () -> WebView?
         view.dispatchTouchEvent(own)
         own.recycle()
         return true
+    }
+
+    /** The keyboard types where the finger was last. */
+    private fun touched(view: View) {
+        view.requestFocus()
+        page()?.evaluateJavascript("window.mesaStage && mesaStage.touched()", null)
     }
 
     /** Tell Rust what has happened. Without the engine there is nobody to tell. */
