@@ -7,12 +7,10 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use mesa_core::{now_ms, ProcEvent, ProcEventKind};
-use mesa_proto::{DaemonBody, HostAction, ShellSpawned, SHELL_STREAM_ID};
+use mesa_proto::{DaemonBody, ShellSpawned, SHELL_STREAM_ID};
 
 use super::Session;
-use crate::config::{
-    HOST_EVENT_REQUEST_BATTERY_EXEMPTION, HOST_EVENT_SESSIONS, SECCOMP_FALLBACK_WINDOW,
-};
+use crate::config::{HOST_EVENT_SESSIONS, SECCOMP_FALLBACK_WINDOW};
 use crate::shell::launch::prepare_launch;
 use crate::shell::reap::{reap, ExitKind, ExitRecord, ReapMode};
 use crate::shell::{LaunchOptions, ShellSession};
@@ -334,20 +332,6 @@ impl Session {
     pub(super) async fn on_kill_shell(&mut self) {
         self.stop_shell("kill").await;
         self.emit_health().await;
-    }
-
-    pub(super) fn on_host_action(&self, action: HostAction) {
-        match action {
-            HostAction::RequestBatteryExemption => {
-                if let Err(err) = self
-                    .shared
-                    .transport
-                    .host_event(HOST_EVENT_REQUEST_BATTERY_EXEMPTION, 0)
-                {
-                    log::error!("battery exemption request failed: {err}");
-                }
-            }
-        }
     }
 }
 

@@ -2,7 +2,6 @@ package com.thamir.mesa
 
 import android.Manifest
 import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -19,7 +18,6 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -56,7 +54,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var assetLoader: WebViewAssetLoader
     private lateinit var portBridge: PortBridge
     private lateinit var insets: InsetsBridge
-    private lateinit var monitor: FrameMonitor
     private lateinit var pickBackup: ActivityResultLauncher<Array<String>>
     private lateinit var pickMedia: ActivityResultLauncher<Array<String>>
     private lateinit var pickFile: ActivityResultLauncher<Array<String>>
@@ -166,13 +163,6 @@ class MainActivity : ComponentActivity() {
         setContentView(root)
 
         portBridge = PortBridge()
-        portBridge.crashHandler = { runOnUiThread { webView?.loadUrl("chrome://crash") } }
-        portBridge.hostEventHandler = { kind, _ ->
-            when (kind) {
-                MesaService.HOST_EVENT_REQUEST_BATTERY_EXEMPTION ->
-                    runOnUiThread { HostStatusProbe.requestBatteryExemption(this) }
-            }
-        }
         portBridge.hostRequestHandler = { kind, payload ->
             when (kind) {
                 "install_update" -> runOnUiThread {
@@ -263,20 +253,6 @@ class MainActivity : ComponentActivity() {
                         "Screen share permission was declined",
                     )
                 }
-                // Full Device Self-Test frame pacing: reset/snapshot the
-                // Choreographer counters on the UI thread (they are
-                // main-thread confined); counts relay to Rust as strings.
-                "selftest_frames_reset" -> runOnUiThread { monitor.resetCounters() }
-                "selftest_frames" -> runOnUiThread {
-                    MesaNative.nativeDeviceSelfTestResult(
-                        "frames",
-                        true,
-                        monitor.snapshotDetail(
-                            (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
-                                .defaultDisplay
-                        ),
-                    )
-                }
                 // Voice-to-prompt: the SpeechRecognizer shim runs on the
                 // main thread; Rust supplies only the language or the
                 // app-private WAV path, and callbacks relay as strings.
@@ -313,9 +289,6 @@ class MainActivity : ComponentActivity() {
             .build()
         insets = InsetsBridge(root) { webView }
         applyHighRefreshRate()
-        monitor = FrameMonitor()
-        monitor.start((getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay)
-        monitor.attach(window)
         buildWebView()
     }
 
@@ -961,13 +934,6 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ensureDaemonAndBridge()
-        // Resume frame sampling on foreground (`onStop` pauses it so no
-        // vsync callbacks or log lines burn battery while backgrounded).
-        if (::monitor.isInitialized) {
-            monitor.start(
-                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
-            )
-        }
         reportHost(true)
     }
 
@@ -1004,7 +970,7 @@ class MainActivity : ComponentActivity() {
      * Ask the panel for its highest refresh rate at the current physical
      * resolution (API 30+ thin OS shim). MagicOS LTPO otherwise caps Mesa
      * — and its WebView — at 60 Hz even though the panel supports
-     * 120 Hz, which the self-test's `display_hz` telemetry reflects.
+     * 120 Hz.
      * Only the mode matching `physicalWidth` x `physicalHeight` is
      * considered, so resolution/DPI is never downgraded. The chosen mode
      * is logged so on-device reports show whether the hint landed.
@@ -1036,12 +1002,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        // Pause frame sampling while backgrounded: the callback would
-        // otherwise tick (and log) for hours with the app in the
-        // background. `onStart` above re-arms it on the next foreground.
-        if (::monitor.isInitialized) {
-            monitor.pause()
-        }
         // Never keep the microphone open while backgrounded.
         SpeechShim.releaseMicrophone()
         speechEvent("left", "")
@@ -1061,7 +1021,6 @@ class MainActivity : ComponentActivity() {
         MesaService.onKeysLoadedListener = null
         MesaService.sink = null
         portBridge.quit()
-        monitor.stop()
         webView?.destroy()
         webView = null
         // Never tear the service (and its in-flight generations) down from

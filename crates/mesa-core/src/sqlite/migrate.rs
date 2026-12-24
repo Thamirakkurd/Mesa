@@ -1,7 +1,6 @@
 //! Versioned schema migrations for the synchronous SQLite store.
 //!
-//! V1 is byte-for-byte the original Spike schema, so an existing `runs`,
-//! `events` or `proc_events` table is never rewritten. V2 adds the Phase 1
+//! V1 is byte-for-byte the original schema. V2 adds the Phase 1
 //! conversation tables, V7 caches CLI model discovery, V8 seeds the unified
 //! MCP server registry, V9 adds the `SKILL.md` skills metadata table, V10
 //! adds per-turn Git checkpoints, V11 adds parallel sectioned runs, V12
@@ -13,7 +12,8 @@
 //! V19 adds `ON DELETE CASCADE` to the sectioned/table run tables and the
 //! Draft UI state table, and V20 rebuilds `ui_draft_revisions` with a
 //! cascading foreign key to `ui_drafts`. V23 keeps the files that were sent
-//! with a message, and V24 removes the two tables of the old Draft UI.
+//! with a message, V24 removes the two tables of the old Draft UI, and V25 the
+//! two of the first stress tests.
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -22,14 +22,14 @@ use crate::error::StoreError;
 use super::schema::{
     MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V14,
     MIGRATION_V15, MIGRATION_V16, MIGRATION_V17, MIGRATION_V18, MIGRATION_V19, MIGRATION_V2,
-    MIGRATION_V20, MIGRATION_V21, MIGRATION_V22, MIGRATION_V23, MIGRATION_V24, MIGRATION_V3,
-    MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9,
-    UPSERT_META,
+    MIGRATION_V20, MIGRATION_V21, MIGRATION_V22, MIGRATION_V23, MIGRATION_V24, MIGRATION_V25,
+    MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8,
+    MIGRATION_V9, UPSERT_META,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// `app_meta` key recording whether the V17 FTS5 index was created.
 const FTS_AVAILABLE_KEY: &str = "fts_available";
@@ -74,6 +74,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (22_i64, MIGRATION_V22),
         (23_i64, MIGRATION_V23),
         (24_i64, MIGRATION_V24),
+        (25_i64, MIGRATION_V25),
     ] {
         if user_version(conn)? < version {
             // V12 rebuilds `sessions`, which `messages` references: disabling

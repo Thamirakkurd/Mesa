@@ -9,16 +9,16 @@ use std::collections::{HashMap, HashSet};
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
-    DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep, DraftCode, FastUbuntu,
-    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
-    HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
-    MessagePage, MessageStatus, MessageUsage, NoDraft, Notice, OwnTasks, PermissionDecision,
-    PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
-    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
-    SkillSummary, StorageReport, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary,
-    TableSeatDelta, TableSeatRef, TableStart, TableSynthesis, TestApp, ThinkingLevel, ThinkingStep,
-    ToolCallDelta, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
+    DraftCode, FastUbuntu, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult,
+    GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig,
+    McpTestResult, MessagePage, MessageStatus, MessageUsage, NoDraft, Notice, OwnTasks,
+    PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit,
+    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport,
+    RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary,
+    ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
+    TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart, TableSynthesis,
+    TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary, TurnDiff,
+    UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -303,13 +303,6 @@ pub struct AppModel {
     pub pilot_selftest: Option<PilotSelfTestReport>,
     /// Whether a background pilot self-test is currently running.
     pub pilot_selftest_running: bool,
-    /// Live Full Device Self-Test step rows (Diagnostics timeline), in
-    /// first-report order; upserted by step name as verdicts land.
-    pub device_selftest_steps: Vec<DeviceSelfTestStep>,
-    /// Whether a Full Device Self-Test is currently running.
-    pub device_selftest_running: bool,
-    /// Markdown of the last completed Full Device Self-Test (Copy report).
-    pub device_selftest_markdown: Option<String>,
     /// True for the `com.thamir.mesa.dev` debug flavor.
     pub is_dev_flavor: bool,
     /// Non-secret MCP registry rows; secret entries keep only their slot.

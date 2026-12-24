@@ -920,40 +920,19 @@
 }
 
 /* Checks and measurements. */
-.pilot-selftest-step,
-.device-selftest-step {
+.pilot-selftest-step {
   margin-top: 8px;
   padding: 10px 14px;
   border-radius: 18px;
   background: var(--s2);
 }
 
-:is(.pilot-selftest-detail, .device-selftest-detail) {
+.pilot-selftest-detail {
   padding: 6px 0 0;
   color: var(--soft);
   font: 400 13px/1.5 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.pill,
-.spike2-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  padding: 14px 18px;
-  border-radius: 20px;
-  background: var(--s2);
-  font: 400 13px/1.6 var(--mono);
-}
-
-.spike2-strip .warn {
-  color: var(--bad);
-}
-
-.stress-scroller {
-  max-height: 50vh;
-  overflow: auto;
 }
 
 .pill-row + .menu-note,

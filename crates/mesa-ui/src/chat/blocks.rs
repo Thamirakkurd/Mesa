@@ -244,19 +244,10 @@ pub struct TailView {
 pub struct StreamingDoc {
     pub completed: Vec<Block>,
     tail: String,
-    cap: Option<usize>,
     next_id: u64,
 }
 
 impl StreamingDoc {
-    /// Keep at most `n` completed blocks, dropping the oldest ones.
-    pub fn capped(n: usize) -> Self {
-        Self {
-            cap: Some(n),
-            ..Self::default()
-        }
-    }
-
     /// Append streamed text and peel off every block that is now complete.
     pub fn push(&mut self, text: &str) {
         if text.is_empty() {
@@ -274,7 +265,6 @@ impl StreamingDoc {
                 id,
                 html: render_markdown(&done),
             });
-            self.trim();
         }
     }
 
@@ -305,15 +295,6 @@ impl StreamingDoc {
             id,
             html: render_markdown(&tail),
         });
-        self.trim();
-    }
-
-    fn trim(&mut self) {
-        if let Some(cap) = self.cap {
-            while self.completed.len() > cap {
-                self.completed.remove(0);
-            }
-        }
     }
 }
 
@@ -563,25 +544,5 @@ mod tests {
         assert!(doc.tail_view().prose_html.is_empty());
         doc.finish();
         assert_eq!(doc.completed.len(), 1);
-    }
-
-    #[test]
-    fn cap_drops_oldest_blocks_only() {
-        let mut capped = StreamingDoc::capped(2);
-        let mut unbounded = StreamingDoc::default();
-        for part in ["a\n\n", "b\n\n", "c\n\n"] {
-            capped.push(part);
-            unbounded.push(part);
-        }
-        assert_eq!(unbounded.completed.len(), 3);
-        assert_eq!(capped.completed.len(), 2);
-        assert!(capped.completed[0].html.contains('b'));
-        assert!(capped.completed[1].html.contains('c'));
-        // Ids stay stable across trimming: the dropped block's id (0) is
-        // gone and the survivors keep theirs, strictly increasing.
-        let ids: Vec<u64> = capped.completed.iter().map(|block| block.id).collect();
-        assert_eq!(ids, vec![1, 2]);
-        let all_ids: Vec<u64> = unbounded.completed.iter().map(|block| block.id).collect();
-        assert_eq!(all_ids, vec![0, 1, 2]);
     }
 }

@@ -11,7 +11,7 @@ use crate::bridge;
 use crate::format::relative_time;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::parts::{Group, Row, RowEnd, SwitchRow};
+use crate::ui::kit::parts::{Group, Row, RowEnd};
 use crate::ui::kit::pattern::Pattern;
 use crate::ui::kit::stack::use_page_stack;
 use crate::ui::kit::{ListRow, Press};
@@ -42,7 +42,7 @@ pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                     MenuRoute::Projects => rsx! { ProjectList { app, overlay } },
                     MenuRoute::Tools => rsx! { ToolsGroup { app, overlay } },
                     MenuRoute::OwnTasks => rsx! { OwnTasksPage { app } },
-                    MenuRoute::Settings => rsx! { SettingsList { overlay } },
+                    MenuRoute::Settings => rsx! { SettingsList {} },
                     MenuRoute::Page(page) => rsx! { SettingsPageBody { app, page } },
                     MenuRoute::Provider(id) => rsx! {
                         div { class: "page settings-sheet",
@@ -569,13 +569,9 @@ fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     }
 }
 
-/// localStorage key for the developer switch at the end of Settings.
-const DEV_PREF: &str = "mesa.developer";
-
-/// Settings list: one row per page, then the developer switch; Diagnostics
-/// shows only while that switch is on.
+/// Settings list: one row per page.
 #[component]
-fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
+fn SettingsList() -> Element {
     let nav = use_context::<Nav>();
     let mut query = use_signal(String::new);
     let needle = query.read().trim().to_lowercase();
@@ -588,8 +584,6 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
         )
         .filter(|page| page.matches(&needle))
         .collect();
-    let show_dev = "developer diagnostics device tests".contains(&needle);
-    let mut developer = use_signal(|| bridge::pref(DEV_PREF).as_deref() == Some("1"));
     rsx! {
         div { class: "page menu-index",
             input {
@@ -600,7 +594,7 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                 value: "{query}",
                 oninput: move |event| query.set(event.value()),
             }
-            if pages.is_empty() && !show_dev {
+            if pages.is_empty() {
                 p { class: "empty-note", role: "status", "No matching settings." }
             }
             Group { class: "settings-index".to_owned(),
@@ -612,29 +606,6 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                         sub: page.hint().to_owned(),
                         end: RowEnd::Chevron,
                         on_tap: move |_| nav.push(MenuRoute::Page(page)),
-                    }
-                }
-            }
-            if show_dev {
-                div { class: "section-label", "Developer" }
-                Group {
-                    SwitchRow {
-                        label: "Show diagnostics".to_owned(),
-                        sub: "Device tests and performance".to_owned(),
-                        on: developer(),
-                        on_toggle: move |_| {
-                            let value = !developer();
-                            developer.set(value);
-                            bridge::set_pref(DEV_PREF, if value { "1" } else { "0" });
-                        },
-                    }
-                    if developer() {
-                        Row {
-                    icon: IconName::Chart,
-                    label: "Diagnostics".to_owned(),
-                            end: RowEnd::Chevron,
-                            on_tap: move |_| overlay.set(Overlay::Diagnostics),
-                        }
                     }
                 }
             }

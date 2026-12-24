@@ -1,4 +1,4 @@
-//! Single actor task that owns chat and PTY state for one daemon.
+//! Single actor task that owns the state of one daemon.
 
 mod app_ops;
 mod assistant_handlers;
@@ -17,7 +17,6 @@ mod dictation;
 mod draft_ops;
 mod fast_ubuntu;
 mod files_ops;
-mod frame_stats;
 mod gen_ops;
 mod git_ops;
 mod handlers;
@@ -41,7 +40,6 @@ mod pilot_ops;
 mod project_ops;
 mod queue_ops;
 mod resource_ops;
-mod selftest;
 mod share_ops;
 mod shell_ops;
 mod skill_ops;
@@ -68,10 +66,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::assistant::voice::MicSound;
 use crate::attachments::StagedAttachment;
-use crate::chat::ChatFlood;
 use crate::config::{
-    CHAT_TICK, CI_POLL_INTERVAL, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL, SHELL_READ_CHUNK,
-    STATS_TICK,
+    CHAT_TICK, CHORES_TICK, CI_POLL_INTERVAL, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL,
+    SHELL_READ_CHUNK,
 };
 use crate::conv_writer::ConvCmd;
 use crate::generation::{GenEvent, WorkspaceContext};
@@ -80,7 +77,6 @@ use crate::procmon::{clk_tck, online_cpus, CpuMeter, ProcScanner, TreeSummary};
 use crate::pty::PtyState;
 use crate::shared::Shared;
 use crate::shell::{default_reap_mode, ReapMode, ShellSession};
-use crate::stats::RateMeter;
 use crate::transport::Transport;
 use crate::update::ReleaseInfo;
 use crate::writer::WriterCmd;
@@ -166,7 +162,6 @@ pub struct Session {
     shared: Arc<Shared>,
     writer_tx: StdSender<WriterCmd>,
     outbound_tx: mpsc::Sender<Vec<u8>>,
-    chat: Option<ChatFlood>,
     /// The project, looked at while the user is still writing.
     looked: Option<Looked>,
     /// In-flight assistant turns keyed by message id.
@@ -266,10 +261,6 @@ pub struct Session {
     assistant_backend_label: String,
     assistant_provider_label: String,
     assistant_model_label: String,
-    /// Full Device Self-Test run state (see `selftest`): the
-    /// single-flight flag, live step rows behind the Diagnostics timeline
-    /// and the device-info lines folded into the final Markdown report.
-    device_selftest: selftest::DeviceSelfTestState,
     /// Show the per-turn token/cost footer (Settings → Usage & Quota),
     /// persisted under the `usage_footer` meta key, default on.
     usage_footer: bool,
@@ -301,11 +292,7 @@ pub struct Session {
     local_speed_note: String,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
-    last_run_id: u64,
     pty: PtyState,
-    rate: RateMeter,
-    chat_at: Instant,
-    stats_at: Instant,
     shell: Option<ShellSession>,
     /// Monotonically increasing id assigned to every spawned shell session.
     shell_generation: u64,
@@ -696,11 +683,6 @@ pub(crate) enum AuxEvent {
     },
     /// Finished zero-token background pilot self-test report.
     PilotSelfTest(mesa_proto::PilotSelfTestReport),
-    /// One live Full Device Self-Test step (running, then its verdict).
-    DeviceSelfTestStep(mesa_proto::DeviceSelfTestStep),
-    /// The Full Device Self-Test task finished (or was lost): format and
-    /// publish the Markdown report, then release the single-flight slot.
-    DeviceSelfTestComplete,
     /// Background local-port discovery finished (Preview port picker).
     LocalPorts(Vec<u16>),
     /// The drawing with this number shows something new.
@@ -948,7 +930,6 @@ impl Session {
             shared,
             writer_tx,
             outbound_tx,
-            chat: None,
             looked: None,
             gens: HashMap::new(),
             next_gen_id: 0,
@@ -1003,7 +984,6 @@ impl Session {
             assistant_backend_label: String::new(),
             assistant_provider_label: String::new(),
             assistant_model_label: String::new(),
-            device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
             fast_ubuntu: FastUbuntu::default(),
             pricing_overrides: String::new(),
@@ -1018,11 +998,7 @@ impl Session {
             local_prepare: None,
             local_speed_note: String::new(),
             http: None,
-            last_run_id: 0,
             pty: PtyState::new(0),
-            rate: RateMeter::new(),
-            chat_at: now,
-            stats_at: now,
             shell: None,
             shell_generation: 0,
             restarting_shell: false,
@@ -1057,14 +1033,14 @@ impl Session {
     ) {
         let mut chat_tick = interval_at(Instant::now() + CHAT_TICK, CHAT_TICK);
         let mut pty_tick = interval_at(Instant::now() + PTY_TICK, PTY_TICK);
-        let mut stats_tick = interval_at(Instant::now() + STATS_TICK, STATS_TICK);
+        let mut chores_tick = interval_at(Instant::now() + CHORES_TICK, CHORES_TICK);
         let mut proc_tick = interval_at(Instant::now() + PROC_SCAN_INTERVAL, PROC_SCAN_INTERVAL);
         let mut reap_tick = interval_at(Instant::now() + REAP_INTERVAL, REAP_INTERVAL);
         let mut ci_tick = interval_at(Instant::now() + CI_POLL_INTERVAL, CI_POLL_INTERVAL);
         for tick in [
             &mut chat_tick,
             &mut pty_tick,
-            &mut stats_tick,
+            &mut chores_tick,
             &mut proc_tick,
             &mut reap_tick,
             &mut ci_tick,
@@ -1161,7 +1137,6 @@ impl Session {
                         self.section.reset();
                         self.table.reset();
                         self.pilot.reset();
-                        self.device_selftest.reset();
                         self.draft = None;
                         self.test_app = build_ops::TestAppState::default();
                         self.stop_shell("daemon shutdown").await;
@@ -1210,17 +1185,9 @@ impl Session {
                         }
                     }
                 },
-                _ = chat_tick.tick() => {
-                    self.on_chat_tick().await;
-                    self.flush_generations().await;
-                    self.on_assistant_tick().await;
-                }
-                _ = pty_tick.tick() => self.on_pty_tick().await,
-                _ = stats_tick.tick() => {
-                    let elapsed = self.stats_at.elapsed().as_secs_f64();
-                    self.stats_at = Instant::now();
-                    self.on_stats_tick(elapsed).await;
-                }
+                _ = chat_tick.tick() => self.on_chat_tick().await,
+                _ = pty_tick.tick(), if self.pty.can_drain() => self.drain_pty().await,
+                _ = chores_tick.tick() => self.on_chores_tick().await,
                 _ = proc_tick.tick() => {
                     self.on_proc_tick().await;
                     self.on_own_tasks_tick().await;

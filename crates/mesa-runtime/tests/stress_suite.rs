@@ -448,71 +448,18 @@ fn init_git_repo(dir: &Path) {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn chat_flood_10k_tokens_zero_dropped() {
-    let mut harness = Harness::start("flood.sqlite3");
-    let epoch = harness.attach();
-    harness.send(ClientBody::StartChatFlood {
-        tokens_per_sec: 50_000,
-        max_tokens: 10_000,
-    });
-    let _ = epoch;
-    assert!(
-        wait_for(
-            || {
-                harness
-                    .bodies()
-                    .iter()
-                    .map(|body| match body {
-                        DaemonBody::ChatDeltaBatch(batch) => u64::from(batch.token_count),
-                        _ => 0,
-                    })
-                    .sum::<u64>()
-                    >= 10_000
-            },
-            WAIT,
-        ),
-        "10k flood tokens arrive"
-    );
-    let mut intervals: Vec<(u64, u64)> = harness
-        .bodies()
-        .iter()
-        .filter_map(|body| match body {
-            DaemonBody::ChatDeltaBatch(batch) => Some((
-                batch.first_token,
-                batch.first_token + u64::from(batch.token_count),
-            )),
-            _ => None,
-        })
-        .collect();
-    intervals.sort_unstable();
-    let start = intervals.first().expect("batches").0;
-    let mut covered_end = start;
-    for (begin, end) in &intervals {
-        assert!(
-            *begin <= covered_end,
-            "gap before token {begin}, covered to {covered_end}"
-        );
-        covered_end = covered_end.max(*end);
-    }
-    assert_eq!(
-        covered_end,
-        start + 10_000,
-        "exactly 10,000 tokens, none dropped"
-    );
-    harness.shutdown();
-}
-
-#[test]
 fn client_frames_10k_stale_epoch_fencing() {
     let mut harness = Harness::start("epoch10k.sqlite3");
     let epoch = harness.attach();
-    // A stale-epoch flood command must never start a stream.
+    // A command of an older page must never do anything.
     let stale = ClientFrame {
         client_epoch: 0,
         seq: 9001,
-        body: ClientBody::StartChatFlood {
-            tokens_per_sec: 1000,
-            max_tokens: 1000,
+        body: ClientBody::CreateSession {
+            title: "From before".to_owned(),
+            provider_id: String::new(),
+            model_id: String::new(),
+            thinking_level: ThinkingLevel::Off,
         },
     };
     let _ = harness
@@ -520,10 +467,10 @@ fn client_frames_10k_stale_epoch_fencing() {
         .on_message(encode_client_frame(&stale).expect("encode"));
     thread::sleep(Duration::from_millis(250));
     assert!(
-        !harness
-            .bodies()
+        harness
+            .snapshots()
             .iter()
-            .any(|b| matches!(b, DaemonBody::ChatDeltaBatch(_))),
+            .all(|app| app.sessions.iter().all(|chat| chat.title != "From before")),
         "stale epoch frame dropped"
     );
     // Flood 10,000 alternating stale/current frames. `on_message` is a
@@ -560,8 +507,7 @@ fn client_frames_10k_stale_epoch_fencing() {
         "epoch untouched by stale frames"
     );
     let snapshots_before = harness.snapshots().len();
-    // RequestSnapshot emits StateSnapshot (CLI runs), not an AppSnapshot;
-    // a fresh attach is what publishes authoritative app state.
+    // A fresh attach is what publishes authoritative app state.
     harness.attach();
     assert!(
         wait_for(|| harness.snapshots().len() > snapshots_before, WAIT),
@@ -810,8 +756,7 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
         restored_after, restored_before,
         "corrupt archive never restores"
     );
-    // RequestSnapshot emits StateSnapshot (CLI runs), not an AppSnapshot;
-    // a fresh attach is what publishes authoritative app state.
+    // A fresh attach is what publishes authoritative app state.
     harness.attach();
     let live = harness
         .wait_snapshot_where(|s| s.sessions.iter().any(|row| row.id == "s-backup"))
@@ -1958,8 +1903,7 @@ fn a_queue_goes_on_in_its_order_without_what_was_taken_back() {
         wait_for(|| latest_queue_items(&harness).is_empty(), WAIT),
         "queue empty at end"
     );
-    // RequestSnapshot emits StateSnapshot (CLI runs), not an AppSnapshot;
-    // a fresh attach is what publishes authoritative app state.
+    // A fresh attach is what publishes authoritative app state.
     harness.attach();
     let snapshot = harness
         .wait_snapshot_where(|s| s.messages.iter().any(|m| m.content == "q5"))
@@ -2704,8 +2648,7 @@ fn worktree_merge_conflict_and_ai_resolver_prompt() {
         section_id: "missing-section".to_owned(),
         strategy: "ai".to_owned(),
     });
-    // RequestSnapshot emits StateSnapshot (CLI runs), not an AppSnapshot;
-    // a fresh attach is what publishes authoritative app state.
+    // A fresh attach is what publishes authoritative app state.
     harness.attach();
     assert!(
         harness.wait_snapshot_where(|_| true).is_some(),

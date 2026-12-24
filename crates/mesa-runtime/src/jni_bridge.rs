@@ -34,7 +34,6 @@ struct JniTransport {
     vm: JavaVM,
     service: GlobalRef,
     on_frame: JMethodID,
-    on_crash: JMethodID,
     on_host_event: JMethodID,
     on_persist_key: JMethodID,
     on_host_request: JMethodID,
@@ -91,13 +90,6 @@ impl Transport for JniTransport {
                 &args,
                 "onDaemonFrame raised an exception",
             )
-        })
-    }
-
-    fn request_renderer_crash(&self) -> Result<(), TransportError> {
-        let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
-        env.with_local_frame(8, |env| -> Result<(), TransportError> {
-            self.call_void(env, self.on_crash, &[], "onRendererCrashRequested raised")
         })
     }
 
@@ -209,7 +201,6 @@ fn start_daemon(
     let service_ref = env.new_global_ref(service)?;
     let class = env.get_object_class(service)?;
     let on_frame = env.get_method_id(&class, "onDaemonFrame", "([B)V")?;
-    let on_crash = env.get_method_id(&class, "onRendererCrashRequested", "()V")?;
     let on_host_event = env.get_method_id(&class, "onHostEvent", "(II)V")?;
     let on_persist_key = env.get_method_id(
         &class,
@@ -225,7 +216,6 @@ fn start_daemon(
         vm,
         service: service_ref,
         on_frame,
-        on_crash,
         on_host_event,
         on_persist_key,
         on_host_request,

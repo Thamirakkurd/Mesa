@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use mesa_core::{
     new_id, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, McpEnvEntry,
     McpServerConfig, McpTransport, MessageFinal, MessageRole, MessageStatus, ProjectSummary,
-    ProviderConfig, SectionedSettings, SessionSummary, SkillRow, SqliteStore, Store,
-    TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary,
-    ThinkingLevel, INTERRUPTED_TEXT, SCHEMA_VERSION,
+    ProviderConfig, SectionedSettings, SessionSummary, SkillRow, SqliteStore, TableRunStatus,
+    TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel,
+    INTERRUPTED_TEXT, SCHEMA_VERSION,
 };
 use mesa_proto::PROVIDER_IDS;
 
@@ -235,7 +235,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 24);
+    assert_eq!(SCHEMA_VERSION, 25);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -270,7 +270,7 @@ fn reopening_a_file_database_is_idempotent() {
 }
 
 #[test]
-fn legacy_v0_database_upgrades_without_losing_runs() {
+fn legacy_v0_database_upgrades() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("legacy.sqlite3");
     {
@@ -280,7 +280,6 @@ fn legacy_v0_database_upgrades_without_losing_runs() {
     }
     let store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(store.load_snapshot().unwrap().runs.len(), 1);
     assert_eq!(store.list_provider_configs().unwrap().len(), 5);
 }
 

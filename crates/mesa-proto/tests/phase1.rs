@@ -573,8 +573,6 @@ fn assistant_daemon_variants_round_trip() {
 #[test]
 fn assistant_variants_are_appended_at_the_end() {
     // Existing indices must not move: the assistant variants come last.
-    let stop = client_bytes(ClientBody::StopFlood);
-    assert_eq!(stop[HEADER_LEN], 3);
     let first_assistant = client_bytes(ClientBody::StartAssistant {
         mode: AssistantMode::Guide,
         backend: AssistantBackendKind::Planner,
@@ -585,9 +583,9 @@ fn assistant_variants_are_appended_at_the_end() {
         "appended after existing variants"
     );
     let snapshot = daemon_bytes(DaemonBody::AppSnapshot(sample_snapshot()));
-    assert_eq!(snapshot[HEADER_LEN], 6);
+    assert_eq!(snapshot[HEADER_LEN], 3);
     let status = daemon_bytes(DaemonBody::AssistantStatus(AssistantStatus::default()));
-    assert!(status[HEADER_LEN] > 6);
+    assert!(status[HEADER_LEN] > 3);
 }
 
 #[test]
@@ -724,17 +722,9 @@ fn phase1_optional_fields_round_trip_as_none() {
 
 #[test]
 fn phase1_variant_indices_are_append_only() {
-    let stop = client_bytes(ClientBody::StopFlood);
-    assert_eq!(stop[0], lane::CONTROL);
-    assert_eq!(stop[HEADER_LEN], 3);
-
-    let host = client_bytes(ClientBody::HostAction(HostAction::RequestBatteryExemption));
-    assert_eq!(host[0], lane::CONTROL);
-    assert_eq!(host[HEADER_LEN], 10);
-
     let list = client_bytes(ClientBody::ListSessions);
     assert_eq!(list[0], lane::CONTROL);
-    assert_eq!(list[HEADER_LEN], 11);
+    assert_eq!(list[HEADER_LEN], 5);
 
     let spawned = daemon_bytes(DaemonBody::ShellSpawned(ShellSpawned {
         stream_id: SHELL_STREAM_ID,
@@ -742,11 +732,11 @@ fn phase1_variant_indices_are_append_only() {
         pid: 200,
     }));
     assert_eq!(spawned[0], lane::CONTROL);
-    assert_eq!(spawned[HEADER_LEN], 5);
+    assert_eq!(spawned[HEADER_LEN], 2);
 
     let snapshot = daemon_bytes(DaemonBody::AppSnapshot(sample_snapshot()));
     assert_eq!(snapshot[0], lane::CONTROL);
-    assert_eq!(snapshot[HEADER_LEN], 6);
+    assert_eq!(snapshot[HEADER_LEN], 3);
 }
 
 #[test]
@@ -1271,57 +1261,6 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
             steps: Vec::new(),
         }
     );
-    // Full Device Self-Test frames (Checkpoint 5): one command, live step
-    // frames in every status, and the final Markdown report.
-    roundtrip_client(ClientBody::RunDeviceSelfTest);
-    for status in [
-        mesa_proto::DeviceSelfTestStatus::Running,
-        mesa_proto::DeviceSelfTestStatus::Pass,
-        mesa_proto::DeviceSelfTestStatus::Fail,
-        mesa_proto::DeviceSelfTestStatus::Skip,
-    ] {
-        roundtrip_daemon(DaemonBody::DeviceSelfTestStep(
-            mesa_proto::DeviceSelfTestStep {
-                step: "keystore".to_owned(),
-                status,
-                ms: 42,
-                detail: "sentinel encrypt/read/delete ok".to_owned(),
-            },
-        ));
-    }
-    roundtrip_daemon(DaemonBody::DeviceSelfTestReport(
-        mesa_proto::DeviceSelfTestReport {
-            markdown: "# Mesa Full Device Self-Test\n\n- pass: `keystore` (42 ms)\n".to_owned(),
-        },
-    ));
-    assert_eq!(
-        mesa_proto::DeviceSelfTestStatus::default(),
-        mesa_proto::DeviceSelfTestStatus::Running
-    );
-    // Frame-pacing telemetry (appended last in both enums): JS sample
-    // report from the client, probe phase markers from the daemon.
-    roundtrip_client(ClientBody::FramePacingJsSamples(
-        mesa_proto::FramePacingJsSamples {
-            handler_us: vec![120, 340],
-            commit_us: vec![900],
-            raf_us: vec![8333, 8333],
-        },
-    ));
-    roundtrip_daemon(DaemonBody::FramePacingProbe(
-        mesa_proto::FramePacingPhase::Begin,
-    ));
-    roundtrip_daemon(DaemonBody::FramePacingProbe(
-        mesa_proto::FramePacingPhase::Report,
-    ));
-    assert_eq!(
-        mesa_proto::FramePacingJsSamples::default(),
-        mesa_proto::FramePacingJsSamples {
-            handler_us: Vec::new(),
-            commit_us: Vec::new(),
-            raf_us: Vec::new(),
-        }
-    );
-    assert_eq!(mesa_proto::DeviceSelfTestStatus::Pass.label(), "pass");
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         shizuku: connected,
         pilot_active: true,

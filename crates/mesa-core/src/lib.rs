@@ -1,11 +1,10 @@
-//! Pure synchronous domain engine for Mesa: store, event log and spike domain.
+//! Pure synchronous domain engine for Mesa: its store and its rules.
 //!
 //! This crate deliberately depends on no async runtime and no platform
 //! bindings. Every operation is synchronous and deterministic so state can be
 //! replayed after a WebView renderer crash without any scheduler involved.
 
 pub mod assistant;
-mod backend;
 mod clock;
 mod conversation;
 mod error;
@@ -14,11 +13,10 @@ mod ids;
 pub mod pilot_safety;
 mod pricing;
 mod proc_event;
-mod run;
 mod sqlite;
 mod store;
+mod text;
 
-pub use backend::{AgentBackend, AgentEvent, BackendError, EventStream, RunHandle, RunRequest};
 pub use clock::now_ms;
 pub use conversation::{
     AppData, AppearanceMode, ChatMessage, ConversationStore, ExportData, HarnessModelEntry,
@@ -36,8 +34,8 @@ pub use pricing::{
     billing_for, cost_micro, format_usd, rates_for, Billing, RateCard, DEFAULT_RATES,
 };
 pub use proc_event::{proc_kind_as_str, proc_kind_from_str, ProcEvent, ProcEventKind};
-pub use run::{can_transition, status_as_str, status_from_str, RunId, RunStatus, Transition};
 pub use sqlite::search::fts_query;
 pub use sqlite::usage::usage_rollup;
-pub use sqlite::{tail_on_char_boundary, verify_sqlite_file, SqliteStore, SCHEMA_VERSION};
-pub use store::{Store, SNAPSHOT_MAX_RUNS, SNAPSHOT_TEXT_TAIL_BYTES};
+pub use sqlite::{verify_sqlite_file, SqliteStore, SCHEMA_VERSION};
+pub use store::Store;
+pub use text::tail_on_char_boundary;

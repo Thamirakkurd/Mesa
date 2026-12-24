@@ -25,13 +25,6 @@ fn header(lane: u8) -> Vec<u8> {
     bytes
 }
 
-fn roundtrip_client(body: ClientBody) {
-    let frame = client(body);
-    let bytes = encode_client_frame(&frame).expect("client frame encodes");
-    let decoded = decode_client_frame(&bytes).expect("client frame decodes");
-    assert_eq!(decoded, frame);
-}
-
 fn roundtrip_daemon(body: DaemonBody) {
     let frame = daemon(body);
     let bytes = encode_daemon_frame(&frame).expect("daemon frame encodes");
@@ -69,18 +62,6 @@ fn lane_mismatch(err: ProtoError) -> u8 {
 }
 
 #[test]
-fn client_control_variants_round_trip() {
-    roundtrip_client(ClientBody::StartChatFlood {
-        tokens_per_sec: 1_000,
-        max_tokens: 10_000,
-    });
-    roundtrip_client(ClientBody::StartPtyFlood { stream_id: 3 });
-    roundtrip_client(ClientBody::StopFlood);
-    roundtrip_client(ClientBody::TriggerSyntheticCrash);
-    roundtrip_client(ClientBody::RequestSnapshot);
-}
-
-#[test]
 fn ack_round_trip_and_exact_layout() {
     let frame = client(ClientBody::AckCredits(AckCredits {
         stream_id: 0x1122_3344,
@@ -96,38 +77,6 @@ fn ack_round_trip_and_exact_layout() {
     assert_eq!(&bytes[21..ACK_FRAME_LEN], &0xAABB_CCDDu32.to_le_bytes());
     let decoded = decode_client_frame(&bytes).expect("ack decodes");
     assert_eq!(decoded, frame);
-}
-
-#[test]
-fn daemon_control_variants_round_trip() {
-    let snapshot = StateSnapshot {
-        runs: vec![RunSnapshot {
-            run_id: 42,
-            status: RunStatus::Interrupted,
-            text: "```rust\nfn main() {}".to_owned(),
-        }],
-    };
-    roundtrip_daemon(DaemonBody::StateSnapshot(snapshot));
-    roundtrip_daemon(DaemonBody::ChatDeltaBatch(ChatDeltaBatch {
-        run_id: 42,
-        first_token: 17,
-        token_count: 3,
-        text: "hello world".to_owned(),
-        sent_at_ms: 1_700_000_000_123,
-    }));
-    roundtrip_daemon(DaemonBody::StatsTick(StatsTick::default()));
-    roundtrip_daemon(DaemonBody::StatsTick(StatsTick {
-        chat_tokens_per_sec: 1_000,
-        pty_bytes_per_sec: 2_000_000,
-        pty_queue_depth: 12,
-        pty_in_flight: 8,
-        pty_window: 262_144,
-        pty_pause_count: 4,
-        outbound_queue_depth: 2,
-        dropped_stale: 1,
-        dropped_inbound: 3,
-        crash_requests: 1,
-    }));
 }
 
 #[test]
@@ -149,11 +98,11 @@ fn pty_chunk_round_trip_and_layout() {
 
 #[test]
 fn control_lane_is_zero() {
-    let client_frame = client(ClientBody::StopFlood);
+    let client_frame = client(ClientBody::ListSessions);
     let client_bytes = encode_client_frame(&client_frame).expect("control encodes");
     assert_eq!(client_bytes[0], lane::CONTROL);
 
-    let daemon_frame = daemon(DaemonBody::StatsTick(StatsTick::default()));
+    let daemon_frame = daemon(DaemonBody::ProcHealth(ProcHealth::default()));
     let daemon_bytes = encode_daemon_frame(&daemon_frame).expect("control encodes");
     assert_eq!(daemon_bytes[0], lane::CONTROL);
 }
@@ -322,7 +271,7 @@ fn app_patch_variants_round_trip() {
 
 #[test]
 fn peek_epoch_reads_only_the_header() {
-    let frame = client(ClientBody::RequestSnapshot);
+    let frame = client(ClientBody::ListSessions);
     let bytes = encode_client_frame(&frame).expect("encodes");
     assert_eq!(peek_epoch(&bytes), Some(0x0102_0304_0506_0708));
     assert_eq!(peek_epoch(&bytes[..HEADER_LEN - 1]), None);

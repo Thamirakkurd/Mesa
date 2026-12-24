@@ -96,14 +96,6 @@ object MesaNative {
     external fun nativeSpeechEvent(kind: String, text: String)
 
     /**
-     * Relay one Full Device Self-Test host-probe verdict (`keystore` /
-     * `frames`) to the daemon as plain strings. The detail is a
-     * non-secret verdict/counts string; key material never crosses here.
-     */
-    @JvmStatic
-    external fun nativeDeviceSelfTestResult(kind: String, ok: Boolean, detail: String)
-
-    /**
      * Stream one microphone chunk (16 kHz PCM16 mono) to the assistant. By then the speaker has
      * played [spokenMs] of the assistant's voice, which the microphone may hear too.
      * Returns false when the assistant is not running, so the shim can stop

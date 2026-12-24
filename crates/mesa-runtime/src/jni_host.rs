@@ -584,53 +584,6 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePreviewConsole(
     }
 }
 
-/// Forward one Full Device Self-Test host-probe verdict (`keystore` /
-/// `frames`); the detail is a non-secret verdict/counts string and the
-/// daemon delivers it to the waiting probe task.
-fn device_selftest_result(
-    env: &mut JNIEnv<'_>,
-    kind_in: &JString<'_>,
-    ok: jboolean,
-    detail_in: &JString<'_>,
-) -> Result<(), jni::errors::Error> {
-    let kind = match text(env, kind_in) {
-        Ok(value) => value,
-        Err(err) => {
-            clear_exc(env);
-            return Err(err);
-        }
-    };
-    let detail = match text(env, detail_in) {
-        Ok(value) => value,
-        Err(err) => {
-            clear_exc(env);
-            return Err(err);
-        }
-    };
-    if let Some(daemon) = global::current() {
-        daemon.device_selftest_result(&kind, ok == JNI_TRUE, &detail);
-    }
-    Ok(())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeDeviceSelfTestResult(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    kind: JString<'_>,
-    ok: jboolean,
-    detail: JString<'_>,
-) {
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        device_selftest_result(&mut env, &kind, ok, &detail)
-    }));
-    match result {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => log::error!("nativeDeviceSelfTestResult failed: {err}"),
-        Err(_) => log::error!("nativeDeviceSelfTestResult panicked"),
-    }
-}
-
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeStopSessions(
     _env: JNIEnv<'_>,

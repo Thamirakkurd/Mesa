@@ -1,16 +1,16 @@
 //! Thin wasm-bindgen shims over the plain JS transport bridge.
 //!
-//! The bridge owns the `MessagePort`, the terminal and the rAF metrics loop;
-//! this module only exchanges binary frames and reads counters.
+//! The bridge owns the `MessagePort` and the terminal; this module only exchanges binary
+//! frames.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use js_sys::{Promise, Uint32Array, Uint8Array};
+use js_sys::{Promise, Uint8Array};
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, AppearanceMode, ClientBody, ClientFrame, DaemonBody,
-    DaemonFrame, FramePacingJsSamples, MadePiece, SHELL_STREAM_ID,
+    DaemonFrame, MadePiece, SHELL_STREAM_ID,
 };
 use wasm_bindgen::prelude::*;
 
@@ -102,14 +102,6 @@ extern "C" {
     fn js_set_appearance(mode: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = setMotion)]
     fn js_set_motion(mode: &str);
-    #[wasm_bindgen(js_namespace = mesaBridge)]
-    fn fps() -> f64;
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = msgPerSec)]
-    fn msg_per_sec() -> f64;
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = ptyBytesPerSec)]
-    fn pty_bytes_per_sec() -> f64;
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = droppedStale)]
-    fn dropped_stale() -> f64;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = onTermInput)]
     fn on_term_input(callback: &Closure<dyn FnMut(Uint8Array)>);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = onTermResize)]
@@ -120,16 +112,6 @@ extern "C" {
     fn term_rows() -> f64;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = nextFrame)]
     fn js_next_frame() -> Promise;
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = commitBegin)]
-    fn js_commit_begin();
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = commitEnd)]
-    fn js_commit_end();
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = perfBegin)]
-    fn js_perf_begin();
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = perfTake)]
-    fn perf_take(kind: &str) -> Uint32Array;
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = perfEnd)]
-    fn js_perf_end();
 }
 
 thread_local! {
@@ -225,14 +207,6 @@ pub fn term_size() -> (u16, u16) {
     (term_cols() as u16, term_rows() as u16)
 }
 
-/// Send one command line (with a trailing newline) into the shell PTY.
-pub fn send_shell_line(line: &str) {
-    send_body(ClientBody::PtyInput {
-        stream_id: SHELL_STREAM_ID,
-        data: format!("{line}\n").into_bytes(),
-    });
-}
-
 /// Attach the lazily-created xterm instance to its DOM host.
 pub fn attach_terminal(id: &str) {
     js_attach_terminal(id);
@@ -243,7 +217,7 @@ pub fn fit_terminal() {
     js_fit_terminal();
 }
 
-/// localStorage key holding the last selected stress view.
+/// localStorage key holding the last selected tab.
 const VIEW_PREF_KEY: &str = "mesa.view";
 
 /// Restore the selected tab after a renderer crash reloads the page.
@@ -453,54 +427,7 @@ pub fn set_motion(reduced: bool) {
     js_set_motion(if reduced { "reduced" } else { "full" });
 }
 
-/// Counters sampled from the JS rAF loop.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WebMetrics {
-    pub fps: f64,
-    pub msg_per_sec: f64,
-    pub pty_bytes_per_sec: f64,
-    pub dropped_stale: u64,
-    pub epoch: u64,
-}
-
 /// Resolve on the next animation frame (250 ms fallback when hidden).
 pub async fn next_frame() {
     let _ = wasm_bindgen_futures::JsFuture::from(js_next_frame()).await;
-}
-
-/// Mark the start of one rAF-batched Rust commit (perf capture).
-pub fn commit_begin() {
-    js_commit_begin();
-}
-
-/// Mark the end of one rAF-batched Rust commit (perf capture).
-pub fn commit_end() {
-    js_commit_end();
-}
-
-/// Arm the JS perf capture (self-test frame flood window).
-pub fn perf_begin() {
-    js_perf_begin();
-}
-
-/// Drain the JS perf capture and disarm it.
-pub fn perf_report() -> FramePacingJsSamples {
-    let samples = FramePacingJsSamples {
-        handler_us: perf_take("handler").to_vec(),
-        commit_us: perf_take("commit").to_vec(),
-        raf_us: perf_take("raf").to_vec(),
-    };
-    js_perf_end();
-    samples
-}
-
-/// Read one consistent snapshot of the JS-side counters.
-pub fn web_metrics() -> WebMetrics {
-    WebMetrics {
-        fps: fps(),
-        msg_per_sec: msg_per_sec(),
-        pty_bytes_per_sec: pty_bytes_per_sec(),
-        dropped_stale: dropped_stale() as u64,
-        epoch: epoch() as u64,
-    }
 }

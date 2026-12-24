@@ -4,17 +4,15 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use js_sys::{Date, Reflect};
+use js_sys::Reflect;
 use mesa_proto::{
-    AppPatch, ClientBody, DaemonBody, DaemonFrame, FramePacingPhase, MessageStatus, ProcHealth,
-    StreamDelta, TestStage,
+    AppPatch, ClientBody, DaemonBody, DaemonFrame, MessageStatus, ProcHealth, StreamDelta,
+    TestStage,
 };
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use crate::bridge::{self, Inbox};
-use crate::chat::ChatModel;
 use crate::model::{table_status_settled, ActiveStreamState, AppModel, LargePicture};
-use crate::state::Telemetry as TelemetryState;
 use crate::ui::chat::chat_pane::ChatPane;
 use crate::ui::chat::composer::{autosize_composer, Composer};
 use crate::ui::chat::live_view::{install_live_handler, LiveView};
@@ -25,7 +23,6 @@ use crate::ui::chat::steps_sheet::StepsSheet;
 use crate::ui::draft::{install_draft_handler, on_draft, DraftUi};
 use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::kit::NoticeToast;
-use crate::ui::menu::diagnostics::DiagnosticsSheet;
 use crate::ui::menu::menu_home::MenuTab;
 use crate::ui::sheets::assistant_sheet::AssistantSheet;
 use crate::ui::sheets::backup_sheet::BackupSheet;
@@ -55,8 +52,6 @@ const LEAVE_MS: u32 = 900;
 /// Signal bundle carried through the coalescing loop into `apply_frame`.
 #[derive(Clone, Copy)]
 struct Stores {
-    chat: Signal<ChatModel>,
-    stats: Signal<TelemetryState>,
     health: Signal<Option<ProcHealth>>,
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
@@ -72,8 +67,6 @@ pub fn App() -> Element {
         bridge::install_terminal_callbacks();
         inbox
     });
-    let chat = use_signal(ChatModel::default);
-    let stats = use_signal(TelemetryState::default);
     let health = use_signal(|| None::<ProcHealth>);
     let app = use_signal(AppModel::from_prefs);
     let stream = use_signal(ActiveStreamState::default);
@@ -113,8 +106,6 @@ pub fn App() -> Element {
     // One commit per animation frame (250 ms fallback when hidden).
     use_future(move || {
         let stores = Stores {
-            chat,
-            stats,
             health,
             app,
             stream,
@@ -210,7 +201,7 @@ pub fn App() -> Element {
                 DraftUi { app, stream, overlay }
             }
             Layers { app, overlay }
-            {sheet_for(overlay(), app, stream, overlay, chat, stats, health, nav)}
+            {sheet_for(overlay(), app, stream, overlay, nav.view)}
             SelectTextHost { app }
             PermissionModal { app }
         }
@@ -247,23 +238,15 @@ fn Dock(
 }
 
 /// The sheet for the current overlay.
-#[allow(clippy::too_many_arguments)]
 fn sheet_for(
     current: Overlay,
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
-    chat: Signal<ChatModel>,
-    stats: Signal<TelemetryState>,
-    health: Signal<Option<ProcHealth>>,
-    nav: Nav,
+    view: Signal<View>,
 ) -> Element {
-    let view = nav.view;
     match current {
         Overlay::ModelPicker => rsx! { ModelPicker { overlay, app } },
-        Overlay::Diagnostics => rsx! {
-            DiagnosticsSheet { overlay, view, chat, stats, health, app }
-        },
         Overlay::Git => rsx! { GitSheet { app, overlay } },
         Overlay::Commit => rsx! { CommitSheet { app, overlay } },
         Overlay::Release => rsx! { ReleaseSheet { app, overlay } },
@@ -450,29 +433,11 @@ fn files_back(mut app: Signal<AppModel>, mut armed: Signal<Option<String>>) -> b
 /// Drain loop: one reactive commit per animation frame, however many
 /// daemon frames arrived since the last vsync.
 async fn run_coalescing_loop(inbox: Inbox, mut stores: Stores) {
-    let mut last_stats_ms = 0.0f64;
     loop {
         bridge::next_frame().await;
         let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
-        if !batch.is_empty() {
-            bridge::commit_begin();
-            for frame in batch {
-                apply_frame(frame, &mut stores);
-            }
-            bridge::commit_end();
-        }
-        // The bridge-metrics sample only feeds the Diagnostics sheet;
-        // refresh it at most every 250 ms while that sheet is open, and
-        // not at all while it is closed. `peek()` keeps this loop
-        // unsubscribed from both signals.
-        if *stores.overlay.peek() == Overlay::Diagnostics {
-            let now = Date::now();
-            if now - last_stats_ms >= 250.0 {
-                last_stats_ms = now;
-                let latency = stores.chat.peek().latency_ms();
-                let mut stats = stores.stats.write();
-                stats.refresh_js(bridge::web_metrics(), latency);
-            }
+        for frame in batch {
+            apply_frame(frame, &mut stores);
         }
     }
 }
@@ -512,9 +477,6 @@ fn apply_stream_delta(delta: StreamDelta, stores: &mut Stores) {
 
 fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
     match frame.body {
-        DaemonBody::StateSnapshot(snapshot) => stores.chat.write().apply_snapshot(snapshot),
-        DaemonBody::ChatDeltaBatch(batch) => stores.chat.write().apply_batch(batch),
-        DaemonBody::StatsTick(tick) => stores.stats.write().apply_stats(tick),
         // Lane 1 is written straight into xterm.js by the JS bridge.
         DaemonBody::PtyChunk(_) => {}
         DaemonBody::ProcHealth(h) => stores.health.set(Some(h)),
@@ -557,12 +519,6 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),
         DaemonBody::PilotStatus(status) => stores.app.write().apply_pilot_status(status),
         DaemonBody::PilotSelfTest(report) => stores.app.write().apply_pilot_selftest(report),
-        DaemonBody::DeviceSelfTestStep(step) => {
-            stores.app.write().apply_device_selftest_step(step);
-        }
-        DaemonBody::DeviceSelfTestReport(report) => {
-            stores.app.write().apply_device_selftest_report(report);
-        }
         DaemonBody::McpTestResult(result) => stores.app.write().apply_mcp_test(result),
         DaemonBody::SkillDetail(detail) => stores.app.write().apply_skill_detail(detail),
         DaemonBody::DevToolsUpdated(tools) => stores.app.write().apply_dev_tools(tools),
@@ -741,7 +697,6 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
             bridge::copy_text(&markdown);
             stores.app.write().last_export_markdown = Some(markdown);
         }
-        DaemonBody::FramePacingProbe(phase) => on_frame_pacing_probe(phase),
         DaemonBody::Draft(view) => on_draft(&mut stores.app.write(), view),
         DaemonBody::DraftCode(code) => stores.app.write().draft_code = code,
         DaemonBody::OwnTasks(own_tasks) => stores.app.write().own_tasks = own_tasks,
@@ -750,16 +705,5 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
             stores.app.write().test_app.stage = TestStage::Building(steps);
         }
         _ => {}
-    }
-}
-
-/// Self-test frame-pacing markers: arm the JS perf capture on `Begin`,
-/// report the collected samples back to the daemon on `Report`.
-fn on_frame_pacing_probe(phase: FramePacingPhase) {
-    match phase {
-        FramePacingPhase::Begin => bridge::perf_begin(),
-        FramePacingPhase::Report => {
-            bridge::send_body(ClientBody::FramePacingJsSamples(bridge::perf_report()));
-        }
     }
 }
