@@ -50,7 +50,7 @@ mark "Android SDK"
 fetch https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip /tmp/ndk.zip && unzip -q /tmp/ndk.zip -d $T && rm /tmp/ndk.zip || fail ndk
 N=$(ls -d $T/android-ndk-r31*); cat $N/source.properties; ls $N $N/toolchains/llvm/prebuilt $N/prebuilt
 for at in $N/toolchains/llvm/prebuilt $N/prebuilt; do [ -e $at/linux-x86_64 ] || ln -s linux-arm64 $at/linux-x86_64; done
-want=$(sed -n 's/^  NDK_VERSION: "\(.*\)"/\1/p' /workspace/mesa/lab/recipe.yml)
+want=$(sed -n 's/^  NDK_VERSION: *//p' /workspace/mesa/lab/recipe.yml | tr -d '"' | tr -d "'")
 mkdir -p $SDK/ndk/$want && ln -s $N/* $SDK/ndk/$want/ && rm $SDK/ndk/$want/source.properties
 sed "s/^Pkg.Revision.*/Pkg.Revision = $want/" $N/source.properties > $SDK/ndk/$want/source.properties
 $SDK/ndk/$want/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --version | head -2
