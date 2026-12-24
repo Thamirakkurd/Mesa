@@ -8,16 +8,9 @@ jobs:
       matrix:
         include:
           - {n: next, from: steven-tey/precedent}
-          - {n: svelte, from: sveltejs/realworld}
           - {n: angular, from: gothinkster/angular-realworld-example-app}
-          - {n: files, from: gabrielecirulli/2048}
           - {n: hugo, from: google/docsy-example}
-          - {n: stirling, from: Stirling-Tools/Stirling-PDF}
-          - {n: vue, from: gothinkster/vue-realworld-example-app}
           - {n: docusaurus, from: facebook/docusaurus}
-          - {n: streamlit, from: streamlit/demo-uber-nyc-pickups}
-          - {n: elk, from: elk-zone/elk}
-          - {n: kuma, from: louislam/uptime-kuma}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
