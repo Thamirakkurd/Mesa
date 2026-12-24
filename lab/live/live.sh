@@ -2,6 +2,7 @@
 # On an Android 16 emulator: real apps live inside another app's page, and a walk through all their pages.
 set -x; mkdir -p out; L=com.thamir.mesa.live
 adb install -r live.apk; for a in apks/*.apk; do adb install -r -g "$a"; done
+adb shell settings put global hide_error_dialogs 1; adb shell settings put global anr_show_background 0
 adb shell settings put secure show_ime_with_hard_keyboard 1
 adb shell settings put system screen_off_timeout 1800000
 P=$(adb shell pm path $L | head -1 | cut -d: -f2 | tr -d '\r')
@@ -16,17 +17,15 @@ one() { # package, name
   D=$(adb logcat -d -s LIVE | grep -o "display [0-9]*" | tail -1 | cut -d' ' -f2); echo "$2 on display $D"
   adb shell dumpsys activity activities | grep -E "Display #|topResumedActivity|ResumedActivity" | head -12
 }
+tap() { adb shell input tap $1 $2; sleep ${3:-3}; }
 one org.localsend.localsend_app localsend
-adb shell dumpsys SurfaceFlinger --timestats -clear -enable
-adb shell input tap 540 2020; sleep 3; shot localsend-2
-adb shell input tap 850 1960; sleep 3; shot localsend-3
-adb shell input swipe 540 1600 540 700 600; sleep 1; shot localsend-4
-adb shell dumpsys SurfaceFlinger --timestats -dump | grep -A14 "layerName.*SurfaceView" | head -40
-adb shell input tap 180 230; sleep 2; shot localsend-5
+tap 875 1975; shot localsend-2; adb shell input swipe 540 1600 540 700 500; sleep 2; shot localsend-3
+tap 180 180; shot localsend-4; tap 180 180; tap 540 1975; shot localsend-5
 one com.junkfood.seal seal
-adb shell input tap 540 1700; sleep 3; shot seal-2
+tap 502 1795; shot seal-2; tap 500 860; shot seal-3; adb shell dumpsys input_method | grep -E "mCurTokenDisplayId|mInputShown|mCurFocusedWindowClient|mDisplayId" | head
+adb shell input keyboard text hello; sleep 2; shot seal-4; adb shell input keyevent KEYCODE_BACK; sleep 1; tap 130 1110; tap 540 2240; adb shell input text "blue"; sleep 2; shot seal-5
 one de.danoeh.antennapod antennapod
-adb shell input tap 540 2000; sleep 3; shot antennapod-2
+tap 850 1975; shot antennapod-2; tap 1000 1975; shot antennapod-3
 for t in out/*.helper.txt; do echo "== $t"; cat $t; done
 adb logcat -d | grep -E "LIVE|SecurityException|Launch on display" | tail -30
 adb shell pkill -f driver.Lab; adb shell am force-stop $L

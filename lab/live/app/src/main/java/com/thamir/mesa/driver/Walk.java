@@ -54,9 +54,9 @@ final class Walk {
             Target next = null;
             for (Target one : targets()) if (tried.add(one.label)) { next = one; break; }
             if (next == null) return;
-            taps++;
+            taps++; System.out.println("tap " + next.label + " of " + targets().size() + " on " + page.way);
             if (!next.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) continue;
-            settle();
+            settle(); SystemClock.sleep(250); settle();
             Set<String> now = parts();
             boolean away = !app.equals(shown());
             if (!away && same(now, page.parts)) continue;
@@ -65,7 +65,7 @@ final class Walk {
                 List<String> way = new ArrayList<>(page.way); way.add(next.label);
                 explore(add(now, way, next.label));
             }
-            if (!goBack(page)) return;
+            if (!goBack(page)) { System.out.println("no way back to " + page.way + ", shown " + shown() + " " + parts().size()); return; }
         }
     }
 
