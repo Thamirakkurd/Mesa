@@ -127,6 +127,7 @@ ndk_tool() {
         for one in "$own/toolchains/llvm/prebuilt" "$own/prebuilt"; do
             [ -d "$one/linux-arm64" ] && ln -sfn linux-arm64 "$one/linux-x86_64"
         done
+        old_androids "$own/toolchains/llvm/prebuilt/linux-arm64"
         touch "$own/ready"
     fi
     for version in "$@"; do
@@ -135,6 +136,20 @@ ndk_tool() {
         mkdir -p "$at" && ln -sfn "$own"/* "$at/" && rm "$at/source.properties" &&
             sed "s/^Pkg.Revision.*/Pkg.Revision = $version/" "$own/source.properties" > "$at/source.properties" ||
             fail "Google's C++ tools could not be put in their place"
+    done
+}
+
+# The new tools begin with Android 6 (23). Whoever asks for an older one gets that: the test app
+# only has to run on this phone.
+old_androids() {
+    local old tool
+    for old in 19 21 22; do
+        for tool in "$1"/bin/*-linux-android*23-clang{,++}; do
+            ln -sfn "${tool##*/}" "${tool/23-clang/$old-clang}"
+        done
+        for tool in "$1"/sysroot/usr/lib/*/23; do
+            ln -sfn 23 "${tool%/23}/$old"
+        done
     done
 }
 
