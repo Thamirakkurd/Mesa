@@ -6,6 +6,7 @@
 #   PROJECT  the folder of the project      FOLDER  that of the site below it, or empty
 #   WAY      node, vite, django, ...        FILE    the file with the app, or the script's name
 #   TELLS    the words with which the server takes the port
+#   NODE_IS  the first number of Node's version
 #   PORT     where Mesa would like it       OUT     what is kept for this project
 set -uo pipefail
 JAVA=17
@@ -14,6 +15,8 @@ source "$(dirname "$(readlink -f "$0")")/tools.sh"
 AT=$PROJECT${FOLDER:+/$FOLDER}
 export HOST=127.0.0.1 BROWSER=none COREPACK_ENABLE_DOWNLOAD_PROMPT=0 NEXT_TELEMETRY_DISABLED=1 \
     ASTRO_TELEMETRY_DISABLED=1 NUXT_TELEMETRY_DISABLED=1 NG_CLI_ANALYTICS=false DO_NOT_TRACK=1
+# Many packages ask for a newer Node than they need.
+export npm_config_engine_strict=false pnpm_config_engine_strict=false
 
 # Work that is only done again when one of these files has changed: $1 is its name.
 is_done() {
@@ -38,17 +41,20 @@ example_settings() {
 
 # ---- JavaScript ----
 
+LISTS=(package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb)
+has_list() {
+    local one
+    for one in "${LISTS[@]}"; do [ -e "$1/$one" ] && return; done
+    return 1
+}
+
 node_site() {
-    local root=$AT wanted packer=npm
-    wanted=$(cat "$AT/.nvmrc" "$AT/.node-version" "$PROJECT/.nvmrc" "$PROJECT/.node-version" 2> /dev/null | grep -om1 '[0-9]*' | head -n 1)
-    # The newest that is made for work. Older ones only where a project insists on it.
-    [ "${wanted:-24}" -ge 18 ] 2> /dev/null && [ "$wanted" -lt 24 ] || wanted=24
-    node_tool "$wanted"
+    local root=$AT packer=npm
+    node_tool "$NODE_IS"
     export PATH=$NODE/bin:$PATH
     # Several sites of a project share one list of packages, at its top.
-    while [ "$root" != "$PROJECT" ] && ! ls "$root"/{package-lock.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb} > /dev/null 2>&1; do
-        root=${root%/*}
-    done
+    while [ "$root" != "$PROJECT" ] && ! has_list "$root"; do root=${root%/*}; done
+    has_list "$root" || root=$AT
     if [ -e "$root/pnpm-lock.yaml" ]; then packer=pnpm
     elif [ -e "$root/yarn.lock" ]; then packer=yarn
     elif [ -e "$root/bun.lock" ] || [ -e "$root/bun.lockb" ]; then packer=bun
@@ -58,7 +64,7 @@ node_site() {
         bun) command -v bun > /dev/null || { say "tool Bun"; npm install -g bun > /dev/null || fail "Bun could not be installed"; } ;;
     esac
     cd "$root" || fail "The site is not there"
-    if [ ! -d node_modules ] || ! is_done packages package.json {package-lock.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb}; then
+    if ! is_done packages package.json "${LISTS[@]}" || [ ! -d node_modules ]; then
         say "step Packages"
         # The versions that the project has chosen, or the newest that fit where it has chosen none.
         case $packer in
@@ -86,7 +92,7 @@ python_site() {
     packages python3 python3-venv python3-pip python3-dev gcc libpq-dev libffi-dev
     cd "$AT" || fail "The site is not there"
     for one in requirements.txt pyproject.toml Pipfile; do [ -e "$one" ] && list+=("$one"); done
-    if [ ! -x "$own/bin/python" ] || ! is_done python "${list[@]}"; then
+    if ! is_done python "${list[@]}" || [ ! -x "$own/bin/python" ]; then
         say "step Packages"
         [ -x "$own/bin/python" ] || python3 -m venv "$own" || fail "Python could not be made ready"
         "$own/bin/pip" install -q --upgrade pip uv 2>&1
@@ -145,7 +151,7 @@ case $WAY in
     laravel)
         packages php-cli php-sqlite3 php-xml php-mbstring php-curl php-zip composer
         cd "$AT" || fail "The site is not there"
-        if [ ! -d vendor ] || ! is_done packages composer.lock composer.json; then
+        if ! is_done packages composer.lock composer.json || [ ! -d vendor ]; then
             say "step Packages"
             composer install --no-interaction 2>&1 || fail "The packages could not be installed"
             [ -n "${NOTE:-}" ] && note_done
@@ -158,7 +164,7 @@ case $WAY in
         packages ruby-full build-essential zlib1g-dev
         export GEM_HOME=$OUT/gems BUNDLE_PATH=$OUT/gems PATH=$OUT/gems/bin:$PATH
         cd "$AT" || fail "The site is not there"
-        if ! command -v bundle > /dev/null || ! is_done packages Gemfile Gemfile.lock; then
+        if ! is_done packages Gemfile Gemfile.lock || ! command -v bundle > /dev/null; then
             say "step Packages"
             { gem install bundler && bundle install; } 2>&1 || fail "The packages could not be installed"
             [ -n "${NOTE:-}" ] && note_done
