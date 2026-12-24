@@ -13,11 +13,11 @@ if [ $APP = terrasync ]; then
 else
   gradle_of 9.5.0; step "clone" "git clone -q --depth 1 https://github.com/android/compose-samples s && mv s/Jetcaster app"
   cd app; T=":mobile:assembleDebug"; K=$(grep -rl "Text(" mobile/src/main/java | grep -i home | head -1); S='0,/Text(/s//Text(modifier = androidx.compose.ui.Modifier, /'
-  S='$a private const val CHANGED = 1'
+  S=''; LESS='-Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.daemon.jvmargs=-Xmx1536m'
 fi
-D="${F/in-process/daemon}"
+D="${F/in-process/daemon} $LESS"
 step "first build (downloads too)" "gradle $D $T"
-change() { sed -i "$S" $K; echo "private val changed$1 = $1" >> $K; }
+change() { [ -z "$S" ] || sed -i "$S" $K; echo "private val changed$1 = $1" >> $K; }
 change 1; step "one line, Kotlin with a helper" "gradle $D $T"; tail -12 /tmp/out | grep -E "actionable"
 change 2; step "one line again" "gradle $D $T"
 echo "private val changed3 = 3" >> $K; step "one line, a third time" "gradle $D $T --profile"

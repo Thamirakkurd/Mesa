@@ -6,7 +6,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
-    strategy: { fail-fast: false, matrix: { layer: [vroot, chroot], app: [terrasync, jetcaster] } }
+    strategy: { fail-fast: false, matrix: { layer: [vroot], app: [jetcaster] } }
     name: ${{ matrix.layer }} ${{ matrix.app }}
     steps:
       - uses: actions/checkout@v4
