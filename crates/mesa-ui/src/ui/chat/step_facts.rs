@@ -295,7 +295,7 @@ impl Step {
         let query = self.text(&QUERY).map(|text| clip(text, TITLE_CHARS));
         match self.kind {
             Kind::Command => match self.text(&COMMAND) {
-                Some(command) => format!("Ran {}", clip(without_cd(command), TITLE_CHARS)),
+                Some(command) => format!("Ran {}", clip(main_command(command), TITLE_CHARS)),
                 None => "Ran a command".to_owned(),
             },
             Kind::Read => about("Read", "Read a file"),
@@ -506,14 +506,65 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
-/// `cd /workspace/app && ./gradlew build` ran `./gradlew build`.
-fn without_cd(command: &str) -> &str {
-    match command.split_once("&&") {
-        Some((cd, rest)) if cd.trim_start().starts_with("cd ") && !rest.trim().is_empty() => {
-            rest.trim()
-        }
-        _ => command,
+/// What a command is really about: `cd /workspace/app && ./gradlew build` ran
+/// `./gradlew build`. Notes, settings and the ends of lines before it say nothing.
+fn main_command(command: &str) -> &str {
+    let mut rest = command.trim();
+    while let Some(next) = after_setting(rest) {
+        rest = next;
     }
+    if rest.is_empty() {
+        command.trim()
+    } else {
+        rest
+    }
+}
+
+/// The command without its first part, if that only prepares something.
+fn after_setting(command: &str) -> Option<&str> {
+    if let Some(rest) = command.strip_prefix('\\') {
+        return rest.starts_with(['\n', '\r']).then(|| rest.trim_start());
+    }
+    if command.starts_with('#') {
+        return Some(command.split_once('\n')?.1.trim_start());
+    }
+    let word = command.split([' ', '\n', ';']).next().unwrap_or_default();
+    let is_setting = matches!(word, "cd" | "export" | "set");
+    let (name, _) = word.split_once('=').unwrap_or(("", ""));
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let is_variable = !name.is_empty() && name.chars().all(is_name);
+    if !is_setting && !is_variable {
+        return None;
+    }
+    // Up to where it ends, but not within quotes or brackets.
+    let mut open = Vec::new();
+    let mut signs = command.char_indices();
+    while let Some((at, sign)) = signs.next() {
+        match sign {
+            '\\' => {
+                signs.next();
+            }
+            '"' | '\'' if open.last() == Some(&sign) => {
+                open.pop();
+            }
+            _ if open.last() == Some(&'\'') => {}
+            '"' | '\'' => open.push(sign),
+            '(' => open.push(')'),
+            '{' => open.push('}'),
+            ')' | '}' if open.last() == Some(&sign) => {
+                open.pop();
+            }
+            _ if !open.is_empty() => {}
+            // `A=1 ./build` sets it only for `./build`.
+            ' ' if is_variable => return Some(command[at..].trim_start()),
+            '\n' | ';' | '&' => {
+                let rest = command[at..].trim_start_matches(['&', ';', '\n', ' ']);
+                return Some(rest);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn site_of(url: &str) -> &str {
@@ -645,6 +696,20 @@ mod tests {
         );
         // Only the command, without any JSON around it.
         assert_eq!(said("run_command", "ls -la", "").0, "Ran ls -la");
+        assert_eq!(main_command("cd /w/app && \\\n  git push"), "git push");
+        assert_eq!(main_command("cd \"/w/my app\"; make"), "make");
+        assert_eq!(
+            main_command("# Build it\nset -e\n./gradlew build"),
+            "./gradlew build"
+        );
+        let token = "TOKEN=\"${A:-$B}\"\ncurl -s https://api.github.com";
+        assert_eq!(main_command(token), "curl -s https://api.github.com");
+        assert_eq!(
+            main_command("SHA=$(git log -1; true) CI=1 gh run list"),
+            "gh run list"
+        );
+        assert_eq!(main_command("cd /w/app"), "cd /w/app");
+        assert_eq!(main_command("NAME=1"), "NAME=1");
         assert_eq!(said("read_file", "src/Cargo.toml", "").0, "Read Cargo.toml");
     }
 
