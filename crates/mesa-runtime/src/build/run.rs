@@ -284,7 +284,16 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
 impl<F: Fn(News) + Send + Sync> Guest for &mut Ubuntu<'_, F> {
     async fn run(&mut self, program: Program) -> io::Result<bool> {
         let options = self.recipe_options(program);
-        Ok(matches!(self.follow(&options).await?, Ended::Quiet(true)))
+        Ok(match self.follow(&options).await? {
+            Ended::Quiet(is_well) => is_well,
+            // One of Mesa's own tools knows what is wrong.
+            Ended::Said(News::Failed(problem)) => {
+                let line = format!("ERROR: {}", problem.what);
+                self.log.lines.push_back(line);
+                false
+            }
+            Ended::Said(_) => false,
+        })
     }
 
     fn job(&mut self, name: &str) {
