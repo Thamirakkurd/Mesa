@@ -1,0 +1,60 @@
+[    1.773993] hyperv_drm 5620e0c7-8062-4dce-aeb7-520c7ef76171: [drm] Synthvid Version major 3, minor 5
+[    1.774066] audit: type=1400 audit(1798101098.649:6): apparmor="STATUS" operation="profile_load" profile="unconfined" name="balena-etcher" pid=329 comm="apparmor_parser"
+[    1.775023] audit: type=1400 audit(1798101098.650:7): apparmor="STATUS" operation="profile_load" profile="unconfined" name="brave" pid=330 comm="apparmor_parser"
+[    1.775735] audit: type=1400 audit(1798101098.651:8): apparmor="STATUS" operation="profile_load" profile="unconfined" name="buildah" pid=331 comm="apparmor_parser"
+[    1.776642] audit: type=1400 audit(1798101098.652:9): apparmor="STATUS" operation="profile_load" profile="unconfined" name="ch-checkns" pid=333 comm="apparmor_parser"
+[    1.776755] audit: type=1400 audit(1798101098.652:10): apparmor="STATUS" operation="profile_load" profile="unconfined" name="cam" pid=332 comm="apparmor_parser"
+[    1.803507] Console: switching to colour dummy device 80x25
+[    1.830467] hyperv_drm 5620e0c7-8062-4dce-aeb7-520c7ef76171: [drm] Registered 1 planes with drm panic
+[    1.835943] [drm] Initialized hyperv_drm 1.0.0 for 5620e0c7-8062-4dce-aeb7-520c7ef76171 on minor 1
+[    1.849185] mana 7870:00:00.0 ens1: renamed from eth1
+[    1.853656] Console: switching to colour frame buffer device 128x48
+[    1.870510] hyperv_drm 5620e0c7-8062-4dce-aeb7-520c7ef76171: [drm] fb0: hyperv_drmdrmfb frame buffer device
+[    2.176045] hv_utils: KVP IC version 4.0
+[    2.420891] /dev/sr0: Can't lookup blockdev
+[    2.435528] mana 7870:00:00.0 ens1: Configured vPort 0 PD 18 DB 16
+[    2.440515] mana 7870:00:00.0 ens1: Configured steering vPort 0 entries 64
+[    2.441031] hv_netvsc f8615163-0000-1000-2000-3833c5f66541 eth0: Data path switched to VF: ens1
+[    2.441306] mana 7870:00:00.0 mana_0: Port: 1 Link ACTIVE
+[    2.450028] 8021q: 802.1Q VLAN Support v1.8
+[    2.462449] cfg80211: Loading compiled-in X.509 certificates for regulatory database
+[    2.462632] Loaded X.509 cert 'sforshee: 00b28ddf47aef9cea7'
+[    2.462723] Loaded X.509 cert 'wens: 61c038651aabdcf94bd0ac7ff06c7248db18c600'
+[    2.463133] faux_driver regulatory: Direct firmware load for regulatory.db failed with error -2
+[    2.463137] cfg80211: failed to load regulatory.db
+[    4.217467] hv_netvsc f8615163-0000-1000-2000-3833c5f66541 eth0: Data path switched from VF: ens1
+[    4.217599] mana 7870:00:00.0 ens1: Configured steering vPort 0 entries 64
+[    4.244568] mana 7870:00:00.0 mana_0: Port: 1 Link DOWN
+[    4.589064] mana 7870:00:00.0 ens1: Configured vPort 0 PD 18 DB 16
+[    4.604160] mana 7870:00:00.0 ens1: Configured steering vPort 0 entries 64
+[    4.604685] hv_netvsc f8615163-0000-1000-2000-3833c5f66541 eth0: Data path switched to VF: ens1
+[    4.604824] mana 7870:00:00.0 mana_0: Port: 1 Link ACTIVE
+[    6.598018] EXT4-fs (nvme0n1p1): resizing filesystem from 19398395 to 39059195 blocks
+[    7.522570] EXT4-fs (nvme0n1p1): resized filesystem to 39059195
+[    7.558189] ephemeral0: Can't lookup blockdev
+[    7.592936] systemd-fstab-generator[767]: Checking was requested for "ephemeral0", but it is not a device.
+[    7.592944] systemd-fstab-generator[767]: x-systemd.device-timeout ignored for ephemeral0
+[    8.276442] block nvme0n1: No UUID available providing old NGUID
+[    8.369179] kauditd_printk_skb: 112 callbacks suppressed
+[    8.369182] audit: type=1400 audit(1798101105.244:123): apparmor="STATUS" operation="profile_replace" info="same as current profile, skipping" profile="unconfined" name="rsyslogd" pid=850 comm="apparmor_parser"
+[    8.414150] ephemeral0: Can't lookup blockdev
+[    8.427634] evm: overlay not supported
+[    8.499814] loop0: detected capacity change from 0 to 8
+[    8.583715] audit: type=1400 audit(1798101105.459:124): apparmor="STATUS" operation="profile_replace" info="same as current profile, skipping" profile="unconfined" name="/usr/lib/snapd/snap-confine" pid=1037 comm="apparmor_parser"
+[    8.644371] NET: Registered PF_QIPCRTR protocol family
+[    8.829014] audit: type=1400 audit(1798101105.704:125): apparmor="STATUS" operation="profile_load" profile="unconfined" name="docker-default" pid=1233 comm="apparmor_parser"
+[    8.857672] systemd-journald[157]: /var/log/journal/fe21b6fde7d646c7ae1cd925fe03dbf7/user-1001.journal: Journal file uses a different sequence number ID, rotating.
+[    9.233982] Initializing XFRM netlink socket
+[    9.315242] bridge: filtering via arp/ip/ip6tables is no longer available by default. Update your scripts to load br_netfilter if you need this.
+[    9.705663] systemd-fstab-generator[1584]: Checking was requested for "ephemeral0", but it is not a device.
+[    9.705672] systemd-fstab-generator[1584]: x-systemd.device-timeout ignored for ephemeral0
+[   10.337070] systemd-fstab-generator[1779]: Checking was requested for "ephemeral0", but it is not a device.
+[   10.337079] systemd-fstab-generator[1779]: x-systemd.device-timeout ignored for ephemeral0
+[   10.476182] systemd-fstab-generator[1846]: Checking was requested for "ephemeral0", but it is not a device.
+[   10.476190] systemd-fstab-generator[1846]: x-systemd.device-timeout ignored for ephemeral0
+[   10.632907] systemd-fstab-generator[1917]: Checking was requested for "ephemeral0", but it is not a device.
+[   10.632915] systemd-fstab-generator[1917]: x-systemd.device-timeout ignored for ephemeral0
+[   11.391856] systemd-fstab-generator[2232]: Checking was requested for "ephemeral0", but it is not a device.
+[   11.391865] systemd-fstab-generator[2232]: x-systemd.device-timeout ignored for ephemeral0
+[   11.522420] Adding 3145724k swap on /swapfile.  Priority:-1 extents:19 across:20447228k SS
+[   48.698024] hv_balloon: Max. dynamic memory size: 16384 MB
