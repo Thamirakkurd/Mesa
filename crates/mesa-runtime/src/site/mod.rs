@@ -112,6 +112,13 @@ fn port_of(project: &str) -> u16 {
     20_000 + (sum % 10_000) as u16
 }
 
+/// That port, or one behind it if somebody else has it.
+fn free_port(project: &str) -> u16 {
+    let first = port_of(project);
+    let is_free = |port: &u16| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok();
+    (first..first + 20).find(is_free).unwrap_or(first)
+}
+
 pub fn serve(site: &Site, place: Place, tell: impl Fn(News) + Send + Sync + 'static) -> Server {
     let (stop, stopped) = oneshot::channel();
     let site = site.clone();
@@ -129,14 +136,14 @@ pub fn serve(site: &Site, place: Place, tell: impl Fn(News) + Send + Sync + 'sta
     Server(stop)
 }
 
-fn options(site: &Site, place: &Place) -> LaunchOptions {
+fn options(site: &Site, place: &Place, port: u16) -> LaunchOptions {
     let project = format!("/workspace/{}", place.folder);
     let node = site.node(&place.workspace.join(&place.folder));
     let own = [
         ("PROJECT", project.clone()),
         ("FOLDER", site.folder.clone()),
         ("NODE_IS", node.to_string()),
-        ("PORT", port_of(&place.folder).to_string()),
+        ("PORT", port.to_string()),
         ("OUT", place.out()),
     ];
     let way = site.way.settings().into_iter();
@@ -167,7 +174,8 @@ async fn run(
     mut stopped: oneshot::Receiver<()>,
 ) -> io::Result<BuildProblem> {
     build::write_scripts(&place.rootfs, &SCRIPTS)?;
-    let plan = build_exec_plan(&place.launcher, &options(site, place))?;
+    let port = free_port(&place.folder);
+    let plan = build_exec_plan(&place.launcher, &options(site, place, port))?;
     let mut command = plan.into_tokio_command(&[]);
     command.process_group(0).stdin(std::process::Stdio::null());
     let output = merge_output(&mut command)?;
@@ -179,7 +187,7 @@ async fn run(
     let state = State::default();
     let door = Door {
         file: place.ports_file(),
-        wanted: port_of(&place.folder),
+        wanted: port,
     };
     let mut door = pin!(door.watch(&state, tell));
     let mut files = pin!(Files::new(site, place).watch(tell));
@@ -189,7 +197,10 @@ async fn run(
             () = &mut door => break log.problem("The site's server does not listen anywhere"),
             () = &mut files, if state.is_open.load(Relaxed) => continue,
             _ = tick.tick(), if !state.is_open.load(Relaxed) => {
-                tell(News::Tick);
+                // It may have opened while this waited for the next second.
+                if !state.is_open.load(Relaxed) {
+                    tell(News::Tick);
+                }
                 continue;
             }
             _ = &mut stopped => {
@@ -426,6 +437,9 @@ mod tests {
         assert_ne!(port_of("shop"), port_of("blog"));
         let all = ["", "shop", "a very long name of a project"].map(port_of);
         assert!(all.iter().all(|port| (20_000..30_000).contains(port)));
+        let first = free_port("shop");
+        let _taken = std::net::TcpListener::bind(("127.0.0.1", first)).expect("a port");
+        assert!(free_port("shop") > first);
     }
 
     #[tokio::test]
@@ -456,7 +470,9 @@ mod tests {
         assert_eq!(next(&mut news).await, News::Now("Python".to_owned()));
         assert_eq!(next(&mut news).await, News::Step("Site".to_owned()));
         assert_eq!(next(&mut news).await, News::Open(vec![page, data]));
+        // From now on nobody counts the seconds.
         tokio::time::sleep(2 * TICK).await;
+        assert!(news.try_recv().is_err());
         fs::write(&file, "two").expect("a file");
         assert_eq!(next(&mut news).await, News::Changed);
         assert!(was_started(dir.path(), "shop") && !was_started(dir.path(), "blog"));

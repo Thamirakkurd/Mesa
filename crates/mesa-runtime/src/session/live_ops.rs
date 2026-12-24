@@ -382,13 +382,15 @@ impl Session {
                     self.set_live_stage(LiveStage::Failed(why)).await;
                 }
             }
-            News::Step(_) | News::Now(_) | News::Tick => {
+            News::Step(_) | News::Now(_) | News::Tick if site.ports.is_empty() => {
                 go_on(&mut site.steps, &mut site.began, news.into());
                 let steps = site.steps.clone();
                 if is_shown {
                     self.set_live_stage(LiveStage::Starting(steps)).await;
                 }
             }
+            // The page is open, and how it got there does not matter any more.
+            _ => {}
         }
     }
 

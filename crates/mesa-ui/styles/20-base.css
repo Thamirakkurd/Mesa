@@ -101,7 +101,7 @@ strong {
     .home-card,
     .scroll-pill
   ),
-:root:is([data-blur="off"], [data-gap="open"]) .dock-bar::before {
+:root[data-blur="off"] .dock-bar::before {
   background: var(--solid);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
