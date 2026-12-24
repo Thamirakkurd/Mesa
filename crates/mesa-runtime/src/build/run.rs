@@ -158,6 +158,7 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
         };
         let user = self.github_user().await;
         let now = Now::read(&place, plan.test_name(), self.place.hands, user)?;
+        self.log.project = format!("{}/", place.source());
         self.log.hidden = now.token.clone();
         let followed = recipe.follower(place, &mut *self, &now).follow().await?;
         if let Err(mistake) = followed {
