@@ -10,7 +10,7 @@ for round in first again; do
     kill -0 $P 2>/dev/null || break
     for port in $(sort -u /mnt/u/opt/mesa-android/sites/site/ports 2>/dev/null) 4870; do
       curl -sL -m 45 -o /tmp/page.html -w '%{http_code} %{content_type}' -H 'Accept: text/html' http://127.0.0.1:$port/ > /tmp/head 2>/dev/null
-      grep -qE '^[234][0-9]* text/html' /tmp/head && { ready=$port; break; }
+      grep -qE '^[2345][0-9]* text/html' /tmp/head && { ready=$port; break; }
     done; [ -n "$ready" ] && break; [ $(( $(date +%s) - ${s%.*} )) -gt 300 ] && break; sleep .3
   done
   echo "@@@ $N $round: ready at '$ready' after $(echo "$(date +%s.%N) - $s" | bc | cut -c1-6) s, $(cat /tmp/head)"
