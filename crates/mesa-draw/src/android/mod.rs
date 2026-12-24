@@ -60,7 +60,12 @@ pub fn modules(root: &Path) -> Vec<PathBuf> {
 }
 
 fn find_modules(dir: &Path, deep: usize, all: &mut Vec<PathBuf>) {
-    let has_code = ["src/main/java", "src/main/kotlin", "src/commonMain/kotlin", "src/androidMain/kotlin"];
+    let has_code = [
+        "src/main/java",
+        "src/main/kotlin",
+        "src/commonMain/kotlin",
+        "src/androidMain/kotlin",
+    ];
     if has_code.iter().any(|part| dir.join(part).is_dir()) {
         all.push(dir.to_path_buf());
     }
@@ -71,10 +76,15 @@ fn find_modules(dir: &Path, deep: usize, all: &mut Vec<PathBuf>) {
         return;
     }
     for path in entries.flatten().map(|entry| entry.path()) {
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
         let skipped = name.is_none_or(|name| {
             name.starts_with('.')
-                || matches!(&*name, "build" | "src" | "node_modules" | "target" | "gradle" | "buildSrc")
+                || matches!(
+                    &*name,
+                    "build" | "src" | "node_modules" | "target" | "gradle" | "buildSrc"
+                )
         });
         if !skipped && path.is_dir() {
             find_modules(&path, deep - 1, all);
@@ -97,14 +107,13 @@ pub fn code_folders(module: &Path) -> Vec<PathBuf> {
 impl Phone {
     /// Read the code in `files` (their short names and their paths). What cannot be read is
     /// added to `unclear`.
-    pub fn read(
-        root: &Path,
-        files: &[(String, PathBuf)],
-        unclear: &mut Vec<Unclear>,
-    ) -> Self {
+    pub fn read(root: &Path, files: &[(String, PathBuf)], unclear: &mut Vec<Unclear>) -> Self {
         let modules = modules(root);
         let folders = modules.iter().flat_map(|module| {
-            [module.join("src/main/res"), module.join("src/androidMain/res")]
+            [
+                module.join("src/main/res"),
+                module.join("src/androidMain/res"),
+            ]
         });
         let folders: Vec<PathBuf> = folders.filter(|path| path.is_dir()).collect();
         let mut resources = Resources::read(&folders);
@@ -131,14 +140,17 @@ impl Phone {
         }
     }
 
-    /// Go on where another one was, after the code has changed.
+    /// Go on for another one, after the code has changed.
     pub fn take_over(&mut self, before: &mut Self) {
-        let run = &mut self.run;
-        std::mem::swap(&mut run.ui, &mut before.run.ui);
-        run.clock = before.run.clock;
-        (run.now_ms, run.ahead_min) = (before.run.now_ms, before.run.ahead_min);
-        run.dark = before.run.dark;
-        run.ui.changed();
+        let (run, old) = (&mut self.run, &mut before.run);
+        run.clock = old.clock;
+        (run.now_ms, run.ahead_min) = (old.now_ms, old.ahead_min);
+        run.dark = old.dark;
+        run.ui.screen = old.ui.screen;
+        // The page keeps the styles that it has.
+        std::mem::swap(&mut run.ui.signs, &mut old.ui.signs);
+        std::mem::swap(&mut run.ui.fonts, &mut old.ui.fonts);
+        std::mem::swap(&mut run.ui.pictures, &mut old.ui.pictures);
         (self.styles, self.told) = (std::mem::take(&mut before.styles), before.told);
         self.touched = std::mem::take(&mut before.touched);
     }
@@ -212,22 +224,37 @@ impl Phone {
 fn theme_of(modules: &[PathBuf]) -> Option<String> {
     let text = fs::read_to_string(modules.first()?.join("src/main/AndroidManifest.xml")).ok()?;
     let root = xml::read(&text)?;
-    let app = root.children.iter().find(|tag| &*tag.name == "application")?;
+    let app = root
+        .children
+        .iter()
+        .find(|tag| &*tag.name == "application")?;
     let is_first = |tag: &&xml::Tag| {
-        &*tag.name == "activity" && tag.children.iter().flat_map(|filter| &filter.children).any(|one| {
-            one.get("name").is_some_and(|name| name.ends_with(".LAUNCHER"))
-        })
+        &*tag.name == "activity"
+            && tag
+                .children
+                .iter()
+                .flat_map(|filter| &filter.children)
+                .any(|one| {
+                    one.get("name")
+                        .is_some_and(|name| name.ends_with(".LAUNCHER"))
+                })
     };
-    let screen = app.children.iter().find(is_first).and_then(|tag| tag.get("theme"));
+    let screen = app
+        .children
+        .iter()
+        .find(is_first)
+        .and_then(|tag| tag.get("theme"));
     screen.or(app.get("theme")).map(str::to_owned)
 }
 
 /// `versionName = "1.2"` in the build file.
 fn version_of(modules: &[PathBuf]) -> Option<String> {
-    let text = ["build.gradle.kts", "build.gradle"].iter().find_map(|name| {
-        fs::read_to_string(modules.first()?.join(name)).ok()
-    })?;
-    let line = text.lines().find(|line| line.trim_start().starts_with("versionName"))?;
+    let text = ["build.gradle.kts", "build.gradle"]
+        .iter()
+        .find_map(|name| fs::read_to_string(modules.first()?.join(name)).ok())?;
+    let line = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("versionName"))?;
     let rest = line.split_once('"')?.1;
     Some(rest.split('"').next()?.to_owned())
 }
@@ -240,12 +267,24 @@ impl Run {
         let mut screens: Vec<_> = program
             .classes()
             .filter(|class| {
-                class.functions.iter().any(|one| &*one.name == "onCreate" || &*one.name == "onCreateView")
-                    && class.above.iter().any(|above| above.ty.name.ends_with("Activity"))
+                class
+                    .functions
+                    .iter()
+                    .any(|one| &*one.name == "onCreate" || &*one.name == "onCreateView")
+                    && class
+                        .above
+                        .iter()
+                        .any(|above| above.ty.name.ends_with("Activity"))
             })
             .cloned()
             .collect();
-        screens.sort_by_key(|class| (!class.name.contains("Main"), class.name.len(), class.name.clone()));
+        screens.sort_by_key(|class| {
+            (
+                !class.name.contains("Main"),
+                class.name.len(),
+                class.name.clone(),
+            )
+        });
         for class in &screens {
             if self.open_screen(class, None) {
                 return;
@@ -254,7 +293,9 @@ impl Run {
         // Apps for several systems start with a function: `fun App()`.
         let named = ["App", "MainApp", "MainScreen", "RootScreen", "Main"];
         let part = named.iter().find_map(|name| {
-            program.all_functions().find(|one| one.is_composable && *one.name == **name)
+            program
+                .all_functions()
+                .find(|one| one.is_composable && *one.name == **name)
         });
         if let Some(part) = part {
             let closure = value::Closure {

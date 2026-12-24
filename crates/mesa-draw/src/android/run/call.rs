@@ -145,7 +145,8 @@ impl Run {
         }
         // `fun RowScope.Tab()` in a row of the app that did not say which row it is.
         let added = program.added(name, scope.file);
-        let scoped = |one: &&Rc<Function>| one.on.as_ref().is_some_and(|ty| ty.name.ends_with("Scope"));
+        let scoped =
+            |one: &&Rc<Function>| one.on.as_ref().is_some_and(|ty| ty.name.ends_with("Scope"));
         if let Some(function) = added.iter().find(scoped) {
             let kind = function.on.as_ref().map_or("", |ty| &ty.name);
             let this = Val::thing(kind, Vec::new());
@@ -304,12 +305,7 @@ impl Run {
         })
     }
 
-    pub fn run_function(
-        &mut self,
-        function: &Rc<Function>,
-        args: Args,
-        scope: &Rc<Scope>,
-    ) -> Ran {
+    pub fn run_function(&mut self, function: &Rc<Function>, args: Args, scope: &Rc<Scope>) -> Ran {
         self.take_params(&function.params, args, scope)?;
         let Some(body) = &function.body else {
             return Ok(Val::Unit);
@@ -412,7 +408,9 @@ pub fn fit_of(params: &[Param], args: &Args) -> i64 {
             None => score -= 20,
         }
     }
-    let needed = params.iter().filter(|param| param.default.is_none() && !param.many);
+    let needed = params
+        .iter()
+        .filter(|param| param.default.is_none() && !param.many);
     let missing = needed.count().saturating_sub(args.all.len());
     score - 10 * missing as i64
 }
@@ -420,11 +418,20 @@ pub fn fit_of(params: &[Param], args: &Args) -> i64 {
 /// Whether a value can be of a type with this name, as far as one can see.
 fn seems(value: &Val, ty: &str) -> bool {
     match value {
-        Val::Text(_) => !matches!(ty, "Int" | "Long" | "Float" | "Double" | "Boolean" | "Dp" | "Color"),
-        Val::Int(_) => !matches!(ty, "String" | "Boolean" | "Dp" | "Color" | "Float" | "Double"),
+        Val::Text(_) => !matches!(
+            ty,
+            "Int" | "Long" | "Float" | "Double" | "Boolean" | "Dp" | "Color"
+        ),
+        Val::Int(_) => !matches!(
+            ty,
+            "String" | "Boolean" | "Dp" | "Color" | "Float" | "Double"
+        ),
         Val::Float(_) => matches!(ty, "Float" | "Double" | "Number" | "Any" | "T" | ""),
         Val::Bool(_) => matches!(ty, "Boolean" | "Any" | "T" | ""),
-        Val::Dp(_) => !matches!(ty, "String" | "Int" | "Float" | "Boolean" | "Color" | "TextUnit"),
+        Val::Dp(_) => !matches!(
+            ty,
+            "String" | "Int" | "Float" | "Boolean" | "Color" | "TextUnit"
+        ),
         Val::Color(_) => !matches!(ty, "String" | "Int" | "Float" | "Boolean" | "Dp" | "Brush"),
         Val::Closure(_) => {
             ty.starts_with("fn") || !matches!(ty, "String" | "Int" | "Boolean" | "Modifier")

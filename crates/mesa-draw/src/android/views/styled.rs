@@ -5,7 +5,7 @@ use std::fmt::Write;
 use super::super::modifier::short;
 use super::super::run::{set_part, Run};
 use super::super::value::{Args, Val};
-use super::{drawable, dp};
+use super::{dp, drawable};
 use crate::run::node::escape;
 
 /// `Typeface.create("sans-serif-medium", Typeface.BOLD)`
@@ -42,16 +42,32 @@ pub fn call(name: &str, args: &Args) -> Option<Val> {
     let first = args.first();
     Some(match name {
         "SpannableString" | "SpannableStringBuilder" => {
-            let spans = first.part("spans").and_then(|all| all.items()).unwrap_or_default();
+            let spans = first
+                .part("spans")
+                .and_then(|all| all.items())
+                .unwrap_or_default();
             let text = match &first {
                 Val::Null => Val::text(""),
                 Val::Thing(_) => first.part("text").unwrap_or_else(|| Val::text("")),
                 other => Val::text(other.shown()),
             };
-            Val::thing("Spannable", vec![("text", text), ("spans", Val::list(spans))])
+            Val::thing(
+                "Spannable",
+                vec![("text", text), ("spans", Val::list(spans))],
+            )
         }
-        _ if name.ends_with("Span") && name.len() > 4 && !args.values().iter().any(Val::is_function) => {
-            Val::thing("Span", vec![("kind", Val::text(name)), ("value", first), ("more", args.at(1))])
+        _ if name.ends_with("Span")
+            && name.len() > 4
+            && !args.values().iter().any(Val::is_function) =>
+        {
+            Val::thing(
+                "Span",
+                vec![
+                    ("kind", Val::text(name)),
+                    ("value", first),
+                    ("more", args.at(1)),
+                ],
+            )
         }
         _ => return None,
     })
@@ -65,10 +81,17 @@ pub fn from_html(text: &str) -> Val {
     while let Some(at) = rest.find('<') {
         html.push_str(&rest[..at]);
         plain.push_str(&rest[..at]);
-        let Some(end) = rest[at..].find('>') else { break };
+        let Some(end) = rest[at..].find('>') else {
+            break;
+        };
         let tag = &rest[at + 1..at + end];
         let is_end = tag.starts_with('/');
-        let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or("").to_lowercase();
+        let name = tag
+            .trim_start_matches('/')
+            .split([' ', '/'])
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
         match name.as_str() {
             "b" | "strong" | "i" | "em" | "u" | "s" | "sup" | "sub" | "big" | "small" => {
                 let _ = write!(html, "<{}{name}>", if is_end { "/" } else { "" });
@@ -88,7 +111,10 @@ pub fn from_html(text: &str) -> Val {
     }
     html.push_str(rest);
     plain.push_str(rest);
-    Val::thing("Annotated", vec![("text", Val::text(plain)), ("html", Val::text(html))])
+    Val::thing(
+        "Annotated",
+        vec![("text", Val::text(plain)), ("html", Val::text(html))],
+    )
 }
 
 impl Run {
@@ -97,7 +123,10 @@ impl Run {
         let Val::Thing(thing) = on else {
             return None;
         };
-        let text = on.part("text").map(|text| text.shown().to_string()).unwrap_or_default();
+        let text = on
+            .part("text")
+            .map(|text| text.shown().to_string())
+            .unwrap_or_default();
         let length = text.chars().count() as i64;
         let add = |span: Val, from: Val, to: Val| {
             if let Some(Val::List(all)) = on.part("spans") {
@@ -110,8 +139,14 @@ impl Run {
                 let more = self.words_of(&first);
                 let end = Val::Int(length + more.chars().count() as i64);
                 // Words that have spans themselves keep them.
-                for one in first.part("spans").and_then(|all| all.items()).unwrap_or_default() {
-                    let Some(one) = one.items().filter(|one| one.len() == 3) else { continue };
+                for one in first
+                    .part("spans")
+                    .and_then(|all| all.items())
+                    .unwrap_or_default()
+                {
+                    let Some(one) = one.items().filter(|one| one.len() == 3) else {
+                        continue;
+                    };
                     let moved = |at: &Val| Val::Int(at.int().unwrap_or(0) + length);
                     add(one[0].clone(), moved(&one[1]), moved(&one[2]));
                 }
@@ -126,9 +161,10 @@ impl Run {
                 Val::Unit
             }
             "removeSpan" | "clearSpans" => Val::Unit,
-            "bold" | "italic" | "underline" | "color" | "scale" | "backgroundColor" | "strikeThrough"
-            | "inSpans" => {
-                self.call_on(&args.last(), Some(on.clone()), Args::default()).ok()?;
+            "bold" | "italic" | "underline" | "color" | "scale" | "backgroundColor"
+            | "strikeThrough" | "inSpans" => {
+                self.call_on(&args.last(), Some(on.clone()), Args::default())
+                    .ok()?;
                 let kind = match name {
                     "bold" | "italic" => "StyleSpan",
                     "underline" => "UnderlineSpan",
@@ -148,7 +184,10 @@ impl Run {
                 } else {
                     Val::thing("Span", vec![("kind", Val::text(kind)), ("value", value)])
                 };
-                let now = on.part("text").map(|text| text.shown().chars().count()).unwrap_or(0);
+                let now = on
+                    .part("text")
+                    .map(|text| text.shown().chars().count())
+                    .unwrap_or(0);
                 add(span, Val::Int(length), Val::Int(now as i64));
                 on.clone()
             }
@@ -159,7 +198,10 @@ impl Run {
 
     /// Words with spans as markup.
     pub(super) fn styled_html(&mut self, on: &Val) -> String {
-        let text: Vec<char> = on.part("text").map(|text| text.shown().chars().collect()).unwrap_or_default();
+        let text: Vec<char> = on
+            .part("text")
+            .map(|text| text.shown().chars().collect())
+            .unwrap_or_default();
         let spans: Vec<(String, usize, usize)> = on
             .part("spans")
             .and_then(|all| all.items())
@@ -171,14 +213,19 @@ impl Run {
                 Some((self.span_css(&one[0]), at(&one[1])?, at(&one[2])?))
             })
             .collect();
-        let mut edges: Vec<usize> = spans.iter().flat_map(|(_, from, to)| [*from, *to]).collect();
+        let mut edges: Vec<usize> = spans
+            .iter()
+            .flat_map(|(_, from, to)| [*from, *to])
+            .collect();
         edges.extend([0, text.len()]);
         edges.sort_unstable();
         edges.dedup();
         let mut html = String::new();
         for pair in edges.windows(2) {
             let words = escape(&text[pair[0]..pair[1]].iter().collect::<String>());
-            let css = spans.iter().filter(|(_, from, to)| *from <= pair[0] && *to >= pair[1]);
+            let css = spans
+                .iter()
+                .filter(|(_, from, to)| *from <= pair[0] && *to >= pair[1]);
             let css: String = css.map(|(css, ..)| css.as_str()).collect();
             if css.is_empty() {
                 html.push_str(&words);
@@ -195,22 +242,37 @@ impl Run {
         match &*span.part("kind").unwrap_or(Val::Null).shown() {
             "StyleSpan" => {
                 let style = value.int().unwrap_or(0);
-                let bold = if style & 1 != 0 { "font-weight:700;" } else { "" };
-                let slanted = if style & 2 != 0 { "font-style:italic;" } else { "" };
+                let bold = if style & 1 != 0 {
+                    "font-weight:700;"
+                } else {
+                    ""
+                };
+                let slanted = if style & 2 != 0 {
+                    "font-style:italic;"
+                } else {
+                    ""
+                };
                 format!("{bold}{slanted}")
             }
             "ForegroundColorSpan" => {
                 let color = drawable::color_in(self, &value);
-                color.map(|color| format!("color:{};", color.css())).unwrap_or_default()
+                color
+                    .map(|color| format!("color:{};", color.css()))
+                    .unwrap_or_default()
             }
             "BackgroundColorSpan" => {
                 let color = drawable::color_in(self, &value);
-                color.map(|color| format!("background:{};", color.css())).unwrap_or_default()
+                color
+                    .map(|color| format!("background:{};", color.css()))
+                    .unwrap_or_default()
             }
             "RelativeSizeSpan" => format!("font-size:{}em;", short(number)),
             "AbsoluteSizeSpan" => {
                 let is_dp = span.part("more").is_some_and(|more| more.is_true());
-                format!("font-size:{}px;", short(if is_dp { number } else { dp(number) }))
+                format!(
+                    "font-size:{}px;",
+                    short(if is_dp { number } else { dp(number) })
+                )
             }
             "UnderlineSpan" => "text-decoration:underline;".to_owned(),
             "StrikethroughSpan" => "text-decoration:line-through;".to_owned(),
@@ -227,11 +289,20 @@ impl Run {
         let mut css = String::new();
         let name = match face {
             Val::Lib(path) => path.rsplit('.').next().unwrap_or("").to_owned(),
-            other => other.part("name").map(|name| name.word().to_owned()).unwrap_or_default(),
+            other => other
+                .part("name")
+                .map(|name| name.word().to_owned())
+                .unwrap_or_default(),
         };
-        let family = face.part("family").map(|family| family.shown().to_string()).unwrap_or_default();
+        let family = face
+            .part("family")
+            .map(|family| family.shown().to_string())
+            .unwrap_or_default();
         let weight = face.part("weight").and_then(|weight| weight.int());
-        let style = face.part("style").and_then(|style| style.int()).unwrap_or(0);
+        let style = face
+            .part("style")
+            .and_then(|style| style.int())
+            .unwrap_or(0);
         let weight = weight.or(match family.as_str() {
             "sans-serif-thin" => Some(100),
             "sans-serif-light" => Some(300),

@@ -189,7 +189,9 @@ impl Reader {
                     "object" => return after,
                     "constructor" => return self.is_sign_at(ahead + 1, "("),
                     "init" => return self.is_sign_at(ahead + 1, "{"),
-                    word if MODIFIERS.contains(&word) && (after || self.is_sign_at(ahead + 1, "@")) => {
+                    word if MODIFIERS.contains(&word)
+                        && (after || self.is_sign_at(ahead + 1, "@")) =>
+                    {
                         ahead += 1;
                     }
                     _ => return false,

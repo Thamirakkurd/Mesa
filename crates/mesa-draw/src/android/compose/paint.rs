@@ -200,9 +200,13 @@ pub fn sign_of(path: &str) -> Option<(&'static str, char)> {
         "Rounded" => ROUNDED,
         _ => FILLED,
     };
-    let line = SIGNS.lines().find(|line| line.split(' ').next() == Some(&name))?;
+    let line = SIGNS
+        .lines()
+        .find(|line| line.split(' ').next() == Some(&name))?;
     // A few signs stand elsewhere in each font. All others have one number.
-    let place = [FILLED, OUTLINED, ROUNDED].iter().position(|one| *one == font)?;
+    let place = [FILLED, OUTLINED, ROUNDED]
+        .iter()
+        .position(|one| *one == font)?;
     let codes: Vec<&str> = line.split(' ').skip(1).collect();
     let code = u32::from_str_radix(codes.get(place).or(codes.first())?, 16).ok()?;
     Some((font, char::from_u32(code)?))
@@ -253,7 +257,10 @@ impl Run {
             Val::Thing(thing) => match &*thing.kind {
                 "Vector" => {
                     let number = |name: &str| from.part(name).and_then(|n| n.float());
-                    let (w, h) = (number("across").unwrap_or(24.0), number("down").unwrap_or(24.0));
+                    let (w, h) = (
+                        number("across").unwrap_or(24.0),
+                        number("down").unwrap_or(24.0),
+                    );
                     let lines = from.part("lines").map(|l| l.shown()).unwrap_or_default();
                     Kind::Lines(lines, (w, h), fit, color)
                 }
@@ -266,7 +273,9 @@ impl Run {
                 }
                 // `ImageRequest.Builder(context).data(url).build()`
                 _ => {
-                    let data = ["data", "model", "url", "image", "0"].iter().find_map(|name| from.part(name));
+                    let data = ["data", "model", "url", "image", "0"]
+                        .iter()
+                        .find_map(|name| from.part(name));
                     match data {
                         Some(data) if !data.is_nothing() => self.picture(&data, fit, tint),
                         _ => Kind::Picture(String::new(), fit),
@@ -414,7 +423,9 @@ impl Run {
                     }
                     _ => "color topLeft size alpha style colorFilter blendMode brush",
                 });
-                let at = given.get("topLeft").map_or((0.0, 0.0), |at| of(at, "x", "y"));
+                let at = given
+                    .get("topLeft")
+                    .map_or((0.0, 0.0), |at| of(at, "x", "y"));
                 let (w, h) = given
                     .get("size")
                     .map_or((w - at.0, h - at.1), |size| of(size, "width", "height"));
@@ -423,7 +434,10 @@ impl Run {
                 let [x, y, w, h] = [x, y, w.max(0.0), h.max(0.0)].map(short);
                 match name {
                     "drawRect" => {
-                        let _ = write!(line, "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" {look}/>");
+                        let _ = write!(
+                            line,
+                            "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" {look}/>"
+                        );
                     }
                     "drawRoundRect" => {
                         let round = given.get("cornerRadius").map_or(0.0, |r| of(r, "x", "y").0);
@@ -442,20 +456,32 @@ impl Run {
                             let _ = write!(
                                 line,
                                 "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" {look}/>",
-                                short(cx), short(cy), short(rx), short(ry)
+                                short(cx),
+                                short(cy),
+                                short(rx),
+                                short(ry)
                             );
                         } else {
                             let from = given.float("startAngle").unwrap_or(0.0);
-                            let d = arc((cx, cy), (rx, ry), from, sweep, given.is("useCenter", false));
+                            let d = arc(
+                                (cx, cy),
+                                (rx, ry),
+                                from,
+                                sweep,
+                                given.is("useCenter", false),
+                            );
                             let _ = write!(line, "<path d=\"{d}\" {look}/>");
                         }
                     }
                 }
             }
             "drawCircle" => {
-                let given = args.named("color radius center alpha style colorFilter blendMode brush");
+                let given =
+                    args.named("color radius center alpha style colorFilter blendMode brush");
                 let radius = given.float("radius").unwrap_or(w.min(h) / 2.0);
-                let (x, y) = given.get("center").map_or((w / 2.0, h / 2.0), |at| of(at, "x", "y"));
+                let (x, y) = given
+                    .get("center")
+                    .map_or((w / 2.0, h / 2.0), |at| of(at, "x", "y"));
                 let look = self.look(&given, (x - radius, y - radius, 2.0 * radius, 2.0 * radius));
                 let [x, y, r] = [x, y, radius.max(0.0)].map(short);
                 let _ = write!(line, "<circle cx=\"{x}\" cy=\"{y}\" r=\"{r}\" {look}/>");
@@ -481,8 +507,13 @@ impl Run {
                 );
             }
             "drawPath" | "drawOutline" => {
-                let given = args.named("path color alpha style colorFilter blendMode brush outline");
-                let path = given.get("path").or(given.get("outline")).cloned().unwrap_or(Val::Null);
+                let given =
+                    args.named("path color alpha style colorFilter blendMode brush outline");
+                let path = given
+                    .get("path")
+                    .or(given.get("outline"))
+                    .cloned()
+                    .unwrap_or(Val::Null);
                 if path.is_thing("Path") {
                     let look = self.look(&given, (0.0, 0.0, w, h));
                     let d = path.part("d").map(|d| d.shown()).unwrap_or_default();
@@ -495,7 +526,13 @@ impl Run {
                 let mut d = String::new();
                 for (at, point) in points.iter().enumerate() {
                     let (x, y) = of(point, "x", "y");
-                    let _ = write!(d, "{}{} {}", if at == 0 { "M" } else { "L" }, short(x), short(y));
+                    let _ = write!(
+                        d,
+                        "{}{} {}",
+                        if at == 0 { "M" } else { "L" },
+                        short(x),
+                        short(y)
+                    );
                 }
                 let color = given.get("color").and_then(paint_of);
                 let _ = write!(
@@ -505,27 +542,42 @@ impl Run {
                     short(given.float("strokeWidth").unwrap_or(1.0))
                 );
             }
-            "rotate" | "scale" | "translate" | "inset" | "withTransform" | "clipRect" | "clipPath" => {
+            "rotate" | "scale" | "translate" | "inset" | "withTransform" | "clipRect"
+            | "clipPath" => {
                 let how = match name {
                     "rotate" => {
                         let given = args.named("degrees pivot block");
-                        let (x, y) = given.get("pivot").map_or((w / 2.0, h / 2.0), |at| of(at, "x", "y"));
+                        let (x, y) = given
+                            .get("pivot")
+                            .map_or((w / 2.0, h / 2.0), |at| of(at, "x", "y"));
                         let turn = given.float("degrees").unwrap_or(0.0);
                         format!("rotate({} {} {})", short(turn), short(x), short(y))
                     }
                     "translate" => {
                         let given = args.named("left top block");
                         let (x, y) = (given.float("left"), given.float("top"));
-                        format!("translate({} {})", short(x.unwrap_or(0.0)), short(y.unwrap_or(0.0)))
+                        format!(
+                            "translate({} {})",
+                            short(x.unwrap_or(0.0)),
+                            short(y.unwrap_or(0.0))
+                        )
                     }
                     "scale" => {
                         let given = args.named("scaleX scaleY pivot block");
-                        let x = given.float("scaleX").or(args.first().float()).unwrap_or(1.0);
+                        let x = given
+                            .float("scaleX")
+                            .or(args.first().float())
+                            .unwrap_or(1.0);
                         let y = given.float("scaleY").unwrap_or(x);
-                        let (a, b) = given.get("pivot").map_or((w / 2.0, h / 2.0), |at| of(at, "x", "y"));
+                        let (a, b) = given
+                            .get("pivot")
+                            .map_or((w / 2.0, h / 2.0), |at| of(at, "x", "y"));
                         format!(
                             "translate({} {}) scale({} {})",
-                            short(a - a * x), short(b - b * y), short(x), short(y)
+                            short(a - a * x),
+                            short(b - b * y),
+                            short(x),
+                            short(y)
                         )
                     }
                     _ => String::new(),
@@ -558,7 +610,9 @@ impl Run {
         }
         let width = style.part("width").and_then(|w| w.float()).unwrap_or(1.0);
         let round = style.part("cap").is_some_and(|cap| cap.word() == "Round");
-        let joins = style.part("join").is_some_and(|join| join.word() == "Round");
+        let joins = style
+            .part("join")
+            .is_some_and(|join| join.word() == "Round");
         format!(
             "fill=\"none\" stroke=\"{color}\" stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"{}",
             short(width.max(1.0)),
@@ -592,7 +646,9 @@ impl Run {
                     let _ = write!(
                         open,
                         " gradientUnits=\"userSpaceOnUse\" cx=\"{}\" cy=\"{}\" r=\"{}\"",
-                        short(at.0 * DENSITY), short(at.1 * DENSITY), short(radius * DENSITY)
+                        short(at.0 * DENSITY),
+                        short(at.1 * DENSITY),
+                        short(radius * DENSITY)
                     );
                 }
                 open.push('>');
@@ -659,7 +715,13 @@ pub fn arc(at: (f64, f64), r: (f64, f64), from: f64, sweep: f64, whole: bool) ->
     };
     let (a, b) = (point(from), point(from + sweep));
     let start = if whole {
-        format!("M{} {}L{} {}", short(at.0), short(at.1), short(a.0), short(a.1))
+        format!(
+            "M{} {}L{} {}",
+            short(at.0),
+            short(at.1),
+            short(a.0),
+            short(a.1)
+        )
     } else {
         format!("M{} {}", short(a.0), short(a.1))
     };
@@ -680,7 +742,11 @@ fn path_method(on: &Val, name: &str, args: &Args) -> Option<Val> {
     let Val::Thing(thing) = on else {
         return None;
     };
-    let numbers: Vec<f64> = args.all.iter().filter_map(|(_, value)| value.float()).collect();
+    let numbers: Vec<f64> = args
+        .all
+        .iter()
+        .filter_map(|(_, value)| value.float())
+        .collect();
     let mut d = on.part("d").map(|d| d.shown()).unwrap_or_default();
     let sign = match name {
         "moveTo" => "M",
@@ -710,7 +776,13 @@ fn path_method(on: &Val, name: &str, args: &Args) -> Option<Val> {
                 d,
                 "{}{} {} {} {} {} {} {}",
                 if name == "arcTo" { "A" } else { "a" },
-                n(0), n(1), n(2), on(3), on(4), n(5), n(6)
+                n(0),
+                n(1),
+                n(2),
+                on(3),
+                on(4),
+                n(5),
+                n(6)
             );
             set_part(thing, "d", Val::text(d));
             return Some(on_done());
@@ -720,16 +792,40 @@ fn path_method(on: &Val, name: &str, args: &Args) -> Option<Val> {
             let part = |name: &str| rect.part(name).and_then(|n| n.float()).unwrap_or(0.0);
             let (l, t, r, b) = (part("left"), part("top"), part("right"), part("bottom"));
             if name == "addOval" {
-                d.push_str(&arc(((l + r) / 2.0, (t + b) / 2.0), ((r - l) / 2.0, (b - t) / 2.0), 0.0, 359.99, false));
+                d.push_str(&arc(
+                    ((l + r) / 2.0, (t + b) / 2.0),
+                    ((r - l) / 2.0, (b - t) / 2.0),
+                    0.0,
+                    359.99,
+                    false,
+                ));
                 d.push('Z');
             } else if name == "arcTo" || name == "addArc" {
                 let from = args.at(1).float().unwrap_or(0.0);
                 let sweep = args.at(2).float().unwrap_or(0.0);
-                let part = arc(((l + r) / 2.0, (t + b) / 2.0), ((r - l) / 2.0, (b - t) / 2.0), from, sweep, false);
+                let part = arc(
+                    ((l + r) / 2.0, (t + b) / 2.0),
+                    ((r - l) / 2.0, (b - t) / 2.0),
+                    from,
+                    sweep,
+                    false,
+                );
                 // Go on from where the path is.
-                d.push_str(&if d.is_empty() { part } else { part.replacen('M', "L", 1) });
+                d.push_str(&if d.is_empty() {
+                    part
+                } else {
+                    part.replacen('M', "L", 1)
+                });
             } else {
-                let _ = write!(d, "M{} {}H{}V{}H{}Z", short(l), short(t), short(r), short(b), short(l));
+                let _ = write!(
+                    d,
+                    "M{} {}H{}V{}H{}Z",
+                    short(l),
+                    short(t),
+                    short(r),
+                    short(b),
+                    short(l)
+                );
             }
             set_part(thing, "d", Val::text(d));
             return Some(on_done());

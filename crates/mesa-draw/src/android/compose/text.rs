@@ -127,16 +127,26 @@ impl Run {
         }
         if let Some(shadow) = part("shadow") {
             let color = given(&shadow, "color", 0).as_ref().and_then(paint_of);
-            let blur = given(&shadow, "blurRadius", 2).and_then(|n| n.float()).unwrap_or(0.0);
+            let blur = given(&shadow, "blurRadius", 2)
+                .and_then(|n| n.float())
+                .unwrap_or(0.0);
             let at = given(&shadow, "offset", 1);
             let way = |name: &str| {
-                let n = at.as_ref().and_then(|at| at.part(name)).and_then(|n| n.float());
+                let n = at
+                    .as_ref()
+                    .and_then(|at| at.part(name))
+                    .and_then(|n| n.float());
                 short(n.unwrap_or(0.0) / super::super::library::number::DENSITY)
             };
             if let Some(color) = color {
                 let blur = short(blur / super::super::library::number::DENSITY);
                 let color = color.color().css();
-                let _ = write!(css, "text-shadow:{}px {}px {blur}px {color};", way("x"), way("y"));
+                let _ = write!(
+                    css,
+                    "text-shadow:{}px {}px {blur}px {color};",
+                    way("x"),
+                    way("y")
+                );
             }
         }
         match part("baselineShift").as_ref().map(Val::word) {
@@ -178,7 +188,10 @@ impl Run {
             let Some(found) = resources.file("font", &file) else {
                 continue;
             };
-            let weight = given(font, "weight", 1).as_ref().and_then(weight_of).unwrap_or(400);
+            let weight = given(font, "weight", 1)
+                .as_ref()
+                .and_then(weight_of)
+                .unwrap_or(400);
             let slanted = given(font, "style", 2).is_some_and(|style| style.word() == "Italic");
             let family = name.get_or_insert_with(|| format!("app-{file}")).clone();
             let known = (format!("{family}|{weight}|{slanted}"), found.clone());
@@ -218,7 +231,10 @@ impl Run {
     pub(super) fn words_call(&mut self, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
         match name {
             "buildAnnotatedString" => {
-                let builder = Val::thing("Words", vec![("html", Val::text("")), ("text", Val::text(""))]);
+                let builder = Val::thing(
+                    "Words",
+                    vec![("html", Val::text("")), ("text", Val::text(""))],
+                );
                 self.call_on(&args.last(), Some(builder.clone()), Args::default())?;
                 Ok(Some(finished(&builder)))
             }
@@ -237,7 +253,9 @@ impl Run {
                     "text modifier style onTextLayout overflow softWrap maxLines minLines \
                      inlineContent color"
                 });
-                let own = LOOKS.iter().filter_map(|look| Some((*look, given.get(look)?.clone())));
+                let own = LOOKS
+                    .iter()
+                    .filter_map(|look| Some((*look, given.get(look)?.clone())));
                 let own = Val::thing("TextStyle", own.collect());
                 let style = given.val("style");
                 let style = self.merged(&style, &own);
@@ -259,11 +277,22 @@ impl Run {
                         Vec::new(),
                     )
                 };
-                if let Kind::Words { most, dots, wraps, css, .. } = &mut ui.kind {
-                    *most = given.get("maxLines").and_then(Val::int).filter(|n| *n < 1000);
+                if let Kind::Words {
+                    most,
+                    dots,
+                    wraps,
+                    css,
+                    ..
+                } = &mut ui.kind
+                {
+                    *most = given
+                        .get("maxLines")
+                        .and_then(Val::int)
+                        .filter(|n| *n < 1000);
                     *dots = given.val("overflow").word() == "Ellipsis";
                     *wraps = given.is("softWrap", true);
-                    if let Some(least) = given.get("minLines").and_then(Val::int).filter(|n| *n > 1) {
+                    if let Some(least) = given.get("minLines").and_then(Val::int).filter(|n| *n > 1)
+                    {
                         let _ = write!(css, "min-height:{least}lh;");
                     }
                 }
@@ -315,9 +344,12 @@ impl Run {
                     "withLink" => given(&first, "styles", 1).and_then(|s| given(&s, "style", 0)),
                     _ => Some(first),
                 };
-                let css = style.map(|style| self.style_css(&style)).unwrap_or_default();
+                let css = style
+                    .map(|style| self.style_css(&style))
+                    .unwrap_or_default();
                 add(&format!("<span style=\"{}\">", escape(&css)), "");
-                let value = self.call_on(&args.last(), Some(on.clone()), Args::of(vec![on.clone()]))?;
+                let value =
+                    self.call_on(&args.last(), Some(on.clone()), Args::of(vec![on.clone()]))?;
                 add("</span>", "");
                 value
             }
@@ -374,7 +406,9 @@ impl Run {
             Some("Phone") => "tel",
             _ => "text",
         };
-        let hidden = given.get("visualTransformation").is_some_and(|how| how.is_thing("PasswordVisualTransformation"));
+        let hidden = given
+            .get("visualTransformation")
+            .is_some_and(|how| how.is_thing("PasswordVisualTransformation"));
         let actions = given.val("keyboardActions");
         let done = ["onDone", "onSearch", "onSend", "onGo", "onNext", "onAny"]
             .iter()
@@ -410,9 +444,16 @@ impl Run {
              interactionSource cursorBrush decorationBox"
         });
         let field = self.field(&given, &given.val("textStyle"));
-        let inner = Ui::new(Kind::Field(Box::new(field)), vec![Mod::FillWidth(1.0)], Vec::new());
+        let inner = Ui::new(
+            Kind::Field(Box::new(field)),
+            vec![Mod::FillWidth(1.0)],
+            Vec::new(),
+        );
         let mods = mods_of(&given);
-        let around = given.get("decorationBox").or(given.get("decorator")).cloned();
+        let around = given
+            .get("decorationBox")
+            .or(given.get("decorator"))
+            .cloned();
         let Some(around) = around.filter(Val::is_function) else {
             return self.drawn(Ui::stack(mods, vec![inner]), args);
         };
@@ -445,7 +486,13 @@ fn finished(builder: &Val) -> Val {
     let part = |name: &str| builder.part(name).unwrap_or(Val::text(""));
     // A style that was never taken back ends with the words.
     let mut html = part("html").shown();
-    let open = html.matches("<span").count().saturating_sub(html.matches("</span>").count());
+    let open = html
+        .matches("<span")
+        .count()
+        .saturating_sub(html.matches("</span>").count());
     html.push_str(&"</span>".repeat(open));
-    Val::thing("Annotated", vec![("text", part("text")), ("html", Val::text(html))])
+    Val::thing(
+        "Annotated",
+        vec![("text", part("text")), ("html", Val::text(html))],
+    )
 }

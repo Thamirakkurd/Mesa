@@ -1,10 +1,10 @@
 //! Views from the layout files of the app.
 
+use super::super::library::number::DENSITY;
 use super::super::resources::size;
 use super::super::run::{Leave, Ran, Run};
 use super::super::value::{Args, Val};
 use super::super::xml::Tag;
-use super::super::library::number::DENSITY;
 use super::{constant, new_params, set, set_field, view_of};
 
 /// `center_vertical|end` as the number that the code uses for it.
@@ -101,7 +101,10 @@ impl Run {
         };
         let short = name.rsplit('.').next().unwrap_or(&name).to_owned();
         let program = self.program.clone();
-        let own = name.contains('.').then(|| program.class(&short, 0)).flatten();
+        let own = name
+            .contains('.')
+            .then(|| program.class(&short, 0))
+            .flatten();
         let made = match own {
             Some(class) => {
                 let args = Args::of(vec![Val::Lib("Context".into()), Val::Null]);
@@ -118,7 +121,11 @@ impl Run {
         let Some(view) = view_of(&made) else {
             return Ok(made);
         };
-        set(&view, "layoutParams", new_params(&Args::of(vec![Val::Int(-2), Val::Int(-2)])));
+        set(
+            &view,
+            "layoutParams",
+            new_params(&Args::of(vec![Val::Int(-2), Val::Int(-2)])),
+        );
         let mut style = tag.get("style").map(str::to_owned);
         if let Some(name) = style.as_deref().and_then(|style| style.strip_prefix('?')) {
             let name = name.rsplit(['/', ':']).next().unwrap_or(name).to_owned();
@@ -153,7 +160,11 @@ impl Run {
             set(view, "variant", Val::text("outlined"));
         }
         if is("ProgressBar") {
-            set(view, "isRound", Val::Bool(!is("Horizontal") && !is("Linear")));
+            set(
+                view,
+                "isRound",
+                Val::Bool(!is("Horizontal") && !is("Linear")),
+            );
             if is("Small") {
                 set(view, "isSmall", Val::Bool(true));
             }
@@ -232,10 +243,16 @@ impl Run {
 
     /// Words in the file, or the name of some.
     fn file_words(&self, text: &str) -> String {
-        match text.strip_prefix("@string/").or(text.strip_prefix("@android:string/")) {
+        match text
+            .strip_prefix("@string/")
+            .or(text.strip_prefix("@android:string/"))
+        {
             Some("ok") => "OK".to_owned(),
             Some("cancel") => "Cancel".to_owned(),
-            Some(name) => self.resources.string(name).unwrap_or_else(|| name.replace('_', " ")),
+            Some(name) => self
+                .resources
+                .string(name)
+                .unwrap_or_else(|| name.replace('_', " ")),
             None => super::super::resources::plain(text),
         }
     }
@@ -286,7 +303,11 @@ impl Run {
                 }
                 // Where it stands among the others: `layout_below`, `layout_constraintTop_toTopOf`.
                 rest => {
-                    let to = if value == "parent" { value } else { value.rsplit('/').next().unwrap_or(value) };
+                    let to = if value == "parent" {
+                        value
+                    } else {
+                        value.rsplit('/').next().unwrap_or(value)
+                    };
                     set_field(&params, rest, Val::text(to));
                     &[]
                 }
@@ -298,8 +319,12 @@ impl Run {
         }
         let number = |text: &str| text.trim_end_matches("sp").parse::<f64>().ok();
         match name {
-            "id" => put("id", Val::Lib(format!("R.id.{}", value.rsplit('/').next().unwrap_or("")).into())),
-            "text" | "hint" | "title" | "subtitle" | "contentDescription" | "textOn" | "textOff" => {
+            "id" => put(
+                "id",
+                Val::Lib(format!("R.id.{}", value.rsplit('/').next().unwrap_or("")).into()),
+            ),
+            "text" | "hint" | "title" | "subtitle" | "contentDescription" | "textOn"
+            | "textOff" => {
                 let words = self.file_words(value);
                 put(name, Val::text(words));
             }
@@ -323,12 +348,13 @@ impl Run {
             }
             "paddingLeft" => put("paddingStart", Val::Float(self.px(value).unwrap_or(0.0))),
             "paddingRight" => put("paddingEnd", Val::Float(self.px(value).unwrap_or(0.0))),
-            "paddingStart" | "paddingEnd" | "paddingTop" | "paddingBottom" | "elevation" | "minWidth"
-            | "minHeight" | "maxWidth" | "maxHeight" | "translationX" | "translationY"
-            | "translationZ" | "drawablePadding" | "cornerRadius" | "strokeWidth" | "iconSize"
-            | "iconPadding" | "lineSpacingExtra" | "lineHeight" | "dividerHeight" | "columnWidth"
-            | "insetTop" | "insetBottom" | "cardCornerRadius" | "cardElevation" | "fabCustomSize"
-            | "chipCornerRadius" | "chipStrokeWidth" | "indicatorSize" | "trackThickness" => {
+            "paddingStart" | "paddingEnd" | "paddingTop" | "paddingBottom" | "elevation"
+            | "minWidth" | "minHeight" | "maxWidth" | "maxHeight" | "translationX"
+            | "translationY" | "translationZ" | "drawablePadding" | "cornerRadius"
+            | "strokeWidth" | "iconSize" | "iconPadding" | "lineSpacingExtra" | "lineHeight"
+            | "dividerHeight" | "columnWidth" | "insetTop" | "insetBottom" | "cardCornerRadius"
+            | "cardElevation" | "fabCustomSize" | "chipCornerRadius" | "chipStrokeWidth"
+            | "indicatorSize" | "trackThickness" => {
                 let to = match name {
                     "drawablePadding" => "compoundDrawablePadding",
                     "cardCornerRadius" => "radius",
@@ -336,9 +362,13 @@ impl Run {
                 };
                 put(to, Val::Float(self.px(value).unwrap_or(0.0)));
             }
-            "textSize" => put(name, Val::Float(self.px(value).unwrap_or(14.0 * DENSITY) / DENSITY)),
+            "textSize" => put(
+                name,
+                Val::Float(self.px(value).unwrap_or(14.0 * DENSITY) / DENSITY),
+            ),
             "textStyle" => {
-                let style = i64::from(value.contains("bold")) + 2 * i64::from(value.contains("italic"));
+                let style =
+                    i64::from(value.contains("bold")) + 2 * i64::from(value.contains("italic"));
                 put(name, Val::Int(style));
             }
             "fontFamily" | "typeface" => {
@@ -348,13 +378,25 @@ impl Run {
                 };
                 put("typeface", Val::thing("Typeface", vec![family]));
             }
-            "textFontWeight" | "maxLines" | "minLines" | "lines" | "max" | "min" | "columnCount"
-            | "rowCount" | "spanCount" | "maxLength" | "ems" | "valueFrom" | "valueTo" => {
-                put(name, number(value).map_or(Val::Null, |n| Val::Int(n as i64)));
+            "textFontWeight" | "maxLines" | "minLines" | "lines" | "max" | "min"
+            | "columnCount" | "rowCount" | "spanCount" | "maxLength" | "ems" | "valueFrom"
+            | "valueTo" => {
+                put(
+                    name,
+                    number(value).map_or(Val::Null, |n| Val::Int(n as i64)),
+                );
             }
             "progress" | "value" => put("progress", Val::Float(number(value).unwrap_or(0.0))),
-            "alpha" | "letterSpacing" | "lineSpacingMultiplier" | "scaleX" | "scaleY" | "rotation"
-            | "weightSum" | "shadowDx" | "shadowDy" | "shadowRadius" => {
+            "alpha"
+            | "letterSpacing"
+            | "lineSpacingMultiplier"
+            | "scaleX"
+            | "scaleY"
+            | "rotation"
+            | "weightSum"
+            | "shadowDx"
+            | "shadowDy"
+            | "shadowRadius" => {
                 put(name, Val::Float(number(value).unwrap_or(0.0)));
             }
             "visibility" => {
@@ -370,20 +412,42 @@ impl Run {
                     put("drawable", drawable_name(value));
                 }
             }
-            "background" | "foreground" | "icon" | "navigationIcon" | "logo" | "chipIcon" | "button"
-            | "thumb" | "progressDrawable" => put(name, drawable_name(value)),
-            "drawableStart" | "drawableEnd" | "drawableTop" | "drawableBottom"
-            | "drawableStartCompat" | "drawableEndCompat" | "drawableTopCompat"
+            "background" | "foreground" | "icon" | "navigationIcon" | "logo" | "chipIcon"
+            | "button" | "thumb" | "progressDrawable" => put(name, drawable_name(value)),
+            "drawableStart"
+            | "drawableEnd"
+            | "drawableTop"
+            | "drawableBottom"
+            | "drawableStartCompat"
+            | "drawableEndCompat"
+            | "drawableTopCompat"
             | "drawableBottomCompat" => put(name.trim_end_matches("Compat"), drawable_name(value)),
             "drawableLeft" | "drawableLeftCompat" => put("drawableStart", drawable_name(value)),
             "drawableRight" | "drawableRightCompat" => put("drawableEnd", drawable_name(value)),
             "tint" => put("imageTintList", Val::text(value)),
             "drawableTint" => put("compoundDrawableTintList", Val::text(value)),
-            "textColor" | "backgroundTint" | "iconTint" | "strokeColor" | "cardBackgroundColor"
-            | "textColorHint" | "progressTint" | "indicatorColor" | "trackColor" | "thumbTint"
-            | "trackTint" | "buttonTint" | "chipBackgroundColor" | "chipStrokeColor" | "tabTextColor"
-            | "tabSelectedTextColor" | "tabIndicatorColor" | "itemIconTint" | "itemTextColor"
-            | "shadowColor" | "titleTextColor" | "subtitleTextColor" => {
+            "textColor"
+            | "backgroundTint"
+            | "iconTint"
+            | "strokeColor"
+            | "cardBackgroundColor"
+            | "textColorHint"
+            | "progressTint"
+            | "indicatorColor"
+            | "trackColor"
+            | "thumbTint"
+            | "trackTint"
+            | "buttonTint"
+            | "chipBackgroundColor"
+            | "chipStrokeColor"
+            | "tabTextColor"
+            | "tabSelectedTextColor"
+            | "tabIndicatorColor"
+            | "itemIconTint"
+            | "itemTextColor"
+            | "shadowColor"
+            | "titleTextColor"
+            | "subtitleTextColor" => {
                 let to = match name {
                     "backgroundTint" => "backgroundTintList",
                     "textColorHint" => "hintTextColor",
@@ -393,14 +457,20 @@ impl Run {
                 put(to, Val::text(value));
             }
             "scaleType" => put(name, Val::Lib(format!("ScaleType.{}", scale(value)).into())),
-            "ellipsize" => put(name, Val::Lib(format!("TruncateAt.{}", value.to_uppercase()).into())),
+            "ellipsize" => put(
+                name,
+                Val::Lib(format!("TruncateAt.{}", value.to_uppercase()).into()),
+            ),
             "inputType" => put(name, Val::Int(input_type(value))),
             "singleLine" => put("isSingleLine", Val::Bool(value == "true")),
             "textAllCaps" => put("isAllCaps", Val::Bool(value == "true")),
             "checked" | "enabled" | "clickable" | "focusable" | "selected" | "activated"
             | "indeterminate" | "singleSelection" | "fillViewport" | "baselineAligned" => {
                 let mut letters = name.chars();
-                let first = letters.next().map(|c| c.to_ascii_uppercase()).unwrap_or('X');
+                let first = letters
+                    .next()
+                    .map(|c| c.to_ascii_uppercase())
+                    .unwrap_or('X');
                 let to = if name == "indeterminate" {
                     "isIndeterminate".to_owned()
                 } else {
@@ -440,13 +510,22 @@ impl Run {
                 put("menu", menu);
             }
             "headerLayout" => {
-                let layout = Val::Lib(format!("R.layout.{}", value.rsplit('/').next().unwrap_or("")).into());
+                let layout =
+                    Val::Lib(format!("R.layout.{}", value.rsplit('/').next().unwrap_or("")).into());
                 self.inflated(&layout, Some(on), true)?;
             }
             "entries" => {
                 let name = value.rsplit('/').next().unwrap_or("");
-                let all = self.resources.array(name).into_iter().map(Val::text).collect();
-                put("adapter", Val::thing("ArrayAdapter", vec![("items", Val::list(all))]));
+                let all = self
+                    .resources
+                    .array(name)
+                    .into_iter()
+                    .map(Val::text)
+                    .collect();
+                put(
+                    "adapter",
+                    Val::thing("ArrayAdapter", vec![("items", Val::list(all))]),
+                );
             }
             "listitem" => put("example", Val::text(value.rsplit('/').next().unwrap_or(""))),
             "layoutManager" => {
@@ -454,14 +533,20 @@ impl Run {
                 put("layoutManager", Val::thing(name, Vec::new()));
             }
             "behavior_peekHeight" | "behavior_hideable" | "behavior_skipCollapsed" => {
-                let behavior = view.part("behavior").unwrap_or_else(|| super::dialog::new_behavior(on));
+                let behavior = view
+                    .part("behavior")
+                    .unwrap_or_else(|| super::dialog::new_behavior(on));
                 let rest = name.trim_start_matches("behavior_");
                 let value = match value {
                     "true" => Val::Bool(true),
                     "false" => Val::Bool(false),
                     other => self.px(other).map_or(Val::Int(-1), Val::Float),
                 };
-                let part = if rest == "peekHeight" { "peekHeight" } else { "isHideable" };
+                let part = if rest == "peekHeight" {
+                    "peekHeight"
+                } else {
+                    "isHideable"
+                };
                 set_field(&behavior, part, value);
                 put("behavior", behavior);
             }
@@ -511,7 +596,7 @@ impl Run {
             ("colorSurfaceContainerHighest", "surfaceContainerHighest"),
         ];
         for (from, to) in names {
-            let Some(value) = self.views.theme.get(from).map(String::clone) else {
+            let Some(value) = self.views.theme.get(from).cloned() else {
                 continue;
             };
             if let Some(color) = self.color_text(&value, super::drawable::States::default()) {

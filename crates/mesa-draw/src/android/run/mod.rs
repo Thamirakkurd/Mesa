@@ -562,7 +562,7 @@ impl Run {
                 fits = match (test, &subject) {
                     (Test::Value(value), Some(subject)) => {
                         let value = self.eval(value, scope)?;
-                        self.equal(subject, &value, scope)?
+                        self.equal(subject, &value)?
                     }
                     (Test::Value(value), None) => self.eval(value, scope)?.is_true(),
                     (Test::Is(ty, yes), Some(subject)) => {
@@ -600,7 +600,7 @@ impl Run {
         self.calculate(sign, &left, &right, scope)
     }
 
-    pub fn equal(&mut self, left: &Val, right: &Val, scope: &Rc<Scope>) -> Result<bool, Leave> {
+    pub fn equal(&mut self, left: &Val, right: &Val) -> Result<bool, Leave> {
         if let Val::Object(object) = left {
             if let Some(function) = self.function_of(object, "equals", 1) {
                 let args = Args::of(vec![right.clone()]);
@@ -608,14 +608,13 @@ impl Run {
                 return Ok(same.is_true());
             }
         }
-        let _ = scope;
         Ok(left.same(right))
     }
 
     fn calculate(&mut self, sign: &str, left: &Val, right: &Val, scope: &Rc<Scope>) -> Ran {
         let known = match sign {
-            "==" => return Ok(Val::Bool(self.equal(left, right, scope)?)),
-            "!=" => return Ok(Val::Bool(!self.equal(left, right, scope)?)),
+            "==" => return Ok(Val::Bool(self.equal(left, right)?)),
+            "!=" => return Ok(Val::Bool(!self.equal(left, right)?)),
             "===" | "!==" => return Ok(Val::Bool(left.same(right) == (sign == "==="))),
             "<" | ">" | "<=" | ">=" => {
                 if left.is_nothing() || right.is_nothing() {
@@ -723,8 +722,10 @@ impl Run {
             return Ok(Val::Lib(name.clone()));
         }
         // The first word of a whole path, as in `androidx.compose.ui.Modifier`.
-        if ["androidx", "android", "com", "org", "io", "kotlin", "kotlinx", "java", "javax", "dev"]
-            .contains(&&**name)
+        if [
+            "androidx", "android", "com", "org", "io", "kotlin", "kotlinx", "java", "javax", "dev",
+        ]
+        .contains(&&**name)
         {
             return Ok(Val::Lib("".into()));
         }
@@ -840,7 +841,10 @@ impl Run {
                 }
                 let work = held.part("work").unwrap_or(Val::Null);
                 let value = self.call(&work, Args::default())?;
-                thing.fields.borrow_mut().push(("value".into(), value.clone()));
+                thing
+                    .fields
+                    .borrow_mut()
+                    .push(("value".into(), value.clone()));
                 Ok(value)
             }
             Val::Thing(_) => Ok(held.part("value").unwrap_or_else(|| held.clone())),
@@ -887,7 +891,11 @@ impl Run {
             let sign = &sign[..1];
             // A list is changed itself.
             if let Val::List(_) | Val::Set(_) | Val::Map(_) = before {
-                let name = if sign == "+" { "plusAssign" } else { "minusAssign" };
+                let name = if sign == "+" {
+                    "plusAssign"
+                } else {
+                    "minusAssign"
+                };
                 self.method(&before, name, Args::of(vec![value]), scope)?;
                 return Ok(());
             }
@@ -901,7 +909,7 @@ impl Run {
             Kind::Name(name) => self.assign_name(name, value, scope),
             Kind::Member(on, name, _) => {
                 let on = self.eval(on, scope)?;
-                self.set_member(&on, name, value, scope)?;
+                self.set_member(&on, name, value)?;
                 Ok(())
             }
             Kind::Index(on, at) => {
@@ -934,7 +942,7 @@ impl Run {
             if let Some((_, this)) = &here.this {
                 // A thing of a library takes only parts that it has.
                 let takes = Self::outside_takes(this, name);
-                if takes && self.set_member(this, name, value.clone(), scope)? {
+                if takes && self.set_member(this, name, value.clone())? {
                     return Ok(());
                 }
             }
@@ -956,7 +964,7 @@ impl Run {
         }
         // `Paint().apply { color = red }`
         if let this @ Val::Thing(_) = this(scope, None) {
-            self.set_member(&this, name, value, scope)?;
+            self.set_member(&this, name, value)?;
         }
         Ok(())
     }
@@ -1012,7 +1020,10 @@ pub fn name_of(thrown: &Val) -> String {
 
 /// An error of a library.
 pub fn failure(kind: &str, message: Val) -> Val {
-    Val::thing(kind, vec![("message", message), ("isError", Val::Bool(true))])
+    Val::thing(
+        kind,
+        vec![("message", message), ("isError", Val::Bool(true))],
+    )
 }
 
 pub fn set_part(thing: &super::value::Thing, name: &str, value: Val) {

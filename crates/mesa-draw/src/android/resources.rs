@@ -10,20 +10,24 @@ use super::color::Color;
 use super::xml::{self, Tag};
 use crate::look;
 
+/// A kind and a name.
+type Key = (String, String);
+/// By name: the style that each one builds on, and what it says itself.
+type Styles = HashMap<String, (Option<String>, Vec<(String, String)>)>;
+
 #[derive(Default)]
 pub struct Resources {
     /// By kind and name, the plain ones and those for the dark.
-    values: HashMap<(String, String), String>,
-    dark: HashMap<(String, String), String>,
+    values: HashMap<Key, String>,
+    dark: HashMap<Key, String>,
     lists: HashMap<String, Vec<String>>,
     plurals: HashMap<String, Vec<(String, String)>>,
     /// Files by kind and name.
-    files: HashMap<(String, String), PathBuf>,
-    /// The styles: what they build on, and what they say.
-    styles: HashMap<String, (Option<String>, Vec<(String, String)>)>,
-    dark_styles: HashMap<String, (Option<String>, Vec<(String, String)>)>,
+    files: HashMap<Key, PathBuf>,
+    styles: Styles,
+    dark_styles: Styles,
     /// Files that were read already.
-    tags: RefCell<HashMap<(String, String), Option<Rc<Tag>>>>,
+    tags: RefCell<HashMap<Key, Option<Rc<Tag>>>>,
     /// What was made from files already.
     made: RefCell<HashMap<String, Option<Rc<Drawing>>>>,
     pub version: String,
@@ -94,7 +98,9 @@ impl Resources {
     }
 
     fn read_part(&mut self, part: &Path) {
-        let name = part.file_name().map(|name| name.to_string_lossy().into_owned());
+        let name = part
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
         let Some(name) = name else {
             return;
         };
@@ -276,10 +282,14 @@ impl Resources {
             return known.clone();
         }
         let file = self.files.get(&key).or_else(|| {
-            (kind == "drawable").then(|| self.file("mipmap", name)).flatten()
+            (kind == "drawable")
+                .then(|| self.file("mipmap", name))
+                .flatten()
         });
         let file = file.filter(|file| file.extension().is_some_and(|ending| ending == "xml"));
-        let made = file.and_then(|file| xml::read(&fs::read_to_string(file).ok()?)).map(Rc::new);
+        let made = file
+            .and_then(|file| xml::read(&fs::read_to_string(file).ok()?))
+            .map(Rc::new);
         self.tags.borrow_mut().insert(key, made.clone());
         made
     }
@@ -293,7 +303,9 @@ impl Resources {
         if let Some(known) = self.made.borrow().get(name) {
             return known.clone();
         }
-        let file = ["drawable", "mipmap"].iter().find_map(|kind| self.file(kind, name));
+        let file = ["drawable", "mipmap"]
+            .iter()
+            .find_map(|kind| self.file(kind, name));
         let made = file.and_then(|file| self.make_drawing(file, dark, 0));
         let made = made.map(Rc::new);
         self.made.borrow_mut().insert(name.to_owned(), made.clone());
@@ -327,7 +339,9 @@ impl Resources {
                         ));
                         continue;
                     } else if let Some((_, name)) = from.split_once('/') {
-                        let file = ["drawable", "mipmap"].iter().find_map(|kind| self.file(kind, name));
+                        let file = ["drawable", "mipmap"]
+                            .iter()
+                            .find_map(|kind| self.file(kind, name));
                         file.and_then(|file| self.make_drawing(file, dark, deep + 1))
                     } else {
                         let first = layer.children.first();
@@ -355,7 +369,11 @@ impl Resources {
                 let solid = root.children.iter().find(|tag| &*tag.name == "solid");
                 let color = solid.and_then(|tag| self.color_of(tag.get("color")?, dark));
                 let color = color.map_or("none".to_owned(), Color::css);
-                let round = if root.get("shape") == Some("oval") { "50%" } else { "0" };
+                let round = if root.get("shape") == Some("oval") {
+                    "50%"
+                } else {
+                    "0"
+                };
                 Some(Drawing::Lines(
                     format!("<rect width=\"24\" height=\"24\" rx=\"{round}\" fill=\"{color}\"/>"),
                     24.0,
@@ -369,13 +387,18 @@ impl Resources {
 
 /// The order in which folders are read: sharp pictures first.
 fn rank(path: &Path) -> (usize, String) {
-    let name = path.file_name().map_or(String::new(), |name| name.to_string_lossy().into_owned());
+    let name = path
+        .file_name()
+        .map_or(String::new(), |name| name.to_string_lossy().into_owned());
     let sharp = ["nodpi", "xxhdpi", "xxxhdpi", "xhdpi", "hdpi", "mdpi"];
     let rest = name.split_once('-').map_or("", |(_, rest)| rest);
     let place = if rest.is_empty() {
         0
     } else {
-        sharp.iter().position(|one| rest.contains(one)).map_or(9, |at| at + 1)
+        sharp
+            .iter()
+            .position(|one| rest.contains(one))
+            .map_or(9, |at| at + 1)
     };
     (place + if name.contains("night") { 20 } else { 0 }, name)
 }
@@ -397,7 +420,11 @@ fn vector(root: &Tag, color: impl Fn(&str) -> Option<Color>) -> Drawing {
     let (wide, high) = (number("width"), number("height"));
     let mut all = format!(
         "<g{}><g transform=\"scale({} {})\">",
-        if root.get("autoMirrored") == Some("true") { " class=\"turns\"" } else { "" },
+        if root.get("autoMirrored") == Some("true") {
+            " class=\"turns\""
+        } else {
+            ""
+        },
         crate::android::modifier::short(wide / across),
         crate::android::modifier::short(high / down)
     );
@@ -440,20 +467,31 @@ fn vector_part(
             let paint = |name: &str| {
                 let own = tag.get(name).and_then(color);
                 // A gradient stands in the tag itself. Its middle color is close enough.
-                let inner = tag.children.iter().find(|one| one.get("name").is_some_and(|n| n.ends_with(name)));
-                let inner = inner.and_then(|one| one.children.first()).and_then(|gradient| {
-                    let stop = gradient.children.first().and_then(|stop| stop.get("color"));
-                    let start = gradient.get("startColor").or(stop);
-                    start.and_then(color)
-                });
+                let inner = tag
+                    .children
+                    .iter()
+                    .find(|one| one.get("name").is_some_and(|n| n.ends_with(name)));
+                let inner = inner
+                    .and_then(|one| one.children.first())
+                    .and_then(|gradient| {
+                        let stop = gradient.children.first().and_then(|stop| stop.get("color"));
+                        let start = gradient.get("startColor").or(stop);
+                        start.and_then(color)
+                    });
                 own.or(inner)
             };
             let fill = paint("fillColor").map(|own| tint.map_or(own, |tint| tint.alpha(own.a)));
-            let fill = fill.map(|c| c.alpha(c.a * number("fillAlpha", 1.0))).filter(|c| c.a > 0.0);
+            let fill = fill
+                .map(|c| c.alpha(c.a * number("fillAlpha", 1.0)))
+                .filter(|c| c.a > 0.0);
             let _ = write!(
                 all,
                 "<path d=\"{}\" fill=\"{}\"",
-                tag.get("pathData").unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "),
+                tag.get("pathData")
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 fill.map_or("none".to_owned(), Color::css)
             );
             if tag.get("fillType") == Some("evenOdd") {

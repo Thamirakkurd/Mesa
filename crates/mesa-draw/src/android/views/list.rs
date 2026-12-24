@@ -40,7 +40,11 @@ impl Run {
         let adapter = view.part("adapter").unwrap_or(Val::Null);
         if adapter.is_thing("ConcatAdapter") {
             let mut all = Vec::new();
-            for one in adapter.part("all").and_then(|all| all.items()).unwrap_or_default() {
+            for one in adapter
+                .part("all")
+                .and_then(|all| all.items())
+                .unwrap_or_default()
+            {
                 all.extend(self.rows_of(list, &view, &one, "")?);
             }
             return Ok(all);
@@ -48,7 +52,13 @@ impl Run {
         self.rows_of(list, &view, &adapter, "")
     }
 
-    fn rows_of(&mut self, list: &Val, view: &Val, adapter: &Val, key: &str) -> Result<Vec<Val>, Leave> {
+    fn rows_of(
+        &mut self,
+        list: &Val,
+        view: &Val,
+        adapter: &Val,
+        key: &str,
+    ) -> Result<Vec<Val>, Leave> {
         if let Some(items) = adapter.part("items").and_then(|all| all.items()) {
             return Ok(self.plain_rows(view, adapter, &items));
         }
@@ -57,9 +67,13 @@ impl Run {
         }
         let current = field(adapter, "currentList").and_then(|all| all.items());
         let count = if self.has(adapter, "getItemCount", 0) {
-            self.ask_app(adapter, "getItemCount", Vec::new())?.int().unwrap_or(0)
+            self.ask_app(adapter, "getItemCount", Vec::new())?
+                .int()
+                .unwrap_or(0)
         } else if self.has(adapter, "getCount", 0) {
-            self.ask_app(adapter, "getCount", Vec::new())?.int().unwrap_or(0)
+            self.ask_app(adapter, "getCount", Vec::new())?
+                .int()
+                .unwrap_or(0)
         } else if let Some(count) = field(adapter, "itemCount").and_then(|n| n.int()) {
             count
         } else {
@@ -90,7 +104,11 @@ impl Run {
                 continue;
             }
             if self.has(adapter, "getView", 3) {
-                let row = self.ask_app(adapter, "getView", vec![Val::Int(at), Val::Null, list.clone()])?;
+                let row = self.ask_app(
+                    adapter,
+                    "getView",
+                    vec![Val::Int(at), Val::Null, list.clone()],
+                )?;
                 rows.push(row);
                 continue;
             }
@@ -103,17 +121,27 @@ impl Run {
             let holder = match view.part(&name) {
                 Some(holder) => holder,
                 None => {
-                    let made = self.ask_app(adapter, "onCreateViewHolder", vec![list.clone(), kind])?;
+                    let made =
+                        self.ask_app(adapter, "onCreateViewHolder", vec![list.clone(), kind])?;
                     set(view, &name, made.clone());
                     made
                 }
             };
             if let Val::Object(object) = &holder {
-                for part in ["adapterPosition", "bindingAdapterPosition", "absoluteAdapterPosition", "layoutPosition"] {
+                for part in [
+                    "adapterPosition",
+                    "bindingAdapterPosition",
+                    "absoluteAdapterPosition",
+                    "layoutPosition",
+                ] {
                     put(object, part, Val::Int(at));
                 }
             }
-            self.ask_app(adapter, "onBindViewHolder", vec![holder.clone(), Val::Int(at)])?;
+            self.ask_app(
+                adapter,
+                "onBindViewHolder",
+                vec![holder.clone(), Val::Int(at)],
+            )?;
             if let Some(row) = field(&holder, "itemView") {
                 set(&row, "parent", list.clone());
                 rows.push(row);
@@ -127,20 +155,23 @@ impl Run {
         let layout = adapter.part("layout");
         let mut rows = Vec::new();
         for (at, item) in items.iter().take(MOST_ROWS as usize).enumerate() {
-            let own = layout.as_ref().filter(|layout| {
-                matches!(layout, Val::Lib(path) if path.starts_with("R.layout."))
-            });
+            let own = layout
+                .as_ref()
+                .filter(|layout| matches!(layout, Val::Lib(path) if path.starts_with("R.layout.")));
             let own = own.and_then(|layout| self.inflated(layout, None, false).ok());
             let own = own.filter(|made| view_of(made).is_some());
             let Some(row) = own.or_else(|| self.new_view("TextView")) else {
                 continue;
             };
             let words = self.words_of(item);
-            let is_text = |view: &Val| matches!(view, Val::Thing(thing) if &*thing.kind == "TextView");
+            let is_text =
+                |view: &Val| matches!(view, Val::Thing(thing) if &*thing.kind == "TextView");
             if let Some(label) = find(&row, &is_text) {
                 set(&label, "text", Val::text(words));
             }
-            if layout.as_ref().is_none_or(|layout| !matches!(layout, Val::Lib(path) if path.starts_with("R.layout."))) {
+            if layout.as_ref().is_none_or(
+                |layout| !matches!(layout, Val::Lib(path) if path.starts_with("R.layout.")),
+            ) {
                 set(&row, "textSize", Val::Float(16.0));
                 for side in ["paddingStart", "paddingEnd"] {
                     set(&row, side, Val::Int(48));
@@ -179,7 +210,9 @@ impl Run {
     /// `LinearLayoutManager(context)`, `ArrayAdapter(context, layout, items)`
     pub(crate) fn list_call(&mut self, name: &str, args: &Args) -> Option<Val> {
         Some(match name {
-            "LinearLayoutManager" | "GridLayoutManager" | "StaggeredGridLayoutManager"
+            "LinearLayoutManager"
+            | "GridLayoutManager"
+            | "StaggeredGridLayoutManager"
             | "FlexboxLayoutManager" => {
                 let given = args.named(match name {
                     "GridLayoutManager" => "context spanCount orientation reverseLayout",
@@ -188,16 +221,29 @@ impl Run {
                 });
                 let down = Val::Int(1);
                 let fields = vec![
-                    ("spanCount", given.get("spanCount").cloned().unwrap_or(Val::Int(1))),
-                    ("orientation", given.get("orientation").cloned().unwrap_or(down)),
+                    (
+                        "spanCount",
+                        given.get("spanCount").cloned().unwrap_or(Val::Int(1)),
+                    ),
+                    (
+                        "orientation",
+                        given.get("orientation").cloned().unwrap_or(down),
+                    ),
                     ("stackFromEnd", Val::Bool(false)),
                 ];
                 Val::thing(name, fields)
             }
             "ArrayAdapter" => {
-                let items = args.values().into_iter().rev().find(|value| value.items().is_some());
+                let items = args
+                    .values()
+                    .into_iter()
+                    .rev()
+                    .find(|value| value.items().is_some());
                 let items = items.and_then(|items| items.items()).unwrap_or_default();
-                Val::thing("ArrayAdapter", vec![("items", Val::list(items)), ("layout", args.at(1))])
+                Val::thing(
+                    "ArrayAdapter",
+                    vec![("items", Val::list(items)), ("layout", args.at(1))],
+                )
             }
             "ConcatAdapter" => Val::thing("ConcatAdapter", vec![("all", Val::list(args.values()))]),
             "TabLayoutMediator" => {
@@ -222,7 +268,9 @@ impl Run {
         };
         let adapter = view.part("adapter").unwrap_or(Val::Null);
         let count = if self.has(&adapter, "getItemCount", 0) {
-            self.ask_app(&adapter, "getItemCount", Vec::new())?.int().unwrap_or(0)
+            self.ask_app(&adapter, "getItemCount", Vec::new())?
+                .int()
+                .unwrap_or(0)
         } else {
             0
         };
@@ -231,14 +279,17 @@ impl Run {
         for at in 0..count.clamp(0, 20) {
             let tab = super::dialog::new_item();
             self.ask_tab(&part("strategy"), &tab, at)?;
-            let scope = Scope::new(0, None);
-            self.view_method(&tabs, "addTab", &Args::of(vec![tab]), &scope)?;
+            self.view_method(&tabs, "addTab", &Args::of(vec![tab]))?;
         }
         Ok(())
     }
 
     fn ask_tab(&mut self, strategy: &Val, tab: &Val, at: i64) -> Result<(), Leave> {
-        self.tell(strategy, "onConfigureTab", Args::of(vec![tab.clone(), Val::Int(at)]))?;
+        self.tell(
+            strategy,
+            "onConfigureTab",
+            Args::of(vec![tab.clone(), Val::Int(at)]),
+        )?;
         Ok(())
     }
 
@@ -257,7 +308,9 @@ impl Run {
                 Val::Unit
             }
             "getItem" => {
-                let all = field(on, "currentList").and_then(|all| all.items()).unwrap_or_default();
+                let all = field(on, "currentList")
+                    .and_then(|all| all.items())
+                    .unwrap_or_default();
                 let at = usize::try_from(args.first().int().unwrap_or(0)).unwrap_or(0);
                 all.get(at).cloned().unwrap_or(Val::Null)
             }
@@ -284,7 +337,11 @@ impl Run {
         }
         let inflater = || Val::Lib("LayoutInflater".into());
         let made = if self.has(fragment, "onCreateView", 3) {
-            self.ask_app(fragment, "onCreateView", vec![inflater(), Val::Null, Val::Null])?
+            self.ask_app(
+                fragment,
+                "onCreateView",
+                vec![inflater(), Val::Null, Val::Null],
+            )?
         } else {
             let layout = above.part("layout").unwrap_or(Val::Null);
             self.inflated(&layout, None, false)?
@@ -294,7 +351,9 @@ impl Run {
         }
         put(object, "view", made.clone());
         if self.has(fragment, "onViewCreated", 2) {
-            if let Err(leave) = self.ask_app(fragment, "onViewCreated", vec![made.clone(), Val::Null]) {
+            if let Err(leave) =
+                self.ask_app(fragment, "onViewCreated", vec![made.clone(), Val::Null])
+            {
                 self.note(&leave, &object.class.name);
             }
         }
@@ -307,7 +366,12 @@ impl Run {
     }
 
     /// `<FragmentContainerView android:name="…"/>`
-    pub(super) fn fragment_tag(&mut self, into: &Val, class: &str, graph: Option<&str>) -> Result<(), Leave> {
+    pub(super) fn fragment_tag(
+        &mut self,
+        into: &Val,
+        class: &str,
+        graph: Option<&str>,
+    ) -> Result<(), Leave> {
         if let Some(graph) = graph.and_then(|graph| graph.rsplit('/').next()) {
             let fields = vec![
                 ("graph", Val::text(graph)),
@@ -318,9 +382,9 @@ impl Run {
             let nav = Val::thing("Navigator", fields);
             self.views.nav = Some(nav.clone());
             let resources = self.resources.clone();
-            let first = resources.tag("navigation", graph).and_then(|tag| {
-                Some(tag.get("startDestination")?.rsplit('/').next()?.to_owned())
-            });
+            let first = resources
+                .tag("navigation", graph)
+                .and_then(|tag| Some(tag.get("startDestination")?.rsplit('/').next()?.to_owned()));
             if let Some(first) = first {
                 self.go_to(&nav, &first)?;
             }
@@ -346,22 +410,34 @@ impl Run {
 
     /// Go to a page of the navigation graph: by its own name, or by that of an action.
     fn go_to(&mut self, nav: &Val, name: &str) -> Result<bool, Leave> {
-        let graph = nav.part("graph").map(|graph| graph.shown().to_string()).unwrap_or_default();
+        let graph = nav
+            .part("graph")
+            .map(|graph| graph.shown().to_string())
+            .unwrap_or_default();
         let resources = self.resources.clone();
         let Some(tag) = resources.tag("navigation", &graph) else {
             return Ok(false);
         };
         let id = |one: &super::super::xml::Tag| {
-            one.get("id").and_then(|id| id.rsplit('/').next()).unwrap_or("").to_owned()
+            one.get("id")
+                .and_then(|id| id.rsplit('/').next())
+                .unwrap_or("")
+                .to_owned()
         };
         let actions = tag.children.iter().flat_map(|page| page.children.iter());
-        let action = actions.chain(&tag.children).find(|one| &*one.name == "action" && id(one) == name);
+        let action = actions
+            .chain(&tag.children)
+            .find(|one| &*one.name == "action" && id(one) == name);
         let to = action.and_then(|action| action.get("destination")?.rsplit('/').next());
         let to = to.unwrap_or(name).to_owned();
         let Some(page) = tag.children.iter().find(|one| id(one) == to) else {
             return Ok(false);
         };
-        let class = page.get("name").and_then(|name| name.rsplit('.').next()).unwrap_or("").to_owned();
+        let class = page
+            .get("name")
+            .and_then(|name| name.rsplit('.').next())
+            .unwrap_or("")
+            .to_owned();
         let program = self.program.clone();
         let Some(class) = program.class(&class, 0) else {
             return Ok(false);
@@ -370,15 +446,27 @@ impl Run {
         let into = nav.part("into").unwrap_or(Val::Null);
         self.put_fragment(&into, &made)?;
         if let Some(Val::List(stack)) = nav.part("stack") {
-            stack.borrow_mut().push(Val::list(vec![Val::text(&to), made]));
+            stack
+                .borrow_mut()
+                .push(Val::list(vec![Val::text(&to), made]));
         }
-        let label = page.get("label").map(|label| match label.strip_prefix("@string/") {
-            Some(name) => self.resources.string(name).unwrap_or_default(),
-            None => label.to_owned(),
-        });
+        let label = page
+            .get("label")
+            .map(|label| match label.strip_prefix("@string/") {
+                Some(name) => self.resources.string(name).unwrap_or_default(),
+                None => label.to_owned(),
+            });
         // The bar at the bottom and the title follow.
-        for one in nav.part("follows").and_then(|all| all.items()).unwrap_or_default() {
-            set(&one, "selectedItemId", Val::Lib(format!("R.id.{to}").into()));
+        for one in nav
+            .part("follows")
+            .and_then(|all| all.items())
+            .unwrap_or_default()
+        {
+            set(
+                &one,
+                "selectedItemId",
+                Val::Lib(format!("R.id.{to}").into()),
+            );
             if let Some(label) = &label {
                 set(&one, "title", Val::text(label));
             }
@@ -387,7 +475,12 @@ impl Run {
     }
 
     /// `findNavController().navigate(R.id.details)`
-    pub(crate) fn nav_view_method(&mut self, on: &Val, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
+    pub(crate) fn nav_view_method(
+        &mut self,
+        on: &Val,
+        name: &str,
+        args: &Args,
+    ) -> Result<Option<Val>, Leave> {
         if !on.is_thing("Navigator") {
             return Ok(None);
         }
@@ -438,7 +531,12 @@ impl Run {
     }
 
     /// `supportFragmentManager.beginTransaction()` and what is done with it.
-    pub(crate) fn fragment_method(&mut self, on: &Val, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
+    pub(crate) fn fragment_method(
+        &mut self,
+        on: &Val,
+        name: &str,
+        args: &Args,
+    ) -> Result<Option<Val>, Leave> {
         let Val::Thing(thing) = on else {
             return Ok(None);
         };
@@ -448,7 +546,10 @@ impl Run {
         Ok(Some(match name {
             "add" | "replace" | "show" => {
                 let ty = args.types.first().map(|ty| ty.name.clone());
-                let fragment = args.values().into_iter().find(|one| matches!(one, Val::Object(_)));
+                let fragment = args
+                    .values()
+                    .into_iter()
+                    .find(|one| matches!(one, Val::Object(_)));
                 let program = self.program.clone();
                 let fragment = match (fragment, ty) {
                     (Some(fragment), _) => fragment,
@@ -459,7 +560,11 @@ impl Run {
                     },
                     _ => return Ok(Some(on.clone())),
                 };
-                let into = match args.values().iter().find(|one| matches!(one, Val::Lib(_) | Val::Int(_))) {
+                let into = match args
+                    .values()
+                    .iter()
+                    .find(|one| matches!(one, Val::Lib(_) | Val::Int(_)))
+                {
                     Some(id) => {
                         let root = self.ui.root.clone().unwrap_or(Val::Null);
                         self.find_by_id(&root, id)
@@ -484,10 +589,14 @@ impl Run {
             }
             "findFragmentById" | "findFragmentByTag" => {
                 let root = self.ui.root.clone().unwrap_or(Val::Null);
-                let into = self.find_by_id(&root, &args.first()).and_then(|into| view_of(&into));
+                let into = self
+                    .find_by_id(&root, &args.first())
+                    .and_then(|into| view_of(&into));
                 let found = into.and_then(|into| into.part("fragment"));
                 // The one that holds the pages of the navigation graph.
-                found.or_else(|| self.views.nav.clone()).unwrap_or(Val::Null)
+                found
+                    .or_else(|| self.views.nav.clone())
+                    .unwrap_or(Val::Null)
             }
             "popBackStack" => Val::Unit,
             "backStackEntryCount" => Val::Int(0),
@@ -504,9 +613,15 @@ impl Run {
             all.borrow_mut().push(bar.clone());
         }
         set(bar, "navigator", nav.clone());
-        let last = nav.part("stack").and_then(|all| all.items()?.last().cloned());
+        let last = nav
+            .part("stack")
+            .and_then(|all| all.items()?.last().cloned());
         if let Some(now) = last.and_then(|one| one.items()?.first().cloned()) {
-            set(bar, "selectedItemId", Val::Lib(format!("R.id.{}", now.shown()).into()));
+            set(
+                bar,
+                "selectedItemId",
+                Val::Lib(format!("R.id.{}", now.shown()).into()),
+            );
         }
     }
 
@@ -532,7 +647,9 @@ impl Run {
             "tab" => {
                 let (bar, item) = (part("list"), part("item"));
                 let at = item.part("position").unwrap_or(Val::Int(0));
-                let Some(view) = view_of(&bar) else { return Ok(()) };
+                let Some(view) = view_of(&bar) else {
+                    return Ok(());
+                };
                 set(&bar, "selection", at.clone());
                 if let Some(pager) = view.part("pager") {
                     self.view_set(&pager, "currentItem", at)?;
@@ -543,9 +660,13 @@ impl Run {
             }
             "spinner" => {
                 let list = part("list");
-                let Some(view) = view_of(&list) else { return Ok(()) };
+                let Some(view) = view_of(&list) else {
+                    return Ok(());
+                };
                 let adapter = view.part("adapter").unwrap_or(Val::Null);
-                let names = adapter.part("items").unwrap_or_else(|| Val::list(Vec::new()));
+                let names = adapter
+                    .part("items")
+                    .unwrap_or_else(|| Val::list(Vec::new()));
                 let dialog = super::dialog::new_dialog("sheet");
                 set_field(&dialog, "items", names);
                 set_field(&dialog, "onItem", Val::thing("Choice", vec![("of", list)]));
@@ -567,7 +688,6 @@ impl Run {
         }
         Ok(())
     }
-
 
     pub(crate) fn tabs_done(&mut self, on: &Val) -> Result<Val, Leave> {
         self.join_tabs(on)?;

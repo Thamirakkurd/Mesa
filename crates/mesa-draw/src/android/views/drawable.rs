@@ -18,8 +18,17 @@ pub fn call(name: &str, args: &Args) -> Option<Val> {
     Some(match name {
         "GradientDrawable" => {
             let mut parts = open(&[
-                "color", "shape", "cornerRadius", "cornerRadii", "strokeWidth", "strokeColor", "colors",
-                "orientation", "gradientType", "gradientRadius", "alpha",
+                "color",
+                "shape",
+                "cornerRadius",
+                "cornerRadii",
+                "strokeWidth",
+                "strokeColor",
+                "colors",
+                "orientation",
+                "gradientType",
+                "gradientRadius",
+                "alpha",
             ]);
             if args.len() == 2 {
                 parts[7].1 = first;
@@ -27,11 +36,19 @@ pub fn call(name: &str, args: &Args) -> Option<Val> {
             }
             Val::thing("GradientDrawable", parts)
         }
-        "PaintDrawable" | "ColorDrawable" => {
-            Val::thing("GradientDrawable", vec![("color", first), ("alpha", Val::Null)])
-        }
+        "PaintDrawable" | "ColorDrawable" => Val::thing(
+            "GradientDrawable",
+            vec![("color", first), ("alpha", Val::Null)],
+        ),
         "ShapeDrawable" | "MaterialShapeDrawable" => {
-            let parts = open(&["fillColor", "strokeColor", "strokeWidth", "color", "cornerRadius", "alpha"]);
+            let parts = open(&[
+                "fillColor",
+                "strokeColor",
+                "strokeWidth",
+                "color",
+                "cornerRadius",
+                "alpha",
+            ]);
             Val::thing("GradientDrawable", parts)
         }
         "RippleDrawable" => {
@@ -40,9 +57,10 @@ pub fn call(name: &str, args: &Args) -> Option<Val> {
             // Without a content it is only seen while it is touched.
             Val::thing("LayerDrawable", vec![("layers", Val::list(vec![content]))])
         }
-        "LayerDrawable" => {
-            Val::thing("LayerDrawable", vec![("layers", Val::list(first.items().unwrap_or_default()))])
-        }
+        "LayerDrawable" => Val::thing(
+            "LayerDrawable",
+            vec![("layers", Val::list(first.items().unwrap_or_default()))],
+        ),
         "InsetDrawable" => Val::thing("LayerDrawable", vec![("layers", Val::list(vec![first]))]),
         "StateListDrawable" => {
             Val::thing("StateListDrawable", vec![("states", Val::list(Vec::new()))])
@@ -64,7 +82,10 @@ pub fn method(on: &Val, name: &str, args: &Args) -> Option<Val> {
     let Val::Thing(thing) = on else {
         return None;
     };
-    if !matches!(&*thing.kind, "GradientDrawable" | "LayerDrawable" | "StateListDrawable" | "ColorStateList") {
+    if !matches!(
+        &*thing.kind,
+        "GradientDrawable" | "LayerDrawable" | "StateListDrawable" | "ColorStateList"
+    ) {
         return None;
     }
     match name {
@@ -87,7 +108,10 @@ pub fn method(on: &Val, name: &str, args: &Args) -> Option<Val> {
         "constantState" | "newDrawable" => return Some(on.clone()),
         "setBounds" | "setLayerInset" | "setHotspot" | "setCallback" | "invalidateSelf" => {}
         "getDrawable" => {
-            let layers = on.part("layers").and_then(|all| all.items()).unwrap_or_default();
+            let layers = on
+                .part("layers")
+                .and_then(|all| all.items())
+                .unwrap_or_default();
             let at = usize::try_from(args.first().int().unwrap_or(0)).unwrap_or(0);
             return Some(layers.get(at).cloned().unwrap_or(Val::Null));
         }
@@ -159,7 +183,12 @@ fn wanted(state: &Val) -> Vec<(String, bool)> {
         Val::Thing(_) => Some((one.part("not")?.word().to_owned(), false)),
         _ => None,
     };
-    state.items().unwrap_or_default().iter().filter_map(one).collect()
+    state
+        .items()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(one)
+        .collect()
 }
 
 /// A color in any of the ways in which an app can say it.
@@ -183,7 +212,8 @@ pub fn color_for(run: &mut Run, value: &Val, states: States) -> Option<Color> {
         Val::Thing(thing) if &*thing.kind == "ColorStateList" => {
             let all = value.part("states")?.items()?;
             let fits = all.iter().find(|one| {
-                one.part("first").is_some_and(|state| states.fit(&wanted(&state)))
+                one.part("first")
+                    .is_some_and(|state| states.fit(&wanted(&state)))
             });
             let color = fits.or(all.last())?.part("second")?;
             color_for(run, &color, states)
@@ -223,12 +253,17 @@ impl Run {
             let name = text.strip_prefix("@color/")?;
             // A file with one color for each state.
             let tag = resources.tag("color", name)?;
-            let item = tag.children.iter().find(|item| states.fit(&states_of(item)));
+            let item = tag
+                .children
+                .iter()
+                .find(|item| states.fit(&states_of(item)));
             let item = item.or(tag.children.last())?;
             let color = item.get("color")?.to_owned();
             let alpha = item.get("alpha").and_then(|n| n.parse::<f64>().ok());
             if let Some(alpha) = alpha {
-                return self.color_text(&color, states).map(|color| color.alpha(color.a * alpha));
+                return self
+                    .color_text(&color, states)
+                    .map(|color| color.alpha(color.a * alpha));
             }
             text = color;
         }
@@ -293,13 +328,18 @@ impl Run {
                 let name = path.rsplit('.').next().unwrap_or("").to_owned();
                 let resources = self.resources.clone();
                 match resources.tag("drawable", &name) {
-                    Some(tag) if &*tag.name != "vector" => return self.look_of_tag(&tag, states, deep),
+                    Some(tag) if &*tag.name != "vector" => {
+                        return self.look_of_tag(&tag, states, deep)
+                    }
                     _ => look.picture = Some(from.clone()),
                 }
             }
             Val::Text(text) => {
                 let text = text.to_string();
-                if let Some(name) = text.strip_prefix("@drawable/").or(text.strip_prefix("@mipmap/")) {
+                if let Some(name) = text
+                    .strip_prefix("@drawable/")
+                    .or(text.strip_prefix("@mipmap/"))
+                {
                     let from = Val::Lib(format!("R.drawable.{name}").into());
                     return self.look_behind(&from, states, deep + 1);
                 }
@@ -310,7 +350,11 @@ impl Run {
             Val::Thing(thing) => match &*thing.kind {
                 "GradientDrawable" => return self.look_of_shape(from, states),
                 "LayerDrawable" => {
-                    for layer in from.part("layers").and_then(|all| all.items()).unwrap_or_default() {
+                    for layer in from
+                        .part("layers")
+                        .and_then(|all| all.items())
+                        .unwrap_or_default()
+                    {
                         let one = self.look_behind(&layer, states, deep + 1);
                         look.mods.extend(one.mods);
                         look.shape = one.shape.or(look.shape);
@@ -318,9 +362,13 @@ impl Run {
                     }
                 }
                 "StateListDrawable" => {
-                    let all = from.part("states").and_then(|all| all.items()).unwrap_or_default();
+                    let all = from
+                        .part("states")
+                        .and_then(|all| all.items())
+                        .unwrap_or_default();
                     let fits = |one: &&Val| {
-                        one.part("first").is_some_and(|state| states.fit(&wanted(&state)))
+                        one.part("first")
+                            .is_some_and(|state| states.fit(&wanted(&state)))
                     };
                     if let Some(one) = all.iter().find(fits).and_then(|one| one.part("second")) {
                         return self.look_behind(&one, states, deep + 1);
@@ -345,13 +393,21 @@ impl Run {
         } else {
             Shape::Round([Corner::Dp(dp(number(from, "cornerRadius").unwrap_or(0.0))); 4])
         };
-        let faded = number(from, "alpha").map_or(1.0, |alpha| if alpha > 1.0 { alpha / 255.0 } else { alpha });
+        let faded =
+            number(from, "alpha")
+                .map_or(1.0, |alpha| if alpha > 1.0 { alpha / 255.0 } else { alpha });
         let mut look = Look {
             shape: Some(shape.clone()),
             ..Look::default()
         };
-        let colors = from.part("colors").and_then(|all| all.items()).unwrap_or_default();
-        let colors: Vec<Color> = colors.iter().filter_map(|one| color_for(self, one, states)).collect();
+        let colors = from
+            .part("colors")
+            .and_then(|all| all.items())
+            .unwrap_or_default();
+        let colors: Vec<Color> = colors
+            .iter()
+            .filter_map(|one| color_for(self, one, states))
+            .collect();
         if colors.len() > 1 {
             let last = colors.len() - 1;
             let stop = |(at, color): (usize, &Color)| Stop {
@@ -368,20 +424,30 @@ impl Run {
                 Some(2) => Paint::Sweep(stops),
                 _ => gradient(stops, way.as_ref().map_or("TOP_BOTTOM", |way| way.word())),
             };
-            look.mods.push(Mod::Paint(paint.faded(faded), shape.clone()));
+            look.mods
+                .push(Mod::Paint(paint.faded(faded), shape.clone()));
         } else {
-            let own = ["tint", "color", "fillColor"].iter().find_map(|name| {
-                from.part(name).filter(|value| !value.is_nothing())
-            });
-            let color = own.and_then(|own| color_for(self, &own, states)).or(colors.first().copied());
+            let own = ["tint", "color", "fillColor"]
+                .iter()
+                .find_map(|name| from.part(name).filter(|value| !value.is_nothing()));
+            let color = own
+                .and_then(|own| color_for(self, &own, states))
+                .or(colors.first().copied());
             if let Some(color) = color.filter(|color| color.a > 0.0) {
-                look.mods.push(Mod::Paint(Paint::Flat(color).faded(faded), shape.clone()));
+                look.mods
+                    .push(Mod::Paint(Paint::Flat(color).faded(faded), shape.clone()));
             }
         }
-        let line = from.part("strokeColor").and_then(|color| color_for(self, &color, states));
+        let line = from
+            .part("strokeColor")
+            .and_then(|color| color_for(self, &color, states));
         let wide = number(from, "strokeWidth").unwrap_or(0.0);
         if let (Some(color), true) = (line.filter(|color| color.a > 0.0), wide > 0.0) {
-            look.mods.push(Mod::Border(dp(wide).max(0.5), Paint::Flat(color).faded(faded), shape));
+            look.mods.push(Mod::Border(
+                dp(wide).max(0.5),
+                Paint::Flat(color).faded(faded),
+                shape,
+            ));
         }
         look
     }
@@ -408,7 +474,12 @@ impl Run {
                     put("color", Val::text(color));
                 }
                 if let Some(corners) = part("corners") {
-                    let sides = ["topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"];
+                    let sides = [
+                        "topLeftRadius",
+                        "topRightRadius",
+                        "bottomRightRadius",
+                        "bottomLeftRadius",
+                    ];
                     if sides.iter().any(|side| corners.get(side).is_some()) {
                         let all = sides.iter().flat_map(|side| {
                             let one = px(corners.get(side).or(corners.get("radius")));
@@ -425,11 +496,23 @@ impl Run {
                 }
                 if let Some(gradient) = part("gradient") {
                     let colors = ["startColor", "centerColor", "endColor"];
-                    let colors = colors.iter().filter_map(|name| gradient.get(name)).map(Val::text);
+                    let colors = colors
+                        .iter()
+                        .filter_map(|name| gradient.get(name))
+                        .map(Val::text);
                     put("colors", Val::list(colors.collect()));
-                    let turned: i64 = gradient.get("angle").and_then(|n| n.parse().ok()).unwrap_or(0);
+                    let turned: i64 = gradient
+                        .get("angle")
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0);
                     let ways = [
-                        "LEFT_RIGHT", "BL_TR", "BOTTOM_TOP", "BR_TL", "RIGHT_LEFT", "TR_BL", "TOP_BOTTOM",
+                        "LEFT_RIGHT",
+                        "BL_TR",
+                        "BOTTOM_TOP",
+                        "BR_TL",
+                        "RIGHT_LEFT",
+                        "TR_BL",
+                        "TOP_BOTTOM",
                         "TL_BR",
                     ];
                     let way = ways[(turned.rem_euclid(360) / 45) as usize % 8];
@@ -437,7 +520,10 @@ impl Run {
                     match gradient.get("type") {
                         Some("radial") => {
                             put("gradientType", Val::Int(1));
-                            if gradient.get("gradientRadius").is_some_and(|one| !one.contains('%')) {
+                            if gradient
+                                .get("gradientRadius")
+                                .is_some_and(|one| !one.contains('%'))
+                            {
                                 put("gradientRadius", px(gradient.get("gradientRadius")));
                             }
                         }
@@ -448,7 +534,10 @@ impl Run {
                 self.look_of_shape(&shape, states)
             }
             "selector" => {
-                let item = tag.children.iter().find(|item| states.fit(&states_of(item)));
+                let item = tag
+                    .children
+                    .iter()
+                    .find(|item| states.fit(&states_of(item)));
                 item.map_or_else(Look::default, |item| self.look_of_item(item, states, deep))
             }
             "ripple" | "layer-list" | "inset" | "transition" | "level-list" => {
@@ -468,7 +557,9 @@ impl Run {
                 look
             }
             "color" => {
-                let color = tag.get("color").and_then(|color| self.color_text(color, states));
+                let color = tag
+                    .get("color")
+                    .and_then(|color| self.color_text(color, states));
                 let paint = color.map(|color| Mod::Paint(Paint::Flat(color), RECT));
                 Look {
                     mods: paint.into_iter().collect(),
@@ -499,8 +590,12 @@ impl Run {
 
 /// `android:state_selected="true"` of an item.
 fn states_of(item: &Tag) -> Vec<(String, bool)> {
-    let all = item.attributes.iter().filter(|(name, _)| name.starts_with("state_"));
-    all.map(|(name, value)| (name.to_string(), value == "true")).collect()
+    let all = item
+        .attributes
+        .iter()
+        .filter(|(name, _)| name.starts_with("state_"));
+    all.map(|(name, value)| (name.to_string(), value == "true"))
+        .collect()
 }
 
 /// A gradient from one side to another: `LEFT_RIGHT`, `TL_BR`.

@@ -253,9 +253,9 @@ impl Reader {
             } else if self.is_sign("(") {
                 let args = self.args()?;
                 self.call(value, Vec::new(), args)?
-            } else if self.is_sign("{") && can_be_called(&value) {
-                self.call(value, Vec::new(), Vec::new())?
-            } else if self.starts_lambda_with_label() && can_be_called(&value) {
+            } else if (self.is_sign("{") || self.starts_lambda_with_label())
+                && can_be_called(&value)
+            {
                 self.call(value, Vec::new(), Vec::new())?
             } else if self.is_sign("<") && can_be_called(&value) {
                 let types = self.guess(|reader| {
@@ -526,7 +526,10 @@ impl Reader {
             "return" => {
                 let label = self.label();
                 let ends = self.token(0).first
-                    || matches!(self.tok(), Tok::Sign("}" | ")" | ";" | "," | "]") | Tok::End)
+                    || matches!(
+                        self.tok(),
+                        Tok::Sign("}" | ")" | ";" | "," | "]") | Tok::End
+                    )
                     || self.is_word("else");
                 let value = if ends {
                     None
@@ -564,15 +567,14 @@ impl Reader {
 
     fn labeled(&mut self, label: Name) -> Read<Expr> {
         let line = self.line();
-        let label = Some(label);
         let kind = if self.take_word("for") {
-            self.for_loop(label)?
+            self.for_loop(Some(label))?
         } else if self.take_word("while") {
-            self.while_loop(label)?
+            self.while_loop(Some(label))?
         } else if self.take_word("do") {
-            self.do_loop(label)?
+            self.do_loop(Some(label))?
         } else if self.is_sign("{") {
-            Kind::Lambda(Rc::new(self.lambda(label.unwrap_or_default())?))
+            Kind::Lambda(Rc::new(self.lambda(label)?))
         } else {
             return self.expr();
         };

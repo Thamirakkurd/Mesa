@@ -5,8 +5,7 @@ use super::super::value::{Args, Val};
 use super::set;
 
 impl Run {
-    pub(super) fn move_call(&mut self, name: &str, args: &Args) -> Option<Val> {
-        let _ = args;
+    pub(super) fn move_call(name: &str) -> Option<Val> {
         Some(match name {
             "AnimatorSet" => Val::thing("AnimatorSet", vec![("all", Val::list(Vec::new()))]),
             "ValueAnimator" | "ObjectAnimator" => Val::thing("ValueAnimator", Vec::new()),
@@ -61,8 +60,10 @@ impl Run {
             ("ViewPropertyAnimator", _) => {
                 let view = on.part("of").unwrap_or(Val::Null);
                 match name {
-                    "alpha" | "translationX" | "translationY" | "translationZ" | "scaleX" | "scaleY"
-                    | "rotation" | "rotationX" | "rotationY" | "x" | "y" => set(&view, name, first),
+                    "alpha" | "translationX" | "translationY" | "translationZ" | "scaleX"
+                    | "scaleY" | "rotation" | "rotationX" | "rotationY" | "x" | "y" => {
+                        set(&view, name, first)
+                    }
                     "withStartAction" => {
                         self.call(&first, Args::default())?;
                     }
@@ -85,12 +86,18 @@ impl Run {
                 set_part(thing, "onUpdate", first);
                 Val::Unit
             }
-            ("ValueAnimator" | "AnimatorSet", "addListener" | "doOnEnd" | "doOnStart" | "doOnCancel") => {
+            (
+                "ValueAnimator" | "AnimatorSet",
+                "addListener" | "doOnEnd" | "doOnStart" | "doOnCancel",
+            ) => {
                 let given = args.named("listener onEnd onStart onCancel onRepeat");
                 let who = given.get("onEnd").or(given.get("listener")).cloned();
                 match name {
                     "addListener" | "doOnEnd" => {
-                        let mut all = on.part("onEnd").and_then(|all| all.items()).unwrap_or_default();
+                        let mut all = on
+                            .part("onEnd")
+                            .and_then(|all| all.items())
+                            .unwrap_or_default();
                         all.extend(who);
                         set_part(thing, "onEnd", Val::list(all));
                     }
@@ -103,8 +110,14 @@ impl Run {
                 self.run_animator(on)?;
                 Val::Unit
             }
-            ("AnimatorSet", "playTogether" | "playSequentially" | "play" | "with" | "after" | "before") => {
-                let mut all = on.part("all").and_then(|all| all.items()).unwrap_or_default();
+            (
+                "AnimatorSet",
+                "playTogether" | "playSequentially" | "play" | "with" | "after" | "before",
+            ) => {
+                let mut all = on
+                    .part("all")
+                    .and_then(|all| all.items())
+                    .unwrap_or_default();
                 for one in args.values() {
                     match one.items() {
                         Some(more) if one.part("values").is_none() => all.extend(more),
@@ -115,26 +128,33 @@ impl Run {
                 on.clone()
             }
             ("AnimatorSet", "start") => {
-                for one in on.part("all").and_then(|all| all.items()).unwrap_or_default() {
+                for one in on
+                    .part("all")
+                    .and_then(|all| all.items())
+                    .unwrap_or_default()
+                {
                     self.move_method(&one, "start", &Args::default())?;
                 }
                 self.ended(on);
                 Val::Unit
             }
-            ("ValueAnimator" | "AnimatorSet" | "Animation", _) => {
-                match name {
-                    "setFloatValues" | "setIntValues" => {
-                        set_part(thing, "values", Val::list(args.values()));
-                        Val::Unit
-                    }
-                    "cancel" | "end" | "pause" | "resume" | "reverse" | "removeAllListeners"
-                    | "removeAllUpdateListeners" => Val::Unit,
-                    "isRunning" | "isStarted" => Val::Bool(false),
-                    "getAnimatedValue" => on.part("animatedValue").unwrap_or(Val::Null),
-                    _ if name.starts_with("set") => on.clone(),
-                    _ => return Ok(None),
+            ("ValueAnimator" | "AnimatorSet" | "Animation", _) => match name {
+                "setFloatValues" | "setIntValues" => {
+                    set_part(thing, "values", Val::list(args.values()));
+                    Val::Unit
                 }
-            }
+                "cancel"
+                | "end"
+                | "pause"
+                | "resume"
+                | "reverse"
+                | "removeAllListeners"
+                | "removeAllUpdateListeners" => Val::Unit,
+                "isRunning" | "isStarted" => Val::Bool(false),
+                "getAnimatedValue" => on.part("animatedValue").unwrap_or(Val::Null),
+                _ if name.starts_with("set") => on.clone(),
+                _ => return Ok(None),
+            },
             _ => return Ok(None),
         }))
     }
@@ -155,10 +175,20 @@ impl Run {
         if let Some(who) = on.part("onStart") {
             self.call(&who, Args::of(vec![on.clone()]))?;
         }
-        let values = on.part("values").and_then(|all| all.items()).unwrap_or_default();
+        let values = on
+            .part("values")
+            .and_then(|all| all.items())
+            .unwrap_or_default();
         // Something that never ends stays at its beginning.
-        let is_endless = on.part("repeatCount").and_then(|n| n.int()).is_some_and(|n| n < 0);
-        let value = if is_endless { values.first() } else { values.last() };
+        let is_endless = on
+            .part("repeatCount")
+            .and_then(|n| n.int())
+            .is_some_and(|n| n < 0);
+        let value = if is_endless {
+            values.first()
+        } else {
+            values.last()
+        };
         let Some(value) = value.cloned() else {
             return Ok(());
         };
@@ -176,7 +206,11 @@ impl Run {
     }
 
     fn ended(&mut self, on: &Val) {
-        for who in on.part("onEnd").and_then(|all| all.items()).unwrap_or_default() {
+        for who in on
+            .part("onEnd")
+            .and_then(|all| all.items())
+            .unwrap_or_default()
+        {
             self.later_told(&who, "onAnimationEnd", on);
         }
     }
@@ -185,7 +219,9 @@ impl Run {
     fn later_told(&mut self, who: &Val, function: &str, what: &Val) {
         let args = Args::of(vec![what.clone()]);
         let work = match who {
-            Val::Object(_) => Val::Reference(std::rc::Rc::new((Some(who.clone()), function.into()))),
+            Val::Object(_) => {
+                Val::Reference(std::rc::Rc::new((Some(who.clone()), function.into())))
+            }
             _ => who.clone(),
         };
         self.put_off_with(work, None, args, None, 0);

@@ -4,11 +4,27 @@ use super::super::value::{Args, Val};
 
 const DAY_MS: i64 = 86_400_000;
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 const DAYS: [&str; 7] = [
-    "Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
 ];
 
 /// A moment, as the clock on the wall shows it: milliseconds since 1970, without a time zone.
@@ -50,7 +66,9 @@ pub fn of(args: &Args) -> Val {
     let month = match args.at(1) {
         Val::Lib(name) => {
             let word = name.rsplit('.').next().unwrap_or("");
-            let known = MONTHS.iter().position(|month| month.eq_ignore_ascii_case(word));
+            let known = MONTHS
+                .iter()
+                .position(|month| month.eq_ignore_ascii_case(word));
             known.map_or(1, |at| at as i64 + 1)
         }
         _ => n(1),
@@ -62,7 +80,10 @@ pub fn of(args: &Args) -> Val {
 /// `2024-05-01T08:30:00Z`, only the day, or only the time.
 pub fn read(text: &str) -> Option<Val> {
     let mut numbers = Vec::new();
-    for word in text.split(|c: char| !c.is_ascii_digit()).filter(|word| !word.is_empty()) {
+    for word in text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|word| !word.is_empty())
+    {
         numbers.push(word.parse::<i64>().ok()?);
     }
     let is_time = text.get(2..3) == Some(":");
@@ -136,16 +157,24 @@ pub fn method(on: &Val, name: &str, args: &Args) -> Option<Val> {
         "toLocalDate" | "atStartOfDay" => time(ms - clock),
         "truncatedTo" => {
             let unit = args.first().word().to_owned();
-            let unit = unit.get(1..).map(|rest| format!("{}{}", &unit[..1], rest.to_lowercase()));
+            let unit = unit
+                .get(1..)
+                .map(|rest| format!("{}{}", &unit[..1], rest.to_lowercase()));
             time(ms - ms.rem_euclid(long(&unit.unwrap_or_default()).max(1)))
         }
         "format" => {
             let look = args.first();
-            let look = look.part("pattern").map_or("d MMM yyyy".to_owned(), |p| p.shown());
+            let look = look
+                .part("pattern")
+                .map_or("d MMM yyyy".to_owned(), |p| p.shown());
             Val::text(written(ms, &look))
         }
         "toEpochMilli" | "toEpochMilliseconds" | "getTime" => Val::Int(ms),
-        "toLocalDateTime" | "atZone" | "toInstant" | "atOffset" | "withZoneSameInstant"
+        "toLocalDateTime"
+        | "atZone"
+        | "toInstant"
+        | "atOffset"
+        | "withZoneSameInstant"
         | "atZoneSameInstant" => on.clone(),
         "isBefore" => Val::Bool(ms < ms_of(&args.first())?),
         "isAfter" => Val::Bool(ms > ms_of(&args.first())?),

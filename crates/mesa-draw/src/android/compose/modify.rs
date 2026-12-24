@@ -27,13 +27,20 @@ pub fn sides(args: &Args) -> [f64; 4] {
         };
     }
     let named = |name: &str| {
-        let found = args.all.iter().find(|(known, _)| known.as_deref() == Some(name));
+        let found = args
+            .all
+            .iter()
+            .find(|(known, _)| known.as_deref() == Some(name));
         found.and_then(|(_, value)| value.float())
     };
     if let Some(all) = named("all") {
         return [all; 4];
     }
-    if let Some((_, values)) = args.all.iter().find(|(name, _)| name.as_deref() == Some("paddingValues")) {
+    if let Some((_, values)) = args
+        .all
+        .iter()
+        .find(|(name, _)| name.as_deref() == Some("paddingValues"))
+    {
         return sides_of(values);
     }
     let plain: Vec<f64> = args
@@ -44,14 +51,21 @@ pub fn sides(args: &Args) -> [f64; 4] {
         .collect();
     let has_two = named("horizontal").is_some() || named("vertical").is_some();
     if has_two || (plain.len() == 2 && args.len() == 2) {
-        let across = named("horizontal").or(plain.first().copied()).unwrap_or(0.0);
+        let across = named("horizontal")
+            .or(plain.first().copied())
+            .unwrap_or(0.0);
         let down = named("vertical")
-            .or(plain.get(usize::from(named("horizontal").is_none())).copied())
+            .or(plain
+                .get(usize::from(named("horizontal").is_none()))
+                .copied())
             .unwrap_or(0.0);
         return [across, down, across, down];
     }
     let side = |name: &str, other: &str, place: usize| {
-        named(name).or(named(other)).or(plain.get(place).copied()).unwrap_or(0.0)
+        named(name)
+            .or(named(other))
+            .or(plain.get(place).copied())
+            .unwrap_or(0.0)
     };
     [
         side("start", "left", 0),
@@ -111,7 +125,9 @@ impl Run {
                 // From the lowest line of the letters to their top is about this much.
                 let given = args.named("top bottom");
                 let top = given.float("top").map_or(0.0, |top| (top - 16.0).max(0.0));
-                let bottom = given.float("bottom").map_or(0.0, |end| (end - 4.0).max(0.0));
+                let bottom = given
+                    .float("bottom")
+                    .map_or(0.0, |end| (end - 4.0).max(0.0));
                 vec![Mod::Padding([0.0, top, 0.0, bottom])]
             }
             "size" | "requiredSize" => {
@@ -173,7 +189,10 @@ impl Run {
             "fillParentMaxSize" => {
                 // Of the screen, also in a list that goes on forever.
                 let (w, h) = self.ui.screen;
-                vec![Mod::Width(w, false), Mod::Height(h * n.unwrap_or(1.0), false)]
+                vec![
+                    Mod::Width(w, false),
+                    Mod::Height(h * n.unwrap_or(1.0), false),
+                ]
             }
             "fillParentMaxWidth" => vec![Mod::Width(self.ui.screen.0 * n.unwrap_or(1.0), false)],
             "fillParentMaxHeight" => vec![Mod::Height(self.ui.screen.1 * n.unwrap_or(1.0), false)],
@@ -191,7 +210,10 @@ impl Run {
                 ]
             }
             "weight" => {
-                vec![Mod::Weight(n.unwrap_or(1.0), args.named("weight fill").is("fill", true))]
+                vec![Mod::Weight(
+                    n.unwrap_or(1.0),
+                    args.named("weight fill").is("fill", true),
+                )]
             }
             "align" => {
                 let (down, across) = places(&first);
@@ -216,7 +238,13 @@ impl Run {
             }
             "background" => {
                 let given = args.named("color shape alpha brush");
-                let paint = paint_of(&given.get("color").or(given.get("brush")).cloned().unwrap_or(Val::Null));
+                let paint = paint_of(
+                    &given
+                        .get("color")
+                        .or(given.get("brush"))
+                        .cloned()
+                        .unwrap_or(Val::Null),
+                );
                 let shape = given.get("shape").map_or(RECT, shape_of);
                 let alpha = given.float("alpha").unwrap_or(1.0);
                 match paint {
@@ -286,7 +314,11 @@ impl Run {
                 let _ = self.call_on(&work, Some(gestures.clone()), Args::default());
                 let event = |name: &str, on: &'static str| {
                     let work = gestures.part(name).filter(Val::is_function)?;
-                    Some(Mod::On(on, work, Tell::Value(super::effect::offset(0.0, 0.0))))
+                    Some(Mod::On(
+                        on,
+                        work,
+                        Tell::Value(super::effect::offset(0.0, 0.0)),
+                    ))
                 };
                 let tap = event("onTap", "click").into_iter();
                 tap.chain(event("onLongPress", "contextmenu")).collect()
@@ -315,7 +347,10 @@ impl Run {
                     None => tint,
                 });
                 if let Some(tint) = tint {
-                    let inside = tint.part("color").or_else(|| tint.part("0")).unwrap_or(tint);
+                    let inside = tint
+                        .part("color")
+                        .or_else(|| tint.part("0"))
+                        .unwrap_or(tint);
                     if let Val::Color(tint) = inside {
                         color = tint;
                     }
@@ -367,7 +402,10 @@ impl Run {
                 ("transformOrigin", Val::Null),
                 ("shape", Val::Null),
                 ("clip", Val::Bool(false)),
-                ("density", Val::Float(super::super::library::number::DENSITY)),
+                (
+                    "density",
+                    Val::Float(super::super::library::number::DENSITY),
+                ),
                 ("size", super::effect::size(0.0, 0.0)),
             ],
         );
@@ -389,7 +427,10 @@ impl Run {
         if x != 0.0 || y != 0.0 {
             all.push(Mod::Offset(x, y));
         }
-        if let Some(origin) = layer.part("transformOrigin").filter(|one| !one.is_nothing()) {
+        if let Some(origin) = layer
+            .part("transformOrigin")
+            .filter(|one| !one.is_nothing())
+        {
             let part = |name: &str| origin.part(name).and_then(|n| n.float()).unwrap_or(0.5);
             all.push(Mod::Origin(part("pivotFractionX"), part("pivotFractionY")));
         }
@@ -408,7 +449,11 @@ impl Run {
         let shape = layer.part("shape").filter(|shape| !shape.is_nothing());
         let shape = shape.as_ref().map_or(RECT, shape_of);
         if part("shadowElevation") > 0.0 {
-            all.push(Mod::Shadow(part("shadowElevation") / px, shape.clone(), None));
+            all.push(Mod::Shadow(
+                part("shadowElevation") / px,
+                shape.clone(),
+                None,
+            ));
         }
         if layer.part("clip").is_some_and(|clip| clip.is_true()) {
             all.push(Mod::Clip(shape));
@@ -430,7 +475,11 @@ fn border(args: &Args) -> Vec<Mod> {
         (Some(given.val("width")), paint, given.val("shape"))
     };
     let width = width.and_then(|width| width.float()).unwrap_or(1.0);
-    let shape: Shape = if shape.is_nothing() { RECT } else { shape_of(&shape) };
+    let shape: Shape = if shape.is_nothing() {
+        RECT
+    } else {
+        shape_of(&shape)
+    };
     match paint.as_ref().and_then(paint_of) {
         Some(paint) if width > 0.0 && !paint.is_nothing() => {
             vec![Mod::Border(width, paint, shape)]
@@ -449,7 +498,10 @@ pub fn border_of(value: &Val, shape: &Shape) -> Option<Mod> {
 /// Where sizes can be asked for in pixels.
 pub fn density() -> Val {
     let px = Val::Float(super::super::library::number::DENSITY);
-    Val::thing("Density", vec![("density", px), ("fontScale", Val::Float(1.0))])
+    Val::thing(
+        "Density",
+        vec![("density", px), ("fontScale", Val::Float(1.0))],
+    )
 }
 
 const NOTHING_TO_SEE: [&str; 41] = [

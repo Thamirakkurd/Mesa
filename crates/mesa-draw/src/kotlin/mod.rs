@@ -408,6 +408,8 @@ fun main() {
         assert_eq!(glass.params.len(), 3);
         let main = file.functions[1].body.as_ref().expect("body");
         assert_eq!(main.len(), 17);
-        assert!(matches!(&main[14], Step::Value(value) if matches!(value.kind, Kind::Unary("-", _))));
+        assert!(
+            matches!(&main[14], Step::Value(value) if matches!(value.kind, Kind::Unary("-", _)))
+        );
     }
 }

@@ -125,13 +125,19 @@ fn settle(ui: &mut Ui, ends: (bool, bool)) {
     let mut wants = (false, false);
     for child in &mut ui.children {
         settle(child, (across, down));
-        let apart = child.mods.iter().any(|one| matches!(one, Mod::MatchParent | Mod::MatchCorner));
+        let apart = child
+            .mods
+            .iter()
+            .any(|one| matches!(one, Mod::MatchParent | Mod::MatchCorner));
         if apart {
             continue;
         }
         wants.0 |= child.wants.0;
         wants.1 |= child.wants.1;
-        let shares = child.mods.iter().any(|one| matches!(one, Mod::Weight(_, true)));
+        let shares = child
+            .mods
+            .iter()
+            .any(|one| matches!(one, Mod::Weight(_, true)));
         if let (Kind::Line(line), true) = (&ui.kind, shares) {
             wants.0 |= !line.down && across;
             wants.1 |= line.down && down;
@@ -182,6 +188,7 @@ impl Run {
             self.write(&mut page, ui, In::Stack, room);
         }
         page.push_str("</div>");
+        self.ui.away = above.last().and_then(|one| one.away.clone());
         for one in above {
             self.write_above(&mut page, one, room);
         }
@@ -231,7 +238,13 @@ impl Run {
             Kind::Stack(..) | Kind::Line(_) | Kind::Grid(..) | Kind::Pager { .. } | Kind::Canvas(_)
         );
         if !holds && ui.mods.is_empty() {
-            self.leaf(out, ui, inner, &std::mem::take(&mut place), &elements[0].attributes);
+            self.leaf(
+                out,
+                ui,
+                inner,
+                &std::mem::take(&mut place),
+                &elements[0].attributes,
+            );
             return;
         }
         let mut ends = Vec::new();
@@ -325,7 +338,10 @@ impl Run {
                 gap,
             } => {
                 let number = self.action(&Val::Unit, Tell::Page(state.clone()));
-                let _ = write!(attributes, " data-page=\"{page}\" data-on-change=\"{number}\"");
+                let _ = write!(
+                    attributes,
+                    " data-page=\"{page}\" data-on-change=\"{number}\""
+                );
                 if *gap > 0.0 {
                     let _ = write!(css, "gap:{}px;", short(*gap));
                 }
@@ -372,7 +388,11 @@ impl Run {
                 if !wraps {
                     css.push_str("white-space:pre;");
                 }
-                let _ = write!(out, "<span class=\"u t\" style=\"{}\"{attributes}>{html}</span>", escape(&css));
+                let _ = write!(
+                    out,
+                    "<span class=\"u t\" style=\"{}\"{attributes}>{html}</span>",
+                    escape(&css)
+                );
             }
             Kind::Picture(address, fit) => {
                 let known = address.starts_with("data:");
@@ -442,7 +462,11 @@ impl Run {
                 }
                 let (value, css) = (escape(&field.value), escape(&field.css));
                 if field.one_line {
-                    let kind = if field.kind == "password" { "password" } else { "text" };
+                    let kind = if field.kind == "password" {
+                        "password"
+                    } else {
+                        "text"
+                    };
                     let mode = if kind == "text" { field.kind } else { "text" };
                     let _ = write!(
                         out,
@@ -483,19 +507,49 @@ impl Run {
         all[0].tight = ui.wants;
         for (nth, one) in ui.mods.iter().enumerate() {
             let stage = match one {
-                Mod::Weight(..) | Mod::Align(..) | Mod::MatchParent | Mod::MatchCorner
-                | Mod::Sticky | Mod::Span(_) | Mod::Direction(_) | Mod::Moves | Mod::Appears | Mod::Solid | Mod::Label(_) => 9,
-                Mod::Offset(..) | Mod::Alpha(_) | Mod::Rotate(_) | Mod::Tilt(..)
-                | Mod::Scale(..) | Mod::Origin(..) | Mod::Blur(_) | Mod::Order(_) => 0,
-                Mod::Width(..) | Mod::Height(..) | Mod::AtLeast(..) | Mod::AtMost(..)
-                | Mod::FillWidth(_) | Mod::FillHeight(_) | Mod::Aspect(_)
-                | Mod::Intrinsic { .. } | Mod::WrapWidth(_) | Mod::WrapHeight(_) => 1,
-                Mod::Paint(..) | Mod::Border(..) | Mod::Clip(_) | Mod::Shadow(..)
-                | Mod::Glass(..) | Mod::On(..) | Mod::Scroll(_) | Mod::Draw(..) => 2,
+                Mod::Weight(..)
+                | Mod::Align(..)
+                | Mod::MatchParent
+                | Mod::MatchCorner
+                | Mod::Sticky
+                | Mod::Span(_)
+                | Mod::Direction(_)
+                | Mod::Moves
+                | Mod::Appears
+                | Mod::Solid
+                | Mod::Label(_) => 9,
+                Mod::Offset(..)
+                | Mod::Alpha(_)
+                | Mod::Rotate(_)
+                | Mod::Tilt(..)
+                | Mod::Scale(..)
+                | Mod::Origin(..)
+                | Mod::Blur(_)
+                | Mod::Order(_) => 0,
+                Mod::Width(..)
+                | Mod::Height(..)
+                | Mod::AtLeast(..)
+                | Mod::AtMost(..)
+                | Mod::FillWidth(_)
+                | Mod::FillHeight(_)
+                | Mod::Aspect(_)
+                | Mod::Intrinsic { .. }
+                | Mod::WrapWidth(_)
+                | Mod::WrapHeight(_) => 1,
+                Mod::Paint(..)
+                | Mod::Border(..)
+                | Mod::Clip(_)
+                | Mod::Shadow(..)
+                | Mod::Glass(..)
+                | Mod::On(..)
+                | Mod::Scroll(_)
+                | Mod::Draw(..) => 2,
                 Mod::Padding(_) => 3,
             };
             let shape = match one {
-                Mod::Paint(_, shape) | Mod::Border(_, _, shape) | Mod::Clip(shape)
+                Mod::Paint(_, shape)
+                | Mod::Border(_, _, shape)
+                | Mod::Clip(shape)
                 | Mod::Shadow(_, shape, _) => Some(shape),
                 _ => None,
             };
@@ -504,7 +558,8 @@ impl Run {
             // Something round that is cut off square, or the other way round, needs its own.
             let wraps = matches!(one, Mod::WrapWidth(_) | Mod::WrapHeight(_));
             let earlier = stage < now.stage || (wraps && now.stage == 1);
-            let is_wrap = wraps && matches!(ui.mods.get(nth.wrapping_sub(1)), Some(Mod::WrapWidth(_)));
+            let is_wrap =
+                wraps && matches!(ui.mods.get(nth.wrapping_sub(1)), Some(Mod::WrapWidth(_)));
             if stage != 9 && (earlier && !is_wrap || !fits) {
                 let mut new = Element::new();
                 new.tight = now.tight;
@@ -549,7 +604,12 @@ impl Run {
                 let _ = write!(css, "scale:{} {};", short(*x), short(*y));
             }
             Mod::Origin(x, y) => {
-                let _ = write!(css, "transform-origin:{}% {}%;", short(x * 100.0), short(y * 100.0));
+                let _ = write!(
+                    css,
+                    "transform-origin:{}% {}%;",
+                    short(x * 100.0),
+                    short(y * 100.0)
+                );
             }
             Mod::Blur(dp) => {
                 let _ = write!(css, "filter:blur({}px);", short(*dp));
@@ -692,13 +752,21 @@ impl Run {
             }
             Mod::Padding(sides) => {
                 let [start, top, end, bottom] = *sides;
-                let sides = if self.ui.is_turned { [end, top, start, bottom] } else { *sides };
+                let sides = if self.ui.is_turned {
+                    [end, top, start, bottom]
+                } else {
+                    *sides
+                };
                 for (have, more) in to.inside.iter_mut().zip(sides) {
                     *have += more.max(0.0);
                 }
             }
             Mod::Direction(turned) => {
-                let _ = write!(to.attributes, " dir=\"{}\"", if *turned { "rtl" } else { "ltr" });
+                let _ = write!(
+                    to.attributes,
+                    " dir=\"{}\"",
+                    if *turned { "rtl" } else { "ltr" }
+                );
             }
             Mod::Moves => to.class.push_str(" moves"),
             Mod::Solid => to.class.push_str(" solid"),
@@ -706,8 +774,13 @@ impl Run {
             Mod::Label(text) if !text.is_empty() => {
                 let _ = write!(to.attributes, " aria-label=\"{}\"", escape(text));
             }
-            Mod::Label(_) | Mod::Weight(..) | Mod::Align(..) | Mod::MatchParent
-            | Mod::MatchCorner | Mod::Sticky | Mod::Span(_) => {}
+            Mod::Label(_)
+            | Mod::Weight(..)
+            | Mod::Align(..)
+            | Mod::MatchParent
+            | Mod::MatchCorner
+            | Mod::Sticky
+            | Mod::Span(_) => {}
         }
     }
 
@@ -902,7 +975,10 @@ fn finish(to: &mut Element, is_first: bool) {
         let _ = write!(to.css, "background:{};", paints.join(","));
     }
     let [start, top, end, bottom] = to.inside.map(short);
-    if [&start, &top, &end, &bottom].iter().any(|side| *side != "0") {
+    if [&start, &top, &end, &bottom]
+        .iter()
+        .any(|side| *side != "0")
+    {
         if start == end && top == bottom {
             if start == top {
                 let _ = write!(to.css, "padding:{start}px;");

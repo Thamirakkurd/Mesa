@@ -17,8 +17,13 @@ impl Run {
         let work = args.last();
         Ok(Some(match (name, args.len()) {
             (
-                "mutableStateOf" | "mutableIntStateOf" | "mutableFloatStateOf"
-                | "mutableLongStateOf" | "mutableDoubleStateOf" | "MutableStateFlow" | "flowOf"
+                "mutableStateOf"
+                | "mutableIntStateOf"
+                | "mutableFloatStateOf"
+                | "mutableLongStateOf"
+                | "mutableDoubleStateOf"
+                | "MutableStateFlow"
+                | "flowOf"
                 | "MutableLiveData",
                 _,
             ) => {
@@ -82,11 +87,33 @@ impl Run {
                 Val::state_from(From::Or(on.clone(), first))
             }
             (
-                "asStateFlow" | "asSharedFlow" | "asLiveData" | "asFlow" | "distinctUntilChanged"
-                | "flowOn" | "onStart" | "catch" | "conflate" | "debounce" | "buffer" | "shareIn"
-                | "cancellable" | "onCompletion" | "retry" | "flowWithLifecycle" | "sample"
-                | "filterNotNull" | "filter" | "onEach" | "receiveAsFlow" | "consumeAsFlow"
-                | "distinctUntilChangedBy" | "stateIn" | "drop" | "take" | "asState",
+                "asStateFlow"
+                | "asSharedFlow"
+                | "asLiveData"
+                | "asFlow"
+                | "distinctUntilChanged"
+                | "flowOn"
+                | "onStart"
+                | "catch"
+                | "conflate"
+                | "debounce"
+                | "buffer"
+                | "shareIn"
+                | "cancellable"
+                | "onCompletion"
+                | "retry"
+                | "flowWithLifecycle"
+                | "sample"
+                | "filterNotNull"
+                | "filter"
+                | "onEach"
+                | "receiveAsFlow"
+                | "consumeAsFlow"
+                | "distinctUntilChangedBy"
+                | "stateIn"
+                | "drop"
+                | "take"
+                | "asState",
                 _,
             ) => on.clone(),
             ("map" | "mapLatest" | "mapNotNull" | "transform", 1) => {
@@ -99,7 +126,9 @@ impl Run {
             ("first" | "firstOrNull" | "last" | "single" | "getValue" | "receive", _) => {
                 return self.value_of(on).map(Some);
             }
-            ("collect" | "collectLatest" | "observe" | "observeForever", _) if work.is_function() => {
+            ("collect" | "collectLatest" | "observe" | "observeForever", _)
+                if work.is_function() =>
+            {
                 let value = self.value_of(on)?;
                 let owner = self.ui.working;
                 self.ui.watchers.push(Watcher {

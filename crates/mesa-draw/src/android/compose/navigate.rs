@@ -30,7 +30,10 @@ fn matched(pattern: &str, route: &str) -> Option<Vec<(Val, Val)>> {
     }
     let mut found = Vec::new();
     for (name, word) in names.iter().zip(&words) {
-        match name.strip_prefix('{').and_then(|name| name.strip_suffix('}')) {
+        match name
+            .strip_prefix('{')
+            .and_then(|name| name.strip_suffix('}'))
+        {
             Some(name) => found.push((Val::text(name), Val::text(word))),
             None if name != word => return None,
             None => {}
@@ -39,7 +42,9 @@ fn matched(pattern: &str, route: &str) -> Option<Vec<(Val, Val)>> {
     for pair in asked.split('&').filter(|pair| !pair.is_empty()) {
         let (key, name) = pair.split_once('=').unwrap_or((pair, pair));
         let name = name.trim_matches(['{', '}']);
-        let value = given.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='));
+        let value = given
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='));
         found.push((Val::text(name), value.map_or(Val::Null, Val::text)));
     }
     Some(found)
@@ -62,7 +67,10 @@ impl Run {
         args: &Args,
         _scope: &Rc<Scope>,
     ) -> Result<Option<Val>, Leave> {
-        if !matches!(name, "NavHost" | "AnimatedNavHost" | "ModalBottomSheetLayout") {
+        if !matches!(
+            name,
+            "NavHost" | "AnimatedNavHost" | "ModalBottomSheetLayout"
+        ) {
             return Ok(None);
         }
         let given = args.named(
@@ -79,7 +87,10 @@ impl Run {
         }
         let graph = Val::thing("NavGraphBuilder", vec![("routes", Val::list(Vec::new()))]);
         self.call_on(&given.val("builder"), Some(graph.clone()), Args::default())?;
-        let routes = graph.part("routes").and_then(|all| all.items()).unwrap_or_default();
+        let routes = graph
+            .part("routes")
+            .and_then(|all| all.items())
+            .unwrap_or_default();
         let mut now = top(&controller).unwrap_or(start);
         let mut mods = mods_of(&given);
         let mut dialogs = Vec::new();
@@ -104,10 +115,19 @@ impl Run {
             }
             if found.part("above").is_some_and(|above| above.is_true()) {
                 // A dialog stands on top of the page before it.
-                let stack = controller.part("stack").and_then(|all| all.items()).unwrap_or_default();
+                let stack = controller
+                    .part("stack")
+                    .and_then(|all| all.items())
+                    .unwrap_or_default();
                 dialogs.push((found, now));
-                let before = stack.len().checked_sub(2).and_then(|at| stack.get(at)).cloned();
-                now = before.or_else(|| controller.part("start")).unwrap_or(Val::Null);
+                let before = stack
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|at| stack.get(at))
+                    .cloned();
+                now = before
+                    .or_else(|| controller.part("start"))
+                    .unwrap_or(Val::Null);
                 continue;
             }
             mods.insert(0, Mod::Appears);
@@ -146,7 +166,9 @@ impl Run {
             ("EntryProviderScope", _) => return Ok(self.entry_method(on, name, args)),
             ("NavEntry", "Content") => {
                 let given = Args::of(vec![on.part("given").unwrap_or(Val::Null)]);
-                return self.call(&on.part("content").unwrap_or(Val::Null), given).map(Some);
+                return self
+                    .call(&on.part("content").unwrap_or(Val::Null), given)
+                    .map(Some);
             }
             (
                 "NavGraphBuilder",
@@ -158,7 +180,9 @@ impl Run {
                 } else {
                     "route arguments deepLinks enterTransition exitTransition content"
                 });
-                let route = typed.or_else(|| given.get("route").cloned()).unwrap_or(Val::Null);
+                let route = typed
+                    .or_else(|| given.get("route").cloned())
+                    .unwrap_or(Val::Null);
                 let mut fields = vec![("route", route)];
                 if name == "navigation" {
                     fields.push(("start", given.val("startDestination")));
@@ -205,15 +229,20 @@ impl Run {
                 if stack.is_empty() {
                     stack.extend(on.part("start"));
                 }
-                let is = |value: &Val| options.part("launchSingleTop").is_some_and(|v| v.is_true()) && {
-                    let now = value.part("given").unwrap_or(Val::Null);
-                    route_of(&now) == route_of(&args.first())
+                let is = |value: &Val| {
+                    options.part("launchSingleTop").is_some_and(|v| v.is_true()) && {
+                        let now = value.part("given").unwrap_or(Val::Null);
+                        route_of(&now) == route_of(&args.first())
+                    }
                 };
-                if let Some(to) = options.part("popUpTo").filter(|to| !matches!(to, Val::Null)) {
+                if let Some(to) = options
+                    .part("popUpTo")
+                    .filter(|to| !matches!(to, Val::Null))
+                {
                     let to = route_of(&to);
-                    let place = stack.iter().rposition(|one| {
-                        route_of(&one.part("given").unwrap_or(Val::Null)) == to
-                    });
+                    let place = stack
+                        .iter()
+                        .rposition(|one| route_of(&one.part("given").unwrap_or(Val::Null)) == to);
                     // `graph.findStartDestination().id` and `0` mean the first page.
                     let keep = options.part("inclusive").is_none_or(|all| !all.is_true());
                     stack.truncate(place.unwrap_or(0) + usize::from(keep));
@@ -254,7 +283,10 @@ impl Run {
                     Some(ty) => ty.name.to_string(),
                     None => route_of(&args.first()),
                 };
-                Val::Bool(on.part("route").is_some_and(|route| route.shown() == wanted))
+                Val::Bool(
+                    on.part("route")
+                        .is_some_and(|route| route.shown() == wanted),
+                )
             }
             _ => return Ok(None),
         }))
@@ -277,12 +309,21 @@ impl Run {
                 now
             }
             ("NavController", "currentDestination") => {
-                let now = self.nav_member(on, "currentBackStackEntry")?.unwrap_or(Val::Null);
+                let now = self
+                    .nav_member(on, "currentBackStackEntry")?
+                    .unwrap_or(Val::Null);
                 now.part("destination").unwrap_or(Val::Null)
             }
             ("NavController", "previousBackStackEntry") => {
-                let stack = on.part("stack").and_then(|all| all.items()).unwrap_or_default();
-                let before = stack.len().checked_sub(2).and_then(|at| stack.get(at)).cloned();
+                let stack = on
+                    .part("stack")
+                    .and_then(|all| all.items())
+                    .unwrap_or_default();
+                let before = stack
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|at| stack.get(at))
+                    .cloned();
                 before.unwrap_or(Val::Null)
             }
             ("NavController", "graph") => on.clone(),

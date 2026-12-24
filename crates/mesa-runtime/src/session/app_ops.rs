@@ -441,7 +441,8 @@ impl Session {
             | ClientBody::CloseDraft
             | ClientBody::TouchDraft { .. }
             | ClientBody::SeeDraft(_)
-            | ClientBody::LoadDraftCode) => self.on_draft_command(command).await,
+            | ClientBody::LoadDraftCode
+            | ClientBody::BackDraft) => self.on_draft_command(command).await,
             other => self.on_conversation_command(other).await,
         }
     }

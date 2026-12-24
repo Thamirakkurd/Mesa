@@ -116,7 +116,21 @@ pub fn DraftUi(
         let mut open = nav.draft;
         open.set(false);
     });
-    use_back_layer(true, close);
+    // The phone's button to go back belongs to the app that is shown, as long as it has a use
+    // for it. The daemon says when it has none.
+    let back = use_callback(move |()| {
+        if matches!(app.peek().draft_now, DraftNow::Shown { .. }) {
+            bridge::send_body(ClientBody::BackDraft);
+        } else {
+            close.call(());
+        }
+    });
+    use_back_layer(true, back);
+    use_effect(move || {
+        if matches!(app.read().draft_now, DraftNow::Closed) {
+            close.call(());
+        }
+    });
     use_drop(|| {
         bridge::draft_stop();
         bridge::send_body(ClientBody::CloseDraft);

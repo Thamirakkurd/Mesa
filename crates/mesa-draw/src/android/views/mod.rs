@@ -61,21 +61,40 @@ fn drawn_as(name: &str) -> Option<&'static str> {
     let bare = name.strip_prefix("AppCompat").unwrap_or(name);
     Some(match bare {
         "View" | "Space" | "ViewStub" => "View",
-        "TextView" | "MaterialTextView" | "CheckedTextView" | "TextClock" | "Chronometer" => "TextView",
+        "TextView" | "MaterialTextView" | "CheckedTextView" | "TextClock" | "Chronometer" => {
+            "TextView"
+        }
         "Button" => "Button",
         "MaterialButton" | "ToggleButton" => "MaterialButton",
         "ImageView" | "ShapeableImageView" | "CircleImageView" => "ImageView",
         "ImageButton" => "ImageButton",
-        "EditText" | "TextInputEditText" | "AutoCompleteTextView" | "MaterialAutoCompleteTextView"
+        "EditText"
+        | "TextInputEditText"
+        | "AutoCompleteTextView"
+        | "MaterialAutoCompleteTextView"
         | "SearchView" => "EditText",
-        "LinearLayout" | "LinearLayoutCompat" | "RadioGroup" | "TableLayout" | "TableRow"
-        | "AppBarLayout" | "TextInputLayout" | "MaterialButtonToggleGroup" => "LinearLayout",
+        "LinearLayout"
+        | "LinearLayoutCompat"
+        | "RadioGroup"
+        | "TableLayout"
+        | "TableRow"
+        | "AppBarLayout"
+        | "TextInputLayout"
+        | "MaterialButtonToggleGroup" => "LinearLayout",
         "ChipGroup" | "FlexboxLayout" => "ChipGroup",
-        "FrameLayout" | "CoordinatorLayout" | "RelativeLayout" | "DrawerLayout"
-        | "SwipeRefreshLayout" | "ViewFlipper" | "ViewSwitcher" | "ViewAnimator" | "ViewGroup"
-        | "FragmentContainerView" | "CollapsingToolbarLayout" | "MotionLayout" | "NavigationView" => {
-            "FrameLayout"
-        }
+        "FrameLayout"
+        | "CoordinatorLayout"
+        | "RelativeLayout"
+        | "DrawerLayout"
+        | "SwipeRefreshLayout"
+        | "ViewFlipper"
+        | "ViewSwitcher"
+        | "ViewAnimator"
+        | "ViewGroup"
+        | "FragmentContainerView"
+        | "CollapsingToolbarLayout"
+        | "MotionLayout"
+        | "NavigationView" => "FrameLayout",
         "ConstraintLayout" => "ConstraintLayout",
         "GridLayout" => "GridLayout",
         "ScrollView" | "NestedScrollView" => "ScrollView",
@@ -85,7 +104,9 @@ fn drawn_as(name: &str) -> Option<&'static str> {
         "RadioButton" | "MaterialRadioButton" => "RadioButton",
         "Switch" | "SwitchCompat" | "SwitchMaterial" | "MaterialSwitch" => "Switch",
         "SeekBar" | "Slider" => "SeekBar",
-        "ProgressBar" | "LinearProgressIndicator" | "CircularProgressIndicator"
+        "ProgressBar"
+        | "LinearProgressIndicator"
+        | "CircularProgressIndicator"
         | "ContentLoadingProgressBar" => "ProgressBar",
         "RatingBar" => "RatingBar",
         "Spinner" => "Spinner",
@@ -113,9 +134,21 @@ fn drawn_as(name: &str) -> Option<&'static str> {
 fn is_group(kind: &str) -> bool {
     matches!(
         kind,
-        "LinearLayout" | "FrameLayout" | "ConstraintLayout" | "GridLayout" | "ScrollView"
-            | "HorizontalScrollView" | "CardView" | "ChipGroup" | "RecyclerView" | "ListView"
-            | "Toolbar" | "TabLayout" | "BottomNavigationView" | "Outside" | "Spinner"
+        "LinearLayout"
+            | "FrameLayout"
+            | "ConstraintLayout"
+            | "GridLayout"
+            | "ScrollView"
+            | "HorizontalScrollView"
+            | "CardView"
+            | "ChipGroup"
+            | "RecyclerView"
+            | "ListView"
+            | "Toolbar"
+            | "TabLayout"
+            | "BottomNavigationView"
+            | "Outside"
+            | "Spinner"
     )
 }
 
@@ -123,15 +156,25 @@ fn is_group(kind: &str) -> bool {
 pub fn is_kind(kind: &str, wanted: &str) -> bool {
     let is_text = matches!(
         kind,
-        "TextView" | "Button" | "MaterialButton" | "EditText" | "CheckBox" | "RadioButton" | "Switch"
-            | "Chip" | "ExtendedFloatingActionButton"
+        "TextView"
+            | "Button"
+            | "MaterialButton"
+            | "EditText"
+            | "CheckBox"
+            | "RadioButton"
+            | "Switch"
+            | "Chip"
+            | "ExtendedFloatingActionButton"
     );
     match wanted {
         "View" => true,
         "ViewGroup" => is_group(kind),
         "TextView" => is_text,
         "CompoundButton" => matches!(kind, "CheckBox" | "RadioButton" | "Switch" | "Chip"),
-        "Button" => matches!(kind, "Button" | "MaterialButton" | "CheckBox" | "RadioButton" | "Switch"),
+        "Button" => matches!(
+            kind,
+            "Button" | "MaterialButton" | "CheckBox" | "RadioButton" | "Switch"
+        ),
         "ImageView" => matches!(kind, "ImageView" | "ImageButton" | "FloatingActionButton"),
         "Checkable" => matches!(kind, "CheckBox" | "RadioButton" | "Switch" | "Chip"),
         _ => drawn_as(wanted) == Some(kind),
@@ -269,7 +312,11 @@ pub fn view_of(value: &Val) -> Option<Val> {
 }
 
 fn is_view(thing: &Thing) -> bool {
-    thing.fields.borrow().first().is_some_and(|(name, _)| &**name == "is a view")
+    thing
+        .fields
+        .borrow()
+        .first()
+        .is_some_and(|(name, _)| &**name == "is a view")
 }
 
 fn same_view(a: &Val, b: &Val) -> bool {
@@ -342,11 +389,16 @@ impl Run {
                 ("a dialog", dialog::new_dialog("dialog"))
             }
             "BottomSheetDialog" => ("a dialog", dialog::new_dialog("sheet")),
-            "Fragment" | "PreferenceFragmentCompat" | "ListFragment" => {
-                ("a fragment", Val::thing("Fragment", vec![("layout", args.first())]))
-            }
+            "Fragment" | "PreferenceFragmentCompat" | "ListFragment" => (
+                "a fragment",
+                Val::thing("Fragment", vec![("layout", args.first())]),
+            ),
             "DialogFragment" | "AppCompatDialogFragment" | "BottomSheetDialogFragment" => {
-                let look = if above.contains("Sheet") { "sheet" } else { "dialog" };
+                let look = if above.contains("Sheet") {
+                    "sheet"
+                } else {
+                    "dialog"
+                };
                 let parts = vec![("layout", args.first()), ("look", Val::text(look))];
                 ("a fragment", Val::thing("Fragment", parts))
             }
@@ -382,10 +434,10 @@ impl Run {
         if let Some(value) = bitmap::call("", name, args).or_else(|| canvas::call(name, args)) {
             return Ok(Some(value));
         }
-        if let Some(value) = self.dialog_call(name, args) {
+        if let Some(value) = Self::dialog_call(name, args) {
             return Ok(Some(value));
         }
-        if let Some(value) = self.move_call(name, args) {
+        if let Some(value) = Self::move_call(name) {
             return Ok(Some(value));
         }
         if let Some(value) = self.list_call(name, args) {
@@ -411,7 +463,11 @@ impl Run {
         Ok(Some(match (last, name) {
             (_, "LayoutParams" | "MarginLayoutParams") => new_params(args),
             ("View", "generateViewId") => Val::Int(0x100_0000 + self.next_number() as i64),
-            ("View", "inflate") => return self.inflated(&args.at(1), Some(&args.at(2)), true).map(Some),
+            ("View", "inflate") => {
+                return self
+                    .inflated(&args.at(1), Some(&args.at(2)), true)
+                    .map(Some)
+            }
             (_, "inflate") if self.is_layout(&args.first()) => {
                 let around = args.at(1);
                 let into = (!around.is_nothing()).then_some(&around);
@@ -433,10 +489,18 @@ impl Run {
                 self.tell_edges(&args.at(1), &args.first());
                 Val::Unit
             }
-            ("ActivityResultContracts", _) => Val::thing("Contract", vec![("name", Val::text(name))]),
+            ("ActivityResultContracts", _) => {
+                Val::thing("Contract", vec![("name", Val::text(name))])
+            }
             ("LayoutInflater", "from") => Val::Lib("LayoutInflater".into()),
-            ("ContextCompat" | "ResourcesCompat" | "AppCompatResources", "getColor" | "getColorStateList")
-            | ("ContextCompat" | "ResourcesCompat" | "AppCompatResources", "getDrawable" | "getFont") => {
+            (
+                "ContextCompat" | "ResourcesCompat" | "AppCompatResources",
+                "getColor" | "getColorStateList",
+            )
+            | (
+                "ContextCompat" | "ResourcesCompat" | "AppCompatResources",
+                "getDrawable" | "getFont",
+            ) => {
                 let what = args.values().into_iter().find(|value| {
                     matches!(value, Val::Lib(path) if path.contains("color.") || path.contains("drawable.")
                         || path.contains("mipmap.") || path.contains("font."))
@@ -463,7 +527,11 @@ impl Run {
             }
             ("TypedValue", "applyDimension") => {
                 let n = args.at(1).float().unwrap_or(0.0);
-                Val::Float(if args.first().int() == Some(0) { n } else { n * DENSITY })
+                Val::Float(if args.first().int() == Some(0) {
+                    n
+                } else {
+                    n * DENSITY
+                })
             }
             ("BottomSheetBehavior", "from") => dialog::behavior(&args.first()),
             ("Html" | "HtmlCompat", "fromHtml") => styled::from_html(&args.first().shown()),
@@ -473,7 +541,7 @@ impl Run {
                 Val::thing("Snackbar", vec![("text", Val::text(text))])
             }
             ("AlertDialog" | "MaterialAlertDialogBuilder", "Builder") => {
-                return Ok(self.dialog_call("Builder", args));
+                return Ok(Self::dialog_call("Builder", args));
             }
             ("ObjectAnimator" | "ValueAnimator", _) => return Ok(self.move_make(last, name, args)),
             ("DataBindingUtil", "setContentView") => {
@@ -560,9 +628,10 @@ impl Run {
     /// Whether the class of an object builds on a view, and so may draw itself.
     fn draws_itself(&self, view: &Val) -> bool {
         match view {
-            Val::Object(object) => self.line_of(&object.class).iter().any(|class: &Rc<Class>| {
-                class.functions.iter().any(|one| &*one.name == "onDraw")
-            }),
+            Val::Object(object) => self
+                .line_of(&object.class)
+                .iter()
+                .any(|class: &Rc<Class>| class.functions.iter().any(|one| &*one.name == "onDraw")),
             _ => false,
         }
     }
@@ -593,8 +662,16 @@ fn new_params(args: &Args) -> Val {
         to.fields.borrow_mut().clone_from(&from.fields.borrow());
         return params;
     }
-    set_field(&params, "width", given.get("width").cloned().unwrap_or(Val::Int(-2)));
-    set_field(&params, "height", given.get("height").cloned().unwrap_or(Val::Int(-2)));
+    set_field(
+        &params,
+        "width",
+        given.get("width").cloned().unwrap_or(Val::Int(-2)),
+    );
+    set_field(
+        &params,
+        "height",
+        given.get("height").cloned().unwrap_or(Val::Int(-2)),
+    );
     match args.all.get(2) {
         // A weight has a point, a gravity is whole.
         Some((None, third @ Val::Int(_))) => set_field(&params, "gravity", third.clone()),

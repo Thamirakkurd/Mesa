@@ -29,8 +29,10 @@ impl Run {
     pub(super) fn entry_call(&mut self, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
         Ok(Some(match name {
             "entryProvider" => {
-                let provider =
-                    Val::thing("EntryProviderScope", vec![("entries", Val::list(Vec::new()))]);
+                let provider = Val::thing(
+                    "EntryProviderScope",
+                    vec![("entries", Val::list(Vec::new()))],
+                );
                 self.call_on(&args.last(), Some(provider.clone()), Args::default())?;
                 provider
             }
@@ -64,7 +66,10 @@ impl Run {
                 };
                 let earlier = (0..before).map(|at| scene(&entries[at..=at], &entries[..at]));
                 let fields = vec![
-                    ("currentScene", scene(&entries[before..], &entries[..before])),
+                    (
+                        "currentScene",
+                        scene(&entries[before..], &entries[..before]),
+                    ),
                     ("previousScenes", Val::list(earlier.collect())),
                     ("entries", Val::list(entries.clone())),
                 ];
@@ -157,7 +162,8 @@ impl Run {
             self.show(Ui::stack(mods.clone(), children), args);
         }
         if entries.len() > 1 {
-            let remove = || Val::Reference(Rc::new((Some(stack.clone()), "removeLastOrNull".into())));
+            let remove =
+                || Val::Reference(Rc::new((Some(stack.clone()), "removeLastOrNull".into())));
             let back = given.get("onBack").cloned().unwrap_or_else(remove);
             self.ui.back.insert(0, back);
         }
@@ -178,9 +184,14 @@ impl Run {
             _ => "directive value listPane detailPane modifier extraPane",
         });
         let navigator = ["navigator", "value", "directive"].iter().find_map(|part| {
-            given.get(part).filter(|value| value.is_thing("PaneNavigator")).cloned()
+            given
+                .get(part)
+                .filter(|value| value.is_thing("PaneNavigator"))
+                .cloned()
         });
-        let now = navigator.as_ref().and_then(|on| all(&on.part("stack")?).pop());
+        let now = navigator
+            .as_ref()
+            .and_then(|on| all(&on.part("stack")?).pop());
         let role = now.and_then(|now| now.part("pane")).unwrap_or(Val::Null);
         let shown = match role.word() {
             "Detail" | "Supporting" | "Secondary" => second,
@@ -211,8 +222,14 @@ pub fn pane_method(on: &Val, name: &str, args: &Args) -> Option<Val> {
             let given = args.named("pane contentKey content");
             let key = given.get("contentKey").or(given.get("content")).cloned();
             let key = key.unwrap_or(Val::Null);
-            let fields = vec![("pane", given.val("pane")), ("contentKey", key.clone()), ("content", key)];
-            stack.borrow_mut().push(Val::thing("PaneDestination", fields));
+            let fields = vec![
+                ("pane", given.val("pane")),
+                ("contentKey", key.clone()),
+                ("content", key),
+            ];
+            stack
+                .borrow_mut()
+                .push(Val::thing("PaneDestination", fields));
             Val::Unit
         }
         "navigateBack" => Val::Bool(stack.borrow_mut().pop().is_some()),

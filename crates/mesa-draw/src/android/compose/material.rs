@@ -6,7 +6,6 @@ use std::rc::Rc;
 use super::super::color::Color;
 use super::super::modifier::{round, Corner, Mod, Paint, Shape, Tell, CIRCLE, RECT};
 use super::super::run::{Leave, Run};
-use super::super::scope::Scope;
 use super::super::value::{Args, Given, Val};
 use super::layout::{mods_of, paddings};
 use super::modify::{border_of, sides_of};
@@ -85,13 +84,7 @@ impl Run {
     }
 
     /// A surface: its shadow, its shape, its color, its line, and what a touch does.
-    fn surface(
-        &mut self,
-        given: &Given,
-        shape: &Shape,
-        color: Color,
-        shadow: f64,
-    ) -> Vec<Mod> {
+    fn surface(&mut self, given: &Given, shape: &Shape, color: Color, shadow: f64) -> Vec<Mod> {
         let mut mods = mods_of(given);
         if shadow > 0.0 {
             mods.push(Mod::Shadow(shadow, shape.clone(), None));
@@ -100,7 +93,10 @@ impl Run {
         if !color.none && color.a > 0.0 {
             mods.push(flat(color, shape));
         }
-        if let Some(line) = given.get("border").and_then(|border| border_of(border, shape)) {
+        if let Some(line) = given
+            .get("border")
+            .and_then(|border| border_of(border, shape))
+        {
             mods.push(line);
         }
         if let Some(work) = given.get("onClick").filter(|_| given.is("enabled", true)) {
@@ -113,12 +109,7 @@ impl Run {
         mods
     }
 
-    pub(super) fn material(
-        &mut self,
-        name: &str,
-        args: &Args,
-        scope: &Rc<Scope>,
-    ) -> Result<Option<Val>, Leave> {
+    pub(super) fn material(&mut self, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
         let none = Color::known("Transparent").unwrap_or(Color::NONE);
         match name {
             "Surface" => {
@@ -130,10 +121,13 @@ impl Run {
                 let shape = given.get("shape").map_or(RECT, shape_of);
                 let color = own_color(&given, "color", "").unwrap_or_else(|| self.color("surface"));
                 let on = own_color(&given, "contentColor", "");
-                let on = on.or_else(|| self.color_on(color)).unwrap_or_else(|| self.content_color());
+                let on = on
+                    .or_else(|| self.color_on(color))
+                    .unwrap_or_else(|| self.content_color());
                 let shadow = given.float("shadowElevation").or(given.float("elevation"));
                 let mods = self.surface(&given, &shape, color, shadow.unwrap_or(0.0));
-                let children = self.colored(on, None, &mods, &given.val("content"), None, vec![])?;
+                let children =
+                    self.colored(on, None, &mods, &given.val("content"), None, vec![])?;
                 self.drawn(Ui::stack(mods, children), args).map(Some)
             }
             "Card" | "ElevatedCard" | "OutlinedCard" => {
@@ -160,14 +154,19 @@ impl Run {
                     let part = super::super::library::given(elevation, "defaultElevation", 0);
                     elevation.float().or(part.and_then(|n| n.float()))
                 });
-                let shadow = shadow.unwrap_or(if old || name == "ElevatedCard" { 1.0 } else { 0.0 });
+                let shadow = shadow.unwrap_or(if old || name == "ElevatedCard" {
+                    1.0
+                } else {
+                    0.0
+                });
                 let mut mods = self.surface(&given, &shape, color, shadow);
                 if name == "OutlinedCard" && given.get("border").is_none() {
                     let line = Paint::Flat(self.color("outlineVariant"));
                     mods.push(Mod::Border(1.0, line, shape));
                 }
                 let this = scope_of("ColumnScope");
-                let children = self.colored(on, None, &mods, &given.val("content"), this, vec![])?;
+                let children =
+                    self.colored(on, None, &mods, &given.val("content"), this, vec![])?;
                 self.drawn(Ui::column(mods, 0.0, children), args).map(Some)
             }
             "Button" | "FilledTonalButton" | "OutlinedButton" | "TextButton" | "ElevatedButton" => {
@@ -189,8 +188,13 @@ impl Run {
                 let mut on = own_color(&given, "contentColor", "colors").unwrap_or(on);
                 if !given.is("enabled", true) {
                     let grey = self.color("onSurface");
-                    color = own_color(&given, "disabledContainerColor", "colors")
-                        .unwrap_or(if color.a > 0.0 { grey.alpha(0.12) } else { color });
+                    color = own_color(&given, "disabledContainerColor", "colors").unwrap_or(
+                        if color.a > 0.0 {
+                            grey.alpha(0.12)
+                        } else {
+                            color
+                        },
+                    );
                     on = own_color(&given, "disabledContentColor", "colors")
                         .unwrap_or(grey.alpha(0.38));
                 }
@@ -199,7 +203,11 @@ impl Run {
                     None if old => self.shape(&given, "shape", "small"),
                     None => CIRCLE,
                 };
-                let shadow = if name == "ElevatedButton" || (old && name == "Button") { 2.0 } else { 0.0 };
+                let shadow = if name == "ElevatedButton" || (old && name == "Button") {
+                    2.0
+                } else {
+                    0.0
+                };
                 let mut mods = self.surface(&given, &shape, color, shadow);
                 if name == "OutlinedButton" && given.get("border").is_none() {
                     let line = Paint::Flat(self.color("outline"));
@@ -211,23 +219,40 @@ impl Run {
                     (_, true) => 16.0,
                     _ => 24.0,
                 };
-                let sides = given.get("contentPadding").filter(|one| one.is_thing("Paddings"));
+                let sides = given
+                    .get("contentPadding")
+                    .filter(|one| one.is_thing("Paddings"));
                 let sides = sides.map_or([across, 8.0, across, 8.0], sides_of);
-                mods.push(Mod::AtLeast(Some(58.0), Some(if old { 36.0 } else { 40.0 })));
+                mods.push(Mod::AtLeast(
+                    Some(58.0),
+                    Some(if old { 36.0 } else { 40.0 }),
+                ));
                 mods.push(Mod::Padding(sides));
                 let style = if old { "button" } else { "labelLarge" };
                 let content = given.val("content");
-                let children =
-                    self.colored(on, Some(style), &mods, &content, scope_of("RowScope"), vec![])?;
+                let children = self.colored(
+                    on,
+                    Some(style),
+                    &mods,
+                    &content,
+                    scope_of("RowScope"),
+                    vec![],
+                )?;
                 let line = Line {
                     along: "center",
                     across: "center",
                     ..Line::new(false)
                 };
-                self.drawn(Ui::new(Kind::Line(line), mods, children), args).map(Some)
+                self.drawn(Ui::new(Kind::Line(line), mods, children), args)
+                    .map(Some)
             }
-            "IconButton" | "FilledIconButton" | "FilledTonalIconButton" | "OutlinedIconButton"
-            | "IconToggleButton" | "FilledIconToggleButton" | "FilledTonalIconToggleButton"
+            "IconButton"
+            | "FilledIconButton"
+            | "FilledTonalIconButton"
+            | "OutlinedIconButton"
+            | "IconToggleButton"
+            | "FilledIconToggleButton"
+            | "FilledTonalIconToggleButton"
             | "OutlinedIconToggleButton" => {
                 let toggles = name.contains("Toggle");
                 let given = args.named(if toggles {
@@ -239,14 +264,18 @@ impl Run {
                 let kind = name.replace("Toggle", "");
                 let (color, ink) = match &*kind {
                     "FilledIconButton" if on => (self.color("primary"), self.color("onPrimary")),
-                    "FilledIconButton" => (self.color("surfaceContainer"), self.color("onSurfaceVariant")),
+                    "FilledIconButton" => (
+                        self.color("surfaceContainer"),
+                        self.color("onSurfaceVariant"),
+                    ),
                     "FilledTonalIconButton" if on => (
                         self.color("secondaryContainer"),
                         self.color("onSecondaryContainer"),
                     ),
-                    "FilledTonalIconButton" => {
-                        (self.color("surfaceContainer"), self.color("onSurfaceVariant"))
-                    }
+                    "FilledTonalIconButton" => (
+                        self.color("surfaceContainer"),
+                        self.color("onSurfaceVariant"),
+                    ),
                     _ if toggles && on => (none, self.color("primary")),
                     _ => (none, self.content_color()),
                 };
@@ -262,10 +291,13 @@ impl Run {
                 }
                 let size = if self.is_old() { 48.0 } else { 40.0 };
                 mods.extend([Mod::Width(size, false), Mod::Height(size, false)]);
-                let children = self.colored(ink, None, &mods, &given.val("content"), None, vec![])?;
+                let children =
+                    self.colored(ink, None, &mods, &given.val("content"), None, vec![])?;
                 self.drawn(Ui::centered(mods, children), args).map(Some)
             }
-            "FloatingActionButton" | "SmallFloatingActionButton" | "LargeFloatingActionButton"
+            "FloatingActionButton"
+            | "SmallFloatingActionButton"
+            | "LargeFloatingActionButton"
             | "ExtendedFloatingActionButton" => {
                 let extended = name.starts_with("Extended");
                 let by_parts = extended && (args.has("text") || args.has("icon"));
@@ -279,7 +311,9 @@ impl Run {
                 let old = self.is_old();
                 let color = own_color(&given, "containerColor", "")
                     .or_else(|| own_color(&given, "backgroundColor", ""))
-                    .unwrap_or_else(|| self.color(if old { "secondary" } else { "primaryContainer" }));
+                    .unwrap_or_else(|| {
+                        self.color(if old { "secondary" } else { "primaryContainer" })
+                    });
                 let on = own_color(&given, "contentColor", "")
                     .or_else(|| self.color_on(color))
                     .unwrap_or_else(|| self.content_color());
@@ -288,27 +322,44 @@ impl Run {
                     "LargeFloatingActionButton" => (96.0, 28.0),
                     _ => (56.0, 16.0),
                 };
-                let shape = given.get("shape").map_or_else(
-                    || if old { CIRCLE } else { round(corner) },
-                    shape_of,
-                );
+                let shape = given
+                    .get("shape")
+                    .map_or_else(|| if old { CIRCLE } else { round(corner) }, shape_of);
                 let mut mods = self.surface(&given, &shape, color, 6.0);
                 mods.push(Mod::AtLeast(Some(size), Some(size)));
                 if extended {
                     let both = given.is("expanded", true);
-                    let sides = if by_parts && both { [16.0, 0.0, 20.0, 0.0] } else { [16.0, 0.0, 16.0, 0.0] };
+                    let sides = if by_parts && both {
+                        [16.0, 0.0, 20.0, 0.0]
+                    } else {
+                        [16.0, 0.0, 16.0, 0.0]
+                    };
                     mods.push(Mod::Padding(sides));
                     let mut children = Vec::new();
                     if by_parts {
                         for part in ["icon", "text"] {
                             if part == "icon" || both {
                                 let work = given.val(part);
-                                children.extend(self.colored(on, Some("labelLarge"), &[], &work, None, vec![])?);
+                                children.extend(self.colored(
+                                    on,
+                                    Some("labelLarge"),
+                                    &[],
+                                    &work,
+                                    None,
+                                    vec![],
+                                )?);
                             }
                         }
                     } else {
                         let work = given.val("content");
-                        children = self.colored(on, Some("labelLarge"), &mods, &work, scope_of("RowScope"), vec![])?;
+                        children = self.colored(
+                            on,
+                            Some("labelLarge"),
+                            &mods,
+                            &work,
+                            scope_of("RowScope"),
+                            vec![],
+                        )?;
                     }
                     let line = Line {
                         along: "center",
@@ -316,9 +367,12 @@ impl Run {
                         gap: if by_parts { 12.0 } else { 0.0 },
                         ..Line::new(false)
                     };
-                    return self.drawn(Ui::new(Kind::Line(line), mods, children), args).map(Some);
+                    return self
+                        .drawn(Ui::new(Kind::Line(line), mods, children), args)
+                        .map(Some);
                 }
-                let children = self.colored(on, None, &mods, &given.val("content"), None, vec![])?;
+                let children =
+                    self.colored(on, None, &mods, &given.val("content"), None, vec![])?;
                 self.drawn(Ui::centered(mods, children), args).map(Some)
             }
             "HorizontalDivider" | "Divider" | "VerticalDivider" => {
@@ -366,8 +420,12 @@ impl Run {
             }
             "Checkbox" | "TriStateCheckbox" | "RadioButton" => {
                 let given = args.named(match name {
-                    "RadioButton" => "checked onClick modifier enabled colors interactionSource selected",
-                    "Checkbox" => "checked onCheckedChange modifier enabled colors interactionSource",
+                    "RadioButton" => {
+                        "checked onClick modifier enabled colors interactionSource selected"
+                    }
+                    "Checkbox" => {
+                        "checked onCheckedChange modifier enabled colors interactionSource"
+                    }
                     _ => "state onClick modifier enabled colors interactionSource",
                 });
                 let on = given.is("checked", false)
@@ -384,7 +442,11 @@ impl Run {
                 };
                 let mark = own_color(&given, "checkmarkColor", "colors");
                 let mark = mark.unwrap_or_else(|| self.color("onPrimary"));
-                let kind = if name == "RadioButton" { "radio" } else { "check" };
+                let kind = if name == "RadioButton" {
+                    "radio"
+                } else {
+                    "check"
+                };
                 let html = format!(
                     "<div class=\"{kind}{}\" style=\"color:{};--mark:{}\"></div>",
                     if on { " on" } else { "" },
@@ -399,10 +461,13 @@ impl Run {
                      interactionSource steps thumb track valueRange state",
                 );
                 let range = given.val("valueRange");
-                let edge = |name: &str, or: f64| range.part(name).and_then(|n| n.float()).unwrap_or(or);
+                let edge =
+                    |name: &str, or: f64| range.part(name).and_then(|n| n.float()).unwrap_or(or);
                 let (from, to) = (edge("start", 0.0), edge("endInclusive", 1.0));
                 let value = given.val("value");
-                let value = value.float().or_else(|| value.part("endInclusive").and_then(|n| n.float()));
+                let value = value
+                    .float()
+                    .or_else(|| value.part("endInclusive").and_then(|n| n.float()));
                 let part = (value.unwrap_or(from) - from) / (to - from).max(1e-9);
                 let color = own_color(&given, "activeTrackColor", "colors");
                 let color = color.unwrap_or_else(|| self.color("primary"));
@@ -486,20 +551,37 @@ impl Run {
             "NavigationSuiteScaffoldLayout" => {
                 let given = args.named("navigationSuite layoutType content");
                 let page = self.inside(&[], &given.val("content"), None, vec![])?;
-                let mut parts = vec![Ui::stack(vec![Mod::Weight(1.0, true), Mod::FillWidth(1.0)], page)];
+                let mut parts = vec![Ui::stack(
+                    vec![Mod::Weight(1.0, true), Mod::FillWidth(1.0)],
+                    page,
+                )];
                 parts.extend(self.inside(&[], &given.val("navigationSuite"), None, vec![])?);
                 let whole = vec![Mod::FillWidth(1.0), Mod::FillHeight(1.0)];
                 self.drawn(Ui::column(whole, 0.0, parts), args).map(Some)
             }
-            "ExpandedDockedSearchBar" | "ExpandedFullScreenSearchBar"
+            "ExpandedDockedSearchBar"
+            | "ExpandedFullScreenSearchBar"
             | "ExpandedFullScreenContainedSearchBar" => {
                 let given = args.named("state inputField modifier content");
                 let now = given.val("state").part("currentValue").unwrap_or(Val::Null);
                 if now.word() == "Expanded" {
                     let mut all = self.inside(&[], &given.val("inputField"), None, vec![])?;
-                    all.extend(self.inside(&[], &given.val("content"), scope_of("ColumnScope"), vec![])?);
-                    let close = Val::Reference(Rc::new((Some(given.val("state")), "animateToCollapsed".into())));
-                    self.above("dialog", vec![Ui::column(Vec::new(), 0.0, all)], Some(close), None);
+                    all.extend(self.inside(
+                        &[],
+                        &given.val("content"),
+                        scope_of("ColumnScope"),
+                        vec![],
+                    )?);
+                    let close = Val::Reference(Rc::new((
+                        Some(given.val("state")),
+                        "animateToCollapsed".into(),
+                    )));
+                    self.above(
+                        "dialog",
+                        vec![Ui::column(Vec::new(), 0.0, all)],
+                        Some(close),
+                        None,
+                    );
                 }
                 Ok(Some(Val::Unit))
             }
@@ -512,19 +594,26 @@ impl Run {
                 let on = self.color("onBackground");
                 let page = self.colored(on, None, &[], &given.val("content"), None, vec![])?;
                 let bar = self.color("surfaceContainer");
-                let mods = vec![Mod::FillWidth(1.0), flat(bar, &RECT), Mod::Height(80.0, false)];
+                let mods = vec![
+                    Mod::FillWidth(1.0),
+                    flat(bar, &RECT),
+                    Mod::Height(80.0, false),
+                ];
                 let items = given.val("navigationSuiteItems");
                 let this = scope_of("NavigationSuiteScope");
                 let children = self.inside(&mods, &items, this, vec![])?;
                 let bar = Ui::row(mods, 8.0, children);
                 let page = Ui::stack(vec![Mod::Weight(1.0, true), Mod::FillWidth(1.0)], page);
                 let whole = vec![Mod::FillWidth(1.0), Mod::FillHeight(1.0), flat(back, &RECT)];
-                self.drawn(Ui::column(whole, 0.0, vec![page, bar]), args).map(Some)
+                self.drawn(Ui::column(whole, 0.0, vec![page, bar]), args)
+                    .map(Some)
             }
-            "TopAppBar" | "CenterAlignedTopAppBar" | "MediumTopAppBar" | "LargeTopAppBar"
-            | "MediumFlexibleTopAppBar" | "LargeFlexibleTopAppBar" => {
-                self.top_bar(name, args).map(Some)
-            }
+            "TopAppBar"
+            | "CenterAlignedTopAppBar"
+            | "MediumTopAppBar"
+            | "LargeTopAppBar"
+            | "MediumFlexibleTopAppBar"
+            | "LargeFlexibleTopAppBar" => self.top_bar(name, args).map(Some),
             "BottomAppBar" | "NavigationBar" | "BottomNavigation" => {
                 let given = args.named(match name {
                     "BottomNavigation" => "modifier backgroundColor contentColor elevation content",
@@ -537,7 +626,9 @@ impl Run {
                 let old = self.is_old();
                 let color = own_color(&given, "containerColor", "")
                     .or_else(|| own_color(&given, "backgroundColor", ""))
-                    .unwrap_or_else(|| self.color(if old { "primary" } else { "surfaceContainer" }));
+                    .unwrap_or_else(|| {
+                        self.color(if old { "primary" } else { "surfaceContainer" })
+                    });
                 let on = own_color(&given, "contentColor", "")
                     .or_else(|| self.color_on(color))
                     .unwrap_or_else(|| self.content_color());
@@ -553,7 +644,8 @@ impl Run {
                 }
                 let content = given.get("actions").or(given.get("content")).cloned();
                 let content = content.unwrap_or(Val::Null);
-                let mut children = self.colored(on, None, &mods, &content, scope_of("RowScope"), vec![])?;
+                let mut children =
+                    self.colored(on, None, &mods, &content, scope_of("RowScope"), vec![])?;
                 if let Some(button) = given.get("floatingActionButton").cloned() {
                     children.push(Ui::space(vec![Mod::Weight(1.0, true)]));
                     let button = self.inside(&[], &button, None, vec![])?;
@@ -562,9 +654,14 @@ impl Run {
                 let gap = if name == "NavigationBar" { 8.0 } else { 0.0 };
                 self.drawn(Ui::row(mods, gap, children), args).map(Some)
             }
-            "NavigationBarItem" | "BottomNavigationItem" | "NavigationRailItem"
+            "NavigationBarItem"
+            | "BottomNavigationItem"
+            | "NavigationRailItem"
             | "ShortNavigationBarItem" => self.bar_item(name, args).map(Some),
-            "NavigationRail" | "PermanentDrawerSheet" | "ModalDrawerSheet" | "DismissibleDrawerSheet" => {
+            "NavigationRail"
+            | "PermanentDrawerSheet"
+            | "ModalDrawerSheet"
+            | "DismissibleDrawerSheet" => {
                 let given = args.named(if name == "NavigationRail" {
                     "modifier containerColor contentColor header windowInsets content"
                 } else {
@@ -583,9 +680,17 @@ impl Run {
                 let on = self.color("onSurfaceVariant");
                 let mut children = Vec::new();
                 if let Some(header) = given.get("header").cloned() {
-                    children = self.colored(on, None, &mods, &header, scope_of("ColumnScope"), vec![])?;
+                    children =
+                        self.colored(on, None, &mods, &header, scope_of("ColumnScope"), vec![])?;
                 }
-                children.extend(self.colored(on, None, &mods, &given.val("content"), scope_of("ColumnScope"), vec![])?);
+                children.extend(self.colored(
+                    on,
+                    None,
+                    &mods,
+                    &given.val("content"),
+                    scope_of("ColumnScope"),
+                    vec![],
+                )?);
                 self.drawn(Ui::column(mods, 4.0, children), args).map(Some)
             }
             "NavigationDrawerItem" => {
@@ -593,7 +698,11 @@ impl Run {
                     "label selected onClick modifier icon badge shape colors interactionSource",
                 );
                 let on = given.is("selected", false);
-                let ink = self.color(if on { "onSecondaryContainer" } else { "onSurfaceVariant" });
+                let ink = self.color(if on {
+                    "onSecondaryContainer"
+                } else {
+                    "onSurfaceVariant"
+                });
                 let mut mods = mods_of(&given);
                 mods.extend([
                     Mod::FillWidth(1.0),
@@ -605,17 +714,33 @@ impl Run {
                 }
                 mods.push(click(&given.val("onClick")));
                 mods.push(Mod::Padding([16.0, 0.0, 24.0, 0.0]));
-                let mut children = self.colored(ink, None, &[], &given.val("icon"), None, vec![])?;
-                let label = self.colored(ink, Some("labelLarge"), &[], &given.val("label"), None, vec![])?;
+                let mut children =
+                    self.colored(ink, None, &[], &given.val("icon"), None, vec![])?;
+                let label = self.colored(
+                    ink,
+                    Some("labelLarge"),
+                    &[],
+                    &given.val("label"),
+                    None,
+                    vec![],
+                )?;
                 children.push(Ui::stack(vec![Mod::Weight(1.0, true)], label));
-                children.extend(self.colored(ink, Some("labelLarge"), &[], &given.val("badge"), None, vec![])?);
+                children.extend(self.colored(
+                    ink,
+                    Some("labelLarge"),
+                    &[],
+                    &given.val("badge"),
+                    None,
+                    vec![],
+                )?);
                 self.drawn(Ui::row(mods, 12.0, children), args).map(Some)
             }
-            "ModalNavigationDrawer" | "DismissibleNavigationDrawer" | "PermanentNavigationDrawer"
+            "ModalNavigationDrawer"
+            | "DismissibleNavigationDrawer"
+            | "PermanentNavigationDrawer"
             | "ModalDrawer" => {
-                let given = args.named(
-                    "drawerContent modifier drawerState gesturesEnabled scrimColor content",
-                );
+                let given = args
+                    .named("drawerContent modifier drawerState gesturesEnabled scrimColor content");
                 let mods = mods_of(&given);
                 let page = self.inside(&mods, &given.val("content"), None, vec![])?;
                 let state = given.val("drawerState");
@@ -626,8 +751,12 @@ impl Run {
                 }
                 self.drawn(Ui::stack(mods, page), args).map(Some)
             }
-            "TabRow" | "ScrollableTabRow" | "PrimaryTabRow" | "SecondaryTabRow"
-            | "PrimaryScrollableTabRow" | "SecondaryScrollableTabRow" => {
+            "TabRow"
+            | "ScrollableTabRow"
+            | "PrimaryTabRow"
+            | "SecondaryTabRow"
+            | "PrimaryScrollableTabRow"
+            | "SecondaryScrollableTabRow" => {
                 let given = args.named(
                     "selectedTabIndex modifier containerColor contentColor edgePadding indicator \
                      divider backgroundColor tabs",
@@ -652,7 +781,10 @@ impl Run {
                     mods.push(Mod::Padding([edge, 0.0, edge, 0.0]));
                 }
                 let mut tabs = self.colored(on, None, &mods, &given.val("tabs"), None, vec![])?;
-                let at = given.get("selectedTabIndex").and_then(Val::int).unwrap_or(0) as usize;
+                let at = given
+                    .get("selectedTabIndex")
+                    .and_then(Val::int)
+                    .unwrap_or(0) as usize;
                 for (nth, tab) in tabs.iter_mut().enumerate() {
                     let mut around = vec![if scrolls {
                         Mod::AtLeast(Some(90.0), None)
@@ -686,7 +818,8 @@ impl Run {
                     flat(line, &RECT),
                 ]);
                 let parts = if old { vec![row] } else { vec![row, under] };
-                self.drawn(Ui::column(vec![Mod::FillWidth(1.0)], 0.0, parts), args).map(Some)
+                self.drawn(Ui::column(vec![Mod::FillWidth(1.0)], 0.0, parts), args)
+                    .map(Some)
             }
             "Tab" | "LeadingIconTab" => {
                 let given = args.named(if name == "Tab" {
@@ -711,13 +844,16 @@ impl Run {
                 let mut mods = mods_of(&given);
                 mods.push(click(&given.val("onClick")));
                 if let Some(content) = given.get("content").cloned() {
-                    let children = self.colored(ink, None, &mods, &content, scope_of("ColumnScope"), vec![])?;
+                    let children =
+                        self.colored(ink, None, &mods, &content, scope_of("ColumnScope"), vec![])?;
                     let line = Line {
                         across: "center",
                         along: "center",
                         ..Line::new(true)
                     };
-                    return self.drawn(Ui::new(Kind::Line(line), mods, children), args).map(Some);
+                    return self
+                        .drawn(Ui::new(Kind::Line(line), mods, children), args)
+                        .map(Some);
                 }
                 let both = given.get("icon").is_some() && given.get("text").is_some();
                 let high = if both && name == "Tab" { 72.0 } else { 48.0 };
@@ -725,16 +861,29 @@ impl Run {
                     Mod::Height(high, false),
                     Mod::Padding([16.0, 0.0, 16.0, 0.0]),
                 ]);
-                let mut children = self.colored(ink, None, &[], &given.val("icon"), None, vec![])?;
-                let style = if self.is_old() { "button" } else { "titleSmall" };
-                children.extend(self.colored(ink, Some(style), &[], &given.val("text"), None, vec![])?);
+                let mut children =
+                    self.colored(ink, None, &[], &given.val("icon"), None, vec![])?;
+                let style = if self.is_old() {
+                    "button"
+                } else {
+                    "titleSmall"
+                };
+                children.extend(self.colored(
+                    ink,
+                    Some(style),
+                    &[],
+                    &given.val("text"),
+                    None,
+                    vec![],
+                )?);
                 let line = Line {
                     across: "center",
                     along: "center",
                     gap: if name == "Tab" { 2.0 } else { 8.0 },
                     ..Line::new(name == "Tab")
                 };
-                self.drawn(Ui::new(Kind::Line(line), mods, children), args).map(Some)
+                self.drawn(Ui::new(Kind::Line(line), mods, children), args)
+                    .map(Some)
             }
             "ListItem" => {
                 let given = args.named(
@@ -742,13 +891,35 @@ impl Run {
                      trailingContent colors tonalElevation shadowElevation text icon \
                      secondaryText overlineText trailing",
                 );
-                let pick = |a: &str, b: &str| given.get(a).or(given.get(b)).cloned().unwrap_or(Val::Null);
+                let pick =
+                    |a: &str, b: &str| given.get(a).or(given.get(b)).cloned().unwrap_or(Val::Null);
                 let color = own_color(&given, "containerColor", "colors");
                 let color = color.unwrap_or_else(|| self.color("surface"));
                 let (ink, grey) = (self.color("onSurface"), self.color("onSurfaceVariant"));
-                let mut middle = self.colored(grey, Some("labelSmall"), &[], &pick("overlineContent", "overlineText"), None, vec![])?;
-                middle.extend(self.colored(ink, Some("bodyLarge"), &[], &pick("headlineContent", "text"), None, vec![])?);
-                let under = self.colored(grey, Some("bodyMedium"), &[], &pick("supportingContent", "secondaryText"), None, vec![])?;
+                let mut middle = self.colored(
+                    grey,
+                    Some("labelSmall"),
+                    &[],
+                    &pick("overlineContent", "overlineText"),
+                    None,
+                    vec![],
+                )?;
+                middle.extend(self.colored(
+                    ink,
+                    Some("bodyLarge"),
+                    &[],
+                    &pick("headlineContent", "text"),
+                    None,
+                    vec![],
+                )?);
+                let under = self.colored(
+                    grey,
+                    Some("bodyMedium"),
+                    &[],
+                    &pick("supportingContent", "secondaryText"),
+                    None,
+                    vec![],
+                )?;
                 let high = if under.is_empty() { 56.0 } else { 72.0 };
                 middle.extend(under);
                 let mut mods = mods_of(&given);
@@ -758,13 +929,33 @@ impl Run {
                     Mod::AtLeast(None, Some(high)),
                     Mod::Padding([16.0, 8.0, 24.0, 8.0]),
                 ]);
-                let mut children = self.colored(grey, None, &[], &pick("leadingContent", "icon"), None, vec![])?;
+                let mut children = self.colored(
+                    grey,
+                    None,
+                    &[],
+                    &pick("leadingContent", "icon"),
+                    None,
+                    vec![],
+                )?;
                 children.push(Ui::column(vec![Mod::Weight(1.0, true)], 0.0, middle));
-                children.extend(self.colored(grey, Some("labelSmall"), &[], &pick("trailingContent", "trailing"), None, vec![])?);
+                children.extend(self.colored(
+                    grey,
+                    Some("labelSmall"),
+                    &[],
+                    &pick("trailingContent", "trailing"),
+                    None,
+                    vec![],
+                )?);
                 self.drawn(Ui::row(mods, 16.0, children), args).map(Some)
             }
-            "AssistChip" | "FilterChip" | "InputChip" | "SuggestionChip" | "ElevatedAssistChip"
-            | "ElevatedFilterChip" | "ElevatedSuggestionChip" | "Chip" => self.chip(name, args).map(Some),
+            "AssistChip"
+            | "FilterChip"
+            | "InputChip"
+            | "SuggestionChip"
+            | "ElevatedAssistChip"
+            | "ElevatedFilterChip"
+            | "ElevatedSuggestionChip"
+            | "Chip" => self.chip(name, args).map(Some),
             "AlertDialog" | "BasicAlertDialog" => self.alert(args).map(Some),
             "ModalBottomSheet" | "ModalBottomSheetLayout" => {
                 let given = args.named(
@@ -791,7 +982,14 @@ impl Run {
                     None => children.push(self.handle()),
                 }
                 let this = scope_of("ColumnScope");
-                children.extend(self.colored(on, None, &mods, &given.val("content"), this, vec![])?);
+                children.extend(self.colored(
+                    on,
+                    None,
+                    &mods,
+                    &given.val("content"),
+                    this,
+                    vec![],
+                )?);
                 let away = given.get("onDismissRequest").cloned();
                 self.above("sheet", vec![Ui::column(mods, 0.0, children)], away, None);
                 Ok(Some(Val::Unit))
@@ -806,17 +1004,28 @@ impl Run {
                 let none = paddings(0.0, 0.0, 0.0, 0.0);
                 let mut page = self.inside(&[], &given.val("topBar"), None, vec![])?;
                 let inside = self.inside(&[], &given.val("content"), None, vec![none])?;
-                page.push(Ui::stack(vec![Mod::Weight(1.0, true), Mod::FillWidth(1.0)], inside));
+                page.push(Ui::stack(
+                    vec![Mod::Weight(1.0, true), Mod::FillWidth(1.0)],
+                    inside,
+                ));
                 let color = own_color(&given, "sheetContainerColor", "");
                 let color = color.unwrap_or_else(|| self.color("surfaceContainerLow"));
                 let mods = vec![
                     Mod::FillWidth(1.0),
-                    Mod::Height(given.float("sheetPeekHeight").unwrap_or(56.0).max(24.0), false),
+                    Mod::Height(
+                        given.float("sheetPeekHeight").unwrap_or(56.0).max(24.0),
+                        false,
+                    ),
                     Mod::Clip(TOP_28),
                     flat(color, &TOP_28),
                 ];
                 let mut sheet = vec![self.handle()];
-                sheet.extend(self.inside(&mods, &given.val("sheetContent"), scope_of("ColumnScope"), vec![])?);
+                sheet.extend(self.inside(
+                    &mods,
+                    &given.val("sheetContent"),
+                    scope_of("ColumnScope"),
+                    vec![],
+                )?);
                 page.push(Ui::column(mods, 0.0, sheet));
                 let mut whole = mods_of(&given);
                 whole.extend([Mod::FillWidth(1.0), Mod::FillHeight(1.0)]);
@@ -847,9 +1056,15 @@ impl Run {
                 ]);
                 let ink = self.color("onSurface");
                 let this = scope_of("ColumnScope");
-                let children = self.colored(ink, None, &mods, &given.val("content"), this, vec![])?;
+                let children =
+                    self.colored(ink, None, &mods, &given.val("content"), this, vec![])?;
                 let away = given.get("onDismissRequest").cloned();
-                self.above("menu", vec![Ui::column(mods, 0.0, children)], away, Some(mark));
+                self.above(
+                    "menu",
+                    vec![Ui::column(mods, 0.0, children)],
+                    away,
+                    Some(mark),
+                );
                 Ok(Some(Val::Unit))
             }
             "DropdownMenuItem" => {
@@ -859,25 +1074,46 @@ impl Run {
                 );
                 let (ink, grey) = (self.color("onSurface"), self.color("onSurfaceVariant"));
                 let mut mods = mods_of(&given);
-                mods.extend([
-                    Mod::FillWidth(1.0),
-                    Mod::AtLeast(Some(112.0), Some(48.0)),
-                ]);
+                mods.extend([Mod::FillWidth(1.0), Mod::AtLeast(Some(112.0), Some(48.0))]);
                 if given.is("enabled", true) {
                     mods.push(click(&given.val("onClick")));
                 } else {
                     mods.push(Mod::Alpha(0.38));
                 }
                 mods.push(Mod::Padding([12.0, 0.0, 12.0, 0.0]));
-                let mut children = self.colored(grey, None, &[], &given.val("leadingIcon"), None, vec![])?;
-                let text = given.get("text").or(given.get("content")).cloned().unwrap_or(Val::Null);
-                let text = self.colored(ink, Some("labelLarge"), &[], &text, scope_of("RowScope"), vec![])?;
+                let mut children =
+                    self.colored(grey, None, &[], &given.val("leadingIcon"), None, vec![])?;
+                let text = given
+                    .get("text")
+                    .or(given.get("content"))
+                    .cloned()
+                    .unwrap_or(Val::Null);
+                let text = self.colored(
+                    ink,
+                    Some("labelLarge"),
+                    &[],
+                    &text,
+                    scope_of("RowScope"),
+                    vec![],
+                )?;
                 children.push(Ui::row(vec![Mod::Weight(1.0, true)], 0.0, text));
-                children.extend(self.colored(grey, None, &[], &given.val("trailingIcon"), None, vec![])?);
+                children.extend(self.colored(
+                    grey,
+                    None,
+                    &[],
+                    &given.val("trailingIcon"),
+                    None,
+                    vec![],
+                )?);
                 self.drawn(Ui::row(mods, 12.0, children), args).map(Some)
             }
-            "ExposedDropdownMenuBox" | "PullToRefreshBox" | "SwipeToDismissBox" | "SwipeToDismiss"
-            | "TooltipBox" | "BadgedBox" | "SwipeRefresh" => {
+            "ExposedDropdownMenuBox"
+            | "PullToRefreshBox"
+            | "SwipeToDismissBox"
+            | "SwipeToDismiss"
+            | "TooltipBox"
+            | "BadgedBox"
+            | "SwipeRefresh" => {
                 let given = args.named(match name {
                     "ExposedDropdownMenuBox" => "expanded onExpandedChange modifier content",
                     "PullToRefreshBox" => {
@@ -897,9 +1133,13 @@ impl Run {
                     let on = given.is("expanded", false);
                     mods.push(Mod::On("click", work.clone(), Tell::Bool(!on)));
                 }
-                let content = given.get("content").or(given.get("dismissContent")).cloned();
+                let content = given
+                    .get("content")
+                    .or(given.get("dismissContent"))
+                    .cloned();
                 let this = scope_of(&format!("{name}Scope"));
-                let mut children = self.inside(&mods, &content.unwrap_or(Val::Null), this, vec![])?;
+                let mut children =
+                    self.inside(&mods, &content.unwrap_or(Val::Null), this, vec![])?;
                 if let Some(badge) = given.get("badge").cloned() {
                     let badge = self.inside(&[], &badge, scope_of("BoxScope"), vec![])?;
                     let place = vec![
@@ -912,10 +1152,20 @@ impl Run {
                 self.drawn(Ui::stack(mods, children), args).map(Some)
             }
             "Badge" => {
-                let given = args.named("modifier containerColor contentColor backgroundColor content");
-                let color = own_color(&given, "containerColor", "").unwrap_or_else(|| self.color("error"));
-                let on = own_color(&given, "contentColor", "").unwrap_or_else(|| self.color("onError"));
-                let children = self.colored(on, Some("labelSmall"), &[], &given.val("content"), scope_of("RowScope"), vec![])?;
+                let given =
+                    args.named("modifier containerColor contentColor backgroundColor content");
+                let color =
+                    own_color(&given, "containerColor", "").unwrap_or_else(|| self.color("error"));
+                let on =
+                    own_color(&given, "contentColor", "").unwrap_or_else(|| self.color("onError"));
+                let children = self.colored(
+                    on,
+                    Some("labelSmall"),
+                    &[],
+                    &given.val("content"),
+                    scope_of("RowScope"),
+                    vec![],
+                )?;
                 let mut mods = mods_of(&given);
                 let size = if children.is_empty() { 6.0 } else { 16.0 };
                 mods.extend([Mod::AtLeast(Some(size), Some(size)), flat(color, &CIRCLE)]);
@@ -929,8 +1179,10 @@ impl Run {
                     "modifier action dismissAction actionOnNewLine shape containerColor \
                      contentColor actionContentColor dismissActionContentColor backgroundColor content",
                 );
-                let color = own_color(&given, "containerColor", "").unwrap_or_else(|| self.color("inverseSurface"));
-                let on = own_color(&given, "contentColor", "").unwrap_or_else(|| self.color("inverseOnSurface"));
+                let color = own_color(&given, "containerColor", "")
+                    .unwrap_or_else(|| self.color("inverseSurface"));
+                let on = own_color(&given, "contentColor", "")
+                    .unwrap_or_else(|| self.color("inverseOnSurface"));
                 let shape = given.get("shape").map_or(round(4.0), shape_of);
                 let mut mods = mods_of(&given);
                 mods.extend([
@@ -940,11 +1192,25 @@ impl Run {
                     Mod::AtLeast(None, Some(48.0)),
                     Mod::Padding([16.0, 6.0, 8.0, 6.0]),
                 ]);
-                let text = self.colored(on, Some("bodyMedium"), &[], &given.val("content"), None, vec![])?;
+                let text = self.colored(
+                    on,
+                    Some("bodyMedium"),
+                    &[],
+                    &given.val("content"),
+                    None,
+                    vec![],
+                )?;
                 let mut children = vec![Ui::stack(vec![Mod::Weight(1.0, true)], text)];
                 let ink = self.color("inversePrimary");
                 for part in ["action", "dismissAction"] {
-                    children.extend(self.colored(ink, Some("labelLarge"), &[], &given.val(part), None, vec![])?);
+                    children.extend(self.colored(
+                        ink,
+                        Some("labelLarge"),
+                        &[],
+                        &given.val(part),
+                        None,
+                        vec![],
+                    )?);
                 }
                 self.drawn(Ui::row(mods, 8.0, children), args).map(Some)
             }
@@ -960,8 +1226,16 @@ impl Run {
                 );
                 let on = given.is("selected", false) || given.is("checked", false);
                 let shape = given.get("shape").map_or(RECT, shape_of);
-                let color = if on { self.color("secondaryContainer") } else { self.color("surface") };
-                let ink = self.color(if on { "onSecondaryContainer" } else { "onSurface" });
+                let color = if on {
+                    self.color("secondaryContainer")
+                } else {
+                    self.color("surface")
+                };
+                let ink = self.color(if on {
+                    "onSecondaryContainer"
+                } else {
+                    "onSurface"
+                });
                 let mut mods = vec![Mod::Weight(1.0, true)];
                 mods.extend(self.surface(&given, &shape, color, 0.0));
                 mods.extend([
@@ -985,10 +1259,7 @@ impl Run {
                 let handle = self.handle();
                 self.drawn(handle, args).map(Some)
             }
-            _ => {
-                let _ = scope;
-                Ok(None)
-            }
+            _ => Ok(None),
         }
     }
 
@@ -1052,7 +1323,14 @@ impl Run {
             vec![Mod::FillWidth(1.0), Mod::FillHeight(1.0)],
             page,
         )];
-        let button = self.colored(on, None, &mods, &given.val("floatingActionButton"), None, vec![])?;
+        let button = self.colored(
+            on,
+            None,
+            &mods,
+            &given.val("floatingActionButton"),
+            None,
+            vec![],
+        )?;
         if !button.is_empty() {
             let place = match given.val("floatingActionButtonPosition").word() {
                 "Center" => "center",
@@ -1078,9 +1356,18 @@ impl Run {
             if let Some(state) = state {
                 let inside = self.inside(&[], &drawer, scope_of("ColumnScope"), vec![])?;
                 let surface = self.color("surface");
-                let sheet = vec![Mod::FillHeight(1.0), Mod::Width(320.0, false), flat(surface, &RECT)];
+                let sheet = vec![
+                    Mod::FillHeight(1.0),
+                    Mod::Width(320.0, false),
+                    flat(surface, &RECT),
+                ];
                 let close = Val::Reference(Rc::new((Some(state), "close".into())));
-                self.above("drawer", vec![Ui::column(sheet, 0.0, inside)], Some(close), None);
+                self.above(
+                    "drawer",
+                    vec![Ui::column(sheet, 0.0, inside)],
+                    Some(close),
+                    None,
+                );
             }
         }
         self.drawn(Ui::column(mods, 0.0, parts), args)
@@ -1103,12 +1390,23 @@ impl Run {
         let ink = ink.unwrap_or_else(|| self.color(if old { "onPrimary" } else { "onSurface" }));
         let left = own_color(&given, "navigationIconContentColor", "colors").unwrap_or(ink);
         let right = own_color(&given, "actionIconContentColor", "colors");
-        let right = right.unwrap_or_else(|| if old { ink } else { self.color("onSurfaceVariant") });
+        let right = right.unwrap_or_else(|| {
+            if old {
+                ink
+            } else {
+                self.color("onSurfaceVariant")
+            }
+        });
         let mut mods = mods_of(&given);
         mods.extend([flat(color, &RECT), Mod::FillWidth(1.0)]);
-        if let Some(content) = given.get("content").filter(|work| work.is_function()).cloned() {
+        if let Some(content) = given
+            .get("content")
+            .filter(|work| work.is_function())
+            .cloned()
+        {
             mods.extend([Mod::Height(56.0, false), Mod::Padding([4.0, 0.0, 4.0, 0.0])]);
-            let children = self.colored(ink, None, &mods, &content, scope_of("RowScope"), vec![])?;
+            let children =
+                self.colored(ink, None, &mods, &content, scope_of("RowScope"), vec![])?;
             return self.drawn(Ui::row(mods, 0.0, children), args);
         }
         let start = self.colored(left, None, &[], &given.val("navigationIcon"), None, vec![])?;
@@ -1119,11 +1417,22 @@ impl Run {
             _ => ("titleLarge", 0.0),
         };
         let title = self.colored(ink, Some(style), &[], &given.val("title"), None, vec![])?;
-        let end = self.colored(right, None, &[], &given.val("actions"), scope_of("RowScope"), vec![])?;
+        let end = self.colored(
+            right,
+            None,
+            &[],
+            &given.val("actions"),
+            scope_of("RowScope"),
+            vec![],
+        )?;
         let inset = if start.is_empty() { 12.0 } else { 4.0 };
         let row = |parts: Vec<Ui>, high: f64| {
             let sides = Mod::Padding([4.0, 0.0, 4.0, 0.0]);
-            Ui::row(vec![Mod::FillWidth(1.0), Mod::Height(high, false), sides], 0.0, parts)
+            Ui::row(
+                vec![Mod::FillWidth(1.0), Mod::Height(high, false), sides],
+                0.0,
+                parts,
+            )
         };
         let high = if old { 56.0 } else { 64.0 };
         if name.starts_with("Center") {
@@ -1165,19 +1474,35 @@ impl Run {
         let on = given.is("selected", false);
         let around = self.content_color();
         let ink = if old {
-            let own = if on { "selectedContentColor" } else { "unselectedContentColor" };
+            let own = if on {
+                "selectedContentColor"
+            } else {
+                "unselectedContentColor"
+            };
             let or = if on { around } else { around.alpha(0.6) };
             own_color(&given, own, "").unwrap_or(or)
         } else {
-            let own = if on { "selectedIconColor" } else { "unselectedIconColor" };
+            let own = if on {
+                "selectedIconColor"
+            } else {
+                "unselectedIconColor"
+            };
             own_color(&given, own, "colors").unwrap_or_else(|| {
-                self.color(if on { "onSecondaryContainer" } else { "onSurfaceVariant" })
+                self.color(if on {
+                    "onSecondaryContainer"
+                } else {
+                    "onSurfaceVariant"
+                })
             })
         };
         let words = if old {
             ink
         } else {
-            let own = if on { "selectedTextColor" } else { "unselectedTextColor" };
+            let own = if on {
+                "selectedTextColor"
+            } else {
+                "unselectedTextColor"
+            };
             own_color(&given, own, "colors")
                 .unwrap_or_else(|| self.color(if on { "onSurface" } else { "onSurfaceVariant" }))
         };
@@ -1187,7 +1512,11 @@ impl Run {
         } else {
             let pill = own_color(&given, "indicatorColor", "colors");
             let pill = pill.unwrap_or_else(|| self.color("secondaryContainer"));
-            let mut mods = vec![Mod::Width(64.0, false), Mod::Height(32.0, false), Mod::Moves];
+            let mut mods = vec![
+                Mod::Width(64.0, false),
+                Mod::Height(32.0, false),
+                Mod::Moves,
+            ];
             if on {
                 mods.push(flat(pill, &CIRCLE));
             }
@@ -1195,7 +1524,14 @@ impl Run {
         };
         if given.get("label").is_some() && (on || given.is("alwaysShowLabel", true)) {
             let style = if old { "caption" } else { "labelMedium" };
-            parts.extend(self.colored(words, Some(style), &[], &given.val("label"), None, vec![])?);
+            parts.extend(self.colored(
+                words,
+                Some(style),
+                &[],
+                &given.val("label"),
+                None,
+                vec![],
+            )?);
         }
         let mut mods = if name == "NavigationRailItem" {
             Vec::new()
@@ -1206,7 +1542,10 @@ impl Run {
         if given.is("enabled", true) {
             mods.push(click(&given.val("onClick")));
         }
-        mods.push(Mod::AtLeast(Some(48.0), Some(if old { 56.0 } else { 64.0 })));
+        mods.push(Mod::AtLeast(
+            Some(48.0),
+            Some(if old { 56.0 } else { 64.0 }),
+        ));
         let line = Line {
             across: "center",
             along: "center",
@@ -1248,14 +1587,21 @@ impl Run {
             })
         });
         let shape = given.get("shape").map_or(round(8.0), shape_of);
-        let shadow = if name.starts_with("Elevated") { 1.0 } else { 0.0 };
+        let shadow = if name.starts_with("Elevated") {
+            1.0
+        } else {
+            0.0
+        };
         let mut mods = self.surface(&given, &shape, color, shadow);
         let has_line = args.has("border") || on || shadow > 0.0;
         if !has_line {
             let line = Paint::Flat(self.color("outlineVariant"));
             mods.push(Mod::Border(1.0, line, shape));
         }
-        let icon = ["avatar", "leadingIcon", "icon"].iter().find_map(|name| given.get(name)).cloned();
+        let icon = ["avatar", "leadingIcon", "icon"]
+            .iter()
+            .find_map(|name| given.get(name))
+            .cloned();
         let tint = if selects { ink } else { self.color("primary") };
         let mut parts = self.colored(tint, None, &[], &icon.unwrap_or(Val::Null), None, vec![])?;
         let end = self.colored(ink, None, &[], &given.val("trailingIcon"), None, vec![])?;
@@ -1266,8 +1612,19 @@ impl Run {
             0.0,
         ];
         mods.extend([Mod::Height(32.0, false), Mod::Padding(sides)]);
-        let label = given.get("label").or(given.get("content")).cloned().unwrap_or(Val::Null);
-        parts.extend(self.colored(ink, Some("labelLarge"), &[], &label, scope_of("RowScope"), vec![])?);
+        let label = given
+            .get("label")
+            .or(given.get("content"))
+            .cloned()
+            .unwrap_or(Val::Null);
+        parts.extend(self.colored(
+            ink,
+            Some("labelLarge"),
+            &[],
+            &label,
+            scope_of("RowScope"),
+            vec![],
+        )?);
         parts.extend(end);
         let line = Line {
             across: "center",
@@ -1287,7 +1644,10 @@ impl Run {
         let away = given.get("onDismissRequest").cloned();
         if let Some(content) = given.get("content").cloned() {
             let children = self.inside(&[], &content, None, vec![])?;
-            let mut mods = vec![Mod::AtLeast(Some(280.0), None), Mod::AtMost(Some(560.0), None)];
+            let mut mods = vec![
+                Mod::AtLeast(Some(280.0), None),
+                Mod::AtMost(Some(560.0), None),
+            ];
             mods.extend(mods_of(&given));
             self.above("dialog", vec![Ui::stack(mods, children)], away, None);
             return Ok(Val::Unit);
@@ -1315,11 +1675,24 @@ impl Run {
             ("title", "headlineSmall", "onSurface", 16.0),
             ("text", "bodyMedium", "onSurfaceVariant", 24.0),
         ] {
-            let ink = own_color(&given, &format!("{name}ContentColor"), "").unwrap_or_else(|| self.color(ink));
-            let style = if self.is_old() { if name == "title" { "h6" } else { "body2" } } else { style };
+            let ink = own_color(&given, &format!("{name}ContentColor"), "")
+                .unwrap_or_else(|| self.color(ink));
+            let style = if self.is_old() {
+                if name == "title" {
+                    "h6"
+                } else {
+                    "body2"
+                }
+            } else {
+                style
+            };
             let children = self.colored(ink, Some(style), &[], &given.val(name), None, vec![])?;
             if !children.is_empty() {
-                let across = if has_icon && name == "title" { "center" } else { "start" };
+                let across = if has_icon && name == "title" {
+                    "center"
+                } else {
+                    "start"
+                };
                 let mods = vec![Mod::FillWidth(1.0), Mod::Padding([0.0, 0.0, 0.0, gap])];
                 parts.push(Ui::new(Kind::Stack("start", across), mods, children));
             }
@@ -1327,7 +1700,14 @@ impl Run {
         let ink = self.color("primary");
         let mut buttons = Vec::new();
         for name in ["buttons", "dismissButton", "confirmButton"] {
-            buttons.extend(self.colored(ink, Some("labelLarge"), &[], &given.val(name), None, vec![])?);
+            buttons.extend(self.colored(
+                ink,
+                Some("labelLarge"),
+                &[],
+                &given.val(name),
+                None,
+                vec![],
+            )?);
         }
         let line = Line {
             along: "end",
@@ -1336,7 +1716,11 @@ impl Run {
             wraps: Some(12.0),
             ..Line::new(false)
         };
-        parts.push(Ui::new(Kind::Line(line), vec![Mod::FillWidth(1.0)], buttons));
+        parts.push(Ui::new(
+            Kind::Line(line),
+            vec![Mod::FillWidth(1.0)],
+            buttons,
+        ));
         self.above("dialog", vec![Ui::column(mods, 0.0, parts)], away, None);
         Ok(Val::Unit)
     }
@@ -1368,7 +1752,11 @@ impl Run {
         let is_empty = field.value.is_empty();
         let one_line = field.one_line;
         let grey = self.color(if wrong { "error" } else { "onSurfaceVariant" });
-        let input = Ui::new(Kind::Field(Box::new(field)), vec![Mod::FillWidth(1.0)], Vec::new());
+        let input = Ui::new(
+            Kind::Field(Box::new(field)),
+            vec![Mod::FillWidth(1.0)],
+            Vec::new(),
+        );
         // With a label, the words that stand in for the missing ones only show while typing.
         let label = given.get("label").cloned();
         let mut middle = Vec::new();
@@ -1387,12 +1775,29 @@ impl Run {
             if is_empty {
                 let hint = given.val("placeholder");
                 let hint = self.colored(grey, Some("bodyLarge"), &[], &hint, None, vec![])?;
-                both.push(Ui::stack(vec![Mod::Align(Some("center"), Some("start"))], hint));
+                both.push(Ui::stack(
+                    vec![Mod::Align(Some("center"), Some("start"))],
+                    hint,
+                ));
             }
             both.push(input);
-            let mut line = self.colored(grey, Some("bodyLarge"), &[], &given.val("prefix"), None, vec![])?;
+            let mut line = self.colored(
+                grey,
+                Some("bodyLarge"),
+                &[],
+                &given.val("prefix"),
+                None,
+                vec![],
+            )?;
             line.push(Ui::stack(vec![Mod::Weight(1.0, true)], both));
-            line.extend(self.colored(grey, Some("bodyLarge"), &[], &given.val("suffix"), None, vec![])?);
+            line.extend(self.colored(
+                grey,
+                Some("bodyLarge"),
+                &[],
+                &given.val("suffix"),
+                None,
+                vec![],
+            )?);
             middle.push(Ui::row(vec![Mod::FillWidth(1.0)], 0.0, line));
         } else {
             // The field lies under its label, so that a touch reaches it.
@@ -1406,11 +1811,17 @@ impl Run {
             .or_else(|| own_color(&given, "containerColor", "colors"));
         let line = own_color(
             &given,
-            if lined { "unfocusedBorderColor" } else { "unfocusedIndicatorColor" },
+            if lined {
+                "unfocusedBorderColor"
+            } else {
+                "unfocusedIndicatorColor"
+            },
             "colors",
         );
         let mut mods = vec![Mod::AtLeast(Some(280.0), Some(56.0))];
-        let shape = given.get("shape").map_or(if lined { round(4.0) } else { TOP_4 }, shape_of);
+        let shape = given
+            .get("shape")
+            .map_or(if lined { round(4.0) } else { TOP_4 }, shape_of);
         let error = self.color("error");
         if lined {
             let line = line.unwrap_or_else(|| self.color("outline"));
@@ -1425,7 +1836,11 @@ impl Run {
         }
         let start = if lead.is_empty() { 16.0 } else { 12.0 };
         let end = if trail.is_empty() { 16.0 } else { 12.0 };
-        let top = if one_line || label.is_some() { 8.0 } else { 16.0 };
+        let top = if one_line || label.is_some() {
+            8.0
+        } else {
+            16.0
+        };
         mods.push(Mod::Padding([start, top, end, top]));
         let mut parts = lead;
         parts.push(Ui::column(vec![Mod::Weight(1.0, true)], 0.0, middle));
@@ -1440,7 +1855,14 @@ impl Run {
                 flat(line, &RECT),
             ]));
         }
-        let under = self.colored(grey, Some("bodySmall"), &[], &given.val("supportingText"), None, vec![])?;
+        let under = self.colored(
+            grey,
+            Some("bodySmall"),
+            &[],
+            &given.val("supportingText"),
+            None,
+            vec![],
+        )?;
         if !under.is_empty() {
             whole.push(Ui::stack(vec![Mod::Padding([16.0, 4.0, 16.0, 0.0])], under));
         }
@@ -1487,7 +1909,14 @@ impl Run {
             None => given.val("query"),
         };
         if query.shown().is_empty() || query.is_nothing() {
-            both = self.colored(grey, Some("bodyLarge"), &[], &given.val("placeholder"), None, vec![])?;
+            both = self.colored(
+                grey,
+                Some("bodyLarge"),
+                &[],
+                &given.val("placeholder"),
+                None,
+                vec![],
+            )?;
         }
         let mut plain = Args::default();
         plain.all.push((Some("singleLine".into()), Val::Bool(true)));
@@ -1500,8 +1929,16 @@ impl Run {
         }
         let looks = self.type_style("bodyLarge");
         let field = self.field(&plain.named("value onValueChange singleLine state enabled readOnly keyboardOptions keyboardActions visualTransformation maxLines minLines"), &looks);
-        both.push(Ui::new(Kind::Field(Box::new(field)), vec![Mod::FillWidth(1.0)], Vec::new()));
-        parts.push(Ui::new(Kind::Stack("center", "start"), vec![Mod::Weight(1.0, true)], both));
+        both.push(Ui::new(
+            Kind::Field(Box::new(field)),
+            vec![Mod::FillWidth(1.0)],
+            Vec::new(),
+        ));
+        parts.push(Ui::new(
+            Kind::Stack("center", "start"),
+            vec![Mod::Weight(1.0, true)],
+            both,
+        ));
         parts.extend(self.colored(grey, None, &[], &given.val("trailingIcon"), None, vec![])?);
         for (at, part) in parts.iter_mut().enumerate() {
             if at != 1 && !matches!(part.kind, Kind::Stack(..)) {
@@ -1523,7 +1960,9 @@ pub fn default_of(owner: &str, name: &str) -> Option<Val> {
         ("ButtonDefaults", "ContentPadding") => paddings(24.0, 8.0, 24.0, 8.0),
         ("ButtonDefaults", "TextButtonContentPadding") => paddings(12.0, 8.0, 12.0, 8.0),
         ("ButtonDefaults", "ButtonWithIconContentPadding") => paddings(16.0, 8.0, 24.0, 8.0),
-        ("AssistChipDefaults" | "FilterChipDefaults" | "InputChipDefaults", "IconSize") => Val::Dp(18.0),
+        ("AssistChipDefaults" | "FilterChipDefaults" | "InputChipDefaults", "IconSize") => {
+            Val::Dp(18.0)
+        }
         ("SwitchDefaults", "IconSize") => Val::Dp(16.0),
         ("ListItemDefaults", "Elevation") => Val::Dp(0.0),
         ("DividerDefaults", "Thickness") => Val::Dp(1.0),

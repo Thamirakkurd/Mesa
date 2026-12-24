@@ -57,7 +57,15 @@ pub fn calculate(sign: &str, left: &Val, right: &Val) -> Option<Val> {
         // `offset * 2f`, `size / 2f`, `a + b` for things with two numbers.
         (Val::Thing(a), _) => {
             let of = |kind: &str| {
-                ["Offset", "Size", "IntOffset", "IntSize", "DpOffset", "DpSize"].contains(&kind)
+                [
+                    "Offset",
+                    "Size",
+                    "IntOffset",
+                    "IntSize",
+                    "DpOffset",
+                    "DpSize",
+                ]
+                .contains(&kind)
             };
             if !of(&a.kind) {
                 return None;
@@ -348,8 +356,8 @@ mod tests {
 
     #[test]
     fn numbers_as_text() {
-        let args = [Val::Float(3.14159), Val::text("km"), Val::Int(7)];
-        assert_eq!(format("%.2f %s", &args), "3.14 km");
+        let args = [Val::Float(2.34567), Val::text("km"), Val::Int(7)];
+        assert_eq!(format("%.2f %s", &args), "2.35 km");
         assert_eq!(format("%3$03d%% %2$s", &args), "007% km");
         assert_eq!(format("%,d", &[Val::Int(-1_234_567)]), "-1,234,567");
     }

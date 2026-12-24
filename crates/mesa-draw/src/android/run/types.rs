@@ -5,24 +5,50 @@ use std::rc::Rc;
 use super::class::{is_error, kind_of};
 use super::Run;
 use crate::android::color::Color;
-use crate::android::scope::Scope;
 use crate::android::library::time;
+use crate::android::scope::Scope;
 use crate::android::value::{Args, Val};
 use crate::android::views;
 use crate::examples::{self, COUNT_ON_PHONES as COUNT};
 use crate::kotlin::ast::{Class, Expr, Kind, Member, Name, Sort, Type, Variable};
 
 /// Words in the names of classes that hold example data themselves.
-const PRETENDING: [&str; 7] = ["Fake", "Sample", "Demo", "Mock", "Stub", "Memory", "Preview"];
+const PRETENDING: [&str; 7] = [
+    "Fake", "Sample", "Demo", "Mock", "Stub", "Memory", "Preview",
+];
 
 /// Whether values of a type without a class here are known by themselves.
 fn is_known(name: &str) -> bool {
     matches!(
         name,
-        "String" | "CharSequence" | "Int" | "Long" | "Short" | "Byte" | "Float" | "Double"
-            | "Number" | "Boolean" | "Char" | "List" | "MutableList" | "Set" | "MutableSet"
-            | "Map" | "MutableMap" | "Collection" | "Iterable" | "Dp" | "TextUnit" | "Color"
-            | "Modifier" | "State" | "MutableState" | "Flow" | "StateFlow" | "Array"
+        "String"
+            | "CharSequence"
+            | "Int"
+            | "Long"
+            | "Short"
+            | "Byte"
+            | "Float"
+            | "Double"
+            | "Number"
+            | "Boolean"
+            | "Char"
+            | "List"
+            | "MutableList"
+            | "Set"
+            | "MutableSet"
+            | "Map"
+            | "MutableMap"
+            | "Collection"
+            | "Iterable"
+            | "Dp"
+            | "TextUnit"
+            | "Color"
+            | "Modifier"
+            | "State"
+            | "MutableState"
+            | "Flow"
+            | "StateFlow"
+            | "Array"
     )
 }
 
@@ -78,8 +104,7 @@ impl Run {
             Val::Object(object) => {
                 let line = self.line_of(&object.class);
                 let is_mine = |class: &Rc<Class>| {
-                    *class.name == *name
-                        || class.above.iter().any(|above| *above.ty.name == *name)
+                    *class.name == *name || class.above.iter().any(|above| *above.ty.name == *name)
                 };
                 line.iter().any(is_mine)
             }
@@ -192,7 +217,8 @@ impl Run {
                 match class.sort {
                     Sort::Enum => {
                         let all = self.entries(&class).ok();
-                        all.and_then(|all| all.first().cloned()).unwrap_or(Val::Null)
+                        all.and_then(|all| all.first().cloned())
+                            .unwrap_or(Val::Null)
                     }
                     Sort::Object => self.single(&class).unwrap_or(Val::Null),
                     _ => Val::unknown(name),
@@ -285,7 +311,8 @@ impl Run {
                 }
                 return Val::Float(examples::number(&snake, nth, self.now_ms) as f64);
             }
-            "LocalDateTime" | "OffsetDateTime" | "ZonedDateTime" | "Instant" | "Date" | "LocalDate" => {
+            "LocalDateTime" | "OffsetDateTime" | "ZonedDateTime" | "Instant" | "Date"
+            | "LocalDate" => {
                 return time::time(self.now_ms - nth * 86_400_000);
             }
             "Color" => return Val::Color(Color::hsl(200.0 + 50.0 * nth as f64, 0.5, 0.6, 1.0)),
@@ -303,16 +330,24 @@ impl Run {
         };
         match class.sort {
             Sort::Enum => {
-                let all = self.entries(&class).map(|all| all.to_vec()).unwrap_or_default();
+                let all = self
+                    .entries(&class)
+                    .map(|all| all.to_vec())
+                    .unwrap_or_default();
                 let place = nth as usize % all.len().max(1);
                 all.get(place).cloned().unwrap_or(Val::Null)
             }
             Sort::Object => self.single(&class).unwrap_or(Val::Null),
             Sort::Interface => {
                 let name = class.name.clone();
-                let one = class.classes.iter().chain(self.program.classes()).find(|one| {
-                    one.sort == Sort::Data && one.above.iter().any(|above| above.ty.name == name)
-                });
+                let one = class
+                    .classes
+                    .iter()
+                    .chain(self.program.classes())
+                    .find(|one| {
+                        one.sort == Sort::Data
+                            && one.above.iter().any(|above| above.ty.name == name)
+                    });
                 match one.cloned() {
                     Some(one) => self.example_object(&one, name.as_ref(), nth, deep),
                     None => Val::unknown(&name),
@@ -328,7 +363,11 @@ impl Run {
             // `imageUrl: String? = null` is nicer to see with one.
             let is_empty = |default: &Expr| matches!(default.kind, Kind::Null);
             let is_shown = &*param.ty.name == "String" && param.ty.nullable;
-            if param.default.as_ref().is_some_and(|one| !is_shown || !is_empty(one)) {
+            if param
+                .default
+                .as_ref()
+                .is_some_and(|one| !is_shown || !is_empty(one))
+            {
                 continue;
             }
             // `Item(val value: String)` is called like the item.
@@ -370,7 +409,8 @@ impl Run {
         }
         let real = self.real_class(class);
         // Who asks for itself on the way gets nothing.
-        self.handed.insert(Rc::as_ptr(class), Val::unknown(&class.name));
+        self.handed
+            .insert(Rc::as_ptr(class), Val::unknown(&class.name));
         let value = if real.sort == Sort::Interface {
             // Its functions give examples.
             Val::Object(Rc::new(crate::android::value::Object {
@@ -390,7 +430,10 @@ impl Run {
     pub fn application(&mut self) -> Option<Val> {
         let is_one = |class: &&Rc<Class>| {
             let above = class.above.iter();
-            class.sort == Sort::Class && above.clone().any(|one| one.ty.name.ends_with("Application"))
+            class.sort == Sort::Class
+                && above
+                    .clone()
+                    .any(|one| one.ty.name.ends_with("Application"))
         };
         let class = self.program.classes().find(is_one).cloned()?;
         if let Some(known) = self.handed.get(&Rc::as_ptr(&class)) {
@@ -442,6 +485,7 @@ impl Run {
             let pretends = PRETENDING.iter().any(|word| one.name.contains(word));
             (!pretends, one.name.clone())
         });
-        all.first().map_or_else(|| class.clone(), |one| (*one).clone())
+        all.first()
+            .map_or_else(|| class.clone(), |one| (*one).clone())
     }
 }

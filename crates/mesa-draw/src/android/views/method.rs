@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use super::super::library::number::DENSITY;
 use super::super::run::{set_part, Leave, Run};
-use super::super::scope::Scope;
 use super::super::value::{Args, Val};
 use super::{
     children, drawable, find, flag, id_name, is_kind, new_params, number, same_view, set, view_of,
@@ -12,41 +11,171 @@ use super::{
 
 /// What views have. Everything else that is said in `view.apply { … }` belongs to those around.
 const PARTS: [&str; 121] = [
-    "text", "hint", "textSize", "textColor", "textStyle", "typeface", "gravity", "maxLines", "minLines",
-    "lines", "isSingleLine", "ellipsize", "letterSpacing", "lineSpacingExtra", "lineSpacingMultiplier",
-    "includeFontPadding", "isAllCaps", "inputType", "imeOptions", "textAlignment", "textDirection",
-    "hintTextColor", "highlightColor", "linkTextColor", "movementMethod", "transformationMethod",
-    "paintFlags", "fontFeatureSettings", "compoundDrawablePadding", "compoundDrawableTintList",
-    "drawableStart", "drawableEnd", "drawableTop", "drawableBottom", "background", "backgroundTintList",
-    "foreground", "visibility", "isVisible", "isGone", "isInvisible", "alpha", "elevation",
-    "translationX", "translationY", "translationZ", "scaleX", "scaleY", "rotation", "rotationX",
-    "rotationY", "pivotX", "pivotY", "isEnabled", "isSelected", "isActivated", "isChecked", "isClickable",
-    "isLongClickable", "isFocusable", "isFocusableInTouchMode", "isPressed", "tag", "id", "layoutParams",
-    "minimumWidth", "minimumHeight", "minWidth", "minHeight", "maxWidth", "maxHeight",
-    "contentDescription", "clipToOutline", "clipToPadding", "clipChildren", "outlineProvider",
-    "outlineSpotShadowColor", "outlineAmbientShadowColor", "stateListAnimator", "layoutDirection",
-    "overScrollMode", "importantForAccessibility", "keepScreenOn", "orientation", "weightSum",
-    "isBaselineAligned", "showDividers", "dividerDrawable", "layoutTransition", "scaleType",
-    "imageTintList", "imageMatrix", "drawable", "adjustViewBounds", "icon", "iconTint", "iconSize",
-    "iconPadding", "iconGravity", "cornerRadius", "strokeWidth", "strokeColor", "rippleColor",
-    "insetTop", "insetBottom", "radius", "cardElevation", "cardBackgroundColor", "progress", "max",
-    "min", "value", "valueFrom", "valueTo", "isIndeterminate", "progressTintList", "adapter",
-    "layoutManager", "itemAnimator", "currentItem", "title",
+    "text",
+    "hint",
+    "textSize",
+    "textColor",
+    "textStyle",
+    "typeface",
+    "gravity",
+    "maxLines",
+    "minLines",
+    "lines",
+    "isSingleLine",
+    "ellipsize",
+    "letterSpacing",
+    "lineSpacingExtra",
+    "lineSpacingMultiplier",
+    "includeFontPadding",
+    "isAllCaps",
+    "inputType",
+    "imeOptions",
+    "textAlignment",
+    "textDirection",
+    "hintTextColor",
+    "highlightColor",
+    "linkTextColor",
+    "movementMethod",
+    "transformationMethod",
+    "paintFlags",
+    "fontFeatureSettings",
+    "compoundDrawablePadding",
+    "compoundDrawableTintList",
+    "drawableStart",
+    "drawableEnd",
+    "drawableTop",
+    "drawableBottom",
+    "background",
+    "backgroundTintList",
+    "foreground",
+    "visibility",
+    "isVisible",
+    "isGone",
+    "isInvisible",
+    "alpha",
+    "elevation",
+    "translationX",
+    "translationY",
+    "translationZ",
+    "scaleX",
+    "scaleY",
+    "rotation",
+    "rotationX",
+    "rotationY",
+    "pivotX",
+    "pivotY",
+    "isEnabled",
+    "isSelected",
+    "isActivated",
+    "isChecked",
+    "isClickable",
+    "isLongClickable",
+    "isFocusable",
+    "isFocusableInTouchMode",
+    "isPressed",
+    "tag",
+    "id",
+    "layoutParams",
+    "minimumWidth",
+    "minimumHeight",
+    "minWidth",
+    "minHeight",
+    "maxWidth",
+    "maxHeight",
+    "contentDescription",
+    "clipToOutline",
+    "clipToPadding",
+    "clipChildren",
+    "outlineProvider",
+    "outlineSpotShadowColor",
+    "outlineAmbientShadowColor",
+    "stateListAnimator",
+    "layoutDirection",
+    "overScrollMode",
+    "importantForAccessibility",
+    "keepScreenOn",
+    "orientation",
+    "weightSum",
+    "isBaselineAligned",
+    "showDividers",
+    "dividerDrawable",
+    "layoutTransition",
+    "scaleType",
+    "imageTintList",
+    "imageMatrix",
+    "drawable",
+    "adjustViewBounds",
+    "icon",
+    "iconTint",
+    "iconSize",
+    "iconPadding",
+    "iconGravity",
+    "cornerRadius",
+    "strokeWidth",
+    "strokeColor",
+    "rippleColor",
+    "insetTop",
+    "insetBottom",
+    "radius",
+    "cardElevation",
+    "cardBackgroundColor",
+    "progress",
+    "max",
+    "min",
+    "value",
+    "valueFrom",
+    "valueTo",
+    "isIndeterminate",
+    "progressTintList",
+    "adapter",
+    "layoutManager",
+    "itemAnimator",
+    "currentItem",
+    "title",
 ];
 
 fn is_part(name: &str) -> bool {
     PARTS.contains(&name)
         || matches!(
             name,
-            "subtitle" | "navigationIcon" | "menu" | "selectedItemId" | "columnCount" | "rowCount"
-                | "isFillViewport" | "isVerticalScrollBarEnabled" | "isHorizontalScrollBarEnabled"
-                | "useCompatPadding" | "shapeAppearanceModel" | "trackTintList" | "thumbTintList"
-                | "buttonTintList" | "progressDrawable" | "indicatorSize" | "trackThickness"
-                | "dividerHeight" | "divider" | "numColumns" | "isNestedScrollingEnabled" | "behavior"
-                | "isCheckable" | "chipBackgroundColor" | "chipStrokeColor" | "chipStrokeWidth"
-                | "chipIcon" | "isSingleSelection" | "breakStrategy" | "hyphenationFrequency"
-                | "isHapticFeedbackEnabled" | "isSoundEffectsEnabled" | "secondaryProgress"
-                | "autoLinkMask" | "privateImeOptions" | "filters" | "error" | "logo"
+            "subtitle"
+                | "navigationIcon"
+                | "menu"
+                | "selectedItemId"
+                | "columnCount"
+                | "rowCount"
+                | "isFillViewport"
+                | "isVerticalScrollBarEnabled"
+                | "isHorizontalScrollBarEnabled"
+                | "useCompatPadding"
+                | "shapeAppearanceModel"
+                | "trackTintList"
+                | "thumbTintList"
+                | "buttonTintList"
+                | "progressDrawable"
+                | "indicatorSize"
+                | "trackThickness"
+                | "dividerHeight"
+                | "divider"
+                | "numColumns"
+                | "isNestedScrollingEnabled"
+                | "behavior"
+                | "isCheckable"
+                | "chipBackgroundColor"
+                | "chipStrokeColor"
+                | "chipStrokeWidth"
+                | "chipIcon"
+                | "isSingleSelection"
+                | "breakStrategy"
+                | "hyphenationFrequency"
+                | "isHapticFeedbackEnabled"
+                | "isSoundEffectsEnabled"
+                | "secondaryProgress"
+                | "autoLinkMask"
+                | "privateImeOptions"
+                | "filters"
+                | "error"
+                | "logo"
         )
 }
 
@@ -58,7 +187,10 @@ pub(crate) fn takes(view: &Val, name: &str) -> bool {
 /// `Text` as `text`, for what `setText` sets.
 fn small(name: &str) -> String {
     let mut letters = name.chars();
-    let first = letters.next().map(|c| c.to_lowercase().to_string()).unwrap_or_default();
+    let first = letters
+        .next()
+        .map(|c| c.to_lowercase().to_string())
+        .unwrap_or_default();
     first + letters.as_str()
 }
 
@@ -83,7 +215,11 @@ impl Run {
             }
             "layoutParams" => {
                 if view.part(name).is_none_or(|params| params.is_nothing()) {
-                    set(&view, name, new_params(&Args::of(vec![Val::Int(-1), Val::Int(-2)])));
+                    set(
+                        &view,
+                        name,
+                        new_params(&Args::of(vec![Val::Int(-1), Val::Int(-2)])),
+                    );
                 }
                 view.part(name)
             }
@@ -99,7 +235,9 @@ impl Run {
                 let size = number(&view, name).unwrap_or(14.0);
                 Some(Val::Float(size * DENSITY))
             }
-            "currentTextColor" | "textColors" => view.part("textColor").or(Some(Val::Int(0xff00_0000))),
+            "currentTextColor" | "textColors" => {
+                view.part("textColor").or(Some(Val::Int(0xff00_0000)))
+            }
             "alpha" | "scaleX" | "scaleY" => Some(view.part(name).unwrap_or(Val::Float(1.0))),
             "translationX" | "translationY" | "translationZ" | "rotation" | "rotationX"
             | "rotationY" | "elevation" => Some(view.part(name).unwrap_or(Val::Float(0.0))),
@@ -131,11 +269,13 @@ impl Run {
                 view.part(name)
             }
             "currentItem" => view.part(name).or(Some(Val::Int(0))),
-            "selectedItemPosition" | "checkedItemPosition" => view.part("selection").or(Some(Val::Int(0))),
+            "selectedItemPosition" | "checkedItemPosition" => {
+                view.part("selection").or(Some(Val::Int(0)))
+            }
             "checkedRadioButtonId" | "checkedButtonId" | "checkedChipId" => {
-                let one = children(&view).into_iter().find(|one| {
-                    view_of(one).and_then(|one| flag(&one, "isChecked")) == Some(true)
-                });
+                let one = children(&view)
+                    .into_iter()
+                    .find(|one| view_of(one).and_then(|one| flag(&one, "isChecked")) == Some(true));
                 let id = one.and_then(|one| view_of(&one)?.part("id"));
                 Some(id.unwrap_or(Val::Int(-1)))
             }
@@ -155,14 +295,18 @@ impl Run {
         let screen = self.ui.screen;
         let whole = if is_wide { screen.0 } else { screen.1 } * DENSITY;
         let name = if is_wide { "width" } else { "height" };
-        let own = view.part("layoutParams").and_then(|params| number(&params, name));
+        let own = view
+            .part("layoutParams")
+            .and_then(|params| number(&params, name));
         match own {
             Some(n) if n > 0.0 => n,
-            Some(n) if n == -1.0 => {
-                let around = view.part("parent").filter(|around| view_of(around).is_some());
-                around.and_then(|around| view_of(&around)).map_or(whole, |around| {
-                    self.size_of(&around, is_wide)
-                })
+            Some(-1.0) => {
+                let around = view
+                    .part("parent")
+                    .filter(|around| view_of(around).is_some());
+                around
+                    .and_then(|around| view_of(&around))
+                    .map_or(whole, |around| self.size_of(&around, is_wide))
             }
             _ if is_wide => whole / 2.0,
             _ => 48.0 * DENSITY,
@@ -178,13 +322,17 @@ impl Run {
             "isVisible" | "isGone" | "isInvisible" => {
                 let is_shown = value.is_true() == (name == "isVisible");
                 let hidden = if name == "isInvisible" { 4 } else { 8 };
-                set(&view, "visibility", Val::Int(if is_shown { 0 } else { hidden }));
+                set(
+                    &view,
+                    "visibility",
+                    Val::Int(if is_shown { 0 } else { hidden }),
+                );
             }
             "text" => {
                 let text = match &value {
-                    Val::Lib(path) if path.contains("string.") => {
-                        self.resource("getString", &Args::of(vec![value.clone()])).unwrap_or(value)
-                    }
+                    Val::Lib(path) if path.contains("string.") => self
+                        .resource("getString", &Args::of(vec![value.clone()]))
+                        .unwrap_or(value),
                     Val::Null => Val::text(""),
                     _ => value,
                 };
@@ -201,8 +349,15 @@ impl Run {
                 set(&view, name, value.clone());
                 set(&view, "holders", Val::Null);
                 if let Val::Object(object) = &value {
-                    if self.function_of(object, "onAttachedToRecyclerView", 1).is_some() {
-                        self.tell(&value, "onAttachedToRecyclerView", Args::of(vec![on.clone()]))?;
+                    if self
+                        .function_of(object, "onAttachedToRecyclerView", 1)
+                        .is_some()
+                    {
+                        self.tell(
+                            &value,
+                            "onAttachedToRecyclerView",
+                            Args::of(vec![on.clone()]),
+                        )?;
                     }
                 }
             }
@@ -234,7 +389,9 @@ impl Run {
     /// One of several that belong together is checked now, and none of the others.
     fn check(&mut self, group: &Val, id: &Val) -> Result<(), Leave> {
         for child in children(group) {
-            let Some(view) = view_of(&child) else { continue };
+            let Some(view) = view_of(&child) else {
+                continue;
+            };
             let is_it = view.part("id").is_some_and(|own| own.same(id));
             self.view_set(&child, "isChecked", Val::Bool(is_it))?;
         }
@@ -255,7 +412,9 @@ impl Run {
         if !is_choice || !is_on {
             return Ok(());
         }
-        let is_single = group.part("is a view").is_some_and(|name| name.shown() == *"RadioGroup")
+        let is_single = group
+            .part("is a view")
+            .is_some_and(|name| name.shown() == *"RadioGroup")
             || flag(&group, "isSingleSelection") == Some(true);
         if is_single {
             for other in children(&group) {
@@ -279,7 +438,6 @@ impl Run {
         on: &Val,
         name: &str,
         args: &Args,
-        scope: &Rc<Scope>,
     ) -> Result<Option<Val>, Leave> {
         let Some(view) = view_of(on) else {
             return Ok(None);
@@ -317,10 +475,15 @@ impl Run {
             }
             "getChildAt" | "get" if first.int().is_some() => {
                 let at = first.int().unwrap_or(-1);
-                usize::try_from(at).ok().and_then(|at| children(&view).get(at).cloned()).unwrap_or(Val::Null)
+                usize::try_from(at)
+                    .ok()
+                    .and_then(|at| children(&view).get(at).cloned())
+                    .unwrap_or(Val::Null)
             }
             "indexOfChild" => {
-                let at = children(&view).iter().position(|one| same_view(one, &first));
+                let at = children(&view)
+                    .iter()
+                    .position(|one| same_view(one, &first));
                 Val::Int(at.map_or(-1, |at| at as i64))
             }
             "bringToFront" => {
@@ -340,7 +503,9 @@ impl Run {
                 let has = |view: &Val| view.part("tag").is_some_and(|tag| tag.same(&first));
                 find(on, &has).unwrap_or(Val::Null)
             }
-            "findViewHolderForAdapterPosition" | "findViewByPosition" | "getFocusedChild" => Val::Null,
+            "findViewHolderForAdapterPosition" | "findViewByPosition" | "getFocusedChild" => {
+                Val::Null
+            }
             "setTag" => {
                 set(&view, "tag", args.last());
                 Val::Unit
@@ -372,13 +537,20 @@ impl Run {
                 Val::Unit
             }
             "setPadding" | "setPaddingRelative" | "setContentPadding" => {
-                for (at, side) in ["paddingStart", "paddingTop", "paddingEnd", "paddingBottom"].iter().enumerate() {
+                for (at, side) in ["paddingStart", "paddingTop", "paddingEnd", "paddingBottom"]
+                    .iter()
+                    .enumerate()
+                {
                     set(&view, side, px(at));
                 }
                 Val::Unit
             }
             "updatePadding" | "updatePaddingRelative" => {
-                let given = args.named(if name == "updatePadding" { "left top right bottom" } else { "start top end bottom" });
+                let given = args.named(if name == "updatePadding" {
+                    "left top right bottom"
+                } else {
+                    "start top end bottom"
+                });
                 for (from, to) in [
                     ("left", "paddingStart"),
                     ("start", "paddingStart"),
@@ -398,7 +570,9 @@ impl Run {
                 self.call_on(&first, Some(params.clone()), Args::of(vec![params]))?;
                 Val::Unit
             }
-            "post" | "postOnAnimation" if first.is_function() || matches!(first, Val::Object(_)) => {
+            "post" | "postOnAnimation"
+                if first.is_function() || matches!(first, Val::Object(_)) =>
+            {
                 self.put_off(first, None);
                 Val::Bool(true)
             }
@@ -420,7 +594,13 @@ impl Run {
             "setTextSize" => {
                 let size = match args.len() {
                     1 => first.float(),
-                    _ => args.at(1).float().map(|n| if first.int() == Some(0) { n / DENSITY } else { n }),
+                    _ => args.at(1).float().map(|n| {
+                        if first.int() == Some(0) {
+                            n / DENSITY
+                        } else {
+                            n
+                        }
+                    }),
                 };
                 set(&view, "textSize", Val::Float(size.unwrap_or(14.0)));
                 Val::Unit
@@ -440,14 +620,21 @@ impl Run {
                 set(&view, "text", Val::text(words));
                 Val::Unit
             }
-            "setBackgroundColor" | "setBackgroundResource" | "setBackgroundDrawable" | "setCardBackgroundColor" => {
+            "setBackgroundColor"
+            | "setBackgroundResource"
+            | "setBackgroundDrawable"
+            | "setCardBackgroundColor" => {
                 let is_button = super::kind(&view) == "MaterialButton";
-                let to = if is_button && name == "setBackgroundColor" { "backgroundTintList" } else { "background" };
+                let to = if is_button && name == "setBackgroundColor" {
+                    "backgroundTintList"
+                } else {
+                    "background"
+                };
                 set(&view, to, first);
                 Val::Unit
             }
-            "setImageResource" | "setImageDrawable" | "setImageBitmap" | "setImageIcon" | "setImageURI"
-            | "load"
+            "setImageResource" | "setImageDrawable" | "setImageBitmap" | "setImageIcon"
+            | "setImageURI" | "load"
                 if is_kind(&super::kind(&view), "ImageView") =>
             {
                 set(&view, "drawable", first);
@@ -465,9 +652,19 @@ impl Run {
                 set(&view, "icon", first);
                 Val::Unit
             }
-            "setCompoundDrawables" | "setCompoundDrawablesWithIntrinsicBounds"
-            | "setCompoundDrawablesRelative" | "setCompoundDrawablesRelativeWithIntrinsicBounds" => {
-                for (at, side) in ["drawableStart", "drawableTop", "drawableEnd", "drawableBottom"].iter().enumerate() {
+            "setCompoundDrawables"
+            | "setCompoundDrawablesWithIntrinsicBounds"
+            | "setCompoundDrawablesRelative"
+            | "setCompoundDrawablesRelativeWithIntrinsicBounds" => {
+                for (at, side) in [
+                    "drawableStart",
+                    "drawableTop",
+                    "drawableEnd",
+                    "drawableBottom",
+                ]
+                .iter()
+                .enumerate()
+                {
                     let one = args.at(at);
                     let is_none = one.int() == Some(0) || one.is_nothing();
                     set(&view, side, if is_none { Val::Null } else { one });
@@ -483,9 +680,14 @@ impl Run {
                 self.view_set(on, "adapter", first)?;
                 Val::Unit
             }
-            "addTextChangedListener" | "doAfterTextChanged" | "doOnTextChanged" | "doBeforeTextChanged" => {
+            "addTextChangedListener"
+            | "doAfterTextChanged"
+            | "doOnTextChanged"
+            | "doBeforeTextChanged" => {
                 let given = args.named(match name {
-                    "addTextChangedListener" => "watcher beforeTextChanged onTextChanged afterTextChanged",
+                    "addTextChangedListener" => {
+                        "watcher beforeTextChanged onTextChanged afterTextChanged"
+                    }
                     _ => "action",
                 });
                 let who = given.get("watcher").or(given.get("action"));
@@ -514,15 +716,41 @@ impl Run {
                 set(&view, "onButtonChecked", first);
                 Val::Unit
             }
-            "addOnScrollListener" | "addItemDecoration" | "addOnChangeListener"
-            | "addOnLayoutChangeListener" | "addOnAttachStateChangeListener" | "setHasFixedSize"
-            | "requestLayout" | "invalidate" | "postInvalidate" | "forceLayout" | "requestFocus"
-            | "clearFocus" | "measure" | "layout" | "setSelection" | "smoothScrollTo" | "scrollTo"
-            | "fullScroll" | "smoothScrollBy" | "scrollBy" | "smoothScrollToPosition"
-            | "scrollToPosition" | "startAnimation" | "clearAnimation" | "performHapticFeedback"
-            | "selectAll" | "setMeasuredDimension" | "requestApplyInsets" | "setLayerType"
-            | "removeCallbacks" | "sendAccessibilityEvent" | "announceForAccessibility"
-            | "removeTextChangedListener" | "hideSoftInput" | "removeOnScrollListener" => Val::Unit,
+            "addOnScrollListener"
+            | "addItemDecoration"
+            | "addOnChangeListener"
+            | "addOnLayoutChangeListener"
+            | "addOnAttachStateChangeListener"
+            | "setHasFixedSize"
+            | "requestLayout"
+            | "invalidate"
+            | "postInvalidate"
+            | "forceLayout"
+            | "requestFocus"
+            | "clearFocus"
+            | "measure"
+            | "layout"
+            | "setSelection"
+            | "smoothScrollTo"
+            | "scrollTo"
+            | "fullScroll"
+            | "smoothScrollBy"
+            | "scrollBy"
+            | "smoothScrollToPosition"
+            | "scrollToPosition"
+            | "startAnimation"
+            | "clearAnimation"
+            | "performHapticFeedback"
+            | "selectAll"
+            | "setMeasuredDimension"
+            | "requestApplyInsets"
+            | "setLayerType"
+            | "removeCallbacks"
+            | "sendAccessibilityEvent"
+            | "announceForAccessibility"
+            | "removeTextChangedListener"
+            | "hideSoftInput"
+            | "removeOnScrollListener" => Val::Unit,
             "setOnApplyWindowInsetsListener" => {
                 self.tell_edges(&first, on);
                 Val::Unit
@@ -538,7 +766,9 @@ impl Run {
             }
             "findNavController" => self.views.nav.clone().unwrap_or(Val::Null),
             "getChildAdapterPosition" | "getChildLayoutPosition" => {
-                let at = children(&view).iter().position(|one| same_view(one, &first));
+                let at = children(&view)
+                    .iter()
+                    .position(|one| same_view(one, &first));
                 Val::Int(at.map_or(0, |at| at as i64))
             }
             "newTab" => super::dialog::new_item(),
@@ -558,7 +788,10 @@ impl Run {
             }
             "getTabAt" => {
                 let at = first.int().unwrap_or(-1);
-                usize::try_from(at).ok().and_then(|at| children(&view).get(at).cloned()).unwrap_or(Val::Null)
+                usize::try_from(at)
+                    .ok()
+                    .and_then(|at| children(&view).get(at).cloned())
+                    .unwrap_or(Val::Null)
             }
             "selectTab" => {
                 let at = first.part("position").unwrap_or(Val::Int(0));
@@ -571,7 +804,10 @@ impl Run {
                 Val::Unit
             }
             _ => {
-                if let Some(what) = name.strip_prefix("setOn").and_then(|rest| rest.strip_suffix("Listener")) {
+                if let Some(what) = name
+                    .strip_prefix("setOn")
+                    .and_then(|rest| rest.strip_suffix("Listener"))
+                {
                     set(&view, &format!("on{what}"), args.last());
                     return Ok(Some(Val::Unit));
                 }
@@ -593,7 +829,6 @@ impl Run {
                 if let Some(work) = view.part(name).filter(Val::is_function) {
                     return self.call(&work, args.clone()).map(Some);
                 }
-                let _ = scope;
                 return Ok(None);
             }
         }))
@@ -603,7 +838,9 @@ impl Run {
     pub(super) fn tell_edges(&mut self, who: &Val, view: &Val) {
         let args = Args::of(vec![view.clone(), Val::thing("Insets", Vec::new())]);
         let work = match who {
-            Val::Object(_) => Val::Reference(Rc::new((Some(who.clone()), "onApplyWindowInsets".into()))),
+            Val::Object(_) => {
+                Val::Reference(Rc::new((Some(who.clone()), "onApplyWindowInsets".into())))
+            }
             _ => who.clone(),
         };
         self.put_off_with(work, None, args, None, 0);
@@ -627,7 +864,11 @@ impl Run {
             return;
         };
         let numbers: Vec<i64> = args.values().iter().skip(1).filter_map(Val::int).collect();
-        let params = args.values().into_iter().skip(1).find(|value| value.is_thing("LayoutParams"));
+        let params = args
+            .values()
+            .into_iter()
+            .skip(1)
+            .find(|value| value.is_thing("LayoutParams"));
         if let Some(params) = params {
             set(&new, "layoutParams", params);
         }
@@ -635,7 +876,11 @@ impl Run {
         match numbers[..] {
             [at] => place = usize::try_from(at).ok(),
             [w, h] => {
-                set(&new, "layoutParams", new_params(&Args::of(vec![Val::Int(w), Val::Int(h)])));
+                set(
+                    &new,
+                    "layoutParams",
+                    new_params(&Args::of(vec![Val::Int(w), Val::Int(h)])),
+                );
             }
             _ => {}
         }
@@ -685,12 +930,19 @@ impl Run {
     pub(crate) fn params_method(&self, on: &Val, name: &str, args: &Args) -> Option<Val> {
         match name {
             "setMargins" | "setMarginsRelative" => {
-                for (at, side) in ["marginStart", "topMargin", "marginEnd", "bottomMargin"].iter().enumerate() {
+                for (at, side) in ["marginStart", "topMargin", "marginEnd", "bottomMargin"]
+                    .iter()
+                    .enumerate()
+                {
                     self.params_set(on, side, args.at(at));
                 }
             }
             "updateMargins" | "updateMarginsRelative" => {
-                let given = args.named(if name == "updateMargins" { "left top right bottom" } else { "start top end bottom" });
+                let given = args.named(if name == "updateMargins" {
+                    "left top right bottom"
+                } else {
+                    "start top end bottom"
+                });
                 for (from, to) in [
                     ("left", "marginStart"),
                     ("start", "marginStart"),
@@ -704,7 +956,11 @@ impl Run {
                     }
                 }
             }
-            "addRule" => self.params_set(on, args.first().word(), args.values().get(1).cloned().unwrap_or(Val::Bool(true))),
+            "addRule" => self.params_set(
+                on,
+                args.first().word(),
+                args.values().get(1).cloned().unwrap_or(Val::Bool(true)),
+            ),
             "setMarginStart" => self.params_set(on, "marginStart", args.first()),
             "setMarginEnd" => self.params_set(on, "marginEnd", args.first()),
             _ => return None,
@@ -723,9 +979,14 @@ impl Run {
         match text {
             Val::Lib(path) if path.contains("string.") => {
                 let found = self.resource("getString", &Args::of(vec![text.clone()]));
-                found.map(|text| text.shown().to_string()).unwrap_or_default()
+                found
+                    .map(|text| text.shown().to_string())
+                    .unwrap_or_default()
             }
-            Val::Thing(_) => text.part("text").map(|text| text.shown().to_string()).unwrap_or_default(),
+            Val::Thing(_) => text
+                .part("text")
+                .map(|text| text.shown().to_string())
+                .unwrap_or_default(),
             Val::Null | Val::Unknown(_) => String::new(),
             other => self.written(other).to_string(),
         }

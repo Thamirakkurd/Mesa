@@ -2,7 +2,6 @@
 
 use super::super::modifier::{Mod, Tell};
 use super::super::run::Run;
-use super::super::scope::Scope;
 use super::super::value::{Args, Val};
 use super::layout::Above;
 use super::ui::{Kind, Ui};
@@ -10,12 +9,16 @@ use super::ui::{Kind, Ui};
 impl Run {
     /// What a part of Material looks like, such as a switch.
     pub(crate) fn material_part(&mut self, name: &str, all: Vec<(&str, Val)>) -> Vec<Ui> {
-        let mut args = Args::default();
-        args.all = all.into_iter().map(|(name, value)| (Some(name.into()), value)).collect();
+        let all = all.into_iter();
+        let args = Args {
+            all: all
+                .map(|(name, value)| (Some(name.into()), value))
+                .collect(),
+            ..Args::default()
+        };
         self.ui.drawing = true;
         self.ui.out.push(Vec::new());
-        let scope = Scope::new(0, None);
-        if let Err(leave) = self.material(name, &args, &scope) {
+        if let Err(leave) = self.material(name, &args) {
             self.note(&leave, name);
         }
         self.ui.drawing = false;

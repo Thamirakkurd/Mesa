@@ -112,7 +112,10 @@ impl Run {
                 if words.is_empty() || words.iter().any(String::is_empty) {
                     return Ok(Some(texts(text.split_whitespace().collect())));
                 }
-                let limit = args.all.iter().find(|(name, _)| name.as_deref() == Some("limit"));
+                let limit = args
+                    .all
+                    .iter()
+                    .find(|(name, _)| name.as_deref() == Some("limit"));
                 let limit = limit.and_then(|(_, limit)| limit.int()).unwrap_or(0);
                 if let (true, [word]) = (limit > 0, &words[..]) {
                     return Ok(Some(texts(text.splitn(limit as usize, word).collect())));
@@ -178,9 +181,7 @@ impl Run {
             ("toInt" | "toLong" | "toShort", _) => {
                 Val::Int(text.trim().parse().unwrap_or_default())
             }
-            ("toIntOrNull" | "toLongOrNull", 0) => {
-                text.trim().parse().map_or(Val::Null, Val::Int)
-            }
+            ("toIntOrNull" | "toLongOrNull", 0) => text.trim().parse().map_or(Val::Null, Val::Int),
             ("toIntOrNull" | "toLongOrNull", 1) => {
                 let base = first.int().unwrap_or(10).clamp(2, 36) as u32;
                 i64::from_str_radix(text, base).map_or(Val::Null, Val::Int)
@@ -198,7 +199,9 @@ impl Run {
                     _ => text,
                 })
             }
-            ("ifEmpty", 1) if text.is_empty() => return self.call(&first, Args::default()).map(Some),
+            ("ifEmpty", 1) if text.is_empty() => {
+                return self.call(&first, Args::default()).map(Some)
+            }
             ("ifBlank", 1) if text.trim().is_empty() => {
                 return self.call(&first, Args::default()).map(Some)
             }
@@ -215,9 +218,10 @@ impl Run {
                 found.map_or(Val::Int(0), |c| Val::Int(i64::from(u32::from(c))))
             }
             ("toUri" | "encodeUtf8" | "decodeURLPart", 0) => Val::text(text),
-            ("toRegex", _) => {
-                Val::thing("Regex", vec![("pattern", Val::text(text)), ("option", first)])
-            }
+            ("toRegex", _) => Val::thing(
+                "Regex",
+                vec![("pattern", Val::text(text)), ("option", first)],
+            ),
             ("toColorInt", 0) => {
                 let color = super::super::color::Color::from_hex(text);
                 color.map_or(Val::Int(0), |color| Val::Int(color.argb()))

@@ -145,10 +145,16 @@ impl Run {
                 }
                 Some(_) => {}
                 None => {
-                    if let Some(first) = above.args.first().filter(|_| above.ty.name.ends_with("Holder")) {
+                    if let Some(first) = above
+                        .args
+                        .first()
+                        .filter(|_| above.ty.name.ends_with("Holder"))
+                    {
                         let row = self.eval(&first.value, &scope)?;
                         object.add(&"itemView".into(), row, false);
-                    } else if let Some((name, part)) = self.outside_part(&above.ty.name, &Args::default()) {
+                    } else if let Some((name, part)) =
+                        self.outside_part(&above.ty.name, &Args::default())
+                    {
                         object.add(&name.into(), part, false);
                     }
                     if let (Some(first), true) = (above.args.first(), is_error(&above.ty.name)) {
@@ -245,9 +251,10 @@ impl Run {
         line.iter().any(|class| {
             class.functions.iter().any(|one| *one.name == *name)
                 || class.params.iter().any(|one| one.name() == name)
-                || class.members.iter().any(
-                    |one| matches!(one, Member::Variable(variable) if *variable.name == *name),
-                )
+                || class
+                    .members
+                    .iter()
+                    .any(|one| matches!(one, Member::Variable(variable) if *variable.name == *name))
         })
     }
 
@@ -347,7 +354,9 @@ impl Run {
                 .is_some_and(|ty| self.could_be(on, ty, variable.file));
             if let (true, Some(getter)) = (fits, &variable.getter) {
                 let args = Args::default();
-                return self.call_function(getter, Some(on.clone()), args, None).map(Some);
+                return self
+                    .call_function(getter, Some(on.clone()), args, None)
+                    .map(Some);
             }
             if let (true, Some(by)) = (fits, &variable.by) {
                 // `val Context.store by …`
@@ -432,7 +441,9 @@ impl Run {
                 if let Some(function) = self.find_function(&line, name, args) {
                     if function.body.is_none() {
                         if let Some(other) = object.field("by") {
-                            return self.method(&other.value, name, args.clone(), scope).map(Some);
+                            return self
+                                .method(&other.value, name, args.clone(), scope)
+                                .map(Some);
                         }
                     }
                     return self
@@ -494,9 +505,8 @@ impl Run {
         let mut at = Some(scope);
         while let Some(here) = at {
             if let Some((name, this @ Val::Object(object))) = &here.this {
-                let has = |class: &Rc<Class>| {
-                    class.functions.iter().any(|one| Rc::ptr_eq(one, function))
-                };
+                let has =
+                    |class: &Rc<Class>| class.functions.iter().any(|one| Rc::ptr_eq(one, function));
                 if self.line_of(&object.class).iter().any(has) {
                     let around = object.scope.clone();
                     return Some(Scope::with_this(function.file, name, this.clone(), around));
@@ -616,13 +626,7 @@ impl Run {
     }
 
     /// `false`: it has no such thing.
-    pub fn set_member(
-        &mut self,
-        on: &Val,
-        name: &str,
-        value: Val,
-        scope: &Rc<Scope>,
-    ) -> Result<bool, Leave> {
+    pub fn set_member(&mut self, on: &Val, name: &str, value: Val) -> Result<bool, Leave> {
         match on {
             Val::Object(object) => {
                 for class in self.line_of(&object.class) {
@@ -653,7 +657,7 @@ impl Run {
                     if let Some(companion) = &class.companion {
                         if !Rc::ptr_eq(companion, &object.class) {
                             let shared = self.single(companion)?;
-                            if self.set_member(&shared, name, value.clone(), scope)? {
+                            if self.set_member(&shared, name, value.clone())? {
                                 return Ok(true);
                             }
                         }
@@ -668,7 +672,7 @@ impl Run {
             Val::Class(class) => {
                 if let Some(companion) = &class.companion {
                     let shared = self.single(companion)?;
-                    return self.set_member(&shared, name, value, scope);
+                    return self.set_member(&shared, name, value);
                 }
                 Ok(false)
             }
@@ -830,7 +834,9 @@ pub fn is_error(name: &str) -> bool {
 
 /// `isRunning`, `hasNext`, `canScroll`
 fn is_question(name: &str) -> bool {
-    let rest = ["is", "has", "can"].iter().find_map(|word| name.strip_prefix(word));
+    let rest = ["is", "has", "can"]
+        .iter()
+        .find_map(|word| name.strip_prefix(word));
     rest.is_some_and(|rest| rest.starts_with(char::is_uppercase))
 }
 

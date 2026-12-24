@@ -10,7 +10,6 @@ pub struct Tag {
     pub children: Vec<Tag>,
     /// The words right in it.
     pub text: String,
-    pub line: u32,
 }
 
 impl Tag {
@@ -44,10 +43,12 @@ fn resolved(text: &str) -> String {
             continue;
         };
         let name = &rest[1..end];
-        let code = name.strip_prefix('#').and_then(|n| match n.strip_prefix('x') {
-            Some(hex) => u32::from_str_radix(hex, 16).ok(),
-            None => n.parse().ok(),
-        });
+        let code = name
+            .strip_prefix('#')
+            .and_then(|n| match n.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => n.parse().ok(),
+            });
         all.extend(match name {
             "amp" => Some('&'),
             "lt" => Some('<'),
@@ -66,30 +67,24 @@ fn resolved(text: &str) -> String {
 pub fn read(text: &str) -> Option<Tag> {
     let mut open: Vec<Tag> = vec![Tag::default()];
     let mut rest = text;
-    let mut line = 1;
-    let mut skip = |rest: &mut &str, count: usize| {
-        line += rest[..count].matches('\n').count() as u32;
-        *rest = &rest[count..];
-        line
-    };
     while let Some(at) = rest.find('<') {
         let words = resolved(&rest[..at]);
         open.last_mut()?.text.push_str(&words);
-        let line = skip(&mut rest, at);
+        rest = &rest[at..];
         if rest.starts_with("<!--") {
             let end = rest.find("-->").map_or(rest.len(), |end| end + 3);
-            skip(&mut rest, end);
+            rest = &rest[end..];
         } else if let Some(inside) = rest.strip_prefix("<![CDATA[") {
             let end = inside.find("]]>").unwrap_or(inside.len());
             open.last_mut()?.text.push_str(&inside[..end]);
             let end = (end + 12).min(rest.len());
-            skip(&mut rest, end);
+            rest = &rest[end..];
         } else if rest.starts_with("<?") || rest.starts_with("<!") {
             let end = rest.find('>').map_or(rest.len(), |end| end + 1);
-            skip(&mut rest, end);
+            rest = &rest[end..];
         } else if rest.starts_with("</") {
             let end = rest.find('>').map_or(rest.len(), |end| end + 1);
-            skip(&mut rest, end);
+            rest = &rest[end..];
             if open.len() > 1 {
                 let done = open.pop()?;
                 open.last_mut()?.children.push(done);
@@ -98,9 +93,9 @@ pub fn read(text: &str) -> Option<Tag> {
             let end = tag_end(rest);
             let inside = &rest[1..end];
             let is_closed = inside.ends_with('/');
-            let tag = tag_of(inside.trim_end_matches('/'), line);
+            let tag = tag_of(inside.trim_end_matches('/'));
             let end = (end + 1).min(rest.len());
-            skip(&mut rest, end);
+            rest = &rest[end..];
             if is_closed {
                 open.last_mut()?.children.push(tag);
             } else {
@@ -130,12 +125,11 @@ fn tag_end(text: &str) -> usize {
     text.len()
 }
 
-fn tag_of(text: &str, line: u32) -> Tag {
+fn tag_of(text: &str) -> Tag {
     let text = text.trim();
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
     let mut tag = Tag {
         name: text[..end].into(),
-        line,
         ..Tag::default()
     };
     let mut rest = text[end..].trim_start();
@@ -168,6 +162,5 @@ mod tests {
         assert_eq!(root.get("b"), Some("&"));
         assert_eq!(root.words(), "hi you");
         assert_eq!(root.children.len(), 2);
-        assert_eq!(root.line, 3);
     }
 }

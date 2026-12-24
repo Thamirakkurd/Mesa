@@ -756,6 +756,8 @@ pub enum ClientBody {
     OpenMade {
         path: String,
     },
+    /// Go back in the app that Draft UI shows. Where it has no way back, Draft UI closes.
+    BackDraft,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

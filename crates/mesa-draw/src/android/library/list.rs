@@ -82,7 +82,11 @@ impl Run {
         for step in steps.unwrap_or_default() {
             let (work, down) = pair_of(&step);
             let (x, y) = (self.ask(&work, a)?, self.ask(&work, b)?);
-            let order = if down.is_true() { y.order(&x) } else { x.order(&y) };
+            let order = if down.is_true() {
+                y.order(&x)
+            } else {
+                x.order(&y)
+            };
             if order.is_ne() {
                 return Ok(order);
             }
@@ -200,12 +204,18 @@ impl Run {
             ("minus", 1) => {
                 let gone = first.items().unwrap_or_else(|| vec![first.clone()]);
                 let kept = all.borrow().clone().into_iter();
-                Val::map(kept.filter(|(key, _)| !gone.iter().any(|one| one.same(key))).collect())
+                Val::map(
+                    kept.filter(|(key, _)| !gone.iter().any(|one| one.same(key)))
+                        .collect(),
+                )
             }
             ("toMap" | "toMutableMap" | "toSortedMap" | "toImmutableMap" | "orEmpty", 0) => {
                 Val::map(all.borrow().clone())
             }
-            ("mapValues" | "mapKeys" | "filterValues" | "filterKeys" | "filter" | "filterNot", 1) => {
+            (
+                "mapValues" | "mapKeys" | "filterValues" | "filterKeys" | "filter" | "filterNot",
+                1,
+            ) => {
                 let mut kept = Vec::new();
                 let pairs = all.borrow().clone();
                 for (key, value) in pairs {
@@ -365,7 +375,12 @@ impl Run {
                 }
                 list(all)
             }
-            ("flatten", 0) => list(items.iter().flat_map(|one| one.items().unwrap_or_default()).collect()),
+            ("flatten", 0) => list(
+                items
+                    .iter()
+                    .flat_map(|one| one.items().unwrap_or_default())
+                    .collect(),
+            ),
             ("filter" | "fastFilter", 1) => list(self.keep(&items, &first, true)?),
             ("filterNot", 1) => list(self.keep(&items, &first, false)?),
             ("filterIndexed", 1) => {
@@ -378,9 +393,12 @@ impl Run {
                 }
                 list(kept)
             }
-            ("filterNotNull" | "requireNoNulls", 0) => {
-                list(items.into_iter().filter(|item| !item.is_nothing()).collect())
-            }
+            ("filterNotNull" | "requireNoNulls", 0) => list(
+                items
+                    .into_iter()
+                    .filter(|item| !item.is_nothing())
+                    .collect(),
+            ),
             ("filterIsInstance", _) => {
                 let ty = args.types.first().cloned().unwrap_or_default();
                 let mine = |item: &Val| self.is_a(item, &ty, args.file);
@@ -395,13 +413,21 @@ impl Run {
                 for item in &items {
                     self.ask(&first, item)?;
                 }
-                return Ok(Some(if name == "onEach" { on.clone() } else { Val::Unit }));
+                return Ok(Some(if name == "onEach" {
+                    on.clone()
+                } else {
+                    Val::Unit
+                }));
             }
             ("forEachIndexed" | "fastForEachIndexed" | "onEachIndexed", 1) => {
                 for (at, item) in items.iter().enumerate() {
                     self.call(&first, Args::of(vec![Val::Int(at as i64), item.clone()]))?;
                 }
-                return Ok(Some(if name == "onEachIndexed" { on.clone() } else { Val::Unit }));
+                return Ok(Some(if name == "onEachIndexed" {
+                    on.clone()
+                } else {
+                    Val::Unit
+                }));
             }
             ("any" | "fastAny", 1) => Val::Bool(self.place_of(&items, &first)?.is_some()),
             ("none", 1) => Val::Bool(self.place_of(&items, &first)?.is_none()),
@@ -422,13 +448,25 @@ impl Run {
                 add_up(&all)
             }
             ("max" | "maxOrNull", 0) => {
-                or_null(items.into_iter().reduce(|a, b| if b.order(&a).is_gt() { b } else { a }))
+                or_null(
+                    items
+                        .into_iter()
+                        .reduce(|a, b| if b.order(&a).is_gt() { b } else { a }),
+                )
             }
             ("min" | "minOrNull", 0) => {
-                or_null(items.into_iter().reduce(|a, b| if b.order(&a).is_lt() { b } else { a }))
+                or_null(
+                    items
+                        .into_iter()
+                        .reduce(|a, b| if b.order(&a).is_lt() { b } else { a }),
+                )
             }
-            ("maxBy" | "maxByOrNull", 1) => or_null(self.sorted_by(&items, &first, true)?.into_iter().next()),
-            ("minBy" | "minByOrNull", 1) => or_null(self.sorted_by(&items, &first, false)?.into_iter().next()),
+            ("maxBy" | "maxByOrNull", 1) => {
+                or_null(self.sorted_by(&items, &first, true)?.into_iter().next())
+            }
+            ("minBy" | "minByOrNull", 1) => {
+                or_null(self.sorted_by(&items, &first, false)?.into_iter().next())
+            }
             ("maxOf" | "maxOfOrNull" | "minOf" | "minOfOrNull", 1) => {
                 let mut all = Vec::with_capacity(items.len());
                 for item in &items {
@@ -474,7 +512,7 @@ impl Run {
                 let (front, back) = items.split_at(at);
                 list(if name == "takeWhile" { front } else { back }.to_vec())
             }
-            ("slice" , 1) => {
+            ("slice", 1) => {
                 let places = first.items().unwrap_or_default();
                 let one = |at: &Val| items.get(at.int()? as usize).cloned();
                 list(places.iter().filter_map(one).collect())
@@ -483,7 +521,11 @@ impl Run {
                 let to = args.at(1).int().unwrap_or(0).max(0) as usize;
                 list(items.into_iter().take(to).skip(count).collect())
             }
-            ("distinct" | "toSet" | "toMutableSet" | "toHashSet" | "toPersistentSet" | "toImmutableSet", 0) => {
+            (
+                "distinct" | "toSet" | "toMutableSet" | "toHashSet" | "toPersistentSet"
+                | "toImmutableSet",
+                0,
+            ) => {
                 let one_each = Val::set(items);
                 if name == "distinct" {
                     list(one_each.items().unwrap_or_default())
@@ -506,13 +548,17 @@ impl Run {
             (
                 "toList" | "toMutableList" | "toMutableStateList" | "asSequence" | "toTypedArray"
                 | "toPersistentList" | "toImmutableList" | "orEmpty" | "asIterable" | "iterator"
-                | "toIntArray" | "toFloatArray" | "toCollection" | "asList" | "toLongArray" | "copyOf",
+                | "toIntArray" | "toFloatArray" | "toCollection" | "asList" | "toLongArray"
+                | "copyOf",
                 _,
             ) => list(items),
             ("toMap", 0) => Val::map(items.iter().map(pair_of).collect()),
             ("withIndex", 0) => {
                 let one = |(at, item): (usize, Val)| {
-                    Val::thing("IndexedValue", vec![("index", Val::Int(at as i64)), ("value", item)])
+                    Val::thing(
+                        "IndexedValue",
+                        vec![("index", Val::Int(at as i64)), ("value", item)],
+                    )
                 };
                 list(items.into_iter().enumerate().map(one).collect())
             }
@@ -547,7 +593,13 @@ impl Run {
             }
             ("zip", 1) => {
                 let other = first.items().unwrap_or_default();
-                list(items.into_iter().zip(other).map(|(a, b)| Val::pair(a, b)).collect())
+                list(
+                    items
+                        .into_iter()
+                        .zip(other)
+                        .map(|(a, b)| Val::pair(a, b))
+                        .collect(),
+                )
             }
             ("zip", 2) => {
                 let mut all = Vec::new();
@@ -558,7 +610,10 @@ impl Run {
             }
             ("zipWithNext", 0) => {
                 let all = items.windows(2);
-                list(all.map(|two| Val::pair(two[0].clone(), two[1].clone())).collect())
+                list(
+                    all.map(|two| Val::pair(two[0].clone(), two[1].clone()))
+                        .collect(),
+                )
             }
             ("plus", 1) => {
                 let mut all = items;
@@ -572,7 +627,9 @@ impl Run {
             ("minus", 1) => {
                 let gone = more();
                 let left = items.into_iter();
-                let left = left.filter(|item| !gone.iter().any(|one| one.same(item))).collect();
+                let left = left
+                    .filter(|item| !gone.iter().any(|one| one.same(item)))
+                    .collect();
                 if let Val::Set(_) = on {
                     Val::set(left)
                 } else {
@@ -583,12 +640,18 @@ impl Run {
             ("intersect", 1) => {
                 let other = more();
                 let both = items.into_iter();
-                Val::set(both.filter(|item| other.iter().any(|one| one.same(item))).collect())
+                Val::set(
+                    both.filter(|item| other.iter().any(|one| one.same(item)))
+                        .collect(),
+                )
             }
             ("subtract", 1) => {
                 let other = more();
                 let left = items.into_iter();
-                Val::set(left.filter(|item| !other.iter().any(|one| one.same(item))).collect())
+                Val::set(
+                    left.filter(|item| !other.iter().any(|one| one.same(item)))
+                        .collect(),
+                )
             }
             ("fold" | "foldIndexed", 2) => {
                 let mut value = first;
@@ -714,7 +777,9 @@ impl Run {
             }
             ("remove" | "minusAssign", 1) => {
                 let gone = match (&first, name) {
-                    (Val::List(_) | Val::Set(_), "minusAssign") => first.items().unwrap_or_default(),
+                    (Val::List(_) | Val::Set(_), "minusAssign") => {
+                        first.items().unwrap_or_default()
+                    }
                     _ => vec![first],
                 };
                 let before = all.borrow().len();
@@ -728,7 +793,10 @@ impl Run {
             }
             ("removeAt", 1) => {
                 if place >= all.borrow().len() {
-                    return Err(Leave::Throw(failure("IndexOutOfBoundsException", Val::Null)));
+                    return Err(Leave::Throw(failure(
+                        "IndexOutOfBoundsException",
+                        Val::Null,
+                    )));
                 }
                 all.borrow_mut().remove(place)
             }
@@ -749,7 +817,10 @@ impl Run {
                 } else {
                     let other = first.items().unwrap_or_default();
                     let has = |item: &Val| other.iter().any(|one| one.same(item));
-                    items.into_iter().filter(|item| has(item) == wanted).collect()
+                    items
+                        .into_iter()
+                        .filter(|item| has(item) == wanted)
+                        .collect()
                 };
                 *all.borrow_mut() = kept;
                 Val::Bool(true)
@@ -799,7 +870,10 @@ impl Run {
     /// `compareBy({ it.a }, { it.b })` and what is said after it.
     pub(super) fn comparator(&mut self, before: &Val, name: &str, args: &Args) -> Option<Val> {
         let down = name.ends_with("Descending");
-        let mut steps = before.part("steps").and_then(|all| all.items()).unwrap_or_default();
+        let mut steps = before
+            .part("steps")
+            .and_then(|all| all.items())
+            .unwrap_or_default();
         let is_one = matches!(
             name,
             "compareBy" | "compareByDescending" | "thenBy" | "thenByDescending"
@@ -807,7 +881,11 @@ impl Run {
         if !is_one {
             return None;
         }
-        steps.extend(args.values().into_iter().map(|work| Val::pair(work, Val::Bool(down))));
+        steps.extend(
+            args.values()
+                .into_iter()
+                .map(|work| Val::pair(work, Val::Bool(down))),
+        );
         Some(Val::thing("Comparator", vec![("steps", Val::list(steps))]))
     }
 
@@ -871,9 +949,11 @@ pub fn list_member(on: &Val, name: &str, _scope: &Rc<Scope>) -> Option<Val> {
                 Val::list(found)
             }
         }
-        "first" | "last" if on.is_thing("Range") => {
-            on.part(if name == "first" { "start" } else { "endInclusive" })?
-        }
+        "first" | "last" if on.is_thing("Range") => on.part(if name == "first" {
+            "start"
+        } else {
+            "endInclusive"
+        })?,
         _ => return None,
     })
 }

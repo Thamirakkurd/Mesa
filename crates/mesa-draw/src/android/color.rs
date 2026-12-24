@@ -56,7 +56,9 @@ impl Color {
             }
             4 => {
                 let (r, g, b) = (double(number, 8), double(number, 4), double(number, 0));
-                Some(Self::from_argb(double(number, 12) << 24 | r << 16 | g << 8 | b))
+                Some(Self::from_argb(
+                    double(number, 12) << 24 | r << 16 | g << 8 | b,
+                ))
             }
             6 => Some(Self::from_argb(0xff00_0000 | number)),
             8 => Some(Self::from_argb(number)),
@@ -164,7 +166,10 @@ mod tests {
         let red = Color::from_argb(0x80ff_0000);
         assert_eq!(red.css(), "#ff000080");
         assert_eq!(red.argb(), 0x80ff_0000);
-        assert_eq!(Color::from_hex("#0F8").map(Color::css), Some("#00ff88".into()));
+        assert_eq!(
+            Color::from_hex("#0F8").map(Color::css),
+            Some("#00ff88".into())
+        );
         let white = Color::known("White").expect("white");
         assert_eq!(red.over(white).css(), "#ff7f7f");
         assert_eq!(Color::hsv(120.0, 1.0, 1.0, 1.0).css(), "#00ff00");

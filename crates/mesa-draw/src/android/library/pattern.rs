@@ -93,7 +93,10 @@ impl Reader {
     }
 
     fn eat(&mut self, word: &str) -> bool {
-        let is_it = word.chars().enumerate().all(|(n, c)| self.signs.get(self.at + n) == Some(&c));
+        let is_it = word
+            .chars()
+            .enumerate()
+            .all(|(n, c)| self.signs.get(self.at + n) == Some(&c));
         if is_it {
             self.at += word.chars().count();
         }
@@ -115,7 +118,11 @@ impl Reader {
         while self.eat("|") {
             ways.push(self.sequence()?);
         }
-        Some(if ways.len() == 1 { ways.remove(0) } else { Node::Or(ways) })
+        Some(if ways.len() == 1 {
+            ways.remove(0)
+        } else {
+            Node::Or(ways)
+        })
     }
 
     fn sequence(&mut self) -> Option<Node> {
@@ -140,7 +147,14 @@ impl Reader {
                 let inside = self.until('}')?;
                 let (least, most) = inside.split_once(',').unwrap_or((&inside, &inside));
                 self.at -= 1;
-                (least.parse().ok()?, if most.is_empty() { usize::MAX } else { most.parse().ok()? })
+                (
+                    least.parse().ok()?,
+                    if most.is_empty() {
+                        usize::MAX
+                    } else {
+                        most.parse().ok()?
+                    },
+                )
             }
             _ => return Some(one),
         };
@@ -297,7 +311,11 @@ impl Reader {
         let inside = Box::new(inside);
         Some(match look {
             Some((is_before, yes)) => {
-                let long = if is_before { Some(long(&inside)?) } else { None };
+                let long = if is_before {
+                    Some(long(&inside)?)
+                } else {
+                    None
+                };
                 Node::Look(inside, long, yes)
             }
             None => Node::Group(inside, number),
@@ -313,7 +331,9 @@ fn long(node: &Node) -> Option<usize> {
         Node::Seq(all) => all.iter().map(long).sum::<Option<usize>>()?,
         Node::Or(ways) => {
             let first = long(ways.first()?)?;
-            ways.iter().all(|way| long(way) == Some(first)).then_some(first)?
+            ways.iter()
+                .all(|way| long(way) == Some(first))
+                .then_some(first)?
         }
         Node::Group(inside, _) => long(inside)?,
         Node::Repeat(one, least, most, _) if least == most => long(one)? * least,
@@ -371,7 +391,8 @@ impl Search<'_> {
             }
             Node::Edge(yes) => {
                 let is_word = |at: Option<usize>| {
-                    at.and_then(|at| self.text.get(at)).is_some_and(|c| is_word(*c))
+                    at.and_then(|at| self.text.get(at))
+                        .is_some_and(|c| is_word(*c))
                 };
                 let is_edge = is_word(at.checked_sub(1)) != is_word(Some(at));
                 is_edge == *yes && then(at, places)
@@ -387,7 +408,7 @@ impl Search<'_> {
             }),
             Node::Group(inside, None) => self.go(inside, at, places, then),
             Node::Group(inside, Some(number)) => self.go(inside, at, places, &mut |end, places| {
-                let before = std::mem::replace(&mut places[*number], Some((at, end)));
+                let before = places[*number].replace((at, end));
                 let found = then(end, places);
                 if !found {
                     places[*number] = before;
@@ -495,14 +516,11 @@ impl Search<'_> {
                     (next > at || least > 0) && self.repeat(one, less, next, places, then)
                 })
         };
-        if least > 0 {
-            return more(places, then);
+        let is_enough = least == 0;
+        if is_enough && !is_long {
+            return then(at, places) || more(places, then);
         }
-        if is_long {
-            more(places, then) || then(at, places)
-        } else {
-            then(at, places) || more(places, then)
-        }
+        more(places, then) || is_enough && then(at, places)
     }
 }
 
@@ -520,7 +538,8 @@ impl Pattern {
         if reader.at < reader.signs.len() {
             return None;
         }
-        let has = |flag: char, option: &str| reader.flags.contains(flag) || options.contains(option);
+        let has =
+            |flag: char, option: &str| reader.flags.contains(flag) || options.contains(option);
         Some(Self {
             ignores_case: has('i', "IGNORE_CASE"),
             many_lines: has('m', "MULTILINE"),
@@ -538,7 +557,11 @@ impl Pattern {
             text,
             steps: Cell::new(0),
         };
-        let starts = if is_all { from..from + 1 } else { from..text.len() + 1 };
+        let starts = if is_all {
+            from..from + 1
+        } else {
+            from..text.len() + 1
+        };
         for start in starts {
             let mut places = vec![None; self.groups + 1];
             let mut end = 0;
@@ -557,7 +580,9 @@ impl Pattern {
     fn all(&self, text: &[char]) -> Vec<Places> {
         let mut all = Vec::new();
         let mut from = 0;
-        while let Some(places) = (from <= text.len()).then(|| self.find(text, from, false)).flatten()
+        while let Some(places) = (from <= text.len())
+            .then(|| self.find(text, from, false))
+            .flatten()
         {
             let (start, end) = places[0].unwrap_or((from, from));
             from = end.max(start + 1);
@@ -568,7 +593,9 @@ impl Pattern {
 }
 
 fn piece(text: &[char], place: Option<(usize, usize)>) -> Val {
-    place.map_or(Val::Null, |(from, to)| Val::text(text[from..to].iter().collect::<String>()))
+    place.map_or(Val::Null, |(from, to)| {
+        Val::text(text[from..to].iter().collect::<String>())
+    })
 }
 
 fn range(place: Option<(usize, usize)>) -> Val {
@@ -580,7 +607,10 @@ fn group(text: &[char], place: Option<(usize, usize)>) -> Val {
     if place.is_none() {
         return Val::Null;
     }
-    Val::thing("MatchGroup", vec![("value", piece(text, place)), ("range", range(place))])
+    Val::thing(
+        "MatchGroup",
+        vec![("value", piece(text, place)), ("range", range(place))],
+    )
 }
 
 /// `MatchResult`: what was found, and where.
@@ -602,9 +632,8 @@ fn found(pattern: &Pattern, text: &[char], places: &Places) -> Val {
     if !pattern.names.is_empty() {
         let named = pattern.names.iter();
         let named = named.map(|(name, at)| (Val::text(name), group(text, places[*at])));
-        let named = named.chain((0..places.len()).map(|at| {
-            (Val::Int(at as i64), group(text, places[at]))
-        }));
+        let named =
+            named.chain((0..places.len()).map(|at| (Val::Int(at as i64), group(text, places[at]))));
         fields[3].1 = Val::map(named.collect());
     }
     Val::thing("MatchResult", fields)
@@ -646,7 +675,10 @@ pub fn pattern_of(value: &Val) -> Option<Pattern> {
         Some(all) => all.iter().map(Val::shown).collect(),
         None => option.shown(),
     });
-    let pattern = value.part("pattern").map(|text| text.shown()).unwrap_or_default();
+    let pattern = value
+        .part("pattern")
+        .map(|text| text.shown())
+        .unwrap_or_default();
     Pattern::read(&pattern, &options.unwrap_or_default())
 }
 
@@ -658,7 +690,10 @@ impl Run {
         args: &Args,
     ) -> Result<Option<Val>, Leave> {
         let Some(pattern) = pattern_of(on) else {
-            let what = on.part("pattern").map(|text| text.shown()).unwrap_or_default();
+            let what = on
+                .part("pattern")
+                .map(|text| text.shown())
+                .unwrap_or_default();
             self.miss(&format!("pattern {what}"));
             return Ok(None);
         };
@@ -675,7 +710,11 @@ impl Run {
             }
             "findAll" => {
                 let all = pattern.all(&signs);
-                Val::list(all.iter().map(|places| found(&pattern, &signs, places)).collect())
+                Val::list(
+                    all.iter()
+                        .map(|places| found(&pattern, &signs, places))
+                        .collect(),
+                )
             }
             "matchEntire" => result(pattern.find(&signs, 0, true)),
             "matches" => Val::Bool(pattern.find(&signs, 0, true).is_some()),
@@ -728,17 +767,28 @@ mod tests {
         let pattern = Pattern::read(pattern, "").expect("a pattern");
         let text: Vec<char> = text.chars().collect();
         let all = pattern.all(&text);
-        all.iter().map(|places| piece(&text, places[0]).shown()).collect()
+        all.iter()
+            .map(|places| piece(&text, places[0]).shown())
+            .collect()
     }
 
     #[test]
     fn what_patterns_find() {
         assert_eq!(all(r"\d+", "10 of 250"), ["10", "250"]);
-        assert_eq!(all(r"(@\w+)|(\*[\w]+\*)", "hi @ali and *bold*"), ["@ali", "*bold*"]);
-        assert_eq!(all(r"<b>(.+?)</b>", "<b>a</b> <b>c</b>"), ["<b>a</b>", "<b>c</b>"]);
+        assert_eq!(
+            all(r"(@\w+)|(\*[\w]+\*)", "hi @ali and *bold*"),
+            ["@ali", "*bold*"]
+        );
+        assert_eq!(
+            all(r"<b>(.+?)</b>", "<b>a</b> <b>c</b>"),
+            ["<b>a</b>", "<b>c</b>"]
+        );
         assert_eq!(all(r"(?<=\$)\d+(?!\d*%)", "$45 $30%"), ["45"]);
         assert_eq!(all(r"(\w)\1", "hello moon"), ["ll", "oo"]);
-        assert_eq!(all(r"(?i)season\s*(\d{1,2})", "SEASON 3 x Season12"), ["SEASON 3", "Season12"]);
+        assert_eq!(
+            all(r"(?i)season\s*(\d{1,2})", "SEASON 3 x Season12"),
+            ["SEASON 3", "Season12"]
+        );
         assert_eq!(all(r"[^a-c\s]+", "abc de"), ["de"]);
         assert_eq!(all("x*", "ab"), ["", "", ""]);
     }
@@ -753,6 +803,9 @@ mod tests {
         let pattern = Pattern::read(r"(\w+) (?<last>\w+)", "").expect("a pattern");
         let text: Vec<char> = "Ada Lovelace".chars().collect();
         let places = pattern.find(&text, 0, false).expect("a place");
-        assert_eq!(filled(&pattern, "${last}, $1", &text, &places), "Lovelace, Ada");
+        assert_eq!(
+            filled(&pattern, "${last}, $1", &text, &places),
+            "Lovelace, Ada"
+        );
     }
 }

@@ -16,7 +16,11 @@ pub fn call(path: &str, name: &str, args: &Args) -> Option<Val> {
     Some(match (path, name) {
         ("Bitmap", "createBitmap") | ("", "ImageBitmap") if first.int().is_some() => Val::thing(
             "Bitmap",
-            vec![("width", first), ("height", args.at(1)), ("lines", Val::text(""))],
+            vec![
+                ("width", first),
+                ("height", args.at(1)),
+                ("lines", Val::text("")),
+            ],
         ),
         ("Bitmap", "createBitmap" | "createScaledBitmap") => first,
         ("BitmapFactory", "decodeResource") => args.at(1),
@@ -42,13 +46,20 @@ pub fn method(on: &Val, name: &str) -> Option<Val> {
 }
 
 fn lines_of(bitmap: &Val) -> String {
-    bitmap.part("lines").map(|lines| lines.shown()).unwrap_or_default()
+    bitmap
+        .part("lines")
+        .map(|lines| lines.shown())
+        .unwrap_or_default()
 }
 
 /// Such a picture as part of a page.
 pub fn drawn(bitmap: &Val, fit: &'static str, tint: Option<String>) -> Kind {
     let side = |name: &str| number(bitmap, name).unwrap_or(0.0).max(1.0) / DENSITY;
-    let lines = format!("<g transform=\"scale({})\">{}</g>", short(1.0 / DENSITY), lines_of(bitmap));
+    let lines = format!(
+        "<g transform=\"scale({})\">{}</g>",
+        short(1.0 / DENSITY),
+        lines_of(bitmap)
+    );
     Kind::Lines(lines, (side("width"), side("height")), fit, tint)
 }
 
@@ -77,7 +88,12 @@ pub fn on_canvas(args: &Args) -> Option<String> {
 
 impl Run {
     /// Paint with a `Canvas`, into a view or into a picture.
-    pub(super) fn canvas_method(&mut self, on: &Val, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
+    pub(super) fn canvas_method(
+        &mut self,
+        on: &Val,
+        name: &str,
+        args: &Args,
+    ) -> Result<Option<Val>, Leave> {
         let from = self.ui.canvas.len();
         let done = self.paint_with(on, name, args);
         if let Some(Val::Thing(into)) = on.part("into") {

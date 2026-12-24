@@ -96,7 +96,10 @@ pub enum Mod {
     Draw(Val, bool),
     Order(f64),
     /// As wide or as high as the content needs at least or at most.
-    Intrinsic { wide: bool, least: bool },
+    Intrinsic {
+        wide: bool,
+        least: bool,
+    },
     Label(String),
     /// It stands at a corner and takes no room.
     MatchCorner,
@@ -133,9 +136,9 @@ impl Corner {
 impl Shape {
     pub fn is_rect(&self) -> bool {
         match self {
-            Self::Round(all) | Self::Cut(all) => {
-                all.iter().all(|one| matches!(one, Corner::Dp(dp) if *dp <= 0.0))
-            }
+            Self::Round(all) | Self::Cut(all) => all
+                .iter()
+                .all(|one| matches!(one, Corner::Dp(dp) if *dp <= 0.0)),
         }
     }
 
@@ -175,9 +178,9 @@ impl Paint {
     pub fn color(&self) -> Color {
         match self {
             Self::Flat(color) => *color,
-            Self::Linear(stops, ..) | Self::Radial(stops, ..) | Self::Sweep(stops) => {
-                stops.get(stops.len() / 2).map_or(Color::NONE, |stop| stop.color)
-            }
+            Self::Linear(stops, ..) | Self::Radial(stops, ..) | Self::Sweep(stops) => stops
+                .get(stops.len() / 2)
+                .map_or(Color::NONE, |stop| stop.color),
         }
     }
 

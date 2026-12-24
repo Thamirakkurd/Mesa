@@ -25,7 +25,11 @@ impl Run {
             }
             "emptyPreferences" | "mutablePreferencesOf" | "preferencesOf" => {
                 let pairs = args.values().into_iter();
-                Val::map(pairs.filter_map(|one| Some((one.part("first")?, one.part("second")?))).collect())
+                Val::map(
+                    pairs
+                        .filter_map(|one| Some((one.part("first")?, one.part("second")?)))
+                        .collect(),
+                )
             }
             _ if name.ends_with("PreferencesKey") && args.len() == 1 => args.first(),
             _ => return None,
@@ -33,8 +37,16 @@ impl Run {
     }
 
     /// What can be done with it.
-    pub(super) fn kept_method(&mut self, on: &Val, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
-        if !["Preferences", "PreferencesEditor", "DataStore"].iter().any(|kind| on.is_thing(kind)) {
+    pub(super) fn kept_method(
+        &mut self,
+        on: &Val,
+        name: &str,
+        args: &Args,
+    ) -> Result<Option<Val>, Leave> {
+        if !["Preferences", "PreferencesEditor", "DataStore"]
+            .iter()
+            .any(|kind| on.is_thing(kind))
+        {
             return Ok(None);
         }
         if on.is_thing("DataStore") {
@@ -67,7 +79,11 @@ impl Run {
                 "edit" => {
                     let editor = Val::thing("PreferencesEditor", vec![("all", all.clone())]);
                     if args.last().is_function() {
-                        self.call_on(&args.last(), Some(editor.clone()), Args::of(vec![editor.clone()]))?;
+                        self.call_on(
+                            &args.last(),
+                            Some(editor.clone()),
+                            Args::of(vec![editor.clone()]),
+                        )?;
                     }
                     Ok(Some(editor))
                 }

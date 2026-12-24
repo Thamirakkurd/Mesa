@@ -47,8 +47,6 @@ struct Slot {
     keys: Vec<Val>,
     /// The drawing in which it was asked for last.
     seen: u64,
-    /// The work that belongs to it.
-    work: Option<u64>,
 }
 
 /// All that is on the screen.
@@ -81,6 +79,8 @@ pub struct Compose {
     pub toast: Option<(String, u64)>,
     /// What going back does.
     back: Vec<Val>,
+    /// How the dialog that lies on top goes away.
+    away: Option<Val>,
     /// The families of letters that the app brings: their names and files.
     pub fonts: Vec<(String, std::path::PathBuf)>,
     /// Which fonts with signs are on the page.
@@ -116,42 +116,13 @@ impl Default for Compose {
             watchers: Vec::new(),
             toast: None,
             back: Vec::new(),
+            away: None,
             fonts: Vec::new(),
             signs: Vec::new(),
             pictures: Vec::new(),
             held: Vec::new(),
             moves: Vec::new(),
         }
-    }
-}
-
-impl Compose {
-    /// The code has changed. Where the user is stays, everything that is worked out is new.
-    pub fn changed(&mut self) {
-        self.watchers.clear();
-        // Only simple values are the same in the new code: numbers, words, the page of a pager.
-        self.slots.retain(|_, slot| slot.work.is_none() && is_plain(&slot.value));
-        for slot in self.slots.values_mut() {
-            slot.keys.retain(is_plain);
-        }
-    }
-}
-
-/// Nothing in it belongs to the code of the app.
-fn is_plain(value: &Val) -> bool {
-    match value {
-        Val::Null | Val::Unit | Val::Bool(_) | Val::Int(_) | Val::Float(_) | Val::Char(_)
-        | Val::Text(_) | Val::Dp(_) | Val::Sp(_) | Val::Color(_) => true,
-        Val::State(state) => state.from.is_none() && is_plain(&state.held()),
-        Val::Thing(thing) => {
-            let kept = ["PagerState", "ScrollState", "DrawerState", "TextFieldState", "Range"];
-            kept.contains(&&*thing.kind) && {
-                let mut fields = thing.fields.borrow_mut();
-                fields.retain(|(_, value)| is_plain(value));
-                true
-            }
-        }
-        _ => false,
     }
 }
 
@@ -392,12 +363,19 @@ impl Run {
     }
 
     pub(super) fn room(&self) -> Room {
-        self.ui.room.last().copied().unwrap_or(Room { w: None, h: None })
+        self.ui
+            .room
+            .last()
+            .copied()
+            .unwrap_or(Room { w: None, h: None })
     }
 
     /// Something of a library that nobody knows: only what is in it.
     pub(crate) fn unknown_part(&mut self, args: &Args) -> Ran {
-        let given = args.all.iter().find(|(name, _)| name.as_deref() == Some("content"));
+        let given = args
+            .all
+            .iter()
+            .find(|(name, _)| name.as_deref() == Some("content"));
         let content = given.map_or_else(|| args.last(), |(_, value)| value.clone());
         let mods = args.all.iter().find_map(|(name, value)| match value {
             Val::Modifier(mods) if name.as_deref().is_none_or(|name| name == "modifier") => {
@@ -446,7 +424,6 @@ impl Run {
             value: value.clone(),
             keys: keys.iter().map(kept).collect(),
             seen: nth,
-            work: None,
         };
         self.ui.slots.insert(id, slot);
         Ok(value)
@@ -463,20 +440,13 @@ impl Run {
             }
         }
         self.end_work_of(id);
-        let number = self.put_off_with(work, this, Args::default(), Some(id), 0);
+        self.put_off_with(work, this, Args::default(), Some(id), 0);
         let slot = Slot {
             value: Val::Unit,
             keys: keys.iter().map(kept).collect(),
             seen: nth,
-            work: Some(number),
         };
         self.ui.slots.insert(id, slot);
-    }
-
-    /// How many effects are waiting or were done. For the tests.
-    #[cfg(test)]
-    pub fn effects(&self) -> usize {
-        self.ui.slots.values().filter(|slot| slot.work.is_some()).count()
     }
 
     // ---- values for everything below ----
@@ -519,8 +489,9 @@ impl Run {
         if self.views.is_on {
             return self.screen_back();
         }
-        let Some(work) = self.ui.back.last().cloned() else {
-            return false;
+        let work = self.ui.away.clone().or(self.ui.back.last().cloned());
+        let Some(work) = work else {
+            return self.end_screen();
         };
         self.fresh(true);
         let _ = self.call(&work, Args::default());
@@ -546,7 +517,16 @@ impl Run {
 }
 
 fn is_key(value: &str) -> bool {
-    let named = ["Arrow", "Page", "Back", "Shift", "Control", "Alt", "Unidentified", "Process"];
+    let named = [
+        "Arrow",
+        "Page",
+        "Back",
+        "Shift",
+        "Control",
+        "Alt",
+        "Unidentified",
+        "Process",
+    ];
     named.iter().any(|name| value.starts_with(name)) || matches!(value, "Tab" | "Home" | "End")
 }
 

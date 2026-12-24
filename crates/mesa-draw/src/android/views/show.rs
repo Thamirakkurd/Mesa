@@ -86,7 +86,8 @@ impl Run {
     fn states(&self, view: &Val) -> States {
         States {
             checked: flag(view, "isChecked").unwrap_or(false),
-            selected: flag(view, "isSelected").unwrap_or(false) || flag(view, "isActivated").unwrap_or(false),
+            selected: flag(view, "isSelected").unwrap_or(false)
+                || flag(view, "isActivated").unwrap_or(false),
             off: flag(view, "isEnabled") == Some(false),
         }
     }
@@ -111,7 +112,10 @@ impl Run {
             mods.push(Mod::Direction(to == 1.0));
         }
         self.place_mods(&view, around, is_root, &mut mods);
-        if let Some(behavior) = view.part("behavior").filter(|one| one.is_thing("BottomSheetBehavior")) {
+        if let Some(behavior) = view
+            .part("behavior")
+            .filter(|one| one.is_thing("BottomSheetBehavior"))
+        {
             if !sheet_mods(&behavior, &mut mods) {
                 return Ok(None);
             }
@@ -126,9 +130,13 @@ impl Run {
 
     /// Where a view stands and how much room it takes.
     fn place_mods(&mut self, view: &Val, around: In, is_root: bool, mods: &mut Vec<Mod>) {
-        let params = view.part("layoutParams").filter(|params| !params.is_nothing());
+        let params = view
+            .part("layoutParams")
+            .filter(|params| !params.is_nothing());
         let size = |name: &str, or: f64| {
-            params.as_ref().map_or(or, |params| number(params, name).unwrap_or(-2.0))
+            params
+                .as_ref()
+                .map_or(or, |params| number(params, name).unwrap_or(-2.0))
         };
         // Without a word about it a view is as wide as the line that it stands in.
         let (w, h) = match around {
@@ -138,7 +146,10 @@ impl Run {
             In::Stack => (size("width", -1.0), size("height", -1.0)),
         };
         let side = |name: &str| {
-            params.as_ref().and_then(|params| number(params, name)).map_or(0.0, dp)
+            params
+                .as_ref()
+                .and_then(|params| number(params, name))
+                .map_or(0.0, dp)
         };
         let gravity = params.as_ref().and_then(|params| number(params, "gravity"));
         let (down, across) = places(gravity.unwrap_or(-1.0) as i64);
@@ -153,22 +164,33 @@ impl Run {
             }
             _ => {}
         }
-        let weight = params.as_ref().and_then(|params| number(params, "weight")).unwrap_or(0.0);
+        let weight = params
+            .as_ref()
+            .and_then(|params| number(params, "weight"))
+            .unwrap_or(0.0);
         let shares = weight > 0.0 && around != In::Stack;
         if shares {
             mods.push(Mod::Weight(weight, true));
         }
-        let margins = [side("marginStart"), side("topMargin"), side("marginEnd"), side("bottomMargin")];
+        let margins = [
+            side("marginStart"),
+            side("topMargin"),
+            side("marginEnd"),
+            side("bottomMargin"),
+        ];
         if margins.iter().any(|one| *one > 0.0) {
             mods.push(Mod::Padding(margins.map(|one| one.max(0.0))));
         }
-        let (x, y) = (margins[0].min(0.0) - margins[2].min(0.0), margins[1].min(0.0) - margins[3].min(0.0));
+        let (x, y) = (
+            margins[0].min(0.0) - margins[2].min(0.0),
+            margins[1].min(0.0) - margins[3].min(0.0),
+        );
         if x != 0.0 || y != 0.0 {
             mods.push(Mod::Offset(x, y));
         }
         if !(shares && around == In::Across) {
             match w {
-                w if w == -1.0 => mods.push(Mod::FillWidth(1.0)),
+                -1.0 => mods.push(Mod::FillWidth(1.0)),
                 w if w >= 0.0 => mods.push(Mod::Width(dp(w), true)),
                 _ => {}
             }
@@ -177,7 +199,7 @@ impl Run {
         }
         if !(shares && around == In::Down) {
             match h {
-                h if h == -1.0 => mods.push(Mod::FillHeight(1.0)),
+                -1.0 => mods.push(Mod::FillHeight(1.0)),
                 h if h >= 0.0 => mods.push(Mod::Height(dp(h), true)),
                 _ => {}
             }
@@ -185,13 +207,23 @@ impl Run {
             mods.push(Mod::FillHeight(1.0));
         }
         let least = |names: [&str; 2]| {
-            names.iter().filter_map(|name| number(view, name)).map(dp).find(|n| *n > 0.0)
+            names
+                .iter()
+                .filter_map(|name| number(view, name))
+                .map(dp)
+                .find(|n| *n > 0.0)
         };
-        let (wide, high) = (least(["minimumWidth", "minWidth"]), least(["minimumHeight", "minHeight"]));
+        let (wide, high) = (
+            least(["minimumWidth", "minWidth"]),
+            least(["minimumHeight", "minHeight"]),
+        );
         if wide.is_some() || high.is_some() {
             mods.push(Mod::AtLeast(wide, high));
         }
-        let (wide, high) = (least(["maxWidth", "maxWidth"]), least(["maxHeight", "maxHeight"]));
+        let (wide, high) = (
+            least(["maxWidth", "maxWidth"]),
+            least(["maxHeight", "maxHeight"]),
+        );
         if wide.is_some() || high.is_some() {
             mods.push(Mod::AtMost(wide, high));
         }
@@ -201,7 +233,9 @@ impl Run {
     fn back_mods(&mut self, on: &Val, view: &Val, mods: &mut Vec<Mod>) -> Option<Val> {
         let states = self.states(view);
         let back = view.part("background").filter(|back| !back.is_nothing());
-        let mut look = back.map(|back| self.look_behind(&back, states, 0)).unwrap_or_default();
+        let mut look = back
+            .map(|back| self.look_behind(&back, states, 0))
+            .unwrap_or_default();
         if let Some(tint) = self.tint(view, "backgroundTintList") {
             for one in &mut look.mods {
                 if let Mod::Paint(paint, _) = one {
@@ -210,7 +244,8 @@ impl Run {
             }
         }
         let shape = look.shape.clone().unwrap_or(RECT);
-        let high = number(view, "elevation").unwrap_or(0.0) + number(view, "translationZ").unwrap_or(0.0);
+        let high =
+            number(view, "elevation").unwrap_or(0.0) + number(view, "translationZ").unwrap_or(0.0);
         if high > 0.0 && !look.mods.is_empty() {
             let color = self.tint(view, "outlineSpotShadowColor");
             mods.push(Mod::Shadow(dp(high), shape.clone(), color));
@@ -246,7 +281,10 @@ impl Run {
 
     fn kind_ui(&mut self, on: &Val, view: &Val, mut mods: Vec<Mod>) -> Result<Ui, Leave> {
         let kind = super::kind(view);
-        let label = view.part("contentDescription").map(|label| self.words_of(&label)).unwrap_or_default();
+        let label = view
+            .part("contentDescription")
+            .map(|label| self.words_of(&label))
+            .unwrap_or_default();
         if !label.is_empty() {
             mods.push(Mod::Label(label));
         }
@@ -283,13 +321,17 @@ impl Run {
         Ok(ui)
     }
 
-    fn inner_ui(&mut self, on: &Val, view: &Val, mut mods: Vec<Mod>, kind: &str) -> Result<Ui, Leave> {
+    fn inner_ui(
+        &mut self,
+        on: &Val,
+        view: &Val,
+        mut mods: Vec<Mod>,
+        kind: &str,
+    ) -> Result<Ui, Leave> {
         let padding = Self::padding(view);
         let gravity = number(view, "gravity").map(|n| n as i64);
-        if self.draws_itself(on) {
-            if matches!(kind, "View" | "Outside") {
-                return Ok(Ui::new(Kind::Canvas(on.clone()), mods, Vec::new()));
-            }
+        if matches!(kind, "View" | "Outside") && self.draws_itself(on) {
+            return Ok(Ui::new(Kind::Canvas(on.clone()), mods, Vec::new()));
         }
         if kind == "ScrollView" {
             mods.push(Mod::Scroll(true));
@@ -326,40 +368,77 @@ impl Run {
             "GridLayout" => {
                 let count = number(view, "columnCount").unwrap_or(2.0).max(1.0);
                 let inside = self.all(view, In::Stack)?;
-                Ui::new(Kind::Grid(format!("repeat({count},auto)"), 0.0, 0.0), mods, inside)
+                Ui::new(
+                    Kind::Grid(format!("repeat({count},auto)"), 0.0, 0.0),
+                    mods,
+                    inside,
+                )
             }
             "TextView" => self.text_ui(view, mods, 14.0, None),
             "EditText" => self.edit_ui(on, view, mods),
             "ImageView" | "ImageButton" => self.image_ui(view, mods),
             "CheckBox" | "RadioButton" | "Switch" => self.choice_ui(on, view, mods, kind),
             "SeekBar" => {
-                let (max, min) = (self.most(view), number(view, "min").or(number(view, "valueFrom")).unwrap_or(0.0));
+                let (max, min) = (
+                    self.most(view),
+                    number(view, "min")
+                        .or(number(view, "valueFrom"))
+                        .unwrap_or(0.0),
+                );
                 let now = number(view, "progress").unwrap_or(0.0);
                 let part = ((now - min) / (max - min).max(1e-9)).clamp(0.0, 1.0);
-                let what = touch("seek", vec![("view", on.clone()), ("from", Val::Float(min)), ("to", Val::Float(max))]);
-                let slider = self.material_part("Slider", vec![("value", Val::Float(part)), ("onValueChange", what)]);
+                let what = touch(
+                    "seek",
+                    vec![
+                        ("view", on.clone()),
+                        ("from", Val::Float(min)),
+                        ("to", Val::Float(max)),
+                    ],
+                );
+                let slider = self.material_part(
+                    "Slider",
+                    vec![("value", Val::Float(part)), ("onValueChange", what)],
+                );
                 Ui::stack(mods, slider)
             }
             "ProgressBar" => {
                 let is_round = flag(view, "isRound").unwrap_or(true);
-                let is_endless = flag(view, "isIndeterminate").unwrap_or(is_round && view.part("progress").is_none());
+                let is_endless = flag(view, "isIndeterminate")
+                    .unwrap_or(is_round && view.part("progress").is_none());
                 let mut all = Vec::new();
                 if !is_endless {
                     let part = number(view, "progress").unwrap_or(0.0) / self.most(view).max(1.0);
                     all.push(("progress", Val::Float(part)));
                 }
-                if let Some(color) = self.tint(view, "progressTintList").or(self.tint(view, "indeterminateTintList")) {
+                if let Some(color) = self
+                    .tint(view, "progressTintList")
+                    .or(self.tint(view, "indeterminateTintList"))
+                {
                     all.push(("color", Val::Color(color)));
                 }
-                let name = if is_round { "CircularProgressIndicator" } else { "LinearProgressIndicator" };
+                let name = if is_round {
+                    "CircularProgressIndicator"
+                } else {
+                    "LinearProgressIndicator"
+                };
                 let part = self.material_part(name, all);
                 Ui::new(Kind::Stack("center", "center"), mods, part)
             }
             "RatingBar" => {
-                let now = number(view, "rating").or(number(view, "progress")).unwrap_or(3.0) as usize;
+                let now = number(view, "rating")
+                    .or(number(view, "progress"))
+                    .unwrap_or(3.0) as usize;
                 let stars = "★".repeat(now.min(5)) + &"☆".repeat(5 - now.min(5));
                 let color = self.color("primary").css();
-                Ui::stack(mods, vec![words(stars, format!("font-size:24px;color:{color};"), Some(1), false)])
+                Ui::stack(
+                    mods,
+                    vec![words(
+                        stars,
+                        format!("font-size:24px;color:{color};"),
+                        Some(1),
+                        false,
+                    )],
+                )
             }
             "Spinner" => self.spinner_ui(on, view, mods)?,
             "RecyclerView" | "ListView" => self.list_ui(on, view, mods)?,
@@ -371,7 +450,11 @@ impl Run {
                     mods.push(flat(Color::from_argb(0xffe8_ebe4), &RECT));
                     vec![Ui::new(map, fill(), Vec::new())]
                 } else {
-                    let label = if name == "WebView" { "Web page" } else { "Shown by the phone itself" };
+                    let label = if name == "WebView" {
+                        "Web page"
+                    } else {
+                        "Shown by the phone itself"
+                    };
                     mods.push(flat(Color::from_argb(0x2280_8080), &RECT));
                     vec![Ui::new(
                         Kind::Markup(format!("<span class=\"stand\">{label}</span>")),
@@ -387,7 +470,9 @@ impl Run {
     }
 
     fn most(&self, view: &Val) -> f64 {
-        number(view, "max").or(number(view, "valueTo")).unwrap_or(100.0)
+        number(view, "max")
+            .or(number(view, "valueTo"))
+            .unwrap_or(100.0)
     }
 
     /// The views in a view.
@@ -399,7 +484,13 @@ impl Run {
         Ok(shown)
     }
 
-    fn line_ui(&mut self, view: &Val, mods: Vec<Mod>, is_down: bool, gravity: Option<i64>) -> Result<Ui, Leave> {
+    fn line_ui(
+        &mut self,
+        view: &Val,
+        mods: Vec<Mod>,
+        is_down: bool,
+        gravity: Option<i64>,
+    ) -> Result<Ui, Leave> {
         let (down, across) = places(gravity.unwrap_or(-1));
         let inside = self.all(view, if is_down { In::Down } else { In::Across })?;
         let line = Line {
@@ -416,7 +507,9 @@ impl Run {
         let all = children(view);
         // A bar at the top with a page below it.
         let scrolls = |one: &Val| {
-            view_of(one).and_then(|one| one.part("layoutParams")?.part("behavior")).is_some()
+            view_of(one)
+                .and_then(|one| one.part("layoutParams")?.part("behavior"))
+                .is_some()
         };
         let is_bar = |one: &Val| {
             view_of(one).is_some_and(|one| text_of(&one, "is a view") == "AppBarLayout")
@@ -433,10 +526,14 @@ impl Run {
                 }
             }
             below.extend(above);
-            top.push(Ui::stack(vec![Mod::Weight(1.0, true), Mod::FillWidth(1.0)], below));
+            top.push(Ui::stack(
+                vec![Mod::Weight(1.0, true), Mod::FillWidth(1.0)],
+                below,
+            ));
             return Ok(Ui::column(mods, 0.0, top));
         }
-        if name.ends_with("ConstraintLayout") || name == "RelativeLayout" || name == "MotionLayout" {
+        if name.ends_with("ConstraintLayout") || name == "RelativeLayout" || name == "MotionLayout"
+        {
             return self.tied_ui(&all, mods);
         }
         let is_drawer = name == "DrawerLayout";
@@ -446,7 +543,9 @@ impl Run {
         let mut shown = Vec::new();
         for (at, child) in all.iter().enumerate() {
             let params = view_of(child).and_then(|child| child.part("layoutParams"));
-            let gravity = params.and_then(|params| number(&params, "gravity")).unwrap_or(0.0) as i64;
+            let gravity = params
+                .and_then(|params| number(&params, "gravity"))
+                .unwrap_or(0.0) as i64;
             if is_drawer && at > 0 && gravity & 7 != 0 && !is_open || one_only && at != now {
                 continue;
             }
@@ -465,36 +564,64 @@ impl Run {
             low: bool,
         }
         let tie = |params: &Val, names: &[&str]| {
-            names.iter().find_map(|name| params.part(name)).map(|to| match &to {
-                Val::Bool(true) => "parent".to_owned(),
-                to => super::id_name(to),
-            })
+            names
+                .iter()
+                .find_map(|name| params.part(name))
+                .map(|to| match &to {
+                    Val::Bool(true) => "parent".to_owned(),
+                    to => super::id_name(to),
+                })
         };
-        let params = |view: &Val| view_of(view).and_then(|view| view.part("layoutParams")).unwrap_or(Val::Null);
+        let params = |view: &Val| {
+            view_of(view)
+                .and_then(|view| view.part("layoutParams"))
+                .unwrap_or(Val::Null)
+        };
         let mut parts: Vec<Tied> = all
             .iter()
             .map(|view| Tied {
                 view: view.clone(),
-                id: view_of(view).and_then(|view| view.part("id")).map(|id| super::id_name(&id)).unwrap_or_default(),
+                id: view_of(view)
+                    .and_then(|view| view.part("id"))
+                    .map(|id| super::id_name(&id))
+                    .unwrap_or_default(),
                 row: None,
                 order: 0,
                 low: false,
             })
             .collect();
         let below = ["constraintTop_toBottomOf", "below", "BELOW"];
-        let beside = ["constraintTop_toTopOf", "constraintBaseline_toBaselineOf", "constraintBottom_toBottomOf",
-            "alignTop", "alignBaseline", "alignBottom"];
+        let beside = [
+            "constraintTop_toTopOf",
+            "constraintBaseline_toBaselineOf",
+            "constraintBottom_toBottomOf",
+            "alignTop",
+            "alignBaseline",
+            "alignBottom",
+        ];
         let above = ["constraintBottom_toTopOf", "above", "ABOVE"];
-        let after = ["constraintStart_toEndOf", "constraintLeft_toRightOf", "toEndOf", "toRightOf"];
+        let after = [
+            "constraintStart_toEndOf",
+            "constraintLeft_toRightOf",
+            "toEndOf",
+            "toRightOf",
+        ];
         // Each looks at those it is tied to, until nothing changes any more.
         for _ in 0..parts.len() + 1 {
             for at in 0..parts.len() {
                 let own = params(&parts[at].view);
-                let row_of = |id: &str| parts.iter().find(|one| one.id == *id).and_then(|one| one.row);
+                let row_of = |id: &str| {
+                    parts
+                        .iter()
+                        .find(|one| one.id == *id)
+                        .and_then(|one| one.row)
+                };
                 let mut row = parts[at].row;
                 if let Some(to) = tie(&own, &below).filter(|to| to != "parent") {
                     row = row_of(&to).map(|row| row + 1).or(row);
-                } else if let Some(to) = tie(&own, &beside).filter(|to| to != "parent" && to != "true") {
+                } else if let Some(to) =
+                    tie(&own, &beside).filter(|to| to != "parent" && to != "true")
+                {
                     row = row_of(&to).or(row);
                 } else if let Some(to) = tie(&own, &above).filter(|to| to != "parent") {
                     if tie(&own, &["constraintTop_toTopOf"]).is_some() {
@@ -505,32 +632,54 @@ impl Run {
                 } else {
                     row = row.or(Some(0));
                 }
-                let order = tie(&own, &after).filter(|to| to != "parent").and_then(|to| {
-                    parts.iter().find(|one| one.id == to).map(|one| one.order + 1)
-                });
+                let order = tie(&own, &after)
+                    .filter(|to| to != "parent")
+                    .and_then(|to| {
+                        parts
+                            .iter()
+                            .find(|one| one.id == to)
+                            .map(|one| one.order + 1)
+                    });
                 parts[at].row = row;
                 parts[at].order = order.unwrap_or(parts[at].order);
             }
         }
         for part in &mut parts {
             let own = params(&part.view);
-            let is_down = tie(&own, &["constraintBottom_toBottomOf", "alignParentBottom", "ALIGN_PARENT_BOTTOM"]);
-            let is_up = tie(&own, &["constraintTop_toTopOf", "constraintTop_toBottomOf", "alignParentTop", "below"]);
+            let is_down = tie(
+                &own,
+                &[
+                    "constraintBottom_toBottomOf",
+                    "alignParentBottom",
+                    "ALIGN_PARENT_BOTTOM",
+                ],
+            );
+            let is_up = tie(
+                &own,
+                &[
+                    "constraintTop_toTopOf",
+                    "constraintTop_toBottomOf",
+                    "alignParentTop",
+                    "below",
+                ],
+            );
             part.low = is_down.is_some_and(|to| to == "parent" || to == "true") && is_up.is_none();
             part.row = part.row.or(Some(0));
         }
         // What is only tied to the edges stands by itself, everything else in lines.
-        let count = |row: Option<i64>| parts.iter().filter(|one| one.row == row && !one.low).count();
         let is_simple = parts.iter().all(|one| one.low || one.row == Some(0)) && {
             parts.iter().all(|one| one.order == 0)
         };
-        let _ = count;
         let align = |own: &Val| {
             let has = |names: &[&str]| tie(own, names).is_some();
             let center = has(&["centerInParent", "CENTER_IN_PARENT"]);
             let down = match (
                 has(&["constraintTop_toTopOf", "alignParentTop"]),
-                has(&["constraintBottom_toBottomOf", "alignParentBottom", "ALIGN_PARENT_BOTTOM"]),
+                has(&[
+                    "constraintBottom_toBottomOf",
+                    "alignParentBottom",
+                    "ALIGN_PARENT_BOTTOM",
+                ]),
             ) {
                 (true, true) => "center",
                 (_, true) => "end",
@@ -538,9 +687,20 @@ impl Run {
                 _ => "start",
             };
             let across = match (
-                has(&["constraintStart_toStartOf", "constraintLeft_toLeftOf", "alignParentStart", "alignParentLeft"]),
-                has(&["constraintEnd_toEndOf", "constraintRight_toRightOf", "alignParentEnd", "alignParentRight",
-                    "ALIGN_PARENT_END", "ALIGN_PARENT_RIGHT"]),
+                has(&[
+                    "constraintStart_toStartOf",
+                    "constraintLeft_toLeftOf",
+                    "alignParentStart",
+                    "alignParentLeft",
+                ]),
+                has(&[
+                    "constraintEnd_toEndOf",
+                    "constraintRight_toRightOf",
+                    "alignParentEnd",
+                    "alignParentRight",
+                    "ALIGN_PARENT_END",
+                    "ALIGN_PARENT_RIGHT",
+                ]),
             ) {
                 (true, true) => "center",
                 (_, true) => "end",
@@ -550,7 +710,7 @@ impl Run {
             (down, across)
         };
         // `0dp` between two ties is all the room between them.
-        let fits = |ui: &mut Ui, own: &Val| {
+        let fits = |ui: &mut Ui| {
             for one in &mut ui.mods {
                 match one {
                     Mod::Width(w, _) if *w == 0.0 => *one = Mod::FillWidth(1.0),
@@ -558,7 +718,6 @@ impl Run {
                     _ => {}
                 }
             }
-            let _ = own;
         };
         if is_simple {
             let mut shown = Vec::new();
@@ -568,24 +727,35 @@ impl Run {
                 if let Some(mut ui) = self.view_ui(&part.view, In::Stack, false)? {
                     ui.mods.retain(|one| !matches!(one, Mod::Align(..)));
                     ui.mods.insert(0, Mod::Align(Some(down), Some(across)));
-                    fits(&mut ui, &own);
+                    fits(&mut ui);
                     shown.push(ui);
                 }
             }
             return Ok(Ui::stack(mods, shown));
         }
-        let mut names: Vec<i64> = parts.iter().filter(|one| !one.low).filter_map(|one| one.row).collect();
+        let mut names: Vec<i64> = parts
+            .iter()
+            .filter(|one| !one.low)
+            .filter_map(|one| one.row)
+            .collect();
         names.sort_unstable();
         names.dedup();
         let mut lines = Vec::new();
-        let mut line_of = |run: &mut Self, mut some: Vec<&Tied>| -> Result<Option<Ui>, Leave> {
+        let line_of = |run: &mut Self, mut some: Vec<&Tied>| -> Result<Option<Ui>, Leave> {
             some.sort_by_key(|one| one.order);
             let is_alone = some.len() == 1;
             let mut shown = Vec::new();
             for one in &some {
                 let own = params(&one.view);
-                if let Some(mut ui) = run.view_ui(&one.view, if is_alone { In::Down } else { In::Across }, false)? {
-                    let fills = ui.mods.iter().any(|one| matches!(one, Mod::Width(w, _) if *w == 0.0));
+                if let Some(mut ui) = run.view_ui(
+                    &one.view,
+                    if is_alone { In::Down } else { In::Across },
+                    false,
+                )? {
+                    let fills = ui
+                        .mods
+                        .iter()
+                        .any(|one| matches!(one, Mod::Width(w, _) if *w == 0.0));
                     ui.mods.retain(|one| !matches!(one, Mod::Align(..)));
                     let (_, across) = align(&own);
                     if is_alone {
@@ -595,7 +765,7 @@ impl Run {
                     } else if across == "end" && one.order == 0 {
                         shown.push(Ui::space(vec![Mod::Weight(1.0, true)]));
                     }
-                    fits(&mut ui, &own);
+                    fits(&mut ui);
                     shown.push(ui);
                 }
             }
@@ -612,12 +782,19 @@ impl Run {
             })
         };
         for name in names {
-            let some: Vec<&Tied> = parts.iter().filter(|one| one.row == Some(name) && !one.low).collect();
+            let some: Vec<&Tied> = parts
+                .iter()
+                .filter(|one| one.row == Some(name) && !one.low)
+                .collect();
             lines.extend(line_of(self, some)?);
         }
         let low: Vec<&Tied> = parts.iter().filter(|one| one.low).collect();
         if !low.is_empty() {
-            if !lines.iter().any(|line| line.mods.iter().any(|one| matches!(one, Mod::FillHeight(_)))) {
+            if !lines.iter().any(|line| {
+                line.mods
+                    .iter()
+                    .any(|one| matches!(one, Mod::FillHeight(_)))
+            }) {
                 lines.push(Ui::space(vec![Mod::Weight(1.0, true)]));
             }
             lines.extend(line_of(self, low)?);
@@ -631,19 +808,25 @@ impl Run {
     fn html(&mut self, text: &Val) -> String {
         match text {
             Val::Thing(thing) if &*thing.kind == "Spannable" => self.styled_html(text),
-            Val::Thing(thing) if &*thing.kind == "Annotated" => {
-                text.part("html").map(|html| html.shown().to_string()).unwrap_or_default()
-            }
+            Val::Thing(thing) if &*thing.kind == "Annotated" => text
+                .part("html")
+                .map(|html| html.shown().to_string())
+                .unwrap_or_default(),
             other => escape(&self.words_of(other)),
         }
     }
 
     /// How the letters of a view look.
     fn letters_css(&mut self, view: &Val, size: f64, color: Option<Color>) -> String {
-        let color = self.tint(view, "textColor").or(color).unwrap_or_else(|| self.color("onSurface"));
+        let color = self
+            .tint(view, "textColor")
+            .or(color)
+            .unwrap_or_else(|| self.color("onSurface"));
         let size = number(view, "textSize").unwrap_or(size);
         let mut css = format!("color:{};font-size:{}px;", color.css(), short(size));
-        let times = number(view, "lineSpacingMultiplier").filter(|n| *n > 0.0).unwrap_or(1.0);
+        let times = number(view, "lineSpacingMultiplier")
+            .filter(|n| *n > 0.0)
+            .unwrap_or(1.0);
         let more = number(view, "lineSpacingExtra").map_or(0.0, dp);
         let _ = write!(css, "line-height:{}px;", short(size * 1.172 * times + more));
         if let Some(face) = view.part("typeface").filter(|face| !face.is_nothing()) {
@@ -713,20 +896,39 @@ impl Run {
         let letters = number(view, "textSize").unwrap_or(size);
         // Android leaves some room above and below the letters.
         if flag(view, "includeFontPadding") != Some(false) {
-            let _ = write!(css, "padding:{}px 0 {}px;", short(letters * 0.129), short(letters * 0.027));
+            let _ = write!(
+                css,
+                "padding:{}px 0 {}px;",
+                short(letters * 0.129),
+                short(letters * 0.027)
+            );
         }
         let one_line = flag(view, "isSingleLine") == Some(true);
-        let most = if one_line { Some(1) } else { number(view, "maxLines").map(|n| n as i64) };
+        let most = if one_line {
+            Some(1)
+        } else {
+            number(view, "maxLines").map(|n| n as i64)
+        };
         let most = most.filter(|n| *n > 0 && *n < 1000);
-        let least = number(view, "minLines").or(number(view, "lines")).unwrap_or(0.0);
+        let least = number(view, "minLines")
+            .or(number(view, "lines"))
+            .unwrap_or(0.0);
         if least > 1.0 {
             let _ = write!(css, "min-height:{least}lh;");
         }
-        let dots = !matches!(view.part("ellipsize").as_ref().map(Val::word), None | Some("" | "NONE"));
+        let dots = !matches!(
+            view.part("ellipsize").as_ref().map(Val::word),
+            None | Some("" | "NONE")
+        );
         let label = words(html, css, most, dots);
         let gap = number(view, "compoundDrawablePadding").map_or(0.0, dp);
         let mut sides = Vec::new();
-        for side in ["drawableStart", "drawableTop", "drawableEnd", "drawableBottom"] {
+        for side in [
+            "drawableStart",
+            "drawableTop",
+            "drawableEnd",
+            "drawableBottom",
+        ] {
             let from = view.part(side).filter(|from| !from.is_nothing());
             let tint = self.tint(view, "compoundDrawableTintList");
             sides.push(from.map(|from| self.icon(&from, 24.0, tint)));
@@ -754,7 +956,11 @@ impl Run {
     /// A small drawing of this size.
     fn icon(&mut self, from: &Val, size: f64, tint: Option<Color>) -> Ui {
         let kind = self.picture(from, "contain", tint);
-        Ui::new(kind, vec![Mod::Width(size, false), Mod::Height(size, false)], Vec::new())
+        Ui::new(
+            kind,
+            vec![Mod::Width(size, false), Mod::Height(size, false)],
+            Vec::new(),
+        )
     }
 
     fn edit_ui(&mut self, on: &Val, view: &Val, mut mods: Vec<Mod>) -> Ui {
@@ -770,7 +976,9 @@ impl Run {
             _ => "text",
         };
         let is_long = kinds & 0x2_0000 != 0 || number(view, "minLines").unwrap_or(1.0) > 1.0;
-        let one_line = flag(view, "isSingleLine") == Some(true) || number(view, "maxLines") == Some(1.0) || !is_long;
+        let one_line = flag(view, "isSingleLine") == Some(true)
+            || number(view, "maxLines") == Some(1.0)
+            || !is_long;
         let mut css = self.letters_css(view, 16.0, None);
         let (down, across) = Self::words_place(view);
         let _ = write!(css, "text-align:{across};");
@@ -781,7 +989,9 @@ impl Run {
             kind,
             off: flag(view, "isEnabled") == Some(false),
             action: Some((touch("text", vec![("view", on.clone())]), Tell::Words)),
-            done: view.part("onEditorAction").map(|_| touch("done", vec![("view", on.clone())])),
+            done: view
+                .part("onEditorAction")
+                .map(|_| touch("done", vec![("view", on.clone())])),
             lines: number(view, "minLines").unwrap_or(1.0) as i64,
         };
         let mut both = Vec::new();
@@ -790,10 +1000,15 @@ impl Run {
             let html = self.html(&hint);
             let grey = self.color("onSurfaceVariant");
             let grey = self.tint(view, "hintTextColor").unwrap_or(grey);
-            let css = self.letters_css(view, 16.0, None) + &format!("color:{};text-align:{across};", grey.css());
+            let css = self.letters_css(view, 16.0, None)
+                + &format!("color:{};text-align:{across};", grey.css());
             both.push(words(html, css, one_line.then_some(1), true));
         }
-        both.push(Ui::new(Kind::Field(Box::new(field)), vec![Mod::FillWidth(1.0)], Vec::new()));
+        both.push(Ui::new(
+            Kind::Field(Box::new(field)),
+            vec![Mod::FillWidth(1.0)],
+            Vec::new(),
+        ));
         if view.part("background").is_none() {
             // The line below a plain field.
             let line = self.color("outline");
@@ -811,9 +1026,9 @@ impl Run {
     }
 
     fn image_ui(&mut self, view: &Val, mut mods: Vec<Mod>) -> Ui {
-        let from = ["drawable", "icon"].iter().find_map(|name| {
-            view.part(name).filter(|from| !from.is_nothing())
-        });
+        let from = ["drawable", "icon"]
+            .iter()
+            .find_map(|name| view.part(name).filter(|from| !from.is_nothing()));
         let Some(from) = from else {
             return Ui::space(mods);
         };
@@ -862,19 +1077,36 @@ impl Run {
         let is_off = flag(view, "isEnabled") == Some(false);
         let (back, ink) = match &*variant {
             "outlined" | "text" => (None, self.color("primary")),
-            "tonal" => (Some(self.color("secondaryContainer")), self.color("onSecondaryContainer")),
+            "tonal" => (
+                Some(self.color("secondaryContainer")),
+                self.color("onSecondaryContainer"),
+            ),
             _ => (Some(self.color("primary")), self.color("onPrimary")),
         };
-        let ink = if is_off { self.color("onSurface").alpha(0.38) } else { ink };
+        let ink = if is_off {
+            self.color("onSurface").alpha(0.38)
+        } else {
+            ink
+        };
         let radius = number(view, "cornerRadius").map(dp);
         let shape = radius.map_or(if is_new { CIRCLE } else { round(4.0) }, round);
         let has = |name: &str| number(view, name).is_some();
         // A plain button has some room around what is painted.
-        let inset = |name: &str| number(view, name).map_or(if own.is_some() { 0.0 } else { 4.0 }, dp);
+        let inset =
+            |name: &str| number(view, name).map_or(if own.is_some() { 0.0 } else { 4.0 }, dp);
         let (top, bottom) = (inset("insetTop"), inset("insetBottom"));
-        let fills = mods.iter().any(|one| matches!(one, Mod::Height(..) | Mod::FillHeight(_)));
+        let fills = mods
+            .iter()
+            .any(|one| matches!(one, Mod::Height(..) | Mod::FillHeight(_)));
         if !fills && !has("minHeight") {
-            mods.push(Mod::AtLeast(None, Some(if own.is_some() { 0.0 } else { 40.0 + top + bottom })));
+            mods.push(Mod::AtLeast(
+                None,
+                Some(if own.is_some() {
+                    0.0
+                } else {
+                    40.0 + top + bottom
+                }),
+            ));
         }
         if top > 0.0 || bottom > 0.0 {
             mods.push(Mod::Padding([0.0, top, 0.0, bottom]));
@@ -884,7 +1116,11 @@ impl Run {
             self.back_mods(on, view, &mut mods);
         } else {
             if let Some(color) = tint.or(back).filter(|_| tint.is_some() || back.is_some()) {
-                let color = if is_off { self.color("onSurface").alpha(0.12) } else { color };
+                let color = if is_off {
+                    self.color("onSurface").alpha(0.12)
+                } else {
+                    color
+                };
                 mods.push(flat(color, &shape));
             }
             let line = self.tint(view, "strokeColor");
@@ -907,7 +1143,10 @@ impl Run {
         if let Some(icon) = icon {
             let ink = self.tint(view, "textColor").unwrap_or(ink);
             let tint = self.tint(view, "iconTint").unwrap_or(ink);
-            let size = number(view, "iconSize").map(dp).filter(|size| *size > 0.0).unwrap_or(18.0);
+            let size = number(view, "iconSize")
+                .map(dp)
+                .filter(|size| *size > 0.0)
+                .unwrap_or(18.0);
             inside.push(self.icon(&icon, size, Some(tint)));
         }
         let text = view.part("text").unwrap_or(Val::Null);
@@ -922,7 +1161,11 @@ impl Run {
             }
             css.push_str("text-align:center;");
             let most = number(view, "maxLines").map(|n| n as i64);
-            let most = if flag(view, "isSingleLine") == Some(true) { Some(1) } else { most };
+            let most = if flag(view, "isSingleLine") == Some(true) {
+                Some(1)
+            } else {
+                most
+            };
             inside.push(words(html, css, most, true));
         }
         let along = Self::words_place(view).1;
@@ -941,14 +1184,20 @@ impl Run {
         let back = self.color("primaryContainer");
         let back = self.tint(view, "backgroundTintList").unwrap_or(back);
         let ink = self.color("onPrimaryContainer");
-        let ink = self.tint(view, "imageTintList").or(self.tint(view, "iconTint")).unwrap_or(ink);
+        let ink = self
+            .tint(view, "imageTintList")
+            .or(self.tint(view, "iconTint"))
+            .unwrap_or(ink);
         let shape = round(16.0);
         mods.push(Mod::AtLeast(Some(56.0), Some(56.0)));
         mods.push(Mod::Shadow(6.0, shape.clone(), None));
         mods.push(flat(back, &shape));
         self.touch_mods(on, view, &mut mods);
         let mut inside = Vec::new();
-        let from = view.part("drawable").or(view.part("icon")).filter(|from| !from.is_nothing());
+        let from = view
+            .part("drawable")
+            .or(view.part("icon"))
+            .filter(|from| !from.is_nothing());
         if let Some(from) = from {
             inside.push(self.icon(&from, 24.0, Some(ink)));
         }
@@ -985,7 +1234,11 @@ impl Run {
         }
         mods.push(click(touch("click", vec![("view", on.clone())])));
         mods.push(Mod::Padding([16.0, 0.0, 16.0, 0.0]));
-        let ink = self.color(if is_on { "onSecondaryContainer" } else { "onSurfaceVariant" });
+        let ink = self.color(if is_on {
+            "onSecondaryContainer"
+        } else {
+            "onSurfaceVariant"
+        });
         let mut inside = Vec::new();
         if let Some(icon) = view.part("chipIcon").filter(|icon| !icon.is_nothing()) {
             inside.push(self.icon(&icon, 18.0, None));
@@ -1001,7 +1254,11 @@ impl Run {
         let is_new = self.is_new_material();
         let shape = round(number(view, "radius").map_or(if is_new { 12.0 } else { 4.0 }, dp));
         let is_outlined = text_of(view, "variant") == "outlined";
-        let name = if is_new && !is_outlined { "surfaceContainerHighest" } else { "surface" };
+        let name = if is_new && !is_outlined {
+            "surfaceContainerHighest"
+        } else {
+            "surface"
+        };
         let back = self.color(name);
         let own = self.tint(view, "cardBackgroundColor");
         let own = own.or_else(|| {
@@ -1044,10 +1301,17 @@ impl Run {
             _ => {
                 all.push(("checked", Val::Bool(is_on)));
                 all.push(("onCheckedChange", what.clone()));
-                if kind == "Switch" { "Switch" } else { "Checkbox" }
+                if kind == "Switch" {
+                    "Switch"
+                } else {
+                    "Checkbox"
+                }
             }
         };
-        let states = States { checked: is_on, ..States::default() };
+        let states = States {
+            checked: is_on,
+            ..States::default()
+        };
         let kinds = [
             ("trackTintList", "checkedTrackColor", "uncheckedTrackColor"),
             ("thumbTintList", "checkedThumbColor", "uncheckedThumbColor"),
@@ -1056,16 +1320,25 @@ impl Run {
         ];
         let mut colors = Vec::new();
         for (from, checked, open) in kinds {
-            let color = view.part(from).and_then(|from| color_for(self, &from, states));
+            let color = view
+                .part(from)
+                .and_then(|from| color_for(self, &from, states));
             if let Some(color) = color {
                 colors.push((if is_on { checked } else { open }, Val::Color(color)));
             }
         }
         all.push(("colors", Val::thing("Colors", colors)));
         let mut parts = self.material_part(name, all);
-        let has_words = view.part("text").is_some_and(|text| !text.shown().is_empty());
+        let has_words = view
+            .part("text")
+            .is_some_and(|text| !text.shown().is_empty());
         if has_words {
-            let mut label = self.text_ui(view, vec![Mod::Weight(1.0, kind == "Switch"), click(what)], 14.0, None);
+            let mut label = self.text_ui(
+                view,
+                vec![Mod::Weight(1.0, kind == "Switch"), click(what)],
+                14.0,
+                None,
+            );
             label.kind = match label.kind {
                 Kind::Stack(..) => Kind::Stack("center", "start"),
                 other => other,
@@ -1081,46 +1354,92 @@ impl Run {
 
     fn spinner_ui(&mut self, on: &Val, view: &Val, mut mods: Vec<Mod>) -> Result<Ui, Leave> {
         let adapter = view.part("adapter").unwrap_or(Val::Null);
-        let items = adapter.part("items").and_then(|all| all.items()).unwrap_or_default();
+        let items = adapter
+            .part("items")
+            .and_then(|all| all.items())
+            .unwrap_or_default();
         let at = number(view, "selection").unwrap_or(0.0).max(0.0) as usize;
-        let now = items.get(at).map(|item| self.words_of(item)).unwrap_or_default();
+        let now = items
+            .get(at)
+            .map(|item| self.words_of(item))
+            .unwrap_or_default();
         mods.push(click(touch("spinner", vec![("list", on.clone())])));
         mods.push(Mod::Padding([8.0, 8.0, 8.0, 8.0]));
         let color = self.color("onSurface").css();
-        let label = words(escape(&now), format!("font-size:16px;color:{color};"), Some(1), true);
-        let sign = words("▾".to_owned(), format!("font-size:16px;color:{color};"), Some(1), false);
-        Ok(Ui::row(mods, 8.0, vec![Ui::stack(vec![Mod::Weight(1.0, true)], vec![label]), sign]))
+        let label = words(
+            escape(&now),
+            format!("font-size:16px;color:{color};"),
+            Some(1),
+            true,
+        );
+        let sign = words(
+            "▾".to_owned(),
+            format!("font-size:16px;color:{color};"),
+            Some(1),
+            false,
+        );
+        Ok(Ui::row(
+            mods,
+            8.0,
+            vec![Ui::stack(vec![Mod::Weight(1.0, true)], vec![label]), sign],
+        ))
     }
 
     fn list_ui(&mut self, on: &Val, view: &Val, mut mods: Vec<Mod>) -> Result<Ui, Leave> {
         let manager = view.part("layoutManager").unwrap_or(Val::Null);
-        let columns = number(&manager, "spanCount").or(number(view, "spanCount")).unwrap_or(1.0).max(1.0);
-        let is_across = number(&manager, "orientation") == Some(0.0) || number(view, "orientation") == Some(0.0);
+        let columns = number(&manager, "spanCount")
+            .or(number(view, "spanCount"))
+            .unwrap_or(1.0)
+            .max(1.0);
+        let is_across = number(&manager, "orientation") == Some(0.0)
+            || number(view, "orientation") == Some(0.0);
         let is_pages = flag(view, "pages") == Some(true);
         let rows = self.rows(on)?;
         let mut inside = Vec::new();
         for row in rows {
-            let around = if is_pages { In::Stack } else if is_across { In::Across } else { In::Down };
+            let around = if is_pages {
+                In::Stack
+            } else if is_across {
+                In::Across
+            } else {
+                In::Down
+            };
             inside.extend(self.view_ui(&row, around, false)?);
         }
         if is_pages {
             return Ok(Ui::stack(mods, inside));
         }
         // Before the padding, so that the rows go under it.
-        let at = mods.iter().rposition(|one| matches!(one, Mod::Padding(_))).unwrap_or(mods.len());
+        let at = mods
+            .iter()
+            .rposition(|one| matches!(one, Mod::Padding(_)))
+            .unwrap_or(mods.len());
         mods.insert(at, Mod::Scroll(!is_across));
         if columns > 1.0 && !is_across {
-            return Ok(Ui::new(Kind::Grid(format!("repeat({columns},1fr)"), 0.0, 0.0), mods, inside));
+            return Ok(Ui::new(
+                Kind::Grid(format!("repeat({columns},1fr)"), 0.0, 0.0),
+                mods,
+                inside,
+            ));
         }
         let gap = number(view, "dividerHeight").map_or(0.0, dp);
-        Ok(if is_across { Ui::row(mods, gap, inside) } else { Ui::column(mods, gap, inside) })
+        Ok(if is_across {
+            Ui::row(mods, gap, inside)
+        } else {
+            Ui::column(mods, gap, inside)
+        })
     }
 
     // ---- bars ----
 
     fn items(menu: &Val) -> Vec<Val> {
-        let all = menu.part("items").and_then(|all| all.items()).unwrap_or_default();
-        all.into_iter().filter(|one| flag(one, "isVisible") != Some(false)).collect()
+        let all = menu
+            .part("items")
+            .and_then(|all| all.items())
+            .unwrap_or_default();
+        all.into_iter()
+            .filter(|one| flag(one, "isVisible") != Some(false))
+            .collect()
     }
 
     fn toolbar_ui(&mut self, on: &Val, view: &Val, mut mods: Vec<Mod>) -> Result<Ui, Leave> {
@@ -1136,19 +1455,31 @@ impl Run {
             mods.extend(what.map(click));
             Ui::centered(mods, vec![icon])
         };
-        if let Some(icon) = view.part("navigationIcon").filter(|icon| !icon.is_nothing()) {
-            let what = view.part("onNavigationClick").map(|_| touch("back", vec![("view", on.clone())]));
+        if let Some(icon) = view
+            .part("navigationIcon")
+            .filter(|icon| !icon.is_nothing())
+        {
+            let what = view
+                .part("onNavigationClick")
+                .map(|_| touch("back", vec![("view", on.clone())]));
             parts.push(round_icon(self, &icon, what));
         }
         let mut names = Vec::new();
         for (part, size) in [("title", 22.0), ("subtitle", 14.0)] {
-            let text = view.part(part).map(|text| self.words_of(&text)).unwrap_or_default();
+            let text = view
+                .part(part)
+                .map(|text| self.words_of(&text))
+                .unwrap_or_default();
             if !text.is_empty() {
                 let css = format!("font-size:{size}px;color:{};", ink.css());
                 names.push(words(escape(&text), css, Some(1), true));
             }
         }
-        let mut middle = Ui::column(vec![Mod::Weight(1.0, true), Mod::Padding([12.0, 0.0, 0.0, 0.0])], 0.0, names);
+        let mut middle = Ui::column(
+            vec![Mod::Weight(1.0, true), Mod::Padding([12.0, 0.0, 0.0, 0.0])],
+            0.0,
+            names,
+        );
         middle.children.extend(self.all(view, In::Down)?);
         parts.push(middle);
         let menu = view.part("menu").unwrap_or(Val::Null);
@@ -1164,7 +1495,9 @@ impl Run {
     /// The bar at the bottom with the pages of the app.
     fn bar_ui(&mut self, on: &Val, view: &Val, mut mods: Vec<Mod>) -> Ui {
         let back = self.color("surfaceContainer");
-        let own = view.part("background").and_then(|back| color_for(self, &back, States::default()));
+        let own = view
+            .part("background")
+            .and_then(|back| color_for(self, &back, States::default()));
         mods.push(flat(own.unwrap_or(back), &RECT));
         mods.push(Mod::AtLeast(None, Some(80.0)));
         let menu = view.part("menu").unwrap_or(Val::Null);
@@ -1181,19 +1514,43 @@ impl Run {
                 selected: is_on,
                 off: false,
             };
-            let ink = self.color(if is_on { "onSecondaryContainer" } else { "onSurfaceVariant" });
-            let own = view.part("itemIconTint").and_then(|tint| color_for(self, &tint, states));
+            let ink = self.color(if is_on {
+                "onSecondaryContainer"
+            } else {
+                "onSurfaceVariant"
+            });
+            let own = view
+                .part("itemIconTint")
+                .and_then(|tint| color_for(self, &tint, states));
             let ink = own.unwrap_or(ink);
-            let mut pill = vec![Mod::Width(64.0, false), Mod::Height(32.0, false), Mod::Moves];
+            let mut pill = vec![
+                Mod::Width(64.0, false),
+                Mod::Height(32.0, false),
+                Mod::Moves,
+            ];
             if is_on {
                 let color = self.color("secondaryContainer");
                 pill.push(flat(color, &CIRCLE));
             }
-            let icon = item.part("icon").map(|icon| self.icon(&icon, 24.0, Some(ink)));
-            let title = item.part("title").map(|title| self.words_of(&title)).unwrap_or_default();
-            let text = self.color(if is_on { "onSurface" } else { "onSurfaceVariant" });
-            let own = view.part("itemTextColor").and_then(|tint| color_for(self, &tint, states));
-            let css = format!("font-size:12px;font-weight:500;color:{};", own.unwrap_or(text).css());
+            let icon = item
+                .part("icon")
+                .map(|icon| self.icon(&icon, 24.0, Some(ink)));
+            let title = item
+                .part("title")
+                .map(|title| self.words_of(&title))
+                .unwrap_or_default();
+            let text = self.color(if is_on {
+                "onSurface"
+            } else {
+                "onSurfaceVariant"
+            });
+            let own = view
+                .part("itemTextColor")
+                .and_then(|tint| color_for(self, &tint, states));
+            let css = format!(
+                "font-size:12px;font-weight:500;color:{};",
+                own.unwrap_or(text).css()
+            );
             let what = touch("bar", vec![("list", on.clone()), ("item", item.clone())]);
             let line = Line {
                 along: "center",
@@ -1221,7 +1578,14 @@ impl Run {
         for (at, tab) in children(view).iter().enumerate() {
             let is_on = at as i64 == now;
             let ink = self.color(if is_on { "primary" } else { "onSurfaceVariant" });
-            let own = self.tint(view, if is_on { "tabSelectedTextColor" } else { "tabTextColor" });
+            let own = self.tint(
+                view,
+                if is_on {
+                    "tabSelectedTextColor"
+                } else {
+                    "tabTextColor"
+                },
+            );
             let ink = own.unwrap_or(ink);
             let mut inside = Vec::new();
             if let Some(icon) = tab.part("icon").filter(|icon| !icon.is_nothing()) {
@@ -1236,7 +1600,11 @@ impl Run {
             let mut around = vec![Mod::Weight(1.0, true), Mod::Height(48.0, false)];
             let what = touch("tab", vec![("list", on.clone()), ("item", tab.clone())]);
             around.push(click(what));
-            let mut both = vec![Ui::column(vec![Mod::Align(Some("center"), Some("center"))], 2.0, inside)];
+            let mut both = vec![Ui::column(
+                vec![Mod::Align(Some("center"), Some("center"))],
+                2.0,
+                inside,
+            )];
             if is_on {
                 let line = self.color("primary");
                 let line = self.tint(view, "tabIndicatorColor").unwrap_or(line);
@@ -1256,29 +1624,53 @@ impl Run {
     // ---- dialogs ----
 
     /// A dialog: how it stands on the screen, and what is in it.
-    pub(crate) fn dialog_page(&mut self, on: &Val) -> Result<Option<(&'static str, Vec<Ui>)>, Leave> {
+    pub(crate) fn dialog_page(
+        &mut self,
+        on: &Val,
+    ) -> Result<Option<(&'static str, Vec<Ui>)>, Leave> {
         let Some(dialog) = dialog_of(on) else {
             return Ok(None);
         };
         self.know_theme();
         let is_sheet = text_of(&dialog, "look") == "sheet";
-        let content = dialog.part("content").filter(|content| view_of(content).is_some());
-        let back = self.color(if is_sheet { "surfaceContainerLow" } else { "surfaceContainerHigh" });
+        let content = dialog
+            .part("content")
+            .filter(|content| view_of(content).is_some());
+        let back = self.color(if is_sheet {
+            "surfaceContainerLow"
+        } else {
+            "surfaceContainerHigh"
+        });
         let own = dialog.part("background").filter(|own| !own.is_nothing());
         let own = own.map(|own| self.look_behind(&own, States::default(), 0));
-        let title = dialog.part("title").map(|title| self.html(&title)).unwrap_or_default();
-        let message = dialog.part("message").map(|text| self.html(&text)).unwrap_or_default();
-        let (on_surface, grey) = (self.color("onSurface").css(), self.color("onSurfaceVariant").css());
+        let title = dialog
+            .part("title")
+            .map(|title| self.html(&title))
+            .unwrap_or_default();
+        let message = dialog
+            .part("message")
+            .map(|text| self.html(&text))
+            .unwrap_or_default();
+        let (on_surface, grey) = (
+            self.color("onSurface").css(),
+            self.color("onSurfaceVariant").css(),
+        );
         let mut parts = Vec::new();
         let sides = |top: f64, bottom: f64| Mod::Padding([24.0, top, 24.0, bottom]);
         if !title.is_empty() {
             let css = format!("font-size:24px;line-height:32px;color:{on_surface};");
-            parts.push(Ui::stack(vec![sides(24.0, 0.0)], vec![words(title.clone(), css, None, false)]));
+            parts.push(Ui::stack(
+                vec![sides(24.0, 0.0)],
+                vec![words(title.clone(), css, None, false)],
+            ));
         }
         if !message.is_empty() {
             let css = format!("font-size:14px;line-height:20px;color:{grey};");
             let top = if title.is_empty() { 24.0 } else { 16.0 };
-            parts.push(Ui::stack(vec![sides(top, 0.0)], vec![words(message, css, None, false)]));
+            parts.push(Ui::stack(
+                vec![sides(top, 0.0)],
+                vec![words(message, css, None, false)],
+            ));
         }
         // A view that is the whole dialog brings its own look.
         let is_bare = parts.is_empty() && content.is_some() && buttons(&dialog).is_empty();
@@ -1288,7 +1680,11 @@ impl Run {
         self.dialog_items(on, &dialog, &mut parts)?;
         let mut row = vec![Ui::space(vec![Mod::Weight(1.0, true)])];
         for (text, work, which) in buttons(&dialog) {
-            let what = vec![("dialog", on.clone()), ("work", work), ("number", Val::Int(which))];
+            let what = vec![
+                ("dialog", on.clone()),
+                ("work", work),
+                ("number", Val::Int(which)),
+            ];
             // The app has asked for this button, and may have painted it.
             if let Some(own) = dialog.part(&format!("button {which}")) {
                 if own.part("text").is_none() {
@@ -1323,11 +1719,19 @@ impl Run {
         }
         if row.len() > 1 {
             row.sort_by_key(|_| 0);
-            parts.push(Ui::row(vec![Mod::FillWidth(1.0), sides(24.0, 24.0)], 8.0, row));
+            parts.push(Ui::row(
+                vec![Mod::FillWidth(1.0), sides(24.0, 24.0)],
+                8.0,
+                row,
+            ));
         }
         let shape = if is_sheet {
-            Shape::Round([super::super::modifier::Corner::Dp(28.0), super::super::modifier::Corner::Dp(28.0),
-                super::super::modifier::Corner::Dp(0.0), super::super::modifier::Corner::Dp(0.0)])
+            Shape::Round([
+                super::super::modifier::Corner::Dp(28.0),
+                super::super::modifier::Corner::Dp(28.0),
+                super::super::modifier::Corner::Dp(0.0),
+                super::super::modifier::Corner::Dp(0.0),
+            ])
         } else {
             round(28.0)
         };
@@ -1336,7 +1740,10 @@ impl Run {
             mods.push(Mod::AtMost(Some(560.0), None));
         }
         mods.push(Mod::Clip(shape.clone()));
-        let is_painted = content.as_ref().and_then(view_of).is_some_and(|view| view.part("background").is_some());
+        let is_painted = content
+            .as_ref()
+            .and_then(view_of)
+            .is_some_and(|view| view.part("background").is_some());
         match own {
             Some(look) => {
                 if let Some(shape) = look.shape {
@@ -1357,7 +1764,10 @@ impl Run {
         let choice = text_of(dialog, "choice");
         let color = self.color("onSurface").css();
         let css = format!("font-size:16px;color:{color};");
-        let items = dialog.part("items").and_then(|all| all.items()).unwrap_or_default();
+        let items = dialog
+            .part("items")
+            .and_then(|all| all.items())
+            .unwrap_or_default();
         for (at, item) in items.iter().enumerate() {
             let what = vec![("dialog", on.clone()), ("number", Val::Int(at as i64))];
             let what = touch("item", what);
@@ -1394,7 +1804,11 @@ impl Run {
                 click(what),
                 Mod::Padding([24.0, 0.0, 24.0, 0.0]),
             ];
-            parts.push(Ui::row(mods, 8.0, vec![words(html, css.clone(), Some(1), true)]));
+            parts.push(Ui::row(
+                mods,
+                8.0,
+                vec![words(html, css.clone(), Some(1), true)],
+            ));
         }
         Ok(())
     }
@@ -1459,10 +1873,18 @@ impl Run {
                 let number = |value: Val| value.float().unwrap_or(0.0);
                 let (from, to) = (number(part("from")), number(part("to")));
                 let now = from + (to - from) * told.first().float().unwrap_or(0.0);
-                let is_whole = view.part("onSeekBarChange").is_some() || text_of(&view, "is a view") == "SeekBar";
-                let now = if is_whole { Val::Int(now.round() as i64) } else { Val::Float(now) };
+                let is_whole = view.part("onSeekBarChange").is_some()
+                    || text_of(&view, "is a view") == "SeekBar";
+                let now = if is_whole {
+                    Val::Int(now.round() as i64)
+                } else {
+                    Val::Float(now)
+                };
                 super::set(&view, "progress", now.clone());
-                for (name, function) in [("onSeekBarChange", "onProgressChanged"), ("onChange", "onValueChange")] {
+                for (name, function) in [
+                    ("onSeekBarChange", "onProgressChanged"),
+                    ("onChange", "onValueChange"),
+                ] {
                     if let Some(who) = view.part(name) {
                         let args = Args::of(vec![on.clone(), now.clone(), Val::Bool(true)]);
                         self.tell(&who, function, args)?;
@@ -1474,7 +1896,15 @@ impl Run {
             }
             "done" => {
                 if let Some(who) = view.part("onEditorAction") {
-                    self.tell(&who, "onEditorAction", Args::of(vec![on, Val::Lib("EditorInfo.IME_ACTION_DONE".into()), Val::Null]))?;
+                    self.tell(
+                        &who,
+                        "onEditorAction",
+                        Args::of(vec![
+                            on,
+                            Val::Lib("EditorInfo.IME_ACTION_DONE".into()),
+                            Val::Null,
+                        ]),
+                    )?;
                 }
             }
             "back" => {
@@ -1491,10 +1921,17 @@ impl Run {
 
 /// The buttons of a dialog: their words, what they do, and which ones they are.
 fn buttons(dialog: &Val) -> Vec<(Val, Val, i64)> {
-    let all = dialog.part("buttons").and_then(|all| all.items()).unwrap_or_default();
+    let all = dialog
+        .part("buttons")
+        .and_then(|all| all.items())
+        .unwrap_or_default();
     let one = |one: &Val| {
         let one = one.items()?;
-        Some((one.first()?.clone(), one.get(1)?.clone(), one.get(2)?.int()?))
+        Some((
+            one.first()?.clone(),
+            one.get(1)?.clone(),
+            one.get(2)?.int()?,
+        ))
     };
     let mut all: Vec<_> = all.iter().filter_map(one).collect();
     // The one that says yes comes last.

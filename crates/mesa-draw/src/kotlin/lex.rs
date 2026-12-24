@@ -115,7 +115,11 @@ impl Reader<'_> {
                 self.skip(4);
                 // A letter such as an emoji is written as two halves.
                 let half = |code: u32, from: u32| (from..from + 0x400).contains(&code);
-                let next = if self.rest().starts_with("\\u") { self.code_of_letter(2) } else { None };
+                let next = if self.rest().starts_with("\\u") {
+                    self.code_of_letter(2)
+                } else {
+                    None
+                };
                 match next.filter(|next| half(code, 0xd800) && half(*next, 0xdc00)) {
                     Some(next) => {
                         self.skip(6);

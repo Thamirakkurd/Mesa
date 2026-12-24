@@ -14,8 +14,12 @@ use tokio::sync::oneshot;
 /// How often to look whether a file has changed.
 const LOOK: Duration = Duration::from_millis(400);
 
+/// A page that is on its way out is still there for so long.
+const SOON_MS: u64 = 500;
+
 enum Ask {
     Touch { numbers: Vec<usize>, value: String },
+    Back,
     See(Vec<String>),
     Code(oneshot::Sender<Vec<Piece>>),
 }
@@ -54,6 +58,11 @@ impl Drawing {
     pub fn touch(&self, numbers: Vec<u32>, value: String) {
         let numbers = numbers.into_iter().map(|number| number as usize).collect();
         let _ = self.ask.send(Ask::Touch { numbers, value });
+    }
+
+    /// Go back in the app. It says [`DraftView::Closed`] where there is no way back.
+    pub fn back(&self) {
+        let _ = self.ask.send(Ask::Back);
     }
 
     /// Remember which lines of the code draw what can be seen now.
@@ -109,6 +118,17 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
                 app.set_time(began.elapsed().as_millis() as u64);
                 app.act(&numbers, &value);
                 stale = true;
+            }
+            Ok(Ask::Back) => {
+                app.set_time(began.elapsed().as_millis() as u64);
+                // An app that has nothing left to go back to does nothing, or ends itself.
+                let did = app.go_back();
+                let moves = app.next_due().is_some_and(|due| due < now + SOON_MS);
+                if did && (moves || app.page() != shown) {
+                    stale = true;
+                } else {
+                    tell(DraftView::Closed);
+                }
             }
             Ok(Ask::See(places)) => seen = places,
             Ok(Ask::Code(reply)) => {

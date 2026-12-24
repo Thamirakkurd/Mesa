@@ -10,7 +10,13 @@ use super::{set, set_field, view_of};
 
 /// `look`: how it stands on the screen, `dialog` or `sheet`.
 pub fn new_dialog(look: &str) -> Val {
-    Val::thing("AlertDialog", vec![("look", Val::text(look)), ("buttons", Val::list(Vec::new()))])
+    Val::thing(
+        "AlertDialog",
+        vec![
+            ("look", Val::text(look)),
+            ("buttons", Val::list(Vec::new())),
+        ],
+    )
 }
 
 /// The dialog behind a value: it itself, or that of a class of the app.
@@ -28,7 +34,10 @@ pub fn new_menu() -> Val {
 
 /// One item of a menu, or one tab.
 pub fn new_item() -> Val {
-    Val::thing("MenuItem", vec![("title", Val::Null), ("isVisible", Val::Bool(true))])
+    Val::thing(
+        "MenuItem",
+        vec![("title", Val::Null), ("isVisible", Val::Bool(true))],
+    )
 }
 
 /// `BottomSheetBehavior` of a view, one for each.
@@ -66,10 +75,11 @@ pub fn behavior(view: &Val) -> Val {
 
 impl Run {
     /// `AlertDialog.Builder(context)`, `BottomSheetDialog(context)`, `PopupMenu(context, view)`
-    pub(super) fn dialog_call(&mut self, name: &str, args: &Args) -> Option<Val> {
-        let _ = args;
+    pub(super) fn dialog_call(name: &str, args: &Args) -> Option<Val> {
         Some(match name {
-            "Builder" | "MaterialAlertDialogBuilder" | "AlertDialog" | "Dialog" => new_dialog("dialog"),
+            "Builder" | "MaterialAlertDialogBuilder" | "AlertDialog" | "Dialog" => {
+                new_dialog("dialog")
+            }
             "BottomSheetDialog" => new_dialog("sheet"),
             "PopupMenu" => {
                 let dialog = new_dialog("sheet");
@@ -98,7 +108,11 @@ impl Run {
         let first = args.first();
         let put = |name: &str, value: Val| set_field(&dialog, name, value);
         let button = |which: i64, args: &Args| {
-            let work = if args.len() > 1 { args.at(1) } else { Val::Null };
+            let work = if args.len() > 1 {
+                args.at(1)
+            } else {
+                Val::Null
+            };
             let one = Val::list(vec![args.first(), work, Val::Int(which)]);
             if let Some(Val::List(all)) = dialog.part("buttons") {
                 let mut all = all.borrow_mut();
@@ -140,7 +154,13 @@ impl Run {
                 let items = match &first {
                     Val::Lib(path) if path.contains("array.") => {
                         let name = path.rsplit('.').next().unwrap_or("");
-                        Val::list(self.resources.array(name).into_iter().map(Val::text).collect())
+                        Val::list(
+                            self.resources
+                                .array(name)
+                                .into_iter()
+                                .map(Val::text)
+                                .collect(),
+                        )
                     }
                     _ => first,
                 };
@@ -153,7 +173,9 @@ impl Run {
                 on.clone()
             }
             "setOnDismissListener" | "setOnCancelListener" | "setOnShowListener" => {
-                let to = name.trim_start_matches("setOn").trim_end_matches("Listener");
+                let to = name
+                    .trim_start_matches("setOn")
+                    .trim_end_matches("Listener");
                 put(&format!("on{to}"), first);
                 on.clone()
             }
@@ -184,10 +206,20 @@ impl Run {
                 put("onItem", first);
                 Val::Unit
             }
-            "setBackgroundInsetStart" | "setBackground" | "setWindowAnimations" | "setOnKeyListener"
-            | "requestWindowFeature" | "setCanceledOnTouchOutside" | "setElevation" | "setFocusable"
-            | "setOutsideTouchable" | "setAnimationStyle" | "setAdapter" | "setCustomTitle"
-            | "setBackgroundDrawable" | "setCheckable" => on.clone(),
+            "setBackgroundInsetStart"
+            | "setBackground"
+            | "setWindowAnimations"
+            | "setOnKeyListener"
+            | "requestWindowFeature"
+            | "setCanceledOnTouchOutside"
+            | "setElevation"
+            | "setFocusable"
+            | "setOutsideTouchable"
+            | "setAnimationStyle"
+            | "setAdapter"
+            | "setCustomTitle"
+            | "setBackgroundDrawable"
+            | "setCheckable" => on.clone(),
             _ => return Ok(None),
         }))
     }
@@ -231,9 +263,16 @@ impl Run {
         if !self.is_open(on) {
             // What a dialog of the app does when it is made.
             if let Val::Object(object) = on {
-                if self.function_of(object, "onCreate", 1).is_some() && dialog.part("made").is_none() {
+                if self.function_of(object, "onCreate", 1).is_some()
+                    && dialog.part("made").is_none()
+                {
                     set_field(dialog, "made", Val::Bool(true));
-                    self.method(on, "onCreate", Args::of(vec![Val::Null]), &Scope::new(0, None))?;
+                    self.method(
+                        on,
+                        "onCreate",
+                        Args::of(vec![Val::Null]),
+                        &Scope::new(0, None),
+                    )?;
                 }
             }
             self.views.open.push(on.clone());
@@ -376,7 +415,10 @@ impl Run {
             if let Some((_, icon)) = one.get("icon").and_then(|icon| icon.split_once('/')) {
                 set_field(&item, "icon", Val::Lib(format!("R.drawable.{icon}").into()));
             }
-            if one.get("showAsAction").is_some_and(|how| how.contains("always") || how.contains("ifRoom")) {
+            if one
+                .get("showAsAction")
+                .is_some_and(|how| how.contains("always") || how.contains("ifRoom"))
+            {
                 set_field(&item, "isAction", Val::Bool(true));
             }
             if one.get("visible") == Some("false") {
@@ -395,7 +437,11 @@ impl Run {
         let Val::Thing(thing) = on else {
             return None;
         };
-        let items = || on.part("items").and_then(|all| all.items()).unwrap_or_default();
+        let items = || {
+            on.part("items")
+                .and_then(|all| all.items())
+                .unwrap_or_default()
+        };
         Some(match (&*thing.kind, name) {
             ("Menu", "add") => {
                 let item = new_item();
@@ -429,7 +475,11 @@ impl Run {
             ("Menu", "setGroupCheckable" | "setGroupVisible") => Val::Unit,
             ("MenuItem", "select") => {
                 if let Some(around) = on.part("of") {
-                    set(&around, "selection", on.part("position").unwrap_or(Val::Int(0)));
+                    set(
+                        &around,
+                        "selection",
+                        on.part("position").unwrap_or(Val::Int(0)),
+                    );
                 }
                 Val::Unit
             }
@@ -499,8 +549,16 @@ impl Run {
             return Ok(());
         }
         let view = on.part("of").unwrap_or(Val::Null);
-        for who in on.part("tells").and_then(|all| all.items()).unwrap_or_default() {
-            self.tell(&who, "onStateChanged", Args::of(vec![view.clone(), state.clone()]))?;
+        for who in on
+            .part("tells")
+            .and_then(|all| all.items())
+            .unwrap_or_default()
+        {
+            self.tell(
+                &who,
+                "onStateChanged",
+                Args::of(vec![view.clone(), state.clone()]),
+            )?;
         }
         Ok(())
     }

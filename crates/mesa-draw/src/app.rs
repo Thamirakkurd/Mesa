@@ -257,6 +257,14 @@ impl App {
         }
     }
 
+    /// The phone's button to go back. `false`: the app has nothing to go back to.
+    pub fn go_back(&mut self) -> bool {
+        match &mut self.engine {
+            Engine::Dioxus(_) => false,
+            Engine::Android(phone) => phone.go_back(),
+        }
+    }
+
     /// The page needs styles now that it had no use for before.
     pub fn is_restyled(&self) -> bool {
         matches!(&self.engine, Engine::Android(phone) if phone.is_restyled())
@@ -349,10 +357,7 @@ impl App {
             Engine::Dioxus(run) => &run.missing,
             Engine::Android(phone) => &phone.run.missing,
         };
-        let mut all: Vec<_> = missing
-            .iter()
-            .map(|(what, n)| (what.clone(), *n))
-            .collect();
+        let mut all: Vec<_> = missing.iter().map(|(what, n)| (what.clone(), *n)).collect();
         all.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         all
     }

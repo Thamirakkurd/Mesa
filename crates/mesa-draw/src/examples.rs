@@ -76,8 +76,11 @@ pub fn text(name: &str, nth: i64) -> String {
         return format!("name{number}@example.com");
     }
     // Each picture has an address of its own, so that they do not all look the same.
-    let shows = ["poster", "cover", "photo", "avatar", "backdrop", "artwork", "banner"];
-    if has(&shows) || (has(&["image", "thumb", "icon", "logo", "picture"]) && has(&["url", "uri"])) {
+    let shows = [
+        "poster", "cover", "photo", "avatar", "backdrop", "artwork", "banner",
+    ];
+    if has(&shows) || (has(&["image", "thumb", "icon", "logo", "picture"]) && has(&["url", "uri"]))
+    {
         return format!("https://example.com/{name}/{number}");
     }
     if has(&["url", "link", "remote"]) {

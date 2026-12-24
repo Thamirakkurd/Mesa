@@ -1,11 +1,12 @@
-//! What the user has touched so far. An app made with views starts again when its code has
-//! changed: it is touched again in the same way, and so it stands on the page where it was.
+//! What the user has touched so far. When the code has changed the app starts again: it is
+//! touched again in the same way, and so it stands on the page where it was.
 
-use super::views::view_of;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::Phone;
 
 /// More than so many touches are not done again.
-const MOST: usize = 300;
+const MOST: usize = 200;
 /// How long the app may move after a touch.
 const REST_MS: u64 = 1000;
 
@@ -16,34 +17,72 @@ pub struct Touched {
     done: usize,
     /// The clock of the app is ahead by so much, because it was touched again.
     ahead_ms: u64,
+    /// The page that is shown.
     page: String,
 }
 
-#[derive(Clone)]
 struct Touch {
-    number: usize,
-    mark: String,
-    /// How many things could be touched on that page.
-    count: usize,
-    is_typed: bool,
+    /// Which page it was, as a number: what looks the same is the same.
+    page: u64,
+    /// `None`: the phone's button to go back.
+    on: Option<Thing>,
     value: String,
 }
 
-/// The things of a page that can be touched: their numbers, and how they look from outside.
-fn marks(page: &str) -> Vec<(usize, String, bool)> {
+/// Something that can be touched.
+#[derive(Clone)]
+struct Thing {
+    number: usize,
+    /// How it looks from outside: the event and its first words.
+    mark: String,
+    /// How many things could be touched on that page.
+    count: usize,
+    more: More,
+}
+
+/// What another touch of the same thing means.
+#[derive(Clone, Copy, PartialEq)]
+enum More {
+    New,
+    /// Only the last one counts: a word that is typed, a page that is swiped to.
+    Instead,
+    /// A finger that goes on.
+    Further,
+}
+
+/// The things of a page that can be touched.
+fn things(page: &str) -> Vec<Thing> {
     let mut all = Vec::new();
-    for (at, _) in page.match_indices("data-on-") {
-        let rest = &page[at + 8..];
-        let Some((event, rest)) = rest.split_once("=\"") else {
+    for (at, name) in page.match_indices("data-on-") {
+        let Some((event, rest)) = page[at + name.len()..].split_once("=\"") else {
             continue;
         };
-        let Some(number) = rest.split('"').next().and_then(|number| number.parse().ok()) else {
+        let number = rest
+            .split('"')
+            .next()
+            .and_then(|number| number.parse().ok());
+        let Some(number) = number else {
             continue;
         };
         let (tag, after) = rest.split_once('>').unwrap_or((rest, ""));
-        let label = tag.split_once("aria-label=\"").and_then(|(_, label)| label.split('"').next());
-        let mark = label.map_or_else(|| words_of(after), str::to_owned);
-        all.push((number, format!("{event} {mark}"), event == "input"));
+        let label = tag
+            .split_once("aria-label=\"")
+            .and_then(|(_, label)| label.split('"').next());
+        let words = label.map_or_else(|| words_of(after), str::to_owned);
+        all.push(Thing {
+            number,
+            mark: format!("{event} {words}"),
+            count: 0,
+            more: match event {
+                "change" if tag.contains("data-pull=") => More::Further,
+                "input" | "change" => More::Instead,
+                _ => More::New,
+            },
+        });
+    }
+    let count = all.len();
+    for thing in &mut all {
+        thing.count = count;
     }
     all
 }
@@ -71,64 +110,126 @@ impl Phone {
 
     pub fn page(&mut self) -> String {
         let page = self.run.page();
-        if self.is_made_of_views() {
-            self.touched.page.clone_from(&page);
-        }
+        self.touched.page.clone_from(&page);
         page
     }
 
     pub fn act(&mut self, numbers: &[usize], value: &str) {
-        self.remember(numbers.first().copied(), value);
+        let first = numbers.first();
+        let all = things(&self.touched.page);
+        let on = all.into_iter().find(|one| Some(&one.number) == first);
+        if on.is_some() {
+            self.remember(on, value);
+        }
         self.run.act(numbers, value);
     }
 
-    /// Apps made with Compose keep what they know by themselves.
-    fn is_made_of_views(&self) -> bool {
-        self.run.ui.root.as_ref().is_some_and(|root| view_of(root).is_some())
+    pub fn go_back(&mut self) -> bool {
+        let page = self.page_number();
+        let went = self.run.go_back();
+        if went {
+            self.touched.add(Touch {
+                page,
+                on: None,
+                value: String::new(),
+            });
+        }
+        went
     }
 
-    fn remember(&mut self, number: Option<usize>, value: &str) {
-        let marks = marks(&self.touched.page);
-        let found = marks.iter().find(|(one, ..)| Some(*one) == number);
-        let Some((number, mark, is_typed)) = found.cloned() else {
-            return;
-        };
-        let touched = &mut self.touched;
-        touched.all.truncate(touched.done);
-        // Of a word that is typed only the last letter counts.
-        let goes_on = |last: &&mut Touch| last.is_typed && is_typed && last.mark == mark;
-        if let Some(last) = touched.all.last_mut().filter(goes_on) {
-            value.clone_into(&mut last.value);
-            return;
+    /// The page that is shown, and what the app wrote down, as one number.
+    fn page_number(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.touched.page.hash(&mut hasher);
+        let mut kept: Vec<_> = self.run.kept.iter().collect();
+        kept.sort_by_key(|(name, _)| *name);
+        for (name, all) in kept {
+            (name, all.shown()).hash(&mut hasher);
         }
-        let count = marks.len();
-        let value = value.to_owned();
-        touched.all.push(Touch { number, mark, count, is_typed, value });
-        touched.done = touched.all.len();
+        hasher.finish()
+    }
+
+    fn remember(&mut self, on: Option<Thing>, value: &str) {
+        let done = self.touched.done;
+        self.touched.all.truncate(done);
+        let last = self.touched.all.last_mut();
+        if let (Some(last), Some(on)) = (last, &on) {
+            if last
+                .on
+                .as_ref()
+                .is_some_and(|before| before.mark == on.mark)
+            {
+                match on.more {
+                    More::New => {}
+                    More::Instead => {
+                        value.clone_into(&mut last.value);
+                        return;
+                    }
+                    More::Further => {
+                        let sum = |one: &str| one.parse().unwrap_or(0.0);
+                        last.value = (sum(&last.value) + sum(value)).to_string();
+                        return;
+                    }
+                }
+            }
+        }
+        let page = self.page_number();
+        self.touched.add(Touch {
+            page,
+            on,
+            value: value.to_owned(),
+        });
     }
 
     /// After a new start: go to the page where the app was before.
     pub fn touch_again(&mut self) {
-        let all = std::mem::take(&mut self.touched.all);
+        let mut all = std::mem::take(&mut self.touched.all);
         self.touched.done = 0;
-        if self.is_made_of_views() && all.len() <= MOST {
-            for touch in &all {
-                self.page();
-                let marks = marks(&self.touched.page);
-                let same = marks.iter().filter(|(_, mark, _)| *mark == touch.mark);
-                let near = same.min_by_key(|(number, ..)| number.abs_diff(touch.number));
-                let number = match near {
-                    Some((number, ..)) => *number,
-                    // It is called something else now.
-                    None if marks.len() == touch.count => touch.number,
-                    None => break,
-                };
-                self.run.act(&[number], &touch.value);
-                self.run.clock += REST_MS;
-                self.touched.ahead_ms += REST_MS;
-                self.touched.done += 1;
+        let few = all.len() <= MOST;
+        for touch in all.iter_mut().take_while(|_| few) {
+            self.page();
+            touch.page = self.page_number();
+            match &touch.on {
+                None => {
+                    self.run.go_back();
+                }
+                Some(thing) => {
+                    let Some(number) = thing.now_on(&self.touched.page) else {
+                        break;
+                    };
+                    self.run.act(&[number], &touch.value);
+                }
             }
+            self.run.clock += REST_MS;
+            self.touched.ahead_ms += REST_MS;
+            self.touched.done += 1;
         }
         self.touched.all = all;
+    }
+}
+
+impl Touched {
+    fn add(&mut self, touch: Touch) {
+        // Those that a change of the code has made impossible end here.
+        self.all.truncate(self.done);
+        // Whoever is on a page again needs nothing of what was in between.
+        if let Some(at) = self.all.iter().position(|one| one.page == touch.page) {
+            self.all.truncate(at);
+        }
+        self.all.push(touch);
+        self.done = self.all.len();
+    }
+}
+
+impl Thing {
+    /// Its number on this page.
+    fn now_on(&self, page: &str) -> Option<usize> {
+        let all = things(page);
+        let same = all.iter().filter(|one| one.mark == self.mark);
+        match same.min_by_key(|one| one.number.abs_diff(self.number)) {
+            Some(one) => Some(one.number),
+            // It is called something else now.
+            None => (all.len() == self.count).then_some(self.number),
+        }
     }
 }

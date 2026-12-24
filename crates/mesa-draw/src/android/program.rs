@@ -37,7 +37,10 @@ impl Program {
         }
         self.aliases.extend(file.aliases);
         for function in file.functions {
-            self.in_file.entry(number).or_default().push(function.clone());
+            self.in_file
+                .entry(number)
+                .or_default()
+                .push(function.clone());
             let all = if function.on.is_some() {
                 &mut self.added
             } else {
@@ -85,7 +88,9 @@ impl Program {
     /// Whether the app has files in this package. The first word of the path can be missing.
     pub fn has_package(&self, path: &str) -> bool {
         self.packages.iter().any(|known| {
-            known.strip_suffix(path).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+            known
+                .strip_suffix(path)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
         })
     }
 

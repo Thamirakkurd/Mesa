@@ -43,7 +43,10 @@ pub fn along(value: &Val) -> (&'static str, f64) {
         return (to, gap.unwrap_or(0.0));
     }
     if value.is_thing("aligned") {
-        return (given(value, "alignment", 0).map_or("start", |to| word(&to)), 0.0);
+        return (
+            given(value, "alignment", 0).map_or("start", |to| word(&to)),
+            0.0,
+        );
     }
     (word(value), 0.0)
 }
@@ -89,7 +92,8 @@ impl Run {
             ("PathEffect", "dashPathEffect") => thing_of("dash", args),
             ("ImageVector", "vectorResource") => args.last(),
             ("ImageVector", "Builder") => {
-                let names = "name defaultWidth defaultHeight viewportWidth viewportHeight tintColor";
+                let names =
+                    "name defaultWidth defaultHeight viewportWidth viewportHeight tintColor";
                 let given = args.named(names);
                 let part = |name| (name, given.val(name));
                 Val::thing(
@@ -103,7 +107,10 @@ impl Run {
                     ],
                 )
             }
-            ("AnnotatedString", "Builder") => Val::thing("Words", vec![("html", Val::text("")), ("text", Val::text(""))]),
+            ("AnnotatedString", "Builder") => Val::thing(
+                "Words",
+                vec![("html", Val::text("")), ("text", Val::text(""))],
+            ),
             ("TabRowDefaults", _) => Val::Unit,
             ("GridItemSpan", _) => thing_of(name, args),
             ("SearchBarDefaults", "InputField") if self.ui.drawing => {
@@ -134,9 +141,16 @@ impl Run {
             "Color" => return Ok(Some(Val::Color(color_call(args)))),
             "Path" => return Ok(Some(Val::thing("Path", vec![("d", Val::text(""))]))),
             "painterResource" | "imageResource" | "vectorResource" => {
-                return Ok(Some(args.named("resource id").get("id").cloned().unwrap_or(args.last())));
+                return Ok(Some(
+                    args.named("resource id")
+                        .get("id")
+                        .cloned()
+                        .unwrap_or(args.last()),
+                ));
             }
-            "rememberVectorPainter" | "rememberAsyncImagePainter" | "rememberImagePainter"
+            "rememberVectorPainter"
+            | "rememberAsyncImagePainter"
+            | "rememberImagePainter"
             | "rememberUpdatedImage" => {
                 return Ok(Some(args.first()));
             }
@@ -161,7 +175,7 @@ impl Run {
         if let Some(value) = self.nav_call(name, args, scope)? {
             return Ok(Some(value));
         }
-        self.material(name, args, scope)
+        self.material(name, args)
     }
 
     fn foundation(
@@ -181,7 +195,10 @@ impl Run {
                 let mods = mods_of(&given);
                 let this = scope_of(if down { "ColumnScope" } else { "RowScope" });
                 let children = self.inside(&mods, &given.val("content"), this, Vec::new())?;
-                self.drawn(Ui::new(Kind::Line(line(down, &given)), mods, children), args)
+                self.drawn(
+                    Ui::new(Kind::Line(line(down, &given)), mods, children),
+                    args,
+                )
             }
             "FlowRow" | "FlowColumn" | "ContextualFlowRow" => {
                 let down = name == "FlowColumn";
@@ -195,7 +212,11 @@ impl Run {
                 let mods = mods_of(&given);
                 let this = scope_of("FlowRowScope");
                 let children = self.inside(&mods, &given.val("content"), this, Vec::new())?;
-                let other = if down { "horizontalArrangement" } else { "verticalArrangement" };
+                let other = if down {
+                    "horizontalArrangement"
+                } else {
+                    "verticalArrangement"
+                };
                 let line = Line {
                     wraps: Some(along(&given.val(other)).1),
                     ..line(down, &given)
@@ -251,7 +272,10 @@ impl Run {
             "Canvas" => {
                 let given = args.named("modifier contentDescription onDraw");
                 let mods = mods_of(&given);
-                self.drawn(Ui::new(Kind::Canvas(given.val("onDraw")), mods, Vec::new()), args)
+                self.drawn(
+                    Ui::new(Kind::Canvas(given.val("onDraw")), mods, Vec::new()),
+                    args,
+                )
             }
             "LazyColumn" | "LazyRow" => {
                 let down = name == "LazyColumn";
@@ -291,7 +315,10 @@ impl Run {
                 });
                 let children = self.inside(&[], &content_of(args, &given), Some(list), Vec::new());
                 self.ui.room.pop();
-                self.drawn(Ui::new(Kind::Grid(columns, down, across), mods, children?), args)
+                self.drawn(
+                    Ui::new(Kind::Grid(columns, down, across), mods, children?),
+                    args,
+                )
             }
             "LazyHorizontalGrid" | "LazyHorizontalStaggeredGrid" => {
                 let given = args.named(
@@ -301,16 +328,22 @@ impl Run {
                 let mods = lazy_mods(&given, false);
                 let across = along(&given.val("horizontalArrangement")).1;
                 let down = along(&given.val("verticalArrangement")).1;
-                let count = given.get("rows").and_then(|rows| super::super::library::given(rows, "count", 0));
+                let count = given
+                    .get("rows")
+                    .and_then(|rows| super::super::library::given(rows, "count", 0));
                 let count = count.and_then(|n| n.int()).unwrap_or(2).max(1);
                 let list = Val::thing("Lazy list", vec![("columns", Val::Int(count))]);
                 let children = self.inside(&mods, &given.val("content"), Some(list), Vec::new())?;
                 // From top to bottom first, as many as there are rows.
                 let rows = format!("rows {count}");
-                self.drawn(Ui::new(Kind::Grid(rows, down, across), mods, children), args)
+                self.drawn(
+                    Ui::new(Kind::Grid(rows, down, across), mods, children),
+                    args,
+                )
             }
             "HorizontalPager" | "VerticalPager" => return self.pager(name, args).map(Some),
-            "HorizontalUncontainedCarousel" | "HorizontalMultiBrowseCarousel"
+            "HorizontalUncontainedCarousel"
+            | "HorizontalMultiBrowseCarousel"
             | "HorizontalCenteredHeroCarousel" => {
                 let given = args.named(match name {
                     "HorizontalUncontainedCarousel" => {
@@ -334,7 +367,10 @@ impl Run {
                     count => count.unwrap_or(Val::Null),
                 };
                 let wide = ["itemWidth", "preferredItemWidth", "maxItemWidth"];
-                let wide = wide.iter().find_map(|part| given.float(part)).unwrap_or(280.0);
+                let wide = wide
+                    .iter()
+                    .find_map(|part| given.float(part))
+                    .unwrap_or(280.0);
                 let this = Val::thing("CarouselItemScope", Vec::new());
                 let content = given.val("content");
                 let mut children = Vec::new();
@@ -348,8 +384,13 @@ impl Run {
                 let gap = given.float("itemSpacing").unwrap_or(0.0);
                 self.drawn(Ui::row(mods, gap, children), args)
             }
-            "Image" | "AsyncImage" | "SubcomposeAsyncImage" | "GlideImage" | "CoilImage"
-            | "KamelImage" | "NetworkImage" => {
+            "Image"
+            | "AsyncImage"
+            | "SubcomposeAsyncImage"
+            | "GlideImage"
+            | "CoilImage"
+            | "KamelImage"
+            | "NetworkImage" => {
                 let given = args.named(if name == "Image" {
                     "painter contentDescription modifier alignment contentScale alpha colorFilter \
                      imageVector bitmap"
@@ -360,7 +401,9 @@ impl Run {
                 let from = ["painter", "imageVector", "bitmap", "model"];
                 let from = from.iter().find_map(|name| given.get(name)).cloned();
                 let tint = given.get("colorFilter").and_then(|filter| {
-                    super::super::library::given(filter, "color", 0).as_ref().and_then(paint_of)
+                    super::super::library::given(filter, "color", 0)
+                        .as_ref()
+                        .and_then(paint_of)
                 });
                 let mut mods = mods_of(&given);
                 if let Some(alpha) = given.float("alpha").filter(|alpha| *alpha < 1.0) {
@@ -374,14 +417,17 @@ impl Run {
                 let from = from.unwrap_or(Val::Null);
                 let from = match (&from, given.get("placeholder").or(given.get("error"))) {
                     // Pictures from the internet are not loaded, so the app's own stand in.
-                    (Val::Text(address), Some(other)) if address.starts_with("http") => other.clone(),
+                    (Val::Text(address), Some(other)) if address.starts_with("http") => {
+                        other.clone()
+                    }
                     _ => from,
                 };
                 let kind = self.picture(&from, fit, tint);
                 self.drawn(Ui::new(kind, mods, Vec::new()), args)
             }
             "Icon" => {
-                let given = args.named("imageVector contentDescription modifier tint painter bitmap");
+                let given =
+                    args.named("imageVector contentDescription modifier tint painter bitmap");
                 let from = ["imageVector", "painter", "bitmap"];
                 let from = from.iter().find_map(|name| given.get(name)).cloned();
                 let tint = match given.get("tint") {
@@ -397,7 +443,10 @@ impl Run {
                 let kind = self.picture(&from.unwrap_or(Val::Null), "contain", tint);
                 // `Color.Unspecified` leaves the colors as they are.
                 let has_size = mods.iter().any(|one| {
-                    matches!(one, Mod::Width(..) | Mod::Height(..) | Mod::FillWidth(_) | Mod::Aspect(_))
+                    matches!(
+                        one,
+                        Mod::Width(..) | Mod::Height(..) | Mod::FillWidth(_) | Mod::Aspect(_)
+                    )
                 });
                 if !has_size {
                     let (w, h) = match &kind {
@@ -409,7 +458,8 @@ impl Run {
                 self.drawn(Ui::new(kind, mods, Vec::new()), args)
             }
             "AnimatedVisibility" => {
-                let given = args.named("visible modifier enter exit label visibleState targetState content");
+                let given = args
+                    .named("visible modifier enter exit label visibleState targetState content");
                 let visible = match given.val("visible") {
                     _ if given.get("visibleState").is_some() => {
                         let state = given.val("visibleState");
@@ -418,7 +468,8 @@ impl Run {
                     Val::Closure(ask) => {
                         // `transition.AnimatedVisibility({ it })`
                         let state = args.first();
-                        self.call(&Val::Closure(ask), Args::of(vec![state]))?.is_true()
+                        self.call(&Val::Closure(ask), Args::of(vec![state]))?
+                            .is_true()
                     }
                     other => other.is_true() || given.get("visible").is_none(),
                 };
@@ -457,7 +508,12 @@ impl Run {
                 mods.insert(0, Mod::Appears);
                 let content = given.val("content");
                 let children = self.group(name, |run| {
-                    run.inside(&mods, &content, scope_of("AnimatedContentScope"), vec![target])
+                    run.inside(
+                        &mods,
+                        &content,
+                        scope_of("AnimatedContentScope"),
+                        vec![target],
+                    )
                 })?;
                 let (down, across) = places(&given.val("contentAlignment"));
                 let kind = Kind::Stack(down.unwrap_or("start"), across.unwrap_or("start"));
@@ -470,7 +526,9 @@ impl Run {
                 let mods = mods_of(&given);
                 let children = self.inside(&mods, &given.val("content"), None, Vec::new())?;
                 // Something low is a bar, with its parts side by side.
-                let is_bar = mods.iter().any(|one| matches!(one, Mod::Height(high, _) if *high < 100.0));
+                let is_bar = mods
+                    .iter()
+                    .any(|one| matches!(one, Mod::Height(high, _) if *high < 100.0));
                 if is_bar && children.len() > 1 {
                     let part = |child| Ui::stack(vec![Mod::Weight(1.0, true)], vec![child]);
                     let children = children.into_iter().map(part).collect();
@@ -496,7 +554,12 @@ impl Run {
             "Dialog" => {
                 let given = args.named("onDismissRequest properties content");
                 let children = self.inside(&[], &given.val("content"), None, Vec::new())?;
-                self.above("dialog", children, given.get("onDismissRequest").cloned(), None);
+                self.above(
+                    "dialog",
+                    children,
+                    given.get("onDismissRequest").cloned(),
+                    None,
+                );
                 Ok(Val::Unit)
             }
             "Popup" => {
@@ -505,13 +568,15 @@ impl Run {
                 );
                 let mark = self.mark(args);
                 let children = self.inside(&[], &given.val("content"), None, Vec::new())?;
-                self.above("popup", children, given.get("onDismissRequest").cloned(), Some(mark));
+                self.above(
+                    "popup",
+                    children,
+                    given.get("onDismissRequest").cloned(),
+                    Some(mark),
+                );
                 Ok(Val::Unit)
             }
-            _ => {
-                let _ = scope;
-                return Ok(None);
-            }
+            _ => return Ok(None),
         };
         known.map(Some)
     }
@@ -556,7 +621,10 @@ impl Run {
         if sides.iter().any(|n| *n > 0.0) {
             mods.push(Mod::Padding(sides));
         }
-        let room = self.room().within(&mods_of(&given)).within(&[Mod::Padding(sides)]);
+        let room = self
+            .room()
+            .within(&mods_of(&given))
+            .within(&[Mod::Padding(sides)]);
         let content = given.val("pageContent");
         let mut children = Vec::new();
         for at in 0..count.min(60) {
@@ -604,9 +672,12 @@ impl Run {
                 let from = given.get("items").or(given.get("count"));
                 match from {
                     Some(Val::Int(count)) => (0..(*count).min(MOST as i64)).map(Val::Int).collect(),
-                    Some(from) if size_of(from).is_some() => {
-                        from.items().unwrap_or_default().into_iter().take(MOST).collect()
-                    }
+                    Some(from) if size_of(from).is_some() => from
+                        .items()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .take(MOST)
+                        .collect(),
                     _ => Vec::new(),
                 }
             }
@@ -734,5 +805,10 @@ fn color_call(args: &Args) -> Color {
         Some(other) => other.float().unwrap_or(or),
         None => or,
     };
-    Color::new(part("red", 0.0), part("green", 0.0), part("blue", 0.0), part("alpha", 1.0))
+    Color::new(
+        part("red", 0.0),
+        part("green", 0.0),
+        part("blue", 0.0),
+        part("alpha", 1.0),
+    )
 }

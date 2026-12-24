@@ -1582,6 +1582,7 @@ fn draft_ui_frames_round_trip() {
         at: 7,
         bytes: vec![0, 255],
     }));
+    roundtrip_client(ClientBody::BackDraft);
     roundtrip_client(ClientBody::SeeDraft(vec!["src/menu.rs:42".to_owned()]));
     roundtrip_daemon(DaemonBody::Draft(DraftView::Nothing(NoDraft::Unknown)));
     roundtrip_daemon(DaemonBody::Draft(DraftView::Page(DraftPage {

@@ -125,8 +125,13 @@ pub fn round_thing(dp: f64) -> Val {
 
 fn colors_with(all: &[(&'static str, i64, i64)], dark: bool, args: &Args) -> Val {
     let given = |name: &str| {
-        let found = args.all.iter().find(|(known, _)| known.as_deref() == Some(name));
-        found.map(|(_, value)| value.clone()).filter(|value| matches!(value, Val::Color(_)))
+        let found = args
+            .all
+            .iter()
+            .find(|(known, _)| known.as_deref() == Some(name));
+        found
+            .map(|(_, value)| value.clone())
+            .filter(|value| matches!(value, Val::Color(_)))
     };
     let mut fields: Vec<(&str, Val)> = all
         .iter()
@@ -134,7 +139,10 @@ fn colors_with(all: &[(&'static str, i64, i64)], dark: bool, args: &Args) -> Val
         .map(|(at, (name, light, deep))| {
             let by_place = args.all.get(at).filter(|(name, _)| name.is_none());
             let own = given(name).or_else(|| by_place.map(|(_, value)| value.clone()));
-            (*name, own.unwrap_or_else(|| rgb(if dark { *deep } else { *light })))
+            (
+                *name,
+                own.unwrap_or_else(|| rgb(if dark { *deep } else { *light })),
+            )
         })
         .collect();
     fields.push(("isLight", Val::Bool(!dark)));
@@ -161,17 +169,26 @@ impl Run {
 
     fn letters(&self, args: &Args) -> Val {
         let all = LETTERS.iter().chain(&OLD_LETTERS);
-        let family = args.named("defaultFontFamily").get("defaultFontFamily").cloned();
+        let family = args
+            .named("defaultFontFamily")
+            .get("defaultFontFamily")
+            .cloned();
         let family = family.filter(|_| args.has("defaultFontFamily"));
         let fields = all.map(|(name, size, high, weight, gap)| {
-            let own = args.all.iter().find(|(known, _)| known.as_deref() == Some(*name));
+            let own = args
+                .all
+                .iter()
+                .find(|(known, _)| known.as_deref() == Some(*name));
             if let Some((_, own @ Val::Thing(_))) = own {
                 return (*name, own.clone());
             }
             let mut looks = vec![
                 ("fontSize", Val::Sp(*size)),
                 ("lineHeight", Val::Sp(*high)),
-                ("fontWeight", Val::thing("FontWeight", vec![("weight", Val::Int(*weight))])),
+                (
+                    "fontWeight",
+                    Val::thing("FontWeight", vec![("weight", Val::Int(*weight))]),
+                ),
                 ("letterSpacing", Val::Sp(*gap)),
             ];
             if let Some(family) = &family {
@@ -192,7 +209,9 @@ impl Run {
         let found = colors.part(name).or_else(|| {
             // Material 2 has fewer of them.
             let near = match name {
-                "surfaceContainer" | "surfaceContainerLow" | "surfaceContainerHigh"
+                "surfaceContainer"
+                | "surfaceContainerLow"
+                | "surfaceContainerHigh"
                 | "surfaceContainerHighest" => "surface",
                 "onSurfaceVariant" => "onSurface",
                 "secondaryContainer" | "primaryContainer" => "primary",
@@ -245,7 +264,8 @@ impl Run {
             ("surfaceContainerLowest", "onSurface"),
             ("primaryVariant", "onPrimary"),
         ];
-        let is = |name: &str| matches!(colors.part(name), Some(Val::Color(color)) if color == below);
+        let is =
+            |name: &str| matches!(colors.part(name), Some(Val::Color(color)) if color == below);
         let (_, on) = pairs.iter().find(|(name, _)| is(name))?;
         match colors.part(on) {
             Some(Val::Color(color)) => Some(color),
@@ -266,7 +286,10 @@ impl Run {
                     ("screenWidthDp", Val::Int(w as i64)),
                     ("screenHeightDp", Val::Int(h as i64)),
                     ("smallestScreenWidthDp", Val::Int(w.min(h) as i64)),
-                    ("orientation", Val::Lib("Configuration.ORIENTATION_PORTRAIT".into())),
+                    (
+                        "orientation",
+                        Val::Lib("Configuration.ORIENTATION_PORTRAIT".into()),
+                    ),
                     ("fontScale", Val::Float(1.0)),
                     ("uiMode", Val::Int(if self.dark { 0x21 } else { 0x11 })),
                 ],
@@ -364,9 +387,18 @@ impl Run {
                     "WindowSizeClass",
                     vec![
                         ("widthSizeClass", compact("WindowWidthSizeClass")),
-                        ("heightSizeClass", Val::Lib("WindowHeightSizeClass.Medium".into())),
-                        ("windowWidthSizeClass", Val::Lib("WindowWidthSizeClass.COMPACT".into())),
-                        ("windowHeightSizeClass", Val::Lib("WindowHeightSizeClass.MEDIUM".into())),
+                        (
+                            "heightSizeClass",
+                            Val::Lib("WindowHeightSizeClass.Medium".into()),
+                        ),
+                        (
+                            "windowWidthSizeClass",
+                            Val::Lib("WindowWidthSizeClass.COMPACT".into()),
+                        ),
+                        (
+                            "windowHeightSizeClass",
+                            Val::Lib("WindowHeightSizeClass.MEDIUM".into()),
+                        ),
                     ],
                 );
                 if name == "calculateWindowSizeClass" {

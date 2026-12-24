@@ -37,7 +37,8 @@ impl Run {
             return false;
         };
         if let Val::Object(object) = &screen {
-            let intent = intent.unwrap_or_else(|| Val::thing("Intent", vec![("extras", Val::map(Vec::new()))]));
+            let intent = intent
+                .unwrap_or_else(|| Val::thing("Intent", vec![("extras", Val::map(Vec::new()))]));
             put(object, "intent", intent);
         }
         self.views.screen = Some(screen.clone());
@@ -75,12 +76,20 @@ impl Run {
             return;
         }
         let menu = super::dialog::new_menu();
-        let _ = self.method(screen, "onCreateOptionsMenu", Args::of(vec![menu.clone()]), scope);
+        let _ = self.method(
+            screen,
+            "onCreateOptionsMenu",
+            Args::of(vec![menu.clone()]),
+            scope,
+        );
         let is_bar = |view: &Val| matches!(view, Val::Thing(thing) if &*thing.kind == "Toolbar");
         let root = self.ui.root.clone().unwrap_or(Val::Null);
         if let Some(bar) = super::find(&root, &is_bar) {
             super::set(&bar, "menu", menu);
-            let told = Val::Reference(Rc::new((Some(screen.clone()), "onOptionsItemSelected".into())));
+            let told = Val::Reference(Rc::new((
+                Some(screen.clone()),
+                "onOptionsItemSelected".into(),
+            )));
             super::set(&bar, "onItem", told);
         }
     }
@@ -104,7 +113,7 @@ impl Run {
     }
 
     /// Back to the screen below. `false`: there is none.
-    fn end_screen(&mut self) -> bool {
+    pub(crate) fn end_screen(&mut self) -> bool {
         let Some(before) = self.views.before.pop() else {
             return false;
         };
@@ -126,14 +135,18 @@ impl Run {
             let is_on = matches!(&who, Val::Object(object)
                 if object.field("isEnabled").is_none_or(|field| field.value.is_true()));
             if is_on {
-                return self.method(&who, "handleOnBackPressed", Args::default(), &scope).is_ok();
+                return self
+                    .method(&who, "handleOnBackPressed", Args::default(), &scope)
+                    .is_ok();
             }
         }
         if let Some(screen) = self.views.screen.clone() {
             let answers = matches!(&screen, Val::Object(object)
                 if self.function_of(object, "onBackPressed", 0).is_some());
             if answers {
-                return self.method(&screen, "onBackPressed", Args::default(), &scope).is_ok();
+                return self
+                    .method(&screen, "onBackPressed", Args::default(), &scope)
+                    .is_ok();
             }
         }
         self.end_screen()
@@ -154,7 +167,9 @@ impl Run {
                 "Rect" => canvas::rect_member(on, name),
                 "Insets" => match name {
                     "isConsumed" => Some(Val::Bool(false)),
-                    _ if name.starts_with("systemWindow") || name.starts_with("stable") => Some(Val::Int(0)),
+                    _ if name.starts_with("systemWindow") || name.starts_with("stable") => {
+                        Some(Val::Int(0))
+                    }
                     _ => None,
                 },
                 "Window" => match name {
@@ -163,7 +178,10 @@ impl Run {
                 },
                 "ValueAnimator" | "AnimatorSet" => self.move_member(on, name),
                 "Spannable" if name == "length" => {
-                    let text = on.part("text").map(|text| text.shown().chars().count()).unwrap_or(0);
+                    let text = on
+                        .part("text")
+                        .map(|text| text.shown().chars().count())
+                        .unwrap_or(0);
                     Some(Val::Int(text as i64))
                 }
                 "Intent" => match name {
@@ -191,14 +209,18 @@ impl Run {
         };
         // A holder of a row, an adapter, a screen, a fragment.
         Ok(match name {
-            "adapterPosition" | "bindingAdapterPosition" | "layoutPosition" | "absoluteAdapterPosition"
+            "adapterPosition"
+            | "bindingAdapterPosition"
+            | "layoutPosition"
+            | "absoluteAdapterPosition"
                 if object.field("itemView").is_some() =>
             {
                 Some(Val::Int(0))
             }
-            "supportFragmentManager" | "childFragmentManager" | "parentFragmentManager" | "fragmentManager" => {
-                Some(Val::thing("Fragments", Vec::new()))
-            }
+            "supportFragmentManager"
+            | "childFragmentManager"
+            | "parentFragmentManager"
+            | "fragmentManager" => Some(Val::thing("Fragments", Vec::new())),
             "layoutInflater" => Some(Val::Lib("LayoutInflater".into())),
             "activity" if has_part(on, "a fragment") => self.views.screen.clone(),
             "viewLifecycleOwner" => Some(Val::Lib("LocalLifecycleOwner".into())),
@@ -233,18 +255,41 @@ impl Run {
         match on {
             Val::Thing(thing) => match &*thing.kind {
                 "LayoutParams" => {
-                    name.ends_with("argin") || name.starts_with("margin")
-                        || matches!(name, "width" | "height" | "weight" | "gravity" | "behavior" | "flexGrow")
+                    name.ends_with("argin")
+                        || name.starts_with("margin")
+                        || matches!(
+                            name,
+                            "width" | "height" | "weight" | "gravity" | "behavior" | "flexGrow"
+                        )
                 }
                 "ValueAnimator" | "AnimatorSet" | "Animation" => matches!(
                     name,
-                    "duration" | "interpolator" | "startDelay" | "repeatCount" | "repeatMode" | "currentPlayTime"
+                    "duration"
+                        | "interpolator"
+                        | "startDelay"
+                        | "repeatCount"
+                        | "repeatMode"
+                        | "currentPlayTime"
                 ),
                 "Paint" => matches!(
                     name,
-                    "color" | "style" | "strokeWidth" | "textSize" | "textAlign" | "typeface" | "alpha"
-                        | "strokeCap" | "strokeJoin" | "shader" | "isAntiAlias" | "pathEffect" | "colorFilter"
-                        | "isFakeBoldText" | "letterSpacing" | "xfermode" | "maskFilter"
+                    "color"
+                        | "style"
+                        | "strokeWidth"
+                        | "textSize"
+                        | "textAlign"
+                        | "typeface"
+                        | "alpha"
+                        | "strokeCap"
+                        | "strokeJoin"
+                        | "shader"
+                        | "isAntiAlias"
+                        | "pathEffect"
+                        | "colorFilter"
+                        | "isFakeBoldText"
+                        | "letterSpacing"
+                        | "xfermode"
+                        | "maskFilter"
                 ),
                 _ => on.part(name).is_some(),
             },
@@ -258,10 +303,9 @@ impl Run {
         on: &Val,
         name: &str,
         args: &Args,
-        scope: &Rc<Scope>,
     ) -> Result<Option<Val>, Leave> {
         if view_of(on).is_some() {
-            return self.view_method(on, name, args, scope);
+            return self.view_method(on, name, args);
         }
         if dialog_of(on).is_some() {
             return self.dialog_method(on, name, args);
@@ -278,13 +322,24 @@ impl Run {
                 "Insets" => Ok(Some(match name {
                     "getInsets" | "getInsetsIgnoringVisibility" => {
                         let zero = || Val::Int(0);
-                        Val::thing("Rect", vec![("left", zero()), ("top", zero()), ("right", zero()), ("bottom", zero())])
+                        Val::thing(
+                            "Rect",
+                            vec![
+                                ("left", zero()),
+                                ("top", zero()),
+                                ("right", zero()),
+                                ("bottom", zero()),
+                            ],
+                        )
                     }
                     "isVisible" | "hasInsets" => Val::Bool(false),
                     _ => on.clone(),
                 })),
                 "Launcher" if name == "launch" => {
-                    let asked = on.part("name").map(|name| name.shown().to_string()).unwrap_or_default();
+                    let asked = on
+                        .part("name")
+                        .map(|name| name.shown().to_string())
+                        .unwrap_or_default();
                     let work = on.part("work").unwrap_or(Val::Null);
                     // The app may do everything here. There are no files or pictures to choose.
                     let told = match &*asked {
@@ -327,10 +382,18 @@ impl Run {
                 },
                 "Observer" => {
                     let work = args.last();
-                    if name.starts_with("addOn") && (work.is_function() || matches!(work, Val::Object(_))) {
-                        let function = if name.contains("PreDraw") { "onPreDraw" } else { "onGlobalLayout" };
+                    if name.starts_with("addOn")
+                        && (work.is_function() || matches!(work, Val::Object(_)))
+                    {
+                        let function = if name.contains("PreDraw") {
+                            "onPreDraw"
+                        } else {
+                            "onGlobalLayout"
+                        };
                         let work = match &work {
-                            Val::Object(_) => Val::Reference(Rc::new((Some(work.clone()), function.into()))),
+                            Val::Object(_) => {
+                                Val::Reference(Rc::new((Some(work.clone()), function.into())))
+                            }
                             _ => work,
                         };
                         self.put_off(work, None);
@@ -352,16 +415,27 @@ impl Run {
                 Val::Unit
             }
             "findViewById" | "requireViewById" => {
-                let root = object.field("view").map(|field| field.value).or(self.ui.root.clone());
-                self.find_by_id(&root.unwrap_or(Val::Null), &args.first()).unwrap_or(Val::Null)
+                let root = object
+                    .field("view")
+                    .map(|field| field.value)
+                    .or(self.ui.root.clone());
+                self.find_by_id(&root.unwrap_or(Val::Null), &args.first())
+                    .unwrap_or(Val::Null)
             }
             "registerForActivityResult" => {
                 let name = args.first().part("name").unwrap_or(Val::Null);
                 Val::thing("Launcher", vec![("name", name), ("work", args.last())])
             }
-            "findNavController" | "supportNavigateUpTo" => self.views.nav.clone().unwrap_or(Val::Null),
-            "requireContext" | "requireActivity" | "getActivity" | "getContext" if has_part(on, "a fragment") => {
-                self.views.screen.clone().unwrap_or(Val::Lib("Context".into()))
+            "findNavController" | "supportNavigateUpTo" => {
+                self.views.nav.clone().unwrap_or(Val::Null)
+            }
+            "requireContext" | "requireActivity" | "getActivity" | "getContext"
+                if has_part(on, "a fragment") =>
+            {
+                self.views
+                    .screen
+                    .clone()
+                    .unwrap_or(Val::Lib("Context".into()))
             }
             "requireView" if has_part(on, "a fragment") => {
                 object.field("view").map_or(Val::Null, |field| field.value)
@@ -394,9 +468,16 @@ impl Run {
         let Val::Object(object) = fragment else {
             return Ok(());
         };
-        let look = object.field("a fragment").and_then(|field| field.value.part("look"));
+        let look = object
+            .field("a fragment")
+            .and_then(|field| field.value.part("look"));
         let made = if self.function_of(object, "onCreateDialog", 1).is_some() {
-            self.method(fragment, "onCreateDialog", Args::of(vec![Val::Null]), &Scope::new(0, None))?
+            self.method(
+                fragment,
+                "onCreateDialog",
+                Args::of(vec![Val::Null]),
+                &Scope::new(0, None),
+            )?
         } else {
             let look = look.map_or_else(|| "dialog".to_owned(), |look| look.shown().to_string());
             let dialog = super::dialog::new_dialog(&look);
@@ -414,8 +495,14 @@ impl Run {
     pub(crate) fn screen_call(&mut self, name: &str, args: &Args) -> Option<Val> {
         Some(match (name, args.len()) {
             ("Intent", _) => {
-                let class = args.values().into_iter().find(|value| matches!(value, Val::Class(_)));
-                let action = args.values().into_iter().find(|value| matches!(value, Val::Lib(_) | Val::Text(_)));
+                let class = args
+                    .values()
+                    .into_iter()
+                    .find(|value| matches!(value, Val::Class(_)));
+                let action = args
+                    .values()
+                    .into_iter()
+                    .find(|value| matches!(value, Val::Lib(_) | Val::Text(_)));
                 let fields = vec![
                     ("class", class.unwrap_or(Val::Null)),
                     ("action", action.unwrap_or(Val::Null)),
@@ -439,8 +526,8 @@ fn intent_method(on: &Val, name: &str, args: &Args) -> Option<Val> {
             on.clone()
         }
         "hasExtra" => Val::Bool(all.borrow().iter().any(|(key, _)| key.same(&args.first()))),
-        "putExtras" | "addFlags" | "setFlags" | "setType" | "setData" | "setPackage" | "setAction"
-        | "addCategory" => on.clone(),
+        "putExtras" | "addFlags" | "setFlags" | "setType" | "setData" | "setPackage"
+        | "setAction" | "addCategory" => on.clone(),
         _ if name.starts_with("get") && name.ends_with("Extra") => {
             let all = all.borrow();
             let found = all.iter().rev().find(|(key, _)| key.same(&args.first()));
@@ -453,7 +540,10 @@ fn intent_method(on: &Val, name: &str, args: &Args) -> Option<Val> {
 /// Say that a view was made at this place of the code.
 pub(super) fn stand(view: &Val, args: &Args) {
     if let (Some(Val::Thing(thing)), true) = (view_of(view), args.line > 0) {
-        let at = vec![Val::Int(i64::from(args.file)), Val::Int(i64::from(args.line))];
+        let at = vec![
+            Val::Int(i64::from(args.file)),
+            Val::Int(i64::from(args.line)),
+        ];
         set_part(&thing, "at", Val::list(at));
     }
 }

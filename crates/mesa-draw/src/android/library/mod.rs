@@ -11,10 +11,10 @@ pub mod time;
 use std::rc::Rc;
 
 use super::color::Color;
-use super::views;
 use super::run::{failure, Leave, Pause, Ran, Run};
 use super::scope::Scope;
 use super::value::{Args, From, Val};
+use super::views;
 
 /// Things of libraries that are made with their parts, and how those are called.
 const MADE_OF: [(&str, &str); 36] = [
@@ -41,11 +41,23 @@ const MADE_OF: [(&str, &str); 36] = [
     ("SimpleDateFormat", "pattern locale"),
     ("IndexedValue", "index value"),
     ("TransformOrigin", "pivotFractionX pivotFractionY"),
-    ("KeyboardOptions", "capitalization autoCorrect keyboardType imeAction"),
-    ("KeyboardActions", "onDone onGo onNext onPrevious onSearch onSend"),
-    ("DialogProperties", "dismissOnBackPress dismissOnClickOutside securePolicy"),
+    (
+        "KeyboardOptions",
+        "capitalization autoCorrect keyboardType imeAction",
+    ),
+    (
+        "KeyboardActions",
+        "onDone onGo onNext onPrevious onSearch onSend",
+    ),
+    (
+        "DialogProperties",
+        "dismissOnBackPress dismissOnClickOutside securePolicy",
+    ),
     ("GridItemSpan", "currentLineSpan"),
-    ("ParagraphStyle", "textAlign textDirection lineHeight textIndent"),
+    (
+        "ParagraphStyle",
+        "textAlign textDirection lineHeight textIndent",
+    ),
     ("LocaleList", "locales"),
     ("ColorPainter", "color"),
     ("BitmapPainter", "image"),
@@ -199,7 +211,9 @@ impl Run {
         scope: &Rc<Scope>,
     ) -> Ran {
         let is_package = !path.is_empty()
-            && path.split('.').all(|word| word.starts_with(char::is_lowercase));
+            && path
+                .split('.')
+                .all(|word| word.starts_with(char::is_lowercase));
         // `com.app.util.combine(…)`, and `kotlinx.coroutines.flow.combine(…)`, and
         // `android.widget.ScrollView(…)`
         if is_package {
@@ -236,8 +250,11 @@ impl Run {
             ("LocalDate" | "LocalDateTime" | "OffsetDateTime" | "ZonedDateTime", "of") => {
                 time::of(&args)
             }
-            ("LocalDate" | "LocalDateTime" | "LocalTime" | "OffsetDateTime" | "ZonedDateTime"
-            | "Instant", "parse") => match time::read(&first.shown()) {
+            (
+                "LocalDate" | "LocalDateTime" | "LocalTime" | "OffsetDateTime" | "ZonedDateTime"
+                | "Instant",
+                "parse",
+            ) => match time::read(&first.shown()) {
                 Some(value) => value,
                 None => return Err(Leave::Throw(failure("DateTimeParseException", first))),
             },
@@ -320,14 +337,17 @@ impl Run {
             ("Random" | "Default", "nextFloat" | "nextDouble") => {
                 Val::Float((self.next_number() * 7919 % 1000) as f64 / 1000.0)
             }
-            ("Random" | "Default", "nextBoolean") => Val::Bool(self.next_number() % 2 == 0),
+            ("Random" | "Default", "nextBoolean") => {
+                Val::Bool(self.next_number().is_multiple_of(2))
+            }
             ("Log" | "Timber", _) => Val::Unit,
             ("Uri", "parse") => first,
             ("Uri", "encode" | "decode") => first,
             ("Toast", "makeText") => Val::thing("Toast", vec![("text", args.at(1))]),
-            ("ConcurrentHashMap" | "Collections", "newKeySet" | "newSetFromMap" | "synchronizedSet") => {
-                Val::set(first.items().unwrap_or_default())
-            }
+            (
+                "ConcurrentHashMap" | "Collections",
+                "newKeySet" | "newSetFromMap" | "synchronizedSet",
+            ) => Val::set(first.items().unwrap_or_default()),
             ("Collections", "synchronizedList" | "synchronizedMap" | "unmodifiableList") => first,
             ("Collections" | "Arrays", _) => {
                 return self.library_call(
@@ -339,7 +359,10 @@ impl Run {
                     scope,
                 );
             }
-            (_, "provides") => Val::thing("Provided", vec![("key", Val::Lib(last.into())), ("value", first)]),
+            (_, "provides") => Val::thing(
+                "Provided",
+                vec![("key", Val::Lib(last.into())), ("value", first)],
+            ),
             (_, "getDefault") => Val::Lib(last.into()),
             (_, "getSystemService") => return Ok(system_service(&args)),
             // Here the app may do everything that it asks for.
@@ -439,7 +462,11 @@ impl Run {
                 if &*thing.kind == "Network" {
                     let is_asked = name.starts_with("is");
                     let on_wifi = !matches!(name, "isActiveNetworkMetered" | "isRoaming");
-                    return Ok(Some(if is_asked { Val::Bool(on_wifi) } else { on.clone() }));
+                    return Ok(Some(if is_asked {
+                        Val::Bool(on_wifi)
+                    } else {
+                        on.clone()
+                    }));
                 }
                 if &*thing.kind == "Lazy" && name == "value" {
                     return self.value_of(on).map(Some);
@@ -499,7 +526,10 @@ impl Run {
                 "getAndAdd" => (sum(by), before.clone()),
                 "compareAndSet" => {
                     let is_so = before.same(&args.first());
-                    (if is_so { args.at(1) } else { before.clone() }, Val::Bool(is_so))
+                    (
+                        if is_so { args.at(1) } else { before.clone() },
+                        Val::Bool(is_so),
+                    )
                 }
                 "updateAndGet" => {
                     let after = self.call(&args.first(), Args::of(vec![before.clone()]))?;
@@ -511,7 +541,7 @@ impl Run {
             return Ok(Some(gives));
         }
         if let Val::Thing(_) | Val::Object(_) = on {
-            if let Some(value) = self.outside_method(on, name, args, scope)? {
+            if let Some(value) = self.outside_method(on, name, args)? {
                 return Ok(Some(value));
             }
         }
@@ -559,19 +589,22 @@ impl Run {
                 self.list_method(on, items, name, args)?
             }
             Val::Thing(thing) if &*thing.kind == "Time" => time::method(on, name, args),
-            Val::Thing(thing) if &*thing.kind == "Regex" => {
-                self.pattern_method(on, name, args)?
-            }
+            Val::Thing(thing) if &*thing.kind == "Regex" => self.pattern_method(on, name, args)?,
             Val::Thing(thing) if &*thing.kind == "Network" => Some(match name {
                 "hasCapability" => Val::Bool(true),
                 "hasTransport" => Val::Bool(args.first().word() == "TRANSPORT_WIFI"),
-                "getActiveNetwork" | "getNetworkCapabilities" | "getActiveNetworkInfo"
+                "getActiveNetwork"
+                | "getNetworkCapabilities"
+                | "getActiveNetworkInfo"
                 | "getNetworkInfo" => on.clone(),
                 _ => Val::Unit,
             }),
             Val::Thing(thing) if thing.kind.ends_with("DateFormat") && name == "format" => {
                 let ms = time::ms_of(&args.first());
-                let look = on.part("pattern").map(|look| look.shown()).unwrap_or_default();
+                let look = on
+                    .part("pattern")
+                    .map(|look| look.shown())
+                    .unwrap_or_default();
                 // A number is the time in the world, everything else is a clock on the wall.
                 let ahead = match args.first() {
                     Val::Int(_) => self.ahead_min * 60_000,
@@ -581,7 +614,10 @@ impl Run {
             }
             Val::Thing(thing) if &*thing.kind == "Comparator" => match name {
                 "reversed" => {
-                    let steps = on.part("steps").and_then(|all| all.items()).unwrap_or_default();
+                    let steps = on
+                        .part("steps")
+                        .and_then(|all| all.items())
+                        .unwrap_or_default();
                     let turned = steps.iter().map(|step| {
                         let down = step.part("second").is_some_and(|down| down.is_true());
                         let work = step.part("first").unwrap_or(Val::Null);
@@ -628,9 +664,10 @@ impl Run {
                 }
                 "stateIn" => Some(Val::state(args.at(2))),
                 // `prefs.data.map { it[KEY] ?: true }`: what there is without anything stored.
-                "map" if args.first().is_function() => {
-                    Some(Val::state_from(From::Others(vec![on.clone()], args.first())))
-                }
+                "map" if args.first().is_function() => Some(Val::state_from(From::Others(
+                    vec![on.clone()],
+                    args.first(),
+                ))),
                 _ => None,
             },
             _ => None,
@@ -649,7 +686,11 @@ impl Run {
         let work = args.last();
         Ok(Some(match (name, args.len()) {
             ("let", 1) => return self.call(&work, Args::of(vec![on.clone()])).map(Some),
-            ("run", 1) => return self.call_on(&work, Some(on.clone()), Args::default()).map(Some),
+            ("run", 1) => {
+                return self
+                    .call_on(&work, Some(on.clone()), Args::default())
+                    .map(Some)
+            }
             ("also" | "apply", 1) => {
                 if name == "also" {
                     self.call(&work, Args::of(vec![on.clone()]))?;
@@ -671,7 +712,9 @@ impl Run {
             ("equals", 1) => Val::Bool(on.same(&work)),
             ("hashCode", 0) => Val::Int(on.shown().len() as i64),
             // Work on another thread, or a little later.
-            ("post" | "execute" | "submit" | "runOnUiThread" | "enqueue", 1) if work.is_function() => {
+            ("post" | "execute" | "submit" | "runOnUiThread" | "enqueue", 1)
+                if work.is_function() =>
+            {
                 let number = self.put_off(work, None);
                 Val::thing("Job", vec![("number", Val::Int(number as i64))])
             }
@@ -689,8 +732,14 @@ impl Run {
                 return Ok(self.application().or(Some(Val::Lib("Context".into()))));
             }
             (
-                "getString" | "getColor" | "getDimension" | "getDimensionPixelSize" | "getDrawable"
-                | "getQuantityString" | "getStringArray" | "getText",
+                "getString"
+                | "getColor"
+                | "getDimension"
+                | "getDimensionPixelSize"
+                | "getDrawable"
+                | "getQuantityString"
+                | "getStringArray"
+                | "getText",
                 1..,
             ) if args.first().word() != "" => {
                 return Ok(self.resource(name, args));
@@ -738,7 +787,9 @@ impl Run {
         let resources = self.resources.clone();
         Some(match kind {
             "string" => {
-                let text = resources.string(key).unwrap_or_else(|| key.replace('_', " "));
+                let text = resources
+                    .string(key)
+                    .unwrap_or_else(|| key.replace('_', " "));
                 let more = args.values();
                 if more.len() > 1 {
                     let more = &more[1..];
@@ -854,7 +905,9 @@ impl Run {
                 Val::set(first.items().unwrap_or_default())
             }
             ("arrayOfNulls", 1) => {
-                let count = usize::try_from(first.int().unwrap_or(0)).unwrap_or(0).min(10_000);
+                let count = usize::try_from(first.int().unwrap_or(0))
+                    .unwrap_or(0)
+                    .min(10_000);
                 Val::list(vec![Val::Null; count])
             }
             ("AtomicInteger" | "AtomicLong" | "AtomicBoolean" | "AtomicReference", _) => {
@@ -866,7 +919,12 @@ impl Run {
                 Val::thing("Atomic", vec![("value", first)])
             }
             ("JSONObject", 0 | 1) => Val::map(Vec::new()),
-            ("JSONArray", 0 | 1) => Val::list(first.items().filter(|_| !matches!(first, Val::Text(_))).unwrap_or_default()),
+            ("JSONArray", 0 | 1) => Val::list(
+                first
+                    .items()
+                    .filter(|_| !matches!(first, Val::Text(_)))
+                    .unwrap_or_default(),
+            ),
             ("HashMap" | "LinkedHashMap" | "ConcurrentHashMap" | "TreeMap" | "WeakHashMap", _) => {
                 let all = first.items().unwrap_or_default();
                 let part = |value: &Val, name: &str| value.part(name).unwrap_or(Val::Null);
@@ -889,7 +947,9 @@ impl Run {
             }
             ("buildList", _) => return self.built(Val::list(Vec::new()), &work).map(Some),
             ("buildSet", _) => return self.built(Val::set(Vec::new()), &work).map(Some),
-            ("buildMap", _) | ("metadata", 1) if work.is_function() => return self.built(Val::map(Vec::new()), &work).map(Some),
+            ("buildMap", _) | ("metadata", 1) if work.is_function() => {
+                return self.built(Val::map(Vec::new()), &work).map(Some)
+            }
             ("buildString", _) => {
                 let builder = Val::thing("Builder", vec![("text", Val::text(""))]);
                 let built = self.built(builder, &work)?;
@@ -917,10 +977,12 @@ impl Run {
                 let args = Args::of(vec![first.clone()]);
                 return self.call_on(&work, Some(first), args).map(Some);
             }
-            ("run" | "synchronized" | "runBlocking" | "coroutineScope" | "supervisorScope"
-            | "withContext" | "withTimeout" | "withTimeoutOrNull" | "trace" | "runInTransaction", 1..)
-                if work.is_function() =>
-            {
+            (
+                "run" | "synchronized" | "runBlocking" | "coroutineScope" | "supervisorScope"
+                | "withContext" | "withTimeout" | "withTimeoutOrNull" | "trace"
+                | "runInTransaction",
+                1..,
+            ) if work.is_function() => {
                 return self.call_on(&work, None, Args::default()).map(Some);
             }
             ("runCatching", 1) => match self.call(&work, Args::default()) {
@@ -979,11 +1041,16 @@ impl Run {
 
 /// Of all that the phone could do, the drawing only says that there is a network.
 fn system_service(args: &Args) -> Val {
-    let of_location = |one: &Val| matches!(one, Val::Lib(path) if path.to_lowercase().contains("location"));
+    let of_location =
+        |one: &Val| matches!(one, Val::Lib(path) if path.to_lowercase().contains("location"));
     if args.values().iter().any(of_location) {
         return Val::Lib("LocationManager".into());
     }
-    let mut asked = args.types.iter().map(|ty| ty.name.to_string()).collect::<String>();
+    let mut asked = args
+        .types
+        .iter()
+        .map(|ty| ty.name.to_string())
+        .collect::<String>();
     for value in args.values() {
         match value {
             Val::Lib(path) => asked.push_str(&path),
@@ -999,9 +1066,8 @@ fn system_service(args: &Args) -> Val {
 /// `WindowInsets.statusBars.add(WindowInsets(top = 56.dp))`
 pub fn edges_with(on: &Val, name: &str, other: &Val) -> Val {
     let sides = |of: &Val| {
-        ["start", "top", "end", "bottom"].map(|side| {
-            of.part(side).and_then(|part| part.float()).unwrap_or(0.0)
-        })
+        ["start", "top", "end", "bottom"]
+            .map(|side| of.part(side).and_then(|part| part.float()).unwrap_or(0.0))
     };
     let (mut all, more) = (sides(on), sides(other));
     for (one, more) in all.iter_mut().zip(more) {

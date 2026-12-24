@@ -6,8 +6,8 @@ use super::super::modifier::Mod;
 use super::super::run::{set_part, Leave, Ran, Run};
 use super::super::scope::Scope;
 use super::super::value::{Args, Val};
-use super::ui::Ui;
 use super::number_of;
+use super::ui::Ui;
 
 impl Run {
     /// `name(…)`, if it is a function of Compose.
@@ -29,8 +29,14 @@ impl Run {
             "remember" | "rememberSaveable" | "rememberSerializable" | "retain" => {
                 let mut keys = Vec::new();
                 for (name, value) in &args.all[..args.len().saturating_sub(1)] {
-                    let skipped =
-                        ["saver", "stateSaver", "key", "serializer", "stateSerializer", "configuration"];
+                    let skipped = [
+                        "saver",
+                        "stateSaver",
+                        "key",
+                        "serializer",
+                        "stateSerializer",
+                        "configuration",
+                    ];
                     if !name.as_deref().is_some_and(|name| skipped.contains(&name)) {
                         keys.push(value.clone());
                     }
@@ -51,12 +57,22 @@ impl Run {
                 Ok(Val::thing("CoroutineScope", vec![("owner", owner)]))
             })?,
             "LaunchedEffect" => {
-                self.effect(&keys(), work, Some(Val::thing("CoroutineScope", Vec::new())));
+                self.effect(
+                    &keys(),
+                    work,
+                    Some(Val::thing("CoroutineScope", Vec::new())),
+                );
                 Val::Unit
             }
-            "DisposableEffect" | "LifecycleEventEffect" | "LifecycleResumeEffect"
+            "DisposableEffect"
+            | "LifecycleEventEffect"
+            | "LifecycleResumeEffect"
             | "LifecycleStartEffect" => {
-                self.effect(&keys(), work, Some(Val::thing("DisposableEffectScope", Vec::new())));
+                self.effect(
+                    &keys(),
+                    work,
+                    Some(Val::thing("DisposableEffectScope", Vec::new())),
+                );
                 Val::Unit
             }
             "onDispose" | "onPauseOrDispose" => Val::Unit,
@@ -96,7 +112,10 @@ impl Run {
                     }
                 }
                 let is_direction = |(name, _): &&(Rc<str>, Val)| **name == *"LocalLayoutDirection";
-                let turned = values.iter().find(is_direction).map(|(_, to)| to.word() == "Rtl");
+                let turned = values
+                    .iter()
+                    .find(is_direction)
+                    .map(|(_, to)| to.word() == "Rtl");
                 let first = self.ui.out.last().map_or(0, Vec::len);
                 let done = self.with_locals(values, |run| run.call(&work, Args::default()));
                 if let (Some(turned), Some(out)) = (turned, self.ui.out.last_mut()) {
@@ -106,7 +125,8 @@ impl Run {
                 }
                 return done.map(Some);
             }
-            "compositionLocalOf" | "staticCompositionLocalOf"
+            "compositionLocalOf"
+            | "staticCompositionLocalOf"
             | "compositionLocalWithComputedDefaultOf" => {
                 let number = Val::Int(self.next_number() as i64);
                 Val::thing("Local", vec![("number", number), ("first", work)])
@@ -122,16 +142,22 @@ impl Run {
                 Val::Unit
             }
             "isSystemInDarkTheme" => Val::Bool(self.dark),
-            "stringResource" | "pluralStringResource" | "stringArrayResource" | "colorResource"
-            | "dimensionResource" | "integerResource" | "booleanResource" | "getString"
-            | "getColor" => {
-                self.resource(name, args).unwrap_or_else(|| Val::text(""))
-            }
+            "stringResource"
+            | "pluralStringResource"
+            | "stringArrayResource"
+            | "colorResource"
+            | "dimensionResource"
+            | "integerResource"
+            | "booleanResource"
+            | "getString"
+            | "getColor" => self.resource(name, args).unwrap_or_else(|| Val::text("")),
             "viewModel" | "hiltViewModel" | "koinViewModel" | "getViewModel" | "viewModels"
             | "activityViewModels" | "koinInject" | "inject" | "get" | "koinNavViewModel"
             | "mavericksViewModel" | "injectLazy" => {
                 let ty = args.types.first().cloned().or_else(|| self.take_want());
-                let class = ty.as_ref().and_then(|ty| self.program.class(&ty.name, args.file));
+                let class = ty
+                    .as_ref()
+                    .and_then(|ty| self.program.class(&ty.name, args.file));
                 let class = class.cloned();
                 let given = args.named("viewModelStoreOwner key factory");
                 let key = given.val("key");
@@ -219,7 +245,10 @@ impl Run {
         let value = match name {
             "rememberCarouselState" => {
                 let given = args.named("initialItem itemCount");
-                let count = given.get("itemCount").cloned().unwrap_or_else(|| args.last());
+                let count = given
+                    .get("itemCount")
+                    .cloned()
+                    .unwrap_or_else(|| args.last());
                 Val::thing("CarouselState", vec![("itemCount", count)])
             }
             "rememberPagerState" => {
@@ -246,8 +275,12 @@ impl Run {
                 }
                 state
             }
-            "rememberLazyListState" | "rememberLazyGridState" | "rememberScrollState"
-            | "rememberLazyStaggeredGridState" | "LazyListState" | "ScrollState"
+            "rememberLazyListState"
+            | "rememberLazyGridState"
+            | "rememberScrollState"
+            | "rememberLazyStaggeredGridState"
+            | "LazyListState"
+            | "ScrollState"
             | "rememberTopAppBarState" => {
                 let make = |_: &mut Self| {
                     Ok(Val::thing(
@@ -271,16 +304,16 @@ impl Run {
                     Ok(Val::thing("DrawerState", vec![("open", Val::Bool(first))]))
                 })?
             }
-            "rememberModalBottomSheetState" | "rememberStandardBottomSheetState"
-            | "rememberBottomSheetScaffoldState" | "rememberBottomSheetState" => {
-                self.remember("sheet", &[], |_| {
-                    let snackbars = Val::thing("SnackbarHostState", Vec::new());
-                    Ok(Val::thing(
-                        "SheetState",
-                        vec![("open", Val::Bool(false)), ("snackbarHostState", snackbars)],
-                    ))
-                })?
-            }
+            "rememberModalBottomSheetState"
+            | "rememberStandardBottomSheetState"
+            | "rememberBottomSheetScaffoldState"
+            | "rememberBottomSheetState" => self.remember("sheet", &[], |_| {
+                let snackbars = Val::thing("SnackbarHostState", Vec::new());
+                Ok(Val::thing(
+                    "SheetState",
+                    vec![("open", Val::Bool(false)), ("snackbarHostState", snackbars)],
+                ))
+            })?,
             "rememberScaffoldState" => self.remember("scaffold", &[], |_| {
                 let drawer = Val::thing("DrawerState", vec![("open", Val::Bool(false))]);
                 let snackbars = Val::thing("SnackbarHostState", Vec::new());
@@ -291,9 +324,15 @@ impl Run {
             })?,
             "SnackbarHostState" => Val::thing("SnackbarHostState", Vec::new()),
             "rememberTextFieldState" | "TextFieldState" => {
-                let first = args.named("initialText").text("initialText").unwrap_or_default();
+                let first = args
+                    .named("initialText")
+                    .text("initialText")
+                    .unwrap_or_default();
                 let make = |_: &mut Self| {
-                    Ok(Val::thing("TextFieldState", vec![("text", Val::text(first))]))
+                    Ok(Val::thing(
+                        "TextFieldState",
+                        vec![("text", Val::text(first))],
+                    ))
                 };
                 if self.ui.drawing {
                     self.remember("field", &[], make)?
@@ -311,12 +350,11 @@ impl Run {
                     Ok(Val::thing("SearchBarState", fields))
                 })?
             }
-            _ if name.starts_with("remember") && name.ends_with("PaneScaffoldNavigator") => {
-                self.remember("panes", &[], |_| {
+            _ if name.starts_with("remember") && name.ends_with("PaneScaffoldNavigator") => self
+                .remember("panes", &[], |_| {
                     let stack = vec![("stack", Val::list(Vec::new()))];
                     Ok(Val::thing("PaneNavigator", stack))
-                })?
-            }
+                })?,
             "rememberNavBackStack" => {
                 let keys = args.values();
                 self.remember("back stack", &[], |_| Ok(Val::list(keys)))?
@@ -332,7 +370,9 @@ impl Run {
             _ if name.starts_with("remember") && !args.last().is_function() => {
                 // Something of a library that is there and can be asked nothing.
                 let kind = name.trim_start_matches("remember");
-                self.remember(name, &[], |_| Ok(super::super::library::thing_of(kind, args)))?
+                self.remember(name, &[], |_| {
+                    Ok(super::super::library::thing_of(kind, args))
+                })?
             }
             _ => return Ok(None),
         };
@@ -362,7 +402,11 @@ impl Run {
             ("PagerState", "animateScrollToPage" | "scrollToPage" | "requestScrollToPage") => {
                 let count = on.part("pageCount").and_then(|n| n.int()).unwrap_or(1);
                 let page = args.named("page").val("page").int().unwrap_or(0);
-                set_part(thing, "currentPage", Val::Int(page.clamp(0, (count - 1).max(0))));
+                set_part(
+                    thing,
+                    "currentPage",
+                    Val::Int(page.clamp(0, (count - 1).max(0))),
+                );
                 Val::Unit
             }
             ("DrawerState" | "SheetState", "open" | "show" | "expand") => {
@@ -444,24 +488,37 @@ impl Run {
             ("ModelMaker", _) => match (on.part("of"), on.part("make")) {
                 (Some(Val::Class(class)), _) => self.instance_with(&class, args.values()),
                 (_, Some(all)) => {
-                    let all: Vec<Vec<Val>> =
-                        all.items().unwrap_or_default().iter().filter_map(Val::items).collect();
+                    let all: Vec<Vec<Val>> = all
+                        .items()
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(Val::items)
+                        .collect();
                     let wanted = match &first {
                         Val::Class(class) => class.name.clone(),
                         _ => "".into(),
                     };
-                    let one = all.iter().find(|one| one[0].shown() == *wanted).or(all.first());
+                    let one = all
+                        .iter()
+                        .find(|one| one[0].shown() == *wanted)
+                        .or(all.first());
                     let Some(make) = one.map(|one| one[1].clone()) else {
                         return Ok(None);
                     };
-                    return self.call_on(&make, Some(on.clone()), Args::default()).map(Some);
+                    return self
+                        .call_on(&make, Some(on.clone()), Args::default())
+                        .map(Some);
                 }
                 _ => return Ok(None),
             },
             ("SearchBarState", "animateToExpanded" | "animateToCollapsed" | "snapTo") => {
                 let is_open = name == "animateToExpanded";
                 let now = if is_open { "Expanded" } else { "Collapsed" };
-                set_part(thing, "currentValue", Val::Lib(format!("SearchBarValue.{now}").into()));
+                set_part(
+                    thing,
+                    "currentValue",
+                    Val::Lib(format!("SearchBarValue.{now}").into()),
+                );
                 Val::Unit
             }
             ("Lazy list", _) => return self.lazy_method(on, name, args),
@@ -552,7 +609,11 @@ impl Run {
             ("DrawerState" | "SheetState", "isOpen" | "isVisible") => is_open(),
             ("DrawerState" | "SheetState", "isClosed") => Val::Bool(!is_open().is_true()),
             ("DrawerState" | "SheetState", "currentValue" | "targetValue") => {
-                let value = if is_open().is_true() { "Open" } else { "Closed" };
+                let value = if is_open().is_true() {
+                    "Open"
+                } else {
+                    "Closed"
+                };
                 Val::Lib(format!("DrawerValue.{value}").into())
             }
             ("SheetState", "bottomSheetState") => on.clone(),
@@ -579,7 +640,11 @@ impl Run {
             ("Size" | "DpSize" | "IntSize", "minDimension" | "maxDimension") => {
                 let part = |name: &str| on.part(name).and_then(|n| n.float()).unwrap_or(0.0);
                 let (w, h) = (part("width"), part("height"));
-                Val::Float(if name.starts_with("min") { w.min(h) } else { w.max(h) })
+                Val::Float(if name.starts_with("min") {
+                    w.min(h)
+                } else {
+                    w.max(h)
+                })
             }
             ("Size" | "Rect", "center") | ("DrawScope", "center") => {
                 let of = on.part("size").unwrap_or_else(|| on.clone());
@@ -606,9 +671,7 @@ impl Run {
             ("TextStyle" | "SpanStyle", "fontSize" | "lineHeight" | "letterSpacing") => {
                 Val::Sp(f64::NAN)
             }
-            ("TextStyle" | "SpanStyle", "color") => {
-                Val::Color(super::super::color::Color::NONE)
-            }
+            ("TextStyle" | "SpanStyle", "color") => Val::Color(super::super::color::Color::NONE),
             ("Annotated", "length") => {
                 let text = on.part("text").map(|text| text.shown()).unwrap_or_default();
                 Val::Int(text.chars().count() as i64)
@@ -640,7 +703,10 @@ pub(super) fn offset(x: f64, y: f64) -> Val {
 }
 
 pub(super) fn size(w: f64, h: f64) -> Val {
-    Val::thing("Size", vec![("width", Val::Float(w)), ("height", Val::Float(h))])
+    Val::thing(
+        "Size",
+        vec![("width", Val::Float(w)), ("height", Val::Float(h))],
+    )
 }
 
 fn padding_method(on: &Val, name: &str) -> Option<Val> {
