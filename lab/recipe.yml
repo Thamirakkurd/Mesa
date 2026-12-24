@@ -1,0 +1,215 @@
+name: Recipe
+'on': push
+env:
+  RUST_VERSION: 1.91.0
+  NDK_VERSION: 28.2.13676358
+  CARGO_TERM_COLOR: always
+jobs:
+  web-bundle:
+    name: Web bundle payload
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Start timing
+      run: bash scripts/ci-timing.sh start
+    - name: Build web payload
+      uses: ./.github/actions/web-bundle
+      with:
+        rust-version: ${{ env.RUST_VERSION }}
+    - name: Upload web payload
+      id: upload
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: mesa-web-payload
+        path: payload/web
+        if-no-files-found: error
+        retention-days: 1
+        compression-level: 6
+    - name: Timing summary
+      if: always()
+      env:
+        CI_TIMING_NOTE: 'Payload upload: ${{ steps.upload.outcome }}'
+      run: 'bash scripts/ci-timing.sh mark "upload"
+
+        bash scripts/ci-timing.sh summary "Web bundle payload"
+
+        '
+  native-payload:
+    name: Native ARM64 payload
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Start timing
+      run: bash scripts/ci-timing.sh start
+    - name: Build native payload
+      uses: ./.github/actions/native-payload
+      with:
+        rust-version: ${{ env.RUST_VERSION }}
+        ndk-version: ${{ env.NDK_VERSION }}
+    - name: Upload native payload
+      id: upload
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: mesa-native-payload
+        path: payload/native
+        if-no-files-found: error
+        retention-days: 1
+        compression-level: 6
+    - name: Timing summary
+      if: always()
+      env:
+        CI_TIMING_NOTE: 'Payload upload: ${{ steps.upload.outcome }}'
+      run: 'bash scripts/ci-timing.sh mark "upload"
+
+        bash scripts/ci-timing.sh summary "Native ARM64 payload"
+
+        '
+  package:
+    name: Package APK
+    needs:
+    - web-bundle
+    - native-payload
+    runs-on: ubuntu-24.04
+    outputs:
+      version_code: ${{ steps.version.outputs.code }}
+      version_name: ${{ steps.version.outputs.name }}
+      release_tag: ${{ steps.version.outputs.tag }}
+    env:
+      HAS_KEYSTORE: ${{ secrets.MESA_KEYSTORE_B64 != '' }}
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Start timing
+      run: bash scripts/ci-timing.sh start
+    - name: Compute version
+      id: version
+      run: "# Monotonic across runs: the run number only ever grows.\nCODE=$((1000 + GITHUB_RUN_NUMBER))\nif [[ \"$GITHUB_REF\" == refs/tags/v* ]]; then\n  NAME=\"${GITHUB_REF#refs/tags/v}\"\n  TAG=\"$GITHUB_REF_NAME\"\
+        \nelse\n  NAME=\"0.5.${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}\"\n  TAG=\"v$NAME\"\nfi\necho \"MESA_VERSION_CODE=$CODE\" >> \"$GITHUB_ENV\"\necho \"MESA_VERSION_NAME=$NAME\" >> \"$GITHUB_ENV\"\necho\
+        \ \"MESA_RELEASE_TAG=$TAG\" >> \"$GITHUB_ENV\"\necho \"code=$CODE\" >> \"$GITHUB_OUTPUT\"\necho \"name=$NAME\" >> \"$GITHUB_OUTPUT\"\necho \"tag=$TAG\" >> \"$GITHUB_OUTPUT\"\n"
+    - name: Signing secrets gate
+      if: env.IS_RELEASE == 'true'
+      env:
+        MESA_KEYSTORE_B64_SECRET: ${{ secrets.MESA_KEYSTORE_B64 }}
+        MESA_KEYSTORE_PASS_SECRET: ${{ secrets.MESA_KEYSTORE_PASS }}
+        MESA_KEY_ALIAS_SECRET: ${{ secrets.MESA_KEY_ALIAS }}
+        MESA_KEY_PASS_SECRET: ${{ secrets.MESA_KEY_PASS }}
+      run: "missing=0\nfor name in MESA_KEYSTORE_B64 MESA_KEYSTORE_PASS MESA_KEY_ALIAS MESA_KEY_PASS; do\n  ref=\"${name}_SECRET\"\n  if [[ -z \"${!ref}\" ]]; then\n    echo \"::error::$name is required\
+        \ for a release build\"\n    missing=1\n  fi\ndone\n[[ \"$missing\" -eq 0 ]]\n"
+    - name: Warn on unsigned build
+      if: env.IS_RELEASE != 'true' && env.HAS_KEYSTORE != 'true'
+      run: echo "::warning title=Unsigned build::Debug-signed APK; cannot upgrade release installs"
+    - name: Download web payload
+      id: fetch_web
+      if: needs.web-bundle.outputs.uploaded == 'true'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: mesa-web-payload
+        path: payload/web
+    - name: Verify and place web payload
+      if: steps.fetch_web.outcome == 'success'
+      run: 'bash scripts/payload-manifest.sh verify payload/web web
+
+        rm -rf android/app/src/main/assets
+
+        mkdir -p android/app/src/main/assets
+
+        cp -R payload/web/. android/app/src/main/assets/
+
+        rm -f android/app/src/main/assets/PAYLOAD.manifest
+
+        '
+    - name: Web payload fallback (artifact service unavailable)
+      if: steps.fetch_web.outcome != 'success'
+      uses: ./.github/actions/web-bundle
+      with:
+        rust-version: ${{ env.RUST_VERSION }}
+    - name: Download native payload
+      id: fetch_native
+      if: needs.native-payload.outputs.uploaded == 'true'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: mesa-native-payload
+        path: payload/native
+    - name: Verify and place native payload
+      if: steps.fetch_native.outcome == 'success'
+      run: 'bash scripts/payload-manifest.sh verify payload/native native
+
+        mkdir -p android/app/src/main/jniLibs/arm64-v8a
+
+        cp payload/native/arm64-v8a/*.so android/app/src/main/jniLibs/arm64-v8a/
+
+        '
+    - name: Native payload fallback (artifact service unavailable)
+      if: steps.fetch_native.outcome != 'success'
+      uses: ./.github/actions/native-payload
+      with:
+        rust-version: ${{ env.RUST_VERSION }}
+        ndk-version: ${{ env.NDK_VERSION }}
+    - name: Speech engine
+      uses: ./.github/actions/engine
+      with:
+        name: speech
+        hash: ${{ hashFiles('scripts/build-speech.sh', 'scripts/check-speech.py', 'native/speech/**') }}
+        path: .speech-cache
+        build: bash scripts/build-speech.sh .speech-cache
+        ndk-version: ${{ env.NDK_VERSION }}
+    - name: AI engine
+      uses: ./.github/actions/engine
+      with:
+        name: compute
+        hash: ${{ hashFiles('scripts/build-compute.sh', 'scripts/patch-engine.sh', 'native/compute/**') }}
+        path: .compute-cache
+        build: bash scripts/build-compute.sh .compute-cache
+    - name: Place engines
+      run: "mkdir -p android/app/src/main/jniLibs/arm64-v8a\ncp .speech-cache/*.so .compute-cache/*.so \\\n  android/app/src/main/jniLibs/arm64-v8a/\n"
+    - name: Record payload sources
+      run: "{\n  echo \"### Payload sources\"\n  echo\n  echo \"| Payload | Source |\"\n  echo \"| --- | --- |\"\n  if [[ \"${{ steps.fetch_web.outcome }}\" == \"success\" ]]; then\n    echo \"| web | artifact\
+        \ (verified for $GITHUB_SHA) |\"\n  else\n    echo \"| web | direct build (artifact service fallback) |\"\n  fi\n  if [[ \"${{ steps.fetch_native.outcome }}\" == \"success\" ]]; then\n    echo \"\
+        | native | artifact (verified for $GITHUB_SHA) |\"\n  else\n    echo \"| native | direct build (artifact service fallback) |\"\n  fi\n  echo\n} >> \"$GITHUB_STEP_SUMMARY\"\nbash scripts/ci-timing.sh\
+        \ mark \"payloads\"\n"
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Set up Gradle 8.14.3
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: 8.14.3
+    - name: Decode release keystore
+      if: env.HAS_KEYSTORE == 'true'
+      env:
+        MESA_KEYSTORE_B64: ${{ secrets.MESA_KEYSTORE_B64 }}
+      run: 'printf ''%s'' "$MESA_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/mesa-release.p12"
+
+        chmod 600 "$RUNNER_TEMP/mesa-release.p12"
+
+        echo "MESA_KEYSTORE_FILE=$RUNNER_TEMP/mesa-release.p12" >> "$GITHUB_ENV"
+
+        bash scripts/ci-timing.sh mark "toolchain, SDK, Gradle, keystore"
+
+        '
+    - name: Assemble the production release APK
+      working-directory: android
+      env:
+        MESA_KEYSTORE_PASS: ${{ secrets.MESA_KEYSTORE_PASS }}
+        MESA_KEY_ALIAS: ${{ secrets.MESA_KEY_ALIAS }}
+        MESA_KEY_PASS: ${{ secrets.MESA_KEY_PASS }}
+        MESA_REQUIRE_SIGNING: ${{ env.IS_RELEASE == 'true' || env.HAS_KEYSTORE == 'true' }}
+        MESA_ALLOW_DEBUG_SIGNING: ${{ env.IS_RELEASE != 'true' && env.HAS_KEYSTORE != 'true' }}
+      run: gradle --no-daemon :app:assembleProdRelease

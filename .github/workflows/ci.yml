@@ -20,11 +20,6 @@ name: Mesa CI
 # changed engine in its own lane next to the others.
 
 on:
-  push:
-    branches: ['**']
-    tags: ['v*']
-    paths-ignore: ['**/*.md', 'docs/**']
-  pull_request:
   workflow_dispatch:
     inputs:
       publish_release:
