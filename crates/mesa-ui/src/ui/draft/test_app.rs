@@ -156,9 +156,11 @@ fn Steps(steps: Vec<BuildStep>) -> Element {
                         StepState::Waiting => rsx! {},
                     }
                 }
-                span { "{step.name}" }
-                if !step.now.is_empty() {
-                    span { class: "try-now", "{step.now}" }
+                div {
+                    "{step.name}"
+                    if !step.now.is_empty() {
+                        span { class: "try-now", "{step.now}" }
+                    }
                 }
                 if step.state != StepState::Waiting {
                     small { "{clock(step.seconds)}" }

@@ -112,10 +112,10 @@ impl Plan {
             });
         };
         let name = match app.name.trim() {
-            "" => "App",
-            name => name,
-        }
-        .to_owned();
+            // The words of Gradle for "it is only known while building".
+            name if name.is_empty() || name.contains("${") => folder_name(root),
+            name => name.to_owned(),
+        };
         let files = BuildFiles::read(&home, &app.module);
         let module = app.module.strip_prefix(&home).unwrap_or(Path::new(""));
         let module = format!(":{}", module.to_string_lossy().replace('/', ":"));
