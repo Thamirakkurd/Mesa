@@ -165,7 +165,7 @@ pub(super) async fn ask(
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::PlanLimit;
+    use mesa_proto::{HarnessId, PlanLimit};
     use serde_json::json;
 
     use super::{from_answer, from_event};
