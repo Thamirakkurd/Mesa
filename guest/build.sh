@@ -15,17 +15,26 @@ else
   cd app; T=":mobile:assembleDebug"; K=$(grep -rl "Text(" mobile/src/main/java | grep -i home | head -1); S='0,/Text(/s//Text(modifier = androidx.compose.ui.Modifier, /'
   S='$a private const val CHANGED = 1'
 fi
-step "first build (downloads too)" "gradle $F $T" || { rm -rf ~/.gradle/daemon; F="${F/a-arm/a-x86}"; step "first build with the translated aapt2" "gradle $F $T"; }
-grep -E "actionable|BUILD" /tmp/out
-find . -name "*.apk" -path "*debug*" | xargs ls -la
-step "build again, nothing changed" "gradle $F $T"
-sed -i "$S" $K; git diff --stat; step "one line of Kotlin changed" "gradle $F $T"
-grep -E "actionable|BUILD|Executing" /tmp/out
-sed -i "$S" $K; echo "// more" >> $K; step "another line changed" "gradle $F $T"
-gradle --stop > /dev/null 2>&1; echo "// cold" >> $K; step "a line changed, Gradle was closed" "gradle $F $T"
-gradle --stop > /dev/null 2>&1; echo "// slow" >> $K; step "the same with the translated aapt2" "gradle ${F/a-arm/a-x86} $T"
-gradle --stop > /dev/null 2>&1; echo "// small" >> $K; step "the same with 1 GB for Java" "gradle $F $T -Dorg.gradle.jvmargs=-Xmx1g"
-step "all code again, no downloads" "gradle $F clean $T --offline"
+D="${F/in-process/daemon}"
+step "first build (downloads too)" "gradle $D $T"
+change() { sed -i "$S" $K; echo "private val changed$1 = $1" >> $K; }
+change 1; step "one line, Kotlin with a helper" "gradle $D $T"; tail -12 /tmp/out | grep -E "actionable"
+change 2; step "one line again" "gradle $D $T"
+echo "private val changed3 = 3" >> $K; step "one line, a third time" "gradle $D $T --profile"
+gradle --stop > /dev/null 2>&1; pkill -f KotlinCompileDaemon; echo "private val changed4 = 4" >> $K; step "one line, all was closed" "gradle $D $T"
+gradle --stop > /dev/null 2>&1; pkill -f KotlinCompileDaemon; echo "private val changed5 = 5" >> $K; step "closed, less memory (1 GB + 1 GB)" "gradle $D $T -Dorg.gradle.jvmargs=-Xmx1g -Pkotlin.daemon.jvmargs=-Xmx1g"
+gradle --stop > /dev/null 2>&1; pkill -f KotlinCompileDaemon
+step "test app with a name of its own" "gradle $D $T -I /work/test.gradle"
+APK=$(find . -name "*debug*.apk" | grep -v androidTest | head -1); ls -la $APK
+/opt/a-arm/aapt2 dump badging $APK | grep -E "^package|application-label:|launchable|native-code|sdkVersion" | cut -c1-200 | sed 's/^/RESULT app    /'
+$ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs $APK 2>&1 | head -3 | cut -c1-140 | sed 's/^/RESULT app    /'; python3 -c "print()" 2>/dev/null; unzip -tq $APK | sed 's/^/RESULT app    /'
+if [ $APP = terrasync ]; then
+  cd /opt/ndk/toolchains/llvm/prebuilt/*; mkdir -p /opt/small/bin /opt/small/sysroot/usr/lib /opt/small/lib/clang; V=$(ls lib/clang | head -1)
+  cp -a bin/clang* bin/lld bin/ld* bin/llvm-ar bin/llvm-strip bin/aarch64-linux-android24-clang /opt/small/bin/ 2>/dev/null; cp -a lib/*.so* /opt/small/lib/ 2>/dev/null; mkdir -p /opt/small/lib/clang/$V; cp -a lib/clang/$V/include /opt/small/lib/clang/$V/; mkdir -p /opt/small/lib/clang/$V/lib; cp -a lib/clang/$V/lib/linux /opt/small/lib/clang/$V/lib/
+  cp -a sysroot/usr/include /opt/small/sysroot/usr/; cp -a sysroot/usr/lib/aarch64-linux-android /opt/small/sysroot/usr/lib/; ls sysroot/usr/lib/aarch64-linux-android | grep -E "^[0-9]" | grep -vE "^(24|26|34|35)$" | sed 's|^|/opt/small/sysroot/usr/lib/aarch64-linux-android/|' | xargs rm -rf
+  find /opt/small/lib/clang -name "*.a" -o -name "*.so" | grep -v aarch64 | xargs rm -f; ls -laS /opt/small/bin | head -8; du -sm /opt/small/* ; cd /work/app
+  mv /opt/ndk /opt/ndk-big; mkdir -p /opt/ndk/toolchains/llvm/prebuilt; ln -s /opt/small /opt/ndk/toolchains/llvm/prebuilt/x
+  step "Rust part with the small toolkit" "cd rust-core && cargo clean -q --target aarch64-linux-android; cd ..; $B"; room /opt/small /opt/ndk-big
+fi
 gradle --stop > /dev/null 2>&1; echo idle > /work/now; sleep 2
-room /root/.gradle /opt/gradle-* /opt/android /usr/lib/jvm /work/app /root/.cargo /root/.rustup /opt/ndk /usr
-echo "RESULT room   whole Ubuntu: $(du -xsm --exclude=/proc --exclude=/sys / 2>/dev/null | cut -f1) MB"
+room /root/.gradle /opt/gradle-* /opt/android /usr/lib/jvm /work/app /root/.cargo /root/.rustup /usr

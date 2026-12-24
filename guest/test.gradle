@@ -1,0 +1,18 @@
+// The app of this build gets a name of its own, so that it stands beside the real one.
+allprojects { p ->
+    p.plugins.withId("com.android.application") {
+        def android = p.extensions.getByName("android")
+        android.buildTypes.getByName("debug").applicationIdSuffix = ".mesatest"
+        def own = new File(p.projectDir, "google-services.json")
+        if (own.exists()) {
+            // Its list of apps names the real one only.
+            def json = new groovy.json.JsonSlurper().parse(own)
+            def more = json.client.collect { c -> def n = new groovy.json.JsonSlurper().parseText(groovy.json.JsonOutput.toJson(c)); n.client_info.android_client_info.package_name += ".mesatest"; n }
+            json.client.addAll(more)
+            def to = new File(p.projectDir, "src/debug/google-services.json"); to.parentFile.mkdirs(); to.text = groovy.json.JsonOutput.toJson(json)
+        }
+        p.extensions.getByName("androidComponents").onVariants(p.extensions.getByName("androidComponents").selector().withBuildType("debug"), { v ->
+            v.outputs.forEach { }
+        } as org.gradle.api.Action)
+    }
+}
