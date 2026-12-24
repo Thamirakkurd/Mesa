@@ -205,6 +205,7 @@ impl Session {
             self.apply_deepseek_credentials();
         }
         let kind = harness::detect_install_kind(&ubuntu_rootfs_dir(&data_dir), id);
+        self.close_open_cli(id);
         let info = self.harness_info_mut(id);
         info.state = HarnessState::Installing;
         info.message = "Updating…".to_owned();
@@ -355,7 +356,14 @@ impl Session {
         info.message.clear();
     }
 
+    /// A CLI that waits for the next message would go on with the old version, or with the
+    /// account that is signed out.
+    fn close_open_cli(&mut self, id: HarnessId) {
+        self.open_cli.take_if(|cli| cli.setup.harness == id);
+    }
+
     fn harness_sign_out(&mut self, id: HarnessId) {
+        self.close_open_cli(id);
         self.cancel_harness_login(id);
         if id == HarnessId::Deepseek {
             // Sign-out must clear the vault too, or the next Refresh would

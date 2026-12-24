@@ -12,6 +12,14 @@ pub const DSH_BIN: &str = "dsh";
 pub const CODEX_BIN: &str = "codex";
 /// OpenAI's installer: one archive, checked against its checksum. A later run gets the newest.
 const CODEX_INSTALLER: &str = "https://chatgpt.com/codex/install.sh";
+/// Its installer keeps the version before, too. That is another 500 MB.
+const CODEX_ONLY_NEWEST: &str = "\
+    codex_at=\"$HOME/.codex/packages/standalone\"\n\
+    newest=$(readlink \"$codex_at/current\" || true)\n\
+    newest=${newest##*/}\n\
+    if [ -n \"$newest\" ] && [ -d \"$codex_at/releases/$newest\" ]; then\n\
+      find \"$codex_at/releases\" -mindepth 1 -maxdepth 1 ! -name \"$newest\" -exec rm -rf {} +\n\
+    fi\n";
 
 /// Full guest `PATH` every managed install/update runs with (`HOME=/root`).
 const FULL_PATH: &str = concat!(
@@ -274,7 +282,7 @@ pub fn update_script(id: HarnessId, kind: InstallKind) -> String {
             CODEX_BIN,
             format!(
                 "echo \"Updating codex...\"\n\
-                 curl -fsSL {CODEX_INSTALLER} | CODEX_NON_INTERACTIVE=1 sh\n"
+                 curl -fsSL {CODEX_INSTALLER} | CODEX_NON_INTERACTIVE=1 sh\n{CODEX_ONLY_NEWEST}"
             ),
         ),
     };
@@ -413,7 +421,36 @@ mod tests {
         let installer =
             "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh\n";
         assert!(codex.contains(installer), "{codex}");
-        assert!(update_script(HarnessId::Codex, InstallKind::Unknown).contains(installer));
+        let update = update_script(HarnessId::Codex, InstallKind::Unknown);
+        assert!(update.contains(installer), "{update}");
+    }
+
+    #[test]
+    fn an_update_of_codex_leaves_only_the_newest() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let at = home.path().join(".codex/packages/standalone");
+        for version in ["0.1-arm", "0.2-arm", ".staging.x"] {
+            std::fs::create_dir_all(at.join("releases").join(version)).expect("release");
+        }
+        let left = || {
+            let all = std::fs::read_dir(at.join("releases")).expect("releases");
+            all.map(|one| one.expect("release").file_name()).count()
+        };
+        let clean = || {
+            let script = format!("set -euo pipefail\n{CODEX_ONLY_NEWEST}");
+            let ran = std::process::Command::new("bash")
+                .args(["-c", &script])
+                .env("HOME", home.path())
+                .status();
+            assert!(ran.expect("bash").success());
+        };
+        // Without a chosen version nothing goes.
+        clean();
+        assert_eq!(left(), 3);
+        std::os::unix::fs::symlink(at.join("releases/0.2-arm"), at.join("current")).expect("link");
+        clean();
+        assert_eq!(left(), 1);
+        assert!(at.join("current").is_dir());
     }
 
     #[test]
