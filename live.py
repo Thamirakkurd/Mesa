@@ -56,6 +56,9 @@ sh("settings put global hide_error_dialogs 1"); adb("reverse", "tcp:5173", "tcp:
 sh(f"am force-stop {P}"); sh(f"am start -W -n {A}"); time.sleep(14); keep("01_chat"); print("UI", [n["t"][:40] for n in ui()][:30])
 D = 2.625
 def tap(x, y, wait=2, what=""): print(f"[{int(time.time() - T0)} s] tap {what}", flush=True); sh(f"input tap {int(x * D)} {int(y * D)}"); time.sleep(wait)
+def press(x, y, wait=2, what=""):
+    """As long as a finger does it. `input tap` is up again before Android has moved the focus."""
+    print(f"[{int(time.time() - T0)} s] press {what}", flush=True); x, y = int(x * D), int(y * D); sh(f"input swipe {x} {y} {x} {y} 180"); time.sleep(wait)
 CLOSE, NAME, PAGES, CODE, BOX, AGAIN = (42, 83), (151, 83), (326, 83), (372, 83), (180, 848), (206, 556)
 def is_live(): return "mesa-live" in sh("dumpsys display")
 def wait_live(name):
@@ -84,11 +87,11 @@ def clear():
 part = 0
 def said(n=40): print("LOG", sh(f"logcat -d -v brief | grep -E '/(mesa|Mesa)[-a-zA-Z]*|FATAL|AndroidRuntime' | grep -v 'health' | tail -{n}")[-6000:], flush=True)
 said()
-sh(f"am force-stop {P}"); choose("seal"); clear(); sh(f"am start -W -n {A}"); time.sleep(14); tap((674 + 800) / 2 / D, 217 / D, 1, "Draft UI"); wait_live("20"); keep("20_seal"); tap(194, 678, 3, "Close of the guide"); keep("20_seal_b")
-tap(206, 329, 5, "Seal's text box"); keep("21_seal_typing"); note("ime", "dumpsys input_method | grep -E 'mCurTokenDisplayId|mInputShown' | head -4"); sh("input text 'hello'"); time.sleep(3); keep("22_seal_typed"); sh("input keyevent 4"); time.sleep(3); keep("23_seal_keyboard_gone")
+sh(f"am force-stop {P}"); choose("seal"); clear(); sh(f"am start -W -n {A}"); time.sleep(14); tap((674 + 800) / 2 / D, 217 / D, 1, "Draft UI"); wait_live("20"); keep("20_seal"); press(194, 678, 3, "Close of the guide"); keep("20_seal_b")
+press(206, 329, 5, "Seal's text box"); keep("21_seal_typing"); note("ime", "dumpsys input_method | grep -E 'mCurTokenDisplayId|mInputShown' | head -4; dumpsys window displays | grep -E 'mCurrentFocus|mTopFocused|mFocusedApp' | head"); sh("input text 'hello'"); time.sleep(3); keep("22_seal_typed"); sh("input keyevent 4"); time.sleep(3); keep("23_seal_keyboard_gone")
 tap(*NAME, 1.5, "menu"); keep("24_menu"); tap(154, 289, 4, "Stop the app"); keep("24_stopped"); print("display", is_live()); tap(206, 481, 16, "Start"); keep("25_started"); print("display", is_live())
 sh("input keyevent 3"); time.sleep(8); keep("26_home"); sh(f"am start -W -n {A}"); time.sleep(5); keep("26_from_home")
-note("crash", "am crash com.junkfood.seal"); time.sleep(6); keep("27_crashed"); tap(206, 451, 14, "Try again"); keep("27_again")
+note("crash", "am crash com.junkfood.seal"); time.sleep(14); keep("27_crashed"); tap(206, 451, 14, "Try again"); keep("27_again")
 sh("input keyevent 223"); time.sleep(9); sh("input keyevent 224"); time.sleep(1); sh("wm dismiss-keyguard"); time.sleep(5); keep("27b_after_sleep")
 tap(206, 500, 2, "the app"); sh("input keyevent 4"); time.sleep(1); keep("28_left_1"); time.sleep(4); keep("28_left_2"); print("display", is_live())
 said(); sh(f"am force-stop {P}"); time.sleep(5); clear(); sh(f"am start -W -n {A}"); time.sleep(12)
