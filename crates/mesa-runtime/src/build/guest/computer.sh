@@ -103,6 +103,8 @@ org.gradle.jvmargs=-Xmx${HEAP_MB}m -Dfile.encoding=UTF-8
 kotlin.daemon.jvmargs=-Xmx${HEAP_MB}m
 org.gradle.console=plain
 org.gradle.configuration-cache=false
+org.gradle.isolated-projects=false
+org.gradle.unsafe.isolated-projects=false
 X
 }
 
@@ -136,7 +138,6 @@ facts() {
 }
 
 mkdir -p "$HOME" "$OUT" "$HOME_OF_TOOLS/actions"
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 say "step Tools"
 packages ca-certificates openssl git bzip2 curl g++ gcc make jq tar unzip wget autoconf automake libtool \
     libssl-dev libsqlite3-dev libyaml-dev pkg-config python-is-python3 python3-pip python3-venv tree xz-utils \

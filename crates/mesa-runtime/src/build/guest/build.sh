@@ -73,7 +73,7 @@ app() {
 mkdir -p "$HOME_OF_TOOLS" "$OUT"
 rm -rf "$OUT/jniLibs"
 say "step Tools"
-packages ca-certificates curl unzip "openjdk-$JAVA-jdk-headless" qemu-user-static
+packages ca-certificates curl git unzip "openjdk-$JAVA-jdk-headless" qemu-user-static
 gradle_tool
 licences
 intel
