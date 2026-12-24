@@ -12,9 +12,14 @@ fail() { echo "@@@ FAILED: $*"; exit 1; }
 fetch() { curl -fL --retry 4 --retry-delay 2 -sS -o "$2.part" "$1" && mv "$2.part" "$2"; }
 mkdir -p "$T" "$SDK"
 
-apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git unzip zip xz-utils \
-    bzip2 zstd jq rsync file sudo python3 build-essential cmake ninja-build pkg-config libssl-dev perl \
-    openjdk-17-jdk-headless qemu-user-static gh > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; fail "apt"; }
+apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates openssl git \
+    bzip2 curl g++ gcc make jq tar unzip wget autoconf automake libtool libssl-dev libsqlite3-dev libyaml-dev pkg-config \
+    python-is-python3 python3-pip python3-venv tree xz-utils bison flex m4 brotli lz4 zstd zip file patchelf pigz rsync \
+    shellcheck sqlite3 time gawk gettext perl cmake ninja-build openssh-client \
+    openjdk-17-jdk-headless qemu-user-static sudo > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; fail "apt"; }
+fetch https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz /tmp/gh.tgz &&
+    tar -xzf /tmp/gh.tgz -C /usr/local --strip-components=1 --wildcards '*/bin/gh' || fail gh
+gh --version | head -1; sha256sum /tmp/gh.tgz; du -sh /usr
 mark "programs of Ubuntu"
 
 # Intel programs: the translator, their libraries, and the piece that puts the two together.
@@ -39,7 +44,7 @@ mark "node and act"
 
 # Android's SDK, where GitHub's computers have it.
 export ANDROID_HOME=$SDK ANDROID_SDK_ROOT=$SDK JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64
-fetch https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip /tmp/clt.zip && unzip -q /tmp/clt.zip -d /tmp/clt &&
+fetch https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip /tmp/clt.zip && sha256sum /tmp/clt.zip && unzip -q /tmp/clt.zip -d /tmp/clt &&
     mkdir -p $SDK/cmdline-tools && mv /tmp/clt/cmdline-tools $SDK/cmdline-tools/latest || fail "command line tools"
 yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1
 $SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" 2>&1 | grep -v "^\[" | tail -5
@@ -47,7 +52,7 @@ $SDK/build-tools/36.0.0/aapt2 version || echo "aapt2 does not run"
 mark "Android SDK"
 
 # The first NDK for ARM computers. It stands in for the version that the project asks for.
-fetch https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip /tmp/ndk.zip && unzip -q /tmp/ndk.zip -d $T && rm /tmp/ndk.zip || fail ndk
+fetch https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip /tmp/ndk.zip && unzip -q /tmp/ndk.zip -d $T && sha1sum /tmp/ndk.zip && rm /tmp/ndk.zip || fail ndk
 N=$(ls -d $T/android-ndk-r31*); cat $N/source.properties; ls $N $N/toolchains/llvm/prebuilt $N/prebuilt
 for at in $N/toolchains/llvm/prebuilt $N/prebuilt; do [ -e $at/linux-x86_64 ] || ln -s linux-arm64 $at/linux-x86_64; done
 want=$(sed -n 's/^  NDK_VERSION: *//p' /workspace/mesa/lab/recipe.yml | tr -d '"' | tr -d "'")

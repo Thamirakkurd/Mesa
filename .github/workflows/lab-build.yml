@@ -31,8 +31,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.total_count, (.artifacts[] | select(.name | startswith("engine-")) | [.name, .expired, .created_at, .expires_at, .size_in_bytes] | @tsv)' || true
-          for n in speech compute; do gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100&page=2" --jq '.artifacts[].name' | sort | uniq -c | sort -rn | head -5; done || true
+          speech=engine-speech-${{ hashFiles('scripts/build-speech.sh', 'scripts/check-speech.py', 'native/speech/**') }}-ndk-28.2.13676358
+          compute=engine-compute-${{ hashFiles('scripts/build-compute.sh', 'scripts/patch-engine.sh', 'native/compute/**') }}-ndk-
+          proot=engine-proot-${{ hashFiles('scripts/build-proot.sh', 'scripts/audit-proot-pagesize.sh', 'scripts/proot-pins.env') }}-ndk-28.2.13676358
+          for n in $speech $compute $proot; do echo "$n"; gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$n&per_page=30" --jq '.artifacts[] | [.expired, .created_at, .expires_at, .size_in_bytes] | @tsv'; done || true
       - name: Build the whole app in it
         env:
           GH_TOKEN: ${{ github.token }}
