@@ -13,6 +13,7 @@ jobs:
         include:
           - {project: mesa, layer: proot}
           - {project: cpp, layer: vroot}
+          - {project: plain, layer: proot}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     steps:
@@ -36,6 +37,7 @@ jobs:
             git clone -q --depth 1 https://github.com/android/ndk-samples /tmp/w/cpp && rm -rf /tmp/w/cpp/.github
             ls /tmp/w/cpp; cat /tmp/w/cpp/settings.gradle* | head -60; cat /tmp/w/cpp/gradle/wrapper/gradle-wrapper.properties; grep -rn "ndkVersion\|externalNativeBuild" /tmp/w/cpp --include=*.gradle* --include=*.kt | head -20
           fi
+          cp -a lab/plain /tmp/w/plain
       - name: Build the whole app in it
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,7 +60,7 @@ jobs:
             fi
             env -i GH_TOKEN="$GH_TOKEN" TERM=xterm PROOT_LOADER=/tmp/p/src/loader/loader PROOT_TMP_DIR=/tmp PROOT_L2S_DIR=/mnt/u/.l2s \
               /tmp/p/src/proot --kill-on-exit --link2symlink -0 -r /mnt/u -w / -b /dev -b /proc -b /sys -b /tmp/w:/workspace \
-              /bin/bash /workspace/mesa/lab/whole.sh ${{ matrix.project }}
+              /bin/bash /workspace/mesa/lab/${{ matrix.project == 'plain' && 'plain.sh' || 'whole.sh' }} ${{ matrix.project }}
           fi
       - name: The app for the emulator
         if: matrix.project == 'mesa'
