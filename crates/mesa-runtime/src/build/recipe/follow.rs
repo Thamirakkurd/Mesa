@@ -181,6 +181,12 @@ impl<'a, G: Guest> Follower<'a, G> {
             return Ok(Err(Mistake { step: name, why }));
         }
 
+        // What started the recipe, for those who read it from a file.
+        fs::write(
+            self.place
+                .seen(&format!("{}/event.json", self.run_folder())),
+            "{}",
+        )?;
         self.steps(&job.steps, &mut level, Words::new()).await?;
         if let Some(mistake) = level.mistake {
             return Ok(Err(mistake));

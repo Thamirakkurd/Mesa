@@ -31,6 +31,8 @@ const NDK: &str = "27.3.13750724";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipe {
     flow: Workflow,
+    /// Gradle builds parts in C++, which the recipe itself may not speak of.
+    pub has_cpp: bool,
 }
 
 /// What is only known when the build begins.
@@ -92,7 +94,11 @@ impl Now {
 
 impl Recipe {
     pub fn find(root: &Path) -> Option<Self> {
-        choose::find(root).map(|flow| Self { flow })
+        let flow = choose::find(root)?;
+        Some(Self {
+            flow,
+            has_cpp: false,
+        })
     }
 
     /// For a project that has written nothing down: one command in one of its folders.
@@ -113,7 +119,10 @@ impl Recipe {
             jobs: vec![job],
             ..Workflow::default()
         };
-        Self { flow }
+        Self {
+            flow,
+            has_cpp: false,
+        }
     }
 
     /// Whether it does nothing that `build.sh` can't do.
@@ -121,7 +130,7 @@ impl Recipe {
         choose::is_plain(root, &self.flow)
     }
 
-    /// The file that it is written in.
+    /// The file that it is written in. Empty when it is Mesa's own.
     pub fn file(&self) -> &str {
         &self.flow.file
     }
@@ -134,7 +143,7 @@ impl Recipe {
         if has(&["cargo", "rust", "tauri", "dioxus"]) {
             wants.push("rust");
         }
-        if has(&["ndk"]) {
+        if self.has_cpp || has(&["ndk"]) {
             wants.push("ndk");
         }
         if choose::wants_gradle(&self.flow) {
@@ -227,8 +236,9 @@ impl Recipe {
         let mut around = HashMap::from([
             ("PATH", path.join(":")),
             ("HOME", home.clone()),
-            // Java looks for a home by itself.
-            ("ANDROID_USER_HOME", format!("{home}/.android")),
+            // The key for test apps lies there. `build.sh` uses the same, so that Android takes
+            // the next test app for a newer version of the last one.
+            ("ANDROID_USER_HOME", "/root/.android".to_owned()),
             ("LANG", "C.UTF-8".to_owned()),
             ("CI", "true".to_owned()),
             ("GITHUB_ACTIONS", "true".to_owned()),
@@ -282,6 +292,7 @@ mod tests {
         let whole = workflow::read_yaml(text).expect("yaml");
         Recipe {
             flow: Workflow::from("ci.yml".to_owned(), &whole),
+            has_cpp: false,
         }
     }
 

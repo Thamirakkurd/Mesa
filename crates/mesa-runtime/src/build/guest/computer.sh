@@ -71,7 +71,11 @@ node_tool() {
 rust_tool() {
     [ -x "$HOME/.cargo/bin/rustup" ] && return
     say "tool Rust"
-    fetch https://sh.rustup.rs /tmp/rustup.sh && sh /tmp/rustup.sh -y -q --profile minimal --no-modify-path ||
+    local usual=stable
+    # A project that names its version gets that one, and no other.
+    [ -e "$PROJECT/rust-toolchain.toml" ] || [ -e "$PROJECT/rust-toolchain" ] && usual=none
+    fetch https://sh.rustup.rs /tmp/rustup.sh &&
+        sh /tmp/rustup.sh -y -q --profile minimal --default-toolchain $usual --no-modify-path ||
         fail "Rust could not be installed"
 }
 
@@ -128,7 +132,7 @@ facts() {
     echo "runs=$(($(sed -n 's/^runs=//p' "$OUT/facts" 2> /dev/null) + 1))"
 }
 
-mkdir -p "$HOME" "$OUT"
+mkdir -p "$HOME" "$OUT" "$HOME_OF_TOOLS/actions"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 say "step tools"
 packages ca-certificates openssl git bzip2 curl g++ gcc make jq tar unzip wget autoconf automake libtool \

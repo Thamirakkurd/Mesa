@@ -70,18 +70,27 @@ impl Plan {
             (format!("{tools}/sdk/platforms"), 320),
             (format!("{tools}/gradle-home/caches"), 850),
         ];
-        if let Some(recipe) = &self.recipe {
-            let wants = recipe.wants();
-            needed.push(("usr/bin/gawk".to_owned(), 330));
-            needed.push((format!("{tools}/node"), 190));
+        let wants = self.recipe.as_ref().map(Recipe::wants);
+        // What other people have made for recipes, and the tools that it brings.
+        if self
+            .recipe
+            .as_ref()
+            .is_some_and(|recipe| !recipe.file().is_empty())
+        {
+            needed.push((format!("{tools}/actions"), 600));
+        }
+        if let Some(wants) = &wants {
+            needed.push(("usr/bin/gawk".to_owned(), 500));
+            needed.push((format!("{tools}/node"), 210));
             needed.push((format!("{tools}/sdk/cmdline-tools"), 160));
             if wants.contains("ndk") {
                 needed.push((format!("{tools}/ndk-r31/ready"), 2080));
             }
             if wants.contains("rust") {
-                needed.push((format!("{tools}/home/.cargo/bin/rustup"), 1300));
+                needed.push((format!("{tools}/home/.cargo/bin/rustup"), 1800));
             }
-        } else {
+        }
+        if wants.is_none_or(|wants| wants.contains("gradle")) {
             needed.push((format!("{tools}/gradle-{}", self.gradle), 150));
         }
         if self.recipe.is_none() && !self.rust.is_empty() {
@@ -142,6 +151,9 @@ impl Plan {
             }
             let command = format!("gradle {}:assembleDebug", plan.module);
             plan.recipe = Some(Recipe::of_command(&command, &plan.home));
+        }
+        if let Some(recipe) = &mut plan.recipe {
+            recipe.has_cpp = files.has_cpp();
         }
         Buildable::Yes(Box::new(plan))
     }
@@ -491,6 +503,9 @@ mod tests {
             ("opt/mesa-android/gradle-home/caches/x", ""),
         ]);
         assert_eq!(plan.missing_mb(full.path()), 0);
+        let recipe = Some(Recipe::of_command("gradle build", ""));
+        let more = Plan { recipe, ..plan };
+        assert!(more.missing_mb(full.path()) > 0);
         assert_eq!((heap_mb(1 << 30), heap_mb(12 << 30)), (768, 2048));
         assert_eq!(hands(1 << 30), 2);
     }
@@ -511,7 +526,7 @@ mod tests {
         let made = plan(&project(&files)).recipe.expect("a recipe");
         assert_eq!(
             (made.jobs(), made.wants()),
-            (vec!["App".to_owned()], "gradle".to_owned())
+            (vec!["App".to_owned()], "ndk gradle".to_owned())
         );
         files.extend([
             ("app/src/main/java/A.kt", LOADS),

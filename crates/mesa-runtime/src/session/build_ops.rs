@@ -13,7 +13,7 @@ use crate::ubuntu::{links, ubuntu_ready, ubuntu_rootfs_dir};
 
 /// What building takes besides the tools, and what a whole recipe takes.
 const ROOM_MB: u32 = 400;
-const RECIPE_ROOM_MB: u32 = 4000;
+const RECIPE_ROOM_MB: u32 = 2500;
 /// The name that Android's answers about the test app carry.
 pub(super) const SCOPE: &str = "test_app";
 
