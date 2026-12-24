@@ -31,7 +31,7 @@ adb logcat -d | grep -E "LIVE|SecurityException|Launch on display" | tail -30
 adb shell pkill -f driver.Lab; adb shell am force-stop $L
 for p in org.localsend.localsend_app com.junkfood.seal de.danoeh.antennapod; do
   adb shell am force-stop $p; adb shell mkdir -p /data/local/tmp/w; adb shell rm -f "/data/local/tmp/w/*"
-  timeout 200 adb shell "CLASSPATH=$P app_process / com.thamir.mesa.driver.Lab walk $(name $p) /data/local/tmp/w 120" 2>&1 | tail -50
+  timeout 260 adb shell "CLASSPATH=$P app_process / com.thamir.mesa.driver.Lab walk $(name $p) /data/local/tmp/w 150" 2>&1 | tail -50
   mkdir -p out/walk-$p; adb pull /data/local/tmp/w/. out/walk-$p > /dev/null; ls out/walk-$p | wc -l
 done
 exit 0

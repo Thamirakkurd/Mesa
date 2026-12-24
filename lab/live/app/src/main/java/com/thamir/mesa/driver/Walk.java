@@ -37,14 +37,21 @@ final class Walk {
 
     void run() throws Exception {
         long began = SystemClock.uptimeMillis();
-        start(); settle();
-        Set<String> first = parts();
-        for (int i = 0; i < 20 && first.size() < 3; i++) { SystemClock.sleep(500); first = parts(); }
+        start(); Set<String> first = ready();
         Page page = add(first, new ArrayList<>(), "Start");
         explore(page);
         System.out.println("WALK " + pages.size() + " pages, " + taps + " taps, " + starts + " starts, " + (SystemClock.uptimeMillis() - began) / 1000 + " s");
         for (int i = 0; i < pages.size(); i++) System.out.println("PAGE " + i + " " + pages.get(i).way);
     }
+
+    /** What is there once the app has something to show. */
+    private Set<String> ready() {
+        Set<String> now = parts();
+        for (int i = 0; i < 30 && now.size() < 3; i++) { SystemClock.sleep(400); now = parts(); }
+        settle(); return parts();
+    }
+
+    private static boolean leadsBack(String label) { return label.matches("(?i)back|navigate up|close|cancel|collapse|dismiss"); }
 
     private boolean over() { return SystemClock.uptimeMillis() > end || pages.size() >= 40; }
 
@@ -52,12 +59,12 @@ final class Walk {
         Set<String> tried = new HashSet<>();
         while (!over() && page.way.size() < 5 && tried.size() < 16) {
             Target next = null;
-            for (Target one : targets()) if (tried.add(one.label)) { next = one; break; }
+            for (Target one : targets()) if (!(leadsBack(one.label) && !page.way.isEmpty()) && tried.add(one.label)) { next = one; break; }
             if (next == null) return;
             taps++; System.out.println("tap " + next.label + " of " + targets().size() + " on " + page.way);
             if (!next.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) continue;
             settle(); SystemClock.sleep(250); settle();
-            Set<String> now = parts();
+            Set<String> now = parts(); if (now.isEmpty()) now = ready();
             boolean away = !app.equals(shown());
             if (!away && same(now, page.parts)) continue;
             Page known = away ? null : find(now);
@@ -77,7 +84,7 @@ final class Walk {
         if (app.equals(shown()) && same(parts(), page.parts)) return true;
         if (over()) return false;
         new ProcessBuilder("am", "force-stop", app).start().waitFor();
-        start(); settle(); SystemClock.sleep(800); settle();
+        start(); ready();
         for (String label : page.way) {
             Target it = null; for (Target one : targets()) if (one.label.equals(label)) { it = one; break; }
             if (it == null) return same(parts(), page.parts);
