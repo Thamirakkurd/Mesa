@@ -379,7 +379,7 @@ mod tests {
     async fn a_script_is_followed_to_its_end() {
         let dir = tempfile::tempdir().expect("a folder");
         let (tell, mut news) = tokio::sync::mpsc::unbounded_channel();
-        let mut follow = |script: &str| {
+        let follow = |script: &str| {
             let tell = tell.clone();
             build(&Plan::default(), place(dir.path(), script), move |one| {
                 let _ = tell.send(one);

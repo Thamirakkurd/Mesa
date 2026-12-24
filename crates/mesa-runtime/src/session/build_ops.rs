@@ -121,6 +121,7 @@ impl Session {
                     stage: TestStage::New {
                         tools_mb: plan.missing_mb(&rootfs),
                     },
+                    ..TestApp::default()
                 };
                 (app, plan)
             }
