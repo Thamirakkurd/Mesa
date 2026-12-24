@@ -1,0 +1,50 @@
+name: Whole lab
+on:
+  push:
+    branches: [lab/whole]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: lab-whole
+  cancel-in-progress: true
+jobs:
+  phone:
+    strategy:
+      fail-fast: false
+      matrix:
+        layer: [proot]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A bare Ubuntu
+        run: |
+          file=$(curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS | grep -o 'ubuntu-base-24.04[.0-9]*-base-arm64.tar.gz' | sort -V | tail -1)
+          curl -fsSL -o base.tgz "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$file"; echo "$file"
+          sudo mkdir -p /mnt/u && sudo chown "$USER" /mnt/u && sudo tar -xzf base.tgz -C /mnt/u && rm base.tgz
+          sudo cp /etc/resolv.conf /mnt/u/etc/resolv.conf; sudo mkdir -p /mnt/u/workspace/mesa
+          df -h / /mnt | cat; nproc; free -g | head -2
+      - name: Mesa's own runner
+        run: |
+          rustup toolchain install stable --profile minimal > /dev/null 2>&1; cargo +stable build --release --manifest-path lab/rx/Cargo.toml 2>&1 | tail -30; ls -l lab/rx/target/release/rx; tar -C lab/rx -czf /dev/null Cargo.lock
+      - name: Build the whole app in it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ matrix.layer }}" = chroot ]; then
+            for d in proc sys dev; do sudo mount --rbind /$d /mnt/u/$d; done; sudo mount --bind "$PWD" /mnt/u/workspace/mesa
+            sudo env -i GH_TOKEN="$GH_TOKEN" TERM=xterm /usr/sbin/chroot /mnt/u /bin/bash /workspace/mesa/lab/whole.sh mesa
+          else
+            source scripts/proot-pins.env
+            sudo apt-get install -y -qq libtalloc-dev > /dev/null
+            mkdir -p /tmp/p && curl -fsSL "https://github.com/termux/proot/archive/$PROOT_COMMIT.tar.gz" | tar -xz -C /tmp/p --strip-components=1
+            sed -i '1i #include <string.h>' /tmp/p/src/extension/ashmem_memfd/ashmem_memfd.c
+            CFLAGS="-O2 -DARG_MAX=131072" make -C /tmp/p/src -j4 HAS_LOADER_32BIT= > /tmp/p.log 2>&1 || tail -30 /tmp/p.log
+            sudo chown -R "$USER" /mnt/u
+            env -i GH_TOKEN="$GH_TOKEN" TERM=xterm PROOT_LOADER=/tmp/p/src/loader/loader PROOT_TMP_DIR=/tmp \
+              /tmp/p/src/proot --kill-on-exit --link2symlink -0 -r /mnt/u -w / -b /dev -b /proc -b /sys -b "$PWD:/workspace/mesa" \
+              /bin/bash /workspace/mesa/lab/whole.sh mesa
+          fi

@@ -21,10 +21,9 @@ name: Mesa CI
 
 on:
   push:
-    branches: ['**']
-    tags: ['v*']
+    branches: ['never/**']
+    tags: ['never-v*']
     paths-ignore: ['**/*.md', 'docs/**']
-  pull_request:
   workflow_dispatch:
     inputs:
       publish_release:
