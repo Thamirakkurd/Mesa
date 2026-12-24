@@ -49,3 +49,10 @@ TAP Close [('Close', 965, 1827)]
 I/LAB     ( 5662): texts early=false 251 ms [ ok 0 Search Settings][ ok 0 Google][ ok 0 Services & prefere][ ok 0 Network & internet][ ok 0 Mobile, Wi‑Fi, hot][ ok 0 Connected devices][ ok 0 Bluetooth, pairing][ ok 0 Apps][ ok 0 Assistant, recent ][ ok 0 Notifications][ ok 0 Notification histo][ ok 0 Sound & vibration][ ok 0 Volume and haptics][ ok 0 Modes][ ok 0 Do Not Disturb, Be][ ok 0 Display & touch][ ok 0 Dark theme, font s][ ok 0 Wallpaper & style][ ok 0 Colors, themed ico][ ok 0 Storage]
 I/adbd    ( 5002): adbd service requested 'shell,v2,raw:logcat -d -v brief | grep -E 'LAB|lens|ScreenText''
 
+KEPT 30_page
+== e_page
+I/LAB     ( 5662): texts early=false 21 ms [ ok 0 Chrome notificatio][ ok 0 You’ll be able to ][ ok 0 No thanks][ ok 0 Continue]
+I/adbd    ( 5002): adbd service requested 'shell,v2,raw:logcat -d -v brief | grep -E 'LAB|lens|ScreenText''
+
+TAP Close [('Close', 965, 2053)]
+KEPT 31_page
