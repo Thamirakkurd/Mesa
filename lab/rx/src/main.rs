@@ -50,7 +50,7 @@ fn main() {
         out: format!("/opt/mesa-android/work/{name}"),
     };
     let recipe = Recipe::find(project.as_ref())
-        .unwrap_or_else(|| Recipe::of_command("gradle :app:assembleDebug", ""));
+        .unwrap_or_else(|| Recipe::of_command("gradle :hello-jni:app:assembleDebug", ""));
     println!("{} makes the app: {:?}, wants {:?}", recipe.file(), recipe.jobs(), recipe.wants());
     let script = |file: &str| {
         let ended = std::process::Command::new("bash")

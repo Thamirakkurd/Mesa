@@ -5,9 +5,6 @@ on:
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: lab-whole
-  cancel-in-progress: true
 jobs:
   phone:
     strategy:
@@ -35,8 +32,8 @@ jobs:
         run: |
           mkdir -p /tmp/w && cp -a "$PWD" /tmp/w/mesa
           if [ ${{ matrix.project }} = cpp ]; then
-            git clone -q --depth 1 https://github.com/android/ndk-samples /tmp/samples && cp -a /tmp/samples/hello-jni /tmp/w/cpp && rm -rf /tmp/w/cpp/.git /tmp/w/cpp/.github
-            ls -la /tmp/w/cpp /tmp/w/cpp/app; cat /tmp/w/cpp/app/build.gradle*; cat /tmp/w/cpp/gradle/wrapper/gradle-wrapper.properties
+            git clone -q --depth 1 https://github.com/android/ndk-samples /tmp/w/cpp && rm -rf /tmp/w/cpp/.github
+            ls /tmp/w/cpp; cat /tmp/w/cpp/settings.gradle* | head -60; cat /tmp/w/cpp/gradle/wrapper/gradle-wrapper.properties; grep -rn "ndkVersion\|externalNativeBuild" /tmp/w/cpp --include=*.gradle* --include=*.kt | head -20
           fi
       - name: Build the whole app in it
         env:
