@@ -111,13 +111,27 @@ impl Reader<'_> {
             'r' => '\r',
             'b' => '\u{8}',
             'u' => {
-                let hex = self.text.get(self.at..self.at + 4)?;
-                let code = u32::from_str_radix(hex, 16).ok()?;
+                let code = self.code_of_letter(0)?;
                 self.skip(4);
-                char::from_u32(code).unwrap_or('\u{fffd}')
+                // A letter such as an emoji is written as two halves.
+                let half = |code: u32, from: u32| (from..from + 0x400).contains(&code);
+                let next = if self.rest().starts_with("\\u") { self.code_of_letter(2) } else { None };
+                match next.filter(|next| half(code, 0xd800) && half(*next, 0xdc00)) {
+                    Some(next) => {
+                        self.skip(6);
+                        char::from_u32(0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00))
+                    }
+                    None => char::from_u32(code),
+                }
+                .unwrap_or('\u{fffd}')
             }
             other => other,
         })
+    }
+
+    fn code_of_letter(&self, ahead: usize) -> Option<u32> {
+        let at = self.at + ahead;
+        u32::from_str_radix(self.text.get(at..at + 4)?, 16).ok()
     }
 
     /// The code of `${…}`, from after the first bracket to behind the last.

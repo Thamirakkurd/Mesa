@@ -701,7 +701,7 @@ impl Run {
             let last = words.next().unwrap_or(name);
             let around = words.next().unwrap_or("");
             if let Some(class) = program.class(around, file) {
-                let class = Val::Class(class.clone());
+                let class = self.class_value(class)?;
                 if let Some(value) = self.own_member(&class, last, &Scope::new(file, None))? {
                     return Ok(value);
                 }
