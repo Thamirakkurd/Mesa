@@ -15,8 +15,9 @@ on one phone.
   the code itself, without a model. Ask for a change, and the code and the design change
   together. It reads Android apps in Kotlin, made with Jetpack Compose or with views, and
   apps made with Dioxus.
-- **Try it as a real app**: Mesa builds an Android project on the phone itself, its Rust parts
-  too, and installs it as a test app beside the one that you use. Its data stay apart.
+- **Try it as a real app**: Mesa builds an Android project on the phone itself and installs it as
+  a test app beside the one that you use. Its data stay apart. If the project has a recipe for
+  GitHub Actions, Mesa follows it: Rust, C++, web pages and Kotlin, step by step.
 - **Tasks and triggers**: a model can wake itself up again, at a time or when a check succeeds,
   and give work to a task that runs beside the chat. It decides by itself whether that helps.
   You see all of it in one list, can stop it, and set how often a day it may happen.
