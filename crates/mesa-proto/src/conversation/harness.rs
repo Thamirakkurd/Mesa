@@ -344,8 +344,8 @@ pub struct HarnessModelEntry {
 /// One selectable thinking level of a [`GroupedHarnessModel`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessModelVariant {
-    /// Canonical level (`low`, `medium`, `high`, `xhigh`), or empty when the
-    /// model carries no thinking suffix at all.
+    /// One of [`THINKING_LEVELS`], or empty when the model carries no thinking
+    /// suffix at all.
     pub level: String,
     pub slug: String,
 }
@@ -359,8 +359,11 @@ pub struct GroupedHarnessModel {
 }
 
 /// Thinking-level suffixes recognised on a discovered slug, longest first so
-/// `-xhigh` is never read as `-high`.
-const LEVEL_SUFFIXES: [(&str, &str); 4] = [
+/// `-xhigh` is never read as `-high`. The two highest have a sign of their own,
+/// because a model can be called that: `gpt-5.1-codex-max`.
+const LEVEL_SUFFIXES: [(&str, &str); 6] = [
+    ("@ultra", "ultra"),
+    ("@max", "max"),
     ("-xhigh", "xhigh"),
     ("-high", "high"),
     ("-medium", "medium"),
@@ -368,10 +371,19 @@ const LEVEL_SUFFIXES: [(&str, &str); 4] = [
 ];
 
 /// Canonical thinking-level order, weakest first.
-pub const THINKING_LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+pub const THINKING_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
-/// Split a `-low`/`-medium`/`-high`/`-xhigh` suffix off a discovered slug.
-fn split_level_suffix(slug: &str) -> Option<(&str, &'static str)> {
+/// The slug of a model with one of [`THINKING_LEVELS`]. [`split_level_suffix`] takes it apart.
+pub fn slug_with_level(model: &str, level: &str) -> String {
+    let own = LEVEL_SUFFIXES.iter().find(|(_, name)| *name == level);
+    own.map_or_else(
+        || model.to_owned(),
+        |(suffix, _)| format!("{model}{suffix}"),
+    )
+}
+
+/// Split the suffix of a thinking level off a discovered slug.
+pub fn split_level_suffix(slug: &str) -> Option<(&str, &'static str)> {
     for (suffix, level) in LEVEL_SUFFIXES {
         if let Some(base) = slug.strip_suffix(suffix) {
             let base = base.trim_end_matches(['-', '_', '.']);
@@ -439,16 +451,11 @@ fn is_name_separator(c: char) -> bool {
 
 /// Display rank of a variant level; ungrouped variants sort last.
 fn level_rank(level: &str) -> usize {
-    match level {
-        "low" => 0,
-        "medium" => 1,
-        "high" => 2,
-        "xhigh" => 3,
-        _ => 4,
-    }
+    let place = THINKING_LEVELS.iter().position(|one| *one == level);
+    place.unwrap_or(THINKING_LEVELS.len())
 }
 
-/// Fold `<base>-low|medium|high|xhigh` slugs into one entry per base model.
+/// Fold the slugs of one model with different levels into one entry per base model.
 ///
 /// Models without a thinking suffix stay as a single ungrouped entry whose
 /// only variant has an empty level, so a future CLI model is always visible.
@@ -549,25 +556,24 @@ pub fn resolve_grouped_slug(group: &GroupedHarnessModel, preferred_level: &str) 
         .unwrap_or_default()
 }
 
-/// Title-case label for one canonical level (`Low`, `Medium`, `High`, `XHigh`).
+/// Title-case label for one of [`THINKING_LEVELS`].
 pub fn thinking_level_label(level: &str) -> &'static str {
     match level {
         "low" => "Low",
         "medium" => "Medium",
         "high" => "High",
         "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
         _ => "",
     }
 }
 
-/// Compact pill label for one canonical level (`Low`, `Med`, `High`, `XHigh`).
+/// The same, short enough for a pill.
 pub fn thinking_level_pill(level: &str) -> &'static str {
     match level {
-        "low" => "Low",
         "medium" => "Med",
-        "high" => "High",
-        "xhigh" => "XHigh",
-        _ => "",
+        other => thinking_level_label(other),
     }
 }
 

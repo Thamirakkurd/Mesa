@@ -392,7 +392,8 @@ fn a_model_stands_once_for_each_of_its_efforts() {
         {"model": "gpt-6-sol", "displayName": "GPT-6-Sol", "hidden": false,
             "supportedReasoningEfforts": [
                 {"reasoningEffort": "medium"}, {"reasoningEffort": "low"},
-                {"reasoningEffort": "xhigh"}, {"reasoningEffort": "ultra"}]},
+                {"reasoningEffort": "xhigh"}, {"reasoningEffort": "ultra"},
+                {"reasoningEffort": "max"}, {"reasoningEffort": "new"}]},
         {"model": "gpt-6-old", "displayName": "GPT-6-Old", "hidden": true},
         {"model": "gpt-6-luna", "displayName": "GPT-6-Luna", "hidden": false,
             "supportedReasoningEfforts": []},
@@ -402,6 +403,8 @@ fn a_model_stands_once_for_each_of_its_efforts() {
         "gpt-6-sol-low",
         "gpt-6-sol-medium",
         "gpt-6-sol-xhigh",
+        "gpt-6-sol@max",
+        "gpt-6-sol@ultra",
         "gpt-6-luna",
     ];
     assert_eq!(slugs, wanted);
@@ -411,6 +414,12 @@ fn a_model_stands_once_for_each_of_its_efforts() {
     };
     let pair = |model: &str, effort: &str| (model.to_owned(), effort.to_owned());
     assert_eq!(split("gpt-6-sol-xhigh"), pair("gpt-6-sol", "xhigh"));
+    assert_eq!(split("gpt-6-sol@max"), pair("gpt-6-sol", "max"));
+    assert_eq!(split("gpt-6-sol@ultra"), pair("gpt-6-sol", "ultra"));
+    // A name, not an effort.
+    let max = "gpt-5.1-codex-max";
+    assert_eq!(split(max), pair(max, ""));
+    assert_eq!(split("gpt-5.1-codex-max-high"), pair(max, "high"));
     assert_eq!(split("gpt-6-luna"), pair("gpt-6-luna", ""));
     assert_eq!(split("default"), pair("", ""));
 }

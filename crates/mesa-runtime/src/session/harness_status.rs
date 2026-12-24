@@ -254,12 +254,22 @@ impl Session {
                 self.emit_harnesses().await;
             }
             AuxEvent::HarnessPlan { id, answer } => match answer {
-                Ok(limits) => self.keep_plan(id, limits, true).await,
+                Ok(limits) => {
+                    // Numbers of an account prove the sign-in.
+                    let proven = !limits.is_empty();
+                    self.keep_plan(id, limits, true).await;
+                    if proven && self.harness_info_mut(id).state != HarnessState::Ready {
+                        self.mark_harness_verified(id).await;
+                    }
+                }
                 Err(problem) => {
                     let plan = &mut self.harness_info_mut(id).plan;
                     plan.reading = false;
-                    plan.problem = problem;
-                    self.emit_harnesses().await;
+                    plan.problem = problem.text;
+                    match problem.signed_out {
+                        true => self.mark_harness_auth_required(id).await,
+                        false => self.emit_harnesses().await,
+                    }
                 }
             },
             AuxEvent::HarnessUpdateAvailable { id, available } => {
@@ -284,9 +294,15 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::HarnessState;
+    use std::sync::Arc;
+
+    use mesa_proto::{HarnessId, HarnessState, PlanLimit};
 
     use super::resolve_auth;
+    use crate::harness::PlanProblem;
+    use crate::session::{AuxEvent, Session};
+    use crate::shared::Shared;
+    use crate::transport::RecordingTransport;
 
     #[test]
     fn positive_status_wins_over_every_other_signal() {
@@ -329,5 +345,36 @@ mod tests {
         let (state, message) = resolve_auth(false, None, false);
         assert_eq!(state, HarnessState::Unverified);
         assert_eq!(message, "");
+    }
+
+    /// Claude can be signed out while an old mark on the disk says something else.
+    #[tokio::test]
+    async fn a_cli_that_tells_no_usage_without_a_sign_in_asks_for_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = Arc::new(RecordingTransport::new());
+        let shared = Arc::new(Shared::new(transport, dir.path().to_path_buf()));
+        let (writer, _) = std::sync::mpsc::channel();
+        let (outbound, _kept) = tokio::sync::mpsc::channel(64);
+        let mut session = Session::new(shared, writer, outbound);
+        let id = HarnessId::Claude;
+        session.harness_info_mut(id).installed = true;
+        session.harness_info_mut(id).state = HarnessState::Ready;
+
+        let answer = Err(PlanProblem {
+            text: "Claude is signed out.".to_owned(),
+            signed_out: true,
+        });
+        let event = AuxEvent::HarnessPlan { id, answer };
+        session.on_harness_aux(event).await;
+        let info = session.harness_info_mut(id);
+        assert_eq!(info.state, HarnessState::SignedOut);
+        assert_eq!(info.plan.problem, "Claude is signed out.");
+
+        let answer = Ok(vec![PlanLimit::default()]);
+        let event = AuxEvent::HarnessPlan { id, answer };
+        session.on_harness_aux(event).await;
+        let info = session.harness_info_mut(id);
+        assert_eq!(info.state, HarnessState::Ready);
+        assert!(info.plan.problem.is_empty());
     }
 }

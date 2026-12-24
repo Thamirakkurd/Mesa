@@ -12,12 +12,44 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 
+use super::ansi::strip_ansi;
 use super::codex::codex_plan;
-use super::run::{claude_args, exec_script};
+use super::run::{claude_args, exec_script, read_stderr};
+use super::stream::{is_auth_error, truncate_chars};
 use crate::ci::rfc3339_to_ms;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 
 const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
+/// So much of what a CLI complains about is shown.
+const COMPLAINT_LIMIT: usize = 200;
+
+/// Why a CLI told no limits, for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanProblem {
+    pub text: String,
+    /// It wants a new sign-in.
+    pub signed_out: bool,
+}
+
+impl From<String> for PlanProblem {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            signed_out: false,
+        }
+    }
+}
+
+impl From<&str> for PlanProblem {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+/// `agy` says "Please sign in to view account usage."
+fn asks_to_sign_in(text: &str) -> bool {
+    is_auth_error(text) || text.to_lowercase().contains("sign in")
+}
 
 /// The limits in a `rate_limit_event`. Shares are 0 to 1, times are in seconds.
 pub(super) fn from_event(value: &Value) -> Vec<PlanLimit> {
@@ -111,29 +143,37 @@ fn in_order(mut limits: Vec<PlanLimit>) -> Vec<PlanLimit> {
 }
 
 /// Ask a CLI. An empty answer: signed in with a key, and so without a plan.
-pub async fn read_plan(id: HarnessId, launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String> {
+pub async fn read_plan(
+    id: HarnessId,
+    launcher: &ShellLauncher,
+) -> Result<Vec<PlanLimit>, PlanProblem> {
     match id {
-        HarnessId::Codex => codex_plan(launcher).await,
+        HarnessId::Codex => Ok(codex_plan(launcher).await?),
         HarnessId::Agy => agy_plan(launcher).await,
         HarnessId::Claude | HarnessId::Deepseek => claude_plan(launcher).await,
     }
 }
 
-async fn agy_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String> {
+async fn agy_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, PlanProblem> {
     let args = ["agy", "usage", "--json"].map(str::to_owned).to_vec();
     let said = ask(launcher, HarnessId::Agy, args, &[], |said| {
         said["status"].is_string()
     });
-    let said = said.await?;
-    let limits = from_agy(&said);
-    if !limits.is_empty() {
-        return Ok(limits);
-    }
-    let problem = said["error"].as_str().filter(|text| !text.is_empty());
-    Err(problem.unwrap_or("Antigravity named no limits").to_owned())
+    let limits = said.await.and_then(|said| {
+        let limits = from_agy(&said);
+        let problem = said["error"].as_str().filter(|text| !text.is_empty());
+        match limits.is_empty() {
+            true => Err(problem.unwrap_or("Antigravity named no limits").to_owned()),
+            false => Ok(limits),
+        }
+    });
+    limits.map_err(|text| PlanProblem {
+        signed_out: asks_to_sign_in(&text),
+        text,
+    })
 }
 
-async fn claude_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String> {
+async fn claude_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, PlanProblem> {
     let question = json!({
         "type": "control_request",
         "request_id": "plan",
@@ -146,14 +186,47 @@ async fn claude_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String>
     });
     let answer = &answer.await?["response"];
     if answer["subtype"] != "success" {
-        return Err("This version of Claude cannot say it. Update it.".to_owned());
+        return Err("This version of Claude cannot say it. Update it.".into());
     }
     let answer = &answer["response"];
     let limits = from_answer(answer);
-    if limits.is_empty() && answer["rate_limits_available"] == true {
-        return Err("Claude did not say. Send it a message, then it does.".to_owned());
+    if !limits.is_empty() {
+        return Ok(limits);
     }
-    Ok(limits)
+    if answer["rate_limits_available"] == true {
+        // Anthropic did not answer it. Each answer of the AI brings the limits, too.
+        return Err("Claude has no numbers right now. They come with its next answer.".into());
+    }
+    // It says the same without a sign-in, with a key, and with one that may not ask for the
+    // usage. Its own status tells them apart.
+    let args = ["claude", "auth", "status"].map(str::to_owned).to_vec();
+    let status = ask(launcher, HarnessId::Claude, args, &[], |said| {
+        said["loggedIn"].is_boolean()
+    });
+    let status = status.await?;
+    if status["loggedIn"] == false {
+        return Err(PlanProblem {
+            text: "Claude is signed out. Sign in again under Providers & Models.".to_owned(),
+            signed_out: true,
+        });
+    }
+    match status["authMethod"].as_str() {
+        Some("claude.ai" | "oauth_token") => Err(
+            "This sign-in may not ask for the usage. Claude's next answer brings it. Or sign \
+             out and in again under Providers & Models."
+                .into(),
+        ),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// What a CLI says about its own failure: its last line that begins with `Error:`.
+fn complaint(stderr: &str) -> Option<String> {
+    let clean = strip_ansi(stderr);
+    let lines = clean.lines().rev();
+    let mut errors = lines.filter_map(|line| line.trim().strip_prefix("Error:"));
+    let words = errors.next()?.trim().trim_end_matches('.');
+    (!words.is_empty()).then(|| truncate_chars(words, COMPLAINT_LIMIT) + ".")
 }
 
 /// Start a CLI only to ask it something. It takes no AI, and it ends after the answer.
@@ -182,10 +255,11 @@ pub(super) async fn ask(
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|err| err.to_string())?;
+    let stderr = tokio::spawn(read_stderr(child.stderr.take().expect("piped stderr")));
     let mut stdin = child.stdin.take().expect("piped stdin");
     let mut out = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
     let asked: String = lines.iter().map(|line| format!("{line}\n")).collect();
@@ -208,13 +282,19 @@ pub(super) async fn ask(
     let answer = timeout(ANSWERS_WITHIN, answer).await;
     drop(stdin);
     let _ = timeout(Duration::from_secs(3), child.wait()).await;
+    let name = id.name();
     match answer {
         Ok(Some(answer)) => Ok(answer),
-        Ok(None) => Err(format!(
-            "{0} did not say. An update of {0} may help.",
-            id.name()
-        )),
-        Err(_) => Err(format!("{} gave no answer", id.name())),
+        Ok(None) => {
+            let stderr = timeout(Duration::from_secs(1), stderr).await;
+            let stderr = stderr.ok().and_then(Result::ok).unwrap_or_default();
+            let said = complaint(&stderr).unwrap_or_else(|| format!("{name} did not say."));
+            Err(match asks_to_sign_in(&said) {
+                true => said,
+                false => format!("{said} An update of {name} may help."),
+            })
+        }
+        Err(_) => Err(format!("{name} gave no answer")),
     }
 }
 
@@ -223,7 +303,7 @@ mod tests {
     use mesa_proto::{HarnessId, PlanLimit};
     use serde_json::json;
 
-    use super::{from_agy, from_answer, from_event};
+    use super::{from_agy, from_answer, from_event, PlanProblem};
 
     fn limit(key: &str, percent: u8, resets_at_ms: u64) -> PlanLimit {
         PlanLimit {
@@ -311,12 +391,36 @@ mod tests {
         let mut half = limit("five_hour", 50, 0);
         half.group = "Gemini Models".to_owned();
         assert_eq!(read, Ok(vec![half]));
-        says("{\"status\": \"ERROR\", \"error\": \"please sign in\"}");
+        let problem = |text: &str, signed_out| {
+            let text = text.to_owned();
+            Err(PlanProblem { text, signed_out })
+        };
+        says("{\"status\": \"ERROR\", \"error\": \"try later\"}");
         let read = super::read_plan(HarnessId::Agy, &launcher).await;
-        assert_eq!(read, Err("please sign in".to_owned()));
-        // An older one knows no such command.
-        says("unknown command");
-        assert!(super::read_plan(HarnessId::Agy, &launcher).await.is_err());
+        assert_eq!(read, problem("try later", false));
+        // Without a sign-in it only complains, and an older one knows no such command.
+        for (complaint, text, signed_out) in [
+            (
+                "Error: Please sign in to view account usage.",
+                "Please sign in to view account usage.",
+                true,
+            ),
+            (
+                "Error: unexpected argument \"usage\"",
+                "unexpected argument \"usage\". An update of Antigravity may help.",
+                false,
+            ),
+            (
+                "something else",
+                "Antigravity did not say. An update of Antigravity may help.",
+                false,
+            ),
+        ] {
+            let script = format!("echo '{complaint}' >&2\nexit 1\n");
+            std::fs::write(&program, script).expect("script");
+            let read = super::read_plan(HarnessId::Agy, &launcher).await;
+            assert_eq!(read, problem(text, signed_out));
+        }
     }
 
     #[test]
@@ -334,39 +438,68 @@ mod tests {
         assert_eq!(from_answer(&json!({"rate_limits": null})), []);
     }
 
+    /// The answers of Claude Code 2.1.358 to each kind of sign-in.
     #[tokio::test]
     async fn claude_is_asked_without_a_message() {
         let folder = tempfile::tempdir().expect("folder");
         let program = folder.path().join("claude");
-        let answers = |answer: &str| {
+        // Asked for the second time, it is for its status.
+        let asked = folder.path().join("asked");
+        let answers = |answer: &str, status: &str| {
+            let _ = std::fs::remove_file(&asked);
             let script = format!(
-                "read -r asked\ncase \"$asked\" in *get_usage*) ;; *) exit 1 ;; esac\n\
-                 echo '{{\"type\":\"system\",\"subtype\":\"init\"}}'\necho '{answer}'\nread -r end\n"
+                "[ -e {0} ] && {{ printf '%s\\n' '{status}'; exit 1; }}\ntouch {0}\n\
+                 read -r asked\ncase \"$asked\" in *get_usage*) ;; *) exit 1 ;; esac\n\
+                 echo '{{\"type\":\"system\",\"subtype\":\"init\"}}'\necho '{answer}'\nread -r end\n",
+                asked.display()
             );
             std::fs::write(&program, script).expect("script");
+        };
+        let usage = |usage: &str| {
+            format!(
+                "{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\
+                 \"request_id\":\"plan\",\"response\":{usage}}}}}"
+            )
         };
         // Read by a shell: a file that was only just written cannot always be run itself.
         let launcher = crate::shell::ShellLauncher::Direct {
             program: "/bin/sh".into(),
             args: vec![program.to_string_lossy().into_owned()],
         };
+        let read = || super::read_plan(HarnessId::Claude, &launcher);
         answers(
-            r#"{"type":"control_response","response":{"subtype":"success","request_id":"plan","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":42,"resets_at":null}}}}}"#,
+            &usage(
+                r#"{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":42,"resets_at":null}}}"#,
+            ),
+            "",
         );
-        let read = super::read_plan(HarnessId::Claude, &launcher).await;
-        assert_eq!(read, Ok(vec![limit("five_hour", 42, 0)]));
+        assert_eq!(read().await, Ok(vec![limit("five_hour", 42, 0)]));
+
+        let none = r#"{"subscription_type":"max","rate_limits_available":true,"rate_limits":null}"#;
+        answers(&usage(none), "");
+        let problem = read().await.expect_err("no numbers");
+        assert!(problem.text.contains("right now") && !problem.signed_out);
+
+        // With a key, without a sign-in, and with one that may not ask, it says the same.
+        let none = r#"{"subscription_type":null,"rate_limits_available":false,"rate_limits":null}"#;
         answers(
-            r#"{"type":"control_response","response":{"subtype":"success","request_id":"plan","response":{"rate_limits_available":false,"rate_limits":null}}}"#,
+            &usage(none),
+            "{\n  \"loggedIn\": true,\n  \"authMethod\": \"api_key\"\n}",
         );
-        assert_eq!(
-            super::read_plan(HarnessId::Claude, &launcher).await,
-            Ok(Vec::new())
-        );
+        assert_eq!(read().await, Ok(Vec::new()));
+        for (status, signed_out) in [
+            (r#"{"loggedIn": false, "authMethod": "none"}"#, true),
+            (r#"{"loggedIn": true, "authMethod": "claude.ai"}"#, false),
+            (r#"{"loggedIn": true, "authMethod": "oauth_token"}"#, false),
+        ] {
+            answers(&usage(none), status);
+            let problem = read().await.expect_err(status);
+            assert_eq!(problem.signed_out, signed_out, "{status}");
+        }
         answers(
             r#"{"type":"control_response","response":{"subtype":"error","request_id":"plan","error":"Unsupported"}}"#,
+            "",
         );
-        assert!(super::read_plan(HarnessId::Claude, &launcher)
-            .await
-            .is_err());
+        assert!(read().await.is_err());
     }
 }

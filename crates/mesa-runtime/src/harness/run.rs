@@ -43,8 +43,9 @@ const RESUME_PROMPT: &str = "Continue from where you left off and finish the pre
 const ERROR_LIMIT: usize = 600;
 
 /// Mesa has a button for updates. Claude would otherwise look for one, and download it, in
-/// the background of every turn.
-const EXEC_SCRIPT: &str = "export DISABLE_AUTOUPDATER=1; unset ANTHROPIC_API_KEY; exec \"$@\"";
+/// the background of every turn. A key in the environment would come before the user's plan.
+const EXEC_SCRIPT: &str = "export DISABLE_AUTOUPDATER=1; \
+     unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; exec \"$@\"";
 
 /// `agy` runs without spawning background auto-updaters inside PRoot and reads
 /// its file-backed OAuth token directly instead of probing an absent D-Bus bus.
@@ -56,7 +57,7 @@ const AGY_EXEC_SCRIPT: &str = "export AGY_CLI_DISABLE_AUTO_UPDATE=1 \
 const DSH_EXEC_SCRIPT: &str = "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED=1; \
      unset ANTHROPIC_API_KEY; \"$@\"; rc=$?; printf '\\n@@MESA_EXIT %d\\n' \"$rc\"; exit \"$rc\"";
 
-/// A key in the environment would come before the user's plan.
+/// As with Claude, the plan comes before a key.
 const CODEX_EXEC_SCRIPT: &str = "unset OPENAI_API_KEY CODEX_API_KEY ANTHROPIC_API_KEY; exec \"$@\"";
 
 pub(super) fn exec_script(id: HarnessId) -> &'static str {
@@ -1274,7 +1275,7 @@ fn cancel_pending(outcome: &mut Outcome) {
     outcome.cancel_requested = true;
 }
 
-async fn read_stderr(mut reader: ChildStderr) -> String {
+pub(super) async fn read_stderr(mut reader: ChildStderr) -> String {
     let mut buf = Vec::new();
     let mut tail = [0_u8; 2048];
     loop {

@@ -616,7 +616,7 @@ pub(crate) enum AuxEvent {
     /// What a CLI answered when it was asked how much of the plan is used.
     HarnessPlan {
         id: HarnessId,
-        answer: Result<Vec<PlanLimit>, String>,
+        answer: Result<Vec<PlanLimit>, crate::harness::PlanProblem>,
     },
     /// Registry probe result behind the harness Update badge.
     HarnessUpdateAvailable {

@@ -233,7 +233,7 @@ pub fn Segmented(
     }
 }
 
-/// Five dots with the current level solid; tapping a dot picks that level.
+/// One dot for each level, the current one solid; tapping a dot picks that level.
 #[component]
 pub fn EffortDots(count: usize, current: usize, on_pick: EventHandler<usize>) -> Element {
     rsx! {
