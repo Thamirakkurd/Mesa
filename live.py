@@ -66,26 +66,36 @@ def wait_live(name):
         if i % 3 == 2: keep(f"{name}_try{i}"); tap(206, 494, 2, "Try again")
     print("!! it never came", sh("logcat -d -v brief | grep -iE 'mesa|shizuku|rish|FATAL|AndroidRuntime' | tail -40")[-5000:])
 # While the helper is there, uiautomator cannot look: from here on it goes by places.
-sh("logcat -c"); button("Draft UI", .6); keep("02_opening"); wait_live("03"); keep("03_live")
+adb("logcat", "-c"); button("Draft UI", .6); keep("02_opening"); wait_live("03"); keep("03_live")
 note("displays", "dumpsys display | grep -E 'mesa-live' | head -2 | cut -c1-300"); note("activities", "dumpsys activity activities | grep -E 'Display #|ResumedActivity' | head -8")
 tap(206, 760, 4, "second tab"); keep("04_tab_send"); tap(330, 760, 4, "third tab"); keep("05_tab_settings")
 sh(f"input swipe {int(206 * D)} {int(600 * D)} {int(206 * D)} {int(300 * D)} 300"); time.sleep(2); keep("06_scrolled")
 tap(*NAME, 1.5, "menu"); keep("07_menu"); tap(300, 700, 2, "beside the menu"); keep("08_menu_closed")
 tap(*PAGES, 1.5, "all pages"); keep("09_pages_begin"); time.sleep(90); keep("09_pages_half"); time.sleep(130); keep("10_pages")
-tap(205, 565, 14, "fifth page"); keep("11_page_opened")
+tap(205, 565, 14, "a page"); keep("11_page_opened"); note("top", "dumpsys activity activities | grep -E 'topResumed' | head -4")
 tap(*CODE, 5, "code"); keep("12_code"); tap(*CODE, 1.5, "code")
 tap(*BOX, 3, "Mesa's text box"); sh("input text 'Make%sit'"); time.sleep(2); keep("13_typed_in_mesa"); note("ime", "dumpsys input_method | grep -E 'mCurTokenDisplayId|mInputShown|mCurFocusedWindow=' | head -4"); sh("input keyevent 4"); time.sleep(2); keep("13b_keyboard_gone"); time.sleep(4); keep("13c_keyboard_gone")
 sh("input keyevent 4"); time.sleep(2); keep("14_back_1"); time.sleep(4); keep("15_back_2")
+def clear():
+    """Keep Android's own log of the part that is over."""
+    global part; part += 1
+    lines = [x[:260] for x in adb("logcat", "-d", "-v", "time", t=90).splitlines() if re.search(r"mesa|Mesa|AndroidRuntime|localsend|seal|FATAL|DEBUG|ActivityTaskManager|ActivityManager|WindowManager|BackNav|shizuku|InputMethod", x)]
+    open(f"out/log_{part}.txt", "w").write("\n".join(lines[-9000:])); sh("logcat -c")
+part = 0
 def said(n=40): print("LOG", sh(f"logcat -d -v brief | grep -E '/(mesa|Mesa)[-a-zA-Z]*|FATAL|AndroidRuntime' | grep -v 'health' | tail -{n}")[-6000:], flush=True)
 said()
-sh(f"am force-stop {P}"); choose("seal"); sh("logcat -c"); sh(f"am start -W -n {A}"); time.sleep(14); tap((674 + 800) / 2 / D, 217 / D, 1, "Draft UI"); wait_live("20"); keep("20_seal"); tap(194, 678, 3, "Close of the guide"); keep("20_seal_b")
-tap(206, 270, 5, "Seal's text box"); keep("21_seal_typing"); note("ime", "dumpsys input_method | grep -E 'mCurTokenDisplayId|mInputShown' | head -4"); sh("input text 'hello'"); time.sleep(3); keep("22_seal_typed"); sh("input keyevent 4"); time.sleep(3); keep("23_seal_keyboard_gone")
-tap(*NAME, 1.5, "menu"); keep("24_menu"); tap(154, 289, 4, "Stop the app"); keep("24_stopped"); print("display", is_live()); tap(206, 481, 14, "Start"); keep("25_started"); print("display", is_live())
-sh("input keyevent 3"); time.sleep(4); keep("26_home"); sh(f"am start -W -n {A}"); time.sleep(4); keep("26_from_home")
-note("crash", "am crash com.junkfood.seal"); time.sleep(8); keep("27_crashed")
-tap(*CLOSE, 3, "Close"); keep("28_closed"); print("display", is_live())
-said(); sh(f"am force-stop {P}"); time.sleep(5); sh("logcat -c"); sh(f"am start -W -n {A}"); time.sleep(12)
-f = [n for n in nodes() if "127.0.0.1:5173" in n["t"]]; print("link", f[:3]); f and (sh(f"input tap {f[-1]['x']} {f[-1]['y']}"), time.sleep(8)); keep("30_site"); show()
+sh(f"am force-stop {P}"); choose("seal"); clear(); sh(f"am start -W -n {A}"); time.sleep(14); tap((674 + 800) / 2 / D, 217 / D, 1, "Draft UI"); wait_live("20"); keep("20_seal"); tap(194, 678, 3, "Close of the guide"); keep("20_seal_b")
+tap(206, 329, 5, "Seal's text box"); keep("21_seal_typing"); note("ime", "dumpsys input_method | grep -E 'mCurTokenDisplayId|mInputShown' | head -4"); sh("input text 'hello'"); time.sleep(3); keep("22_seal_typed"); sh("input keyevent 4"); time.sleep(3); keep("23_seal_keyboard_gone")
+tap(*NAME, 1.5, "menu"); keep("24_menu"); tap(154, 289, 4, "Stop the app"); keep("24_stopped"); print("display", is_live()); tap(206, 481, 16, "Start"); keep("25_started"); print("display", is_live())
+sh("input keyevent 3"); time.sleep(8); keep("26_home"); sh(f"am start -W -n {A}"); time.sleep(5); keep("26_from_home")
+note("crash", "am crash com.junkfood.seal"); time.sleep(6); keep("27_crashed"); tap(206, 451, 14, "Try again"); keep("27_again")
+sh("input keyevent 223"); time.sleep(9); sh("input keyevent 224"); time.sleep(1); sh("wm dismiss-keyguard"); time.sleep(5); keep("27b_after_sleep")
+tap(206, 500, 2, "the app"); sh("input keyevent 4"); time.sleep(1); keep("28_left_1"); time.sleep(4); keep("28_left_2"); print("display", is_live())
+said(); sh(f"am force-stop {P}"); time.sleep(5); clear(); sh(f"am start -W -n {A}"); time.sleep(12)
+f = []
+for _ in range(6):
+    f = f or [n for n in nodes() if "127.0.0.1:5173" in n["t"]]; f or time.sleep(4)
+print("link", f[:3]); f and (sh(f"input tap {f[-1]['x']} {f[-1]['y']}"), time.sleep(8)); keep("30_site"); show()
 tap(100, 330, 3, "button of the site"); keep("31_site_tap"); tap(150, 620, 4, "box of the site"); sh("input text 'hello'"); time.sleep(3); keep("31b_site_typed"); sh("input keyevent 4"); time.sleep(2)
 tap(*PAGES, 14, "all pages"); keep("32_site_pages"); show(); tap(369, 109, 2, "close"); tap(205, 320, 2); keep("32b")
 button(", website", 1.5); keep("33_site_menu"); sh("input keyevent 4"); time.sleep(1); sh("input keyevent 4"); time.sleep(3); keep("34_site_back"); sh("input keyevent 4"); time.sleep(2); keep("35_site_back"); show(); said(60)
