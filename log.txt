@@ -1,0 +1,7 @@
+LocalSend-1.19.1-android-x64.apk Performing Streamed Install
+Success
+Seal-1.13.1-x86_64-release.apk Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+screen 1080 2400
