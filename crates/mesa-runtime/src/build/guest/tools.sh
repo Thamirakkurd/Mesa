@@ -9,6 +9,9 @@ HERE=$HOME_OF_TOOLS/own
 export ANDROID_HOME=$SDK GRADLE_USER_HOME=$HOME_OF_TOOLS/gradle-home
 export JAVA_HOME=/usr/lib/jvm/java-$JAVA-openjdk-arm64
 export PATH=$HOME/.cargo/bin:$PATH
+# The project's files belong to Mesa, and git asks whether that is all right. Many builds ask git
+# for a version.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 
 say() { echo "@@ $*"; }
 fail() { say "fail $*"; exit 1; }
@@ -164,14 +167,36 @@ cmake_tool() {
     printf 'Pkg.Desc = CMake %s\nPkg.Revision = %s\nPkg.Path = cmake;%s\n' "$1" "$1" "$1" > "$at/source.properties"
 }
 
+# Flutter as its makers keep it, because they pack it for Intel computers only. $1 is a version
+# such as 3.41.9 or 3.41.x, or the name of a branch.
+flutter_tool() {
+    local version=$1
+    case $version in
+        *.x) version=$(git ls-remote --tags https://github.com/flutter/flutter "${version%x}*" |
+            sed 's#.*refs/tags/##' | grep -E '^[0-9.]+$' | sort -V | tail -n 1) ;;
+    esac
+    [ -n "$version" ] || fail "There is no Flutter $1"
+    FLUTTER=$HOME_OF_TOOLS/flutter/$version
+    [ -e "$FLUTTER/.ready" ] && return
+    say "tool Flutter $version"
+    rm -rf "$FLUTTER" && git clone -q --depth 1 -b "$version" https://github.com/flutter/flutter "$FLUTTER" &&
+        "$FLUTTER/bin/flutter" --disable-analytics > /dev/null || fail "Flutter could not be installed"
+    # Stands before the real one.
+    mkdir -p "$FLUTTER/mesa" && printf '#!/bin/bash\nexec bash %s/flutter.sh %s "$@"\n' "$HERE" "$FLUTTER" > "$FLUTTER/mesa/flutter" &&
+        chmod +x "$FLUTTER/mesa/flutter"
+    touch "$FLUTTER/.ready"
+}
+
 # Of all files that a build made, the ones of the newest app count, and of those the one for
 # this phone.
 hand_over() {
-    local all one id
+    local all one id at
     all=$(xargs -d '\n' -r ls -t 2> /dev/null | grep -v androidTest)
     one=$(head -n 1 <<< "$all")
     [ -n "$one" ] || fail "There is no app after building"
-    all=$(grep -F "${one%/outputs/*}/" <<< "$all")
+    at=${one%/outputs/*}
+    [ "$at" != "$one" ] || at=${one%/*}
+    all=$(grep -F "$at/" <<< "$all")
     one=$(grep -m1 arm64 <<< "$all" || grep -m1 universal <<< "$all" || echo "$one")
     # Gradle writes the id down beside the app.
     id=$(sed -n 's/.*"applicationId": "\(.*\)".*/\1/p' "${one%/*}/output-metadata.json" 2> /dev/null | head -n 1)

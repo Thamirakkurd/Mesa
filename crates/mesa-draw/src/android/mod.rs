@@ -47,18 +47,36 @@ pub struct Phone {
 pub fn modules(root: &Path) -> Vec<PathBuf> {
     let mut all = Vec::new();
     find_modules(root, 4, &mut all);
-    // The part that makes the app comes first.
-    all.sort_by_key(|path| {
-        let builds = ["build.gradle.kts", "build.gradle"].iter().any(|name| {
+    let builds = |path: &PathBuf| {
+        ["build.gradle.kts", "build.gradle"].iter().any(|name| {
             fs::read_to_string(path.join(name)).is_ok_and(|text| {
                 text.contains("com.android.application")
                     || text.contains("android.application")
                     || text.contains("androidApplication")
             })
-        });
-        (!builds, path.clone())
-    });
+        })
+    };
+    // A watch app beside the one for the phone is another app.
+    if all.iter().any(|path| builds(path) && !is_for_others(path)) {
+        all.retain(|path| !is_for_others(path));
+    }
+    // The part that makes the app comes first.
+    all.sort_by_key(|path| (!builds(path), path.clone()));
     all
+}
+
+/// Whether a part is an app for a watch, a television or a car.
+fn is_for_others(module: &Path) -> bool {
+    let manifest = fs::read_to_string(module.join("src/main/AndroidManifest.xml"));
+    let manifest = manifest.unwrap_or_default();
+    let kinds = ["type.watch", "type.automotive", "software.leanback"];
+    let is_needed = |tag: &str| {
+        let kind = kinds.iter().any(|kind| tag.contains(kind));
+        kind && !tag.contains("android:required=\"false\"")
+    };
+    let tags = manifest.split("<uses-feature").skip(1);
+    tags.filter_map(|rest| rest.split('>').next())
+        .any(is_needed)
 }
 
 fn find_modules(dir: &Path, deep: usize, all: &mut Vec<PathBuf>) {
@@ -288,5 +306,39 @@ impl Run {
             };
             self.ui.root = Some(Val::Closure(Rc::new(closure)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_for_the_phone_comes_before_the_one_for_the_watch() {
+        let root = std::env::temp_dir().join(format!("mesa-modules-{}", std::process::id()));
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
+            fs::write(path, text).expect("a file");
+        };
+        let names = || {
+            let all = modules(&root).into_iter();
+            let names =
+                all.filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
+            names.collect::<Vec<_>>()
+        };
+        let watch = "<uses-feature android:name=\"android.hardware.type.watch\" />";
+        write("a-watch/src/main/AndroidManifest.xml", watch);
+        write("a-watch/src/main/java/A.kt", "");
+        write("a-watch/build.gradle", "id 'com.android.application'");
+        write("core/src/main/java/B.kt", "");
+        assert_eq!(names(), ["a-watch", "core"]);
+        // It also fits a television, and that makes it no other app.
+        let phone = "<uses-feature android:name=\"android.software.leanback\" android:required=\"false\" />";
+        write("app/src/main/AndroidManifest.xml", phone);
+        write("app/src/main/java/C.java", "");
+        write("app/build.gradle", "id 'com.android.application'");
+        assert_eq!(names(), ["app", "core"]);
+        let _ = fs::remove_dir_all(&root);
     }
 }

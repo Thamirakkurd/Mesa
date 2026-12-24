@@ -97,12 +97,16 @@ gradle_settings() {
 // Only while Mesa follows a recipe.
 if (System.getenv("MESA_NAME")) apply from: "$HERE/mesa.gradle"
 X
-    # These win over the project's own, which are made for a larger computer.
+    # These win over the project's own, which are made for a larger computer. Flutter's parts for
+    # development are too large for the step that looks for very old code.
     cat > "$GRADLE_USER_HOME/gradle.properties" <<X
 org.gradle.jvmargs=-Xmx${HEAP_MB}m -Dfile.encoding=UTF-8
 kotlin.daemon.jvmargs=-Xmx${HEAP_MB}m
 org.gradle.console=plain
 org.gradle.configuration-cache=false
+org.gradle.isolated-projects=false
+org.gradle.unsafe.isolated-projects=false
+android.jetifier.ignorelist=arm64_v8a_debug,armeabi_v7a_debug,x86_debug,x86_64_debug,flutter_embedding_debug
 X
 }
 
@@ -136,7 +140,6 @@ facts() {
 }
 
 mkdir -p "$HOME" "$OUT" "$HOME_OF_TOOLS/actions"
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 say "step Tools"
 packages ca-certificates openssl git bzip2 curl g++ gcc make jq tar unzip wget autoconf automake libtool \
     libssl-dev libsqlite3-dev libyaml-dev pkg-config python-is-python3 python3-pip python3-venv tree xz-utils \

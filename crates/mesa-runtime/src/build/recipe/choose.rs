@@ -12,7 +12,7 @@ const DEEPEST: usize = 4;
 /// Longer files are no scripts.
 const LONGEST: u64 = 200_000;
 
-/// The jobs in the order in which they run. The last one makes the app with its last step.
+/// The jobs in the order in which they run. The last one makes the app and hands it over.
 pub fn find(root: &Path) -> Option<Workflow> {
     let mut best: Option<(i32, Workflow, String, usize)> = None;
     for flow in read_all(root) {
@@ -27,12 +27,26 @@ pub fn find(root: &Path) -> Option<Workflow> {
     }
     let (_, mut flow, id, step) = best?;
     let app = flow.jobs.iter_mut().find(|job| job.id == id)?;
-    app.steps.truncate(step + 1);
+    // A recipe may build somewhere else than in the project. Then only the step that hands the
+    // app over says where it lies.
+    let after = app.steps.split_off(step + 1);
+    app.steps
+        .extend(after.into_iter().filter(gives_app).map(|step| Step {
+            may_fail: true.into(),
+            ..step
+        }));
     flow.jobs = needed(root, &flow, &id);
     for job in &mut flow.jobs {
         job.steps.retain(|step| !is_check(&step.run));
     }
     Some(flow)
+}
+
+/// Whether a step hands an app over to the people on GitHub.
+fn gives_app(step: &Step) -> bool {
+    let path = step.with.get("path").and_then(|path| path.as_str());
+    step.uses.starts_with("actions/upload-artifact")
+        && path.is_some_and(|path| path.contains(".apk"))
 }
 
 /// The step of a job that makes the app, and how well it fits.
@@ -184,13 +198,22 @@ fn makes_app(text: &str) -> Option<i32> {
 
 /// Whether a step only looks for mistakes. GitHub does that, and the app is the same without.
 fn is_check(text: &str) -> bool {
+    // Rights for an emulator, which only tests need.
+    if text.contains("/dev/kvm") || text.contains("udevadm") {
+        return true;
+    }
     let commands = commands(text);
     let is_one = |command: &Vec<String>| {
         if let Some(tasks) = gradle_tasks(command) {
-            let checks = ["test", "lint", "check", "detekt", "spotless"];
+            let checks = [
+                "test", "lint", "check", "detekt", "spotless", "verify", "validat", "guard",
+                "kover",
+            ];
             let is_check = |task: &&str| {
                 let task = task.to_lowercase();
-                checks.iter().any(|check| task.contains(check))
+                // Gradle's way to make an emulator ready: `pixel6Api33Setup`.
+                let is_phone = task.contains("api") && task.ends_with("setup");
+                is_phone || checks.iter().any(|check| task.contains(check))
             };
             return !tasks.is_empty() && tasks.iter().all(is_check);
         }
@@ -246,7 +269,9 @@ pub fn is_plain(root: &Path, flow: &Workflow) -> bool {
     let [job] = &flow.jobs[..] else {
         return false;
     };
-    job.steps.iter().all(is_plain_step)
+    job.steps
+        .iter()
+        .all(|step| gives_app(step) || is_plain_step(step))
 }
 
 /// The job that makes the app, and before it all jobs that hand something over to it.
@@ -364,6 +389,9 @@ mod tests {
             "cargo test --all",
             "./gradlew lintDebug testDebugUnitTest",
             "cargo fmt --check\ncargo clippy",
+            "./gradlew verifySqlDelightMigration",
+            "./gradlew :benchmarks:pixel6Api33Setup --info",
+            "echo 'KERNEL==\"kvm\"' | sudo tee /etc/x\nsudo udevadm control --reload-rules\nls /dev/kvm",
         ] {
             assert!(is_check(text), "{text}");
         }
@@ -429,6 +457,8 @@ jobs:
       - {run: ./gradlew test}
       - {run: bash scripts/app.sh}
       - {run: gh release create x a.apk}
+      - {uses: actions/upload-artifact@v4, with: {name: a, path: /tmp/a.apk}}
+      - {uses: actions/upload-artifact@v4, with: {name: log, path: log.txt}}
 ";
         let other =
             "on: push\njobs: {x: {runs-on: macos-15, steps: [{run: ./gradlew assembleRelease}]}}";
@@ -458,8 +488,9 @@ jobs:
             "{ids:?}"
         );
         let last = flow.jobs.last().expect("the app");
-        assert_eq!(last.steps.len(), 4);
+        assert_eq!(last.steps.len(), 5);
         assert_eq!(last.steps[3].run, "bash scripts/app.sh");
+        assert_eq!(last.steps[4].with["path"], "/tmp/a.apk");
     }
 
     #[test]
@@ -484,7 +515,8 @@ jobs:
              {run: 'if [ -z \"$NDK\" ]; then NDK=$(ls -d x | tail -n 1 || true); fi'}, \
              {run: 'yes | \"$HOME/bin/sdkmanager\" --install \"ndk;27.2\"'}, \
              {run: 'cd core && cargo ndk -t arm64-v8a build'}, \
-             {run: 'chmod +x gradlew && VERSION=2 ./gradlew assembleRelease'}"
+             {run: 'chmod +x gradlew && VERSION=2 ./gradlew assembleRelease'}, \
+             {uses: actions/upload-artifact@v4, with: {path: app/build/a.apk}}"
         ));
         assert!(!is_plain(
             "web",
