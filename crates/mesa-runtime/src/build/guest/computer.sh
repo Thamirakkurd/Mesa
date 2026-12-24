@@ -82,7 +82,8 @@ gradle_settings() {
 // Only while Mesa follows a recipe.
 if (System.getenv("MESA_NAME")) apply from: "$HERE/mesa.gradle"
 X
-    # These win over the project's own, which are made for a larger computer.
+    # These win over the project's own, which are made for a larger computer. Flutter's parts for
+    # development are too large for the step that looks for very old code.
     cat > "$GRADLE_USER_HOME/gradle.properties" <<X
 org.gradle.jvmargs=-Xmx${HEAP_MB}m -Dfile.encoding=UTF-8
 kotlin.daemon.jvmargs=-Xmx${HEAP_MB}m
@@ -90,6 +91,7 @@ org.gradle.console=plain
 org.gradle.configuration-cache=false
 org.gradle.isolated-projects=false
 org.gradle.unsafe.isolated-projects=false
+android.jetifier.ignorelist=arm64_v8a_debug,armeabi_v7a_debug,x86_debug,x86_64_debug,flutter_embedding_debug
 X
 }
 
