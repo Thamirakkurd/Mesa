@@ -1,5 +1,6 @@
 package com.thamir.mesa.driver;
 
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -55,10 +56,12 @@ public final class ScreenState {
     /** The answer while the assistant itself covers the page, as when the user writes in it. */
     public static final String COVERED = "covered by the assistant";
 
-    /** How long a web page needs to find out where its letters are, on a fast phone. */
+    /**
+     * How long a web page needs to find out where its letters are. A fast phone needs 45 ms.
+     * After the longest time Mesa looks for them in a picture, to mark some of them.
+     */
     private static final long LETTERS_MS = 45;
-    /** How often it is asked, when the places matter most: to mark some of them. */
-    private static final int LETTER_TRIES = 4;
+    private static final long LETTERS_LONGEST_MS = 90;
 
     /** Where the windows come from: UiAutomation or an accessibility service. */
     public interface Source {
@@ -72,6 +75,11 @@ public final class ScreenState {
          * report changes up to 100 ms late, and until then the memory is out of date.
          */
         void refresh();
+
+        /** What one display shows now, or null when no picture of it can be taken. */
+        default Bitmap picture(int displayId) {
+            return null;
+        }
     }
 
     private final Source source;
@@ -360,12 +368,19 @@ public final class ScreenState {
         long seen = version();
         source.refresh();
         Front top = new Front();
-        ScreenText text = new ScreenText(letters, keyboard());
+        // The first look asks for all letters at once. The second finds those that are missing.
+        ScreenText text = new ScreenText(letters, keyboard(), 0, null);
         Rect screen = readAll(displayId, text, top);
-        for (int again = 1; text.early && again < (letters ? LETTER_TRIES : 2); again++) {
-            SystemClock.sleep(LETTERS_MS * again);
-            text = new ScreenText(letters, keyboard());
+        if (text.early) {
+            SystemClock.sleep(LETTERS_MS);
+            // While a translation lies on the page, the picture would only show that.
+            Bitmap picture = letters ? source.picture(displayId) : null;
+            text = new ScreenText(letters, keyboard(), LETTERS_LONGEST_MS, picture);
             screen = readAll(displayId, text, top);
+            text.dropCovered();
+            if (picture != null) {
+                picture.recycle();
+            }
         }
         JSONObject payload = new JSONObject();
         payload.put("v", seen);

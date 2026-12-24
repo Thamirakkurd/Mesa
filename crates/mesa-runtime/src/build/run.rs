@@ -91,17 +91,14 @@ pub fn build(plan: &Plan, place: Place, tell: impl Fn(News) + Send + Sync + 'sta
             Ok(news) => tell(news),
             // The user has stopped it.
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => tell(failed(
-                format!("The build could not go on: {err}"),
-                Vec::new(),
-            )),
+            Err(err) => tell(News::Failed(BuildProblem {
+                what: format!("The build could not go on: {err}"),
+                ours: true,
+                ..BuildProblem::default()
+            })),
         }
     });
     Build(stop)
-}
-
-fn failed(what: String, lines: Vec<String>) -> News {
-    News::Failed(BuildProblem { what, lines })
 }
 
 /// How a program ended.
@@ -166,7 +163,11 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
         let followed = recipe.follower(place, &mut *self, &now).follow().await?;
         if let Err(mistake) = followed {
             let what = format!("\"{}\" in the project's recipe went wrong", mistake.step);
-            return Ok(failed(what, mistake.why));
+            return Ok(News::Failed(BuildProblem {
+                what,
+                lines: mistake.why,
+                ours: false,
+            }));
         }
         self.script("app.sh", &[("OUT", out)]).await
     }
@@ -197,9 +198,12 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
         Ok(match self.follow(&options).await? {
             Ended::Said(news) => news,
             // The script is gone without a last word.
-            Ended::Quiet(_) => self
-                .log
-                .failed("Android stopped the build. The phone may have been short of memory"),
+            Ended::Quiet(_) => News::Failed(BuildProblem {
+                ours: true,
+                ..self
+                    .log
+                    .problem("Android stopped the build. The phone may have been short of memory")
+            }),
         })
     }
 
@@ -411,14 +415,15 @@ impl Log {
                     id: std::mem::take(&mut self.id),
                 })
             }
-            "fail" => return Some(self.failed(rest)),
+            "fail" => {
+                let ours = true;
+                let problem = self.problem(rest);
+                return Some(News::Failed(BuildProblem { ours, ..problem }));
+            }
+            "mistake" => return Some(News::Failed(self.problem(rest))),
             _ => {}
         }
         None
-    }
-
-    fn failed(&self, what: &str) -> News {
-        News::Failed(self.problem(what))
     }
 
     /// `what` went wrong, and what the tools have said about it.
@@ -426,6 +431,7 @@ impl Log {
         BuildProblem {
             what: what.to_owned(),
             lines: self.mistakes(),
+            ours: false,
         }
     }
 
@@ -520,9 +526,10 @@ mod tests {
             "@@ step App\nw: file:///workspace/star/app/A.kt:1:1 old\n\
              e: file:///workspace/star/app/A.kt:9:5 Unresolved reference 'sun'.\n\
              FAILURE: Build failed with an exception.\n* What went wrong:\nCompilation error\n\
-             @@ fail The app has a mistake",
+             @@ mistake The app has a mistake",
         );
         assert_eq!(kotlin.what, "The app has a mistake");
+        assert!(!kotlin.ours);
         assert_eq!(kotlin.lines, ["app/A.kt:9:5 Unresolved reference 'sun'."]);
         let rust = problem(
             "@@ step Rust part\nwarning: unused\n --> src/a.rs:1:1\n\
@@ -545,6 +552,7 @@ mod tests {
         assert_eq!(said.lines, ["No matching client found."]);
         let last = problem("@@ step Tools\none\n\ntwo\n@@ fail z");
         assert_eq!(last.lines, ["one", "two"]);
+        assert!(last.ours, "no change to the project helps");
     }
 
     /// A shell instead of Ubuntu.

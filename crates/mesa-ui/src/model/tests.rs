@@ -415,10 +415,14 @@ fn voice_final_appends_without_clearing_and_partial_only_ghosts() {
     assert_eq!(model.voice_partial, "wor");
     assert_eq!(model.draft, "hello ");
     assert!(model.voice_listening);
+    // After Stop the words stay on the screen until the final ones are there.
+    model.voice_closing = true;
+    model.apply_voice_transcript(true, "world".to_owned(), String::new());
+    assert!(model.voice_listening && model.voice_partial == "world");
     // The final appends with exactly one space and stops listening.
     model.apply_voice_transcript(false, "world".to_owned(), String::new());
     assert_eq!(model.draft, "hello world");
-    assert!(!model.voice_listening);
+    assert!(!model.voice_listening && !model.voice_closing);
     assert!(model.voice_partial.is_empty());
     // Kurdish text appends verbatim; errors never touch the draft.
     model.apply_voice_transcript(false, "سڵاو".to_owned(), String::new());

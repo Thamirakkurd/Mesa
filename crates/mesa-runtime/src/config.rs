@@ -1,5 +1,6 @@
 //! Tuning constants of the daemon.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Bound on inbound `nativeOnMessage` frames waiting for the session actor.
@@ -77,15 +78,21 @@ pub const DAEMON_SHA: &str = match option_env!("MESA_GIT_SHA") {
     None => "dev",
 };
 
-/// Monotonic version code injected by CI alongside the Gradle versionCode.
-pub fn app_version_code() -> u32 {
-    option_env!("MESA_VERSION_CODE")
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(0)
+/// The number and the name of the version that is installed. The app tells them when it starts,
+/// because the engine is built apart from it and cannot know them.
+static APP_VERSION: OnceLock<(u32, String)> = OnceLock::new();
+
+pub fn set_app_version(code: u32, name: String) {
+    let _ = APP_VERSION.set((code, name));
 }
 
-/// Human-readable version injected by CI; `dev` for local builds.
-pub const APP_VERSION_NAME: &str = match option_env!("MESA_VERSION_NAME") {
-    Some(s) => s,
-    None => "dev",
-};
+/// 0 outside of the app.
+pub fn app_version_code() -> u32 {
+    APP_VERSION.get().map_or(0, |(code, _)| *code)
+}
+
+pub fn app_version_name() -> String {
+    APP_VERSION
+        .get()
+        .map_or_else(|| "dev".to_owned(), |(_, name)| name.clone())
+}

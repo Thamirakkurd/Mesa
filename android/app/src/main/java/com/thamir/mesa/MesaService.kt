@@ -69,6 +69,7 @@ class MesaService : Service() {
         // the JNI layer buffers it until daemon creation. The call after
         // nativeStart re-applies it once the daemon is live.
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
+        MesaNative.nativeSetVersion(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
         // A previous instance's teardown runs off-main (see onDestroy); give
         // it a bounded moment so the new daemon never races the old one.
         stopThread?.let {
@@ -317,6 +318,8 @@ class MesaService : Service() {
             "assistant_dock_keyboard" -> AssistantDockOverlay.get(this).setKeyboard(payload.toIntOrNull() ?: 0)
             "assistant_say" -> AssistantDockOverlay.get(this).say(payload)
             "assistant_chips" -> AssistantDockOverlay.get(this).choice(payload)
+            "assistant_app" -> AssistantDockOverlay.get(this).openApp(payload)
+            "assistant_game" -> AssistantDockOverlay.get(this).playing(payload)
             // It could not start, and says why.
             "assistant_page" -> AssistantStart.page(this, payload)
             "assistant_default" -> AssistantRole.choose(this)

@@ -138,7 +138,23 @@ public final class Main {
                     ui.clearCache();
                 }
             }
+
+            @Override
+            public Bitmap picture(int displayId) {
+                return Main.this.picture(displayId);
+            }
         });
+    }
+
+    /** What a display shows now. Its points can be read, and the caller recycles it. */
+    private Bitmap picture(int displayId) {
+        Bitmap taken = displayId == 0 ? ui.takeScreenshot() : captureVirtualDisplayBitmap(displayId);
+        if (taken == null || taken.getConfig() != Bitmap.Config.HARDWARE) {
+            return taken;
+        }
+        Bitmap readable = taken.copy(Bitmap.Config.ARGB_8888, false);
+        taken.recycle();
+        return readable;
     }
 
     public static void main(String[] args) {
@@ -805,7 +821,7 @@ public final class Main {
 
     private void sendFrame(int maxEdge, int quality, int displayId, DataOutputStream out)
             throws Exception {
-        Bitmap bmp = displayId == 0 ? ui.takeScreenshot() : captureVirtualDisplayBitmap(displayId);
+        Bitmap bmp = picture(displayId);
         if (bmp == null) {
             writeLine(out, "ERR screenshot unavailable");
             return;

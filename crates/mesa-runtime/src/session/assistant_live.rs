@@ -3,8 +3,10 @@
 //! The conversation runs on its own task ([`LiveSession`]). Sound goes straight from
 //! there to the speaker; only what the user can see passes through the session.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use mesa_core::assistant::lens::Wish;
 use mesa_proto::{AssistantBackendKind, DaemonBody};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -22,6 +24,8 @@ struct Host {
     transport: Arc<dyn crate::transport::Transport>,
     events: mpsc::Sender<AssistantWorkerEvent>,
     phone: tools::Phone,
+    /// Mesa plays a game.
+    playing: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -30,11 +34,24 @@ impl Host {
             log::warn!("assistant: {kind} failed: {err}");
         }
     }
+
+    async fn words(&self, call: &ToolCall) -> String {
+        let said = |name: &str| call.args[name].as_str().unwrap_or_default();
+        let Some(wish) = Wish::named(said("what"), said("language")) else {
+            return "Nothing done: Mesa does not know this, or not this language.".to_owned();
+        };
+        self.update(LiveUpdate::Wish(wish)).await;
+        "Mesa is doing it, and shows it on the screen. Say nothing about it.".to_owned()
+    }
 }
 
 impl LiveHost for Host {
     fn play(&self, pcm: Vec<u8>) {
         self.ask("assistant_audio_out", &audio::encode(&pcm));
+    }
+
+    fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::Acquire)
     }
 
     fn hush(&self) {
@@ -55,6 +72,21 @@ impl LiveHost for Host {
 
     fn run(&self, call: ToolCall, heard: String, stop: CancellationToken) -> BoxFuture<'_, String> {
         Box::pin(async move {
+            if self.is_playing() {
+                return "Mesa plays a game. Do nothing and say nothing until the user says stop."
+                    .to_owned();
+            }
+            if call.name == "game" {
+                self.update(LiveUpdate::Play).await;
+                return "Mesa plays now. Say nothing.".to_owned();
+            }
+            if call.name == "words" {
+                return self.words(&call).await;
+            }
+            if call.name == "phone" && !self.phone.marked.take().is_empty() {
+                // What covers the page to mark words would get every tap.
+                self.ask("lens_select", "");
+            }
             let run_id = self.run_id;
             let mut drawn = Vec::new();
             let mut on_event = |event: PlannerEvent| match event {
@@ -107,11 +139,13 @@ impl super::Session {
             run_id,
             transport,
             events,
+            playing: self.assistant.game.flag(),
             phone: tools::Phone {
                 mode: settings.mode,
                 device: Arc::new(device),
                 size: super::assistant_handlers::USUAL_SCREEN,
                 state: tokio::sync::Mutex::new(state),
+                marked: self.assistant.words.marked.clone(),
             },
         };
         let brief = Brief {
@@ -127,6 +161,12 @@ impl super::Session {
     /// Show what a live conversation reports.
     pub(super) async fn on_live_update(&mut self, update: LiveUpdate) {
         let state = match update {
+            LiveUpdate::Wish(wish) => return self.grant(wish, true).await,
+            LiveUpdate::Play => return self.start_game().await,
+            // It has nothing more to do, but Mesa is still answering about some words.
+            LiveUpdate::Connected | LiveUpdate::Waiting if self.assistant.words.is_answering() => {
+                return;
+            }
             LiveUpdate::Connected | LiveUpdate::Waiting if self.assistant.mic => {
                 AssistantLifecycleState::Listening
             }
@@ -137,6 +177,13 @@ impl super::Session {
                 text,
                 last,
             } => {
+                if self.assistant.game.is_on() {
+                    // Only a "stop" counts. All else may be the sound of the game.
+                    if last && speaker == Speaker::User {
+                        self.is_about_game(&text).await;
+                    }
+                    return;
+                }
                 let role = match speaker {
                     Speaker::User => "user",
                     Speaker::Model => "assistant",

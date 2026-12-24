@@ -287,7 +287,11 @@ fn coord(raw: &str, extent: i32, space: CoordSpace) -> Result<i32, String> {
         .map_err(|_| format!("invalid coordinate {raw:?}"))?;
     let pixels = match space {
         CoordSpace::Pixels => value,
-        CoordSpace::Norm1000 => (value.clamp(0, 1000) * extent as i64) / 1000,
+        // The edge itself is still on the screen.
+        CoordSpace::Norm1000 => {
+            let place = value.clamp(0, 1000) * extent as i64 / 1000;
+            place.min(extent as i64 - 1)
+        }
     };
     if pixels < 0 || pixels >= extent as i64 {
         return Err(format!("coordinate {pixels} outside 0..{extent}"));

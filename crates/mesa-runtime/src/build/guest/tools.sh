@@ -14,7 +14,9 @@ export PATH=$HOME/.cargo/bin:$PATH
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 
 say() { echo "@@ $*"; }
+# Something of Mesa or of Ubuntu does not work, or a mistake in the project.
 fail() { say "fail $*"; exit 1; }
+mistake() { say "mistake $*"; exit 1; }
 apt() { apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 "$@"; }
 
 # A download that broke off never looks like a finished one.
@@ -24,17 +26,66 @@ fetch() {
 
 # ---- tools: they stay, and are looked for each time ----
 
-packages() {
-    local missing=() one
+missing() {
+    local one
     for one in "$@"; do
-        [ "$(dpkg-query -W -f='${Status}' "$one" 2>/dev/null)" = "install ok installed" ] || missing+=("$one")
+        [ "$(dpkg-query -W -f='${Status}' "$one" 2>/dev/null)" = "install ok installed" ] || echo "$one"
     done
-    [ ${#missing[@]} = 0 ] && return
+}
+
+# By default apt gives dpkg a terminal of its own, and dpkg's messages got lost in it on a phone.
+install() { apt install -y -qq --no-install-recommends -o Dpkg::Use-Pty=0 "$@"; }
+
+# One program that dpkg could not finish keeps all others away, for good. False: there is none.
+mend() {
+    local one script broken
+    dpkg --configure -a
+    broken=($(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk '$1 ~ /^i[FH]/ {print $2}'))
+    [ ${#broken[@]} = 0 ] && return 1
+    for one in "${broken[@]}"; do
+        # Its files are there, which is all that a build needs. Only its own script cannot do its
+        # work inside of an Android app, so it is left out this time.
+        script=$(ls "/var/lib/dpkg/info/$one.postinst" "/var/lib/dpkg/info/${one%%:*}.postinst" 2> /dev/null | head -n 1)
+        [ -z "$script" ] || mv "$script" "$script.mesa"
+        dpkg --configure "$one" || install --reinstall "$one"
+        [ -z "$script" ] || [ -e "$script" ] || mv "$script.mesa" "$script"
+        rm -f "$script.mesa"
+    done
+}
+
+# $1: what no build can do without. The others are good to have: many projects need none of them.
+packages() {
+    local needed=$1 log=$HOME_OF_TOOLS/packages.log one round
+    shift
+    local list=($(missing $needed "$@"))
+    [ ${#list[@]} = 0 ] && return
     say "tool Programs of Ubuntu"
     # An install that was stopped on its way is finished first.
     dpkg --configure -a > /dev/null 2>&1
-    apt update -qq && apt install -y -qq --no-install-recommends "${missing[@]}" ||
-        fail "Ubuntu could not install ${missing[*]}"
+    apt update -qq || fail "Ubuntu's list of programs could not be downloaded"
+    install "${list[@]}" && return
+    say "tool Repairing Ubuntu"
+    mkdir -p "$HOME_OF_TOOLS"
+    {
+        # A file that was damaged while it was saved would be taken again and again.
+        apt clean
+        for round in 1 2 3 4 5 6 7 8; do
+            mend || [ $round = 1 ] || break
+            install -f
+            install "${list[@]}" && break
+        done
+        for one in $(missing "${list[@]}"); do
+            say "tool $one" >&3
+            install -o Dpkg::Install::Recursive=false "$one"
+        done
+    } 3>&1 > "$log" 2>&1
+    list=($(missing $needed "$@"))
+    [ ${#list[@]} = 0 ] && return
+    # Why: what dpkg says, with the last words of the program's own script before it.
+    grep -a -B2 -A1 "^dpkg: error" "$log" | grep -av "^--$" | awk '!seen[$0]++' | head -n 12 | sed 's/^/ERROR: /'
+    list=($(missing $needed))
+    [ ${#list[@]} = 0 ] || fail "Ubuntu could not install ${list[*]}"
+    say "tool Going on without $(missing "$@" | tr '\n' ' ')"
 }
 
 # Some of Google's programs exist only for Intel computers. They run through a translator (QEMU),
@@ -175,7 +226,7 @@ flutter_tool() {
         *.x) version=$(git ls-remote --tags https://github.com/flutter/flutter "${version%x}*" |
             sed 's#.*refs/tags/##' | grep -E '^[0-9.]+$' | sort -V | tail -n 1) ;;
     esac
-    [ -n "$version" ] || fail "There is no Flutter $1"
+    [ -n "$version" ] || mistake "There is no Flutter $1"
     FLUTTER=$HOME_OF_TOOLS/flutter/$version
     [ -e "$FLUTTER/.ready" ] && return
     say "tool Flutter $version"
@@ -209,7 +260,7 @@ hand_over() {
     local all one id at
     all=$(xargs -d '\n' -r ls -t 2> /dev/null | grep -v androidTest)
     one=$(head -n 1 <<< "$all")
-    [ -n "$one" ] || fail "There is no app after building"
+    [ -n "$one" ] || mistake "There is no app after building"
     at=${one%/outputs/*}
     [ "$at" != "$one" ] || at=${one%/*}
     all=$(grep -F "$at/" <<< "$all")

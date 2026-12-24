@@ -12,11 +12,13 @@
 mod ahead;
 mod annotate;
 mod batch;
+mod play;
 mod prompt;
 mod reply;
 mod run;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
@@ -37,6 +39,7 @@ pub use ahead::Idle;
 pub use annotate::draw_cmd_to_item;
 pub use batch::run_commands;
 pub use mesa_core::assistant::compact::OWN_SHEET;
+pub use play::{play, GameNews};
 use prompt::truncate_history;
 pub use run::{run_planner, REPLACES};
 
@@ -168,6 +171,14 @@ pub trait PlannerDevice: Send + Sync {
     /// Size of the screen that was read last, when the device knows it.
     fn screen_size(&self) -> Option<(i32, i32)> {
         None
+    }
+    /// Where Mesa's own floating button is on the screen, if it can be seen.
+    fn own_button(&self) -> Option<[i32; 4]> {
+        None
+    }
+    /// Move that button away, so that the next picture shows what is under it.
+    fn uncover(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
     /// Whether the screen that was read last is a hint in a bubble that covers the page.
     fn shows_tip(&self) -> bool {
@@ -412,6 +423,8 @@ pub struct PlannerState {
     scrolled: Option<scroll::Way>,
     /// The app that was open last. "Play it" from Mesa's own sheet is about that one.
     last_app: String,
+    /// Mesa plays a game by itself, and nobody is asked for a yes.
+    playing: bool,
 }
 
 impl PlannerState {

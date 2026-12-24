@@ -39,6 +39,7 @@ impl super::Session {
                 self.stop_assistant().await;
             }
             ClientBody::AssistantSendText { text } => {
+                self.stop_game().await;
                 self.send_assistant_text(text).await;
             }
             ClientBody::TestAssistantNpu { cancel } => {
@@ -319,10 +320,15 @@ impl super::Session {
                     crate::assistant::packs::npu_result(self.shared.data_dir(), true);
                 }
                 self.assistant.speech_note = text;
+                if dictated {
+                    self.dictation_hears();
+                }
                 self.emit_speech_pack().await;
                 self.ready_for_lesson().await;
             }
             event if dictated => self.on_dictation_event(event).await,
+            AssistantWorkerEvent::SpeechOver { .. } => {}
+            AssistantWorkerEvent::Game { news, .. } => self.on_game_news(news).await,
             AssistantWorkerEvent::Lesson { text, sample, .. } => {
                 self.hear_lesson(&text, sample).await;
             }
@@ -958,6 +964,7 @@ impl super::Session {
             .transport
             .host_request("assistant_dock_hide", "1");
         self.assistant.words = super::lens_ops::Words::default();
+        self.assistant.game.end();
         let _ = self.shared.transport.host_request("lens_hide", "");
         self.emit_assistant_draw(Vec::new()).await;
         self.emit_assistant_confirm(None).await;
@@ -1088,6 +1095,9 @@ impl super::Session {
 
     /// Stop what the assistant is doing now, and stay ready for something else.
     pub(super) async fn cancel_assistant_task(&mut self) {
+        if self.stop_game().await {
+            return;
+        }
         if self.assistant.settings.backend != AssistantBackendKind::Planner {
             // A live service has no single task that could be taken away from it.
             self.stop_assistant().await;
@@ -1122,6 +1132,10 @@ impl super::Session {
     pub(super) async fn send_assistant_text(&mut self, text: String) {
         let text = text.trim().to_owned();
         if text.is_empty() {
+            return;
+        }
+        if self.is_about_game(&text).await {
+            self.rearm_legacy_voice();
             return;
         }
         let planner = self.assistant.is_running()

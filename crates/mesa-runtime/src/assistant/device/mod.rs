@@ -179,6 +179,22 @@ impl PlannerDevice for PilotPlannerDevice {
         *self.size.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn own_button(&self) -> Option<[i32; 4]> {
+        match self.display {
+            Some(_) => None,
+            None => self.pilot.dock_place(),
+        }
+    }
+
+    fn uncover(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some([left, top, right, bottom]) = self.own_button() {
+                let middle = (left + (right - left) / 2, top + (bottom - top) / 2);
+                self.pilot.uncover(middle.0, middle.1).await;
+            }
+        })
+    }
+
     fn shows_tip(&self) -> bool {
         self.tip.load(Ordering::Relaxed)
     }

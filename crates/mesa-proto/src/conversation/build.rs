@@ -63,6 +63,8 @@ pub struct BuildProblem {
     pub what: String,
     /// What the tools said about it, the first mistakes first.
     pub lines: Vec<String>,
+    /// It is not in the project: a tool of Mesa or Ubuntu does not work, or a download.
+    pub ours: bool,
 }
 
 /// What the user wants with the test app.

@@ -15,7 +15,7 @@ use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
 use mesa_core::assistant::intents::settings_page;
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
 use mesa_core::assistant::scroll::{self, Far, Scroll, Way};
-use mesa_core::assistant::{aim, compact, memory, som, ActionEdge, ElementNode};
+use mesa_core::assistant::{aim, compact, game, memory, som, ActionEdge, ElementNode};
 use mesa_proto::AssistantMode;
 use tokio::sync::mpsc;
 
@@ -56,6 +56,9 @@ const MAX_OPEN_WORDS: usize = 6;
 
 /// What is noted for any number of strokes in a row.
 pub(super) const DREW: &str = "Ran strokes.";
+
+/// Told to the model when a step had no effect.
+pub(super) const NO_CHANGE: &str = "The screen did not change after the last action.";
 
 /// What one reply's steps produced.
 pub(super) enum TurnResult {
@@ -906,12 +909,16 @@ impl Batch {
             // Its label is gone once it holds text.
             field.hint = "search".to_owned();
         }
-        let verdict = assess_command(
-            &cmd,
-            target.as_ref(),
-            focused.as_ref(),
-            state.confirmations_enabled,
-        );
+        let verdict = if state.playing {
+            game::assess(&cmd, target.as_ref(), focused.as_ref())
+        } else {
+            assess_command(
+                &cmd,
+                target.as_ref(),
+                focused.as_ref(),
+                state.confirmations_enabled,
+            )
+        };
         match verdict.action {
             SafetyAction::Allow => {}
             SafetyAction::Deny => {
@@ -1330,8 +1337,8 @@ impl Batch {
         if changed {
             learn(state, cmd, target);
         } else {
-            self.note
-                .push_str("The screen did not change after the last action.\n");
+            self.note.push_str(NO_CHANGE);
+            self.note.push('\n');
         }
     }
 

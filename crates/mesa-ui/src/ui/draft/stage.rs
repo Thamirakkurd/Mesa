@@ -319,7 +319,7 @@ fn Problem(
     is_app: bool,
     on_again: EventHandler<()>,
 ) -> Element {
-    let BuildProblem { what, lines } = problem;
+    let BuildProblem { what, lines, ours } = problem;
     let log = lines.join("\n");
     let has_log = !log.trim().is_empty();
     let is_there = app.read().test_app.stage == TestStage::Installed;
@@ -328,6 +328,11 @@ fn Problem(
         h2 { "{what}" }
         if has_log {
             pre { class: "diff-pre try-log", "{log}" }
+        }
+        // No model can repair Ubuntu or the network by changing the project.
+        if ours {
+            p { class: "try-middle", "This is not a mistake in your project." }
+        } else if has_log {
             button {
                 class: "btn primary",
                 r#type: "button",

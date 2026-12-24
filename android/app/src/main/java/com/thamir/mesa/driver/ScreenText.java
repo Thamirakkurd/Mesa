@@ -1,10 +1,12 @@
 package com.thamir.mesa.driver;
 
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import org.json.JSONArray;
@@ -39,25 +41,41 @@ final class ScreenText {
             "superscript", "subscript", "lineBreak", "inlineTextBox"));
     private static final String LETTERS = "staticText";
 
+    /** Between two questions about the same letters. */
+    private static final long PAUSE_MS = 30;
+
     private final boolean letters;
     private final int keyboard;
+    /** How long it may still wait for letters, all in all. */
+    private long patience;
+    /** The screen, to look for letters that a web page does not tell about, or null. */
+    private final Bitmap picture;
     final JSONArray blocks = new JSONArray();
     final JSONArray ahead = new JSONArray();
+    /** The texts of web pages that were not found in the picture: their numbers and places. */
+    private final List<Integer> unseen = new ArrayList<>();
+    private final List<Rect> unseenPlaces = new ArrayList<>();
+    /** Buttons and text boxes. */
+    private final List<Rect> controls = new ArrayList<>();
     private int aheadLength;
 
     /**
-     * A web page did not say where its letters are. Chrome finds that out when it is first
-     * asked, and knows it a moment later.
+     * A web page did not say where its letters are. Older ones find that out when they are
+     * first asked, and know it a moment later. Newer ones tell nobody but screen readers.
      */
     boolean early;
 
     /**
      * @param letters also tell the place of every letter, to select some of them
      * @param keyboard the upper edge of the open keyboard, or 0. It covers what is below.
+     * @param patience how many milliseconds it may wait for a web page to find its letters
+     * @param picture the screen as it is now, for those that it does not find, or null
      */
-    ScreenText(boolean letters, int keyboard) {
+    ScreenText(boolean letters, int keyboard, long patience, Bitmap picture) {
         this.letters = letters;
         this.keyboard = keyboard;
+        this.patience = patience;
+        this.picture = picture;
     }
 
     /** Read everything under {@code node}. Tells whether there was any text. */
@@ -66,6 +84,11 @@ final class ScreenText {
             return false;
         }
         String role = role(node);
+        if (picture != null && (node.isClickable() || node.isEditable()) && node.isVisibleToUser()) {
+            Rect place = new Rect();
+            node.getBoundsInScreen(place);
+            controls.add(place);
+        }
         // What the user is writing is not something to read.
         if (node.isEditable() || node.isPassword() || "image".equals(role)) {
             return false;
@@ -74,8 +97,7 @@ final class ScreenText {
             StringBuilder text = new StringBuilder();
             List<RectF> places = new ArrayList<>();
             boolean known = join(node, text, places, 0);
-            early |= !known && node.isVisibleToUser();
-            return add(node, text.toString(), known ? places : null);
+            return add(node, text.toString(), known ? places : seen(node, text.toString()));
         }
         boolean any = false;
         for (int i = 0; i < node.getChildCount(); i++) {
@@ -86,9 +108,55 @@ final class ScreenText {
         if (any || text.isEmpty()) {
             return any;
         }
+        if (!role.isEmpty() && node.isVisibleToUser() && !tellsLetters(node)) {
+            // The name of a picture on a button, for those who cannot see it. It stands nowhere.
+            return true;
+        }
         RectF[] places = places(node, text.length());
-        early |= places == null && !role.isEmpty() && node.isVisibleToUser();
-        return add(node, text, places == null ? null : Arrays.asList(places));
+        return add(node, text, places != null ? Arrays.asList(places)
+                : role.isEmpty() ? null : seen(node, text));
+    }
+
+    /** Where the letters are in the picture, or null if they are not found there. */
+    private List<RectF> seen(AccessibilityNodeInfo node, String text) {
+        Rect area = new Rect();
+        node.getBoundsInScreen(area);
+        if (picture == null || !node.isVisibleToUser()
+                || !area.intersect(0, 0, picture.getWidth(), picture.getHeight())) {
+            return null;
+        }
+        int[] pixels = new int[area.width() * area.height()];
+        picture.getPixels(pixels, 0, area.width(), area.left, area.top, area.width(), area.height());
+        int[] found = InkLetters.find(pixels, area.width(), area.height(), text);
+        if (found == null) {
+            return null;
+        }
+        List<RectF> places = new ArrayList<>();
+        for (int i = 0; i < found.length; i += 4) {
+            places.add(found[i + 2] <= found[i] ? null : new RectF(area.left + found[i],
+                    area.top + found[i + 1], area.left + found[i + 2], area.top + found[i + 3]));
+        }
+        return places;
+    }
+
+    /**
+     * Leave out what lies behind a bar of its page. A web page calls it visible, but it is not
+     * in the picture, and buttons reach into it.
+     */
+    void dropCovered() {
+        for (int i = unseen.size() - 1; i >= 0; i--) {
+            Rect text = unseenPlaces.get(i);
+            for (Rect control : controls) {
+                if (Rect.intersects(control, text) && !text.contains(control) && !control.contains(text)) {
+                    blocks.remove(unseen.get(i));
+                    break;
+                }
+            }
+        }
+    }
+
+    private static boolean tellsLetters(AccessibilityNodeInfo node) {
+        return node.getAvailableExtraData().contains(PLACES);
     }
 
     private static String role(AccessibilityNodeInfo node) {
@@ -129,7 +197,7 @@ final class ScreenText {
     }
 
     /** Put the parts of a line together. False: the place of a letter is not known. */
-    private static boolean join(
+    private boolean join(
             AccessibilityNodeInfo node, StringBuilder text, List<RectF> places, int depth) {
         boolean known = true;
         for (int i = 0; i < node.getChildCount() && depth < 6; i++) {
@@ -153,10 +221,22 @@ final class ScreenText {
     }
 
     /** Where each letter is on the screen, null for one that cannot be seen. */
-    private static RectF[] places(AccessibilityNodeInfo node, int length) {
-        if (length == 0 || !node.isVisibleToUser() || !node.getAvailableExtraData().contains(PLACES)) {
+    private RectF[] places(AccessibilityNodeInfo node, int length) {
+        if (length == 0 || !node.isVisibleToUser() || !tellsLetters(node)) {
             return null;
         }
+        RectF[] places = askForPlaces(node, length);
+        boolean isWeb = !role(node).isEmpty();
+        while (places == null && isWeb && patience > 0) {
+            patience -= PAUSE_MS;
+            SystemClock.sleep(PAUSE_MS);
+            places = askForPlaces(node, length);
+        }
+        early |= places == null && isWeb;
+        return places;
+    }
+
+    private static RectF[] askForPlaces(AccessibilityNodeInfo node, int length) {
         Bundle args = new Bundle();
         args.putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0);
         args.putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, length);
@@ -246,6 +326,10 @@ final class ScreenText {
                 words = found;
             }
         }
+        if (letters && places == null && "button".equals(role(node))) {
+            // Its words may be cut or stand beside a picture. A guess would only be wrong.
+            return true;
+        }
         // Chrome spreads the letters of a button over all of it.
         boolean button = "button".equals(role(node)) && words.width() + 4 >= view.width();
         if (button) {
@@ -279,6 +363,10 @@ final class ScreenText {
                 flat.put(place == null ? 0 : Math.round(place.bottom));
             }
             block.put("c", flat);
+        }
+        if (picture != null && places == null && !role(node).isEmpty()) {
+            unseen.add(blocks.length());
+            unseenPlaces.add(view);
         }
         blocks.put(block);
         return true;

@@ -15,7 +15,10 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::assistant::lens::{shorten, translate, wait_for_yes, About, Job, Link, News, Question};
+use crate::assistant::lens::spare::WithSpare;
+use crate::assistant::lens::{
+    shorten, translate, wait_for_yes, About, Job, Link, Marked, News, Question,
+};
 use crate::assistant::model::{
     default_harness_model, harness_for_provider, CliPlannerModel, ProviderPlannerModel,
 };
@@ -43,7 +46,9 @@ pub struct Words {
     /// Ends the translation that lies on the page.
     translation: Option<CancellationToken>,
     /// What the user has marked.
-    marked: String,
+    pub(super) marked: Marked,
+    /// Ends the answer to a question about some words, while it is on its way.
+    answer: Option<CancellationToken>,
     /// An answer to translate, once the user has chosen a language.
     turning: Option<String>,
     /// The words that were asked about last.
@@ -51,6 +56,13 @@ pub struct Words {
 }
 
 impl Words {
+    /// A question about some words is being answered.
+    pub(super) fn is_answering(&self) -> bool {
+        self.answer
+            .as_ref()
+            .is_some_and(|stop| !stop.is_cancelled())
+    }
+
     fn end_translation(&mut self) -> bool {
         let translation = self.translation.take();
         translation.inspect(CancellationToken::cancel).is_some()
@@ -68,9 +80,9 @@ struct Talk {
 
 /// The model that works on the words.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Choice {
-    provider: String,
-    model: String,
+pub(super) struct Choice {
+    pub provider: String,
+    pub model: String,
 }
 
 impl Choice {
@@ -81,15 +93,16 @@ impl Choice {
         }
     }
 
-    fn is_api(&self) -> bool {
+    pub fn is_api(&self) -> bool {
         !is_local_provider(&self.provider) && harness_for_provider(&self.provider).is_none()
     }
 }
 
 /// The small and fast model of a service, which is enough for short texts. `None`: nobody
 /// knows one, so the user's own choice for this service is taken.
-fn quick_model(provider: &str, offered: &[String]) -> Option<String> {
+fn quick_model(provider: &str, offered: &[String], rare: bool) -> Option<String> {
     let names: &[&str] = match provider {
+        "gemini" if rare => &["flash", "flash-lite"],
         "gemini" => &["flash-lite", "flash"],
         "openai" => &["luna", "nano", "mini"],
         "anthropic" => &["haiku"],
@@ -97,9 +110,11 @@ fn quick_model(provider: &str, offered: &[String]) -> Option<String> {
         _ => return None,
     };
     let plain = |id: &&String| {
-        !["image", "audio", "live", "tts", "embed", "preview", "exp"]
-            .iter()
-            .any(|kind| id.contains(kind))
+        ![
+            "image", "audio", "live", "tts", "embed", "preview", "exp", "omni", "banana",
+        ]
+        .iter()
+        .any(|kind| id.contains(kind))
     };
     names.iter().find_map(|name| {
         // The newest has the highest number.
@@ -133,7 +148,9 @@ impl super::Session {
             // There is nothing to show it on, and only Mesa's own page can put it right.
             let reason = self.assistant.status.error.clone();
             self.lens_host("assistant_page", &reason);
+            return;
         }
+        self.tell_open_app();
     }
 
     fn lens_host(&self, kind: &str, payload: &str) {
@@ -163,7 +180,7 @@ impl super::Session {
             "select" => self.grant(Wish::Select, false).await,
             "summarise" => self.grant(Wish::Summarise, false).await,
             "original" => self.grant(Wish::Original, false).await,
-            "marked" => rest.clone_into(&mut self.assistant.words.marked),
+            "marked" => self.assistant.words.marked.set(rest),
             "speak" => {
                 let run_id = self.assistant.active_run_id();
                 self.read_aloud(run_id, rest.to_owned());
@@ -192,7 +209,7 @@ impl super::Session {
             return true;
         }
         let words = &self.assistant.words;
-        let marked = !words.marked.is_empty();
+        let marked = !words.marked.get().is_empty();
         let goes_on = words
             .talk
             .as_ref()
@@ -211,7 +228,7 @@ impl super::Session {
     /// A task begins. What covers the page to mark words would stand in its way, but "send
     /// this to Azad" is about them.
     pub(super) fn with_marked_words(&mut self, task: String) -> String {
-        let marked = std::mem::take(&mut self.assistant.words.marked);
+        let marked = self.assistant.words.marked.take();
         self.lens_host("lens_select", "");
         if marked.is_empty() {
             return task;
@@ -221,7 +238,7 @@ impl super::Session {
     }
 
     /// `said`: the user has said it, and the conversation shows it already.
-    async fn grant(&mut self, wish: Wish, said: bool) {
+    pub(super) async fn grant(&mut self, wish: Wish, said: bool) {
         match wish {
             Wish::Translate(wanted) => {
                 let last = Language::by_id(&self.assistant.settings.words_language);
@@ -231,7 +248,7 @@ impl super::Session {
                 };
                 self.remember_language(to).await;
                 let turning = self.assistant.words.turning.take();
-                if turning.is_none() && self.assistant.words.marked.is_empty() {
+                if turning.is_none() && self.assistant.words.marked.get().is_empty() {
                     self.begin_job(Job::Translate(to)).await;
                 } else {
                     let question = format!("Translate this into {}.", to.name);
@@ -258,7 +275,7 @@ impl super::Session {
                         .await;
                 }
                 let question = SUMMARISE.to_owned();
-                let marked = self.assistant.words.marked.clone();
+                let marked = self.assistant.words.marked.get();
                 let about = if marked.is_empty() {
                     About::Screen
                 } else {
@@ -268,7 +285,9 @@ impl super::Session {
                 self.begin_job(Job::Ask { question, about }).await;
             }
             Wish::Select => {
-                self.assistant.words.marked.clear();
+                self.assistant.words.marked.take();
+                // Mesa looks at a picture of the page, and frames of the last time would be in it.
+                self.lens_host("lens_select", "");
                 if let Some(link) = self.lens_link() {
                     tokio::spawn(link.select());
                 }
@@ -282,8 +301,9 @@ impl super::Session {
         self.emit_assistant_transcript("user", shown.to_owned(), true)
             .await;
         let words = &self.assistant.words;
-        let about = if !words.marked.is_empty() {
-            About::Words(words.marked.clone())
+        let marked = words.marked.get();
+        let about = if !marked.is_empty() {
+            About::Words(marked)
         } else {
             let talk = words.talk.as_ref().filter(|talk| !talk.words.is_empty());
             talk.map_or(About::Screen, |talk| About::Words(talk.words.clone()))
@@ -330,11 +350,11 @@ impl super::Session {
         })
     }
 
-    async fn begin_job(&mut self, job: Job) {
+    pub(super) async fn begin_job(&mut self, job: Job) {
         // A conversation goes on with the model that knows it.
         let known = match &job {
             Job::Ask { about, .. } => self.known_talk(about),
-            Job::Translate(_) => None,
+            Job::Translate(_) | Job::Play => None,
         };
         let choice = match known {
             Some(choice) => choice,
@@ -358,6 +378,7 @@ impl super::Session {
             return;
         };
         match job {
+            Job::Play => self.play(&choice, link).await,
             Job::Translate(to) => {
                 let model = match self.words_model(&choice, link.stop.clone()).await {
                     Ok(model) => model,
@@ -381,6 +402,7 @@ impl super::Session {
                 }) else {
                     return;
                 };
+                self.assistant.words.answer = Some(stop.clone());
                 link.stop = stop;
                 let same = self.known_talk(&about).is_some();
                 let talk = self.assistant.words.talk.take().filter(|_| same);
@@ -438,11 +460,15 @@ impl super::Session {
         };
         let (reply, answer) = oneshot::channel();
         let run_id = link.run_id;
+        let (what, when) = match job {
+            Job::Play => ("pictures of the game", "play"),
+            _ => ("words from your screen", "translate or ask"),
+        };
         let card = AssistantWorkerEvent::ConfirmRequested {
             run_id,
             confirm_id: format!("words-{run_id}-{}", now_ms()),
-            summary: format!("Send words from your screen to {name}"),
-            reason: "Only when you translate or ask. Mesa will not ask again".to_owned(),
+            summary: format!("Send {what} to {name}"),
+            reason: format!("Only when you {when}. Mesa will not ask again"),
             countdown_s: YES_LIMIT.as_secs(),
             reply,
         };
@@ -507,7 +533,6 @@ impl super::Session {
 
     /// The services that have a key, each with the model to use for `job`.
     async fn words_apis(&self, job: &Job) -> Vec<Choice> {
-        let rare = matches!(job, Job::Translate(to) if is_rare(to));
         let providers = self.load_app_data().await.map(|data| data.providers);
         let mut found = Vec::new();
         for config in providers.unwrap_or_default() {
@@ -519,17 +544,12 @@ impl super::Session {
             if !usable {
                 continue;
             }
-            let quick = (!rare)
-                .then(|| {
-                    let known = self
-                        .remote_models
-                        .get(id)
-                        .map(|models| models.ids.as_slice());
-                    known
-                        .and_then(|ids| quick_model(id, ids))
-                        .or_else(|| quick_model(id, &catalog_models(id)))
-                })
-                .flatten();
+            let quick = match job {
+                Job::Translate(to) if is_rare(to) => None,
+                // The very smallest ones do not see much in a picture.
+                Job::Play => self.quick_model_of(id, "", true),
+                _ => self.quick_model_of(id, "", false),
+            };
             let model = quick.unwrap_or_else(|| config.default_model.clone());
             if !model.trim().is_empty() {
                 found.push(Choice::new(id, &model));
@@ -538,7 +558,19 @@ impl super::Session {
         found
     }
 
-    async fn words_model(
+    /// A quick model of this service, other than `not`.
+    fn quick_model_of(&self, provider: &str, not: &str, rare: bool) -> Option<String> {
+        let pick = |ids: &[String]| {
+            let others: Vec<String> = ids.iter().filter(|id| *id != not).cloned().collect();
+            quick_model(provider, &others, rare)
+        };
+        let known = self.remote_models.get(provider);
+        known
+            .and_then(|models| pick(&models.ids))
+            .or_else(|| pick(&catalog_models(provider)))
+    }
+
+    pub(super) async fn words_model(
         &mut self,
         choice: &Choice,
         stop: CancellationToken,
@@ -551,10 +583,36 @@ impl super::Session {
             let model = CliPlannerModel::new(harness, launcher, None, choice.model.clone());
             return Ok(Arc::new(model.with_cancel(stop)));
         }
-        let (adapter, request) = self
-            .request_to(choice.provider.clone(), choice.model.clone())
+        let first = self
+            .api_model(&choice.provider, &choice.model, &stop)
             .await?;
-        let model = ProviderPlannerModel::new(adapter, request).with_cancel(stop);
+        // Without another quick model the same one gets a second chance.
+        let language = Language::by_id(&self.assistant.settings.words_language);
+        let second = self
+            .quick_model_of(
+                &choice.provider,
+                &choice.model,
+                language.is_some_and(is_rare),
+            )
+            .unwrap_or_else(|| choice.model.clone());
+        let second = self.api_model(&choice.provider, &second, &stop).await?;
+        Ok(Arc::new(WithSpare::new(
+            first,
+            choice.model.clone(),
+            second,
+        )))
+    }
+
+    pub(super) async fn api_model(
+        &mut self,
+        provider: &str,
+        model: &str,
+        stop: &CancellationToken,
+    ) -> Result<Arc<dyn PlannerModel>, String> {
+        let (adapter, request) = self
+            .request_to(provider.to_owned(), model.to_owned())
+            .await?;
+        let model = ProviderPlannerModel::new(adapter, request).with_cancel(stop.clone());
         Ok(Arc::new(model))
     }
 
@@ -566,7 +624,7 @@ impl super::Session {
     }
 
     /// Be ready for something else, and say what went wrong, if something did.
-    fn words_done(&self, error: String) {
+    pub(super) fn words_done(&self, error: String) {
         self.queue(AssistantWorkerEvent::TaskCompleted {
             run_id: self.assistant.active_run_id(),
             task_id: 0,
@@ -583,7 +641,7 @@ impl super::Session {
         match news {
             News::Allowed { vendor, job } => {
                 self.accept_assistant_disclosure(vec![vendor]).await;
-                if matches!(job, Job::Translate(_)) {
+                if matches!(job, Job::Translate(_) | Job::Play) {
                     // The card made it busy, and nobody is waiting for an answer now.
                     self.words_done(String::new());
                 }
@@ -595,6 +653,7 @@ impl super::Session {
                 self.words_done(error);
             }
             News::Failed { error } => {
+                self.assistant.words.answer = None;
                 self.assistant.words.talk = None;
                 self.words_done(error);
             }
@@ -603,6 +662,7 @@ impl super::Session {
                 words,
                 answer,
             } => {
+                self.assistant.words.answer = None;
                 if let Some(talk) = self.assistant.words.talk.as_mut() {
                     talk.words = words;
                     talk.at = Instant::now();

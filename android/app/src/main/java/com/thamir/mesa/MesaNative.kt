@@ -13,6 +13,10 @@ object MesaNative {
     @JvmStatic
     external fun nativeSetAppId(appId: String)
 
+    /** The version that is installed. An update is one with a higher number. */
+    @JvmStatic
+    external fun nativeSetVersion(code: Int, name: String)
+
     @JvmStatic
     external fun nativeStop()
 

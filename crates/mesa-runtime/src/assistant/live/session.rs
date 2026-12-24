@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
+use mesa_core::assistant::lens::Wish;
 use mesa_core::assistant::safety::is_spoken_stop;
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -52,6 +53,10 @@ pub trait LiveHost: Send + Sync {
     /// Forget everything that is still waiting to be played.
     fn hush(&self);
     fn update(&self, update: LiveUpdate) -> BoxFuture<'_, ()>;
+    /// Mesa plays a game: the voice is silent, needs no pictures, and waits for "stop".
+    fn is_playing(&self) -> bool {
+        false
+    }
     /// The screen in words.
     fn screen(&self) -> BoxFuture<'_, String>;
     /// Do something on the phone. Runs until `stop`.
@@ -64,6 +69,10 @@ pub enum LiveUpdate {
     Connected,
     Working,
     Waiting,
+    /// Something is to be done with the words on the screen.
+    Wish(Wish),
+    /// Mesa shall play the game that is open.
+    Play,
     Words {
         speaker: Speaker,
         text: String,
@@ -331,7 +340,7 @@ impl Talk {
                         self.host.update(LiveUpdate::Waiting).await;
                     }
                 }
-                frame = picture, if ready && gap.is_some() => {
+                frame = picture, if ready && gap.is_some() && !self.host.is_playing() => {
                     self.shown_frame = frame.seq;
                     next_picture = Instant::now() + gap.unwrap_or_default();
                     for message in self.protocol.picture(&frame.jpeg) {
@@ -352,6 +361,7 @@ impl Talk {
     async fn on_event(&mut self, event: LiveEvent, out: &mpsc::Sender<Value>) -> bool {
         match event {
             LiveEvent::Ready | LiveEvent::Moving | LiveEvent::Refused(_) => {}
+            LiveEvent::Audio(_) if self.host.is_playing() => {}
             LiveEvent::Audio(pcm) => {
                 self.echo.plays(&pcm);
                 self.host.play(pcm);
@@ -375,6 +385,8 @@ impl Talk {
                     text,
                     last,
                 };
+                // "Stop" ends the game first, and the next one the conversation.
+                let stop = stop && !self.host.is_playing();
                 self.host.update(update).await;
                 if stop {
                     self.hush();

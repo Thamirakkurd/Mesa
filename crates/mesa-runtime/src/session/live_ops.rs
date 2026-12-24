@@ -52,6 +52,7 @@ fn problem(what: impl Into<String>, lines: &str) -> LiveStage {
     LiveStage::Failed(BuildProblem {
         what: what.into(),
         lines: lines.lines().map(str::to_owned).collect(),
+        ours: false,
     })
 }
 

@@ -40,8 +40,8 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
     }
 
     /** One text whose letters can be marked. */
-    private class Words(val text: String, val places: Array<RectF?>) {
-        val box = RectF().apply { places.forEach { place -> place?.let(::union) } }
+    private class Words(val text: String, val places: Array<RectF?>, whole: Rect? = null) {
+        val box = whole?.let(::RectF) ?: RectF().apply { places.forEach { place -> place?.let(::union) } }
         val rtl = text.firstOrNull { it.isLetter() }?.let { Character.getDirectionality(it) in RTL } == true
     }
 
@@ -57,6 +57,9 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
     private val mark = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handle = Paint(Paint.ANTI_ALIAS_FLAG)
     private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+    /** Goes around marks and hints, so that they can be seen on their own colour too. */
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var front = 0
     private var night = false
     private val shape = Path()
@@ -92,6 +95,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
         setWillNotDraw(false)
         clipChildren = false
         hint.strokeWidth = ctx.dp(1.5f)
+        rim.strokeWidth = ctx.dp(1f)
         setUpMenu()
         look()
     }
@@ -104,6 +108,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
         mark.color = colours.mark
         handle.color = colours.strong
         hint.color = colours.strong and 0x00FFFFFF or 0x4D000000
+        rim.color = if (night) 0x73000000 else 0x99FFFFFF.toInt()
         menu.background = round(colours.menu, ctx.dp(26f))
         for (i in 0 until menu.childCount) {
             val item = menu.getChildAt(i) as TextView
@@ -184,7 +189,7 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
             val patch = translated[block.text]
             val words = when {
                 patch != null -> Words(patch.words, patch.places())
-                else -> Words(block.text, block.places() ?: guessed(block))
+                else -> block.places()?.let { Words(block.text, it) } ?: Words(block.text, guessed(block), block.view)
             }
             words.takeIf { !it.box.isEmpty }
         }
@@ -226,6 +231,8 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
                 row.set(text.box)
                 row.inset(-ctx.dp(5f), -ctx.dp(3f))
                 canvas.drawRoundRect(row, ctx.dp(8f), ctx.dp(8f), hint)
+                row.inset(-ctx.dp(1.25f), -ctx.dp(1.25f))
+                canvas.drawRoundRect(row, ctx.dp(9.25f), ctx.dp(9.25f), rim)
             }
             return
         }
@@ -249,7 +256,9 @@ internal class LensLayer(private val ctx: Context, private val host: Host) : Fra
     }
 
     private fun drawRow(canvas: Canvas) {
-        canvas.drawRoundRect(row.left - 2f, row.top, row.right + 2f, row.bottom, ctx.dp(4f), ctx.dp(4f), mark)
+        row.inset(-2f, 0f)
+        canvas.drawRoundRect(row, ctx.dp(4f), ctx.dp(4f), mark)
+        canvas.drawRoundRect(row, ctx.dp(4f), ctx.dp(4f), rim)
     }
 
     /** The point where a handle touches the text. */

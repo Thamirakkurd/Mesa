@@ -10,6 +10,7 @@ pub mod commands;
 pub mod compact;
 pub mod draw;
 pub mod flow;
+pub mod game;
 pub mod intents;
 pub mod lens;
 pub mod memory;

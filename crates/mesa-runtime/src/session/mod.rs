@@ -17,6 +17,7 @@ mod dictation;
 mod draft_ops;
 mod fast_ubuntu;
 mod files_ops;
+mod game_ops;
 mod gen_ops;
 mod git_ops;
 mod handlers;
@@ -343,6 +344,12 @@ struct VoiceState {
     tts_installed_voices: Vec<String>,
     /// Whether a voice capture is currently running.
     listening: bool,
+    /// The user has stopped Android's recognizer, and its last words are on their way.
+    closing: bool,
+    /// How often that has happened. A timer belongs to one of them.
+    stops: u64,
+    /// What the recognizer has understood so far.
+    heard: String,
     /// Host WAV being recorded for the Whisper path, if any.
     recording: Option<std::path::PathBuf>,
     /// The microphone is open for the speech model on this phone.
@@ -367,6 +374,9 @@ impl Default for VoiceState {
             tts_error: String::new(),
             tts_installed_voices: Vec::new(),
             listening: false,
+            closing: false,
+            stops: 0,
+            heard: String::new(),
             recording: None,
             dictation: None,
             choose_phone: false,
@@ -667,6 +677,8 @@ pub(crate) enum AuxEvent {
     },
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
+    /// Android's recognizer did not say its last words in time.
+    VoiceLate(u64),
     /// Nothing more was said into the chat box for a while.
     DictationQuiet {
         id: u64,
@@ -1125,6 +1137,8 @@ impl Session {
                         self.answer_assistant_confirm(&confirm_id, approved).await;
                     }
                     Some(SessionCmd::AssistantText { text }) => {
+                        // Whoever types does not mean the game, and wants something else now.
+                        self.stop_game().await;
                         self.send_assistant_text(text).await;
                     }
                     Some(SessionCmd::AssistantAudioState {
@@ -1245,7 +1259,7 @@ impl Session {
     /// persisted preference load and first-run probe, in dependency order.
     /// A renderer reattach never re-runs it: this task owns the session.
     async fn cold_start_init(&mut self) {
-        // One lightweight, non-blocking check on cold start for CI-stamped builds.
+        // One lightweight, non-blocking check on cold start of the real app.
         if crate::config::app_version_code() > 0 {
             self.check_for_update().await;
         }

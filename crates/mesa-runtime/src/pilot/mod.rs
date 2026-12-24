@@ -694,13 +694,18 @@ impl PilotService {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Left, top, right and bottom of Mesa's floating button or panel, if it is shown.
+    pub(crate) fn dock_place(&self) -> Option<[i32; 4]> {
+        *self.dock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The upper edge of Mesa's floating button or panel, if it covers this point.
     pub(crate) fn dock_over(&self, x: i32, y: i32) -> Option<i32> {
-        let dock = *self.dock.lock().unwrap_or_else(PoisonError::into_inner);
-        dock.filter(|[left, top, right, bottom]| {
-            (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
-        })
-        .map(|[_, top, _, _]| top)
+        self.dock_place()
+            .filter(|[left, top, right, bottom]| {
+                (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
+            })
+            .map(|[_, top, _, _]| top)
     }
 
     fn dock_covers(&self, x: i32, y: i32) -> bool {

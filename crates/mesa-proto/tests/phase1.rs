@@ -1675,6 +1675,7 @@ fn draft_ui_frames_round_trip() {
         stage: TestStage::Failed(BuildProblem {
             what: "The app has a mistake".to_owned(),
             lines: vec!["app/A.kt:9:5 Unresolved reference".to_owned()],
+            ours: false,
         }),
         note: "Android said no".to_owned(),
     }));

@@ -126,10 +126,10 @@ facts() {
 
 mkdir -p "$HOME" "$OUT" "$HOME_OF_TOOLS/actions"
 say "step Tools"
-packages ca-certificates openssl git bzip2 curl g++ gcc make jq tar unzip wget autoconf automake libtool \
-    libssl-dev libsqlite3-dev libyaml-dev pkg-config python-is-python3 python3-pip python3-venv tree xz-utils \
-    bison flex m4 brotli lz4 zstd zip file patchelf pigz rsync shellcheck sqlite3 time gawk gettext perl \
-    cmake ninja-build openssh-client "openjdk-$JAVA-jdk-headless" qemu-user-static
+packages "ca-certificates git curl tar unzip rsync gcc openjdk-$JAVA-jdk-headless qemu-user-static" \
+    openssl bzip2 g++ make jq wget autoconf automake libtool libssl-dev libsqlite3-dev libyaml-dev pkg-config \
+    python-is-python3 python3-pip python3-venv tree xz-utils bison flex m4 brotli lz4 zstd zip file patchelf \
+    pigz shellcheck sqlite3 time gawk gettext perl cmake ninja-build openssh-client
 stand_ins
 github_tool
 node_tool 24

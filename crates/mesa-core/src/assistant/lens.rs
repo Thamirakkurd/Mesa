@@ -107,6 +107,15 @@ impl Language {
         words.collect::<Vec<_>>().join(" ")
     }
 
+    /// The language that somebody calls `name`: "Sorani", "Kurdish", "کوردی".
+    pub fn by_name(name: &str) -> Option<&'static Self> {
+        let name = name.trim().to_lowercase();
+        let own = LANGUAGES
+            .iter()
+            .find(|language| language.id == name || language.own.to_lowercase() == name);
+        own.or_else(|| Some(Self::cut_from(&name)?.0))
+    }
+
     /// The first language named in `text`, and the text without it.
     fn cut_from(text: &str) -> Option<(&'static Self, String)> {
         let padded = format!(" {text} ");
@@ -134,6 +143,20 @@ pub enum Wish {
     Original,
     Summarise,
     Select,
+}
+
+impl Wish {
+    /// What a live voice asks for in its own words. `None`: Mesa does not know this.
+    pub fn named(what: &str, language: &str) -> Option<Self> {
+        let to = Language::by_name(language);
+        match what.trim() {
+            "translate" if to.is_some() || language.trim().is_empty() => Some(Self::Translate(to)),
+            "original" => Some(Self::Original),
+            "summarise" | "summarize" => Some(Self::Summarise),
+            "select" => Some(Self::Select),
+            _ => None,
+        }
+    }
 }
 
 /// These may stand in such a sentence and say nothing more about it.
@@ -257,6 +280,19 @@ pub fn leaves_the_page(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_voice_names_what_it_wants() {
+        let to = |id| Some(Wish::Translate(Language::by_id(id)));
+        for name in ["Kurdish", "sorani", "کوردی", "ckb", "Kurdish (Sorani)"] {
+            assert_eq!(Wish::named("translate", name), to("ckb"), "{name}");
+        }
+        assert_eq!(Wish::named("translate", "French"), to("fr"));
+        assert_eq!(Wish::named("translate", ""), Some(Wish::Translate(None)));
+        assert_eq!(Wish::named("translate", "Klingon"), None);
+        assert_eq!(Wish::named("select", ""), Some(Wish::Select));
+        assert_eq!(Wish::named("sing", ""), None);
+    }
 
     #[test]
     fn what_is_done_with_marked_words() {
