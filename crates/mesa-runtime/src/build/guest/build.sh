@@ -9,91 +9,8 @@
 #   HEAP_MB  how much memory each Java may use
 set -uo pipefail
 
-HOME_OF_TOOLS=/opt/mesa-android
-SDK=$HOME_OF_TOOLS/sdk
+source "$(dirname "$(readlink -f "$0")")/tools.sh"
 NDK=$HOME_OF_TOOLS/ndk
-HERE=$(dirname "$(readlink -f "$0")")
-export ANDROID_HOME=$SDK GRADLE_USER_HOME=$HOME_OF_TOOLS/gradle-home
-export JAVA_HOME=/usr/lib/jvm/java-$JAVA-openjdk-arm64
-export PATH=/root/.cargo/bin:$PATH
-
-say() { echo "@@ $*"; }
-fail() { say "fail $*"; exit 1; }
-apt() { apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 "$@"; }
-
-# A download that broke off never looks like a finished one.
-fetch() {
-    curl -fL --retry 4 --retry-delay 2 -sS -o "$2.part" "$1" && mv "$2.part" "$2"
-}
-
-# ---- tools: they stay, and are looked for each time ----
-
-packages() {
-    local missing=() one
-    for one in "$@"; do
-        [ "$(dpkg-query -W -f='${Status}' "$one" 2>/dev/null)" = "install ok installed" ] || missing+=("$one")
-    done
-    [ ${#missing[@]} = 0 ] && return
-    say "tool Programs of Ubuntu"
-    # An install that was stopped on its way is finished first.
-    dpkg --configure -a > /dev/null 2>&1
-    apt update -qq && apt install -y -qq --no-install-recommends "${missing[@]}" ||
-        fail "Ubuntu could not install ${missing[*]}"
-}
-
-# Google makes aapt2, which packs an app's pictures and texts, only for Intel computers. So it
-# runs through a translator (QEMU), with Ubuntu's own libraries for Intel beside it.
-aapt2() {
-    local at=$HOME_OF_TOOLS/aapt2 x86=$HOME_OF_TOOLS/x86 work
-    if [ ! -e "$x86/ready" ]; then
-        say "tool The packer of apps"
-        work=$(mktemp -d) && mkdir -p "$work/state/lists/partial" "$work/cache/archives/partial" "$x86"
-        echo "deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg]" \
-            "http://archive.ubuntu.com/ubuntu noble main" > "$work/list"
-        : > "$work/status"
-        local other=(-o APT::Architecture=amd64 -o APT::Architectures::=amd64
-            -o "Dir::State=$work/state" -o "Dir::State::status=$work/status"
-            -o "Dir::Cache=$work/cache" -o "Dir::Etc::sourcelist=$work/list"
-            -o Dir::Etc::sourceparts=/dev/null)
-        apt "${other[@]}" update -qq &&
-            (cd "$work" && apt "${other[@]}" download -qq libc6:amd64 libgcc-s1:amd64 libstdc++6:amd64) ||
-            fail "The libraries for aapt2 could not be downloaded"
-        for one in "$work"/*.deb; do
-            dpkg-deb -x "$one" "$x86" || fail "The libraries for aapt2 are broken"
-        done
-        [ -e "$x86/lib64" ] || ln -s usr/lib64 "$x86/lib64"
-        [ -e "$x86/lib" ] || ln -s usr/lib "$x86/lib"
-        rm -rf "$work"
-        touch "$x86/ready"
-    fi
-    mkdir -p "$at"
-    cat > "$at/aapt2" <<X
-#!/bin/sh
-exec qemu-x86_64-static -L $x86 "\$(ls -d $SDK/build-tools/*/aapt2 | sort -V | tail -n 1)" "\$@"
-X
-    chmod +x "$at/aapt2"
-}
-
-gradle_tool() {
-    local at=$HOME_OF_TOOLS/gradle-$GRADLE from=https://services.gradle.org/distributions/gradle-$GRADLE-bin.zip
-    [ -x "$at/bin/gradle" ] && return
-    say "tool Gradle $GRADLE"
-    local zip=$HOME_OF_TOOLS/gradle.zip
-    fetch "$from" "$zip" && fetch "$from.sha256" "$zip.sha256" || fail "Gradle could not be downloaded"
-    echo "$(cat "$zip.sha256")  $zip" | sha256sum -c --quiet || fail "Gradle's file is broken"
-    local new=$HOME_OF_TOOLS/new
-    rm -rf "$new" "$at"
-    unzip -q "$zip" -d "$new" && mv "$new/gradle-$GRADLE" "$at" || fail "Gradle could not be unpacked"
-    rm -rf "$new" "$zip" "$zip.sha256"
-}
-
-# Gradle downloads the parts of the Android SDK by itself. It asks for this first: the user
-# has agreed to Google's terms on Mesa's page.
-licences() {
-    mkdir -p "$SDK/licenses"
-    printf '\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' \
-        > "$SDK/licenses/android-sdk-license"
-}
 
 # ---- Rust parts, as `cargo ndk` builds them ----
 
@@ -149,12 +66,8 @@ app() {
         --no-configuration-cache --project-cache-dir "$OUT/gradle" -Pkotlin.project.persistent.dir="$OUT/kotlin" -Dmesa.out="$OUT" -Dmesa.name="$NAME" \
         -Dorg.gradle.jvmargs="-Xmx${HEAP_MB}m -Dfile.encoding=UTF-8" \
         -Pkotlin.daemon.jvmargs="-Xmx${HEAP_MB}m" \
-        -Pandroid.aapt2FromMavenOverride=$HOME_OF_TOOLS/aapt2/aapt2 "$MODULE:mesaApp" 2>&1 || fail "The app has a mistake"
-    local all one
-    all=$(find "$OUT/build" -path '*/outputs/apk/*' -name '*.apk' -printf '%T@ %p\n' | grep -v androidTest | sort -rn | cut -d' ' -f2-)
-    one=$(grep -m1 arm64 <<< "$all" || grep -m1 universal <<< "$all" || head -n 1 <<< "$all")
-    [ -n "$one" ] || fail "There is no app after building"
-    say "apk $one"
+        -Pandroid.aapt2FromMavenOverride=$AAPT2 "$MODULE:mesaApp" 2>&1 || fail "The app has a mistake"
+    find "$OUT/build" -path '*/outputs/apk/*' -name '*.apk' | hand_over
 }
 
 mkdir -p "$HOME_OF_TOOLS" "$OUT"
@@ -163,6 +76,7 @@ say "step tools"
 packages ca-certificates curl unzip "openjdk-$JAVA-jdk-headless" qemu-user-static
 gradle_tool
 licences
+intel
 aapt2
 if [ -n "$RUST" ]; then
     rust_tools

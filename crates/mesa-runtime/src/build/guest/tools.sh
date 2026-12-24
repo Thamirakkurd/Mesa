@@ -1,0 +1,162 @@
+# What both ways of building need: words for Mesa, and tools that stay in Ubuntu.
+#
+# Lines that begin with "@@" are for Mesa, all others are the log. The script that reads this
+# file has set JAVA, the version of Java, and GRADLE, the version of Gradle, if it needs one.
+
+HOME_OF_TOOLS=/opt/mesa-android
+SDK=$HOME_OF_TOOLS/sdk
+HERE=$HOME_OF_TOOLS/own
+export ANDROID_HOME=$SDK GRADLE_USER_HOME=$HOME_OF_TOOLS/gradle-home
+export JAVA_HOME=/usr/lib/jvm/java-$JAVA-openjdk-arm64
+export PATH=/root/.cargo/bin:$PATH
+
+say() { echo "@@ $*"; }
+fail() { say "fail $*"; exit 1; }
+apt() { apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 "$@"; }
+
+# A download that broke off never looks like a finished one.
+fetch() {
+    curl -fL --retry 4 --retry-delay 2 -sS -o "$2.part" "$1" && mv "$2.part" "$2"
+}
+
+# ---- tools: they stay, and are looked for each time ----
+
+packages() {
+    local missing=() one
+    for one in "$@"; do
+        [ "$(dpkg-query -W -f='${Status}' "$one" 2>/dev/null)" = "install ok installed" ] || missing+=("$one")
+    done
+    [ ${#missing[@]} = 0 ] && return
+    say "tool Programs of Ubuntu"
+    # An install that was stopped on its way is finished first.
+    dpkg --configure -a > /dev/null 2>&1
+    apt update -qq && apt install -y -qq --no-install-recommends "${missing[@]}" ||
+        fail "Ubuntu could not install ${missing[*]}"
+}
+
+# Some of Google's programs exist only for Intel computers. They run through a translator (QEMU),
+# with Ubuntu's own libraries for Intel beside it.
+INTEL=$HOME_OF_TOOLS/x86
+intel() {
+    [ -e "$INTEL/ready" ] && [ -e "$INTEL/usr/lib/x86_64-linux-gnu/libz.so.1" ] && return
+    say "tool A translator for Intel programs"
+    local work one
+    work=$(mktemp -d) && mkdir -p "$work/state/lists/partial" "$work/cache/archives/partial" "$INTEL"
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg]" \
+        "http://archive.ubuntu.com/ubuntu noble main" > "$work/list"
+    : > "$work/status"
+    local other=(-o APT::Architecture=amd64 -o APT::Architectures::=amd64
+        -o "Dir::State=$work/state" -o "Dir::State::status=$work/status"
+        -o "Dir::Cache=$work/cache" -o "Dir::Etc::sourcelist=$work/list"
+        -o Dir::Etc::sourceparts=/dev/null)
+    apt "${other[@]}" update -qq &&
+        (cd "$work" && apt "${other[@]}" download -qq libc6:amd64 libgcc-s1:amd64 libstdc++6:amd64 zlib1g:amd64) ||
+        fail "The libraries for Intel programs could not be downloaded"
+    for one in "$work"/*.deb; do
+        dpkg-deb -x "$one" "$INTEL" || fail "The libraries for Intel programs are broken"
+    done
+    [ -e "$INTEL/lib64" ] || ln -s usr/lib64 "$INTEL/lib64"
+    [ -e "$INTEL/lib" ] || ln -s usr/lib "$INTEL/lib"
+    rm -rf "$work"
+    touch "$INTEL/ready"
+}
+
+# Google's aapt2, which packs an app's pictures and texts, is one of them.
+AAPT2=$HOME_OF_TOOLS/aapt2/aapt2
+aapt2() {
+    mkdir -p "${AAPT2%/*}"
+    cat > "$AAPT2" <<X
+#!/bin/sh
+exec qemu-x86_64-static -L $INTEL "\$(ls -d $SDK/build-tools/*/aapt2 | sort -V | tail -n 1)" "\$@"
+X
+    chmod +x "$AAPT2"
+}
+
+gradle_tool() {
+    local at=$HOME_OF_TOOLS/gradle-$GRADLE from=https://services.gradle.org/distributions/gradle-$GRADLE-bin.zip
+    [ -x "$at/bin/gradle" ] && return
+    say "tool Gradle $GRADLE"
+    local zip=$HOME_OF_TOOLS/gradle.zip
+    fetch "$from" "$zip" && fetch "$from.sha256" "$zip.sha256" || fail "Gradle could not be downloaded"
+    echo "$(cat "$zip.sha256")  $zip" | sha256sum -c --quiet || fail "Gradle's file is broken"
+    local new=$HOME_OF_TOOLS/new
+    rm -rf "$new" "$at"
+    unzip -q "$zip" -d "$new" && mv "$new/gradle-$GRADLE" "$at" || fail "Gradle could not be unpacked"
+    rm -rf "$new" "$zip" "$zip.sha256"
+}
+
+# Gradle downloads the parts of the Android SDK by itself. It asks for this first: the user
+# has agreed to Google's terms on Mesa's page.
+licences() {
+    mkdir -p "$SDK/licenses"
+    printf '\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' \
+        > "$SDK/licenses/android-sdk-license"
+}
+
+# Google's program that installs parts of the SDK. Mesa's own stands before it.
+android_sdk() {
+    local at=$SDK/cmdline-tools/latest zip=/tmp/android-tools.zip
+    if [ ! -e "$at/bin/sdkmanager-google" ]; then
+        say "tool Android SDK"
+        fetch https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip "$zip" &&
+            echo "7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee  $zip" | sha256sum -c --quiet ||
+            fail "The Android SDK could not be downloaded"
+        rm -rf "$SDK/cmdline-tools" && mkdir -p "$SDK/cmdline-tools" &&
+            unzip -q "$zip" -d "$SDK/cmdline-tools" && mv "$SDK/cmdline-tools/cmdline-tools" "$at" &&
+            mv "$at/bin/sdkmanager" "$at/bin/sdkmanager-google" || fail "The Android SDK could not be unpacked"
+        rm "$zip"
+    fi
+    printf '#!/bin/bash\nexec bash %s/sdkmanager.sh "$@"\n' "$HERE" > "$at/bin/sdkmanager"
+    chmod +x "$at/bin/sdkmanager"
+}
+
+# The first NDK that Google made for ARM computers. It stands in for the versions that projects
+# ask for, which exist only for Intel.
+USUAL_NDK=27.3.13750724
+ndk_tool() {
+    local own=$HOME_OF_TOOLS/ndk-r31 zip=$HOME_OF_TOOLS/ndk.zip version at one
+    if [ ! -e "$own/ready" ]; then
+        say "tool Google's C++ tools (NDK)"
+        fetch https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip "$zip" &&
+            echo "be1d2d5505fcee614bb81e43b77abf06b8751be3  $zip" | sha1sum -c --quiet ||
+            fail "Google's C++ tools could not be downloaded"
+        rm -rf "$own" "$own.new" && unzip -q "$zip" -d "$own.new" && mv "$own.new"/* "$own" ||
+            fail "Google's C++ tools could not be unpacked"
+        rm -rf "$zip" "$own.new"
+        # Builds look for them where the Intel ones would be.
+        for one in "$own/toolchains/llvm/prebuilt" "$own/prebuilt"; do
+            [ -d "$one/linux-arm64" ] && ln -sfn linux-arm64 "$one/linux-x86_64"
+        done
+        touch "$own/ready"
+    fi
+    for version in "$@"; do
+        at=$SDK/ndk/$version
+        [ -e "$at/source.properties" ] && continue
+        mkdir -p "$at" && ln -sfn "$own"/* "$at/" && rm "$at/source.properties" &&
+            sed "s/^Pkg.Revision.*/Pkg.Revision = $version/" "$own/source.properties" > "$at/source.properties" ||
+            fail "Google's C++ tools could not be put in their place"
+    done
+}
+
+# Ubuntu's own CMake and Ninja, where the Android SDK would have Google's.
+cmake_tool() {
+    local at=$SDK/cmake/$1 one
+    mkdir -p "$at/bin"
+    for one in cmake ctest cpack ninja; do
+        ln -sfn "/usr/bin/$one" "$at/bin/$one"
+    done
+    printf 'Pkg.Desc = CMake %s\nPkg.Revision = %s\nPkg.Path = cmake;%s\n' "$1" "$1" "$1" > "$at/source.properties"
+}
+
+# Of all files that a build made, the ones of the newest app count, and of those the one for
+# this phone.
+hand_over() {
+    local all one
+    all=$(xargs -d '\n' -r ls -t 2> /dev/null | grep -v androidTest)
+    one=$(head -n 1 <<< "$all")
+    [ -n "$one" ] || fail "There is no app after building"
+    all=$(grep -F "${one%/outputs/*}/" <<< "$all")
+    one=$(grep -m1 arm64 <<< "$all" || grep -m1 universal <<< "$all" || echo "$one")
+    say "id $("$AAPT2" dump packagename "$one")"
+    say "apk $one"
+}
