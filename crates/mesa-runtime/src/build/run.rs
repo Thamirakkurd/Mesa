@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::oneshot;
 
 use super::plan::Plan;
-use super::TOOLS;
+use super::{work_folder, TOOLS};
 use crate::harness::strip_ansi;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 use crate::util::process::{merge_output, start, stop_group};
@@ -136,7 +136,7 @@ fn write_scripts(rootfs: &Path) -> io::Result<()> {
 fn plan_command(plan: &Plan, place: &Place, project: &str) -> io::Result<tokio::process::Command> {
     let settings = [
         ("PROJECT", project.to_owned()),
-        ("OUT", format!("{TOOLS}/work/{}", place.folder)),
+        ("OUT", work_folder(&place.folder)),
         ("GRADLE", plan.gradle.clone()),
         ("JAVA", plan.java.to_string()),
         ("MODULE", plan.module.clone()),

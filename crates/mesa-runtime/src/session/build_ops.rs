@@ -29,6 +29,8 @@ pub(super) struct TestAppState {
     began: Option<Instant>,
     /// What Android calls the test app.
     id: String,
+    /// Another project is open now. Its page must not show this app.
+    is_elsewhere: bool,
 }
 
 impl Session {
@@ -77,7 +79,8 @@ impl Session {
             return;
         };
         let is_known = self.test_app.project_id == id;
-        if self.test_app.running.is_some() && !is_known {
+        self.test_app.is_elsewhere = self.test_app.running.is_some() && !is_known;
+        if self.test_app.is_elsewhere {
             let mut app = self.read_test_app(&folder).await.0;
             if app.stage != TestStage::NoApp {
                 let other = &self.test_app.app.name;
@@ -211,8 +214,10 @@ impl Session {
                     return;
                 };
                 go_on(steps, &mut state.began, news);
-                let steps = steps.clone();
-                self.emit(DaemonBody::TestAppSteps(steps)).await;
+                if !state.is_elsewhere {
+                    let steps = steps.clone();
+                    self.emit(DaemonBody::TestAppSteps(steps)).await;
+                }
             }
         }
     }
@@ -282,8 +287,10 @@ impl Session {
 
     async fn tell_test_app(&mut self, stage: TestStage) {
         self.test_app.app.stage = stage;
-        self.emit(DaemonBody::TestApp(self.test_app.app.clone()))
-            .await;
+        if !self.test_app.is_elsewhere {
+            self.emit(DaemonBody::TestApp(self.test_app.app.clone()))
+                .await;
+        }
     }
 
     async fn remove_build_tools(&mut self) {

@@ -299,7 +299,7 @@
   color: var(--bad);
 }
 
-.try-log {
+.try-app .try-log {
   max-height: 34vh;
   margin: 0;
   overflow: hidden auto;
