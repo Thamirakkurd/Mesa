@@ -95,7 +95,7 @@ fn AppStage(app: Signal<AppModel>) -> Element {
         TestStage::Cannot(why) => rsx! {
             h2 { "Mesa can't build this app" }
             p { "{why}" }
-            Drawing {}
+            Drawing { app }
         },
         TestStage::New {
             tools_mb,
@@ -104,7 +104,7 @@ fn AppStage(app: Signal<AppModel>) -> Element {
         } => rsx! {
             h2 { "The real app" }
             Offer { name, tools_mb, parts, minutes }
-            Drawing {}
+            Drawing { app }
         },
         TestStage::Building(steps) => rsx! {
             h2 { "Building {test_name}" }
@@ -130,7 +130,15 @@ fn AppStage(app: Signal<AppModel>) -> Element {
 
 /// Until the app is built, a drawing is there at once.
 #[component]
-fn Drawing() -> Element {
+fn Drawing(app: Signal<AppModel>) -> Element {
+    if !app
+        .read()
+        .draft_live
+        .as_ref()
+        .is_some_and(|live| live.can_draw)
+    {
+        return rsx! {};
+    }
     rsx! {
         button {
             class: "btn",

@@ -695,6 +695,8 @@ pub(crate) enum AuxEvent {
     LiveScreen(u32, Result<(), String>),
     /// The app on the screen of this Draft UI is older than its code.
     CodeIsNewer(u32),
+    /// Mesa can draw the app of this Draft UI.
+    CanDraw(u32),
     Site(u32, crate::site::News),
     /// Nobody has looked at this website for a while.
     SiteIdle(u32),

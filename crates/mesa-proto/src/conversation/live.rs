@@ -23,6 +23,8 @@ pub struct DraftLive {
     /// Whether the project has these. The user can choose between them.
     pub has_app: bool,
     pub has_site: bool,
+    /// Mesa can draw the app from its code.
+    pub can_draw: bool,
     /// What the website is called.
     pub site: String,
     pub stage: LiveStage,

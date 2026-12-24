@@ -26,6 +26,29 @@ enum Ask {
     Code(oneshot::Sender<Vec<Piece>>),
 }
 
+/// Whether a drawing would show something. It reads all of the code, on a thread of its own.
+pub async fn can_draw(root: PathBuf, phone: DraftPhone) -> bool {
+    let (tell, answer) = oneshot::channel();
+    let thread = std::thread::Builder::new()
+        .name("draft-look".to_owned())
+        .stack_size(mesa_draw::STACK_BYTES);
+    let started = thread.spawn(move || {
+        let shows = App::open(&root).is_ok_and(|mut app| {
+            app.set_phone(phone.dark, (f64::from(phone.wide), f64::from(phone.high)));
+            has_words(&app.page())
+        });
+        let _ = tell.send(shows);
+    });
+    started.is_ok() && answer.await.unwrap_or(false)
+}
+
+/// Whether there is something to read on a page.
+fn has_words(html: &str) -> bool {
+    let texts = html.split('<').filter_map(|part| part.split_once('>'));
+    let letters = texts.flat_map(|(_, text)| text.chars());
+    letters.filter(|letter| letter.is_alphabetic()).count() > 2
+}
+
 /// An app that is being shown. It ends when this is dropped.
 pub struct Drawing(Sender<Ask>);
 
@@ -151,5 +174,16 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
                 (stale, restyled) = (true, true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_without_words_shows_nothing() {
+        assert!(has_words("<div class=\"a\"><b>Settings</b></div>"));
+        assert!(!has_words("<div class=\"settings\"><b> 1 </b></div>") && !has_words(""));
     }
 }

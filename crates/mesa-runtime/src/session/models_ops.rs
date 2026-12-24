@@ -275,6 +275,7 @@ impl Session {
             AuxEvent::TestApp(number, news) => self.on_build_news(number, news).await,
             AuxEvent::LiveScreen(number, opened) => self.on_live_screen(number, opened).await,
             AuxEvent::CodeIsNewer(number) => self.on_newer_code(number).await,
+            AuxEvent::CanDraw(number) => self.on_can_draw(number).await,
             AuxEvent::Site(number, news) => self.on_site_news(number, news).await,
             AuxEvent::SiteIdle(number) => self.on_site_idle(number).await,
             AuxEvent::OwnTasksGoOn => self.on_own_tasks_tick().await,

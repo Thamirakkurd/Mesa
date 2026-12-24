@@ -9,7 +9,7 @@ use mesa_proto::{
 };
 
 use super::{AuxEvent, Session};
-use crate::draft::Drawing;
+use crate::draft::{can_draw, Drawing};
 use crate::site::Site;
 
 /// What a model has to know about Draft UI. With as little as possible it needs the fewest
@@ -124,6 +124,7 @@ impl Session {
             return;
         };
         let (root, id) = (draft.root.clone(), draft.project_id.clone());
+        let drawn = root.clone();
         let site = tokio::task::spawn_blocking(move || Site::find(&root));
         let site = site.await.unwrap_or(None);
         let name = match self.get_project(&id).await {
@@ -149,6 +150,24 @@ impl Session {
             draft.site = site;
         }
         self.show_draft(way).await;
+        // Offered only where it shows something. That takes a moment.
+        if way != DraftWay::Drawing && has_app {
+            let (tell, number) = (self.aux_tx.clone(), self.draft_number);
+            tokio::spawn(async move {
+                if can_draw(drawn, phone).await {
+                    let _ = tell.send(AuxEvent::CanDraw(number));
+                }
+            });
+        }
+    }
+
+    pub(super) async fn on_can_draw(&mut self, number: u32) {
+        let is_same = number == self.draft_number;
+        if let Some(draft) = self.draft.as_mut().filter(|_| is_same) {
+            draft.live.can_draw = true;
+            let live = draft.live.clone();
+            self.emit(DaemonBody::Live(live)).await;
+        }
     }
 
     pub(super) async fn choose_draft(&mut self, way: DraftWay) {
@@ -219,7 +238,9 @@ impl Session {
 
     /// The thread has drawn something. One that was closed since then does not count.
     pub(super) async fn on_draft_drawn(&mut self, number: u32, view: DraftView) {
-        if self.drawing().is_some() && number == self.draft_number {
+        let draft = self.draft.as_mut().filter(|draft| draft.drawing.is_some());
+        if let Some(draft) = draft.filter(|_| number == self.draft_number) {
+            draft.live.can_draw |= matches!(view, DraftView::Page(_));
             self.emit(DaemonBody::Draft(view)).await;
         }
     }

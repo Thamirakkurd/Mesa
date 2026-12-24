@@ -126,7 +126,7 @@ pub fn WayMenu(app: Signal<AppModel>, open: Signal<bool>) -> Element {
             "Its own server, all pages",
         ),
         (
-            live.has_app || !live.has_site,
+            live.can_draw || live.way == DraftWay::Drawing,
             DraftWay::Drawing,
             IconName::Edit,
             "Drawing",
@@ -151,7 +151,7 @@ pub fn WayMenu(app: Signal<AppModel>, open: Signal<bool>) -> Element {
                     aria_checked: (way == now).to_string(),
                     onclick: move |_| ask.call(ClientBody::Live(LiveOp::Way(way))),
                     Icon { name: icon, size: 22 }
-                    span {
+                    span { class: "draft-words",
                         "{name}"
                         small { "{what}" }
                     }
@@ -167,7 +167,7 @@ pub fn WayMenu(app: Signal<AppModel>, open: Signal<bool>) -> Element {
                     r#type: "button",
                     onclick: move |_| ask.call(ClientBody::Live(LiveOp::Start)),
                     Icon { name: IconName::Retry, size: 22 }
-                    span { "Start again" }
+                    span { class: "draft-words", "Start again" }
                 }
                 if builds {
                     button {
@@ -175,7 +175,7 @@ pub fn WayMenu(app: Signal<AppModel>, open: Signal<bool>) -> Element {
                         r#type: "button",
                         onclick: move |_| ask.call(ClientBody::TestApp(TestAppOp::Stop)),
                         Icon { name: IconName::Stop, size: 22 }
-                        span { "Stop building" }
+                        span { class: "draft-words", "Stop building" }
                     }
                 }
                 if runs {
@@ -184,7 +184,7 @@ pub fn WayMenu(app: Signal<AppModel>, open: Signal<bool>) -> Element {
                         r#type: "button",
                         onclick: move |_| ask.call(ClientBody::Live(LiveOp::Stop)),
                         Icon { name: IconName::Stop, size: 22 }
-                        span { "{stop}" }
+                        span { class: "draft-words", "{stop}" }
                     }
                 }
             }

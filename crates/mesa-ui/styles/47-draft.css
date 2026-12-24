@@ -200,11 +200,9 @@
   mask: radial-gradient(circle 4px, transparent 98%, #000);
 }
 
-/* Below it is no page that could shine through, but another app. */
 .draft-menu {
   width: min(280px, calc(100vw - 28px));
   padding: 8px;
-  background: var(--s1);
 }
 
 .draft-row {
@@ -223,7 +221,7 @@
   color: var(--on-pc);
 }
 
-.draft-row > span {
+.draft-row > .draft-words {
   flex: 1;
 }
 
