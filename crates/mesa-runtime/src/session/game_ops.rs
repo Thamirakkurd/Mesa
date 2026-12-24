@@ -24,6 +24,9 @@ use crate::conv_writer::ConvCmd;
 /// The user was told once what games against people may do.
 const TOLD_KEY: &str = "game_mode_told";
 const ONLINE: &str = "Games against people can ban you for this";
+/// Only a CLI is there, and its answers take many seconds.
+const SLOW: &str = "Mesa plays with your CLI, which needs many seconds for each move. For a \
+                    game with a clock it is too slow: add an API key for that.";
 
 #[derive(Default)]
 pub struct GameMode {
