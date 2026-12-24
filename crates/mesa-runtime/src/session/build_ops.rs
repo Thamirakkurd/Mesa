@@ -22,7 +22,7 @@ pub(super) const THERE: &str = "test_app_there";
 /// The test app that was looked at last.
 #[derive(Default)]
 pub(super) struct TestAppState {
-    app: TestApp,
+    pub app: TestApp,
     pub project_id: String,
     folder: String,
     plan: Plan,

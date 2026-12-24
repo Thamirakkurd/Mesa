@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use mesa_proto::{
     BuildProblem, BuildStep, DaemonBody, DraftView, DraftWay, LiveOp, LivePage, LiveStage,
+    TestStage,
 };
 
 use super::build_ops::go_on;
@@ -452,6 +453,8 @@ impl Session {
                 let stage = problem("The app could not be started", &text);
                 self.set_live_stage(stage).await;
             }
+            // Android closes an app to install its new version. That one starts in a moment.
+            "ended" if is_app && self.test_app.app.stage == TestStage::Installing => {}
             "ended" => {
                 let what = match is_app {
                     true => "The app has ended by itself",
