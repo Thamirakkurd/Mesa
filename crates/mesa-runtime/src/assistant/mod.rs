@@ -97,6 +97,10 @@ pub enum AssistantWorkerEvent {
         text: String,
         done: bool,
     },
+    /// After `Microphone::finish`: all of it has become text.
+    SpeechOver {
+        run_id: u64,
+    },
     SpeechStatus {
         run_id: u64,
         text: String,
@@ -211,6 +215,7 @@ impl AssistantWorkerEvent {
             | Self::NpuFailed { run_id, .. }
             | Self::Lesson { run_id, .. }
             | Self::SpeechText { run_id, .. }
+            | Self::SpeechOver { run_id }
             | Self::SpeechStatus { run_id, .. }
             | Self::Initialized { run_id }
             | Self::InitFailed { run_id, .. }

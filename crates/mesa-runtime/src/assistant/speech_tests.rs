@@ -352,6 +352,51 @@ async fn only_a_voice_becomes_text() {
     server.await.expect("the engine's side");
 }
 
+/// The button ends a sentence in the middle, and its words still come.
+#[tokio::test]
+async fn the_last_words_come_before_the_end() {
+    let (mut engine, mut peer, _err) = pair_engine();
+    let frames = FrameQueue::new();
+    frames.mark_ready();
+    for _ in 0..10 {
+        frames.push(loud());
+    }
+    frames.finish();
+    let (output, mut events) = mpsc::channel(16);
+    let cancel = CancellationToken::new();
+    let tx = Reporter {
+        run_id: 1,
+        output,
+        cancel: cancel.clone(),
+        ears: speaker::Ears::default(),
+    };
+    let server = tokio::spawn(async move {
+        while peer.read_u32_le().await.expect("a length") != 0 {
+            peer.read_exact(&mut [0; 640]).await.expect("a frame");
+        }
+        write_frame(&mut peer, b'V', "1 200 190").await;
+        write_frame(&mut peer, b'F', "save the game and").await;
+        peer
+    });
+    let mut said = String::new();
+    let listen = live(&mut engine, &frames, &tx, &cancel);
+    let collect = async {
+        while let Some(Event::Scoped { event, .. }) = events.recv().await {
+            match *event {
+                Event::SpeechText { text, done, .. } if done => said = text,
+                Event::SpeechOver { .. } => break,
+                _ => {}
+            }
+        }
+    };
+    tokio::select! {
+        ended = listen => panic!("it stopped: {:?}", ended.err()),
+        () = collect => {}
+    }
+    assert_eq!(said, "save the game and");
+    server.await.expect("the engine's side");
+}
+
 /// One row of the engine about who is speaking. Everybody has a direction.
 fn row(ms: usize, person: usize) -> String {
     let numbers = (0..192).map(|i| if i % 5 == person { " 1.0" } else { " 0.05" });

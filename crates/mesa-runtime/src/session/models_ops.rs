@@ -260,6 +260,7 @@ impl Session {
             AuxEvent::VoiceTranscribed(result) => {
                 self.on_voice_transcribed(result).await;
             }
+            AuxEvent::VoiceLate(stop) => self.on_voice_late(stop).await,
             AuxEvent::DictationQuiet { id, news } => self.on_dictation_quiet(id, news).await,
             AuxEvent::LocalSpeedTest(event) => self.on_local_speed_test(event).await,
             AuxEvent::LocalLlmUpdated { progress, message } => {

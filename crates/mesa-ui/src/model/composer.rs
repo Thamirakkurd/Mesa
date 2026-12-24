@@ -53,8 +53,7 @@ impl AppModel {
     /// via the shared pure `append_transcript`.
     pub fn apply_voice_transcript(&mut self, partial: bool, text: String, error: String) {
         if !error.is_empty() {
-            self.voice_listening = false;
-            self.voice_partial.clear();
+            self.end_listening();
             self.notice = Some(Notice {
                 scope: "voice".to_owned(),
                 ok: false,
@@ -66,11 +65,16 @@ impl AppModel {
             self.voice_partial = text;
             return;
         }
-        self.voice_listening = false;
-        self.voice_partial.clear();
+        self.end_listening();
         if !text.trim().is_empty() {
             self.draft = mesa_proto::append_transcript(&self.draft, &text);
         }
+    }
+
+    fn end_listening(&mut self) {
+        self.voice_listening = false;
+        self.voice_closing = false;
+        self.voice_partial.clear();
     }
 
     /// Adopt and persist a voice engine selection (`phone` | `speech` | `whisper`).

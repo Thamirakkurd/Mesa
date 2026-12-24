@@ -19,7 +19,7 @@ use mesa_proto::{
 };
 use tokio::sync::oneshot;
 
-use super::dictation::Purpose;
+use super::dictation::{Purpose, LAST_WORDS};
 use super::tools_ops::{guest_output, guest_output_full};
 use super::{AuxEvent, Session};
 use crate::assistant::packs;
@@ -776,6 +776,8 @@ impl Session {
             return;
         }
         self.voice.listening = true;
+        self.voice.heard.clear();
+        self.voice.closing = false;
         let lang = lang.unwrap_or_default().trim().to_owned();
         let _ = self.shared.transport.host_request("start_voice", &lang);
     }
@@ -784,7 +786,7 @@ impl Session {
     /// starts only when the shim reports `recorded` (its record thread
     /// patches the WAV header off the main thread, so reading the file
     /// here could race a half-written recording). Shim mode stops the
-    /// recognizer (its trailing final still arrives and is relayed).
+    /// recognizer. Its final words may never come, and then the last partial counts.
     async fn stop_voice(&mut self) {
         if self.voice.dictation.is_some() {
             self.stop_dictation().await;
@@ -797,7 +799,25 @@ impl Session {
         }
         if self.voice.listening {
             self.voice.listening = false;
+            self.voice.closing = true;
+            self.voice.stops += 1;
             let _ = self.shared.transport.host_request("stop_voice", "");
+            let (tx, stop) = (self.aux_tx.clone(), self.voice.stops);
+            tokio::spawn(async move {
+                tokio::time::sleep(LAST_WORDS).await;
+                let _ = tx.send(AuxEvent::VoiceLate(stop));
+            });
+        } else if !self.voice.closing {
+            // The page believes that somebody listens.
+            self.emit_voice(false, "", "").await;
+        }
+    }
+
+    /// The recognizer had its time to say the last words.
+    pub(super) async fn on_voice_late(&mut self, stop: u64) {
+        if stop == self.voice.stops && std::mem::take(&mut self.voice.closing) {
+            let heard = std::mem::take(&mut self.voice.heard);
+            self.emit_voice(false, &heard, "").await;
         }
     }
 
@@ -828,20 +848,39 @@ impl Session {
             return;
         }
         // `cancelled` is the shim's "recognition torn down" signal (mic
-        // release, destroy): drop the listening/recording state silently
-        // instead of surfacing it as an error toast.
+        // release, destroy). It is no error, and what was understood is kept.
         if kind == "cancelled" {
             self.voice.listening = false;
+            self.voice.closing = false;
             self.voice.recording = None;
+            let heard = std::mem::take(&mut self.voice.heard);
+            self.emit_voice(false, &heard, "").await;
             return;
         }
         let Some((partial, text, error)) = voice_event(&kind, &text) else {
             return;
         };
-        if partial && !self.voice.listening {
-            return;
+        if partial {
+            if !self.voice.listening && !self.voice.closing {
+                return;
+            }
+            if !text.trim().is_empty() {
+                self.voice.heard.clone_from(&text);
+            }
         }
+        let (mut text, mut error) = (text, error);
         if !partial {
+            // After its time was over, nobody waits for these words any more.
+            let waits = self.voice.listening || self.voice.closing;
+            if !waits && self.voice.recording.is_none() {
+                return;
+            }
+            self.voice.closing = false;
+            let heard = std::mem::take(&mut self.voice.heard);
+            // What was already on the screen is not lost because of what came after it.
+            if text.trim().is_empty() && !heard.is_empty() {
+                (text, error) = (heard, String::new());
+            }
             // A shim error mid-recording abandons the Whisper capture:
             // reset drops the staging slot so StopVoice cannot transcribe it.
             if self.voice.reset() {

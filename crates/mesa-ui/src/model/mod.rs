@@ -422,6 +422,8 @@ pub struct AppModel {
     pub fast_ubuntu: FastUbuntu,
     /// Whether voice capture is currently running (mic pulses).
     pub voice_listening: bool,
+    /// The user has stopped it, and the last words are on their way.
+    pub voice_closing: bool,
     /// Latest interim transcript shown as the composer ghost line.
     pub voice_partial: String,
     /// Drawer full-text search hits for the latest query (newest first).

@@ -62,7 +62,15 @@ pub enum FeedOutcome {
 struct QueueState {
     frames: VecDeque<Frame>,
     ready: bool,
+    /// The user has stopped speaking, and `frames` are the last.
+    over: bool,
     closed: bool,
+}
+
+enum Next {
+    Frame(Frame),
+    Over,
+    Closed,
 }
 
 struct FrameQueue {
@@ -76,6 +84,7 @@ impl FrameQueue {
             state: Mutex::new(QueueState {
                 frames: VecDeque::new(),
                 ready: false,
+                over: false,
                 closed: false,
             }),
             notify: Notify::new(),
@@ -112,6 +121,13 @@ impl FrameQueue {
         state.ready = false;
     }
 
+    fn finish(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.over = true;
+        drop(state);
+        self.notify.notify_one();
+    }
+
     fn close(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
@@ -119,7 +135,7 @@ impl FrameQueue {
         self.notify.notify_waiters();
     }
 
-    async fn recv(&self) -> Option<Frame> {
+    async fn recv(&self) -> Next {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
@@ -127,10 +143,13 @@ impl FrameQueue {
             {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(frame) = state.frames.pop_front() {
-                    return Some(frame);
+                    return Next::Frame(frame);
+                }
+                if std::mem::take(&mut state.over) {
+                    return Next::Over;
                 }
                 if state.closed {
-                    return None;
+                    return Next::Closed;
                 }
             }
             notified.await;
@@ -438,6 +457,11 @@ impl Microphone {
         self.queue.push(Frame { pcm, protected })
     }
 
+    /// Nothing more follows. `SpeechOver` comes when all of it has become text.
+    pub fn finish(&self) {
+        self.queue.finish();
+    }
+
     pub fn open(
         data: PathBuf,
         transport: Arc<dyn Transport>,
@@ -698,6 +722,11 @@ impl Reporter {
         self.send(Event::SpeechText { run_id, text, done }).await;
     }
 
+    async fn over(&self) {
+        let run_id = self.run_id;
+        self.send(Event::SpeechOver { run_id }).await;
+    }
+
     async fn status(&self, text: &str) {
         self.send(Event::SpeechStatus {
             run_id: self.run_id,
@@ -790,6 +819,7 @@ async fn live(
     let mut spoken = 0;
     let mut partial = String::new();
     let mut gate = Gate::new(tx.ears.clone());
+    let mut is_last = false;
     loop {
         let over = |voice: &Endpoint, closing: &VecDeque<Closing>| FlushState {
             utterance_open: voice.sent > 0,
@@ -807,13 +837,22 @@ async fn live(
                     return Err("Speech engine timed out".into());
                 }
                 message = read(&mut engine.output, &mut engine.reader) => break message?,
-                pcm = frames.recv() => {
-                    let Some(frame) = pcm else {
-                        return Ok(over(&voice, &closing));
+                next = frames.recv() => {
+                    let ended = match next {
+                        Next::Closed => return Ok(over(&voice, &closing)),
+                        Next::Over => {
+                            is_last = true;
+                            voice.finish(&mut engine.input).await?
+                        }
+                        Next::Frame(frame) => {
+                            voice.only = tx.ears.is_one();
+                            let push = voice.push(&mut engine.input, frame, &partial);
+                            timeout(LIMIT, push).await.map_err(|_| "Speech input stalled")??
+                        }
                     };
-                    voice.only = tx.ears.is_one();
-                    let push = voice.push(&mut engine.input, frame, &partial);
-                    let ended = timeout(LIMIT, push).await.map_err(|_| "Speech input stalled")??;
+                    if is_last && !ended && closing.is_empty() {
+                        tx.over().await;
+                    }
                     if ended {
                         closing.push_back(Closing {
                             by: tokio::time::Instant::now() + LIMIT,
@@ -863,6 +902,9 @@ async fn live(
                     text
                 };
                 tx.words(text, true).await;
+                if is_last && closing.is_empty() {
+                    tx.over().await;
+                }
             }
             b'S' => {
                 let sample = Sample::parse(&text).ok_or("Invalid speech result")?;
@@ -1044,12 +1086,20 @@ impl Endpoint {
             return Ok(true);
         }
         if self.silence >= trailing_ms(partial) * BYTES_PER_MS {
-            write_pcm(writer, &[]).await?;
-            self.begin_again();
-            self.lead.clear();
-            return Ok(true);
+            return self.finish(writer).await;
         }
         Ok(false)
+    }
+
+    /// The engine writes down what it has heard. False: nobody was speaking.
+    async fn finish(&mut self, writer: &mut (impl AsyncWrite + Unpin)) -> Result<bool, String> {
+        if self.sent == 0 {
+            return Ok(false);
+        }
+        write_pcm(writer, &[]).await?;
+        self.begin_again();
+        self.lead.clear();
+        Ok(true)
     }
 
     /// Nothing of this utterance counts. The newest frames stay, in case somebody else

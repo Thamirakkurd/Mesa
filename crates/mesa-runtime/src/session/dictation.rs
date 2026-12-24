@@ -17,10 +17,9 @@ const NOTHING_SAID: Duration = Duration::from_secs(10);
 /// A pause for breath between two sentences is shorter.
 const FINISHED: Duration = Duration::from_secs(3);
 /// After the user has stopped it, the last words come within this time.
-const LAST_WORDS: Duration = Duration::from_millis(2500);
-/// 20 ms without a sound, and how many of them end every sentence.
-const SILENT_FRAME: usize = 640;
-const SILENT_FRAMES: usize = 75;
+pub(super) const LAST_WORDS: Duration = Duration::from_millis(2500);
+/// The same while the engine still starts. It has not heard anything yet.
+const FIRST_WORDS: Duration = Duration::from_secs(10);
 /// Far from the numbers of the assistant's runs.
 const FIRST_ID: u64 = 1 << 62;
 
@@ -39,12 +38,23 @@ pub(super) struct Dictation {
     cancel: CancellationToken,
     /// Once Android has really opened the microphone.
     mic: Option<Microphone>,
+    /// The engine is there, and not only the microphone.
+    hears: bool,
     /// The sentences that are finished.
     said: String,
+    /// The beginning of the next one.
+    saying: String,
     /// The user has stopped it, and the last words are on their way.
     closing: bool,
     /// Counts what happens. A timer that was set before is void.
     news: u64,
+}
+
+impl Dictation {
+    /// All that was said, also a sentence without its end.
+    fn words(&self) -> String {
+        joined(&self.said, &self.saying)
+    }
 }
 
 /// Two pieces of what was said, with a space between them.
@@ -85,7 +95,9 @@ impl Session {
             purpose,
             cancel: CancellationToken::new(),
             mic: None,
+            hears: false,
             said: String::new(),
+            saying: String::new(),
             closing: false,
             news: 0,
         });
@@ -153,6 +165,7 @@ impl Session {
     pub(super) async fn on_dictation_event(&mut self, event: Event) {
         match event {
             Event::SpeechText { text, done, .. } => self.on_dictated(&text, done).await,
+            Event::SpeechOver { .. } => self.finish_dictation().await,
             Event::Lesson { text, sample, .. } => self.hear_lesson(&text, sample).await,
             Event::VoiceFailed { reason, .. } => {
                 let purpose = self.voice.dictation.as_ref().map(|d| d.purpose);
@@ -173,21 +186,31 @@ impl Session {
             return;
         }
         let text = if is_filler(text) { "" } else { text };
-        if !done {
-            let so_far = joined(&dictation.said, text);
-            self.wait_for_dictation(NOTHING_SAID);
-            if self.voice.listening {
-                self.emit_voice(true, &so_far, "").await;
-            }
-            return;
+        if done {
+            dictation.said = joined(&dictation.said, text);
+            dictation.saying.clear();
+        } else {
+            text.clone_into(&mut dictation.saying);
         }
-        dictation.said = joined(&dictation.said, text);
+        let so_far = dictation.words();
+        let wait = match (dictation.closing, done) {
+            (true, _) => LAST_WORDS,
+            (false, true) if so_far.is_empty() => return,
+            (false, true) => FINISHED,
+            (false, false) => NOTHING_SAID,
+        };
+        self.wait_for_dictation(wait);
+        self.emit_voice(true, &so_far, "").await;
+    }
+
+    /// The engine has started. What was said until now is still on its way through it.
+    pub(super) fn dictation_hears(&mut self) {
+        let Some(dictation) = self.voice.dictation.as_mut() else {
+            return;
+        };
+        dictation.hears = true;
         if dictation.closing {
-            self.finish_dictation().await;
-        } else if !dictation.said.is_empty() {
-            let so_far = dictation.said.clone();
-            self.wait_for_dictation(FINISHED);
-            self.emit_voice(true, &so_far, "").await;
+            self.wait_for_dictation(LAST_WORDS);
         }
     }
 
@@ -202,12 +225,18 @@ impl Session {
             self.emit_voice(false, "", "").await;
             return;
         };
-        for _ in 0..SILENT_FRAMES {
-            let _ = mic.feed(vec![0; SILENT_FRAME], false);
+        if dictation.closing {
+            return;
         }
+        mic.finish();
         dictation.closing = true;
+        let wait = if dictation.hears {
+            LAST_WORDS
+        } else {
+            FIRST_WORDS
+        };
         self.ask_host("assistant_audio", "stop");
-        self.wait_for_dictation(LAST_WORDS);
+        self.wait_for_dictation(wait);
     }
 
     /// Unless something happens before, it is over after `time`.
@@ -243,7 +272,7 @@ impl Session {
         let Some(dictation) = self.voice.dictation.as_ref() else {
             return;
         };
-        let (said, stopped) = (dictation.said.clone(), dictation.closing);
+        let (said, stopped) = (dictation.words(), dictation.closing);
         self.close_dictation();
         self.voice.listening = false;
         let nothing = said.is_empty() && !stopped;
@@ -384,6 +413,61 @@ mod tests {
         assert!(rig.session.voice.dictation.is_none() && !rig.session.voice.listening);
         let asked = rig.transport.host_requests();
         assert_eq!(asked.last().map(|(_, with)| with.as_str()), Some("stop"));
+    }
+
+    #[tokio::test]
+    async fn stopping_in_the_middle_of_a_sentence_keeps_all_of_it() {
+        let mut rig = Rig::new();
+        rig.tap().await;
+        rig.session.on_dictated("Open the door.", true).await;
+        rig.session.on_dictated("Then save", false).await;
+        rig.session.voice.listening = false;
+        rig.session.voice.dictation.as_mut().expect("open").closing = true;
+        // The end of the last sentence came, and the engine has nothing more.
+        rig.session.on_dictated("Then save it.", true).await;
+        assert!(rig.session.voice.dictation.is_some());
+        rig.session.finish_dictation().await;
+        let last = told(false, "Open the door. Then save it.", "");
+        assert_eq!(rig.heard().last(), Some(&last));
+
+        // It never came.
+        rig.tap().await;
+        rig.session.on_dictated("Save the game and", false).await;
+        rig.session.voice.dictation.as_mut().expect("open").closing = true;
+        rig.quiet().await;
+        assert_eq!(
+            rig.heard().last(),
+            Some(&told(false, "Save the game and", ""))
+        );
+    }
+
+    #[tokio::test]
+    async fn androids_recognizer_loses_no_words_either() {
+        let mut rig = Rig::new();
+        let say = |kind: &str, text: &str| (kind.to_owned(), text.to_owned());
+        for (kind, text) in [say("error", "No speech recognized"), say("cancelled", "")] {
+            rig.session.voice.listening = true;
+            rig.session
+                .on_speech_event("partial".to_owned(), "save it".to_owned())
+                .await;
+            rig.session.on_speech_event(kind, text).await;
+            assert_eq!(rig.heard().last(), Some(&told(false, "save it", "")));
+        }
+        // It says nothing at all after the button.
+        rig.session.voice.listening = true;
+        rig.session
+            .on_speech_event("partial".to_owned(), "and close".to_owned())
+            .await;
+        rig.session
+            .on_voice_command(mesa_proto::ClientBody::StopVoice)
+            .await;
+        rig.session.on_voice_late(rig.session.voice.stops).await;
+        assert_eq!(rig.heard().last(), Some(&told(false, "and close", "")));
+        // Words that come later were not asked for.
+        rig.session
+            .on_speech_event("final".to_owned(), "and close it".to_owned())
+            .await;
+        assert!(rig.heard().is_empty());
     }
 
     #[tokio::test]

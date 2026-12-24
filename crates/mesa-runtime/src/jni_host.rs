@@ -108,6 +108,25 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeSetAppId(
     }
 }
 
+/// The version of the app that is installed. Comes before `nativeStart`.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeSetVersion(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    code: jint,
+    name: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| text(&mut env, &name)));
+    match result {
+        Ok(Ok(name)) => crate::config::set_app_version(code.max(0) as u32, name),
+        Ok(Err(err)) => {
+            clear_exc(&mut env);
+            log::error!("nativeSetVersion failed: {err}");
+        }
+        Err(_) => log::error!("nativeSetVersion panicked"),
+    }
+}
+
 /// Report the result of an Android host action; no secret data is accepted.
 fn report_host_notice(
     env: &mut JNIEnv<'_>,

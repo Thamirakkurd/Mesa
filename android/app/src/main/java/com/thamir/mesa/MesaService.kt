@@ -69,6 +69,7 @@ class MesaService : Service() {
         // the JNI layer buffers it until daemon creation. The call after
         // nativeStart re-applies it once the daemon is live.
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
+        MesaNative.nativeSetVersion(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
         // A previous instance's teardown runs off-main (see onDestroy); give
         // it a bounded moment so the new daemon never races the old one.
         stopThread?.let {

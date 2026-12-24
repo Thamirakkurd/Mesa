@@ -10,7 +10,7 @@ use reqwest::Client;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{AuxEvent, Session};
-use crate::config::{app_version_code, APP_VERSION_NAME, DAEMON_SHA};
+use crate::config::{app_version_code, app_version_name, DAEMON_SHA};
 use crate::update::{
     apk_name_for, build_update_client, download_apk, fetch_release, fetch_sums, is_newer_for,
     parse_sha256sums, verify, ReleaseInfo, ReleaseLookup, REPO_API,
@@ -381,7 +381,7 @@ fn send_status(
 pub(super) fn seed_status() -> UpdateStatus {
     UpdateStatus {
         current_version_code: app_version_code(),
-        current_version_name: APP_VERSION_NAME.to_owned(),
+        current_version_name: app_version_name(),
         current_sha: DAEMON_SHA.to_owned(),
         ..UpdateStatus::default()
     }

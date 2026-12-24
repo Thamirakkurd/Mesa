@@ -110,7 +110,11 @@ pub fn Composer(
     };
     let attachments = app.read().attachments.clone();
     let listening = app.read().voice_listening;
-    let voice_partial = app.read().voice_partial.clone();
+    let spoken = match (app.read().voice_partial.as_str(), app.read().voice_closing) {
+        ("", false) => "Listening…".to_owned(),
+        ("", true) => "Writing…".to_owned(),
+        (words, _) => words.to_owned(),
+    };
     // A table hears one question at a time. Everything else can be talked to while it works.
     let talks = generating && app.read().running_table_run_id().is_none();
     let idle = blank && attachments.is_empty() && !generating && !listening;
@@ -133,11 +137,7 @@ pub fn Composer(
             if listening {
                 div { class: "voice-ghost",
                     span { class: "voice-ghost-dot" }
-                    if voice_partial.is_empty() {
-                        "Listening…"
-                    } else {
-                        "{voice_partial}"
-                    }
+                    "{spoken}"
                 }
             }
             textarea {
@@ -166,10 +166,12 @@ pub fn Composer(
                 if !draft {
                     ModelChips { app, overlay, mode, locked: talks }
                 }
-                if talks {
-                    TalkActions { app, listening }
+                if listening {
+                    StopVoice { app }
+                } else if talks {
+                    TalkActions { app }
                 } else {
-                    ComposerActions { app, overlay, mode, generating, blank, listening }
+                    ComposerActions { app, overlay, mode, generating, blank }
                 }
             }
         }
@@ -235,10 +237,25 @@ fn ModelChips(
     }
 }
 
+/// While Mesa listens there is one button: it ends that, and the words go into the text box.
+#[component]
+fn StopVoice(app: Signal<AppModel>) -> Element {
+    rsx! {
+        button {
+            class: "round-btn listening",
+            r#type: "button",
+            title: "Stop and write it down",
+            disabled: app.read().voice_closing,
+            onclick: move |_| toggle_voice(app),
+            Icon { name: IconName::Stop, size: 24 }
+        }
+    }
+}
+
 /// While a model works, one can go on talking to it: Send is where it always is, and Stop
 /// stands beside it. Holding Send keeps the words for afterwards.
 #[component]
-fn TalkActions(app: Signal<AppModel>, listening: bool) -> Element {
+fn TalkActions(app: Signal<AppModel>) -> Element {
     let blank = {
         let state = app.read();
         state.draft.trim().is_empty() && state.attachments.is_empty()
@@ -252,14 +269,11 @@ fn TalkActions(app: Signal<AppModel>, listening: bool) -> Element {
             Icon { name: IconName::Stop, size: 24 }
         }
         button {
-            class: if listening { "round-btn listening" } else { "round-btn ghost" },
+            class: "round-btn ghost",
             r#type: "button",
-            title: if listening { "Stop voice input" } else { "Add by voice" },
+            title: "Add by voice",
             onclick: move |_| toggle_voice(app),
-            Icon {
-                name: if listening { IconName::VoiceWave } else { IconName::Mic },
-                size: 24,
-            }
+            Icon { name: IconName::Mic, size: 24 }
         }
         Press {
             class: if blank { "round-btn blank".to_owned() } else { "round-btn".to_owned() },
@@ -279,7 +293,6 @@ fn ComposerActions(
     mode: ComposerMode,
     generating: bool,
     blank: bool,
-    listening: bool,
 ) -> Element {
     // Attachment-only turns send the chips alone ("look at this"): blank
     // text with staged attachments is a Send, not a voice-input trigger.
@@ -287,12 +300,6 @@ fn ComposerActions(
     let sendable = !blank || has_attachments;
     let (class, title, icon) = if generating {
         ("round-btn stop", "Stop", IconName::Stop)
-    } else if listening {
-        (
-            "round-btn listening",
-            "Stop voice input",
-            IconName::VoiceWave,
-        )
     } else if !sendable {
         ("round-btn ghost", "Voice input", IconName::Mic)
     } else {
@@ -300,22 +307,15 @@ fn ComposerActions(
     };
     // What was said is added to the text, so there may be more to say. While an answer runs,
     // the round button stops it, and the microphone keeps a place of its own.
-    let own_mic = generating || (sendable && !listening);
+    let own_mic = generating || sendable;
     rsx! {
         if own_mic {
             button {
-                class: if listening { "round-btn listening" } else { "round-btn ghost" },
+                class: "round-btn ghost",
                 r#type: "button",
-                title: match (listening, sendable) {
-                    (true, _) => "Stop voice input",
-                    (false, true) => "Add by voice",
-                    (false, false) => "Voice input",
-                },
+                title: if sendable { "Add by voice" } else { "Voice input" },
                 onclick: move |_| toggle_voice(app),
-                Icon {
-                    name: if listening { IconName::VoiceWave } else { IconName::Mic },
-                    size: 24,
-                }
+                Icon { name: IconName::Mic, size: 24 }
             }
         }
         button {
@@ -325,9 +325,7 @@ fn ComposerActions(
             onclick: move |_| {
                 if app.read().is_generating() {
                     cancel_generation(app);
-                } else if app.read().voice_listening
-                    || (app.read().draft.trim().is_empty() && app.read().attachments.is_empty())
-                {
+                } else if app.read().draft.trim().is_empty() && app.read().attachments.is_empty() {
                     toggle_voice(app);
                 } else {
                     submit_message(app, overlay, mode);
@@ -566,22 +564,17 @@ fn AttachmentMenu(mut app: Signal<AppModel>, mut open: Signal<bool>) -> Element 
     }
 }
 
-/// Toggle voice-to-prompt: start sends `StartVoice` (device-default
-/// language), stop sends `StopVoice`. Interim/final transcripts arrive as
-/// `VoiceTranscript` frames; a final appends to the draft in the model.
+/// Listen, or stop and write down what was said. The words stay on the screen until the engine
+/// sends the last ones, and the model puts those into the text box.
 fn toggle_voice(mut app: Signal<AppModel>) {
-    let listening = app.read().voice_listening;
-    if listening {
-        let mut state = app.write();
-        state.voice_listening = false;
-        state.voice_partial.clear();
-        drop(state);
-        bridge::send_body(ClientBody::StopVoice);
+    let mut state = app.write();
+    if state.voice_listening {
+        if !std::mem::replace(&mut state.voice_closing, true) {
+            bridge::send_body(ClientBody::StopVoice);
+        }
     } else {
-        let mut state = app.write();
         state.voice_listening = true;
         state.voice_partial.clear();
-        drop(state);
         bridge::send_body(ClientBody::StartVoice { lang: None });
     }
 }

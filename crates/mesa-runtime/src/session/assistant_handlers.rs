@@ -319,6 +319,9 @@ impl super::Session {
                     crate::assistant::packs::npu_result(self.shared.data_dir(), true);
                 }
                 self.assistant.speech_note = text;
+                if dictated {
+                    self.dictation_hears();
+                }
                 self.emit_speech_pack().await;
                 self.ready_for_lesson().await;
             }
