@@ -1,0 +1,384 @@
+--------- beginning of main
+12-24 19:46:30.294 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.294 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.294 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.294 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.295 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.295 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.295 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.295 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.295 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.295 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.445 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.445 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.464 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.575 D/SatelliteController( 1271): isInCarrierRoamingNbIotNtn: satellite is disabled
+12-24 19:46:30.575 D/SatelliteController( 1271): getCarrierRoamingNtnConnectType: Checking connect type from PLMN config for subId: 1
+12-24 19:46:30.575 D/TelephonyConfigUpdateInstallReceiver( 1271): getConfigParser: domain=satellite
+12-24 19:46:30.575 V/SatelliteController( 1271): satelliteConfigParser is not ready
+12-24 19:46:30.575 D/SatelliteController( 1271): isSatelliteAttachSupportedViaConfigupdater: return null (satelliteConfig is null)
+12-24 19:46:30.575 D/SatelliteController( 1271): getSatellitePerPlmnConfiguration: invalid subId or not supported via carrier.
+12-24 19:46:30.575 D/SatelliteController( 1271): getCarrierRoamingNtnConnectType: config: null
+12-24 19:46:30.575 D/TelephonyConfigUpdateInstallReceiver( 1271): getConfigParser: domain=satellite
+12-24 19:46:30.575 V/SatelliteController( 1271): satelliteConfigParser is not ready
+12-24 19:46:30.575 D/SatelliteController( 1271): getCarrierRoamingNtnConnectTypeViaConfigUpdater: return null (satelliteConfig is null)
+12-24 19:46:30.575 D/SatelliteController( 1271): getCarrierRoamingNtnConnectType: Falling back to global carrier config connect type: 0
+12-24 19:46:30.575 D/TelephonyConfigUpdateInstallReceiver( 1271): getConfigParser: domain=satellite
+12-24 19:46:30.575 V/SatelliteController( 1271): satelliteConfigParser is not ready
+12-24 19:46:30.575 D/SatelliteController( 1271): isSatelliteAttachSupportedViaConfigupdater: return null (satelliteConfig is null)
+12-24 19:46:30.575 D/SatelliteController( 1271): getCarrierRoamingNtnConnectType: Checking connect type from PLMN config for subId: 1
+12-24 19:46:30.575 D/TelephonyConfigUpdateInstallReceiver( 1271): getConfigParser: domain=satellite
+12-24 19:46:30.575 V/SatelliteController( 1271): satelliteConfigParser is not ready
+12-24 19:46:30.575 D/SatelliteController( 1271): isSatelliteAttachSupportedViaConfigupdater: return null (satelliteConfig is null)
+12-24 19:46:30.576 D/SatelliteController( 1271): getSatellitePerPlmnConfiguration: invalid subId or not supported via carrier.
+12-24 19:46:30.576 D/SatelliteController( 1271): getCarrierRoamingNtnConnectType: config: null
+12-24 19:46:30.576 D/TelephonyConfigUpdateInstallReceiver( 1271): getConfigParser: domain=satellite
+12-24 19:46:30.576 V/SatelliteController( 1271): satelliteConfigParser is not ready
+12-24 19:46:30.576 D/SatelliteController( 1271): getCarrierRoamingNtnConnectTypeViaConfigUpdater: return null (satelliteConfig is null)
+12-24 19:46:30.576 D/SatelliteController( 1271): getCarrierRoamingNtnConnectType: Falling back to global carrier config connect type: 0
+12-24 19:46:30.576 D/TelephonyConfigUpdateInstallReceiver( 1271): getConfigParser: domain=satellite
+12-24 19:46:30.576 V/SatelliteController( 1271): satelliteConfigParser is not ready
+12-24 19:46:30.576 D/SatelliteController( 1271): isSatelliteAttachSupportedViaConfigupdater: return null (satelliteConfig is null)
+12-24 19:46:30.594 I/adbd    ( 5002): adbd service requested 'shell,v2,raw:su 0 am startservice -n com.thamir.mesa/.MesaService --es lab_task 'select text''
+12-24 19:46:30.594 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.594 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.594 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.594 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.594 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.594 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.595 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.595 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.595 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.595 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.668 I/GnssLocationProvider(  664): WakeLock acquired by handleDownloadPsdsData()
+--------- beginning of system
+12-24 19:46:30.692 D/OomAdjuster(  664): Not killing cached processes
+12-24 19:46:30.695 W/android.hardware.audio@7.1-impl.ranchu(  469): producerThread: timeout waiting for tinyalsa, error: ''
+12-24 19:46:30.753 E/GnssPsdsDownloader(  664): No Long-Term PSDS servers were specified in the GnssConfiguration
+12-24 19:46:30.754 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.754 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.770 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.855 W/android.hardware.audio@7.1-impl.ranchu(  469): producerThread: timeout waiting for tinyalsa, error: ''
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:30.911 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.045 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.045 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.047 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.211 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.211 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.218 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.218 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.235 I/LAB     ( 5662): texts early=false 20 ms [ ok 0 Chrome notificatio]
+12-24 19:46:31.237 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.237 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.237 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.237 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.238 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.238 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.238 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.238 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.238 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.238 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.239 D/WindowManager(  664): setClientSurface Surface(name=VRI-Mesa Assistant#316)/@0x723d8f7 for 6fdec02 Mesa Assistant
+12-24 19:46:31.239 I/Surface ( 5327): Creating surface for consumer unnamed-5327-30 with slotExpansion=1 for 64 slots
+12-24 19:46:31.239 I/Surface ( 5327): Creating surface for consumer VRI[Mesa Assistant]#30(BLAST Consumer)30 with slotExpansion=1 for 64 slots
+12-24 19:46:31.356 W/libbinder.IPCThreadState(  664): Sending oneway calls to frozen process.
+12-24 19:46:31.375 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.376 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.376 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.376 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.376 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.376 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.376 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.376 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.376 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.382 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.382 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.431 W/AiAiEcho( 1869): LyftNotificationParser Ridesharing ETA not enabled
+12-24 19:46:31.431 I/AiAiEcho( 1869): SmartspaceNotificationPredictor no parser can handle this notification or notification is invalid
+12-24 19:46:31.588 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.588 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.588 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.588 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.588 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.589 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.589 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.589 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.589 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.721 I/SharedLibrariesImpl(  664): Start pruneUnusedStaticSharedLibraries for neededSpace: 9223372036854775807 maxCachePeriod: 604800000
+12-24 19:46:31.744 I/adbd    ( 5002): adbd service requested 'shell,v2,raw:su 0 cat /data/data/com.thamir.mesa/files/lab_marks.json'
+12-24 19:46:31.745 W/AccessibilityManagerService(  664):  wait for adding window timeout: 32
+12-24 19:46:31.822 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.822 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.822 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.822 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.823 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.823 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.823 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.823 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.823 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.823 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:31.940 D/WindowManager(  664): captureDisplay
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.043 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.063 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.063 I/HWUI    ( 5327): Davey! duration=783ms; Flags=0, FrameTimelineVsyncId=47909, IntendedVsync=349037209479, Vsync=349387209465, InputEventId=0, HandleInputStart=349393276703, AnimationStart=349393278116, PerformTraversalsStart=349393326516, DrawStart=349393637056, FrameDeadline=349637209455, FrameStartTime=349392288657, FrameInterval=16666666, WorkloadTarget=16666666, AnimationTime=349387209465, SyncQueued=349393886030, SyncStart=349399134149, IssueDrawCommandsStart=349399634903, SwapBuffers=349605655280, FrameCompleted=349825958270, DequeueBufferDuration=213005528, QueueBufferDuration=131134, GpuCompleted=349825958270, SwapBuffersCompleted=349824580914, DisplayPresentTime=0, CommandSubmissionCompleted=349605655280, 
+12-24 19:46:32.063 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.063 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.126 D/WifiClientModeImpl[30594:wlan0](  664): updateLinkLayerStatsRssiSpeedFrequencyCapabilities rssi=-50 TxLinkspeed=2 freq=2437 RxLinkSpeed=2
+12-24 19:46:32.126 D/WifiDataStall(  664): tx tput in kbps: 37000
+12-24 19:46:32.126 D/WifiDataStall(  664): rx tput in kbps: 37000
+12-24 19:46:32.126 V/WifiConfigManager(  664): Updating scan detail cache freq=2437 BSSID=02:15:b2:00:00:01 RSSI=-50 for "AndroidWifi"NONE
+12-24 19:46:32.126 D/WifiThroughputPredictor(  664):  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-24 19:46:32.126 D/WifiThroughputPredictor(  664):  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-24 19:46:32.126 D/WifiThroughputPredictor(  664):  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-24 19:46:32.126 D/WifiThroughputPredictor(  664):  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-24 19:46:32.127 D/WifiThroughputPredictor(  664):  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-24 19:46:32.127 D/WifiThroughputPredictor(  664):  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-24 19:46:32.127 D/WifiThroughputPredictor(  664):  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-24 19:46:32.127 D/WifiThroughputPredictor(  664):  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-24 19:46:32.140 I/HalDevMgr(  664): bestIfaceCreationProposal is null, requestIface=STA, existingIface=[name=wlan0 type=STA]
+12-24 19:46:32.140 D/WifiScoreCard(  664): BSSID update SIGNAL_POLL ID: 80380396 SSID: "AndroidWifi", BSSID: 02:15:b2:00:00:01, MAC: 02:15:b2:00:00:00, IP: /10.0.2.16, Security type: 0, Supplicant state: COMPLETED, Wi-Fi standard: legacy, RSSI: -50, Link speed: 2Mbps, Tx Link speed: 2Mbps, Max Supported Tx Link speed: 54Mbps, Calculated Tx : 0Mbps, Rx Link speed: 2Mbps, Max Supported Rx Link speed: 54Mbps, Calculated Rx : 0Mbps, Frequency: 2437MHz, Net ID: 0, Metered hint: false, score: 100, isUsable: true, CarrierMerged: false, SubscriptionId: -1, IsPrimary: 1, Trusted: true, Restricted: false, Ephemeral: false, OEM paid: false, OEM private: false, OSU AP: false, FQDN: <none>, Provider friendly name: <none>, Requesting package name: <none>"AndroidWifi"openMLO Information: , Is TID-To-Link negotiation supported by the AP: false, AP MLD Address: <none>, AP MLO Link Id: <none>, AP MLO Affiliated links: <none>, Vendor Data: <none>
+12-24 19:46:32.140 D/WifiScoreCard(  664): txRate: 1 txSpeed: 2
+12-24 19:46:32.140 D/WifiScoreCard(  664): network update SIGNAL_POLL "AndroidWifi" ID: 394135048 RSSI -50 txSpeed -1
+12-24 19:46:32.140 D/WifiClientModeImpl[30594:wlan0](  664):  ClientModeImpl$L2ConnectedState screen=on 1 0 "AndroidWifi" 02:15:b2:00:00:01 rssi=-50 f=2437 sc=100 link=2 tx=0.8, 0.0, 0.0 rx=0.9 bcn=0 [on:0 tx:0 rx:0 period:3020] from screen [on:0 period:-1449704884] score=100
+12-24 19:46:32.281 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.281 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.281 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.281 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.281 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.282 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.282 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.282 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.282 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.282 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.500 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.500 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.500 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.501 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.501 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.502 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.502 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.502 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.701 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.701 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.701 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.701 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.703 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.703 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.703 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.703 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.703 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.703 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.957 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.957 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.957 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:32.988 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.189 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.296 I/adbd    ( 5002): adbd service requested 'shell,v2,raw:su 0 cat /data/data/com.thamir.mesa/files/lab_marks.json'
+12-24 19:46:33.338 I/adbd    ( 5002): adbd service requested 'exec:screencap '-p''
+12-24 19:46:33.423 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.423 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.423 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.469 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.469 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.469 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.470 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.470 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.470 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.470 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.470 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.470 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.470 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.508 W/libbinder.BackendUnifiedServiceManager( 6672): Thread Pool max thread count is 0. Cannot cache binder as linkToDeath cannot be implemented. serviceName: SurfaceFlingerAIDL
+12-24 19:46:33.508 W/libbinder.BpBinder( 6672): Linking to death on android.gui.ISurfaceComposer but there are no threads (yet?) listening to incoming transactions. See ProcessState::startThreadPool and ProcessState::setThreadPoolMaxThreadCount. Generally you should setup the binder threadpool before other initialization steps.
+12-24 19:46:33.508 W/libbinder.ProcessState( 6672): Extra binder thread started, but 0 threads requested. Do not use *startThreadPool when zero threads are requested.
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.680 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.855 D/WindowManager(  664): captureDisplay
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:33.896 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.110 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.110 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.110 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.110 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.111 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.111 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.111 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.111 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.136 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.136 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.136 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.136 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+--------- beginning of kernel
+12-24 19:46:34.323 I/servicemanager(    0): Caller(pid=6672,uid=2000,sid=u:r:shell:s0) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest.
+12-24 19:46:34.343 I/servicemanager(    0): Caller(pid=6672,uid=2000,sid=u:r:shell:s0) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest.
+12-24 19:46:34.376 I/servicemanager(    0): Caller(pid=6672,uid=2000,sid=u:r:shell:s0) Found mapper/ranchu in device VINTF manifest.
+12-24 19:46:34.304 W/libc    ( 6672): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-24 19:46:34.314 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.314 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.314 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.314 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.314 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.314 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.318 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.318 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.318 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.409 W/android.hardware.audio@7.1-impl.ranchu(  469): producerThread: timeout waiting for tinyalsa, error: ''
+12-24 19:46:34.516 W/android.hardware.audio@7.1-impl.ranchu(  469): producerThread: timeout waiting for tinyalsa, error: ''
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.553 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.653 W/android.hardware.audio@7.1-impl.ranchu(  469): producerThread: timeout waiting for tinyalsa, error: ''
+12-24 19:46:34.817 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.817 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.817 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.817 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.818 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.818 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.818 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:34.818 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.033 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.033 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.033 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.036 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.036 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.036 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.036 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.037 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.037 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.037 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.037 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.037 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.037 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.072 I/adbd    ( 5002): adbd service requested 'shell,v2,raw:logcat -d -v brief | grep -E 'LAB|lens|ScreenText''
+12-24 19:46:35.148 D/WifiClientModeImpl[30594:wlan0](  664): updateLinkLayerStatsRssiSpeedFrequencyCapabilities rssi=-50 TxLinkspeed=2 freq=2437 RxLinkSpeed=2
+12-24 19:46:35.148 D/WifiDataStall(  664): tx tput in kbps: 37000
+12-24 19:46:35.149 D/WifiDataStall(  664): rx tput in kbps: 37000
+12-24 19:46:35.149 V/WifiConfigManager(  664): Updating scan detail cache freq=2437 BSSID=02:15:b2:00:00:01 RSSI=-50 for "AndroidWifi"NONE
+12-24 19:46:35.149 D/WifiThroughputPredictor(  664):  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-24 19:46:35.149 D/WifiThroughputPredictor(  664):  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-24 19:46:35.150 D/WifiThroughputPredictor(  664):  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-24 19:46:35.150 D/WifiThroughputPredictor(  664):  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-24 19:46:35.150 D/WifiThroughputPredictor(  664):  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-24 19:46:35.150 D/WifiThroughputPredictor(  664):  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-24 19:46:35.150 D/WifiThroughputPredictor(  664):  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-24 19:46:35.150 D/WifiThroughputPredictor(  664):  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-24 19:46:35.178 I/HalDevMgr(  664): bestIfaceCreationProposal is null, requestIface=STA, existingIface=[name=wlan0 type=STA]
+12-24 19:46:35.179 D/WifiScoreCard(  664): BSSID update SIGNAL_POLL ID: 80380396 SSID: "AndroidWifi", BSSID: 02:15:b2:00:00:01, MAC: 02:15:b2:00:00:00, IP: /10.0.2.16, Security type: 0, Supplicant state: COMPLETED, Wi-Fi standard: legacy, RSSI: -50, Link speed: 2Mbps, Tx Link speed: 2Mbps, Max Supported Tx Link speed: 54Mbps, Calculated Tx : 0Mbps, Rx Link speed: 2Mbps, Max Supported Rx Link speed: 54Mbps, Calculated Rx : 0Mbps, Frequency: 2437MHz, Net ID: 0, Metered hint: false, score: 100, isUsable: true, CarrierMerged: false, SubscriptionId: -1, IsPrimary: 1, Trusted: true, Restricted: false, Ephemeral: false, OEM paid: false, OEM private: false, OSU AP: false, FQDN: <none>, Provider friendly name: <none>, Requesting package name: <none>"AndroidWifi"openMLO Information: , Is TID-To-Link negotiation supported by the AP: false, AP MLD Address: <none>, AP MLO Link Id: <none>, AP MLO Affiliated links: <none>, Vendor Data: <none>
+12-24 19:46:35.350 I/logd    (    0): logdr: UID=2000 GID=2000 PID=6676 n tail=0 logMask=99 pid=0 start=0ns deadline=0ns
+12-24 19:46:35.180 D/WifiScoreCard(  664): txRate: 1 txSpeed: 2
+12-24 19:46:35.180 D/WifiScoreCard(  664): network update SIGNAL_POLL "AndroidWifi" ID: 394135048 RSSI -50 txSpeed -1
+12-24 19:46:35.180 D/WifiClientModeImpl[30594:wlan0](  664):  ClientModeImpl$L2ConnectedState screen=on 1 0 "AndroidWifi" 02:15:b2:00:00:01 rssi=-50 f=2437 sc=100 link=2 tx=0.5, 0.0, 0.0 rx=0.5 bcn=0 [on:0 tx:0 rx:0 period:3040] from screen [on:0 period:-1449701844] score=100
+12-24 19:46:35.223 I/adbd    ( 5002): adbd service requested 'shell,v2,raw:logcat -d -b crash | tail -30'
+12-24 19:46:35.274 D/ActivityManager(  664): freezing 2614 com.google.android.gms.unstable
+12-24 19:46:35.301 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.301 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.301 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.495 I/logd    (    0): logdr: UID=2000 GID=2000 PID=6682 n tail=0 logMask=10 pid=0 start=0ns deadline=0ns
+12-24 19:46:35.319 I/Choreographer( 5327): Skipped 44 frames!  The application may be doing too much work on its main thread.
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.339 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 W/skia    (  520): AGTM parsing failed flags.readFromStream(s) at 159
+12-24 19:46:35.581 I/adbd    ( 5002): adbd service requested 'shell,v2:export ANDROID_LOG_TAGS=''; exec logcat '-d' '-v' 'time''

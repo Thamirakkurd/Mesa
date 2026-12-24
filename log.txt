@@ -56,3 +56,10 @@ I/adbd    ( 5002): adbd service requested 'shell,v2,raw:logcat -d -v brief | gre
 
 TAP Close [('Close', 965, 2053)]
 KEPT 31_page
+== e_page
+I/LAB     ( 5662): texts early=false 20 ms [ ok 0 Chrome notificatio]
+I/adbd    ( 5002): adbd service requested 'shell,v2,raw:logcat -d -v brief | grep -E 'LAB|lens|ScreenText''
+
+[('Chrome notifications make thin', 2, True)]
+DRAG None None
+
