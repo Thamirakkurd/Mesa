@@ -3,6 +3,7 @@ package com.thamir.mesa.driver;
 import android.app.UiAutomation;
 import android.graphics.Rect;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.util.ArrayList;
@@ -25,6 +26,11 @@ final class Walk {
     /** Longest wait for an app that has started, while it shows nothing, or next to nothing. */
     private static final long NOTHING_MS = 30_000;
     private static final long LITTLE_MS = 8_000;
+    /** Longest wait for a page to be all there. On one with a video that never comes. */
+    private static final long STEADY_MS = 4_000;
+    /** So much of two looks has to be the same: for one page at two times, and for a page at rest. */
+    private static final int SAME_PAGE = 60;
+    private static final int AT_REST = 95;
     /** Taps on these lead back to where it came from. */
     private static final Pattern BACK = Pattern.compile(
             "(?i)back|navigate up|close|cancel|collapse|dismiss");
@@ -34,7 +40,7 @@ final class Walk {
                     + "order|subscribe|donate|call)\\b.*");
 
     private static final class Page {
-        final Set<String> parts;
+        Set<String> parts;
         /** What has to be tapped to get there from the start. */
         final List<String> way;
 
@@ -77,15 +83,19 @@ final class Walk {
     }
 
     void run() {
-        if (isOver() || screen.launch() != null) {
+        String problem = screen.launch();
+        if (problem != null) {
+            Log.w(LiveScreen.TAG, "no walk: " + problem);
             return;
         }
         Set<String> first = ready();
         if (stopped || screen.root() == null) {
+            Log.w(LiveScreen.TAG, stopped ? "the walk was stopped" : "no walk: the app shows nothing");
             return;
         }
         // A game has nothing that can be read. Its first page is one to look at all the same.
         explore(add(first, new ArrayList<>(), "Start"));
+        Log.i(LiveScreen.TAG, "the walk has found " + pages.size() + " pages");
         if (!stopped) {
             screen.launch();
         }
@@ -120,10 +130,7 @@ final class Walk {
             if (!next.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 continue;
             }
-            settle();
-            SystemClock.sleep(250);
-            settle();
-            Set<String> now = parts();
+            Set<String> now = steady();
             if (now.isEmpty()) {
                 now = ready();
             }
@@ -134,7 +141,7 @@ final class Walk {
             if (!isElsewhere && !isKnown(now)) {
                 List<String> way = new ArrayList<>(page.way);
                 way.add(next.label);
-                explore(add(now, way, next.label));
+                explore(add(now, way, name(next.label, page)));
             }
             if (!goBack(page)) {
                 return;
@@ -148,7 +155,7 @@ final class Walk {
                 return true;
             }
             screen.pressBack();
-            settle();
+            steady();
         }
         if (isAt(page)) {
             return true;
@@ -156,7 +163,12 @@ final class Walk {
         if (isOver() || screen.launch() != null) {
             return false;
         }
-        ready();
+        Set<String> now = ready();
+        if (page.way.isEmpty()) {
+            // The first page can look different each time, such as one that greets only once.
+            page.parts = now;
+            return !now.isEmpty();
+        }
         follow(page.way);
         return isSame(parts(), page.parts);
     }
@@ -170,7 +182,7 @@ final class Walk {
             for (Target one : targets()) {
                 if (one.label.equals(label)) {
                     one.node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                    settle();
+                    steady();
                     break;
                 }
             }
@@ -181,8 +193,22 @@ final class Walk {
         Page page = new Page(parts, way);
         pages.add(page);
         // Mesa takes the picture before this returns.
-        screen.tell("page", name.startsWith("#") ? "Page " + pages.size() : name, pages.size() - 1);
+        screen.tell("page", name, pages.size() - 1);
         return page;
+    }
+
+    /** What was tapped gives the page its name. A picture has none: then what is new on the page. */
+    private String name(String tapped, Page before) {
+        if (!tapped.startsWith("#")) {
+            return tapped;
+        }
+        String old = String.join("\n", before.parts);
+        for (String word : words(screen.root()).split("\n")) {
+            if (!word.isEmpty() && !old.contains(word)) {
+                return word;
+            }
+        }
+        return "Page " + (pages.size() + 1);
     }
 
     private boolean isKnown(Set<String> now) {
@@ -196,6 +222,10 @@ final class Walk {
 
     /** Two looks at one page differ a little: a clock goes on, a list has grown. */
     private static boolean isSame(Set<String> one, Set<String> other) {
+        return isSame(one, other, SAME_PAGE);
+    }
+
+    private static boolean isSame(Set<String> one, Set<String> other, int percent) {
         if (one.isEmpty() || other.isEmpty()) {
             return one.isEmpty() && other.isEmpty();
         }
@@ -205,7 +235,7 @@ final class Walk {
                 both++;
             }
         }
-        return both * 10 >= (one.size() + other.size() - both) * 6;
+        return both * 100 >= (one.size() + other.size() - both) * percent;
     }
 
     /** What is there once the app has something to show. On a slow phone that takes its time. */
@@ -217,8 +247,24 @@ final class Walk {
             }
             SystemClock.sleep(400);
         }
+        return steady();
+    }
+
+    /** What is there once nothing more comes. */
+    private Set<String> steady() {
+        long from = SystemClock.uptimeMillis();
         settle();
-        return parts();
+        Set<String> before = parts();
+        while (!stopped && SystemClock.uptimeMillis() - from < STEADY_MS) {
+            SystemClock.sleep(250);
+            settle();
+            Set<String> now = parts();
+            if (!now.isEmpty() && isSame(now, before, AT_REST)) {
+                return now;
+            }
+            before = now;
+        }
+        return before;
     }
 
     private void settle() {

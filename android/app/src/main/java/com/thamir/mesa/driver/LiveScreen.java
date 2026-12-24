@@ -42,15 +42,12 @@ final class LiveScreen extends Binder {
 
     // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL | TRUSTED
     private static final int FLAGS = 1 | 8 | 64 | 256 | 1024;
-    private static final String TAG = "mesa-live";
-    /** An app that shows nothing for so long has ended. */
-    private static final long GONE_MS = 2_500;
-    private static final long LOOK_MS = 1_000;
-    /** An app that goes so soon after the button to go back has left because of it. */
-    private static final long LEAVE_MS = 5_000;
-    /** Then nobody should look at an empty screen for long. */
-    private static final long LEFT_MS = 300;
-    private static final long QUICK_LOOK_MS = 100;
+    static final String TAG = "mesa-live";
+    /** An app without a window for so long has ended. */
+    private static final long GONE_MS = 700;
+    private static final long LOOK_MS = 400;
+    /** One that starts, or is seen again, may take longer until it has a window. */
+    private static final long BEGIN_MS = 4_000;
     private static final int CRASH_LINES = 40;
 
     /** What {@link Main} lends to this screen. */
@@ -69,12 +66,15 @@ final class LiveScreen extends Binder {
     private volatile int id;
     private volatile String component = "";
     private volatile Walk walk;
-    /** Since when the app shows nothing, or 0. */
+    /** Since when the app has no window, or 0. */
     private long emptySince;
-    private long backAt;
     /** The time of day at which the app was started. */
     private long startedAt;
-    private boolean runs;
+    private volatile boolean runs;
+    /** The app has ended. Whoever shows this screen again wants it back. */
+    private volatile boolean isOver;
+    /** Since when Mesa shows the screen, or 0. Android takes the windows from one that is not seen. */
+    private volatile long seenAt;
 
     LiveScreen(Hands hands) {
         this.hands = hands;
@@ -120,6 +120,7 @@ final class LiveScreen extends Binder {
                 }
                 default: {
                     synchronized (this) {
+                        seenAt = 0;
                         if (screen != null) {
                             screen.setSurface(null);
                         }
@@ -137,6 +138,10 @@ final class LiveScreen extends Binder {
         if (screen != null && app.equals(component)) {
             screen.resize(width, height, dpi);
             screen.setSurface(surface);
+            seenAt = SystemClock.uptimeMillis();
+            if (isOver) {
+                start();
+            }
             return id;
         }
         end();
@@ -147,6 +152,7 @@ final class LiveScreen extends Binder {
         screen = made;
         id = made.getDisplay().getDisplayId();
         component = app;
+        seenAt = SystemClock.uptimeMillis();
         start();
         return id;
     }
@@ -154,6 +160,7 @@ final class LiveScreen extends Binder {
     /** Start the app, or start it again. */
     void start() {
         stopWalk();
+        isOver = false;
         jobs.post(() -> {
             runs = false;
             if (id == 0) {
@@ -164,11 +171,11 @@ final class LiveScreen extends Binder {
             if (problem == null) {
                 runs = true;
                 emptySince = 0;
-                backAt = 0;
                 tell("shown", "", 0);
                 jobs.removeCallbacks(look);
                 jobs.postDelayed(look, LOOK_MS);
             } else {
+                isOver = true;
                 tell("failed", problem, 0);
             }
         });
@@ -189,10 +196,7 @@ final class LiveScreen extends Binder {
         return null;
     }
 
-    /**
-     * Look now and then whether the app is still there. One that has crashed leaves nothing, and
-     * so does one that the user has left with the button to go back.
-     */
+    /** Look now and then whether the app is still there. */
     private final Runnable look = new Runnable() {
         @Override
         public void run() {
@@ -200,20 +204,34 @@ final class LiveScreen extends Binder {
                 return;
             }
             long now = SystemClock.uptimeMillis();
-            boolean mayLeave = backAt != 0 && now - backAt < LEAVE_MS;
-            if (root() != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            boolean hasBegun = seenAt != 0 && now - seenAt > BEGIN_MS;
+            if (!hasBegun || hasWindow()) {
                 emptySince = 0;
             } else if (emptySince == 0) {
                 emptySince = now;
-            } else if (now - emptySince > (mayLeave ? LEFT_MS : GONE_MS)) {
+            } else if (now - emptySince > GONE_MS) {
                 runs = false;
+                isOver = true;
                 String crash = crash();
-                tell(mayLeave && crash.isEmpty() ? "left" : "ended", crash, 0);
+                boolean isQuick = System.currentTimeMillis() - startedAt < 2 * BEGIN_MS;
+                // Without a crash, the user has left it with the button to go back.
+                tell(crash.isEmpty() && !isQuick ? "left" : "ended", crash, 0);
                 return;
             }
-            jobs.postDelayed(this, mayLeave ? QUICK_LOOK_MS : LOOK_MS);
+            jobs.postDelayed(this, LOOK_MS);
         }
     };
+
+    private boolean hasWindow() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            hands.ui().clearCache();
+        }
+        List<AccessibilityWindowInfo> windows = hands.ui().getWindowsOnAllDisplays().get(id);
+        return windows != null && !windows.isEmpty();
+    }
 
     /** What Android wrote down when the app crashed since it was started, or nothing. */
     private String crash() {
@@ -222,7 +240,8 @@ final class LiveScreen extends Binder {
         String[] all = run("logcat", "-b", "crash", "-d", "-v", "raw", "-T", since).split("\n");
         int from = -1;
         for (int i = 0; i < all.length; i++) {
-            if (all[i].startsWith("Process: " + name)) {
+            // The second one is written when a part in C or C++ crashes.
+            if (all[i].startsWith("Process: " + name) || all[i].contains(">>> " + name)) {
                 from = i + 1;
             }
         }
@@ -233,15 +252,10 @@ final class LiveScreen extends Binder {
         return said.toString();
     }
 
-    /** The phone's button to go back. When the app has left with that, Mesa hears of it. */
+    /** The phone's button to go back. */
     void back() {
         stopWalk();
-        jobs.post(() -> {
-            pressBack();
-            backAt = SystemClock.uptimeMillis();
-            jobs.removeCallbacks(look);
-            jobs.post(look);
-        });
+        jobs.post(this::pressBack);
     }
 
     void pressBack() {
