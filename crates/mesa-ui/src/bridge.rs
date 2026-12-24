@@ -207,14 +207,6 @@ pub fn term_size() -> (u16, u16) {
     (term_cols() as u16, term_rows() as u16)
 }
 
-/// Send one command line (with a trailing newline) into the shell PTY.
-pub fn send_shell_line(line: &str) {
-    send_body(ClientBody::PtyInput {
-        stream_id: SHELL_STREAM_ID,
-        data: format!("{line}\n").into_bytes(),
-    });
-}
-
 /// Attach the lazily-created xterm instance to its DOM host.
 pub fn attach_terminal(id: &str) {
     js_attach_terminal(id);
