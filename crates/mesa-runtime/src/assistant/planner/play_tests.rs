@@ -237,7 +237,7 @@ async fn what_changes_nothing_is_told_and_costs_less() {
     let player = Player::new([Ok("tap 500 500")]);
     play_for(&phone, &player, 600).await;
     let asked = player.asked.lock().unwrap();
-    assert!(asked[2].contains("changed nothing"), "{}", asked[2]);
+    assert!(asked[2].contains("2 moves changed nothing"), "{}", asked[2]);
     assert!(asked.len() < 80, "it slows down: {}", asked.len());
 }
 
@@ -254,7 +254,7 @@ async fn a_game_that_paints_itself_is_seen_to_change() {
     assert!(asked.len() > 12, "it keeps its pace: {}", asked.len());
     let last = asked.last().unwrap();
     assert!(last.contains("tap 500 500 -> done"), "{last}");
-    assert!(!last.contains("changed nothing"), "{last}");
+    assert!(!last.contains("moves changed nothing"), "{last}");
 }
 
 #[tokio::test(start_paused = true)]
