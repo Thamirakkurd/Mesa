@@ -13,7 +13,8 @@ on one phone.
   translate, mark, summarise and explain what is on the screen.
 - **Draft UI** shows the app of a project as a design that you can touch. Mesa draws it from
   the code itself, without a model. Ask for a change, and the code and the design change
-  together. It reads apps made with Dioxus; other languages come later.
+  together. It reads Android apps in Kotlin, made with Jetpack Compose or with views, and
+  apps made with Dioxus.
 - **Ubuntu 24.04** inside the app, without root: a terminal, Git, Node.js and your projects.
 
 It needs a 64-bit ARM phone with Android 10 or later. The engine is written in Rust, the
@@ -47,6 +48,7 @@ Mesa stands on the work of others. Thank you to:
 | [xterm.js](https://github.com/xtermjs/xterm.js) | The terminal's screen | MIT |
 | [Dioxus](https://github.com/DioxusLabs/dioxus) | The app's pages | MIT or Apache-2.0 |
 | [Shizuku](https://github.com/RikkaApps/Shizuku) | Lets the assistant work in other apps, if you set it up | Apache-2.0 |
+| [Material Icons](https://github.com/google/material-design-icons) | The icons of the apps that Draft UI shows | Apache-2.0 |
 | [Roboto Flex](https://github.com/googlefonts/roboto-flex) and [Roboto Mono](https://github.com/googlefonts/robotomono) | The app's letters | OFL-1.1 |
 
 Claude, Antigravity, Ubuntu and the other names belong to their owners. Mesa is not made or
