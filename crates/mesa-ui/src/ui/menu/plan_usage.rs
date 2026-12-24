@@ -1,14 +1,11 @@
 //! How much of a subscription is used: the 5 hours and the week.
 
 use dioxus::prelude::*;
-use gloo_timers::future::TimeoutFuture;
 use js_sys::Date;
 use mesa_proto::{ClientBody, HarnessId, HarnessOp, HarnessState, PlanLimit, PlanUsage};
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::menu::cli::account;
-use crate::ui::shell::nav::{Nav, View};
 
 const MINUTE_MS: u64 = 60_000;
 const DAY_MS: u64 = 24 * 60 * MINUTE_MS;
@@ -30,18 +27,13 @@ pub fn PlanCards(app: Signal<AppModel>) -> Element {
     let app_now = app.read();
     let ready = HarnessId::ALL.into_iter().filter_map(|id| {
         let cli = app_now.harnesses.get(&id)?;
-        (cli.installed && cli.state == HarnessState::Ready).then(|| (id, cli.plan.clone()))
+        let ready = cli.installed && cli.state == HarnessState::Ready;
+        (id.tells_plan() && ready).then(|| (id, cli.plan.clone()))
     });
-    let mut ready: Vec<(HarnessId, PlanUsage)> = ready.collect();
-    // What can be read comes first.
-    ready.sort_by_key(|(id, _)| !id.tells_plan());
+    let ready: Vec<(HarnessId, PlanUsage)> = ready.collect();
     rsx! {
         for (id, plan) in ready {
-            if id.tells_plan() {
-                PlanCard { key: "{id.name()}", id, plan }
-            } else if id == HarnessId::Agy {
-                AgyPlan { key: "{id.name()}", app }
-            }
+            PlanCard { key: "{id.name()}", id, plan }
         }
     }
 }
@@ -53,7 +45,7 @@ fn read_plan(harness: HarnessId) {
     });
 }
 
-/// The plan of a CLI that tells it.
+/// The plan of a CLI.
 #[component]
 fn PlanCard(id: HarnessId, plan: PlanUsage) -> Element {
     // What is on the screen is never older than a minute.
@@ -62,7 +54,8 @@ fn PlanCard(id: HarnessId, plan: PlanUsage) -> Element {
             read_plan(id);
         }
     });
-    let name = account(id);
+    // It is a plan of Claude, not of one of its programs.
+    let name = id.name().trim_end_matches(" Code");
     let note = if plan.reading {
         format!("Asking {name}…")
     } else if !plan.problem.is_empty() {
@@ -72,6 +65,13 @@ fn PlanCard(id: HarnessId, plan: PlanUsage) -> Element {
     } else {
         format!("{name} said this at {}", clock(plan.at_ms))
     };
+    let mut groups: Vec<(String, Vec<PlanLimit>)> = Vec::new();
+    for limit in plan.limits {
+        match groups.last_mut() {
+            Some((group, limits)) if *group == limit.group => limits.push(limit),
+            _ => groups.push((limit.group.clone(), vec![limit])),
+        }
+    }
     rsx! {
         section { class: "usage-overview",
             div { class: "plan-head",
@@ -84,8 +84,13 @@ fn PlanCard(id: HarnessId, plan: PlanUsage) -> Element {
                     "Refresh"
                 }
             }
-            for limit in plan.limits {
-                PlanRow { key: "{limit.key}", limit }
+            for (group, limits) in groups {
+                if !group.is_empty() {
+                    strong { key: "{group}", class: "plan-group", "{group}" }
+                }
+                for limit in limits {
+                    PlanRow { key: "{group} {limit.key}", limit }
+                }
             }
             span { class: "assistant-caption", role: "status", "{note}" }
         }
@@ -118,33 +123,6 @@ fn PlanRow(limit: PlanLimit) -> Element {
             }
             if !again.is_empty() {
                 span { class: "assistant-caption", "{again}" }
-            }
-        }
-    }
-}
-
-/// Google tells its own programs only, and lets no app ask them. The user may.
-#[component]
-fn AgyPlan(app: Signal<AppModel>) -> Element {
-    let nav = use_context::<Nav>();
-    rsx! {
-        section { class: "usage-overview",
-            h3 { class: "menu-group-title", "Antigravity plan" }
-            span { class: "assistant-caption",
-                "Google lets no other app read this. Its own command shows it: Mesa types it in the Terminal, and you press Enter."
-            }
-            button {
-                class: "btn",
-                r#type: "button",
-                onclick: move |_| {
-                    nav.select(app, View::Terminal);
-                    spawn(async move {
-                        // Opening the Terminal can start its shell again.
-                        TimeoutFuture::new(700).await;
-                        bridge::type_in_shell("agy usage");
-                    });
-                },
-                "Open in Terminal"
             }
         }
     }

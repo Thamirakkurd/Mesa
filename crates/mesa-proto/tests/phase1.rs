@@ -885,6 +885,36 @@ fn a_plan_limit_has_a_name() {
 }
 
 #[test]
+fn a_model_has_the_limits_of_its_group() {
+    let limit = |group: &str| PlanLimit {
+        key: "seven_day".to_owned(),
+        group: group.to_owned(),
+        ..PlanLimit::default()
+    };
+    let groups = ["Gemini Models", "Claude and GPT models"];
+    let google = PlanUsage {
+        limits: groups.map(limit).to_vec(),
+        ..PlanUsage::default()
+    };
+    let of = |model: &str| {
+        let limits = google.of_model(model);
+        let groups = limits.iter().map(|limit| limit.group.clone());
+        groups.collect::<Vec<_>>()
+    };
+    assert_eq!(of("gemini-4-pro-high"), ["Gemini Models"]);
+    assert_eq!(of("claude-opus-5-high"), ["Claude and GPT models"]);
+    assert_eq!(of("gpt-oss-120b"), ["Claude and GPT models"]);
+    // Nobody knows which one that is.
+    assert_eq!(of("default"), Vec::<String>::new());
+    // One plan for all models has no groups.
+    let claude = PlanUsage {
+        limits: vec![limit("")],
+        ..PlanUsage::default()
+    };
+    assert_eq!(claude.of_model("default").len(), 1);
+}
+
+#[test]
 fn harness_permission_modes_are_normalized_per_harness() {
     assert_eq!(
         HarnessId::Agy.permission_modes(),

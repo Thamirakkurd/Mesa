@@ -772,6 +772,7 @@ fn limits(said: &Value) -> Vec<PlanLimit> {
             key,
             percent: u8::try_from(percent).unwrap_or(100),
             resets_at_ms: window["resetsAt"].as_u64().unwrap_or(0) * 1000,
+            group: String::new(),
         })
     });
     read.collect()

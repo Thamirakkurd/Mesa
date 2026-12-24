@@ -163,7 +163,7 @@ fn CliStart(app: Signal<AppModel>, info: HarnessInfo) -> Element {
 }
 
 /// Whose account it is.
-pub fn account(id: HarnessId) -> &'static str {
+fn account(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => "Google",
         HarnessId::Claude => "Claude",

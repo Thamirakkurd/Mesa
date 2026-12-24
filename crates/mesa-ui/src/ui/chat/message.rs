@@ -87,8 +87,9 @@ pub fn MessageRow(
         // The plan is as it is now, so it stands below the newest answer only.
         let cli = HarnessId::parse(&app.selection.provider_id).filter(|_| is_last);
         let cli = cli.and_then(|id| app.harnesses.get(&id));
-        let plan = cli.map(|cli| &cli.plan);
-        let used = crate::model::usage_footer_text(&view.msg, plan, js_sys::Date::now() as u64);
+        let limits = cli.map(|cli| cli.plan.of_model(&app.selection.model_id));
+        let limits = limits.unwrap_or_default();
+        let used = crate::model::usage_footer_text(&view.msg, &limits, js_sys::Date::now() as u64);
         let waited = stream.peek().first_words.get(&view.msg.id).copied();
         match (used, waited) {
             (Some(used), Some(ms)) => Some(format!(

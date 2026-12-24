@@ -95,9 +95,9 @@ impl HarnessId {
         matches!(self, Self::Claude | Self::Codex)
     }
 
-    /// Whether it says how much of the plan is used.
+    /// Whether it has a plan, and says how much of it is used. DeepSeek works with a key.
     pub fn tells_plan(self) -> bool {
-        matches!(self, Self::Claude | Self::Codex)
+        self != Self::Deepseek
     }
 
     /// Display name used in the top header model picker.
@@ -231,6 +231,21 @@ pub struct PlanLimit {
     pub percent: u8,
     /// `0` when the CLI did not say.
     pub resets_at_ms: u64,
+    /// The models that it counts, if others have limits of their own: `Gemini Models`.
+    #[serde(default)]
+    pub group: String,
+}
+
+impl PlanUsage {
+    /// The limits that count for a model, by its slug.
+    pub fn of_model(&self, model: &str) -> Vec<&PlanLimit> {
+        let maker = model.split('-').next().unwrap_or_default().to_lowercase();
+        let counts = |limit: &&PlanLimit| {
+            let group = limit.group.to_lowercase();
+            group.is_empty() || (!maker.is_empty() && group.split(' ').any(|word| word == maker))
+        };
+        self.limits.iter().filter(counts).collect()
+    }
 }
 
 impl PlanLimit {

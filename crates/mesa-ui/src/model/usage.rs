@@ -21,15 +21,14 @@ pub(super) fn trim_tenths(value: f64, suffix: &str) -> String {
 
 /// One-line per-turn usage footer: `1.2k in · 800 cached · 340 out · $0.0042`,
 /// or `$0.00 (Subscription)` / `(Free)` / `(Local)` for non-metered billing.
-/// With a plan, its limits stand where the cost is. `None` when the turn
+/// With a plan, the limits of the model stand where the cost is. `None` when the turn
 /// recorded no usage at all.
-pub fn usage_footer_text(msg: &ChatMessage, plan: Option<&PlanUsage>, now: u64) -> Option<String> {
+pub fn usage_footer_text(msg: &ChatMessage, limits: &[&PlanLimit], now: u64) -> Option<String> {
     let billing = msg.usage_billing.as_str();
     let has_tokens = msg.input_tokens.is_some() || msg.output_tokens.is_some();
     if !has_tokens && billing.is_empty() {
         return None;
     }
-    let limits = plan.map_or(&[][..], |plan| &plan.limits);
     // The limits of single models are on the Usage page.
     let limits = limits
         .iter()

@@ -749,6 +749,14 @@
   font: var(--t-head);
 }
 
+/* Whose limits follow, where one plan has several. */
+.plan-group {
+  margin-top: 6px;
+  color: var(--p);
+  font: var(--t-sub);
+  font-weight: 600;
+}
+
 .plan-row {
   display: grid;
   gap: 8px;

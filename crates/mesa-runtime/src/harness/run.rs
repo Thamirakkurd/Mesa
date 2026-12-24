@@ -1155,7 +1155,7 @@ fn apply_event(run: &HarnessRun, outcome: &mut Outcome, event: HarnessEvent) {
             emit(run, GenEventKind::CliSession(id));
         }
         HarnessEvent::Usage(usage) => outcome.usage = outcome.usage + usage,
-        HarnessEvent::Plan(limits) => emit(run, GenEventKind::Plan(limits)),
+        HarnessEvent::Plan(limits) => emit(run, GenEventKind::Plan(run.id, limits)),
         HarnessEvent::Steerable => emit(run, GenEventKind::Steerable),
         HarnessEvent::Read(id) => {
             // What it took until here belongs to the answer before these words.

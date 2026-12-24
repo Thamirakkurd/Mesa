@@ -501,6 +501,12 @@ impl Session {
         self.send_app_snapshot().await;
     }
 
+    pub(super) fn read_plan_if_older(&mut self, id: HarnessId, age_ms: u64) {
+        if self.harness_info_mut(id).plan.at_ms + age_ms < now_ms() {
+            self.read_plan(id);
+        }
+    }
+
     pub(super) fn read_plan(&mut self, id: HarnessId) {
         let ready = self.harness_info_mut(id).state == HarnessState::Ready;
         if !id.tells_plan() || !ready || self.harness_info_mut(id).plan.reading {
@@ -528,7 +534,10 @@ impl Session {
         } else {
             std::mem::take(&mut plan.limits)
         };
-        let named = |old: &PlanLimit| limits.iter().any(|new| new.key == old.key);
+        let named = |old: &PlanLimit| {
+            let same = |new: &PlanLimit| new.key == old.key && new.group == old.group;
+            limits.iter().any(same)
+        };
         let left_out: Vec<_> = before.into_iter().filter(|old| !named(old)).collect();
         plan.limits = limits.into_iter().chain(left_out).collect();
         plan.at_ms = now_ms();
