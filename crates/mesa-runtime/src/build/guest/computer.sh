@@ -69,14 +69,17 @@ node_tool() {
 }
 
 rust_tool() {
-    [ -x "$HOME/.cargo/bin/rustup" ] && return
-    say "tool Rust"
-    local usual=stable
+    if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+        say "tool Rust"
+        fetch https://sh.rustup.rs /tmp/rustup.sh &&
+            sh /tmp/rustup.sh -y -q --profile minimal --default-toolchain none --no-modify-path ||
+            fail "Rust could not be installed"
+    fi
     # A project that names its version gets that one, and no other.
-    [ -e "$PROJECT/rust-toolchain.toml" ] || [ -e "$PROJECT/rust-toolchain" ] && usual=none
-    fetch https://sh.rustup.rs /tmp/rustup.sh &&
-        sh /tmp/rustup.sh -y -q --profile minimal --default-toolchain $usual --no-modify-path ||
-        fail "Rust could not be installed"
+    [ -e "$PROJECT/rust-toolchain.toml" ] || [ -e "$PROJECT/rust-toolchain" ] && return
+    rustup default 2> /dev/null | grep -q '(default)' && return
+    say "tool Rust"
+    rustup default stable || fail "Rust could not be installed"
 }
 
 # Every program of a build looks through this before it starts another one.
