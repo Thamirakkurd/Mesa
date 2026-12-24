@@ -11,8 +11,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {project: mesa, layer: proot}
-          - {project: other, layer: vroot}
+          - {project: antennapod, layer: proot, from: AntennaPod/AntennaPod}
+          - {project: newpipe, layer: proot, from: TeamNewPipe/NewPipe}
+          - {project: nowinandroid, layer: proot, from: android/nowinandroid}
+          - {project: readyou, layer: proot, from: ReadYouApp/ReadYou}
+          - {project: seal, layer: proot, from: JunkFood02/Seal}
+          - {project: localsend, layer: proot, from: localsend/localsend}
+          - {project: mihon, layer: proot, from: mihonapp/mihon}
+          - {project: wikipedia, layer: proot, from: wikimedia/apps-android-wikipedia}
+          - {project: tusky, layer: proot, from: tuskyapp/Tusky}
+          - {project: breezy, layer: proot, from: breezy-weather/breezy-weather}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     steps:
@@ -37,6 +45,7 @@ jobs:
             ls /tmp/w/cpp; cat /tmp/w/cpp/settings.gradle* | head -60; cat /tmp/w/cpp/gradle/wrapper/gradle-wrapper.properties; grep -rn "ndkVersion\|externalNativeBuild" /tmp/w/cpp --include=*.gradle* --include=*.kt | head -20
           fi
           cp -a lab/plain /tmp/w/plain
+          [ -z "${{ matrix.from }}" ] || git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/${{ matrix.from }} /tmp/w/${{ matrix.project }}
           mkdir /tmp/w/other && cp -a lab/plain/. lab/other/. /tmp/w/other/ && git -C /tmp/w/other init -q -b main && git -C /tmp/w/other add -A && git -C /tmp/w/other -c user.name=a -c user.email=a@localhost commit -qm one
       - name: Build the whole app in it
         env:
