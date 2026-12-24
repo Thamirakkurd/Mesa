@@ -74,8 +74,15 @@ async fn only_stop_ends_it_while_the_game_talks() {
 }
 
 #[tokio::test]
-async fn what_the_user_types_and_the_stop_button_end_it() {
+async fn the_player_reads_what_the_user_types_and_the_stop_button_ends_it() {
     let (mut session, _transport, _dir) = rig();
+    assert!(!session.tell_player("open youtube").await, "nobody plays");
+    let stop = playing(&mut session);
+    assert!(session.tell_player(" Tap the right answers ").await);
+    assert!(!stop.is_cancelled());
+    let wishes = session.assistant.game.wishes.lock().unwrap().clone();
+    assert_eq!(wishes, ["Tap the right answers"]);
+    assert!(session.tell_player("stop").await && stop.is_cancelled());
     let stop = playing(&mut session);
     session.cancel_assistant_task().await;
     assert!(stop.is_cancelled());

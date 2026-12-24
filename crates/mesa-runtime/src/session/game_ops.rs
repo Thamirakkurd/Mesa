@@ -4,7 +4,7 @@
 //! floating button tells that Mesa plays, and how many moves it made.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use mesa_core::assistant::game;
 use mesa_core::assistant::lens::Wish;
@@ -13,8 +13,11 @@ use mesa_proto::AssistantMode;
 use tokio_util::sync::CancellationToken;
 
 use super::lens_ops::Choice;
+use crate::assistant::lens::spare::PLAYING;
 use crate::assistant::lens::{Job, Link};
-use crate::assistant::planner::{play, GameNews, PlannerContext, PlannerDevice, PlannerState};
+use crate::assistant::planner::{
+    play, GameNews, PlannerContext, PlannerDevice, PlannerState, Wishes,
+};
 use crate::assistant::{AssistantWorkerEvent, PilotPlannerDevice};
 use crate::conv_writer::ConvCmd;
 
@@ -29,6 +32,8 @@ pub struct GameMode {
     moves: u32,
     /// The same for those that are not part of the session.
     playing: Arc<AtomicBool>,
+    /// What the user has written about this game.
+    wishes: Wishes,
 }
 
 impl GameMode {
@@ -67,6 +72,31 @@ impl super::Session {
         true
     }
 
+    /// The user has written this. While Mesa plays it is meant for the player, who reads it
+    /// before the next move. False: nothing is being played.
+    pub(super) async fn tell_player(&mut self, text: &str) -> bool {
+        const MOST: usize = 6;
+        if !self.assistant.game.is_on() || text.trim().is_empty() {
+            return false;
+        }
+        self.emit_assistant_transcript("user", text.trim().to_owned(), true)
+            .await;
+        if is_spoken_stop(text) || game::stops(text) {
+            return self.stop_game().await;
+        }
+        {
+            let wishes = &self.assistant.game.wishes;
+            let mut wishes = wishes.lock().unwrap_or_else(PoisonError::into_inner);
+            wishes.push(text.trim().chars().take(300).collect());
+            if wishes.len() > MOST {
+                wishes.remove(0);
+            }
+        }
+        let answer = "Mesa keeps this in mind while it plays.".to_owned();
+        self.emit_assistant_transcript("system", answer, true).await;
+        true
+    }
+
     pub(super) async fn start_game(&mut self) {
         if !self.assistant.is_running() || self.assistant.game.is_on() {
             return;
@@ -99,10 +129,8 @@ impl super::Session {
 
     /// Begin with this model. The first time the user is told about online games.
     pub(super) async fn play(&mut self, choice: &Choice, link: Link) {
-        // A second model that answers sooner would only play worse.
         let model = if choice.is_api() {
-            self.api_model(&choice.provider, &choice.model, &link.stop)
-                .await
+            self.with_spare(choice, &link.stop, PLAYING, true).await
         } else {
             self.words_model(choice, link.stop.clone()).await
         };
@@ -126,6 +154,8 @@ impl super::Session {
         );
         self.assistant.game.end();
         self.assistant.game.moves = 0;
+        self.assistant.game.wishes = Wishes::default();
+        let wishes = Arc::clone(&self.assistant.game.wishes);
         self.assistant.game.stop = Some(link.stop.clone());
         self.assistant.game.playing.store(true, Ordering::Release);
         self.show_game(&format!("on\t{note}"));
@@ -157,7 +187,7 @@ impl super::Session {
             let error = tokio::select! {
                 biased;
                 () = link.stop.cancelled() => return,
-                error = play(ctx, &mut state, &mut tell) => error,
+                error = play(ctx, &mut state, wishes, &mut tell) => error,
             };
             let news = GameNews::Ended { error };
             let event = AssistantWorkerEvent::Game { run_id, news }.scoped(&link.stop);

@@ -96,6 +96,35 @@ pub fn read_move(line: &str, width: i32, height: i32) -> Result<Option<Assistant
     }
 }
 
+/// Whether these words on the screen forbid what Mesa does: "Fair play: no AI or outside
+/// help". Then others play there and rely on it.
+pub fn forbids_ai(text: &str) -> bool {
+    const PLAIN: [&str; 8] = [
+        "outside help",
+        "no artificial intelligence",
+        "ai is not allowed",
+        "ai not allowed",
+        "ai is forbidden",
+        "bots are not allowed",
+        "bots not allowed",
+        "use of ai",
+    ];
+    const SHORT: [&str; 4] = ["no ai", "no bots", "no bot", "no automation"];
+    // "No AI" alone may only praise the drawings of a game.
+    const RULE: [&str; 8] = [
+        "fair", "help", "cheat", "cheating", "allowed", "rules", "banned", "ban",
+    ];
+    let words: Vec<String> = normalize_for_match(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let said = format!(" {} ", words.join(" "));
+    let has = |term: &&str| said.contains(&format!(" {term} "));
+    PLAIN.iter().any(|term| has(&term))
+        || (SHORT.iter().any(|term| has(&term)) && RULE.iter().any(|term| has(&term)))
+}
+
 /// Whether Mesa may do this while it plays. It never asks: what needs a yes is not done.
 pub fn assess(
     cmd: &AssistantCmd,
@@ -199,6 +228,27 @@ mod tests {
             assess(&enter, None, Some(&secret)).action,
             SafetyAction::Deny
         );
+    }
+
+    #[test]
+    fn a_game_that_forbids_ai_is_recognised() {
+        for text in [
+            "Fair play: no AI or outside help. If you leave the page, it counts as wrong.",
+            "Bots are not allowed in ranked matches",
+            "No bots! Cheating gets you banned.",
+        ] {
+            assert!(forbids_ai(text), "{text}");
+        }
+        for text in [
+            "Play against the AI",
+            "Play without AI hints",
+            "No air left",
+            "All art made by hand, no AI",
+            "Need help?",
+            "Hard AI",
+        ] {
+            assert!(!forbids_ai(text), "{text}");
+        }
     }
 
     #[test]

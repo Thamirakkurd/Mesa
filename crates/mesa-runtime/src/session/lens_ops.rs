@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::assistant::lens::spare::WithSpare;
+use crate::assistant::lens::spare::{Pace, WithSpare, READING};
 use crate::assistant::lens::{
     shorten, translate, wait_for_yes, About, Job, Link, Marked, News, Question,
 };
@@ -583,24 +583,30 @@ impl super::Session {
             let model = CliPlannerModel::new(harness, launcher, None, choice.model.clone());
             return Ok(Arc::new(model.with_cancel(stop)));
         }
+        let language = Language::by_id(&self.assistant.settings.words_language);
+        let able = language.is_some_and(is_rare);
+        self.with_spare(choice, &stop, READING, able).await
+    }
+
+    /// The chosen model of a service, and a quick one for when it is slow: one that is
+    /// `able`, or the quickest.
+    pub(super) async fn with_spare(
+        &mut self,
+        choice: &Choice,
+        stop: &CancellationToken,
+        pace: Pace,
+        able: bool,
+    ) -> Result<Arc<dyn PlannerModel>, String> {
         let first = self
-            .api_model(&choice.provider, &choice.model, &stop)
+            .api_model(&choice.provider, &choice.model, stop)
             .await?;
         // Without another quick model the same one gets a second chance.
-        let language = Language::by_id(&self.assistant.settings.words_language);
         let second = self
-            .quick_model_of(
-                &choice.provider,
-                &choice.model,
-                language.is_some_and(is_rare),
-            )
+            .quick_model_of(&choice.provider, &choice.model, able)
             .unwrap_or_else(|| choice.model.clone());
-        let second = self.api_model(&choice.provider, &second, &stop).await?;
-        Ok(Arc::new(WithSpare::new(
-            first,
-            choice.model.clone(),
-            second,
-        )))
+        let second = self.api_model(&choice.provider, &second, stop).await?;
+        let name = choice.model.clone();
+        Ok(Arc::new(WithSpare::new(first, name, second, pace)))
     }
 
     pub(super) async fn api_model(

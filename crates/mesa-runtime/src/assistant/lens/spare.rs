@@ -4,6 +4,7 @@
 //! long, so after a few seconds the same question also goes to another model. Whoever says a
 //! word first, answers.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,24 +14,60 @@ use tokio::time::{sleep, Instant};
 use crate::assistant::planner::{BoxFuture, PlannerModel, PlannerPrompt};
 use crate::assistant::ScreenFrame;
 
-/// A quick model has begun to answer by then.
-const PATIENCE: Duration = Duration::from_secs(4);
-/// After so long without a word nobody waits any more.
-const LONGEST: Duration = Duration::from_secs(25);
+/// How long to wait.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// A quick model has begun to answer by then.
+    patience: Duration,
+    /// After so long without a word nobody waits any more.
+    longest: Duration,
+}
+
+/// For somebody who reads.
+pub const READING: Pace = Pace {
+    patience: Duration::from_secs(4),
+    longest: Duration::from_secs(25),
+};
+/// For a game. A quiz gives ten seconds for an answer.
+pub const PLAYING: Pace = Pace {
+    patience: Duration::from_millis(2_500),
+    longest: Duration::from_secs(12),
+};
+/// After so many defeats in a row the second model is asked first.
+const DEFEATS: u32 = 2;
 
 pub struct WithSpare {
     first: Arc<dyn PlannerModel>,
     /// How the user knows it, for the message that it did not answer.
     name: String,
     second: Arc<dyn PlannerModel>,
+    pace: Pace,
+    /// How often in a row the second one was quicker.
+    defeats: AtomicU32,
 }
 
 impl WithSpare {
-    pub fn new(first: Arc<dyn PlannerModel>, name: String, second: Arc<dyn PlannerModel>) -> Self {
+    pub fn new(
+        first: Arc<dyn PlannerModel>,
+        name: String,
+        second: Arc<dyn PlannerModel>,
+        pace: Pace,
+    ) -> Self {
         Self {
             first,
             name,
             second,
+            pace,
+            defeats: AtomicU32::new(0),
+        }
+    }
+
+    /// Remember who answered, so that nobody waits for a slow model every time.
+    fn note(&self, was_spare: bool) {
+        if was_spare {
+            self.defeats.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.defeats.store(0, Ordering::Relaxed);
         }
     }
 
@@ -50,11 +87,16 @@ impl WithSpare {
                 model.stream_structured(prompt, frame, &mut hear).await
             }
         };
-        let first = ask(0, Arc::clone(&self.first));
-        let second = ask(1, Arc::clone(&self.second));
+        let turned = self.defeats.load(Ordering::Relaxed) >= DEFEATS;
+        let (first, second) = match turned {
+            true => (&self.second, &self.first),
+            false => (&self.first, &self.second),
+        };
+        let first = ask(0, Arc::clone(first));
+        let second = ask(1, Arc::clone(second));
         tokio::pin!(first, second);
         let began = Instant::now();
-        let mut late = PATIENCE;
+        let mut late = self.pace.patience;
         // What went wrong, for each that has given up.
         let mut failed: [Option<String>; 2] = [None, None];
         let mut asked_second = false;
@@ -65,6 +107,7 @@ impl WithSpare {
                 Some((number, delta)) = said.recv() => {
                     if speaker.is_none() && !delta.trim().is_empty() {
                         speaker = Some(number);
+                        self.note((number == 1) != turned);
                     }
                     if speaker == Some(number) {
                         on_delta(&delta);
@@ -82,9 +125,9 @@ impl WithSpare {
                             self.name
                         ));
                     }
-                    log::info!("lens: {} is slow, asking another model, too", self.name);
+                    log::info!("assistant: a model is slow, asking another one, too");
                     asked_second = true;
-                    late = LONGEST;
+                    late = self.pace.longest;
                     continue;
                 }
             };
@@ -98,7 +141,7 @@ impl WithSpare {
                 result if speaker == Some(number) => return result,
                 Ok(()) => failed[number] = Some("The model gave no answer.".to_owned()),
                 Err(error) => {
-                    log::warn!("lens: no answer from model {number}: {error}");
+                    log::warn!("assistant: no answer from model {number}: {error}");
                     failed[number] = Some(error);
                 }
             }
@@ -106,7 +149,7 @@ impl WithSpare {
                 return Err(error.clone());
             }
             asked_second = true;
-            late = LONGEST;
+            late = self.pace.longest;
         }
     }
 }
@@ -161,7 +204,8 @@ mod tests {
     }
 
     async fn ask(first: Slow, second: Slow) -> (Result<(), String>, String, u64) {
-        let model = WithSpare::new(Arc::new(first), "Helium".to_owned(), Arc::new(second));
+        let (first, second) = (Arc::new(first), Arc::new(second));
+        let model = WithSpare::new(first, "Helium".to_owned(), second, READING);
         let mut answer = String::new();
         let began = Instant::now();
         let mut hear = |delta: &str| answer.push_str(delta);
@@ -203,5 +247,25 @@ mod tests {
         assert_eq!(took, 25);
         let (result, ..) = ask(Slow(0, Err("wrong key")), Slow(0, Err("full"))).await;
         assert_eq!(result.unwrap_err(), "wrong key");
+    }
+
+    /// Nobody waits for the slow one again and again, and it may come back.
+    #[tokio::test(start_paused = true)]
+    async fn a_model_that_is_always_slow_is_not_asked_first_any_more() {
+        let first = Arc::new(Slow(60, Ok("late")));
+        let second = Arc::new(Slow(1, Ok("tap")));
+        let model = WithSpare::new(first, "Helium".to_owned(), second, PLAYING);
+        let mut took = Vec::new();
+        for _ in 0..4 {
+            let began = Instant::now();
+            let mut hear = |_: &str| {};
+            assert_eq!(model.stream("Go".to_owned(), &mut hear).await, Ok(()));
+            took.push(began.elapsed().as_millis());
+        }
+        assert_eq!(took, [4_500, 4_500, 2_000, 2_000]);
+        model.note(false);
+        let began = Instant::now();
+        let _ = model.stream("Go".to_owned(), &mut |_: &str| {}).await;
+        assert_eq!(began.elapsed().as_millis(), 4_500);
     }
 }
