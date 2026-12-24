@@ -353,9 +353,8 @@ impl DriverClient {
 
     /// Give Mesa's window a screen for the app in Draft UI. It starts the driver.
     pub async fn open_live(&self) -> Result<(), String> {
-        if !self.ready().await {
-            return Err("Shizuku does not run".to_owned());
-        }
+        self.wanted.store(true, Ordering::Release);
+        self.start().await?;
         let window = format!("LIVE {}.live", *lock(&self.app_id));
         self.live(window).await?;
         self.is_live.store(true, Ordering::Release);

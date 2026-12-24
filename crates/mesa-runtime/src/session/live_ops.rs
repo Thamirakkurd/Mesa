@@ -216,8 +216,8 @@ impl Session {
         match opened {
             Ok(()) => self.ask_window(&format!("app\t{}", self.test_app.id)),
             Err(err) => {
-                let what = "Mesa needs Shizuku to show the app in here";
-                self.set_live_stage(problem(what, &err)).await;
+                let what = format!("Mesa needs Shizuku to show the app in here: {err}");
+                self.set_live_stage(problem(what, "")).await;
             }
         }
     }
