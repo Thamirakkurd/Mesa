@@ -58,7 +58,7 @@ const MAX_OPEN_WORDS: usize = 6;
 pub(super) const DREW: &str = "Ran strokes.";
 
 /// Told to the model when a step had no effect.
-pub(super) const STILL: &str = "The screen did not change after the last action.";
+pub(super) const NO_CHANGE: &str = "The screen did not change after the last action.";
 
 /// What one reply's steps produced.
 pub(super) enum TurnResult {
@@ -1337,7 +1337,7 @@ impl Batch {
         if changed {
             learn(state, cmd, target);
         } else {
-            self.note.push_str(STILL);
+            self.note.push_str(NO_CHANGE);
             self.note.push('\n');
         }
     }

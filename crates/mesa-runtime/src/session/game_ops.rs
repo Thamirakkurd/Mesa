@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::lens_ops::Choice;
 use crate::assistant::lens::{Job, Link};
-use crate::assistant::planner::{play, GameNews, PlannerContext, PlannerState};
+use crate::assistant::planner::{play, GameNews, PlannerContext, PlannerDevice, PlannerState};
 use crate::assistant::{AssistantWorkerEvent, PilotPlannerDevice};
 use crate::conv_writer::ConvCmd;
 
@@ -195,7 +195,7 @@ impl super::Session {
         let pilot = self.shared.pilot();
         tokio::spawn(async move {
             let device = PilotPlannerDevice::new(Arc::clone(&pilot));
-            let activity = crate::assistant::PlannerDevice::activity(&device).await;
+            let activity = device.activity().await;
             let app = mesa_core::assistant::extract_package(&activity);
             pilot.emit_host_request("assistant_app", &app);
         });

@@ -323,7 +323,7 @@ impl Game {
             TurnResult::Continue { completed, issues } => {
                 let made = completed.iter().filter(|step| step.starts_with("Ran"));
                 self.moves += made.count() as u32;
-                let still = issues.contains(super::batch::STILL);
+                let still = issues.contains(super::batch::NO_CHANGE);
                 self.quiet = if still && !only_waits {
                     self.quiet + 1
                 } else {
