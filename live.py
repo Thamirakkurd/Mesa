@@ -2,9 +2,14 @@
 from phone import *
 import glob, json, os, re, sqlite3, subprocess, sys, zipfile
 T0 = time.time(); A = f"{P}/.MainActivity"; FILES = f"/data/data/{P}/files"
+def host_shot():
+    """The emulator's own picture, for when Android's program for that fails."""
+    for f in glob.glob("shots/*"): os.remove(f)
+    os.makedirs("shots", exist_ok=True); adb("emu", "screenrecord", "screenshot", os.path.abspath("shots")); time.sleep(1)
+    f = glob.glob("shots/*.png"); return open(f[0], "rb").read() if f else b""
 def keep(name):
     for i in range(4):
-        raw = adb("exec-out", "screencap", "-p", raw=True)
+        raw = host_shot() if i > 1 else adb("exec-out", "screencap", "-p", raw=True)
         try: im = Image.open(io.BytesIO(raw)).convert("RGB"); break
         except Exception: time.sleep(3)
     else: print("!! no picture", name, flush=True); return
