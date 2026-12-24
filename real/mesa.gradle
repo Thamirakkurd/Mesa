@@ -47,7 +47,10 @@ abstract class TestManifest extends DefaultTask {
         all(page, "*").each { node ->
             ["permission", "readPermission", "writePermission"].each { change(node, it) { renamed[it] } }
         }
-        all(page, "provider").each { change(it, "authorities") { it.split(";").collect(own).join(";") } }
+        // Those outside of the application belong to other apps, which it only asks.
+        all(page, "provider").findAll { it.parentNode.nodeName == "application" }.each {
+            change(it, "authorities") { it.split(";").collect(own).join(";") }
+        }
 
         def app = all(page, "application")[0]
         app.setAttributeNS(ANDROID, "android:label", testName.get())

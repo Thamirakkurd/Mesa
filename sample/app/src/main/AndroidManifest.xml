@@ -2,6 +2,7 @@
     <permission android:name="com.example.like.TALK" android:protectionLevel="signature"/>
     <uses-permission android:name="com.example.like.TALK"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <queries><provider android:name="androidx.car.app.connection.provider" android:authorities="androidx.car.app.connection"/></queries>
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher">
         <activity android:name=".MainActivity" android:exported="true" android:label="@string/app_name">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>

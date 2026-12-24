@@ -8,10 +8,10 @@ cp real/* $R/opt/mesa-android/own/; cp guest2.sh $R/work/
 if [ $APP = like ]; then cp -r sample $R/workspace/app; else git clone -q --depth 1 https://github.com/Thamirakkurd/TerraSync-Rust $R/workspace/app; fi
 (cd $R/workspace/app; [ -d .git ] || { git init -q; git add -A; git -c user.name=m -c user.email=m@m commit -qm x; }; git rev-parse --short HEAD)
 sudo apt-get update -qq; sudo apt-get install -y -qq libtalloc-dev clang lld llvm >/dev/null
-bash mesa/scripts/build-vroot.sh $W/bin >/dev/null || exit 1; sudo apt-get install -y -qq proot >/dev/null
+bash mesa/scripts/build-vroot.sh $W/bin >/dev/null || exit 1; P=c0b2d098469a64a88c0a7e240b1a1dc252988cdb; curl -fsSL https://github.com/termux/proot/archive/$P.tar.gz | tar xz -C $W; grep -q '<string.h>' $W/proot-$P/src/extension/ashmem_memfd/ashmem_memfd.c || sed -i '1i #include <string.h>' $W/proot-$P/src/extension/ashmem_memfd/ashmem_memfd.c; CPPFLAGS=-DARG_MAX=131072 CFLAGS="-O2 -Wno-error" make -C $W/proot-$P/src HAS_LOADER_32BIT= > /tmp/proot.log 2>&1 || tail -20 /tmp/proot.log
 python3 allowed.py || exit 1
 if [ $LAYER = vroot ]; then L=(python3 likephone.py /tmp/allowed.txt $W/bin/libvroot.so --kill-on-exit --link2symlink --strict-id0 -r $R -w / -b /sys -k 6.6.30-android15)
-else L=(proot --kill-on-exit --link2symlink -0 -w / -b /dev -b /proc -b /sys -r $R); fi
+else L=($W/proot-$P/src/proot --kill-on-exit --link2symlink -0 -w / -b /dev -b /proc -b /sys -r $R); fi
 inside() { env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 TMPDIR=/tmp APP=$APP VROOT_FORCE_L2S=1 "${L[@]}" /bin/bash /work/guest2.sh "$@" 2>&1; }
 sudo python3 watch.py $R $R/work/now > /tmp/watch.out 2>&1 &
 inside probe
