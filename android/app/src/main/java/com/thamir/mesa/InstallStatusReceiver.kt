@@ -21,9 +21,12 @@ class InstallStatusReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> AppInstaller.report(what, true, "Installed")
             // The user said no and knows it.
             PackageInstaller.STATUS_FAILURE_ABORTED -> AppInstaller.report(what, false, "")
-            PackageInstaller.STATUS_FAILURE_CONFLICT,
-            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
-            -> AppInstaller.report(what, false, "${message(intent)}. Remove the old one first")
+            // It was signed with another key, such as before Ubuntu was installed again.
+            PackageInstaller.STATUS_FAILURE_CONFLICT -> AppInstaller.report(
+                what,
+                false,
+                "An older one from elsewhere is on the phone. Remove it, then tap ${what.again} again",
+            )
             else -> AppInstaller.report(what, false, message(intent))
         }
     }
