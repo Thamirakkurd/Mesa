@@ -144,6 +144,19 @@ allprojects { p ->
     def group = gradle.parent ? "part-${rootProject.name}/" : ""
     if (!isRecipe) layout.buildDirectory.set(new File(out, "build/" + group + (path == ":" ? "root" : path.substring(1).replace(":", "/"))))
 
+    // React Native does not know ARM computers. Its compiler for Intel runs here like all others.
+    if (isRecipe) plugins.withId("com.facebook.react") {
+        def react = extensions.findByName("react")
+        for (def dir = projectDir; dir && react; dir = dir.parentFile) {
+            def found = ["hermes-compiler/hermesc", "react-native/sdks/hermesc"]
+                .collect { new File(dir, "node_modules/$it/linux64-bin/hermesc") }.find { it.isFile() }
+            if (found) {
+                react.hermesCommand.set(found.path)
+                break
+            }
+        }
+    }
+
     if (isRecipe) plugins.withId("com.android.library") {
         extensions.getByName("androidComponents").finalizeDsl({ fitTools(it) } as Action)
     }
