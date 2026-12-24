@@ -22,6 +22,16 @@ struct Phone {
     done: Mutex<Vec<String>>,
 }
 
+impl Phone {
+    /// Without any button and any picture there would be nothing to see.
+    fn with_board() -> Self {
+        Self {
+            buttons: vec!["Board"],
+            ..Self::default()
+        }
+    }
+}
+
 impl PlannerDevice for Phone {
     fn activity(&self) -> BoxFuture<'_, String> {
         let app = self.apps.lock().unwrap().pop_front().unwrap_or(GAME);
@@ -188,7 +198,7 @@ async fn it_goes_back_from_a_shop_and_waits_for_the_user() {
     let shop = "com.android.vending/.Store";
     let phone = Phone {
         apps: Mutex::new([GAME, shop, GAME].into()),
-        ..Phone::default()
+        ..Phone::with_board()
     };
     let player = Player::new([Ok("tap 500 500"), Ok("wait 9000")]);
     let (news, _) = play_for(&phone, &player, 8).await;
@@ -199,7 +209,7 @@ async fn it_goes_back_from_a_shop_and_waits_for_the_user() {
     assert!(!news.contains(&GameNews::Waits));
 
     // Long after the last move it was the user who opened something else.
-    let phone = Phone::default();
+    let phone = Phone::with_board();
     let player = Player::new([Ok("wait 1000")]);
     play_for(&phone, &player, 1).await;
     phone
@@ -222,7 +232,7 @@ async fn it_goes_back_from_a_shop_and_waits_for_the_user() {
 async fn what_changes_nothing_is_told_and_costs_less() {
     let phone = Phone {
         is_stuck: true,
-        ..Phone::default()
+        ..Phone::with_board()
     };
     let player = Player::new([Ok("tap 500 500")]);
     play_for(&phone, &player, 600).await;
@@ -236,7 +246,7 @@ async fn what_changes_nothing_is_told_and_costs_less() {
 async fn a_game_that_paints_itself_is_seen_to_change() {
     let phone = Phone {
         paints: true,
-        ..Phone::default()
+        ..Phone::with_board()
     };
     let player = Player::new([Ok("tap 500 500")]);
     play_for(&phone, &player, 60).await;
@@ -245,11 +255,14 @@ async fn a_game_that_paints_itself_is_seen_to_change() {
     let last = asked.last().unwrap();
     assert!(last.contains("tap 500 500 -> done"), "{last}");
     assert!(!last.contains("changed nothing"), "{last}");
+}
 
+#[tokio::test(start_paused = true)]
+async fn a_picture_that_stays_the_same_tells_that_nothing_changed() {
     let phone = Phone {
         paints: true,
         is_stuck: true,
-        ..Phone::default()
+        ..Phone::with_board()
     };
     let player = Player::new([Ok("tap 500 500")]);
     play_for(&phone, &player, 60).await;
@@ -262,7 +275,7 @@ async fn a_game_that_paints_itself_is_seen_to_change() {
 async fn it_ends_only_when_it_cannot_go_on() {
     let home = Phone {
         apps: Mutex::new(["com.android.launcher3/.Home"].into()),
-        ..Phone::default()
+        ..Phone::with_board()
     };
     let player = Player::new([Ok("tap 500 500")]);
     let (_, ended) = play_for(&home, &player, 60).await;
@@ -270,7 +283,7 @@ async fn it_ends_only_when_it_cannot_go_on() {
         .expect("nothing to play")
         .starts_with("Open a game first"));
 
-    let phone = Phone::default();
+    let phone = Phone::with_board();
     let busy = "Rate limited (HTTP 429)";
     let player = Player::new([Err(busy), Err(busy), Ok("tap 500 500")]);
     let (news, ended) = play_for(&phone, &player, 60).await;

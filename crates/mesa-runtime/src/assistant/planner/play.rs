@@ -367,8 +367,9 @@ impl Game {
         let mut changed = false;
         if let TurnResult::Continue { completed, issues } = end {
             let made = completed.iter().filter(|step| step.starts_with("Ran"));
-            self.moves += made.count() as u32;
-            changed = !issues.contains(NO_CHANGE);
+            let made = made.count() as u32;
+            self.moves += made;
+            changed = made > 0 && !issues.contains(NO_CHANGE);
             problems.push_str(issues.replace(NO_CHANGE, "").trim());
         }
         self.made = Some(Made {

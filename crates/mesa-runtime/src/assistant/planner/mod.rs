@@ -16,9 +16,9 @@ mod play;
 mod prompt;
 mod reply;
 mod run;
-mod view;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
