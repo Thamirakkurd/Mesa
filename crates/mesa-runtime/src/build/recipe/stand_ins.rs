@@ -2,6 +2,7 @@
 //! an Intel computer.
 
 use std::io;
+use std::os::unix::fs::symlink;
 
 use serde_json::{json, Value};
 
@@ -48,6 +49,25 @@ impl<G: Guest> Follower<'_, G> {
             _ => return Ok(None),
         };
         Ok(Some(done))
+    }
+
+    /// Some tools exist for ARM only in a kind that needs no libraries (musl), such as Dioxus'
+    /// `dx`. They look for Rust's own helpers under the name of that kind.
+    pub(super) fn name_rust_helpers(&self) {
+        let versions = format!("{}/.rustup/toolchains", self.place.home());
+        let versions = std::fs::read_dir(self.place.seen(&versions));
+        for version in versions.into_iter().flatten().flatten() {
+            let all = version.path().join("lib/rustlib");
+            let name = all.join("aarch64-unknown-linux-musl");
+            if all.join("aarch64-unknown-linux-gnu/bin").is_dir() && !name.join("bin").exists() {
+                let to = "../aarch64-unknown-linux-gnu/bin";
+                let made =
+                    std::fs::create_dir_all(&name).and_then(|()| symlink(to, name.join("bin")));
+                if let Err(err) = made {
+                    log::warn!("Rust's helpers could not get a second name: {err}");
+                }
+            }
+        }
     }
 
     /// The project is there already, only its parts in other places may be missing.
