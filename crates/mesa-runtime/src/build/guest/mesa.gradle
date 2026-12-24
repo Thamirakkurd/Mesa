@@ -101,8 +101,13 @@ def drawIcon = { File module, File to ->
     return true
 }
 
-/** C++ parts ask for a version of Google's tools. Gradle would fetch the ones for Intel. */
-def nativeTools = { android ->
+/** Makes a part of the app fit to Google's C++ tools for ARM computers. */
+def fitTools = { android ->
+    // They begin with Android 6. Every phone that has Mesa is newer.
+    ([android.defaultConfig] + android.productFlavors.toList()).each {
+        if (it.minSdk && it.minSdk < 23) it.minSdk = 23
+    }
+    // C++ parts ask for a version of the tools. Gradle would fetch the ones for Intel.
     def parts = android.externalNativeBuild
     def wanted = []
     if (parts.cmake.path || parts.ndkBuild.path) wanted << "ndk;" + android.ndkVersion
@@ -120,7 +125,7 @@ allprojects { p ->
     if (!isRecipe) layout.buildDirectory.set(new File(out, "build/" + group + (path == ":" ? "root" : path.substring(1).replace(":", "/"))))
 
     if (isRecipe) plugins.withId("com.android.library") {
-        extensions.getByName("androidComponents").finalizeDsl({ nativeTools(it) } as Action)
+        extensions.getByName("androidComponents").finalizeDsl({ fitTools(it) } as Action)
     }
     plugins.withId("com.android.application") {
         // A project may have several apps.
@@ -145,7 +150,7 @@ allprojects { p ->
                     it.jniLibs.srcDir(libraries)
                 }
             }
-            if (isRecipe) nativeTools(android)
+            if (isRecipe) fitTools(android)
         } as Action)
         def all = components.selector()
         components.onVariants(isRecipe ? all.all() : all.withBuildType("debug"), { variant ->

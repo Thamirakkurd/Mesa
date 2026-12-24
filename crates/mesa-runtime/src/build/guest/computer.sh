@@ -96,7 +96,6 @@ org.gradle.jvmargs=-Xmx${HEAP_MB}m -Dfile.encoding=UTF-8
 kotlin.daemon.jvmargs=-Xmx${HEAP_MB}m
 org.gradle.console=plain
 org.gradle.configuration-cache=false
-android.ndk.suppressMinSdkVersionError=23
 X
 }
 
