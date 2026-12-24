@@ -182,6 +182,7 @@ mod tests {
             assert!(!may_press(text), "{text}");
         }
         let mut secret = button("Password");
+        "android.widget.EditText".clone_into(&mut secret.role);
         secret.password = true;
         let typed = AssistantCmd::TypeText {
             text: "1234".to_owned(),

@@ -5,6 +5,7 @@ import android.graphics.RectF;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import org.json.JSONArray;
@@ -39,8 +40,13 @@ final class ScreenText {
             "superscript", "subscript", "lineBreak", "inlineTextBox"));
     private static final String LETTERS = "staticText";
 
+    /** Between two questions about the same letters. */
+    private static final long PAUSE_MS = 30;
+
     private final boolean letters;
     private final int keyboard;
+    /** How long it may still wait for letters, all in all. */
+    private long patience;
     final JSONArray blocks = new JSONArray();
     final JSONArray ahead = new JSONArray();
     private int aheadLength;
@@ -54,10 +60,12 @@ final class ScreenText {
     /**
      * @param letters also tell the place of every letter, to select some of them
      * @param keyboard the upper edge of the open keyboard, or 0. It covers what is below.
+     * @param patience how many milliseconds it may wait for a web page to find its letters
      */
-    ScreenText(boolean letters, int keyboard) {
+    ScreenText(boolean letters, int keyboard, long patience) {
         this.letters = letters;
         this.keyboard = keyboard;
+        this.patience = patience;
     }
 
     /** Read everything under {@code node}. Tells whether there was any text. */
@@ -74,7 +82,6 @@ final class ScreenText {
             StringBuilder text = new StringBuilder();
             List<RectF> places = new ArrayList<>();
             boolean known = join(node, text, places, 0);
-            early |= !known && node.isVisibleToUser();
             return add(node, text.toString(), known ? places : null);
         }
         boolean any = false;
@@ -86,9 +93,16 @@ final class ScreenText {
         if (any || text.isEmpty()) {
             return any;
         }
+        if (!role.isEmpty() && node.isVisibleToUser() && !tellsLetters(node)) {
+            // The name of a picture on a button, for those who cannot see it. It stands nowhere.
+            return true;
+        }
         RectF[] places = places(node, text.length());
-        early |= places == null && !role.isEmpty() && node.isVisibleToUser();
         return add(node, text, places == null ? null : Arrays.asList(places));
+    }
+
+    private static boolean tellsLetters(AccessibilityNodeInfo node) {
+        return node.getAvailableExtraData().contains(PLACES);
     }
 
     private static String role(AccessibilityNodeInfo node) {
@@ -129,7 +143,7 @@ final class ScreenText {
     }
 
     /** Put the parts of a line together. False: the place of a letter is not known. */
-    private static boolean join(
+    private boolean join(
             AccessibilityNodeInfo node, StringBuilder text, List<RectF> places, int depth) {
         boolean known = true;
         for (int i = 0; i < node.getChildCount() && depth < 6; i++) {
@@ -152,11 +166,26 @@ final class ScreenText {
         return known;
     }
 
-    /** Where each letter is on the screen, null for one that cannot be seen. */
-    private static RectF[] places(AccessibilityNodeInfo node, int length) {
-        if (length == 0 || !node.isVisibleToUser() || !node.getAvailableExtraData().contains(PLACES)) {
+    /**
+     * Where each letter is on the screen, null for one that cannot be seen. Chrome does not
+     * know it when it is asked for the first time.
+     */
+    private RectF[] places(AccessibilityNodeInfo node, int length) {
+        if (length == 0 || !node.isVisibleToUser() || !tellsLetters(node)) {
             return null;
         }
+        RectF[] places = askForPlaces(node, length);
+        boolean isWeb = !role(node).isEmpty();
+        while (places == null && isWeb && patience > 0) {
+            patience -= PAUSE_MS;
+            SystemClock.sleep(PAUSE_MS);
+            places = askForPlaces(node, length);
+        }
+        early |= places == null && isWeb;
+        return places;
+    }
+
+    private static RectF[] askForPlaces(AccessibilityNodeInfo node, int length) {
         Bundle args = new Bundle();
         args.putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0);
         args.putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, length);

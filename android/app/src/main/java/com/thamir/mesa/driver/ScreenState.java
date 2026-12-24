@@ -55,10 +55,12 @@ public final class ScreenState {
     /** The answer while the assistant itself covers the page, as when the user writes in it. */
     public static final String COVERED = "covered by the assistant";
 
-    /** How long a web page needs to find out where its letters are, on a fast phone. */
+    /**
+     * How long a web page may take to find out where its letters are. A fast phone needs 45 ms.
+     * To mark some of them the places matter most, and a guess is no good.
+     */
     private static final long LETTERS_MS = 45;
-    /** How often it is asked, when the places matter most: to mark some of them. */
-    private static final int LETTER_TRIES = 4;
+    private static final long LETTERS_LONGEST_MS = 1_200;
 
     /** Where the windows come from: UiAutomation or an accessibility service. */
     public interface Source {
@@ -360,11 +362,12 @@ public final class ScreenState {
         long seen = version();
         source.refresh();
         Front top = new Front();
-        ScreenText text = new ScreenText(letters, keyboard());
+        // The first look asks for all letters at once. The second waits for those that are late.
+        ScreenText text = new ScreenText(letters, keyboard(), 0);
         Rect screen = readAll(displayId, text, top);
-        for (int again = 1; text.early && again < (letters ? LETTER_TRIES : 2); again++) {
-            SystemClock.sleep(LETTERS_MS * again);
-            text = new ScreenText(letters, keyboard());
+        if (text.early) {
+            SystemClock.sleep(LETTERS_MS);
+            text = new ScreenText(letters, keyboard(), letters ? LETTERS_LONGEST_MS : LETTERS_MS);
             screen = readAll(displayId, text, top);
         }
         JSONObject payload = new JSONObject();
