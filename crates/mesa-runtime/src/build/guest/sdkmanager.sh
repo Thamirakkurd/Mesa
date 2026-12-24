@@ -4,6 +4,8 @@
 set -uo pipefail
 JAVA=17
 source "$(dirname "$(readlink -f "$0")")/tools.sh"
+# The parts of a project are built at the same time, and each asks for its tools by itself.
+exec 9> "$HOME_OF_TOOLS/lock" && flock 9
 rest=()
 wanted=0
 for one in "$@"; do
