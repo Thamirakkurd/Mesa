@@ -10,11 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {layer: proot, case: fresh, at: "0"}
           - {layer: proot, case: old, at: "0"}
-          - {layer: proot, case: stopped, at: "8 11 14 17 20"}
-          - {layer: proot, case: stopped, at: "23 26 29 33 38"}
-          - {layer: proot, case: stopped, at: "43 49 56 64 75"}
-          - {layer: vroot, case: stopped, at: "4 6 8 10 13 16 20 25"}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -58,6 +55,6 @@ jobs:
             done
           else
             go /tmp/b.log; grep -c . /tmp/b.log; grep -n -A3 "^dpkg: \|^E:\|rrors were\|^###" /tmp/b.log | cut -c1-300 | head -40
-            go /tmp/b.log; cut -c1-300 /tmp/b.log | tail -5
+            echo "=== order"; grep -aoE "^(Unpacking|Setting up|Processing triggers for) [^ ]+( \\([^)]*\\) over)?" /tmp/b.log | sed 's/Unpacking/U/;s/Setting up/S/;s/Processing triggers for/T/;s/:arm64//' | tr '\n' ';' | fold -w 900
           fi
           exit 0

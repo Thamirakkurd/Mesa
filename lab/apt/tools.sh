@@ -13,4 +13,4 @@ done
 echo "### missing ${#missing[@]}: ${missing[*]}"
 [ ${#missing[@]} = 0 ] && exit 0
 dpkg --configure -a > /tmp/conf.log 2>&1; echo "### configure -a: $?"; grep -n "rror" /tmp/conf.log | head -5
-apt update -qq; apt install -y -qq --no-install-recommends "${missing[@]}"
+apt update -qq; apt install -y -qq --no-install-recommends -o Debug::pkgDPkgPM=1 "${missing[@]}" > /tmp/dbg.log 2>&1; echo "### dpkg calls: $(grep -ac "^\(/\|.\)*dpkg.*--" /tmp/dbg.log)"; grep -aE "dpkg.*(--unpack|--configure|--remove|--triggers)" /tmp/dbg.log | cut -c1-600 | head -40; apt install -y -qq --no-install-recommends "${missing[@]}"
