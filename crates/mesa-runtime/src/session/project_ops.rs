@@ -255,6 +255,7 @@ impl Session {
             let remove = move || {
                 remove_project_dir(&workspace, &target, &ubuntu)?;
                 crate::build::forget(&ubuntu, &folder);
+                crate::site::forget(&ubuntu, &folder);
                 io::Result::Ok(())
             };
             match tokio::task::spawn_blocking(remove).await {

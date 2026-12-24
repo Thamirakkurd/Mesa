@@ -81,12 +81,9 @@ object MesaNative {
     @JvmStatic
     external fun nativePilotAction(action: String)
 
-    /**
-     * Relay one preview WebView console line to the daemon as a plain string.
-     * No parsing happens on either side of this seam beyond line bounding.
-     */
+    /** What happens with the app or website in Draft UI. [picture] is a JPEG, or empty. */
     @JvmStatic
-    external fun nativePreviewConsole(lines: String)
+    external fun nativeLiveNews(what: String, text: String, number: Int, picture: ByteArray)
 
     /**
      * Relay one voice-to-prompt callback (`partial` | `final` | `error`)

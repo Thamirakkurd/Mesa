@@ -9,16 +9,16 @@ use serde::{Deserialize, Serialize};
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
     AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
-    BackupFile, BuildStep, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftPhone, DraftView,
-    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
-    HarnessLog, HarnessOp, LocalLlmStatus, LocalTuning, MadePiece, McpServerConfig, McpTestResult,
-    MessagePage, MessageUsage, Notice, OwnTasks, OwnTasksOp, PermissionDecision, PermissionPrompt,
-    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, RecentMediaItem,
-    ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary,
-    SectionedSettings, SentFiles, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary,
-    StorageReport, StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta,
-    TableStart, TableSynthesis, TestApp, TestAppOp, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
-    UpdateStatus, UsageSummary,
+    BackupFile, BuildStep, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftLive, DraftPhone,
+    DraftView, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult,
+    HarnessId, HarnessLog, HarnessOp, LiveOp, LivePage, LocalLlmStatus, LocalTuning, MadePiece,
+    McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, OwnTasks, OwnTasksOp,
+    PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary,
+    QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
+    SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles, SessionSummary,
+    ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
+    TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, TestApp, TestAppOp,
+    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -466,14 +466,6 @@ pub enum ClientBody {
         #[serde(default)]
         expected_size_bytes: u64,
     },
-    /// Ask the daemon for the listening loopback ports (`/proc/net/tcp`);
-    /// answered with [`DaemonBody::LocalPorts`].
-    ListLocalPorts,
-    /// Open the local preview WebView for a validated loopback `url`.
-    OpenPreview {
-        url: String,
-        desktop: bool,
-    },
     /// Start voice-to-prompt listening; `lang` is a BCP-47 tag or `None`
     /// for the device default. Answered by streamed
     /// [`DaemonBody::VoiceTranscript`] frames.
@@ -744,6 +736,14 @@ pub enum ClientBody {
     TestApp(TestAppOp),
     /// The triggers and tasks that models have made.
     OwnTasks(OwnTasksOp),
+    /// The app itself or the website in Draft UI.
+    Live(LiveOp),
+    /// Open Draft UI with the page of a server that runs already, such as one that a model has
+    /// started.
+    OpenServer {
+        url: String,
+        phone: DraftPhone,
+    },
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -850,12 +850,6 @@ pub enum DaemonBody {
     FilesListing(FilesListing),
     /// One project file's viewer content (empty when binary/too large).
     FileContent(FileContent),
-    /// Listening loopback ports detected host-side for the preview sheet.
-    LocalPorts(Vec<u16>),
-    /// Preview WebView console lines, streamed from the host shim in order.
-    PreviewConsole {
-        lines: Vec<String>,
-    },
     /// Voice-to-prompt relay: interim (`partial`) or final transcript text,
     /// or a non-empty `error` while listening stopped. The UI appends a
     /// final `text` to the composer draft without clearing existing text.
@@ -969,6 +963,9 @@ pub enum DaemonBody {
     OwnTasks(OwnTasks),
     /// Go to the chat, whatever is open now.
     ShowChat,
+    Live(DraftLive),
+    /// Another page was found. The first one has the number 0.
+    LivePage(LivePage),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

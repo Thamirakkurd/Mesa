@@ -271,11 +271,12 @@ impl Session {
             AuxEvent::PilotSelfTest(report) => {
                 self.on_pilot_selftest(report).await;
             }
-            AuxEvent::LocalPorts(ports) => {
-                self.emit(DaemonBody::LocalPorts(ports)).await;
-            }
             AuxEvent::Draft(number, view) => self.on_draft_drawn(number, view).await,
             AuxEvent::TestApp(number, news) => self.on_build_news(number, news).await,
+            AuxEvent::LiveScreen(number, opened) => self.on_live_screen(number, opened).await,
+            AuxEvent::CodeIsNewer(number) => self.on_newer_code(number).await,
+            AuxEvent::Site(number, news) => self.on_site_news(number, news).await,
+            AuxEvent::SiteIdle(number) => self.on_site_idle(number).await,
             AuxEvent::OwnTasksGoOn => self.on_own_tasks_tick().await,
             AuxEvent::OwnTaskWakes(id) => self.on_own_task_wakes(&id).await,
             AuxEvent::OwnCheck { id, printed } => self.on_own_check(id, printed).await,

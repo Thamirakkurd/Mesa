@@ -20,7 +20,7 @@ if ! symbols="$("$READELF" --dyn-syms -W "$SO" | awk '$7 != "UND" { print $8 }')
 fi
 # Every `external fun` is checked, including `nativePilotAction` (pilot
 # notification/pill actions) added with the Live Update shims,
-# `nativePreviewConsole` (preview WebView console lines, Section 8),
+# `nativeLiveNews` (the app or website in Draft UI),
 # `nativeSpeechEvent` (voice-to-prompt callbacks, Section 9) and
 # `SpeechNative.nativeServe` (isolated `:speech` worker).
 names="$(grep -oE 'external fun [a-zA-Z]+' "$KT" | awk '{ print $3 }')"

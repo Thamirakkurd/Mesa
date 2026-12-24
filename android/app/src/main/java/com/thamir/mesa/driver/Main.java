@@ -55,7 +55,7 @@ import java.util.concurrent.TimeUnit;
  * <p>No HTTP client, no AI logic, no state persistence: only UiAutomation tree reads,
  * AccessibilityEvent change notifications, direct InputEvent injection, Unicode
  * {@code ACTION_SET_TEXT} / clipboard paste, off-screen VirtualDisplay management,
- * and screenshots.
+ * the screen for the app in Draft UI, and screenshots.
  *
  * <p>Three connections, so that a slow job never delays a tap:
  * {@code cmd} answers one line per command, {@code frames} answers screenshot commands,
@@ -110,6 +110,8 @@ public final class Main {
     private final ScreenState screen;
     private final Method injectQuickly = findQuickInject();
     private final Map<Integer, VirtualDisplaySlot> virtualDisplays = new HashMap<>();
+    /** The app that Draft UI shows, once there was one. */
+    private LiveScreen live;
 
     private Main(UiAutomation ui, HandlerThread thread) {
         this.ui = ui;
@@ -443,10 +445,67 @@ public final class Main {
                 writeLine(out, "OK");
                 break;
             }
+            case "LIVE": {
+                if (live == null) {
+                    live = new LiveScreen(new LiveScreen.Hands() {
+                        @Override
+                        public void inject(InputEvent event, int display) {
+                            injectEvent(event, display);
+                        }
+
+                        @Override
+                        public UiAutomation ui() {
+                            return ui;
+                        }
+                    });
+                }
+                live.announce(parts[1]);
+                writeLine(out, "OK");
+                break;
+            }
+            case "LIVE_START":
+            case "LIVE_BACK":
+            case "LIVE_WALK":
+            case "LIVE_STAY":
+            case "LIVE_PAGE":
+            case "LIVE_WORDS":
+            case "LIVE_END":
+                if (live == null) {
+                    writeLine(out, "ERR no app is shown");
+                } else {
+                    writeLine(out, handleLive(cmd, parts));
+                }
+                break;
             default:
                 writeLine(out, "ERR unknown command " + cmd);
                 break;
         }
+    }
+
+    private String handleLive(String cmd, String[] parts) {
+        switch (cmd) {
+            case "LIVE_START":
+                live.start();
+                break;
+            case "LIVE_BACK":
+                live.back();
+                break;
+            case "LIVE_WALK":
+                live.walk(Integer.parseInt(parts[1]));
+                break;
+            case "LIVE_STAY":
+                live.stopWalk();
+                break;
+            case "LIVE_PAGE":
+                live.open(Integer.parseInt(parts[1]));
+                break;
+            case "LIVE_WORDS":
+                return "WORDS " + Base64.encodeToString(
+                        live.words().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            default:
+                live.end();
+        }
+        return "OK";
     }
 
     /** One moment of a touch that began at {@code downTime}. */
@@ -785,7 +844,7 @@ public final class Main {
         ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
         VirtualDisplay vd = null;
         try {
-            vd = createVirtualDisplayViaGlobal(width, height, dpi, reader.getSurface());
+            vd = createDisplay("mesa-bg", width, height, dpi, reader.getSurface(), VD_FLAGS);
             if (vd == null || vd.getDisplay() == null) {
                 throw new IllegalStateException("virtual display unavailable on this device");
             }
@@ -818,14 +877,14 @@ public final class Main {
         }
     }
 
-    private static VirtualDisplay createVirtualDisplayViaGlobal(
-            int width, int height, int dpi, Surface surface) throws Exception {
+    static VirtualDisplay createDisplay(
+            String name, int width, int height, int dpi, Surface surface, int flags) throws Exception {
         Class<?> builderCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
         Object builder = builderCls
                 .getConstructor(String.class, int.class, int.class, int.class)
-                .newInstance("mesa-bg", width, height, dpi);
+                .newInstance(name, width, height, dpi);
         builderCls.getMethod("setSurface", Surface.class).invoke(builder, surface);
-        builderCls.getMethod("setFlags", int.class).invoke(builder, VD_FLAGS);
+        builderCls.getMethod("setFlags", int.class).invoke(builder, flags);
         Object config = builderCls.getMethod("build").invoke(builder);
 
         Class<?> dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
@@ -960,6 +1019,9 @@ public final class Main {
     }
 
     private void shutdown() {
+        if (live != null) {
+            live.end();
+        }
         destroyAllVirtualDisplays();
         try {
             Method disconnect = UiAutomation.class.getDeclaredMethod("disconnect");

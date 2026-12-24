@@ -39,6 +39,7 @@ pub mod sectioned;
 pub mod session;
 pub mod shared;
 pub mod shell;
+pub mod site;
 pub mod skills;
 pub mod table;
 pub mod transport;

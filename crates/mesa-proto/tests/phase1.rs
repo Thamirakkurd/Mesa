@@ -1641,6 +1641,13 @@ fn draft_ui_frames_round_trip() {
     assert_eq!(own_words(&woken), Some(("Look", "Look at it\nagain")));
     assert_eq!(own_words("[Woke up"), None);
     roundtrip_client(ClientBody::TestApp(TestAppOp::RemoveTools));
+    for op in [LiveOp::Way(DraftWay::Site), LiveOp::OpenPage(7)] {
+        roundtrip_client(ClientBody::Live(op));
+    }
+    roundtrip_client(ClientBody::OpenServer {
+        url: "http://127.0.0.1:5173/".to_owned(),
+        phone: DraftPhone::default(),
+    });
     let step = BuildStep {
         name: "App".to_owned(),
         state: StepState::Running,
@@ -1648,7 +1655,19 @@ fn draft_ui_frames_round_trip() {
         now: "Gradle".to_owned(),
         percent: 58,
     };
-    roundtrip_daemon(DaemonBody::TestAppSteps(vec![step]));
+    roundtrip_daemon(DaemonBody::TestAppSteps(vec![step.clone()]));
+    roundtrip_daemon(DaemonBody::Live(DraftLive {
+        way: DraftWay::Site,
+        has_site: true,
+        site: "Shop".to_owned(),
+        stage: LiveStage::Starting(vec![step]),
+        ..DraftLive::default()
+    }));
+    roundtrip_daemon(DaemonBody::LivePage(LivePage {
+        number: 2,
+        name: "Settings".to_owned(),
+        picture: "AAAA".to_owned(),
+    }));
     roundtrip_daemon(DaemonBody::TestApp(TestApp {
         name: "Star".to_owned(),
         test_name: "Star Test".to_owned(),

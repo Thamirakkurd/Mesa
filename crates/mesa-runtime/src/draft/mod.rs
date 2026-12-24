@@ -2,6 +2,8 @@
 //!
 //! The drawing follows the files: when one is saved, the page is drawn again where it was.
 
+pub mod words;
+
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -25,15 +27,11 @@ enum Ask {
 }
 
 /// An app that is being shown. It ends when this is dropped.
-pub struct Drawing {
-    pub project_id: String,
-    ask: Sender<Ask>,
-}
+pub struct Drawing(Sender<Ask>);
 
 impl Drawing {
     /// Draw the app in `root` and `tell` every new page.
     pub fn open(
-        project_id: String,
         root: PathBuf,
         phone: DraftPhone,
         tell: impl Fn(DraftView) + Send + 'static,
@@ -52,28 +50,28 @@ impl Drawing {
         if let Err(err) = started {
             log::error!("the drawing did not start: {err}");
         }
-        Self { project_id, ask }
+        Self(ask)
     }
 
     pub fn touch(&self, numbers: Vec<u32>, value: String) {
         let numbers = numbers.into_iter().map(|number| number as usize).collect();
-        let _ = self.ask.send(Ask::Touch { numbers, value });
+        let _ = self.0.send(Ask::Touch { numbers, value });
     }
 
     /// Go back in the app. It says [`DraftView::Closed`] where there is no way back.
     pub fn back(&self) {
-        let _ = self.ask.send(Ask::Back);
+        let _ = self.0.send(Ask::Back);
     }
 
     /// Remember which lines of the code draw what can be seen now.
     pub fn see(&self, places: Vec<String>) {
-        let _ = self.ask.send(Ask::See(places));
+        let _ = self.0.send(Ask::See(places));
     }
 
     /// The code of what can be seen now.
     pub async fn code(&self) -> Vec<Piece> {
         let (reply, code) = oneshot::channel();
-        let _ = self.ask.send(Ask::Code(reply));
+        let _ = self.0.send(Ask::Code(reply));
         code.await.unwrap_or_default()
     }
 }

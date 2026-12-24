@@ -27,6 +27,7 @@ mod harness_status;
 mod health;
 mod history_ops;
 mod lens_ops;
+mod live_ops;
 mod local_llm_ops;
 mod made_ops;
 mod mcp_ops;
@@ -49,16 +50,18 @@ mod ubuntu_ops;
 mod update_ops;
 mod voice_ops;
 
+pub use live_ops::LiveNews;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    own_words, AppearanceMode, CiRun, DaemonBody, DevToolInfo, FastUbuntu, GitHubDeviceFlow,
-    GitHubRepo, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult,
-    PlanLimit, QueuedItemSummary, QuotaSettings, RootfsProgress, SectionedRunSummary,
-    SectionedSettings, ShizukuStatus, StorageReport, ThinkingLevel, TurnCheckpointSummary,
-    UpdateStatus, SHELL_STREAM_ID,
+    own_words, AppearanceMode, CiRun, DaemonBody, DevToolInfo, DraftWay, FastUbuntu,
+    GitHubDeviceFlow, GitHubRepo, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry,
+    McpTestResult, PlanLimit, QueuedItemSummary, QuotaSettings, RootfsProgress,
+    SectionedRunSummary, SectionedSettings, ShizukuStatus, StorageReport, ThinkingLevel,
+    TurnCheckpointSummary, UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -144,10 +147,8 @@ pub enum SessionCmd {
         state: String,
         message: String,
     },
-    /// Preview WebView console lines relayed by the host shim (plain strings).
-    PreviewConsole {
-        lines: Vec<String>,
-    },
+    /// What happens with the app or website in Draft UI.
+    LiveNews(live_ops::LiveNews),
     /// One `SpeechRecognizer` callback (`partial` | `final` | `error`) from
     /// the host shim via JNI `nativeSpeechEvent`.
     SpeechEvent {
@@ -239,9 +240,14 @@ pub struct Session {
     github_username: String,
     /// Shizuku/`mesa-pilot` bridge session state (see [`PilotSessionState`]).
     pilot: PilotSessionState,
-    /// The app that Draft UI shows, and how many were opened.
-    draft: Option<crate::draft::Drawing>,
+    /// Draft UI while it is open, and how often it was opened.
+    draft: Option<draft_ops::OpenDraft>,
     draft_number: u32,
+    /// What the user has chosen to see of each project.
+    draft_ways: HashMap<String, DraftWay>,
+    /// The website whose server runs, and how many were started.
+    site: Option<live_ops::RunningSite>,
+    site_number: u32,
     /// The app of a project as a real app beside the user's own.
     test_app: build_ops::TestAppState,
     /// The triggers and tasks that models have made.
@@ -271,9 +277,6 @@ pub struct Session {
     /// Quota Saver controls, persisted under the `quota_settings` meta key
     /// (JSON) and replayed in every snapshot; applied to each API turn.
     quota_settings: QuotaSettings,
-    /// Bounded (500) preview-console lines for the current page session;
-    /// cleared whenever a new preview is opened.
-    preview_console: Vec<String>,
     /// Voice-to-prompt capture state (see [`VoiceState`]).
     voice: VoiceState,
     /// Local GGUF selections (model file, ctx, threads), persisted under
@@ -684,11 +687,17 @@ pub(crate) enum AuxEvent {
     /// Finished zero-token background pilot self-test report.
     PilotSelfTest(mesa_proto::PilotSelfTestReport),
     /// Background local-port discovery finished (Preview port picker).
-    LocalPorts(Vec<u16>),
     /// The drawing with this number shows something new.
     Draft(u32, mesa_proto::DraftView),
     /// The build with this number tells something.
     TestApp(u32, crate::build::News),
+    /// The helper has a screen for the app of this Draft UI, or why it has none.
+    LiveScreen(u32, Result<(), String>),
+    /// The app on the screen of this Draft UI is older than its code.
+    CodeIsNewer(u32),
+    Site(u32, crate::site::News),
+    /// Nobody has looked at this website for a while.
+    SiteIdle(u32),
     /// Something of the triggers and tasks may begin.
     OwnTasksGoOn,
     /// This task is over, and the model that started it goes on.
@@ -974,6 +983,9 @@ impl Session {
             },
             draft: None,
             draft_number: 0,
+            draft_ways: HashMap::new(),
+            site: None,
+            site_number: 0,
             test_app: build_ops::TestAppState::default(),
             own_tasks: own_tasks_ops::OwnTasksState::default(),
             assistant: assistant_ops::AssistantActor::default(),
@@ -988,7 +1000,6 @@ impl Session {
             fast_ubuntu: FastUbuntu::default(),
             pricing_overrides: String::new(),
             quota_settings: QuotaSettings::default(),
-            preview_console: Vec::new(),
             voice: VoiceState::default(),
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
@@ -1123,9 +1134,7 @@ impl Session {
                         self.on_assistant_audio_state(run_id, request_id, state, message)
                             .await;
                     }
-                    Some(SessionCmd::PreviewConsole { lines }) => {
-                        self.on_preview_console(lines).await;
-                    }
+                    Some(SessionCmd::LiveNews(news)) => self.on_live_news(news).await,
                     Some(SessionCmd::SpeechEvent { kind, text }) => {
                         self.on_speech_event(kind, text).await;
                     }
@@ -1137,7 +1146,8 @@ impl Session {
                         self.section.reset();
                         self.table.reset();
                         self.pilot.reset();
-                        self.draft = None;
+                        self.close_draft().await;
+                        self.end_site();
                         self.test_app = build_ops::TestAppState::default();
                         self.stop_shell("daemon shutdown").await;
                         break;

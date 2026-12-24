@@ -332,6 +332,10 @@ impl Session {
             self.on_test_app_notice(ok, text).await;
             return;
         }
+        if scope == super::build_ops::THERE {
+            self.on_test_app_there(ok, &text).await;
+            return;
+        }
         if scope != "update" {
             self.emit_notice(scope, ok, text).await;
             return;

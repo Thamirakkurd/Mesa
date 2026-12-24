@@ -13,6 +13,7 @@ use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
+use crate::session::LiveNews;
 use crate::{global, HostStatus, OsExitReason};
 
 /// Decode a short Java string (a host path or HUD label) to owned UTF-8.
@@ -511,22 +512,6 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantText(
     }
 }
 
-/// Forward one preview-console line from the shim WebView; the string crosses
-/// verbatim and the actor decides how to bound and relay it.
-fn preview_console(env: &mut JNIEnv<'_>, lines: &JString<'_>) -> Result<(), jni::errors::Error> {
-    let lines = match text(env, lines) {
-        Ok(value) => value,
-        Err(err) => {
-            clear_exc(env);
-            return Err(err);
-        }
-    };
-    if let Some(daemon) = global::current() {
-        daemon.preview_console(vec![lines]);
-    }
-    Ok(())
-}
-
 /// Forward one speech-recognition callback (`partial` | `final` | `error`);
 /// both strings cross verbatim and the actor bounds and relays them.
 fn speech_event(
@@ -570,17 +555,35 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeSpeechEvent(
     }
 }
 
+/// Something happened with the app or website in Draft UI. `picture` is a JPEG, or empty.
 #[no_mangle]
-pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePreviewConsole(
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeLiveNews(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
-    lines: JString<'_>,
+    what: JString<'_>,
+    words: JString<'_>,
+    number: jint,
+    picture: JByteArray<'_>,
 ) {
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| preview_console(&mut env, &lines)));
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let news = LiveNews {
+            what: text(&mut env, &what)?,
+            text: text(&mut env, &words)?,
+            number: number.max(0) as u32,
+            picture: env.convert_byte_array(&picture)?,
+        };
+        if let Some(daemon) = global::current() {
+            daemon.live_news(news);
+        }
+        Ok::<(), jni::errors::Error>(())
+    }));
     match result {
         Ok(Ok(())) => {}
-        Ok(Err(err)) => log::error!("nativePreviewConsole failed: {err}"),
-        Err(_) => log::error!("nativePreviewConsole panicked"),
+        Ok(Err(err)) => {
+            clear_exc(&mut env);
+            log::error!("nativeLiveNews failed: {err}");
+        }
+        Err(_) => log::error!("nativeLiveNews panicked"),
     }
 }
 

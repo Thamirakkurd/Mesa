@@ -10,12 +10,13 @@ mod recipe;
 mod run;
 
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::ubuntu::links::remove_tree;
 
 pub use plan::{hands, heap_mb, Buildable, Plan};
 pub use recipe::Recipe;
-pub use run::{build, Build, News, Place};
+pub use run::{build, write_scripts, Build, Log, News, Place, TOOLS_SCRIPT};
 
 /// Where everything for building lies in Ubuntu.
 pub const TOOLS: &str = "/opt/mesa-android";
@@ -46,12 +47,42 @@ pub fn note_minutes(rootfs: &Path, project: &str, minutes: u32) {
     }
 }
 
+fn installed_file(rootfs: &Path, project: &str) -> PathBuf {
+    let work = rootfs.join(work_folder(project).trim_start_matches('/'));
+    work.join("installed")
+}
+
+/// What Android calls the test app that was installed last, and when its build began.
+pub fn installed(rootfs: &Path, project: &str) -> Option<(String, SystemTime)> {
+    let text = std::fs::read_to_string(installed_file(rootfs, project)).ok()?;
+    let (id, began_ms) = text.trim().split_once('\n')?;
+    let began = Duration::from_millis(began_ms.parse().ok()?);
+    Some((id.to_owned(), SystemTime::UNIX_EPOCH + began))
+}
+
+pub fn note_installed(rootfs: &Path, project: &str, id: &str, began: SystemTime) {
+    let began = began.duration_since(SystemTime::UNIX_EPOCH);
+    let text = format!("{id}\n{}", began.unwrap_or_default().as_millis());
+    if let Err(err) = std::fs::write(installed_file(rootfs, project), text) {
+        log::warn!("the test app could not be noted: {err}");
+    }
+}
+
+/// The user has removed the test app.
+pub fn forget_installed(rootfs: &Path, project: &str) {
+    let _ = std::fs::remove_file(installed_file(rootfs, project));
+}
+
+/// Whether this is the name of one folder, and no way to somewhere else.
+pub fn is_name(project: &str) -> bool {
+    let mut parts = Path::new(project).components();
+    matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none()
+}
+
 /// Delete what building a project made. The project itself is gone already.
 pub fn forget(rootfs: &Path, project: &str) {
-    let mut parts = Path::new(project).components();
-    let is_name = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
     let work = rootfs.join(work_folder(project).trim_start_matches('/'));
-    if is_name && work.is_dir() {
+    if is_name(project) && work.is_dir() {
         if let Err(err) = remove_tree(rootfs, &work) {
             log::warn!("what was built from {project} could not be deleted: {err}");
         }
@@ -76,6 +107,13 @@ mod tests {
         assert_eq!(last_minutes(dir.path(), "star"), 0);
         note_minutes(dir.path(), "star", 12);
         assert_eq!(last_minutes(dir.path(), "star"), 12);
+        assert_eq!(installed(dir.path(), "star"), None);
+        let began = SystemTime::UNIX_EPOCH + Duration::from_millis(1_766_000_000_123);
+        note_installed(dir.path(), "star", "com.star.mesatest", began);
+        let known = Some(("com.star.mesatest".to_owned(), began));
+        assert_eq!(installed(dir.path(), "star"), known);
+        forget_installed(dir.path(), "star");
+        assert_eq!(installed(dir.path(), "star"), None);
         forget(dir.path(), "star");
         assert!(!work.join("star").exists() && work.join("moon").is_dir());
     }

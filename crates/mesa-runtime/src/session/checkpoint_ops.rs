@@ -240,6 +240,7 @@ impl Session {
             }
             self.emit_notice("git", true, "Turn reverted").await;
             self.send_app_snapshot().await;
+            self.follow_code();
         } else {
             self.emit_notice("git", false, "Could not revert this turn")
                 .await;

@@ -17,7 +17,7 @@ use crate::assistant::voice::MicSound;
 use crate::config::{INBOUND_CAPACITY, OUTBOUND_CAPACITY};
 use crate::error::DaemonError;
 use crate::host::{HostStatus, OsExitReason};
-use crate::session::{Session, SessionCmd};
+use crate::session::{LiveNews, Session, SessionCmd};
 use crate::shared::Shared;
 use crate::shell::ShellLauncher;
 use crate::transport::Transport;
@@ -326,10 +326,9 @@ impl MesaDaemon {
         self.cmd_tx.send(SessionCmd::AssistantText { text }).is_ok()
     }
 
-    /// Forward preview WebView console lines from the host shim to the actor.
-    /// Plain strings only; the actor bounds and relays them to the UI.
-    pub fn preview_console(&self, lines: Vec<String>) {
-        let _ = self.cmd_tx.send(SessionCmd::PreviewConsole { lines });
+    /// Something happened with the app or website in Draft UI.
+    pub fn live_news(&self, news: LiveNews) {
+        let _ = self.cmd_tx.send(SessionCmd::LiveNews(news));
     }
 
     /// Forward one `SpeechRecognizer` callback (`partial` | `final` |

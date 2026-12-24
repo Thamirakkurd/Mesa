@@ -57,6 +57,8 @@ pub struct DriverClient {
     starting: tokio::sync::Mutex<()>,
     /// Between a start and a stop: a driver that dies meanwhile is started again.
     wanted: AtomicBool,
+    /// An app is on its screen, which would go with it.
+    is_live: Arc<AtomicBool>,
     failed_at: Mutex<Option<Instant>>,
     changes: Arc<ScreenChanges>,
     /// The way to the app, which keeps its floating button above the keyboard.
@@ -75,6 +77,7 @@ impl DriverClient {
             link: Arc::default(),
             starting: tokio::sync::Mutex::new(()),
             wanted: AtomicBool::new(false),
+            is_live: Arc::default(),
             failed_at: Mutex::new(None),
             changes: Arc::default(),
             host: Arc::default(),
@@ -228,6 +231,7 @@ impl DriverClient {
         *lock(&self.link) = Some(link.clone());
         let (current, changes) = (Arc::clone(&self.link), Arc::clone(&self.changes));
         let host = Arc::clone(&self.host);
+        let is_live = Arc::clone(&self.is_live);
         tokio::spawn(async move {
             let keyboard = |edge: &str| {
                 let sink = lock(&host).clone();
@@ -235,7 +239,8 @@ impl DriverClient {
                     sink("assistant_dock_keyboard", edge);
                 }
             };
-            follow(connections.events, &changes, &link, keyboard).await;
+            let is_used = || is_live.load(Ordering::Acquire);
+            follow(connections.events, &changes, &link, is_used, keyboard).await;
             // Nobody will tell when it closes.
             keyboard("0");
             link.gone.cancel();
@@ -346,6 +351,32 @@ impl DriverClient {
             })
     }
 
+    /// Give Mesa's window a screen for the app in Draft UI. It starts the driver.
+    pub async fn open_live(&self) -> Result<(), String> {
+        if !self.ready().await {
+            return Err("Shizuku does not run".to_owned());
+        }
+        let window = format!("LIVE {}.live", *lock(&self.app_id));
+        self.live(window).await?;
+        self.is_live.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// One command for the app on that screen.
+    pub async fn live(&self, command: String) -> Result<String, String> {
+        let answer = self.ask(command).await.map_err(|err| err.to_string())?;
+        match answer.strip_prefix("ERR ") {
+            Some(reason) => Err(reason.to_owned()),
+            None => Ok(answer),
+        }
+    }
+
+    pub async fn close_live(&self) {
+        if self.is_live.swap(false, Ordering::AcqRel) {
+            let _ = self.ask("LIVE_END".to_owned()).await;
+        }
+    }
+
     /// Release a display made by [`Self::create_virtual_display`].
     pub async fn destroy_virtual_display(&self, display: u32) {
         if display != 0 {
@@ -368,6 +399,7 @@ async fn follow(
     mut events: Channel,
     changes: &ScreenChanges,
     link: &Link,
+    is_used: impl Fn() -> bool,
     keyboard: impl Fn(&str),
 ) {
     loop {
@@ -387,7 +419,7 @@ async fn follow(
         } else if let Some(edge) = line.strip_prefix("K ") {
             keyboard(edge);
         }
-        if lock(&link.last_used).elapsed() > IDLE_LIMIT {
+        if lock(&link.last_used).elapsed() > IDLE_LIMIT && !is_used() {
             log::debug!("the driver is no longer used");
             return;
         }
