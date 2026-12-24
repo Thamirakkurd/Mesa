@@ -3,7 +3,6 @@
 #[path = "../../../crates/mesa-runtime/src/build/recipe/mod.rs"]
 mod recipe;
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::time::Instant;
 
@@ -36,6 +35,9 @@ impl Guest for Direct {
     fn step(&mut self, name: &str) {
         self.say(&format!("  - {name}"));
     }
+    fn said(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 fn main() {
@@ -47,7 +49,8 @@ fn main() {
         tools: "/opt/mesa-android".to_owned(),
         out: format!("/opt/mesa-android/work/{name}"),
     };
-    let recipe = Recipe::find(project.as_ref()).expect("no recipe");
+    let recipe = Recipe::find(project.as_ref())
+        .unwrap_or_else(|| Recipe::of_command("gradle :app:assembleDebug", ""));
     println!("{} makes the app: {:?}, wants {:?}", recipe.file(), recipe.jobs(), recipe.wants());
     let script = |file: &str| {
         let ended = std::process::Command::new("bash")
@@ -56,20 +59,15 @@ fn main() {
             .envs([("HOME", "/root"), ("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")])
             .envs([("LANG", "C.UTF-8"), ("PROJECT", project), ("OUT", &place.out), ("HEAP_MB", "2048"), ("JAVA", "17")])
             .env("WANTS", recipe.wants())
+            .env("GRADLE", std::env::var("GRADLE").unwrap_or_else(|_| "8.13".to_owned()))
             .status();
         assert!(ended.is_ok_and(|ended| ended.success()), "{file} failed");
     };
     script("computer.sh");
     here.say("the computer is ready");
-    let facts = std::fs::read_to_string(format!("{}/facts", place.out)).unwrap_or_default();
-    println!("{facts}");
-    let facts = facts.lines().filter_map(|line| line.split_once('='));
-    let now = Now {
-        test_name: "Mesa Test".to_owned(),
-        token: std::env::var("GH_TOKEN").unwrap_or_default(),
-        hands: 4,
-        facts: facts.map(|(name, value)| (name.to_owned(), value.to_owned())).collect::<HashMap<_, _>>(),
-    };
+    println!("{}", std::fs::read_to_string(format!("{}/facts", place.out)).unwrap_or_default());
+    let user = std::env::var("GH_TOKEN").ok().map(|key| ("Thamirakkurd".to_owned(), key));
+    let now = Now::read(&place, "Mesa Test".to_owned(), 4, user).expect("facts");
     let ended = {
         let mut follower = recipe.follower(place.clone(), Direct(here.0), &now);
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -82,7 +80,7 @@ fn main() {
     here.step("");
     match ended {
         Err(mistake) => {
-            here.say(&format!("FAILED at \"{}\": {}", mistake.step, mistake.why));
+            here.say(&format!("FAILED at \"{}\": {:?}", mistake.step, mistake.why));
             std::process::exit(1);
         }
         Ok(()) => here.say("the recipe is done"),
