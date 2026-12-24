@@ -121,8 +121,8 @@ pub fn forbids_ai(text: &str) -> bool {
         .collect();
     let said = format!(" {} ", words.join(" "));
     let has = |term: &&str| said.contains(&format!(" {term} "));
-    PLAIN.iter().any(|term| has(&term))
-        || (SHORT.iter().any(|term| has(&term)) && RULE.iter().any(|term| has(&term)))
+    let any = |terms: &[&str]| terms.iter().any(has);
+    any(&PLAIN) || (any(&SHORT) && any(&RULE))
 }
 
 /// Whether Mesa may do this while it plays. It never asks: what needs a yes is not done.
