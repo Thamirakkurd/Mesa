@@ -236,8 +236,9 @@ impl Recipe {
         let mut around = HashMap::from([
             ("PATH", path.join(":")),
             ("HOME", home.clone()),
-            // Java looks for a home by itself.
-            ("ANDROID_USER_HOME", format!("{home}/.android")),
+            // The key for test apps lies there. `build.sh` uses the same, so that Android takes
+            // the next test app for a newer version of the last one.
+            ("ANDROID_USER_HOME", "/root/.android".to_owned()),
             ("LANG", "C.UTF-8".to_owned()),
             ("CI", "true".to_owned()),
             ("GITHUB_ACTIONS", "true".to_owned()),
