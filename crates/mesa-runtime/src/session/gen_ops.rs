@@ -431,7 +431,7 @@ impl Session {
             last.content = expanded;
             if let Some(note) = draft {
                 last.content.push_str("\n\n");
-                last.content.push_str(note);
+                last.content.push_str(&note);
             }
         }
         // Quota Saver replay: digest stale tool results and prune older
@@ -1222,6 +1222,7 @@ impl Session {
             self.finish_checkpoint(pending, message_id, &session_id, &hint)
                 .await;
         }
+        self.follow_code();
     }
 
     /// The message a run writes now. It is another one than at the start once the run

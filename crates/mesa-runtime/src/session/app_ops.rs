@@ -431,13 +431,15 @@ impl Session {
             | ClientBody::ClearSessionPermissions { .. }) => {
                 self.on_permission_command(command).await;
             }
-            command @ (ClientBody::OpenDraft { .. }
+            command @ (ClientBody::OpenDraft(_)
+            | ClientBody::OpenServer { .. }
             | ClientBody::CloseDraft
             | ClientBody::TouchDraft { .. }
             | ClientBody::SeeDraft(_)
             | ClientBody::LoadDraftCode
             | ClientBody::BackDraft) => self.on_draft_command(command).await,
             ClientBody::TestApp(op) => self.on_test_app(op).await,
+            ClientBody::Live(op) => self.on_live_command(op).await,
             ClientBody::OwnTasks(op) => self.on_own_tasks_command(op).await,
             other => self.on_conversation_command(other).await,
         }
@@ -464,15 +466,13 @@ impl Session {
         }
     }
 
-    /// Phase 4 command groups: Files/Preview, voice, local GGUF, history.
+    /// Phase 4 command groups: Files, voice, local GGUF, history.
     /// `Err(body)` returns an unhandled command for the main dispatch.
     async fn try_phase4_command(&mut self, body: ClientBody) -> Result<(), ClientBody> {
         match body {
             command @ (ClientBody::ListDir { .. }
             | ClientBody::ReadFile { .. }
-            | ClientBody::WriteFile { .. }
-            | ClientBody::ListLocalPorts
-            | ClientBody::OpenPreview { .. }) => {
+            | ClientBody::WriteFile { .. }) => {
                 self.on_files_command(command).await;
                 Ok(())
             }

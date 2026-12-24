@@ -33,20 +33,6 @@ impl AppModel {
         self.files_file = Some(content);
     }
 
-    /// Listening loopback ports for the preview sheet.
-    pub fn apply_local_ports(&mut self, ports: Vec<u16>) {
-        self.local_ports = ports;
-    }
-
-    /// Append preview console lines, keeping only the most recent 500.
-    pub fn apply_preview_console(&mut self, lines: Vec<String>) {
-        self.preview_console.extend(lines);
-        if self.preview_console.len() > MAX_PREVIEW_CONSOLE_LINES {
-            let excess = self.preview_console.len() - MAX_PREVIEW_CONSOLE_LINES;
-            self.preview_console.drain(..excess);
-        }
-    }
-
     /// Ask the daemon to list `rel` in the active project.
     pub fn list_dir(&self, rel: &str) {
         bridge::send_body(ClientBody::ListDir {

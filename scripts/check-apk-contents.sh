@@ -40,6 +40,7 @@ required=(
     "assets/static/mesa-motion.js"
     "assets/static/mesa-live.js"
     "assets/static/mesa-draft.js"
+    "assets/static/mesa-stage.js"
     "assets/static/mesa-made.js"
     "assets/static/xterm.js"
 )

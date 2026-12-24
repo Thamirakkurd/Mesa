@@ -202,15 +202,6 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
                 },
             }
             ActionRow {
-                label: "Local preview".to_owned(),
-                danger: false,
-                on_tap: move |_| {
-                    bridge::send_body(ClientBody::ListLocalPorts);
-                    close_popup(nav);
-                    overlay.set(Overlay::Preview);
-                },
-            }
-            ActionRow {
                 label: "Draft UI".to_owned(),
                 danger: false,
                 on_tap: move |_| {

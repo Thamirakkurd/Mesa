@@ -61,15 +61,11 @@ pub struct FileContent {
     pub binary: bool,
 }
 
-/// Validate and normalize a local-preview URL.
+/// The address of a server on this phone, tidied up. `None` for every other one.
 ///
-/// Only `http://localhost:<port>/...` and `http://127.0.0.1:<port>/...` pass:
-/// the preview WebView may load cleartext solely for those loopback hosts
-/// (see `preview_network_security.xml`), so anything else — a scheme other
-/// than http, credentials, a missing or out-of-range port, whitespace or a
-/// non-loopback host — is rejected. The scheme and host are lowercased and a
-/// bare authority gains the `/` path.
-pub fn normalize_preview_url(input: &str) -> Option<String> {
+/// Only `http://localhost:<port>/...` and `http://127.0.0.1:<port>/...` pass, without a name or
+/// password in them. Mesa may load pages without encryption from nowhere else.
+pub fn server_url(input: &str) -> Option<String> {
     let raw = input.trim();
     if raw.is_empty() || raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         return None;

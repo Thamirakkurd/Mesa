@@ -1,28 +1,21 @@
-//! Files explorer, code viewer and local-preview commands (Section 8).
+//! Files explorer and code viewer commands (Section 8).
 //!
 //! Directory walks, reads and Quick Edit writes run host-side on
 //! `<data_dir>/workspace/<project>` via [`crate::files`] on `spawn_blocking`;
 //! the git badges are the one guest touchpoint (`git status --porcelain`
-//! through the existing runner, computed once per listing). Preview opens are
-//! re-validated here before the `open_preview` host request reaches Kotlin.
+//! through the existing runner, computed once per listing).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use mesa_proto::{normalize_preview_url, ClientBody, DaemonBody, FileContent, GitOp};
+use mesa_proto::{ClientBody, DaemonBody, FileContent, GitOp};
 
 use super::made_ops::gone;
-use super::{AuxEvent, Session};
+use super::Session;
 use crate::files::{self, tree};
 
-/// Bounded preview-console lines kept (and relayed) per page session.
-const MAX_PREVIEW_CONSOLE_LINES: usize = 500;
-
-/// Characters kept per preview console line.
-const MAX_PREVIEW_CONSOLE_CHARS: usize = 500;
-
 impl Session {
-    /// Dispatch Files/preview control bodies; other commands are ignored.
+    /// Dispatch the Files control bodies; other commands are ignored.
     pub(super) async fn on_files_command(&mut self, body: ClientBody) {
         match body {
             ClientBody::ListDir {
@@ -51,49 +44,8 @@ impl Session {
                 )
                 .await;
             }
-            ClientBody::ListLocalPorts => self.spawn_port_discovery(),
-            ClientBody::OpenPreview { url, desktop } => self.open_preview(url, desktop).await,
             _ => {}
         }
-    }
-
-    /// Run three-tier port discovery off the actor (Tier 2 can take a
-    /// `rish` round trip); the result returns as [`AuxEvent::LocalPorts`].
-    fn spawn_port_discovery(&self) {
-        let aux_tx = self.aux_tx.clone();
-        let pilot = self.shared.pilot();
-        let hints = self.shared.recent_pty_ports();
-        tokio::spawn(async move {
-            let found = files::discover_local_ports(Some(&pilot), &hints).await;
-            let _ = aux_tx.send(AuxEvent::LocalPorts(found.ports));
-        });
-    }
-
-    /// Append preview-console lines relayed from the host WebView (plain
-    /// strings, no parsing), bounded to the most recent 500 lines.
-    pub(super) async fn on_preview_console(&mut self, lines: Vec<String>) {
-        let mut fresh: Vec<String> = Vec::new();
-        for line in &lines {
-            for part in line.lines() {
-                let cleaned: String = part
-                    .trim_end()
-                    .chars()
-                    .take(MAX_PREVIEW_CONSOLE_CHARS)
-                    .collect();
-                if !cleaned.is_empty() {
-                    fresh.push(cleaned);
-                }
-            }
-        }
-        if fresh.is_empty() {
-            return;
-        }
-        self.preview_console.extend(fresh.iter().cloned());
-        if self.preview_console.len() > MAX_PREVIEW_CONSOLE_LINES {
-            let excess = self.preview_console.len() - MAX_PREVIEW_CONSOLE_LINES;
-            self.preview_console.drain(..excess);
-        }
-        self.emit(DaemonBody::PreviewConsole { lines: fresh }).await;
     }
 
     /// Resolve `(project_id, root_path, host_root)` for a files command,
@@ -280,31 +232,6 @@ impl Session {
                 self.emit_notice("files", false, format!("Save failed: {err}"))
                     .await;
             }
-        }
-    }
-
-    /// Validate a loopback preview URL and hand it to the host WebView shim
-    /// as `open_preview` with payload `<url>\t<desktop:0|1>`.
-    pub(super) async fn open_preview(&mut self, url: String, desktop: bool) {
-        let Some(normalized) = normalize_preview_url(&url) else {
-            self.emit_notice(
-                "preview",
-                false,
-                "Enter a loopback URL like http://127.0.0.1:5173/ or just a port",
-            )
-            .await;
-            return;
-        };
-        // A new page session starts with a clean console buffer.
-        self.preview_console.clear();
-        let flag = if desktop { "1" } else { "0" };
-        if let Err(err) = self
-            .shared
-            .transport
-            .host_request("open_preview", &format!("{normalized}\t{flag}"))
-        {
-            self.emit_notice("preview", false, format!("Preview failed: {err}"))
-                .await;
         }
     }
 }

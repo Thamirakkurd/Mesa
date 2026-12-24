@@ -27,8 +27,10 @@ const SCRIPTS: [(&str, &str); 9] = [
     ("mesa.gradle", include_str!("guest/mesa.gradle")),
     ("sdkmanager.sh", include_str!("guest/sdkmanager.sh")),
     ("Sysroot.java", include_str!("guest/Sysroot.java")),
-    ("tools.sh", include_str!("guest/tools.sh")),
+    ("tools.sh", TOOLS_SCRIPT),
 ];
+/// Finds and installs tools in Ubuntu.
+pub const TOOLS_SCRIPT: &str = include_str!("guest/tools.sh");
 /// So many lines of the log are kept, to find what went wrong.
 const KEPT: usize = 600;
 const TICK: Duration = Duration::from_secs(1);
@@ -120,7 +122,7 @@ struct Ubuntu<'a, F> {
 
 impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
     async fn build_directly(&mut self, plan: &Plan) -> io::Result<News> {
-        write_scripts(&self.place.rootfs)?;
+        write_scripts(&self.place.rootfs, &SCRIPTS)?;
         let settings = [
             ("PROJECT", project_in_guest(plan, self.place)),
             ("OUT", work_folder(&self.place.folder)),
@@ -137,7 +139,7 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
 
     /// Make Ubuntu ready, do what the recipe says, and look for the app.
     async fn follow_recipe(&mut self, plan: &Plan, recipe: &Recipe) -> io::Result<News> {
-        write_scripts(&self.place.rootfs)?;
+        write_scripts(&self.place.rootfs, &SCRIPTS)?;
         let out = work_folder(&self.place.folder);
         let settings = [
             ("PROJECT", format!("/workspace/{}", self.place.folder)),
@@ -320,10 +322,10 @@ fn project_in_guest(plan: &Plan, place: &Place) -> String {
 }
 
 /// Mesa may be newer than what lies there from last time.
-fn write_scripts(rootfs: &Path) -> io::Result<()> {
+pub fn write_scripts(rootfs: &Path, scripts: &[(&str, &str)]) -> io::Result<()> {
     let folder = rootfs.join(&TOOLS[1..]).join("own");
     fs::create_dir_all(&folder)?;
-    for (name, text) in SCRIPTS {
+    for (name, text) in scripts {
         fs::write(folder.join(name), text)?;
     }
     Ok(())
@@ -331,7 +333,7 @@ fn write_scripts(rootfs: &Path) -> io::Result<()> {
 
 /// Reads what is printed: lines with `@@` are for Mesa, all others are kept for the case that
 /// something goes wrong.
-struct Log {
+pub struct Log {
     /// How paths of the project begin. The user knows where it lies.
     project: String,
     lines: VecDeque<String>,
@@ -345,7 +347,7 @@ struct Log {
 }
 
 impl Log {
-    fn new(project: &str) -> Self {
+    pub fn new(project: &str) -> Self {
         Self {
             project: format!("{project}/"),
             lines: VecDeque::new(),
@@ -364,7 +366,7 @@ impl Log {
         (self.tasks, self.done, self.percent) = (0, 0, 0);
     }
 
-    fn read(&mut self, line: &str) -> Option<News> {
+    pub fn read(&mut self, line: &str) -> Option<News> {
         let line = line.trim_end();
         if let Some(rest) = line.strip_prefix("@@ ") {
             let (word, rest) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -416,7 +418,15 @@ impl Log {
     }
 
     fn failed(&self, what: &str) -> News {
-        failed(what.to_owned(), self.mistakes())
+        News::Failed(self.problem(what))
+    }
+
+    /// `what` went wrong, and what the tools have said about it.
+    pub fn problem(&self, what: &str) -> BuildProblem {
+        BuildProblem {
+            what: what.to_owned(),
+            lines: self.mistakes(),
+        }
     }
 
     fn mistakes(&self) -> Vec<String> {

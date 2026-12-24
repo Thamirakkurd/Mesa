@@ -64,6 +64,12 @@ impl Session {
         log::debug!("replaying daemon state for epoch {epoch}");
         self.send_app_snapshot().await;
         self.replay_assistant_state().await;
+        // The page may have missed something. A new one closes Draft UI by itself.
+        if let Some(draft) = &self.draft {
+            let live = draft.live.clone();
+            self.emit(DaemonBody::Live(live)).await;
+            self.look_at_test_app().await;
+        }
         let tail = self.pty.reattach();
         if !tail.is_empty() {
             self.emit(DaemonBody::PtyChunk(PtyChunk {

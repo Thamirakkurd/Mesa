@@ -2,7 +2,7 @@
 //! Android, which asks the user before it installs it.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use mesa_proto::{BuildProblem, BuildStep, DaemonBody, StepState, TestApp, TestAppOp, TestStage};
 
@@ -16,12 +16,14 @@ const ROOM_MB: u32 = 400;
 const RECIPE_ROOM_MB: u32 = 2500;
 /// The name that Android's answers about the test app carry.
 pub(super) const SCOPE: &str = "test_app";
+/// Android says whether a test app of an earlier day is still on the phone.
+pub(super) const THERE: &str = "test_app_there";
 
 /// The test app that was looked at last.
 #[derive(Default)]
 pub(super) struct TestAppState {
-    app: TestApp,
-    project_id: String,
+    pub app: TestApp,
+    pub project_id: String,
     folder: String,
     plan: Plan,
     /// The build that runs, and which one it is.
@@ -31,7 +33,13 @@ pub(super) struct TestAppState {
     began: Option<Instant>,
     started: Option<Instant>,
     /// What Android calls the test app.
-    id: String,
+    pub id: String,
+    /// The phone has it, maybe an older one than the last that was built.
+    pub is_there: bool,
+    /// When the build of the one on the phone began, and that of the newest one. Code that is
+    /// newer is not in it.
+    pub built: Option<SystemTime>,
+    building: Option<SystemTime>,
     /// Another project is open now. Its page must not show this app.
     is_elsewhere: bool,
 }
@@ -39,7 +47,9 @@ pub(super) struct TestAppState {
 impl Session {
     pub(super) async fn on_test_app(&mut self, op: TestAppOp) {
         match op {
-            TestAppOp::Look => self.look_at_test_app().await,
+            TestAppOp::Look => {
+                self.look_at_test_app().await;
+            }
             TestAppOp::Build => self.build_test_app().await,
             TestAppOp::Stop => {
                 if self.test_app.running.take().is_some() {
@@ -48,20 +58,8 @@ impl Session {
                 }
             }
             TestAppOp::Install => {
-                if self.test_app.app.stage != TestStage::Ready {
-                    return;
-                }
-                let file = test_app_file(self.shared.data_dir());
-                let asked = self
-                    .shared
-                    .transport
-                    .host_request("install_app", &file.to_string_lossy());
-                match asked {
-                    Ok(_) => self.set_test_stage(TestStage::Installing).await,
-                    Err(err) => {
-                        self.test_app.app.note = format!("Android could not be asked: {err}");
-                        self.tell_test_app(TestStage::Ready).await;
-                    }
+                if self.test_app.app.stage == TestStage::Ready {
+                    self.install_test_app().await;
                 }
             }
             TestAppOp::Open => {
@@ -74,12 +72,27 @@ impl Session {
         }
     }
 
+    async fn install_test_app(&mut self) {
+        let file = test_app_file(self.shared.data_dir());
+        let asked = self
+            .shared
+            .transport
+            .host_request("install_app", &file.to_string_lossy());
+        match asked {
+            Ok(_) => self.set_test_stage(TestStage::Installing).await,
+            Err(err) => {
+                self.test_app.app.note = format!("Android could not be asked: {err}");
+                self.tell_test_app(TestStage::Ready).await;
+            }
+        }
+    }
+
     /// Say how the test app of the open project is.
-    async fn look_at_test_app(&mut self) {
+    pub(super) async fn look_at_test_app(&mut self) -> TestStage {
         let id = self.active_project_id().await;
         let (Some(id), Some(folder)) = (id, self.active_project_dir().await) else {
             self.emit(DaemonBody::TestApp(TestApp::default())).await;
-            return;
+            return TestStage::NoApp;
         };
         let is_known = self.test_app.project_id == id;
         self.test_app.is_elsewhere = self.test_app.running.is_some() && !is_known;
@@ -89,8 +102,9 @@ impl Session {
                 let other = &self.test_app.app.name;
                 app.stage = TestStage::Cannot(format!("Mesa is building {other} now."));
             }
+            let stage = app.stage.clone();
             self.emit(DaemonBody::TestApp(app)).await;
-            return;
+            return stage;
         }
         let has_news = !matches!(
             self.test_app.app.stage,
@@ -101,17 +115,50 @@ impl Session {
         );
         if !(is_known && (has_news || self.test_app.running.is_some())) {
             let (app, plan) = self.read_test_app(&folder).await;
+            let rootfs = ubuntu_rootfs_dir(self.shared.data_dir());
+            let installed = build::installed(&rootfs, &folder);
+            let (id_on_phone, built) = installed.unzip();
             self.test_app = TestAppState {
                 app,
                 plan,
                 folder,
                 project_id: id,
                 number: self.test_app.number,
+                id: id_on_phone.unwrap_or_default(),
+                built,
                 ..TestAppState::default()
             };
         }
+        if !self.test_app.id.is_empty() {
+            // The user may have removed it. The answer comes as a notice.
+            let _ = self
+                .shared
+                .transport
+                .host_request("app_there", &self.test_app.id);
+        }
         self.emit(DaemonBody::TestApp(self.test_app.app.clone()))
             .await;
+        self.test_app.app.stage.clone()
+    }
+
+    /// Android knows whether the test app is on the phone.
+    pub(super) async fn on_test_app_there(&mut self, is_there: bool, id: &str) {
+        if id != self.test_app.id {
+            return;
+        }
+        self.test_app.is_there = is_there;
+        let stage = &self.test_app.app.stage;
+        if is_there {
+            if matches!(stage, TestStage::New { .. }) {
+                self.set_test_stage(TestStage::Installed).await;
+            }
+            self.show_app().await;
+        } else if *stage == TestStage::Installed {
+            let rootfs = ubuntu_rootfs_dir(self.shared.data_dir());
+            build::forget_installed(&rootfs, &self.test_app.folder);
+            self.test_app.app.stage = TestStage::NoApp;
+            self.look_at_test_app().await;
+        }
     }
 
     /// Read from the code of a project what its app needs.
@@ -147,13 +194,15 @@ impl Session {
         tokio::task::spawn_blocking(read).await.unwrap_or_default()
     }
 
-    async fn build_test_app(&mut self) {
+    pub(super) async fn build_test_app(&mut self) {
         if self.test_app.running.is_some() {
             return;
         }
         // The code may have changed since the last look.
+        let is_there = self.test_app.is_there;
         self.test_app.app.stage = TestStage::NoApp;
         self.look_at_test_app().await;
+        self.test_app.is_there = is_there;
         let TestStage::New { tools_mb, .. } = self.test_app.app.stage else {
             return;
         };
@@ -199,6 +248,7 @@ impl Session {
             let _ = tell.send(AuxEvent::TestApp(number, news));
         }));
         state.started = Some(Instant::now());
+        state.building = Some(SystemTime::now());
         let parts = match &state.plan.recipe {
             Some(recipe) => recipe.jobs(),
             None if state.plan.rust.is_empty() => vec!["App".to_owned()],
@@ -261,7 +311,12 @@ impl Session {
                 lines: Vec::new(),
             }),
         };
+        let is_made = stage == TestStage::Ready;
         self.build_ended(stage).await;
+        if is_made && self.is_at_app() && self.shared.host_status().ui_foreground {
+            // The user waits for it.
+            self.install_test_app().await;
+        }
     }
 
     async fn build_ended(&mut self, stage: TestStage) {
@@ -280,7 +335,7 @@ impl Session {
         };
         if !self.shared.host_status().ui_foreground {
             self.post_notification(&title, &body).await;
-        } else if self.draft.is_none() {
+        } else if !self.is_at_app() {
             // The user is in the chat. Draft UI itself shows it on its button.
             let is_ready = !matches!(stage, TestStage::Failed(_));
             let text = format!("{title}. {body}");
@@ -295,7 +350,15 @@ impl Session {
             return;
         }
         if ok {
+            let state = &mut self.test_app;
+            state.is_there = true;
+            state.built = state.building.take();
+            if let Some(built) = state.built {
+                let rootfs = ubuntu_rootfs_dir(self.shared.data_dir());
+                build::note_installed(&rootfs, &state.folder, &state.id, built);
+            }
             self.set_test_stage(TestStage::Installed).await;
+            self.on_app_installed().await;
             return;
         }
         self.test_app.app.note = text;
@@ -338,7 +401,7 @@ fn test_app_file(data: &Path) -> PathBuf {
 }
 
 /// Bring the steps up to date. `began`: when the one that runs now did.
-fn go_on(steps: &mut [BuildStep], began: &mut Option<Instant>, news: News) {
+pub(super) fn go_on(steps: &mut [BuildStep], began: &mut Option<Instant>, news: News) {
     if let News::Step(name) = &news {
         // A recipe may have a part that is called as one of Mesa's own.
         let is_next = |step: &BuildStep| step.state == StepState::Waiting && step.name == *name;

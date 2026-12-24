@@ -27,7 +27,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebViewRenderProcess
 import android.webkit.WebViewRenderProcessClient
-import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -50,7 +49,7 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var connectedView: WebView? = null
-    private lateinit var root: FrameLayout
+    private lateinit var root: LiveStage
     private lateinit var assetLoader: WebViewAssetLoader
     private lateinit var portBridge: PortBridge
     private lateinit var insets: InsetsBridge
@@ -157,7 +156,7 @@ class MainActivity : ComponentActivity() {
         // The first frame already has the colours of the page, as they were last time.
         MesaLook.start(this)
         MesaLook.listen(onLook)
-        root = FrameLayout(this)
+        root = LiveStage(this) { webView }
         root.setBackgroundColor(MesaLook.palette(this).bg)
         applyBars()
         setContentView(root)
@@ -173,6 +172,10 @@ class MainActivity : ComponentActivity() {
                 }
                 "open_app" -> runOnUiThread {
                     packageManager.getLaunchIntentForPackage(payload)?.let(::startActivity)
+                }
+                "app_there" -> {
+                    val isThere = packageManager.getLaunchIntentForPackage(payload) != null
+                    MesaNative.nativeReportHostNotice("test_app_there", isThere, payload)
                 }
                 "open_url" -> runOnUiThread { openExternalUrl(payload) }
                 // The code of a sign-in page, for the CLI that is named in the payload.
@@ -215,9 +218,8 @@ class MainActivity : ComponentActivity() {
                 // Forwarded by MesaService when the pilot pill is enabled
                 // without the draw-over permission; Rust never sees a URI.
                 "open_overlay_settings" -> runOnUiThread { openOverlaySettings() }
-                // Payload "<url>\t<desktop:0|1>" from Rust's preview sheet;
-                // the loopback validation itself lives in Rust.
-                "open_preview" -> runOnUiThread { openPreview(payload) }
+                // The app or website in Draft UI.
+                "live" -> runOnUiThread { root.follow(payload) }
                 // The assistant overlays are driven by MesaService, not here:
                 // they must keep working when no Activity is attached, and
                 // applying them twice would duplicate every draw line.
@@ -398,44 +400,6 @@ class MainActivity : ComponentActivity() {
             startActivity(intent)
         } catch (err: Exception) {
             Log.w(TAG, "overlay settings could not be opened: ${err.javaClass.simpleName}")
-        }
-    }
-
-    /**
-     * Open the local-preview WebView for a Rust-validated loopback URL.
-     * Host/scheme/port are re-checked here as a thin guard; all parsing of
-     * user input already happened in Rust.
-     */
-    private fun openPreview(payload: String) {
-        val parts = payload.split("\t")
-        val url = parts.firstOrNull().orEmpty()
-        val desktop = parts.getOrNull(1) == "1"
-        // Optional third field: the single Dioxus live-reload port.
-        val livePort = parts.getOrNull(2)?.toIntOrNull() ?: -1
-        val uri = try {
-            Uri.parse(url)
-        } catch (err: Exception) {
-            Log.w(TAG, "open_preview invalid: ${err.javaClass.simpleName}")
-            return
-        }
-        val host = uri.host ?: ""
-        if (uri.scheme != "http" || (host != "localhost" && host != "127.0.0.1") ||
-            uri.port !in 1..65535
-        ) {
-            Log.w(TAG, "open_preview blocked: $host")
-            return
-        }
-        try {
-            startActivity(
-                Intent(this, PreviewActivity::class.java)
-                    .putExtra(PreviewActivity.EXTRA_URL, url)
-                    .putExtra(PreviewActivity.EXTRA_DESKTOP, desktop)
-                    .apply {
-                        if (livePort in 1..65535) putExtra(PreviewActivity.EXTRA_LIVE_PORT, livePort)
-                    },
-            )
-        } catch (err: Exception) {
-            Log.w(TAG, "open_preview could not start: ${err.javaClass.simpleName}")
         }
     }
 
@@ -707,6 +671,7 @@ class MainActivity : ComponentActivity() {
         // Haptic ticks for the paper touch effect (page-side: mesaBridge.haptic).
         view.addJavascriptInterface(HapticBridge(view), "MesaHaptics")
         view.addJavascriptInterface(MesaLook.Bridge(this), "MesaLook")
+        view.addJavascriptInterface(root.Bridge(), "MesaStage")
         WebView.setWebContentsDebuggingEnabled(
             (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         )
@@ -1021,6 +986,7 @@ class MainActivity : ComponentActivity() {
         MesaService.onKeysLoadedListener = null
         MesaService.sink = null
         portBridge.quit()
+        root.close()
         webView?.destroy()
         webView = null
         // Never tear the service (and its in-flight generations) down from

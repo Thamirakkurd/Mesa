@@ -86,7 +86,8 @@ strong {
   box-shadow: var(--edge);
 }
 
-:root[data-blur="off"]
+/* An app that is live behind the page can't be blurred either. */
+:root:is([data-blur="off"], [data-gap="open"])
   :is(
     .glass,
     .topbar .head-title,

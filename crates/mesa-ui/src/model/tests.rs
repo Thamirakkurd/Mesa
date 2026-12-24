@@ -564,24 +564,6 @@ fn file_content_save_and_stale_reemit_edit_semantics() {
 }
 
 #[test]
-fn preview_console_is_bounded_to_500_lines() {
-    let mut model = AppModel::default();
-    let lines: Vec<String> = (0..520).map(|n| format!("line {n}")).collect();
-    model.apply_preview_console(lines);
-    assert_eq!(model.preview_console.len(), 500);
-    assert_eq!(
-        model.preview_console.first().map(String::as_str),
-        Some("line 20")
-    );
-    model.apply_preview_console(vec!["line 520".to_owned()]);
-    assert_eq!(model.preview_console.len(), 500);
-    assert_eq!(
-        model.preview_console.last().map(String::as_str),
-        Some("line 520")
-    );
-}
-
-#[test]
 fn usage_footer_and_formatting() {
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus};
     fn msg() -> ChatMessage {

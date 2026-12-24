@@ -20,7 +20,7 @@ use crate::ui::chat::made::install_made_handler;
 use crate::ui::chat::picture_view::PictureView;
 use crate::ui::chat::select_text::SelectTextHost;
 use crate::ui::chat::steps_sheet::StepsSheet;
-use crate::ui::draft::{install_draft_handler, on_draft, DraftUi};
+use crate::ui::draft::{install_draft_handler, on_draft, on_live, DraftUi};
 use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::kit::NoticeToast;
 use crate::ui::menu::menu_home::MenuTab;
@@ -34,7 +34,6 @@ use crate::ui::sheets::mcp_sheet::McpServersSheet;
 use crate::ui::sheets::model_picker::ModelPicker;
 use crate::ui::sheets::new_project_sheet::NewProjectSheet;
 use crate::ui::sheets::permission::{PermissionModal, PermissionToast};
-use crate::ui::sheets::preview_sheet::PreviewSheet;
 use crate::ui::sheets::repo_sheets::{CommitSheet, GetCodeSheet, ReleaseSheet};
 use crate::ui::sheets::skills_sheet::SkillsHubSheet;
 use crate::ui::shell::header::Header;
@@ -258,7 +257,6 @@ fn sheet_for(
         Overlay::Diff => rsx! { DiffSheet { app, overlay } },
         Overlay::Ci => rsx! { CiSheet { app, overlay } },
         Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
-        Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
         Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },
         Overlay::Assistant => rsx! { AssistantSheet { app, overlay } },
         Overlay::Live => rsx! { LiveView { app, overlay } },
@@ -336,8 +334,9 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
 /// Android's quick settings tile opens the assistant sheet through this.
 fn install_assistant_opener(mut overlay: Signal<Overlay>) {
     use_hook(move || {
-        // A page that was closed with its sheet open could not say so.
+        // A page that was closed with these open could not say so.
         bridge::send_body(ClientBody::AssistantSheetOpen(false));
+        bridge::send_body(ClientBody::CloseDraft);
         let callback = Closure::wrap(Box::new(move || -> bool {
             overlay.set(Overlay::Assistant);
             true
@@ -653,16 +652,12 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
     match body {
         DaemonBody::FilesListing(listing) => stores.app.write().apply_files_listing(listing),
         DaemonBody::FileContent(content) => stores.app.write().apply_file_content(content),
-        DaemonBody::LocalPorts(ports) => stores.app.write().apply_local_ports(ports),
         DaemonBody::Shared { text } => {
             stores.app.write().add_to_draft(&text);
             show_chat(stores);
             autosize_composer();
         }
         DaemonBody::ShowChat => show_chat(stores),
-        DaemonBody::PreviewConsole { lines } => {
-            stores.app.write().apply_preview_console(lines);
-        }
         DaemonBody::VoiceTranscript {
             partial,
             text,
@@ -700,6 +695,8 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
         DaemonBody::Draft(view) => on_draft(&mut stores.app.write(), view),
         DaemonBody::DraftCode(code) => stores.app.write().draft_code = code,
         DaemonBody::OwnTasks(own_tasks) => stores.app.write().own_tasks = own_tasks,
+        DaemonBody::Live(live) => on_live(&mut stores.app.write(), live),
+        DaemonBody::LivePage(page) => stores.app.write().live_pages.push(page),
         DaemonBody::TestApp(test_app) => stores.app.write().test_app = test_app,
         DaemonBody::TestAppSteps(steps) => {
             stores.app.write().test_app.stage = TestStage::Building(steps);

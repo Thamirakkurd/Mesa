@@ -8,6 +8,7 @@ use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::draft::open_server;
 use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -53,10 +54,7 @@ pub fn install_made_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav
                     picture.set(Some(as_picture(&path, &more)));
                     overlay.set(Overlay::Picture);
                 }
-                "server" => bridge::send_body(ClientBody::OpenPreview {
-                    url: path,
-                    desktop: false,
-                }),
+                "server" => open_server(app, nav, path),
                 // A picture that cannot be shown here goes to another app as well.
                 "open" if !more.is_empty() || opens_elsewhere(&path) => {
                     bridge::send_body(ClientBody::OpenMade { path });

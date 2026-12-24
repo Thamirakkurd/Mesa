@@ -10,6 +10,12 @@ import androidx.core.view.WindowInsetsCompat
 class InsetsBridge(private val root: View, private val activeWebView: () -> WebView?) {
     private var imeAnimating = false
 
+    /**
+     * Android does not always say that the keyboard has arrived, such as when it goes from one screen
+     * to another. Then the text box would stay behind it.
+     */
+    private val arrived = Runnable { finish() }
+
     init {
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             applyInsets(insets)
@@ -22,7 +28,9 @@ class InsetsBridge(private val root: View, private val activeWebView: () -> WebV
             ) {
                 override fun onPrepare(animation: WindowInsetsAnimationCompat) {
                     val mask = animation.typeMask and WindowInsetsCompat.Type.ime()
-                    if (mask != 0) imeAnimating = true
+                    if (mask == 0) return
+                    imeAnimating = true
+                    expectEnd()
                 }
 
                 override fun onProgress(
@@ -33,17 +41,28 @@ class InsetsBridge(private val root: View, private val activeWebView: () -> WebV
                     // must not reset the composer offset mid-flight.
                     if (runningAnimations.any { it.typeMask and WindowInsetsCompat.Type.ime() != 0 }) {
                         push(insets, "progress", includeIme = true)
+                        expectEnd()
                     }
                     return insets
                 }
 
                 override fun onEnd(animation: WindowInsetsAnimationCompat) {
                     if (animation.typeMask and WindowInsetsCompat.Type.ime() == 0) return
-                    imeAnimating = false
-                    ViewCompat.getRootWindowInsets(root)?.let { push(it, "end", includeIme = true) }
+                    finish()
                 }
             },
         )
+    }
+
+    private fun expectEnd() {
+        root.removeCallbacks(arrived)
+        root.postDelayed(arrived, QUIET_MS)
+    }
+
+    private fun finish() {
+        root.removeCallbacks(arrived)
+        imeAnimating = false
+        ViewCompat.getRootWindowInsets(root)?.let { push(it, "end", includeIme = true) }
     }
 
     /** Re-push after a page finishes or a WebView is rebuilt. */
@@ -75,5 +94,10 @@ class InsetsBridge(private val root: View, private val activeWebView: () -> WebV
             "window.mesaBridge&&window.mesaBridge.setInsets($sat,$sab,$ime,'$phase')",
             null,
         )
+    }
+
+    private companion object {
+        /** Longest pause between two steps of the keyboard on its way. */
+        const val QUIET_MS = 700L
     }
 }

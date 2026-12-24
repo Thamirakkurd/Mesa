@@ -2,6 +2,8 @@
 //!
 //! The drawing follows the files: when one is saved, the page is drawn again where it was.
 
+pub mod words;
+
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -24,16 +26,35 @@ enum Ask {
     Code(oneshot::Sender<Vec<Piece>>),
 }
 
-/// An app that is being shown. It ends when this is dropped.
-pub struct Drawing {
-    pub project_id: String,
-    ask: Sender<Ask>,
+/// Whether a drawing would show something. It reads all of the code, on a thread of its own.
+pub async fn can_draw(root: PathBuf, phone: DraftPhone) -> bool {
+    let (tell, answer) = oneshot::channel();
+    let thread = std::thread::Builder::new()
+        .name("draft-look".to_owned())
+        .stack_size(mesa_draw::STACK_BYTES);
+    let started = thread.spawn(move || {
+        let shows = App::open(&root).is_ok_and(|mut app| {
+            app.set_phone(phone.dark, (f64::from(phone.wide), f64::from(phone.high)));
+            has_words(&app.page())
+        });
+        let _ = tell.send(shows);
+    });
+    started.is_ok() && answer.await.unwrap_or(false)
 }
+
+/// Whether there is something to read on a page.
+fn has_words(html: &str) -> bool {
+    let texts = html.split('<').filter_map(|part| part.split_once('>'));
+    let letters = texts.flat_map(|(_, text)| text.chars());
+    letters.filter(|letter| letter.is_alphabetic()).count() > 2
+}
+
+/// An app that is being shown. It ends when this is dropped.
+pub struct Drawing(Sender<Ask>);
 
 impl Drawing {
     /// Draw the app in `root` and `tell` every new page.
     pub fn open(
-        project_id: String,
         root: PathBuf,
         phone: DraftPhone,
         tell: impl Fn(DraftView) + Send + 'static,
@@ -52,28 +73,28 @@ impl Drawing {
         if let Err(err) = started {
             log::error!("the drawing did not start: {err}");
         }
-        Self { project_id, ask }
+        Self(ask)
     }
 
     pub fn touch(&self, numbers: Vec<u32>, value: String) {
         let numbers = numbers.into_iter().map(|number| number as usize).collect();
-        let _ = self.ask.send(Ask::Touch { numbers, value });
+        let _ = self.0.send(Ask::Touch { numbers, value });
     }
 
     /// Go back in the app. It says [`DraftView::Closed`] where there is no way back.
     pub fn back(&self) {
-        let _ = self.ask.send(Ask::Back);
+        let _ = self.0.send(Ask::Back);
     }
 
     /// Remember which lines of the code draw what can be seen now.
     pub fn see(&self, places: Vec<String>) {
-        let _ = self.ask.send(Ask::See(places));
+        let _ = self.0.send(Ask::See(places));
     }
 
     /// The code of what can be seen now.
     pub async fn code(&self) -> Vec<Piece> {
         let (reply, code) = oneshot::channel();
-        let _ = self.ask.send(Ask::Code(reply));
+        let _ = self.0.send(Ask::Code(reply));
         code.await.unwrap_or_default()
     }
 }
@@ -153,5 +174,16 @@ fn draw(mut app: App, phone: DraftPhone, asks: &Receiver<Ask>, tell: &impl Fn(Dr
                 (stale, restyled) = (true, true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_without_words_shows_nothing() {
+        assert!(has_words("<div class=\"a\"><b>Settings</b></div>"));
+        assert!(!has_words("<div class=\"settings\"><b> 1 </b></div>") && !has_words(""));
     }
 }

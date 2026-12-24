@@ -187,6 +187,22 @@ flutter_tool() {
     touch "$FLUTTER/.ready"
 }
 
+# JavaScript outside of a browser. $1 is the first number of its version. A version stays as it is
+# for a month.
+node_tool() {
+    local list=/tmp/node.sums file from=https://nodejs.org/dist/latest-v$1.x
+    NODE=$HOME_OF_TOOLS/node-$1
+    [ -n "$(find "$NODE/.ready" -mtime -30 2> /dev/null)" ] && return
+    say "tool Node $1"
+    if fetch "$from/SHASUMS256.txt" "$list" && file=$(grep -o "node-v$1[.0-9]*-linux-arm64.tar.xz" "$list"); then
+        fetch "$from/$file" "/tmp/$file" && (cd /tmp && grep " $file\$" "$list" | sha256sum -c --quiet) &&
+            rm -rf "$NODE.new" && mkdir -p "$NODE.new" && tar -xJf "/tmp/$file" -C "$NODE.new" --strip-components=1 &&
+            rm -rf "$NODE" "/tmp/$file" && mv "$NODE.new" "$NODE" && touch "$NODE/.ready" && return
+    fi
+    # Without a network the one from last month does.
+    [ -e "$NODE/.ready" ] || fail "Node $1 could not be downloaded"
+}
+
 # Of all files that a build made, the ones of the newest app count, and of those the one for
 # this phone.
 hand_over() {

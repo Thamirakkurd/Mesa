@@ -1,12 +1,17 @@
 //! The answer to a change, small, above the text box.
 
 use dioxus::prelude::*;
-use mesa_proto::{MessageRole, MessageStatus, TurnCheckpointSummary};
+use mesa_proto::{
+    ClientBody, DraftWay, LiveStage, MessageRole, MessageStatus, TestAppOp, TestStage,
+    TurnCheckpointSummary,
+};
 
+use crate::bridge;
 use crate::model::{compact_tokens, ActiveStreamState, AppModel, DraftNow};
 use crate::ui::chat::composer::send_words;
 use crate::ui::chat::message::live_view;
 use crate::ui::draft::put_answer_away;
+use crate::ui::draft::stage::question;
 use crate::ui::shell::overlay::Overlay;
 
 /// More words than this are read in the chat.
@@ -67,6 +72,46 @@ pub fn DraftAnswer(
                         send_words(app, overlay, &ask);
                     },
                     "Ask to fix it"
+                }
+            }
+        };
+    }
+    let live = state.draft_live.as_ref();
+    let is_at_app =
+        live.is_some_and(|live| live.way == DraftWay::App && live.stage == LiveStage::On);
+    // The app on the screen is the one from before the change.
+    if let (true, TestStage::Failed(problem)) = (is_at_app, &state.test_app.stage) {
+        let ask = question(&problem.what, &problem.lines.join("\n"), true);
+        let first = problem.lines.first().cloned().unwrap_or_default();
+        let what = problem.what.clone();
+        return rsx! {
+            div { class: "draft-answer",
+                p { "{what}." }
+                p { class: "draft-facts", "{first}" }
+                button {
+                    class: "text-btn",
+                    r#type: "button",
+                    onclick: move |_| {
+                        send_words(app, overlay, &ask);
+                    },
+                    "Ask to fix it"
+                }
+            }
+        };
+    }
+    if is_at_app && state.test_app.stage == TestStage::Ready {
+        let note = state.test_app.note.clone();
+        return rsx! {
+            div { class: "draft-answer",
+                p { "The new app is ready." }
+                p { class: "draft-facts", "{note}" }
+                button {
+                    class: "text-btn",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::TestApp(TestAppOp::Install));
+                    },
+                    "Install it"
                 }
             }
         };

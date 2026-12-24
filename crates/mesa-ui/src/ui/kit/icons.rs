@@ -47,8 +47,9 @@ pub enum IconName {
     Settings,
     Mark,
     Phone,
-    /// A phone that gets an app.
-    TryApp,
+    /// All pages of an app.
+    Pages,
+    Globe,
     Alarm,
     /// Work beside the chat.
     Task,
@@ -119,7 +120,8 @@ const SETTINGS: &str = r#"<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15
 
 const MARK: &str = r#"<path class="mk-a" d="M3 21V3h4.5l4.5 8.2v8.2L7.5 11.2V21z"/><path class="mk-c" d="M12 11.2L16.5 3H21v18h-4.5V11.2L12 19.4z"/>"#;
 const PHONE: &str = r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/>"#;
-const TRY_APP: &str = r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M12 7.5v6M9.6 11.2l2.4 2.4 2.4-2.4M10.5 17h3"/>"#;
+const PAGES: &str = r#"<rect x="4" y="4" width="6.500" height="7.500" rx="1.800"/><rect x="13.500" y="4" width="6.500" height="7.500" rx="1.800"/><rect x="4" y="14.500" width="6.500" height="5.500" rx="1.800"/><rect x="13.500" y="14.500" width="6.500" height="5.500" rx="1.800"/>"#;
+const GLOBE: &str = r#"<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.700 2.600 3.800 5.400 3.800 8.500s-1.100 5.900-3.800 8.500c-2.700-2.600-3.800-5.400-3.800-8.500s1.100-5.900 3.800-8.500z"/>"#;
 const ALARM: &str =
     r#"<circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.5M5 4.5l-2 2M19 4.5l2 2"/>"#;
 const TASK: &str = r#"<rect x="4" y="4" width="13" height="13" rx="3"/><path d="M20.5 8.5v8a4 4 0 0 1-4 4h-8M7.5 10.7l2.2 2.2 3.8-4.2"/>"#;
@@ -167,7 +169,8 @@ impl IconName {
             IconName::Settings => SETTINGS,
             IconName::Mark => MARK,
             IconName::Phone => PHONE,
-            IconName::TryApp => TRY_APP,
+            IconName::Pages => PAGES,
+            IconName::Globe => GLOBE,
             IconName::Alarm => ALARM,
             IconName::Task => TASK,
             IconName::Layers => LAYERS,
@@ -190,7 +193,7 @@ impl IconName {
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 47] = [
+    const ALL: [IconName; 48] = [
         IconName::Link,
         IconName::Layout,
         IconName::Undo,
@@ -227,7 +230,8 @@ impl IconName {
         IconName::Settings,
         IconName::Mark,
         IconName::Phone,
-        IconName::TryApp,
+        IconName::Pages,
+        IconName::Globe,
         IconName::Alarm,
         IconName::Task,
         IconName::Layers,
