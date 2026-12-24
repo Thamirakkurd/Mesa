@@ -2,7 +2,7 @@
 cd /work
 gradle_of() { step "Gradle $1" "cd /opt; curl -fsSLo g.zip https://services.gradle.org/distributions/gradle-$1-bin.zip; unzip -q g.zip; rm g.zip; ln -sfn /opt/gradle-$1 /opt/gradle"; }
 # One Java for everything: Kotlin is compiled in Gradle's own process.
-F="--console=plain -Pkotlin.compiler.execution.strategy=in-process -Pandroid.aapt2FromMavenOverride=/usr/local/bin/aapt2-arm"
+F="--console=plain -Pkotlin.compiler.execution.strategy=in-process -Pandroid.aapt2FromMavenOverride=/opt/a-arm/aapt2"
 if [ $APP = terrasync ]; then
   gradle_of 8.9; step "clone" "git clone -q --depth 1 https://github.com/Thamirakkurd/terrasync-rust app"
   step "Rust and its Android part" 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal -t aarch64-linux-android'
@@ -15,7 +15,7 @@ else
   cd app; T=":mobile:assembleDebug"; K=$(grep -rl "Text(" mobile/src/main/java | grep -i home | head -1); S='0,/Text(/s//Text(modifier = androidx.compose.ui.Modifier, /'
   S='$a private const val CHANGED = 1'
 fi
-step "first build (downloads too)" "gradle $F $T" || { rm -rf ~/.gradle/daemon; F="${F/aapt2-arm/aapt2-x86}"; step "first build with the translated aapt2" "gradle $F $T"; }
+step "first build (downloads too)" "gradle $F $T" || { rm -rf ~/.gradle/daemon; F="${F/a-arm/a-x86}"; step "first build with the translated aapt2" "gradle $F $T"; }
 grep -E "actionable|BUILD" /tmp/out
 find . -name "*.apk" -path "*debug*" | xargs ls -la
 step "build again, nothing changed" "gradle $F $T"
@@ -23,7 +23,7 @@ sed -i "$S" $K; git diff --stat; step "one line of Kotlin changed" "gradle $F $T
 grep -E "actionable|BUILD|Executing" /tmp/out
 sed -i "$S" $K; echo "// more" >> $K; step "another line changed" "gradle $F $T"
 gradle --stop > /dev/null 2>&1; echo "// cold" >> $K; step "a line changed, Gradle was closed" "gradle $F $T"
-gradle --stop > /dev/null 2>&1; echo "// slow" >> $K; step "the same with the translated aapt2" "gradle ${F/aapt2-arm/aapt2-x86} $T"
+gradle --stop > /dev/null 2>&1; echo "// slow" >> $K; step "the same with the translated aapt2" "gradle ${F/a-arm/a-x86} $T"
 gradle --stop > /dev/null 2>&1; echo "// small" >> $K; step "the same with 1 GB for Java" "gradle $F $T -Dorg.gradle.jvmargs=-Xmx1g"
 step "all code again, no downloads" "gradle $F clean $T --offline"
 gradle --stop > /dev/null 2>&1; echo idle > /work/now; sleep 2

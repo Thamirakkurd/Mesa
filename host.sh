@@ -13,7 +13,7 @@ if [ $LAYER = vroot ]; then
   inside() { "${E[@]}" VROOT_FORCE_L2S=1 $W/bin/libvroot.so --kill-on-exit --link2symlink --strict-id0 -r $R -w / -b /sys -k $(uname -r) /bin/bash /work/$1 2>&1; }
 else
   sudo chown -R root:root $R; for d in dev proc sys; do sudo mount --bind /$d $R/$d; done
-  inside() { sudo "${E[@]}" chroot $R /bin/bash /work/$1 2>&1; }
+  inside() { sudo "${E[@]}" /usr/sbin/chroot $R /bin/bash /work/$1 2>&1; }
 fi
 # The most memory that all programs of the build took together, by the steps of the build.
 sudo python3 watch.py $R $R/work/now > /tmp/watch.out 2>&1 &
