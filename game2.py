@@ -1,7 +1,8 @@
 """Game mode with a real game, and a translation by a service that is slow the first time."""
 exec(open("select.py").read().split('sh("input keyevent 219")')[0].replace('words_model="fake-1"', 'words_model="slow-1"').replace('model_id="fake-1"', 'model_id="slow-1"'))
 def where():
-    adb("logcat", "-c"); sh(f"su 0 am startservice -n {P}/.MesaService --es lab_where 1"); time.sleep(1)
+    open("out/mesa.log", "a").write("".join(l + "\n" for l in adb("logcat", "-d", "-v", "time").splitlines() if "mesa" in l.lower() and "adbd" not in l and "AppsFilter" not in l))
+    adb("logcat", "-c"); sh(f"su 0 am startservice -n {P}/.MesaService --es lab_where 1"); time.sleep(2.5)
     out = [l.split("\t") for l in adb("logcat", "-d", "-s", "LAB", "-v", "raw").splitlines()]
     return [(f[1], int(f[2]), int(f[3])) for f in out if len(f) == 4 and f[0] == "AT"]
 def tapped(label):
@@ -13,8 +14,13 @@ def fetch(f, name): f.wait(); adb("pull", f"/sdcard/{name}.mp4", f"out/{name}.mp
 # --- the game, as somebody opens it for the first time
 print(adb("install", "-r", "-g", glob.glob("games/*.apk")[0], t=300)[-40:]); G = "com.shatteredpixel.shatteredpixeldungeon"
 sh(f"monkey -p {G} -c android.intent.category.LAUNCHER 1"); time.sleep(25); keep("20_game")
-sh("input keyevent 219"); time.sleep(4); keep("21_open"); print("CHIPS", where())
-f = film("game", 100); time.sleep(1); say("start the game mode")
+sh("input keyevent 219")
+for _ in range(12):
+    w = where()
+    if w: break
+    time.sleep(3)
+keep("21_open"); print("CHIPS", w)
+f = film("game", 100); time.sleep(1); say("start the game mode"); time.sleep(6); print("STARTED", where(), flush=True)
 for i in range(8): time.sleep(5); keep(f"22_plays_{i}")
 print("BUTTONS", where())
 sh("cmd statusbar expand-notifications"); time.sleep(5); keep("23_shade"); sh("cmd statusbar collapse"); time.sleep(5); keep("23_shade_gone")
