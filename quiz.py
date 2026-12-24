@@ -16,7 +16,7 @@ def fetch(f, name): f.wait(); adb("pull", f"/sdcard/{name}.mp4", f"out/{name}.mp
 # --- a quiz on a page in Chrome, with a countdown
 sh("echo 'chrome --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line"); sh("am set-debug-app --persistent com.android.chrome")
 def page(): sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:5173/quiz.html -n com.android.chrome/com.google.android.apps.chrome.Main")
-page(); time.sleep(25); keep("30_page"); sh("input tap 420 1752"); time.sleep(3); page(); time.sleep(8); keep("31_page")
+sh("pm grant com.android.chrome android.permission.POST_NOTIFICATIONS"); page(); time.sleep(22); keep("30_page"); sh("input tap 564 2263"); time.sleep(4); sh("input tap 564 1850"); time.sleep(3); page(); time.sleep(8); keep("31_page")
 sh("input keyevent 219"); time.sleep(5); keep("32_open"); f = film("quiz", 75); time.sleep(1); say("start the game mode")
 for i in range(10): time.sleep(4); keep(f"33_{i}")
 print("BUTTONS", where()); say("stop"); time.sleep(2); keep("34_stopped"); fetch(f, "quiz"); dumpmesa()
