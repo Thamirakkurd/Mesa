@@ -72,7 +72,7 @@ app() {
 
 mkdir -p "$HOME_OF_TOOLS" "$OUT"
 rm -rf "$OUT/jniLibs"
-say "step tools"
+say "step Tools"
 packages ca-certificates curl unzip "openjdk-$JAVA-jdk-headless" qemu-user-static
 gradle_tool
 licences
@@ -80,9 +80,9 @@ intel
 aapt2
 if [ -n "$RUST" ]; then
     rust_tools
-    say "step rust"
+    say "step Rust part"
     rust_parts
 fi
-say "step app"
+say "step App"
 app
 say "done"
