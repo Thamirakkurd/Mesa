@@ -295,7 +295,7 @@ mod tests {
         let base = temp_root("failure");
         let dest = base.join("dest");
         fs::write(&dest, "not a directory").expect("create blocking file");
-        let error = sync_all(&base, &dest, &dest, &dest, &[]).unwrap_err();
+        let error = sync_all(&base, &[dest], &[]).unwrap_err();
         assert!(error.contains("create"), "{error}");
         fs::remove_dir_all(&base).expect("clean up");
     }

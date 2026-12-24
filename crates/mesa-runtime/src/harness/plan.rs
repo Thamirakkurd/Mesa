@@ -93,7 +93,8 @@ async fn claude_plan(launcher: &ShellLauncher) -> Result<Vec<PlanLimit>, String>
         "request": {"subtype": "get_usage", "skip_behaviors": true},
     });
     let args = claude_args("", "", true, None);
-    let answer = ask(launcher, HarnessId::Claude, args, &[question], |line| {
+    let lines = [question];
+    let answer = ask(launcher, HarnessId::Claude, args, &lines, |line| {
         line["response"]["request_id"] == "plan"
     });
     let answer = &answer.await?["response"];
@@ -238,15 +239,20 @@ mod tests {
         answers(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"plan","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":42,"resets_at":null}}}}}"#,
         );
-        let read = super::read_plan(&launcher).await;
+        let read = super::read_plan(HarnessId::Claude, &launcher).await;
         assert_eq!(read, Ok(vec![limit("five_hour", 42, 0)]));
         answers(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"plan","response":{"rate_limits_available":false,"rate_limits":null}}}"#,
         );
-        assert_eq!(super::read_plan(&launcher).await, Ok(Vec::new()));
+        assert_eq!(
+            super::read_plan(HarnessId::Claude, &launcher).await,
+            Ok(Vec::new())
+        );
         answers(
             r#"{"type":"control_response","response":{"subtype":"error","request_id":"plan","error":"Unsupported"}}"#,
         );
-        assert!(super::read_plan(&launcher).await.is_err());
+        assert!(super::read_plan(HarnessId::Claude, &launcher)
+            .await
+            .is_err());
     }
 }
