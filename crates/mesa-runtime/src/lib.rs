@@ -10,6 +10,7 @@ pub mod assistant;
 pub mod attachments;
 pub mod backup;
 pub mod bootstrap;
+pub mod build;
 pub mod chat;
 pub mod ci;
 pub mod config;

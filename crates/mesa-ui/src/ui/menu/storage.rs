@@ -2,7 +2,7 @@
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use mesa_proto::{ClientBody, ResourcePart};
+use mesa_proto::{ClientBody, ResourcePart, StorageReport, TestAppOp};
 
 use crate::bridge;
 use crate::format::{memory_size, plain_size};
@@ -42,6 +42,8 @@ pub fn StoragePage(app: Signal<AppModel>) -> Element {
     let counting = stored.busy && stored.parts.is_empty();
     let memory = now.in_memory.iter().map(|part| part.bytes).sum::<u64>();
     let storage = stored.parts.iter().map(|part| part.bytes).sum::<u64>() + stored.leftovers;
+    let mut tools = stored.parts.iter();
+    let has_tools = tools.any(|part| part.name == StorageReport::BUILD_TOOLS);
     let left = match (stored.busy, stored.leftovers) {
         (true, _) => "Counting…".to_owned(),
         _ if !stored.note.is_empty() => stored.note.clone(),
@@ -90,6 +92,15 @@ pub fn StoragePage(app: Signal<AppModel>) -> Element {
                 action: "Clean up",
                 disabled: stored.busy || stored.leftovers == 0,
                 on_tap: move |()| bridge::send_body(ClientBody::Storage { clean: true }),
+            }
+            if has_tools {
+                ActionRow {
+                    label: StorageReport::BUILD_TOOLS,
+                    sub: "Mesa downloads them again when you build an app".to_owned(),
+                    action: "Remove",
+                    disabled: stored.busy,
+                    on_tap: move |()| bridge::send_body(ClientBody::TestApp(TestAppOp::RemoveTools)),
+                }
             }
         }
         GroupNote {

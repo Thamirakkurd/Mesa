@@ -1594,4 +1594,23 @@ fn draft_ui_frames_round_trip() {
         }),
         unclear: vec!["src/menu.rs:7 expected ;".to_owned()],
     })));
+    roundtrip_client(ClientBody::TestApp(TestAppOp::RemoveTools));
+    let step = BuildStep {
+        name: "App".to_owned(),
+        state: StepState::Running,
+        seconds: 65,
+        now: "Gradle".to_owned(),
+        percent: 58,
+    };
+    roundtrip_daemon(DaemonBody::TestAppSteps(vec![step]));
+    roundtrip_daemon(DaemonBody::TestApp(TestApp {
+        name: "Star".to_owned(),
+        test_name: "Star Test".to_owned(),
+        icon: "data:image/png;base64,AAAA".to_owned(),
+        stage: TestStage::Failed(BuildProblem {
+            what: "The app has a mistake".to_owned(),
+            lines: vec!["app/A.kt:9:5 Unresolved reference".to_owned()],
+        }),
+        note: "Android said no".to_owned(),
+    }));
 }

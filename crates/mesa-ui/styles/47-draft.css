@@ -160,3 +160,147 @@
 .composer.slim .attach-btn {
   order: 0;
 }
+
+/* ---- the app as a real app ---- */
+.try-btn.waits::after {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--p);
+  content: "";
+}
+
+.try-app {
+  display: grid;
+  gap: 14px;
+  padding: 2px 10px 4px;
+}
+
+.try-app p {
+  margin: 0;
+  color: var(--soft);
+}
+
+.try-app > .btn {
+  width: 100%;
+}
+
+.try-app .text-btn {
+  min-height: 0;
+  padding: 0;
+  background: none;
+  color: var(--p);
+  font: inherit;
+}
+
+.try-app .try-terms {
+  font: 400 13px/18px var(--sans);
+  text-align: center;
+}
+
+.try-fact {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--soft);
+  font: 400 14px/20px var(--sans);
+}
+
+.try-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: 500 15px/20px var(--sans);
+}
+
+.try-step.waits {
+  opacity: 0.5;
+}
+
+.try-step i {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--glass-in);
+}
+
+.try-step.done i {
+  background: var(--p);
+  color: var(--on-p);
+}
+
+.try-step small {
+  margin-left: auto;
+  color: var(--soft);
+  font: 400 13px/18px var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.try-now {
+  overflow: hidden;
+  color: var(--soft);
+  font: 400 13px/18px var(--sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.try-pair {
+  display: flex;
+  justify-content: center;
+  gap: 34px;
+  padding: 8px 0 2px;
+  font: 500 13px/18px var(--sans);
+  text-align: center;
+}
+
+.try-pair > div {
+  width: 104px;
+}
+
+.try-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 9px;
+  border-radius: 18px;
+  background: var(--s2);
+}
+
+.try-icon img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.try-icon em {
+  position: absolute;
+  bottom: -5px;
+  padding: 0 7px;
+  border-radius: 8px;
+  background: var(--p);
+  color: var(--on-p);
+  font: 700 10px/15px var(--sans);
+}
+
+.try-app .try-middle {
+  text-align: center;
+}
+
+.try-app .try-wrong {
+  color: var(--bad);
+}
+
+.try-log {
+  max-height: 34vh;
+  margin: 0;
+  overflow: auto;
+}

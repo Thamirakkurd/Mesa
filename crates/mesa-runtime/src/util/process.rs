@@ -71,6 +71,31 @@ fn read_all(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiv
     all
 }
 
+/// End a program and all that it started. It had to be started with `process_group(0)`, so that
+/// they are a group of their own.
+pub async fn stop_group(group: libc::pid_t, child: &mut Child) {
+    let steps = [
+        (libc::SIGINT, Duration::from_secs(3)),
+        (libc::SIGTERM, Duration::from_secs(2)),
+    ];
+    for (signal, wait) in steps {
+        signal_group(group, signal);
+        if tokio::time::timeout(wait, child.wait()).await.is_ok() {
+            return;
+        }
+    }
+    signal_group(group, libc::SIGKILL);
+    let _ = child.wait().await;
+}
+
+fn signal_group(group: libc::pid_t, signal: libc::c_int) {
+    // 0 and 1 would mean Mesa's own group and every program.
+    if group > 1 {
+        // SAFETY: `killpg` takes numbers only.
+        unsafe { libc::killpg(group, signal) };
+    }
+}
+
 /// Collect everything `command` will print, output and errors alike, in one pipe.
 pub fn merge_output(command: &mut Command) -> io::Result<pipe::Receiver> {
     let (sender, receiver) = pipe::pipe()?;
@@ -112,6 +137,23 @@ mod tests {
         let stuck = shell("exec sleep 30", Duration::from_millis(300));
         assert_eq!(stuck.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_group_ends_with_all_that_it_started() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 60 & echo $!; wait"]);
+        command.process_group(0);
+        let mut output = merge_output(&mut command).expect("pipe");
+        let mut child = start(command).await.expect("starts");
+        let mut first = [0; 32];
+        let length = output.read(&mut first).await.expect("read");
+        let inner = String::from_utf8_lossy(&first[..length]);
+        stop_group(child.id().expect("runs") as libc::pid_t, &mut child).await;
+        // The pipe closes when nobody holds it any more.
+        let mut rest = Vec::new();
+        output.read_to_end(&mut rest).await.expect("closes");
+        assert!(inner.trim().parse::<u32>().is_ok(), "{inner}");
     }
 
     #[tokio::test]

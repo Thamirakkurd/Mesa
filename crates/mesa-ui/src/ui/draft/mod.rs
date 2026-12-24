@@ -3,14 +3,16 @@
 
 mod answer;
 mod code;
+mod test_app;
 
 use dioxus::prelude::*;
 use js_sys::Reflect;
-use mesa_proto::{ClientBody, DraftPhone, DraftView, NoDraft};
+use mesa_proto::{ClientBody, DraftPhone, DraftView, NoDraft, TestAppOp};
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use self::answer::DraftAnswer;
 use self::code::DraftCodePanel;
+use self::test_app::{TestAppButton, TestAppSheet};
 use crate::bridge;
 use crate::model::{ActiveStreamState, AppModel, DraftNow};
 use crate::ui::chat::composer::Composer;
@@ -40,6 +42,7 @@ pub fn open_draft(mut app: Signal<AppModel>, nav: Nav) {
         wide: size("innerWidth"),
         high: size("innerHeight"),
     }));
+    bridge::send_body(ClientBody::TestApp(TestAppOp::Look));
 }
 
 /// The daemon has something new to show.
@@ -136,6 +139,7 @@ pub fn DraftUi(
         bridge::send_body(ClientBody::CloseDraft);
     });
     let mut shows_code = use_signal(|| false);
+    let tries_app = use_signal(|| false);
     // Only what is answered here is shown here.
     let before = use_hook(|| app.peek().messages.len());
     let now = app.read().draft_now.clone();
@@ -158,6 +162,7 @@ pub fn DraftUi(
                 }
                 if is_shown {
                     div { class: "head-actions",
+                        TestAppButton { app, open: tries_app }
                         if let Some(message_id) = change {
                             button {
                                 class: "icon-btn",
@@ -208,6 +213,9 @@ pub fn DraftUi(
                 div { class: "dock-bar",
                     Composer { app, stream, overlay, draft: true }
                 }
+            }
+            if tries_app() {
+                TestAppSheet { app, open: tries_app }
             }
         }
     }

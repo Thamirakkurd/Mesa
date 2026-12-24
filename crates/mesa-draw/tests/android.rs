@@ -3,7 +3,7 @@
 mod common;
 
 use common::{page, tap, write};
-use mesa_draw::App;
+use mesa_draw::{AndroidApp, App};
 
 const BUILD: &str = "plugins { id(\"com.android.application\") }\n";
 
@@ -516,4 +516,42 @@ fun Page() {
     assert!(pages[9].contains("Second 1"), "{}", pages[9]);
     pages.dedup();
     assert_eq!(pages.len(), 2);
+}
+
+#[test]
+fn an_app_says_its_name_and_shows_its_icon() {
+    let without_screen = "<manifest><application android:label=\"Part\"/></manifest>";
+    let part = project(&[("java/a.kt", ""), ("AndroidManifest.xml", without_screen)]);
+    assert!(AndroidApp::read(part.path()).is_none());
+
+    let manifest = r#"<manifest><application android:label="@string/app_name"
+        android:icon="@drawable/logo"><activity android:name=".Main"><intent-filter>
+        <category android:name="android.intent.category.LAUNCHER"/>
+        </intent-filter></activity></application></manifest>"#;
+    let values = "<resources><string name=\"app_name\">Bread &amp; Butter</string>\
+        <color name=\"back\">#112233</color></resources>";
+    let files = [
+        ("java/a.kt", ""),
+        ("AndroidManifest.xml", manifest),
+        ("res/values/strings.xml", values),
+        ("res/drawable-nodpi/logo.png", "not a real one"),
+    ];
+    let plain = project(&files);
+    let app = AndroidApp::read(plain.path()).expect("an app");
+    assert_eq!(app.name, "Bread & Butter");
+    assert_eq!(app.module, plain.path().join("app"));
+    assert!(app.icon.expect("an icon").starts_with("data:image/png"));
+
+    // One in layers is cut out of their middle, as the phone does.
+    let layers = "<adaptive-icon><background android:drawable=\"@color/back\"/>\
+        <foreground android:drawable=\"@drawable/front\"/></adaptive-icon>";
+    let front = "<vector android:viewportWidth=\"24\" android:viewportHeight=\"24\">\
+        <path android:fillColor=\"#ffffff\" android:pathData=\"M1,1h9v9z\"/></vector>";
+    let newer = [
+        ("res/drawable-v26/logo.xml", layers),
+        ("res/drawable/front.xml", front),
+    ];
+    let layered = project(&[&files[..], &newer].concat());
+    let app = AndroidApp::read(layered.path()).expect("an app");
+    assert!(app.icon.expect("an icon").starts_with("data:image/svg+xml"));
 }

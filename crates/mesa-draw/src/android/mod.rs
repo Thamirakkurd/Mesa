@@ -2,6 +2,7 @@
 
 pub mod color;
 mod compose;
+pub mod facts;
 mod library;
 pub mod modifier;
 mod program;
@@ -18,6 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use self::facts::Manifest;
 use self::program::Program;
 use self::resources::Resources;
 use self::run::Run;
@@ -222,29 +224,10 @@ impl Phone {
 
 /// The theme that the manifest names, that of the first screen before that of all.
 fn theme_of(modules: &[PathBuf]) -> Option<String> {
-    let text = fs::read_to_string(modules.first()?.join("src/main/AndroidManifest.xml")).ok()?;
-    let root = xml::read(&text)?;
-    let app = root
-        .children
-        .iter()
-        .find(|tag| &*tag.name == "application")?;
-    let is_first = |tag: &&xml::Tag| {
-        &*tag.name == "activity"
-            && tag
-                .children
-                .iter()
-                .flat_map(|filter| &filter.children)
-                .any(|one| {
-                    one.get("name")
-                        .is_some_and(|name| name.ends_with(".LAUNCHER"))
-                })
-    };
-    let screen = app
-        .children
-        .iter()
-        .find(is_first)
-        .and_then(|tag| tag.get("theme"));
-    screen.or(app.get("theme")).map(str::to_owned)
+    let manifest = Manifest::read(modules.first()?)?;
+    let screen = manifest.first_screen().and_then(|tag| tag.get("theme"));
+    let all = manifest.app().and_then(|app| app.get("theme"));
+    screen.or(all).map(str::to_owned)
 }
 
 /// `versionName = "1.2"` in the build file.

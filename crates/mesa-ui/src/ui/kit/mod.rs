@@ -298,6 +298,7 @@ fn toast_scope(scope: &str) -> bool {
             | "harness"
             | "local_llm"
             | "git"
+            | "test_app"
     )
 }
 

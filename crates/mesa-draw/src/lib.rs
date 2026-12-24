@@ -19,5 +19,6 @@ mod seen;
 /// draws needs this much.
 pub const STACK_BYTES: usize = 64 * 1024 * 1024;
 
+pub use android::facts::AndroidApp;
 pub use app::{App, NoApp};
 pub use seen::{Piece, Unclear};

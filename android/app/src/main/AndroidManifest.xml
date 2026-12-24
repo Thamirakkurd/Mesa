@@ -75,7 +75,7 @@
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize" />
 
-        <receiver android:name=".UpdateStatusReceiver" android:exported="false" />
+        <receiver android:name=".InstallStatusReceiver" android:exported="false" />
 
         <service
             android:name=".MesaService"

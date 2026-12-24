@@ -443,6 +443,7 @@ impl Session {
             | ClientBody::SeeDraft(_)
             | ClientBody::LoadDraftCode
             | ClientBody::BackDraft) => self.on_draft_command(command).await,
+            ClientBody::TestApp(op) => self.on_test_app(op).await,
             other => self.on_conversation_command(other).await,
         }
     }

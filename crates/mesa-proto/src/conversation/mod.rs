@@ -6,6 +6,7 @@
 //! non-secret `has_api_key` status flag.
 
 mod assistant;
+mod build;
 mod draft;
 mod files;
 mod git;
@@ -26,6 +27,7 @@ mod table;
 mod tests;
 
 pub use assistant::*;
+pub use build::*;
 pub use draft::*;
 pub use files::*;
 pub use git::*;

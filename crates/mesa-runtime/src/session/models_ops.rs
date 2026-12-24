@@ -281,6 +281,7 @@ impl Session {
                 self.emit(DaemonBody::LocalPorts(ports)).await;
             }
             AuxEvent::Draft(number, view) => self.on_draft_drawn(number, view).await,
+            AuxEvent::TestApp(number, news) => self.on_build_news(number, news).await,
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessAsks { .. }
             | AuxEvent::HarnessLog(_)

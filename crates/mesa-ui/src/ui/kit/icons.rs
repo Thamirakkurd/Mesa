@@ -47,6 +47,8 @@ pub enum IconName {
     Settings,
     Mark,
     Phone,
+    /// A phone that gets an app.
+    TryApp,
     Layers,
     Table,
     Sparkle,
@@ -114,6 +116,7 @@ const SETTINGS: &str = r#"<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15
 
 const MARK: &str = r#"<path class="mk-a" d="M3 21V3h4.5l4.5 8.2v8.2L7.5 11.2V21z"/><path class="mk-c" d="M12 11.2L16.5 3H21v18h-4.5V11.2L12 19.4z"/>"#;
 const PHONE: &str = r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/>"#;
+const TRY_APP: &str = r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M12 7.5v6M9.6 11.2l2.4 2.4 2.4-2.4M10.5 17h3"/>"#;
 const LAYERS: &str =
     r#"<path d="M12 4l8 4.5-8 4.5-8-4.5z"/><path d="M4 12.5l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5"/>"#;
 const TABLE: &str =
@@ -158,6 +161,7 @@ impl IconName {
             IconName::Settings => SETTINGS,
             IconName::Mark => MARK,
             IconName::Phone => PHONE,
+            IconName::TryApp => TRY_APP,
             IconName::Layers => LAYERS,
             IconName::Table => TABLE,
             IconName::Sparkle => SPARKLE,
@@ -215,6 +219,7 @@ impl IconName {
         IconName::Settings,
         IconName::Mark,
         IconName::Phone,
+        IconName::TryApp,
         IconName::Layers,
         IconName::Table,
         IconName::Sparkle,
