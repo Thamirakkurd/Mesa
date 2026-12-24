@@ -50,7 +50,7 @@ pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool, careful
                 || name.starts_with("gemini-3.1-flash-lite")
                 || name.starts_with("gemini-3.5-flash-lite")
                 || name.starts_with("gemini-3.6-flash")
-                || name.starts_with("gemini-helium")
+                || name.contains("helium")
             {
                 json!({"thinkingLevel": "minimal"})
             } else if name.starts_with("gemini-3") || name.starts_with("gemini-4") {
@@ -178,6 +178,11 @@ mod tests {
         let config = &body["generationConfig"];
         assert_eq!(config["temperature"], 0);
         assert_eq!(config["thinkingConfig"], json!({"thinkingLevel":"minimal"}));
+        for name in ["gemini-helium", "gemini-4-helium"] {
+            tune(&mut body, url, name, false, false);
+            let thinking = &body["generationConfig"]["thinkingConfig"];
+            assert_eq!(thinking["thinkingLevel"], "minimal", "{name}");
+        }
         tune(&mut body, url, "gemini-2.5-flash", false, false);
         assert_eq!(
             body["generationConfig"]["thinkingConfig"]["thinkingBudget"],

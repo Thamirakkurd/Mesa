@@ -326,6 +326,7 @@ impl super::Session {
                 self.ready_for_lesson().await;
             }
             event if dictated => self.on_dictation_event(event).await,
+            AssistantWorkerEvent::SpeechOver { .. } => {}
             AssistantWorkerEvent::Lesson { text, sample, .. } => {
                 self.hear_lesson(&text, sample).await;
             }

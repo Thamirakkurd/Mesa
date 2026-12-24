@@ -85,6 +85,7 @@ fn thinks_in_levels(model: &str) -> bool {
 fn can_think_least(model: &str) -> bool {
     let id = normalized_gemini_model(model);
     id.contains("flash-lite")
+        || id.contains("helium")
         || ["gemini-3-flash", "gemini-3.5-flash", "gemini-3.6-flash"]
             .iter()
             .any(|start| id.starts_with(start))
@@ -101,6 +102,7 @@ fn thinking_config(level: ThinkingLevel, model: &str) -> Option<Value> {
             ThinkingLevel::Off if can_think_least(model) => "minimal",
             ThinkingLevel::Off | ThinkingLevel::Low => "low",
             ThinkingLevel::Medium => "medium",
+            ThinkingLevel::XHigh if model.contains("helium") => "xhigh",
             ThinkingLevel::High | ThinkingLevel::XHigh => "high",
         };
         return Some(json!({"thinkingLevel": level, "includeThoughts": true}));

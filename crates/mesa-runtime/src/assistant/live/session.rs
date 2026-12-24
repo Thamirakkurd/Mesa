@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
+use mesa_core::assistant::lens::Wish;
 use mesa_core::assistant::safety::is_spoken_stop;
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -64,6 +65,8 @@ pub enum LiveUpdate {
     Connected,
     Working,
     Waiting,
+    /// Something is to be done with the words on the screen.
+    Wish(Wish),
     Words {
         speaker: Speaker,
         text: String,

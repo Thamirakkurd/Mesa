@@ -54,19 +54,19 @@ fn short_texts_go_to_the_small_model() {
     .map(str::to_owned)
     .to_vec();
     assert_eq!(
-        quick_model("gemini", &offered).as_deref(),
+        quick_model("gemini", &offered, false).as_deref(),
         Some("gemini-3.5-flash-lite")
     );
     assert_eq!(
-        quick_model("anthropic", &catalog_models("anthropic")).as_deref(),
+        quick_model("anthropic", &catalog_models("anthropic"), false).as_deref(),
         Some("claude-haiku-5-5")
     );
     assert_eq!(
-        quick_model("openai", &catalog_models("openai")).as_deref(),
+        quick_model("openai", &catalog_models("openai"), false).as_deref(),
         Some("gpt-6-luna")
     );
-    assert_eq!(quick_model("custom", &offered), None);
-    assert_eq!(quick_model("gemini", &[]), None);
+    assert_eq!(quick_model("custom", &offered, false), None);
+    assert_eq!(quick_model("gemini", &[], false), None);
 }
 
 #[test]
@@ -151,7 +151,7 @@ async fn a_wish_about_the_screen_is_no_task() {
     let task = session.with_marked_words("send this to Azad".to_owned());
     assert!(task.ends_with("\"It opens on Saturday.\""), "{task}");
     // The marking would lie over the page that the task works on.
-    assert!(session.assistant.words.marked.is_empty());
+    assert!(session.assistant.words.marked.get().is_empty());
     assert_eq!(session.with_marked_words("open it".to_owned()), "open it");
 }
 
@@ -164,7 +164,7 @@ async fn stopping_the_assistant_takes_everything_off_the_page() {
     assert!(stop.is_cancelled());
     session.on_lens_action("marked\tSome words").await;
     session.stop_assistant().await;
-    assert!(session.assistant.words.marked.is_empty());
+    assert!(session.assistant.words.marked.get().is_empty());
     assert_eq!(told(&transport, "lens_hide").len(), 2);
 }
 

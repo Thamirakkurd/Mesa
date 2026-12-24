@@ -5,11 +5,12 @@
 //! answers go into bubbles and patches, and nothing in them can start an action.
 
 pub mod page;
+pub mod spare;
 pub mod translate;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mesa_core::assistant::lens::Language;
@@ -91,6 +92,27 @@ pub enum News {
     },
     /// It could not be answered.
     Failed { error: String },
+}
+
+/// The words that the user has marked. The session and a live voice both look at them.
+#[derive(Debug, Clone, Default)]
+pub struct Marked(Arc<Mutex<String>>);
+
+impl Marked {
+    pub fn get(&self) -> String {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set(&self, words: &str) {
+        words.clone_into(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    pub fn take(&self) -> String {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// Where the patches go and news comes from.
