@@ -52,6 +52,11 @@ final class ScreenText {
     private final Bitmap picture;
     final JSONArray blocks = new JSONArray();
     final JSONArray ahead = new JSONArray();
+    /** The texts of web pages that were not found in the picture: their numbers and places. */
+    private final List<Integer> unseen = new ArrayList<>();
+    private final List<Rect> unseenPlaces = new ArrayList<>();
+    /** Buttons and text boxes. */
+    private final List<Rect> controls = new ArrayList<>();
     private int aheadLength;
 
     /**
@@ -79,6 +84,11 @@ final class ScreenText {
             return false;
         }
         String role = role(node);
+        if (picture != null && (node.isClickable() || node.isEditable()) && node.isVisibleToUser()) {
+            Rect place = new Rect();
+            node.getBoundsInScreen(place);
+            controls.add(place);
+        }
         // What the user is writing is not something to read.
         if (node.isEditable() || node.isPassword() || "image".equals(role)) {
             return false;
@@ -127,6 +137,22 @@ final class ScreenText {
                     area.top + found[i + 1], area.left + found[i + 2], area.top + found[i + 3]));
         }
         return places;
+    }
+
+    /**
+     * Leave out what lies behind a bar of its page. A web page calls it visible, but it is not
+     * in the picture, and buttons reach into it.
+     */
+    void dropCovered() {
+        for (int i = unseen.size() - 1; i >= 0; i--) {
+            Rect text = unseenPlaces.get(i);
+            for (Rect control : controls) {
+                if (Rect.intersects(control, text) && !text.contains(control) && !control.contains(text)) {
+                    blocks.remove(unseen.get(i));
+                    break;
+                }
+            }
+        }
     }
 
     private static boolean tellsLetters(AccessibilityNodeInfo node) {
@@ -337,6 +363,10 @@ final class ScreenText {
                 flat.put(place == null ? 0 : Math.round(place.bottom));
             }
             block.put("c", flat);
+        }
+        if (picture != null && places == null && !role(node).isEmpty()) {
+            unseen.add(blocks.length());
+            unseenPlaces.add(view);
         }
         blocks.put(block);
         return true;

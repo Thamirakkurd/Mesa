@@ -377,6 +377,7 @@ public final class ScreenState {
             Bitmap picture = letters ? source.picture(displayId) : null;
             text = new ScreenText(letters, keyboard(), LETTERS_LONGEST_MS, picture);
             screen = readAll(displayId, text, top);
+            text.dropCovered();
             if (picture != null) {
                 picture.recycle();
             }
