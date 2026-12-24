@@ -5,6 +5,7 @@
 # Mesa sets:
 #   PROJECT  the folder of the project           OUT       where the copy goes, and what is made
 #   HEAP_MB  how much memory each Java may use   JAVA      the version of Java
+#   HANDS    how many programs may work at once
 #   WANTS    what the recipe speaks of: rust, ndk, gradle
 #   GRADLE   the version of Gradle, if the recipe wants one
 set -uo pipefail
@@ -33,6 +34,9 @@ X
 #!/bin/bash
 exec bash $HERE/sdkmanager.sh "\$@"
 X
+    # Android ends an app that has more than 32 programs at work, whatever the processor can do.
+    printf '#!/bin/sh\necho %s\n' "$HANDS" > "$BIN/nproc"
+    printf '#!/bin/sh\nexec /usr/bin/ninja -j%s "$@"\n' "$HANDS" > "$BIN/ninja"
     chmod +x "$BIN"/*
 }
 
@@ -92,6 +96,7 @@ org.gradle.jvmargs=-Xmx${HEAP_MB}m -Dfile.encoding=UTF-8
 kotlin.daemon.jvmargs=-Xmx${HEAP_MB}m
 org.gradle.console=plain
 org.gradle.configuration-cache=false
+android.ndk.suppressMinSdkVersionError=23
 X
 }
 

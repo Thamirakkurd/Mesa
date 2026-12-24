@@ -143,6 +143,7 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
             ("OUT", out.clone()),
             ("JAVA", recipe::JAVA.to_string()),
             ("HEAP_MB", self.place.heap_mb.to_string()),
+            ("HANDS", self.place.hands.to_string()),
             ("WANTS", recipe.wants()),
             ("GRADLE", plan.gradle.clone()),
         ];

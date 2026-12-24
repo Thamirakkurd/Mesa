@@ -165,7 +165,7 @@ pub fn heap_mb(free: u64) -> u64 {
 /// them may need more than a gigabyte.
 pub fn hands(free: u64) -> usize {
     let parts = std::thread::available_parallelism().map_or(4, usize::from);
-    parts.min((free >> 30) as usize).max(2)
+    parts.min((free >> 30) as usize).clamp(2, 8)
 }
 
 /// The folder with the settings of Gradle, on the way from the app up to the project.
