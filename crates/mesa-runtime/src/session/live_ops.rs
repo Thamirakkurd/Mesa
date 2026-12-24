@@ -177,7 +177,7 @@ impl Session {
     // ---- the app ----
 
     /// Whether the user looks at the app of this project now.
-    fn is_at_app(&self) -> bool {
+    pub(super) fn is_at_app(&self) -> bool {
         let draft = self.draft.as_ref();
         draft.is_some_and(|draft| {
             draft.live.way == DraftWay::App && draft.project_id == self.test_app.project_id
@@ -189,7 +189,7 @@ impl Session {
         let is_idle = self.draft.as_ref().is_some_and(|draft| {
             !matches!(draft.live.stage, LiveStage::Starting(_) | LiveStage::On)
         });
-        if !self.is_at_app() || !is_idle || !self.test_app.is_installed() {
+        if !self.is_at_app() || !is_idle || !self.test_app.is_there {
             return;
         }
         self.set_live_stage(LiveStage::Starting(Vec::new())).await;
