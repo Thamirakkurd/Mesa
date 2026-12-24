@@ -1,6 +1,7 @@
 //! What Kotlin and Android bring along, as far as an interface needs it.
 
 pub mod flow;
+mod kept;
 pub mod list;
 pub mod number;
 pub mod pattern;
@@ -211,6 +212,9 @@ impl Run {
         if let Some(value) = self.view_lib_method(path, name, &args)? {
             return Ok(value);
         }
+        if let Some(value) = self.kept_call(name, &args) {
+            return Ok(value);
+        }
         let last = path.rsplit('.').next().unwrap_or("");
         let first = args.first();
         let now = self.now_ms + self.ahead_min * 60_000;
@@ -321,6 +325,10 @@ impl Run {
             ("Uri", "parse") => first,
             ("Uri", "encode" | "decode") => first,
             ("Toast", "makeText") => Val::thing("Toast", vec![("text", args.at(1))]),
+            ("ConcurrentHashMap" | "Collections", "newKeySet" | "newSetFromMap" | "synchronizedSet") => {
+                Val::set(first.items().unwrap_or_default())
+            }
+            ("Collections", "synchronizedList" | "synchronizedMap" | "unmodifiableList") => first,
             ("Collections" | "Arrays", _) => {
                 return self.library_call(
                     match name {
@@ -340,10 +348,6 @@ impl Run {
             (_, "shouldShowRequestPermissionRationale") => Val::Bool(false),
             ("Looper", _) => Val::Lib("Looper".into()),
             ("ValueAnimator", "areAnimatorsEnabled") => Val::Bool(true),
-            ("ConcurrentHashMap" | "Collections", "newKeySet" | "newSetFromMap" | "synchronizedSet") => {
-                Val::set(first.items().unwrap_or_default())
-            }
-            ("Collections", "synchronizedList" | "synchronizedMap" | "unmodifiableList") => first,
             ("RESUMED", "isAtLeast") => Val::Bool(true),
             (
                 _,
@@ -473,6 +477,12 @@ impl Run {
         args: &Args,
         scope: &Rc<Scope>,
     ) -> Result<Option<Val>, Leave> {
+        if matches!(name, "getSharedPreferences" | "getPreferences") {
+            return Ok(self.kept_call(name, args));
+        }
+        if let Some(value) = self.kept_method(on, name, args)? {
+            return Ok(Some(value));
+        }
         if let (Val::Thing(thing), true) = (on, on.is_thing("Atomic")) {
             let before = on.part("value").unwrap_or(Val::Null);
             let sum = |n: i64| Val::Int(before.int().unwrap_or(0) + n);
@@ -804,6 +814,9 @@ impl Run {
     }
 
     fn plain_call(&mut self, name: &str, args: &Args) -> Result<Option<Val>, Leave> {
+        if let Some(value) = self.kept_call(name, args) {
+            return Ok(Some(value));
+        }
         let first = args.first();
         let work = args.last();
         Ok(Some(match (name, args.len()) {

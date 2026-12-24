@@ -396,7 +396,8 @@ fn vector(root: &Tag, color: impl Fn(&str) -> Option<Color>) -> Drawing {
     let (across, down) = (number("viewportWidth"), number("viewportHeight"));
     let (wide, high) = (number("width"), number("height"));
     let mut all = format!(
-        "<g transform=\"scale({} {})\">",
+        "<g{}><g transform=\"scale({} {})\">",
+        if root.get("autoMirrored") == Some("true") { " class=\"turns\"" } else { "" },
         crate::android::modifier::short(wide / across),
         crate::android::modifier::short(high / down)
     );
@@ -404,7 +405,7 @@ fn vector(root: &Tag, color: impl Fn(&str) -> Option<Color>) -> Drawing {
     for child in &root.children {
         vector_part(child, &mut all, tint, &color);
     }
-    all.push_str("</g>");
+    all.push_str("</g></g>");
     Drawing::Lines(all, wide, high)
 }
 

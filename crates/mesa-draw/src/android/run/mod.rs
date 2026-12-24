@@ -86,6 +86,8 @@ pub struct Run {
     /// Milliseconds since 1970, and by how many minutes the clock on the wall is ahead.
     pub now_ms: i64,
     pub ahead_min: i64,
+    /// What the app wrote down, by the name of the place.
+    pub kept: HashMap<String, Val>,
     pub dark: bool,
     steps: Cell<u64>,
     depth: usize,
@@ -118,6 +120,7 @@ impl Run {
             clock: 0,
             now_ms: 1_766_512_800_000,
             ahead_min: 0,
+            kept: HashMap::new(),
             dark: false,
             steps: Cell::new(0),
             depth: 0,

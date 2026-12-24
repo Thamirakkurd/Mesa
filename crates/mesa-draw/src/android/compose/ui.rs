@@ -49,8 +49,9 @@ pub enum Kind {
     Picture(String, &'static str),
     /// The inside of an `svg` element, its size, how it fits, and one color for all of it.
     Lines(String, (f64, f64), &'static str, Option<String>),
-    /// A sign of a font: the font, the sign and the color.
-    Sign(&'static str, char, String),
+    /// A sign of a font: the font, the sign, the color, and whether it turns round where the
+    /// page goes from right to left.
+    Sign(&'static str, char, String, bool),
     /// Painted by the app itself.
     Canvas(Val),
     /// A field for words.

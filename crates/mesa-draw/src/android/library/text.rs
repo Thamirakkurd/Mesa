@@ -215,14 +215,6 @@ impl Run {
                 found.map_or(Val::Int(0), |c| Val::Int(i64::from(u32::from(c))))
             }
             ("toUri" | "encodeUtf8" | "decodeURLPart", 0) => Val::text(text),
-            ("replaceFirstChar", 1) => {
-                let mut letters = text.chars();
-                let Some(first_one) = letters.next() else {
-                    return Ok(Some(Val::text("")));
-                };
-                let new = self.call(&first, Args::of(vec![Val::Char(first_one)]))?;
-                Val::text(new.shown() + letters.as_str())
-            }
             ("toRegex", _) => {
                 Val::thing("Regex", vec![("pattern", Val::text(text)), ("option", first)])
             }

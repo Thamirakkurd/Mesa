@@ -232,7 +232,7 @@ impl Run {
                         self.ui.signs.push(font);
                     }
                     let color = color.unwrap_or_else(|| "currentColor".to_owned());
-                    return Kind::Sign(font, sign, color);
+                    return Kind::Sign(font, sign, color, path.contains("AutoMirrored"));
                 }
                 self.miss(path);
                 Kind::Picture(String::new(), "none")

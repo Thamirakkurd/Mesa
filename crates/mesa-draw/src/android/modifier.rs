@@ -68,6 +68,8 @@ pub enum Mod {
     WrapWidth(&'static str),
     WrapHeight(&'static str),
     Weight(f64, bool),
+    /// `true`: from right to left, with everything in it.
+    Direction(bool),
     /// Two words for down and across, as in CSS.
     Align(Option<&'static str>, Option<&'static str>),
     MatchParent,

@@ -85,6 +85,8 @@ pub struct Compose {
     pub fonts: Vec<(String, std::path::PathBuf)>,
     /// Which fonts with signs are on the page.
     pub signs: Vec<&'static str>,
+    /// What is written now goes from right to left.
+    is_turned: bool,
     /// The pictures of the app that are on the page, as addresses.
     pub pictures: Vec<String>,
     /// Things that were drawn and wait for a place: a field in what the app draws around it.
@@ -109,6 +111,7 @@ impl Default for Compose {
             actions: Vec::new(),
             above: Vec::new(),
             canvas: Vec::new(),
+            is_turned: false,
             working: None,
             watchers: Vec::new(),
             toast: None,

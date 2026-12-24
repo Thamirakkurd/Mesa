@@ -107,6 +107,9 @@ impl Run {
             return Ok(None);
         }
         let mut mods = Vec::new();
+        if let Some(to @ (0.0 | 1.0)) = number(&view, "layoutDirection") {
+            mods.push(Mod::Direction(to == 1.0));
+        }
         self.place_mods(&view, around, is_root, &mut mods);
         if let Some(behavior) = view.part("behavior").filter(|one| one.is_thing("BottomSheetBehavior")) {
             if !sheet_mods(&behavior, &mut mods) {
@@ -700,6 +703,13 @@ impl Run {
         let mut css = self.letters_css(view, size, ink);
         let (down, across) = Self::words_place(view);
         let _ = write!(css, "text-align:{across};");
+        // Words go the way of their first letter, whatever is around them.
+        css.push_str(match number(view, "textDirection").unwrap_or(0.0) as i64 {
+            3 => "direction:ltr;",
+            4 => "direction:rtl;",
+            _ if self.words_of(&what).chars().any(char::is_alphabetic) => "unicode-bidi:plaintext;",
+            _ => "",
+        });
         let letters = number(view, "textSize").unwrap_or(size);
         // Android leaves some room above and below the letters.
         if flag(view, "includeFontPadding") != Some(false) {
@@ -1037,6 +1047,21 @@ impl Run {
                 if kind == "Switch" { "Switch" } else { "Checkbox" }
             }
         };
+        let states = States { checked: is_on, ..States::default() };
+        let kinds = [
+            ("trackTintList", "checkedTrackColor", "uncheckedTrackColor"),
+            ("thumbTintList", "checkedThumbColor", "uncheckedThumbColor"),
+            ("trackDecorationTintList", "", "uncheckedBorderColor"),
+            ("buttonTintList", "checkedColor", "uncheckedColor"),
+        ];
+        let mut colors = Vec::new();
+        for (from, checked, open) in kinds {
+            let color = view.part(from).and_then(|from| color_for(self, &from, states));
+            if let Some(color) = color {
+                colors.push((if is_on { checked } else { open }, Val::Color(color)));
+            }
+        }
+        all.push(("colors", Val::thing("Colors", colors)));
         let mut parts = self.material_part(name, all);
         let has_words = view.part("text").is_some_and(|text| !text.shown().is_empty());
         if has_words {

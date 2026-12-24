@@ -211,6 +211,12 @@ impl Run {
 
     /// Write one thing and everything in it.
     fn write(&mut self, out: &mut String, ui: &Ui, parent: In, room: Room) {
+        let before = self.ui.is_turned;
+        for one in &ui.mods {
+            if let Mod::Direction(turned) = one {
+                self.ui.is_turned = *turned;
+            }
+        }
         let mut elements = self.elements(ui, room);
         let mut place = self.place(ui, parent, &elements[0]);
         if let Some(file) = self.program.files.get(ui.place.0 as usize) {
@@ -285,6 +291,7 @@ impl Run {
             out.push_str(front);
             out.push_str("</div>");
         }
+        self.ui.is_turned = before;
     }
 
     /// What a container is for CSS.
@@ -407,14 +414,15 @@ impl Run {
                     short(*h)
                 );
             }
-            Kind::Sign(font, sign, color) => {
+            Kind::Sign(font, sign, color, turns) => {
                 let size = match (room.w, room.h) {
                     (Some(w), Some(h)) => w.min(h),
                     _ => 24.0,
                 };
                 let _ = write!(
                     out,
-                    "<i class=\"u i {font}\" style=\"{place}color:{color};font-size:{}px\"{attributes}>&#{};</i>",
+                    "<i class=\"u i {font}{}\" style=\"{place}color:{color};font-size:{}px\"{attributes}>&#{};</i>",
+                    if *turns { " turns" } else { "" },
                     short(size),
                     u32::from(*sign)
                 );
@@ -476,7 +484,7 @@ impl Run {
         for (nth, one) in ui.mods.iter().enumerate() {
             let stage = match one {
                 Mod::Weight(..) | Mod::Align(..) | Mod::MatchParent | Mod::MatchCorner
-                | Mod::Sticky | Mod::Span(_) | Mod::Moves | Mod::Appears | Mod::Solid | Mod::Label(_) => 9,
+                | Mod::Sticky | Mod::Span(_) | Mod::Direction(_) | Mod::Moves | Mod::Appears | Mod::Solid | Mod::Label(_) => 9,
                 Mod::Offset(..) | Mod::Alpha(_) | Mod::Rotate(_) | Mod::Tilt(..)
                 | Mod::Scale(..) | Mod::Origin(..) | Mod::Blur(_) | Mod::Order(_) => 0,
                 Mod::Width(..) | Mod::Height(..) | Mod::AtLeast(..) | Mod::AtMost(..)
@@ -520,7 +528,7 @@ impl Run {
         let css = &mut to.css;
         match one {
             Mod::Offset(x, y) => {
-                to.move_to.0 += x;
+                to.move_to.0 += if self.ui.is_turned { -x } else { *x };
                 to.move_to.1 += y;
             }
             Mod::Alpha(a) => {
@@ -683,9 +691,14 @@ impl Run {
                 }
             }
             Mod::Padding(sides) => {
+                let [start, top, end, bottom] = *sides;
+                let sides = if self.ui.is_turned { [end, top, start, bottom] } else { *sides };
                 for (have, more) in to.inside.iter_mut().zip(sides) {
                     *have += more.max(0.0);
                 }
+            }
+            Mod::Direction(turned) => {
+                let _ = write!(to.attributes, " dir=\"{}\"", if *turned { "rtl" } else { "ltr" });
             }
             Mod::Moves => to.class.push_str(" moves"),
             Mod::Solid => to.class.push_str(" solid"),

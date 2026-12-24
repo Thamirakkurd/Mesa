@@ -331,10 +331,6 @@ impl Run {
                     return Ok(Some(value));
                 }
                 match name {
-                    "entries" | "values" => {
-                        let all = self.entries(class)?;
-                        return Ok(Some(Val::list(all.to_vec())));
-                    }
                     "simpleName" | "name" | "qualifiedName" => {
                         return Ok(Some(Val::Text(class.name.clone())));
                     }
@@ -372,6 +368,9 @@ impl Run {
                 let all = self.entries(class)?;
                 let place = class.entries.iter().position(|entry| *entry.name == *name);
                 return Ok(place.and_then(|place| all.get(place).cloned()));
+            }
+            if class.sort == Sort::Enum && matches!(name, "entries" | "values") {
+                return Ok(Some(Val::list(self.entries(class)?.to_vec())));
             }
             if let Some(companion) = &class.companion {
                 let has = companion.members.iter().any(
@@ -462,24 +461,6 @@ impl Run {
                 if let Some(value) = self.shared_method(class, name, args)? {
                     return Ok(Some(value));
                 }
-                if class.sort == Sort::Enum {
-                    let all = self.entries(class)?;
-                    match name {
-                        "values" => return Ok(Some(Val::list(all.to_vec()))),
-                        "valueOf" => {
-                            let wanted = args.first().shown();
-                            let found = all.iter().find(|one| one.shown() == wanted);
-                            return match found {
-                                Some(found) => Ok(Some(found.clone())),
-                                None => Err(Leave::Throw(super::failure(
-                                    "IllegalArgumentException",
-                                    Val::Null,
-                                ))),
-                            };
-                        }
-                        _ => {}
-                    }
-                }
             }
             _ => {}
         }
@@ -543,6 +524,16 @@ impl Run {
                     let scope = Scope::new(class.file, None);
                     return self.own_method(&object, name, args, &scope);
                 }
+            }
+            if class.sort == Sort::Enum && matches!(name, "values" | "valueOf") {
+                let all = self.entries(class)?;
+                if name == "values" {
+                    return Ok(Some(Val::list(all.to_vec())));
+                }
+                let wanted = args.first().shown();
+                let found = all.iter().find(|one| one.shown() == wanted).cloned();
+                let nothing = || super::failure("IllegalArgumentException", Val::Null);
+                return found.ok_or_else(|| Leave::Throw(nothing())).map(Some);
             }
             if let Some(found) = class.classes.iter().find(|one| *one.name == *name) {
                 return self.make(found, args.clone(), None).map(Some);

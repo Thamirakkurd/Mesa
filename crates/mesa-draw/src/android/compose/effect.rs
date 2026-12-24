@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use super::super::modifier::Mod;
 use super::super::run::{set_part, Leave, Ran, Run};
 use super::super::scope::Scope;
 use super::super::value::{Args, Val};
@@ -94,9 +95,16 @@ impl Run {
                         }
                     }
                 }
-                return self
-                    .with_locals(values, |run| run.call(&work, Args::default()))
-                    .map(Some);
+                let is_direction = |(name, _): &&(Rc<str>, Val)| **name == *"LocalLayoutDirection";
+                let turned = values.iter().find(is_direction).map(|(_, to)| to.word() == "Rtl");
+                let first = self.ui.out.last().map_or(0, Vec::len);
+                let done = self.with_locals(values, |run| run.call(&work, Args::default()));
+                if let (Some(turned), Some(out)) = (turned, self.ui.out.last_mut()) {
+                    for ui in out.iter_mut().skip(first) {
+                        ui.mods.insert(0, Mod::Direction(turned));
+                    }
+                }
+                return done.map(Some);
             }
             "compositionLocalOf" | "staticCompositionLocalOf"
             | "compositionLocalWithComputedDefaultOf" => {
