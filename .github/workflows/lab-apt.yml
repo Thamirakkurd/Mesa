@@ -10,11 +10,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {layer: proot, case: fresh}
-          - {layer: proot, case: old}
-          - {layer: proot, case: stopped}
-          - {layer: vroot, case: old}
-          - {layer: vroot, case: stopped}
+          - {layer: proot, case: old, at: "0"}
+          - {layer: proot, case: stopped, at: "8 11 14 17 20"}
+          - {layer: proot, case: stopped, at: "23 26 29 33 38"}
+          - {layer: proot, case: stopped, at: "43 49 56 64 75"}
+          - {layer: vroot, case: stopped, at: "4 6 8 10 13 16 20 25"}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -43,9 +43,21 @@ jobs:
                 /tmp/p/src/proot --kill-on-exit --link2symlink -0 -w / -b /dev -b /proc -b /sys -r /mnt/u /bin/bash "$@"
             fi
           }
+          set +e
           run /lab/first.sh ${{ matrix.case }} || echo "### first.sh ended with $?"
+          run /lab/tools.sh get
+          go() { run /lab/tools.sh < /dev/null 2>&1 | cat > "$1"; }
           if [ ${{ matrix.case }} = stopped ]; then
-            for s in 12 25 40; do timeout -s KILL $s bash -c "$(declare -f run); $(declare -p E); run /lab/tools.sh" > /dev/null 2>&1; echo "### stopped after $s s"; pkill -9 proot; pkill -9 dpkg; sleep 1; done
+            cp -a /mnt/u /mnt/base
+            for s in ${{ matrix.at }}; do
+              sudo rm -rf /mnt/u; cp -a /mnt/base /mnt/u
+              setsid bash -c "$(declare -f run go); $(declare -p E); go /tmp/a.log" & leader=$!
+              sleep "$s"; kill -KILL -- -$leader; pkill -KILL proot; pkill -KILL libvroot; sudo pkill -KILL -f /mnt/u; sleep 1
+              echo; echo "######## killed after $s s, it was here: $(grep -v '^$' /tmp/a.log | tail -1)"
+              for t in 1 2; do go /tmp/b.log; echo "=== try $t: $(grep -c . /tmp/b.log) lines"; grep '^###' /tmp/b.log; grep -n -A3 "^dpkg: \|^E:\|rrors were" /tmp/b.log | head -20; grep -v '^$' /tmp/b.log | tail -3; done
+            done
+          else
+            go /tmp/b.log; grep -c . /tmp/b.log; grep -n -A3 "^dpkg: \|^E:\|rrors were\|^###" /tmp/b.log | cut -c1-300 | head -40
+            go /tmp/b.log; cut -c1-300 /tmp/b.log | tail -5
           fi
-          run /lab/tools.sh; echo "### tools.sh ended with $?"
-          run /lab/tools.sh; echo "### a second time: $?"
+          exit 0
