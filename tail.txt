@@ -1,0 +1,43 @@
++ I libfontconfig1
++ apt-get install -y --no-install-recommends libfontconfig1
++ grep -E 'Need to get|^E:'
+Need to get 2097 kB of archives.
++ apt-get clean
+++ curl -fsSL https://api.github.com/repos/godotengine/godot/releases/latest
+++ grep -o '"tag_name": *"[^"]*'
+++ cut '-d"' -f4
++ V=4.8-stable
++ echo '@@ newest 4.8-stable'
+@@ newest 4.8-stable
++ curl -fsSL -o g.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.arm64.zip
++ unzip -q g.zip
++ rm g.zip
++ mv Godot_v4.8-stable_linux.arm64 godot
++ chmod +x godot
++ ls -la godot
+-rwxr-xr-x 1 root root 128190128 Dec 10 16:54 godot
++ mkdir -p game
++ cat
++ cat
++ T version ./godot --headless --version
+++ date +%s.%N
++ local t=1798177185.412780871
++ timeout 300 ./godot --headless --version
+4.8.stable.official.6b1d9928d
+++ python3 -c 'import time;print(round(time.time()-1798177185.412780871,1))'
++ echo '@@ version exit 0 in 0.1 s'
+@@ version exit 0 in 0.1 s
++ T script ./godot --headless --path game -s t.gd
+++ date +%s.%N
++ local t=1798177185.481873041
++ timeout 300 ./godot --headless --path game -s t.gd
+Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
+
+@@ runs 4.8-stable (official) 4 cores
+++ python3 -c 'import time;print(round(time.time()-1798177185.481873041,1))'
++ echo '@@ script exit 0 in 0.3 s'
+@@ script exit 0 in 0.3 s
+
+real	0m4.078s
+user	0m1.906s
+sys	0m1.383s

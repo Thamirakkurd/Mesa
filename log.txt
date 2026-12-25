@@ -1,0 +1,8 @@
+godot: -5 MB
++ grep -E 'Need to get|^E:'
+Need to get 2097 kB of archives.
+@@ newest 4.8-stable
+@@ version exit 0 in 0.1 s
+@@ runs 4.8-stable (official) 4 cores
+@@ script exit 0 in 0.3 s
+real	0m4.078s
