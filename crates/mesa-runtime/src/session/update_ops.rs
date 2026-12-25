@@ -4,6 +4,7 @@
 //! UI; the GitHub PAT stays in the daemon vault and never enters a frame.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use mesa_proto::{DaemonBody, UpdateStage, UpdateStatus};
 use reqwest::Client;
@@ -11,6 +12,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::{AuxEvent, Session};
 use crate::config::{app_version_code, app_version_name, DAEMON_SHA};
+use crate::pilot::{apps, rish};
+use crate::shared::Shared;
 use crate::update::{
     apk_name_for, build_update_client, download_apk, fetch_release, fetch_sums, is_newer_for,
     parse_sha256sums, verify, ReleaseInfo, ReleaseLookup, REPO_API,
@@ -298,7 +301,7 @@ impl Session {
         });
     }
 
-    /// Hand the verified APK to the Android PackageInstaller flow.
+    /// Install the verified update APK via Shizuku when connected, else the Android installer.
     pub(super) async fn install_update(&mut self) {
         if self.update.stage != UpdateStage::Ready {
             return;
@@ -309,17 +312,37 @@ impl Session {
                 .await;
             return;
         }
-        let payload = path.to_string_lossy().into_owned();
-        if let Err(err) = self
-            .shared
-            .transport
-            .host_request("install_update", &payload)
-        {
+        if let Err(err) = self.start_app_install("install_update", "update", "Download", path) {
             self.publish(UpdateStage::Error, format!("Install request failed: {err}"))
                 .await;
             return;
         }
         self.publish(UpdateStage::Installing, "Installing").await;
+    }
+
+    /// Install an APK inside `data_dir/updates` using Shizuku when connected, falling back to
+    /// the Android host installer when Shizuku is unavailable or fails.
+    pub(super) fn start_app_install(
+        &self,
+        host_kind: &'static str,
+        scope: &'static str,
+        again: &'static str,
+        path: PathBuf,
+    ) -> Result<(), String> {
+        if !self.shared.pilot().status().state.connected() {
+            let payload = path.to_string_lossy().into_owned();
+            return self
+                .shared
+                .transport
+                .host_request(host_kind, &payload)
+                .map_err(|err| err.to_string());
+        }
+        let shared = Arc::clone(&self.shared);
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            install_via_shizuku_or_fallback(shared, tx, host_kind, scope, again, path).await;
+        });
+        Ok(())
     }
 
     /// Apply a host-reported action result; `update` also moves the stage.
@@ -384,5 +407,256 @@ pub(super) fn seed_status() -> UpdateStatus {
         current_version_name: app_version_name(),
         current_sha: DAEMON_SHA.to_owned(),
         ..UpdateStatus::default()
+    }
+}
+
+/// Check that `path` is a regular file inside `<data_dir>/updates`.
+fn confined_apk(data_dir: &Path, path: &Path) -> Result<PathBuf, String> {
+    let allowed = data_dir
+        .join("updates")
+        .canonicalize()
+        .map_err(|err| err.to_string())?;
+    let apk = path.canonicalize().map_err(|err| err.to_string())?;
+    if !apk.starts_with(&allowed) || !apk.is_file() {
+        return Err("The app is outside of Mesa's storage".to_owned());
+    }
+    Ok(apk)
+}
+
+async fn read_update_apk(data_dir: &Path, path: &Path) -> Result<Vec<u8>, String> {
+    let apk = confined_apk(data_dir, path)?;
+    let meta = tokio::fs::metadata(&apk)
+        .await
+        .map_err(|err| format!("APK is missing: {err}"))?;
+    if meta.len() > apps::MAX_APK_BYTES {
+        return Err("APK exceeds the 512 MiB install limit".to_owned());
+    }
+    let bytes = tokio::fs::read(&apk)
+        .await
+        .map_err(|err| format!("Cannot read APK: {err}"))?;
+    if bytes.len() as u64 > apps::MAX_APK_BYTES {
+        return Err("APK exceeds the 512 MiB install limit".to_owned());
+    }
+    Ok(bytes)
+}
+
+async fn install_via_shizuku_or_fallback(
+    shared: Arc<Shared>,
+    tx: UnboundedSender<AuxEvent>,
+    host_kind: &'static str,
+    scope: &'static str,
+    again: &'static str,
+    path: PathBuf,
+) {
+    let payload = path.to_string_lossy().into_owned();
+    let bytes = match read_update_apk(shared.data_dir(), &path).await {
+        Ok(bytes) => bytes,
+        Err(text) => {
+            let _ = tx.send(AuxEvent::InstallResult {
+                scope,
+                ok: false,
+                text,
+            });
+            return;
+        }
+    };
+    let pilot = shared.pilot();
+    let call = pilot.begin_call();
+    let result = pilot
+        .run_stdin(
+            &call,
+            &apps::install_apk_stdin_command(),
+            bytes,
+            rish::INSTALL_TIMEOUT,
+        )
+        .await;
+    match result {
+        Ok(output) if output.ok() => {
+            let _ = tx.send(AuxEvent::InstallResult {
+                scope,
+                ok: true,
+                text: "Installed".to_owned(),
+            });
+            return;
+        }
+        Ok(output) if apps::is_update_incompatible(&output.combined()) => {
+            let text = format!(
+                "An older one from elsewhere is on the phone. Remove it, then tap {again} again"
+            );
+            let _ = tx.send(AuxEvent::InstallResult {
+                scope,
+                ok: false,
+                text,
+            });
+            return;
+        }
+        Ok(output) => {
+            log::warn!(
+                "Shizuku install failed for {scope} (exit {}), falling back to Android installer",
+                output.code
+            );
+        }
+        Err(err) => {
+            log::warn!(
+                "Shizuku install unavailable for {scope} ({err}), falling back to Android installer"
+            );
+        }
+    }
+    if let Err(err) = shared.transport.host_request(host_kind, &payload) {
+        let _ = tx.send(AuxEvent::InstallResult {
+            scope,
+            ok: false,
+            text: format!("Install request failed: {err}"),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use mesa_proto::{ShizukuState, ShizukuStatus};
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{confined_apk, install_via_shizuku_or_fallback};
+    use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
+    use crate::pilot::PilotService;
+    use crate::session::AuxEvent;
+    use crate::shared::Shared;
+    use crate::transport::RecordingTransport;
+
+    struct FakeRish {
+        result: Result<RishOutput, String>,
+    }
+
+    impl RishRunner for FakeRish {
+        fn run_shell<'a>(
+            &'a self,
+            _cmd: &'a str,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async {
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: Vec::new(),
+                    stderr: String::new(),
+                })
+            })
+        }
+
+        fn run_shell_stdin<'a>(
+            &'a self,
+            _cmd: &'a str,
+            _stdin: Vec<u8>,
+            _timeout: Duration,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            let result = self.result.clone();
+            Box::pin(async move { result })
+        }
+    }
+
+    fn setup(
+        result: Result<RishOutput, String>,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Shared>,
+        Arc<RecordingTransport>,
+        PathBuf,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = dir.path().join("updates");
+        fs::create_dir_all(&updates).unwrap();
+        let apk = updates.join("test-app.apk");
+        fs::write(&apk, b"fake-apk").unwrap();
+        let transport = Arc::new(RecordingTransport::new());
+        let pilot = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            Arc::new(FakeRish { result }),
+        ));
+        pilot.set_status(ShizukuStatus {
+            state: ShizukuState::Connected,
+            ..ShizukuStatus::default()
+        });
+        let shared = Arc::new(Shared::with_pilot(
+            transport.clone(),
+            dir.path().to_path_buf(),
+            pilot,
+        ));
+        (dir, shared, transport, apk)
+    }
+
+    #[tokio::test]
+    async fn shizuku_install_reports_success_without_host_request() {
+        let (_dir, shared, transport, apk) = setup(Ok(RishOutput {
+            code: 0,
+            stdout: b"Success\n".to_vec(),
+            stderr: String::new(),
+        }));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        install_via_shizuku_or_fallback(shared, tx, "install_app", "test_app", "Install", apk)
+            .await;
+        assert!(transport.host_requests().is_empty());
+        assert!(matches!(
+            rx.recv().await,
+            Some(AuxEvent::InstallResult {
+                scope: "test_app",
+                ok: true,
+                text,
+            }) if text == "Installed"
+        ));
+    }
+
+    #[tokio::test]
+    async fn shizuku_signature_mismatch_reports_conflict_without_fallback() {
+        let (_dir, shared, transport, apk) = setup(Ok(RishOutput {
+            code: 1,
+            stdout: b"Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]\n".to_vec(),
+            stderr: String::new(),
+        }));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        install_via_shizuku_or_fallback(shared, tx, "install_update", "update", "Download", apk)
+            .await;
+        assert!(transport.host_requests().is_empty());
+        assert!(matches!(
+            rx.recv().await,
+            Some(AuxEvent::InstallResult {
+                scope: "update",
+                ok: false,
+                text,
+            }) if text.contains("tap Download again")
+        ));
+    }
+
+    #[tokio::test]
+    async fn shizuku_failure_falls_back_to_host_installer() {
+        let (_dir, shared, transport, apk) = setup(Err("Shizuku stopped".to_owned()));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let expected = apk.to_string_lossy().into_owned();
+        install_via_shizuku_or_fallback(shared, tx, "install_app", "test_app", "Install", apk)
+            .await;
+        assert_eq!(
+            transport.host_requests(),
+            vec![("install_app".to_owned(), expected)]
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn outside_apk_path_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = dir.path().join("updates");
+        fs::create_dir_all(&updates).unwrap();
+        let inside = updates.join("a.apk");
+        let outside = dir.path().join("b.apk");
+        fs::write(&inside, b"x").unwrap();
+        fs::write(&outside, b"x").unwrap();
+        assert!(confined_apk(dir.path(), &inside).is_ok());
+        assert!(confined_apk(dir.path(), &outside).is_err());
     }
 }

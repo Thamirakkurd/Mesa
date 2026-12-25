@@ -200,6 +200,9 @@ impl Session {
                 read,
             } => self.on_page_read(&id, &site, &address, read).await,
             AuxEvent::FastUbuntuTried(outcome) => self.on_fast_ubuntu_tried(outcome).await,
+            AuxEvent::InstallResult { scope, ok, text } => {
+                self.on_host_notice(scope, ok, text).await;
+            }
             AuxEvent::DevToolsProbed(tools) => {
                 self.on_devtool_result(tools).await;
             }

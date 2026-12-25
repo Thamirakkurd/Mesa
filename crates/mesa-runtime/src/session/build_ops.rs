@@ -74,12 +74,8 @@ impl Session {
 
     async fn install_test_app(&mut self) {
         let file = test_app_file(self.shared.data_dir());
-        let asked = self
-            .shared
-            .transport
-            .host_request("install_app", &file.to_string_lossy());
-        match asked {
-            Ok(_) => self.set_test_stage(TestStage::Installing).await,
+        match self.start_app_install("install_app", SCOPE, "Install", file) {
+            Ok(()) => self.set_test_stage(TestStage::Installing).await,
             Err(err) => {
                 self.test_app.app.note = format!("Android could not be asked: {err}");
                 self.tell_test_app(TestStage::Ready).await;

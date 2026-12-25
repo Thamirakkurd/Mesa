@@ -583,6 +583,12 @@ pub(crate) enum AuxEvent {
         ok: bool,
         text: String,
     },
+    /// Outcome of a Shizuku (or fallback) APK install.
+    InstallResult {
+        scope: &'static str,
+        ok: bool,
+        text: String,
+    },
     /// New updater state produced by a background task.
     Update(UpdateStatus),
     /// Parsed release metadata; never leaves the actor.
