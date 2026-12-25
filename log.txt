@@ -1,0 +1,24 @@
+@@ version blender 5.0.1+dfsg-1ubuntu1
+@@ version gimp 3.2.2-1ubuntu0.26.04.1
+@@ version inkscape 1.4.3-0ubuntu2
+@@ version libreoffice-calc 4:26.2.7.3-0ubuntu0.26.04.1
+@@ version krita 1:6.0.1~ufsg-0ubuntu2
+@@ version kdenlive 4:25.12.3-0ubuntu1.1
+@@ version freecad (none)
+@@ version kicad 9.0.8+dfsg-1
+@@ version qgis 3.40.15+dfsg-1
+@@ version godot3 3.6.2+ds-1build2
+@@ version godot 
+@@ version ffmpeg 7:8.0.1-3ubuntu2
+@@ version tesseract-ocr 5.5.0-1build1
+@@ version openscad 2021.01-11
+@@ version fluidsynth 2.4.8+dfsg-1
+@@ version audacity 3.7.7+dfsg-1
+@@ blender exit 0 in 48 s
+@@ Setting up blender (5.0.1+dfsg-1ubuntu1) ...
+@@ Processing triggers for libc-bin (2.43-2ubuntu2.3) ...
+@@ no denoising bpy_struct: item.attr = val: enum "OPENIMAGEDENOISE" not found in ()
+@@ picture 0.3 s 5.0.1
+@@ glb
+real	0m53.145s
+1703	r

@@ -1,0 +1,119 @@
++ apt-get update -qq
++ tail -3
++ sed 's/^/@@ /'
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy blender
+++ sed -n 's/.*Candidate: //p'
++ v=5.0.1+dfsg-1ubuntu1
++ echo '@@ version blender 5.0.1+dfsg-1ubuntu1'
+@@ version blender 5.0.1+dfsg-1ubuntu1
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy gimp
+++ sed -n 's/.*Candidate: //p'
++ v=3.2.2-1ubuntu0.26.04.1
++ echo '@@ version gimp 3.2.2-1ubuntu0.26.04.1'
+@@ version gimp 3.2.2-1ubuntu0.26.04.1
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy inkscape
+++ sed -n 's/.*Candidate: //p'
++ v=1.4.3-0ubuntu2
++ echo '@@ version inkscape 1.4.3-0ubuntu2'
+@@ version inkscape 1.4.3-0ubuntu2
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy libreoffice-calc
+++ sed -n 's/.*Candidate: //p'
++ v=4:26.2.7.3-0ubuntu0.26.04.1
++ echo '@@ version libreoffice-calc 4:26.2.7.3-0ubuntu0.26.04.1'
+@@ version libreoffice-calc 4:26.2.7.3-0ubuntu0.26.04.1
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy krita
+++ sed -n 's/.*Candidate: //p'
++ v=1:6.0.1~ufsg-0ubuntu2
++ echo '@@ version krita 1:6.0.1~ufsg-0ubuntu2'
+@@ version krita 1:6.0.1~ufsg-0ubuntu2
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy kdenlive
+++ sed -n 's/.*Candidate: //p'
++ v=4:25.12.3-0ubuntu1.1
++ echo '@@ version kdenlive 4:25.12.3-0ubuntu1.1'
+@@ version kdenlive 4:25.12.3-0ubuntu1.1
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy freecad
+++ sed -n 's/.*Candidate: //p'
++ v='(none)'
++ echo '@@ version freecad (none)'
+@@ version freecad (none)
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy kicad
+++ sed -n 's/.*Candidate: //p'
++ v=9.0.8+dfsg-1
++ echo '@@ version kicad 9.0.8+dfsg-1'
+@@ version kicad 9.0.8+dfsg-1
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy qgis
+++ sed -n 's/.*Candidate: //p'
++ v=3.40.15+dfsg-1
++ echo '@@ version qgis 3.40.15+dfsg-1'
+@@ version qgis 3.40.15+dfsg-1
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy godot3
+++ sed -n 's/.*Candidate: //p'
++ v=3.6.2+ds-1build2
++ echo '@@ version godot3 3.6.2+ds-1build2'
+@@ version godot3 3.6.2+ds-1build2
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy godot
+++ sed -n 's/.*Candidate: //p'
++ v=
++ echo '@@ version godot '
+@@ version godot 
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy ffmpeg
+++ sed -n 's/.*Candidate: //p'
++ v=7:8.0.1-3ubuntu2
++ echo '@@ version ffmpeg 7:8.0.1-3ubuntu2'
+@@ version ffmpeg 7:8.0.1-3ubuntu2
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy tesseract-ocr
+++ sed -n 's/.*Candidate: //p'
++ v=5.5.0-1build1
++ echo '@@ version tesseract-ocr 5.5.0-1build1'
+@@ version tesseract-ocr 5.5.0-1build1
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy openscad
+++ sed -n 's/.*Candidate: //p'
++ v=2021.01-11
++ echo '@@ version openscad 2021.01-11'
+@@ version openscad 2021.01-11
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy fluidsynth
+++ sed -n 's/.*Candidate: //p'
++ v=2.4.8+dfsg-1
++ echo '@@ version fluidsynth 2.4.8+dfsg-1'
+@@ version fluidsynth 2.4.8+dfsg-1
++ for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity
+++ apt-cache policy audacity
+++ sed -n 's/.*Candidate: //p'
++ v=3.7.7+dfsg-1
++ echo '@@ version audacity 3.7.7+dfsg-1'
+@@ version audacity 3.7.7+dfsg-1
+++ date +%s
++ t=1798177678
++ apt-get install -y -qq --no-install-recommends blender python3-numpy
+++ date +%s
++ echo '@@ blender exit 0 in 48 s'
+@@ blender exit 0 in 48 s
++ tail -2 b.log
++ sed 's/^/@@ /'
+@@ Setting up blender (5.0.1+dfsg-1ubuntu1) ...
+@@ Processing triggers for libc-bin (2.43-2ubuntu2.3) ...
++ blender -b -P scene.py
++ grep -E '^@@|rror'
+00:00.414  cycles           | WARNING CUEW initialization failed: Error opening the library
+@@ no denoising bpy_struct: item.attr = val: enum "OPENIMAGEDENOISE" not found in ()
+@@ picture 0.3 s 5.0.1
+@@ glb
+
+real	0m53.145s
+user	0m17.155s
+sys	0m17.530s
