@@ -502,6 +502,7 @@ async fn record_video(
     trigger: &[String],
     tmp: &str,
 ) -> Result<RishOutput, String> {
+    service.refuse_locked(call, None).await?;
     let script = burst_script(params.duration_sec, size, trigger, tmp);
     service
         .run_with_timeout(call, &script, record_timeout(params.duration_sec))

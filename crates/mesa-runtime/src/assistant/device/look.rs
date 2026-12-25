@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mesa_core::assistant::locked::LOCKED;
 use mesa_core::assistant::ElementNode;
 
 use super::PilotPlannerDevice;
@@ -12,7 +13,7 @@ use crate::assistant::grounder::ui_element_to_node;
 use crate::assistant::planner::{OWN_SHEET, SETTLE_TIMEOUT};
 use crate::pilot::apps;
 use crate::pilot::changes::Settle;
-use crate::pilot::hands::Screen;
+use crate::pilot::hands::{HandsError, Screen};
 use crate::pilot::ui_tree::{self, UiElement};
 
 /// Longest wait for a shell screen read (the phone's own limit is 6 s).
@@ -42,7 +43,7 @@ impl PilotPlannerDevice {
         let mut screen = self.look_at_all().await;
         let ours = screen.activity.starts_with("com.thamir.mesa");
         let covered =
-            ours && self.display.is_none() && self.pilot.own_sheet.load(Ordering::Relaxed);
+            ours && self.display().is_none() && self.pilot.own_sheet.load(Ordering::Relaxed);
         if covered || screen.activity == NOTHING_OPEN {
             // The list would hold the conversation itself, and a model that reads its own
             // task there presses it.
@@ -54,14 +55,20 @@ impl PilotPlannerDevice {
     }
 
     async fn look_at_all(&self) -> Screen {
-        if let Some(hands) = self.pilot.hands_on(self.display) {
-            match hands.screen(self.display).await {
+        self.keep_second().await;
+        if let Some(hands) = self.pilot.hands_on(self.display()) {
+            match hands.screen(self.display()).await {
                 Ok(screen) => {
                     self.remember_size(screen.width, screen.height);
                     return screen;
                 }
+                Err(HandsError::Locked(app)) => return locked(&app),
                 Err(err) => log::debug!("assistant: cannot read the screen: {err}"),
             }
+        }
+        if self.display().is_some() {
+            // The shell would read what the user sees.
+            return Screen::default();
         }
         self.look_through_shell().await
     }
@@ -77,6 +84,14 @@ impl PilotPlannerDevice {
             ui_tree::UI_DUMP_COMMAND,
         );
         let call = self.pilot.begin_call();
+        match self.pilot.locked_in_front(&call, self.display()).await {
+            Ok(None) => {}
+            Ok(Some(app)) => return locked(&app),
+            Err(err) => {
+                log::debug!("assistant: cannot tell which app is in front: {err}");
+                return Screen::default();
+            }
+        }
         let output = match self
             .pilot
             .run_with_timeout(&call, &command, UI_DUMP_TIMEOUT)
@@ -108,6 +123,9 @@ impl PilotPlannerDevice {
                 return activity;
             }
         }
+        if self.display().is_some() {
+            return String::new();
+        }
         match self.shell(apps::CURRENT_ACTIVITY_COMMAND).await {
             Ok(text) => apps::parse_resumed_activity(&text).unwrap_or_default(),
             Err(err) => {
@@ -126,8 +144,8 @@ impl PilotPlannerDevice {
         if ring.projection_only() {
             return ring.newest_if_fresh();
         }
-        if let Some(hands) = self.pilot.hands_on(self.display) {
-            match hands.frame(MAX_EDGE, JPEG_QUALITY, self.display).await {
+        if let Some(hands) = self.pilot.hands_on(self.display()) {
+            match hands.frame(MAX_EDGE, JPEG_QUALITY, self.display()).await {
                 Ok(frame) => {
                     return capture::push_current_frame(
                         ring,
@@ -137,10 +155,11 @@ impl PilotPlannerDevice {
                     )
                     .await;
                 }
+                Err(HandsError::Locked(_)) => return None,
                 Err(err) => log::debug!("assistant: no direct screenshot: {err}"),
             }
         }
-        if !self.has_shell() {
+        if !self.has_shell() || self.display().is_some() {
             return None;
         }
         match capture::capture_frame_fast(&self.pilot).await {
@@ -158,7 +177,7 @@ impl PilotPlannerDevice {
     /// Returns `false` when nothing changed.
     pub(super) async fn settle(&self, after_seq: u64) -> bool {
         let settled = async {
-            if let Some(hands) = self.pilot.hands_on(self.display) {
+            if let Some(hands) = self.pilot.hands_on(self.display()) {
                 let wait = if self.fast.load(Ordering::Acquire) {
                     SETTLE_FAST
                 } else {
@@ -202,6 +221,14 @@ impl PilotPlannerDevice {
         ring.wait_after(after_seq, true, Duration::from_millis(250))
             .await
             .is_some()
+    }
+}
+
+/// All that may be known of the page of a locked app.
+fn locked(app: &str) -> Screen {
+    Screen {
+        activity: format!("{LOCKED}{app}"),
+        ..Screen::default()
     }
 }
 

@@ -26,6 +26,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use self::look::nodes;
+use super::background::Second;
 use super::frame_ring::{FrameRing, ScreenFrame};
 use super::planner::{BoxFuture, ExecOutcome, PlannerDevice, CONFIRM_TIMEOUT};
 use super::AssistantWorkerEvent;
@@ -40,8 +41,8 @@ pub struct PilotPlannerDevice {
     cancel: CancellationToken,
     /// The user asked to go faster.
     pub(super) fast: Arc<AtomicBool>,
-    /// An off-screen display to work on instead of the phone's own.
-    display: Option<u32>,
+    /// A screen of its own to work on instead of the phone's.
+    second: Option<Arc<Second>>,
     /// Where the screen was just before the newest action.
     mark: AtomicU64,
     /// Size of the screen that was read last. It changes when the phone is turned.
@@ -60,7 +61,7 @@ impl PilotPlannerDevice {
             worker_tx: None,
             cancel: CancellationToken::new(),
             fast: Arc::default(),
-            display: None,
+            second: None,
             mark: AtomicU64::new(0),
             size: Mutex::new(None),
             tip: AtomicBool::new(false),
@@ -83,8 +84,21 @@ impl PilotPlannerDevice {
         self
     }
 
-    pub(super) fn set_display(&mut self, display: u32) {
-        self.display = Some(display);
+    /// Work on this screen as soon as it is there.
+    pub fn with_second(mut self, second: Option<Arc<Second>>) -> Self {
+        self.second = second;
+        self
+    }
+
+    /// Have the second screen again if it was lost.
+    async fn keep_second(&self) {
+        if let Some(second) = &self.second {
+            second.keep().await;
+        }
+    }
+
+    fn display(&self) -> Option<u32> {
+        self.second.as_ref()?.display()
     }
 
     pub(super) fn bind_task(&mut self, epoch: &CancellationToken) {
@@ -93,12 +107,12 @@ impl PilotPlannerDevice {
 
     /// Whether looking at the screen is nearly free right now.
     pub(super) fn reads_quickly(&self) -> bool {
-        self.pilot.hands_on(self.display).is_some()
+        self.pilot.hands_on(self.display()).is_some()
     }
 
     /// Wait until the screen has moved on since it was last read, at most `limit`.
     pub(super) async fn next_change(&self, limit: Duration) {
-        match self.pilot.hands_on(self.display) {
+        match self.pilot.hands_on(self.display()) {
             Some(hands) => {
                 let changes = hands.changes();
                 changes.next(changes.mark(), limit).await;
@@ -159,6 +173,10 @@ impl PilotPlannerDevice {
 }
 
 impl PlannerDevice for PilotPlannerDevice {
+    fn has_own_screen(&self) -> bool {
+        self.display().is_some()
+    }
+
     fn activity(&self) -> BoxFuture<'_, String> {
         Box::pin(self.read_activity())
     }
@@ -180,7 +198,7 @@ impl PlannerDevice for PilotPlannerDevice {
     }
 
     fn own_button(&self) -> Option<[i32; 4]> {
-        match self.display {
+        match self.display() {
             Some(_) => None,
             None => self.pilot.dock_place(),
         }
@@ -202,7 +220,7 @@ impl PlannerDevice for PilotPlannerDevice {
     fn execute(&self, cmd: AssistantCmd) -> BoxFuture<'_, ExecOutcome> {
         Box::pin(async move {
             // Taken before the action, so that even an instant reaction counts.
-            if let Some(hands) = self.pilot.hands_on(self.display) {
+            if let Some(hands) = self.pilot.hands_on(self.display()) {
                 self.mark.store(hands.changes().mark(), Ordering::Release);
             }
             self.act(cmd).await

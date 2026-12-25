@@ -1087,6 +1087,7 @@ struct ScriptedPhone {
     /// How many looks after a step still show the screen before it.
     lag: usize,
     old: StdMutex<(usize, Option<Front>)>,
+    has_own_screen: bool,
 }
 
 /// The app in front and its controls.
@@ -1106,6 +1107,7 @@ impl ScriptedPhone {
             pictures: AtomicU64::new(0),
             lag: 0,
             old: StdMutex::default(),
+            has_own_screen: false,
         }
     }
 
@@ -1120,6 +1122,10 @@ impl ScriptedPhone {
 }
 
 impl PlannerDevice for ScriptedPhone {
+    fn has_own_screen(&self) -> bool {
+        self.has_own_screen
+    }
+
     fn activity(&self) -> BoxFuture<'_, String> {
         Box::pin(async { self.front().0 })
     }
@@ -1586,6 +1592,34 @@ async fn nothing_is_typed_into_the_assistant_itself() {
         *phone.executed.lock().unwrap(),
         ["open notes", "tap 100 100", "type \"milk\""]
     );
+}
+
+/// The app closed itself, or the second screen was lost and made again.
+#[tokio::test]
+async fn an_empty_second_screen_does_not_end_the_task() {
+    let notes = (
+        "com.example.notes/.List",
+        vec![node(1, "Button", "New note")],
+    );
+    let mut phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        notes.clone(),
+        (OWN_SHEET, Vec::new()),
+        notes,
+    ]);
+    phone.has_own_screen = true;
+    let model = MockModel::new([
+        "open notes",
+        "tap \"New note\"",
+        "open notes",
+        "done \"There it is.\"",
+    ]);
+    let (outcome, _) = run_on(&phone, &model, &mut PlannerState::default(), "a note").await;
+    assert_eq!(outcome.status().label, "Done");
+    let prompts = model.prompts.lock().unwrap();
+    let told = "No app is open on your screen. Open one first.";
+    assert!(prompts[2].contains(told), "{}", prompts[2]);
+    assert!(!prompts[3].contains(told), "{}", prompts[3]);
 }
 
 /// Mesa's own window would only show the model its own conversation.

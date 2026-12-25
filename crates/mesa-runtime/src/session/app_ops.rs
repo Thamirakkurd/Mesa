@@ -397,6 +397,8 @@ impl Session {
             | ClientBody::OpenAccessibilitySettings
             | ClientBody::ChooseDefaultAssistant
             | ClientBody::TakeOverAssistant
+            | ClientBody::ListPhoneApps
+            | ClientBody::LockApp { .. }
             | ClientBody::AssistantSheetOpen(_)
             | ClientBody::ClearAssistantActionMemory) => {
                 self.on_assistant_command(command).await;

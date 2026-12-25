@@ -12,6 +12,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -53,6 +55,14 @@ public final class ScreenState {
      */
     public static final String OWN_GLASS = "Mesa Assistant";
 
+    private static final long LOOK_MS = 6_000;
+    /** The answer in a locked app. Its package follows. */
+    private static final String LOCKED = "ERR locked ";
+
+    /** Home, back, volume, power, recent apps, and a video that plays elsewhere. */
+    private static final Set<Integer> LEAVING = new HashSet<>(Arrays.asList(
+            3, 4, 24, 25, 26, 85, 86, 87, 88, 126, 127, 164, 187, 223, 224));
+
     /** The answer while the assistant itself covers the page, as when the user writes in it. */
     public static final String COVERED = "covered by the assistant";
 
@@ -76,6 +86,19 @@ public final class ScreenState {
          */
         void refresh();
 
+        /**
+         * The apps that can be seen on a display, also behind a dialog, with the topmost one
+         * first, or null where Android does not tell.
+         */
+        default Set<String> seen(int displayId) {
+            return null;
+        }
+
+        /** Whether it is an app of its own, and not a dialog of Android that lies over one. */
+        default boolean isApp(String name) {
+            return true;
+        }
+
         /** What one display shows now, or null when no picture of it can be taken. */
         default Bitmap picture(int displayId) {
             return null;
@@ -89,8 +112,14 @@ public final class ScreenState {
     private final Set<Integer> ownWindows = new HashSet<>();
     private volatile String lastPackage = "";
     private volatile String lastClass = "";
+    /** The app that was in front last. A dialog of Android over it is none. */
+    private volatile String lastApp = "";
     private volatile boolean windowsChanged = true;
+    /** The packages in which Mesa neither looks nor touches anything. */
+    private volatile Set<String> locked = Collections.emptySet();
     private int keyboard;
+    /** A look ends here with what it has got. Android waits 5 s for each answer of a busy app. */
+    private long lookUntil;
     /** The text boxes of the last look. */
     private final List<AccessibilityNodeInfo> boxes = new ArrayList<>();
     /** The one of them that was pressed since then. */
@@ -101,6 +130,109 @@ public final class ScreenState {
 
     public ScreenState(Source source) {
         this.source = source;
+    }
+
+    /** Keep out of these apps from now on. There are commas between the packages. */
+    public void lockApps(String packages) {
+        Set<String> names = new HashSet<>(Arrays.asList(packages.split(",")));
+        names.remove("");
+        locked = names;
+    }
+
+    /**
+     * The answer to a command that would look or touch while a locked app can be seen, or null
+     * when it may go on. Rust and the shell trust this and ask nobody else.
+     */
+    public String refusal(String[] command) {
+        int display;
+        switch (command[0]) {
+            case "FRONT":
+            case "TREE":
+            case "TEXT":
+                display = 1;
+                break;
+            case "KEY":
+                if (LEAVING.contains(Integer.parseInt(command[1]))) {
+                    return null;
+                }
+                display = 2;
+                break;
+            case "SET_TEXT":
+            case "TRACE":
+                display = 2;
+                break;
+            case "TAP":
+            case "DOUBLE_TAP":
+            case "FRAME":
+                display = 3;
+                break;
+            case "SWIPE":
+                display = 6;
+                break;
+            default:
+                return null;
+        }
+        String app = lockedApp(command.length > display ? Integer.parseInt(command[display]) : 0);
+        return app == null ? null : LOCKED + app;
+    }
+
+    /** A locked app that can be seen on this display, or null. */
+    private String lockedApp(int displayId) {
+        Set<String> names = locked;
+        if (names.isEmpty()) {
+            return null;
+        }
+        // The list of windows leaves out an app while a dialog lies over it, but it can be seen.
+        Set<String> seen = source.seen(displayId);
+        if (seen != null) {
+            for (String app : seen) {
+                if (names.contains(app)) {
+                    return app;
+                }
+            }
+            return null;
+        }
+        if (displayId == 0 && names.contains(lastApp) && !source.isApp(lastPackage)) {
+            return lastApp;
+        }
+        boolean known = false;
+        List<AccessibilityWindowInfo> windows = source.windows(displayId);
+        for (int i = 0; windows != null && i < windows.size(); i++) {
+            AccessibilityWindowInfo win = windows.get(i);
+            if (win == null || isOwn(win)
+                    || win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                continue;
+            }
+            AccessibilityNodeInfo root = win.getRoot();
+            CharSequence owner = root == null ? null : root.getPackageName();
+            // A window that is still opening has no controls yet.
+            boolean opens = owner == null && (win.isActive() || win.isFocused());
+            String app = opens ? lastPackage : String.valueOf(owner);
+            if (names.contains(app)) {
+                return app;
+            }
+            known |= owner != null;
+        }
+        if (known || displayId != 0) {
+            return null;
+        }
+        AccessibilityNodeInfo root = source.activeRoot();
+        CharSequence owner = root == null ? null : root.getPackageName();
+        String app = owner == null ? lastPackage : owner.toString();
+        return names.contains(app) ? app : null;
+    }
+
+    /** Whether no app is open on a second screen. */
+    public boolean isEmpty(int displayId) {
+        if (displayId == 0) {
+            return false;
+        }
+        Set<String> seen = source.seen(displayId);
+        if (seen != null) {
+            return seen.isEmpty();
+        }
+        List<AccessibilityWindowInfo> windows = source.windows(displayId);
+        return windows == null || windows.isEmpty();
     }
 
     /** Count an event when it says something about the app being controlled. */
@@ -133,6 +265,9 @@ public final class ScreenState {
                     && !cls.toString().startsWith("android.widget.")) {
                 lastPackage = owner.toString();
                 lastClass = cls.toString();
+                if (source.isApp(lastPackage)) {
+                    lastApp = lastPackage;
+                }
             }
         } else if (owner != null && (SYSTEM_UI.contentEquals(owner)
                 || (MESA.contentEquals(owner) && !MESA.equals(lastPackage)))) {
@@ -309,6 +444,7 @@ public final class ScreenState {
     /** The visible controls and labels of one display, as one line of JSON. */
     public String dump(int displayId) throws Exception {
         long seen = version();
+        lookUntil = SystemClock.uptimeMillis() + LOOK_MS;
         source.refresh();
         boxes.clear();
         JSONArray nodes = new JSONArray();
@@ -336,10 +472,9 @@ public final class ScreenState {
                 collect(root, bounds, nodes, 0);
             }
         }
-        boolean empty = displayId != 0 && (windows == null || windows.isEmpty());
         JSONObject payload = new JSONObject();
         payload.put("v", seen);
-        describe(payload, top.app, empty);
+        describe(payload, top.app, displayId);
         payload.put("w", screen.right);
         payload.put("h", screen.bottom);
         flag(payload, "tip", top.tip);
@@ -352,8 +487,16 @@ public final class ScreenState {
         return MESA.contentEquals(String.valueOf(root.getPackageName())) && !MESA.equals(lastPackage);
     }
 
-    private void describe(JSONObject payload, String app, boolean empty) throws Exception {
-        String pkg = app.isEmpty() && !empty ? lastPackage : app;
+    private void describe(JSONObject payload, String app, int displayId) throws Exception {
+        boolean empty = isEmpty(displayId);
+        String pkg = app;
+        if (app.isEmpty() && displayId == 0) {
+            pkg = lastPackage;
+        } else if (app.isEmpty()) {
+            // The last one may be on the user's screen.
+            Set<String> seen = source.seen(displayId);
+            pkg = seen == null || seen.isEmpty() ? "" : seen.iterator().next();
+        }
         boolean known = !pkg.isEmpty() && !lastClass.isEmpty() && pkg.equals(lastPackage);
         payload.put("pkg", pkg);
         payload.put("act", empty ? NOTHING_OPEN : known ? pkg + "/" + lastClass : pkg);
@@ -384,7 +527,7 @@ public final class ScreenState {
         }
         JSONObject payload = new JSONObject();
         payload.put("v", seen);
-        describe(payload, top.app, false);
+        describe(payload, top.app, displayId);
         payload.put("w", screen.right);
         payload.put("h", screen.bottom);
         payload.put("blocks", text.blocks);
@@ -445,7 +588,8 @@ public final class ScreenState {
     private void collect(
             AccessibilityNodeInfo node, Rect bounds, JSONArray out, int depth)
             throws Exception {
-        if (node == null || depth > MAX_DEPTH || out.length() >= MAX_NODES || !node.isVisibleToUser()) {
+        if (node == null || depth > MAX_DEPTH || out.length() >= MAX_NODES || !node.isVisibleToUser()
+                || SystemClock.uptimeMillis() > lookUntil) {
             return;
         }
         node.getBoundsInScreen(bounds);

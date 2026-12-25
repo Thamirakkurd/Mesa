@@ -71,6 +71,8 @@ pub struct Address {
 #[derive(Debug, Clone, Default)]
 pub struct Brief {
     pub instructions: String,
+    /// What it may do, from [`super::tools::definitions`].
+    pub tools: serde_json::Value,
     /// The first task, if there is one already.
     pub task: Option<String>,
     /// What was said before, after a connection was lost for good.

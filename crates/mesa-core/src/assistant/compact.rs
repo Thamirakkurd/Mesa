@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 
+use super::locked::LOCKED;
 use super::safety::ACCOUNT_TERMS;
 use super::ElementNode;
 use super::{clock, commands, scroll};
@@ -532,7 +533,8 @@ pub fn compact_screen(
             }
         }
     }
-    let idle = activity == OWN_SHEET;
+    // Of a locked app nothing is known, so only a direct step can help, too.
+    let idle = activity == OWN_SHEET || activity.starts_with(LOCKED);
     // Told that the app is "mesa", small models try to open Mesa.
     let name = if idle {
         "home screen".to_owned()

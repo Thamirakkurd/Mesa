@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{AuxEvent, Session};
 use crate::assistant::packs;
-use crate::assistant::speech::Microphone;
+use crate::assistant::speech::{Guard, Microphone};
 use crate::assistant::voice::is_filler;
 use crate::assistant::AssistantWorkerEvent as Event;
 
@@ -158,7 +158,7 @@ impl Session {
             .and_then(|d| d.mic.as_ref())
         {
             // A full queue loses 20 ms. The next words matter more than a message about it.
-            let _ = mic.feed(pcm, false);
+            let _ = mic.feed(pcm, Guard::None);
         }
     }
 

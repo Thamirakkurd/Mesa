@@ -6,7 +6,7 @@
 
 use mesa_proto::{
     AppSnapshot, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
-    AssistantSettings, AssistantStatus, AssistantWorkflowInfo,
+    AssistantSettings, AssistantStatus, AssistantWorkflowInfo, PhoneApp,
 };
 
 /// Transcript entries kept in memory.
@@ -45,6 +45,8 @@ pub struct AssistantUiState {
     pub confirm: Option<AssistantConfirmPrompt>,
     /// Active overlay annotations synced from the daemon.
     pub draws: Vec<AssistantDrawItem>,
+    /// The apps on the phone, sorted by name.
+    pub phone_apps: Vec<PhoneApp>,
     /// JPEG (base64) of the display the assistant works on in the background.
     pub preview: String,
     /// The voice switch can stay on while the assistant is thinking.

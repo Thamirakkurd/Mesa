@@ -949,6 +949,39 @@ async fn uninstall_app_refuses_protected_and_runs_pm_uninstall() {
     assert!(runner.calls().iter().any(|call| call == &uninstall_command));
 }
 
+#[tokio::test]
+async fn a_locked_app_is_neither_seen_nor_touched_but_can_be_left() {
+    let (_dir, service, server, runner) = server();
+    let fib = ("com.example.app".to_owned(), "FIB".to_owned());
+    service.lock_apps([fib].into()).await;
+    let call = |name: &str, args: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{
+                "name":"{name}","arguments":{args}}}}}"#
+        )
+    };
+    for (name, args) in [
+        ("screenshot", "{}"),
+        ("ui_snapshot", "{}"),
+        ("tap", r#"{"x":10,"y":20}"#),
+        ("press_key", r#"{"key":"ENTER"}"#),
+        ("run_actions", r#"{"actions":[{"tap":{"x":10,"y":20}}]}"#),
+    ] {
+        let refused = response(&server, &call(name, args)).await;
+        let text = refused["result"]["content"][0]["text"].to_string();
+        assert_eq!(refused["result"]["isError"], true, "{name}: {text}");
+        assert!(text.contains("FIB is locked"), "{name}: {text}");
+    }
+    let touched = |call: &String| call.contains("screencap") || call.contains("input ");
+    assert!(!runner.calls().iter().any(touched), "{:?}", runner.calls());
+
+    let left = response(&server, &call("press_key", r#"{"key":"HOME"}"#)).await;
+    assert_eq!(left["result"]["isError"], false, "{left}");
+    service.lock_apps([].into()).await;
+    let tapped = response(&server, &call("tap", r#"{"x":10,"y":20}"#)).await;
+    assert_eq!(tapped["result"]["isError"], false, "{tapped}");
+}
+
 struct BlockingRunner;
 
 impl RishRunner for BlockingRunner {

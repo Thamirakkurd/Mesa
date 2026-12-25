@@ -13,6 +13,7 @@ pub mod flow;
 pub mod game;
 pub mod intents;
 pub mod lens;
+pub mod locked;
 pub mod memory;
 pub mod safety;
 pub mod scroll;
@@ -23,7 +24,7 @@ pub mod workflow;
 
 pub use aim::aim;
 pub use commands::{parse_command_line, AssistantCmd, CoordSpace};
-pub use draw::{DrawAnchor, DrawBudget, DrawCmd, DrawKind};
+pub use draw::{DrawBudget, DrawCmd, DrawKind};
 pub use intents::{resolve_open_intent, validate_intent, ResolvedIntent};
 pub use memory::{
     action_edge_id, extract_package, match_action_edge, normalize_goal_template,

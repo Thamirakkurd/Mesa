@@ -6,6 +6,7 @@
 //! holds a secret or uses process-global mutable session state.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mesa_proto::{
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::assistant::control::{Part, Playback, Sentence, Task};
 use crate::assistant::frame_ring::FrameRing;
 use crate::assistant::voice::VoiceCapture;
-use crate::assistant::{ASSISTANT_TASK_CAPACITY, MAX_RECENT_TRANSCRIPT};
+use crate::assistant::{Second, ASSISTANT_TASK_CAPACITY, MAX_RECENT_TRANSCRIPT};
 
 /// SQLite `app_meta` key holding the JSON settings blob.
 pub const SETTINGS_KEY: &str = "assistant_settings";
@@ -192,8 +193,10 @@ pub struct AssistantActor {
     pub active_cancel: Option<CancellationToken>,
     /// Cancels the background Shizuku capture loop, if one is running.
     pub capture_cancel: Option<CancellationToken>,
-    /// The display this run works on, if it is not the phone's own.
-    pub background: Option<u32>,
+    /// The screen this run works on, if the user wants to keep the phone's own.
+    pub second: Option<Arc<Second>>,
+    /// The newest picture of it, as a JPEG in base64.
+    pub second_picture: String,
     /// The live backend for this run, when the run is a live one.
     pub live: Option<crate::assistant::live::session::LiveSession>,
     /// The risky action awaiting an answer.
@@ -219,9 +222,14 @@ pub struct AssistantActor {
     pub flow: mesa_core::assistant::flow::Flow,
     /// That sentence, once its first command is on its way.
     pub sentence: Option<Sentence>,
-    /// Android TTS is currently speaking a Planner reply; continuous listening
-    /// waits for `tts_done` (or timeout) so the mic never hears itself.
+    /// Mesa is reading a reply aloud, until `tts_done` (or a timeout).
     pub tts_speaking: bool,
+    /// What it has read last. The microphone may have heard it, too.
+    pub said: String,
+    /// Ends as soon as something else is drawn.
+    pub drawn: CancellationToken,
+    /// The apps on the phone: package and name.
+    pub phone_apps: std::collections::BTreeMap<String, String>,
     /// The in-flight push-to-talk recording, when the mic is actually open.
     pub capture: Option<VoiceCapture>,
     /// User-saved procedural workflows loaded from SQLite (Schema V21).
@@ -252,7 +260,8 @@ impl Default for AssistantActor {
             active_cancel: None,
             capture_cancel: None,
             live: None,
-            background: None,
+            second: None,
+            second_picture: String::new(),
             pending_confirm: None,
             mic: false,
             voice_continuous: false,
@@ -267,6 +276,9 @@ impl Default for AssistantActor {
             flow: mesa_core::assistant::flow::Flow::default(),
             sentence: None,
             tts_speaking: false,
+            said: String::new(),
+            drawn: CancellationToken::new(),
+            phone_apps: std::collections::BTreeMap::new(),
             capture: None,
             workflows: Vec::new(),
             last_task: String::new(),
@@ -481,6 +493,7 @@ impl AssistantActor {
         self.voice_continuous = false;
         self.tts_speaking = false;
         self.capture = None;
+        self.second = None;
         self.pending_confirm = None;
         self.status = AssistantStatus {
             running: true,

@@ -3,6 +3,7 @@ package com.thamir.mesa
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Rect
@@ -10,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Base64
 import android.widget.Toast
 import java.util.Locale
 
@@ -22,11 +24,13 @@ import java.util.Locale
  */
 internal class AssistantDockOverlay private constructor(private val ctx: Context) :
     DockWindow.Host,
-    LensOverlay.Host {
+    LensOverlay.Host,
+    SecondWindow.Actions {
     private val main = Handler(Looper.getMainLooper())
     private val window by lazy { DockWindow(ctx, this) }
     private val lens by lazy { LensOverlay(ctx, this) }
     private val chips by lazy { DockChips(ctx, ::choose) }
+    private val second by lazy { SecondWindow(ctx, this) }
 
     // What the engine told. Everything here lives on the main thread.
     private var running = false
@@ -104,6 +108,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             if (window.showing) {
                 window.look()
                 lens.look()
+                second.look()
             }
         }
     }
@@ -294,6 +299,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             offered = emptyList()
             talk.clear()
             chips.hide()
+            second.show(null)
             if (!window.showing) return@post
             lens.remove()
             window.hide()
@@ -321,6 +327,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
 
     private fun stepAside() {
         window.setVisible(!(sheetOpen && mesaInFront))
+        second.setCovered(sheetOpen && mesaInFront)
         render()
     }
 
@@ -351,6 +358,7 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
             if (!busy() && wasBusy) {
                 finishStep()
                 ended = SystemClock.uptimeMillis()
+                second.tell("", isBusy = false)
             }
             if (status.error.isNotEmpty() && status.error != lastError && status.error != talk.lastOrNull()?.words) {
                 tell(Pill.TELL, status.error, bad = true)
@@ -435,7 +443,33 @@ internal class AssistantDockOverlay private constructor(private val ctx: Context
         // A page that is scrolled ten times is one step for the user.
         if (steps.lastOrNull()?.words == words) steps.removeAt(steps.lastIndex)
         steps.add(DockStep(words, SystemClock.uptimeMillis()))
+        second.tell(words, isBusy = true)
     }
+
+    /** The second screen as a JPEG in base64, or nothing when there is none any more. */
+    fun secondScreen(jpeg: String) {
+        val picture = if (jpeg.isEmpty()) {
+            null
+        } else {
+            val bytes = Base64.decode(jpeg, Base64.NO_WRAP)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+        }
+        main.post { if (picture == null || running) second.show(picture) }
+    }
+
+    /** Mesa touches "display<tab>x<tab>y<tab>width<tab>height", and the user wants to see it. */
+    fun touching(place: String) {
+        val (display, x, y, width, height) = place.split('\t').map { it.toFloatOrNull() ?: 0f }
+        if (display == 0f) {
+            AssistantDrawOverlay.get(ctx).touch(x, y)
+        } else if (width > 0f && height > 0f) {
+            main.post { second.touch(x / width, y / height) }
+        }
+    }
+
+    override fun stopSecond() = action("second_stop")
+
+    override fun takeOver() = action("second_take_over")
 
     /** What Mesa says. The end of an answer takes the place of what there was of it. */
     private fun said(next: Said) {

@@ -1,6 +1,7 @@
 //! The microphone and on-phone speech recognition of the assistant.
 
 use crate::assistant::device::PilotPlannerDevice;
+use crate::assistant::speech::Guard;
 use crate::assistant::voice::MicSound;
 use crate::assistant::AssistantWorkerEvent;
 use crate::session::assistant_ops::AssistantLifecycleState;
@@ -142,8 +143,12 @@ impl super::Session {
         }
         let MicSound { pcm, spoken_ms, .. } = sound;
         if let Some(mic) = self.assistant.speech.as_ref() {
-            let protected = self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking;
-            match mic.feed(pcm, protected) {
+            let guard = match (&self.assistant.pending_confirm, self.assistant.tts_speaking) {
+                (Some(_), _) => Guard::Asking,
+                (None, true) => Guard::Reading,
+                (None, false) => Guard::None,
+            };
+            match mic.feed(pcm, guard) {
                 crate::assistant::speech::FeedOutcome::Sent
                 | crate::assistant::speech::FeedOutcome::Closed => {}
                 crate::assistant::speech::FeedOutcome::Full => {
@@ -339,7 +344,9 @@ impl super::Session {
         self.shared.local_llm().advise_resident();
         // An idle on-phone run reads the screen into its model right away.
         run.playback.heard.notify_one();
-        if run.capture_cancel.is_none() || run.ring.is_held().is_some() {
+        // The task will be done on another screen than this picture would show.
+        let elsewhere = run.ring.display().is_some();
+        if run.capture_cancel.is_none() || run.ring.is_held().is_some() || elsewhere {
             return;
         }
         let recent = std::time::Duration::from_millis(700);

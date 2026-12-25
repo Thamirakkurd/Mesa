@@ -1,7 +1,7 @@
 //! What a cloud, CLI or text-only model reads each turn. On-phone models use
 //! the much shorter [`mesa_core::assistant::compact`] prompt instead.
 
-use mesa_core::assistant::compact;
+use mesa_core::assistant::{compact, locked};
 use mesa_proto::AssistantMode;
 
 use super::{PlannerContext, PlannerHistoryTurn, PlannerPrompt, MAX_HISTORY_CHARS};
@@ -15,6 +15,9 @@ pub(super) fn describe_screen(
     activity: &str,
     attached_frame: Option<&ScreenFrame>,
 ) -> String {
+    if let Some(told) = locked::told(activity) {
+        return format!("{told}\n");
+    }
     let mut out = format!("activity: {activity}\n");
     if let Some(frame) = attached_frame {
         out.push_str(&format!(
@@ -177,6 +180,8 @@ pub fn build_system_prompt(
          - stroke X Y X Y ... | stroke curve X Y X Y X Y ... | stroke oval X Y RX RY \
            (one finger movement along these points, to draw in an app)\n\
          - draw box X Y W H [\"label\"] | draw circle #N [\"label\"] | draw arrow X1 Y1 X2 Y2 | \
+           draw line X1 Y1 X2 Y2 [\"label\"] | draw path X Y X Y ... | \
+           draw angle AX AY BX BY CX CY (at B; Mesa writes the degrees) | \
            draw label #N \"text\" | draw card \"text\" | draw clear \
            (marks over the screen for the user; nothing in the app changes)\n\
          Execution rules:\n\

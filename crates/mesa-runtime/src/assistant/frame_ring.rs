@@ -43,6 +43,8 @@ struct RingState {
     next_seq: u64,
     thumb: Option<Vec<u8>>,
     projection: bool,
+    /// The assistant works on this display, and not on the phone's own screen.
+    display: Option<u32>,
     hold: Option<String>,
     hold_generation: u64,
 }
@@ -69,6 +71,7 @@ impl FrameRing {
                 next_seq: 1,
                 thumb: None,
                 projection: false,
+                display: None,
                 hold: None,
                 hold_generation: 0,
             })),
@@ -81,6 +84,24 @@ impl FrameRing {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .projection = true;
+    }
+
+    /// From now on the pictures come from this display. Older ones show another screen.
+    pub(crate) fn use_display(&self, display: Option<u32>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.display = display;
+        // Android's own recording only knows the phone's screen.
+        state.projection &= display.is_none();
+        state.frames.clear();
+        state.thumb = None;
+    }
+
+    pub(crate) fn display(&self) -> Option<u32> {
+        let state = self.state.lock();
+        state.unwrap_or_else(|poison| poison.into_inner()).display
     }
 
     pub(crate) fn projection_only(&self) -> bool {
