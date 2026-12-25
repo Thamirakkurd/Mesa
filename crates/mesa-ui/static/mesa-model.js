@@ -216,13 +216,17 @@
         small.domElement.toBlob(function (blob) {
           clear(set.scene);
           smallEnds = window.setTimeout(dropSmall, STILL_IDLE_MS);
-          if (blob) { done(URL.createObjectURL(blob)); } else { failed(new Error('no picture')); }
+          if (blob) {
+            done({ url: URL.createObjectURL(blob), triangles: thing.triangles });
+          } else {
+            failed(new Error('no picture'));
+          }
         }, 'image/webp', 0.9);
       });
     });
   }
 
-  /* The address of a picture of the model at `url`. One after the other: each takes memory. */
+  /* A picture of the model at `url`, and its triangles. One after the other: each takes memory. */
   function still(url, width, height) {
     var next = line.then(three).then(function (T) { return drawStill(T, url, width, height); });
     line = next.catch(function () {});
@@ -231,11 +235,13 @@
 
   /* ---- the large view --------------------------------------------------- */
 
+  function counted(triangles) { return triangles.toLocaleString('en-US') + ' triangles'; }
+
   function facts(set, thing) {
     var tall = set.size.y;
     var told = [
       (tall >= 1 ? tall.toFixed(2) + ' m' : Math.max(1, Math.round(tall * 100)) + ' cm') + ' tall',
-      thing.triangles.toLocaleString('en-US') + ' triangles',
+      counted(thing.triangles),
     ];
     if (thing.moves.length) {
       told.push(thing.moves.length + (thing.moves.length === 1 ? ' movement' : ' movements'));
@@ -440,5 +446,5 @@
     window.requestAnimationFrame(function (now) { last = now; draw(now); });
   }
 
-  window.mesaModel = { still: still, open: open };
+  window.mesaModel = { still: still, open: open, counted: counted };
 })();

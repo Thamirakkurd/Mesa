@@ -53,6 +53,7 @@ if ! grep -q 'mesa-bridge.js' "$INDEX"; then
     <script src="/assets/static/mesa-draft.js"></script>
     <script src="/assets/static/mesa-stage.js"></script>
     <script src="/assets/static/mesa-model.js"></script>
+    <script src="/assets/static/mesa-sound.js"></script>
     <script src="/assets/static/mesa-made.js"></script>
 EOF
   # Inject immediately after the <head> tag, even in a minified single-line

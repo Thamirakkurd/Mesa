@@ -1,5 +1,6 @@
 /*
- * Pictures, short videos and 3D models that a model made and names in its answer.
+ * Pictures, short videos and 3D models that a model made and names in its answer, and all of them
+ * that a project has.
  *
  * The renderer writes `.made[data-file]`. When one comes near the screen, this script asks the
  * engine for the file, piece by piece, and puts it there. A tap opens it large; a tap on a
@@ -139,9 +140,14 @@
   }
 
   function fill(card, file) {
+    if (card.dataset.kind === 'sound') { window.mesaSound.show(card, file); return; }
     if (card.dataset.kind !== 'model') { place(card, file.url); return; }
-    still(file).then(function (url) {
-      if (card.isConnected) { place(card, url); }
+    still(file).then(function (picture) {
+      if (!card.isConnected) { return; }
+      place(card, picture.url);
+      // Among all files of a project there is a line for it.
+      var about = card.parentElement.querySelector('.asset-facts');
+      if (about) { about.textContent = window.mesaModel.counted(picture.triangles); }
     }).catch(function (error) {
       console.warn('model:', error);
       // Its name stays. A tap opens it in another app.
@@ -261,6 +267,12 @@
     if (!file && !link) { return; }
     event.preventDefault();
     event.stopPropagation();
-    if (file) { window.mesaMade.open(file.dataset.file); } else { ask('server', link.getAttribute('href')); }
+    if (file && file.dataset.kind === 'sound') {
+      window.mesaSound.toggle(file);
+    } else if (file) {
+      window.mesaMade.open(file.dataset.file);
+    } else {
+      ask('server', link.getAttribute('href'));
+    }
   }, true);
 })();

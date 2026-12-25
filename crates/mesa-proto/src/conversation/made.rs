@@ -1,4 +1,4 @@
-//! Files that a model made and names in its answer: pictures, short videos, 3D models, and others.
+//! Files that a model made and names in its answer: pictures, short videos, 3D models, sounds, and others.
 
 use serde::{Deserialize, Serialize};
 
@@ -9,10 +9,11 @@ pub enum MadeKind {
     Video,
     /// Something in 3D, with its colours and movements.
     Model,
+    Sound,
 }
 
 /// The kinds of files that can be shown, by the end of their names.
-const SHOWN: [(&str, &str, MadeKind); 13] = [
+const SHOWN: [(&str, &str, MadeKind); 19] = [
     ("jpg", "image/jpeg", MadeKind::Picture),
     ("jpeg", "image/jpeg", MadeKind::Picture),
     ("png", "image/png", MadeKind::Picture),
@@ -26,6 +27,12 @@ const SHOWN: [(&str, &str, MadeKind); 13] = [
     ("webm", "video/webm", MadeKind::Video),
     ("mov", "video/quicktime", MadeKind::Video),
     ("glb", "model/gltf-binary", MadeKind::Model),
+    ("wav", "audio/wav", MadeKind::Sound),
+    ("ogg", "audio/ogg", MadeKind::Sound),
+    ("opus", "audio/ogg", MadeKind::Sound),
+    ("mp3", "audio/mpeg", MadeKind::Sound),
+    ("m4a", "audio/mp4", MadeKind::Sound),
+    ("flac", "audio/flac", MadeKind::Sound),
 ];
 
 /// The id of a picture that stands in the files of the phone, and not in a message.
@@ -43,6 +50,22 @@ pub struct MadePiece {
     pub stamp: u64,
     pub at: u64,
     pub bytes: Vec<u8>,
+}
+
+/// A picture, a 3D model, a sound or a video of a project. Its path counts from the project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+/// All of them in one project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assets {
+    pub project_id: String,
+    pub files: Vec<Asset>,
+    /// There are more than can be shown.
+    pub more: bool,
 }
 
 /// How to show the file at `path`: its MIME type and what it is.

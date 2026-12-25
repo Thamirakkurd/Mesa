@@ -40,6 +40,14 @@ impl AppModel {
         self.files_listing = Some(listing);
     }
 
+    /// Those of another project may still be on their way.
+    pub fn apply_assets(&mut self, assets: Assets) {
+        if self.active_project_id.as_ref() == Some(&assets.project_id) {
+            self.assets_open &= !assets.files.is_empty();
+            self.assets = assets;
+        }
+    }
+
     /// Store viewer content. While editing the same file, a re-emit whose
     /// text differs from the draft (the stale-write guard re-sends the fresh
     /// on-disk copy) updates the viewed file/mtime but keeps the draft; a

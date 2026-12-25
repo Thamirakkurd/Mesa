@@ -7,12 +7,13 @@
 //! can be done with it is in [`crate::ui::files::pick`].
 
 use dioxus::prelude::*;
-use mesa_proto::{made_kind, FileEntry};
+use mesa_proto::{made_kind, Assets as AssetList, ClientBody, FileEntry};
 
 use crate::bridge;
 
 use crate::format::format_size;
 use crate::model::AppModel;
+use crate::ui::files::assets::Assets;
 use crate::ui::files::code_view::CodeView;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::{Chip, Press, Tile};
@@ -31,6 +32,13 @@ pub fn FilesView(
     // Fetch the project root the first time this tab is shown (and again on a
     // project switch while staying here); later navigation is click-driven.
     let mut fetched_for = use_signal(String::new);
+    let project = use_memo(move || app.read().active_project_id.clone());
+    use_effect(move || {
+        // Each time: a model may have made new ones meanwhile.
+        if (nav.view)() == View::Files && project().is_some() {
+            bridge::send_body(ClientBody::ListAssets);
+        }
+    });
     use_effect(move || {
         if (nav.view)() != View::Files {
             return;
@@ -96,6 +104,8 @@ fn Directory(app: Signal<AppModel>, filter: Signal<String>, files_search: Signal
             picked: snapshot.files_picked.clone(),
             loading: listing.is_none(),
             truncated,
+            assets: snapshot.assets.clone(),
+            assets_open: snapshot.assets_open && rel.is_empty(),
         }
     }
 }
@@ -150,8 +160,11 @@ fn FilesBody(
     picked: Vec<String>,
     loading: bool,
     truncated: bool,
+    assets: AssetList,
+    assets_open: bool,
 ) -> Element {
     let last = crumbs.len().saturating_sub(1);
+    let has_assets = last == 0 && !assets.files.is_empty();
     let show_filter = files_search();
     rsx! {
         div { class: "files-scroll",
@@ -161,8 +174,21 @@ fn FilesBody(
                         Chip {
                             key: "crumb-{target}",
                             label,
-                            on: index == last,
-                            on_tap: move |_| app.read().list_dir(&target),
+                            on: index == last && !assets_open,
+                            on_tap: move |_| {
+                                app.write().assets_open = false;
+                                app.read().list_dir(&target);
+                            },
+                        }
+                    }
+                    if has_assets {
+                        Chip {
+                            label: "Assets",
+                            on: assets_open,
+                            on_tap: move |_| {
+                                app.write().assets_open = true;
+                                bridge::send_body(ClientBody::ListAssets);
+                            },
                         }
                     }
                 }
@@ -184,27 +210,31 @@ fn FilesBody(
                     oninput: move |event| filter.set(event.value()),
                 }
             }
-            div { class: "file-list",
-                if loading {
-                    p { class: "empty-note", "Loading…" }
-                } else if entries.is_empty() {
-                    p {
-                        class: "empty-note",
-                        if needle.is_empty() { "This folder is empty." } else { "No matches." }
+            if assets_open {
+                Assets { files: assets.files, more: assets.more, needle }
+            } else {
+                div { class: "file-list",
+                    if loading {
+                        p { class: "empty-note", "Loading…" }
+                    } else if entries.is_empty() {
+                        p {
+                            class: "empty-note",
+                            if needle.is_empty() { "This folder is empty." } else { "No matches." }
+                        }
+                    }
+                    for entry in entries {
+                        FileRow {
+                            key: "{entry.path}",
+                            entry: entry.clone(),
+                            picked: picked.contains(&entry.name),
+                            picking: !picked.is_empty(),
+                            app,
+                        }
                     }
                 }
-                for entry in entries {
-                    FileRow {
-                        key: "{entry.path}",
-                        entry: entry.clone(),
-                        picked: picked.contains(&entry.name),
-                        picking: !picked.is_empty(),
-                        app,
-                    }
+                if truncated {
+                    p { class: "empty-note", "Listing capped at 2000 entries." }
                 }
-            }
-            if truncated {
-                p { class: "empty-note", "Listing capped at 2000 entries." }
             }
         }
     }

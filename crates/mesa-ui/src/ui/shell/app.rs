@@ -669,6 +669,7 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
     match body {
         DaemonBody::FilesListing(listing) => stores.app.write().apply_files_listing(listing),
         DaemonBody::FileContent(content) => stores.app.write().apply_file_content(content),
+        DaemonBody::Assets(assets) => stores.app.write().apply_assets(assets),
         DaemonBody::SameNames(names) => stores.app.write().apply_same_names(names),
         DaemonBody::Shared { text } => {
             stores.app.write().add_to_draft(&text);

@@ -1599,6 +1599,15 @@ fn draft_ui_frames_round_trip() {
         numbers: vec![3, 1],
         value: "سڵاو".to_owned(),
     });
+    roundtrip_client(ClientBody::ListAssets);
+    roundtrip_daemon(DaemonBody::Assets(Assets {
+        project_id: "p1".into(),
+        files: vec![Asset {
+            path: "models/smith.glb".into(),
+            size_bytes: 5_531_496,
+        }],
+        more: true,
+    }));
     roundtrip_client(ClientBody::ReadMade {
         path: "/root/a.jpg".to_owned(),
         at: 7,

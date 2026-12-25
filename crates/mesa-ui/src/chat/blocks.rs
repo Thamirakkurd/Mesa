@@ -523,6 +523,24 @@ mod tests {
     }
 
     #[test]
+    fn a_3d_model_stands_in_the_answer_and_a_sound_is_a_link() {
+        let html = html_of("[The smith](models/smith.glb) says [this](hello.wav).\n");
+        assert!(html.contains("data-kind=\"model\" data-file=\"models/smith.glb\">"));
+        assert_eq!(html.matches("class=\"made\"").count(), 1);
+        assert!(html.contains("data-file=\"hello.wav\">this</a>"));
+        let asset = |path: &str| {
+            crate::chat::asset_html(&mesa_proto::Asset {
+                path: path.to_owned(),
+                size_bytes: 2048,
+            })
+        };
+        let model = asset("models/a<b.glb");
+        assert!(model.ends_with("<b>a&lt;b</b><small class=\"asset-facts\">2.0 KiB</small>"));
+        assert!(asset("sounds/jump.wav").contains("data-kind=\"sound\""));
+        assert!(asset("notes.md").is_empty());
+    }
+
+    #[test]
     fn a_link_never_runs_anything() {
         let html =
             html_of("[a](javascript:alert(1)) [b](data:text/html,x) [c](mailto:a@b.example)\n");
