@@ -133,6 +133,7 @@ pub fn step_label(tool: &str, args: &Value) -> String {
         },
         "list_packages" => "Pilot: Listing packages".to_owned(),
         "watch_logs" => "Pilot: Reading logcat".to_owned(),
+        "measure_smoothness" => "Pilot: Measuring how smooth it is".to_owned(),
         "ui_snapshot" => "Pilot: Reading screen".to_owned(),
         "screenshot" => "Pilot: Taking screenshot".to_owned(),
         "capture_burst" => match args.get("fps").and_then(Value::as_f64) {
@@ -353,6 +354,7 @@ mod tests {
             "capture_burst",
             "ui_snapshot",
             "watch_logs",
+            "measure_smoothness",
             "list_packages",
             "get_current_activity",
             "wait_for_ui",

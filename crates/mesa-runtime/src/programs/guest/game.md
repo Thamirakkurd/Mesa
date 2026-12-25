@@ -81,3 +81,7 @@ permissions/internet=true or version/name="1.2". Do not set up Google's tools, n
 
 FAST ON A PHONE. Use the "mobile" renderer, one light with a shadow, and MultiMeshInstance3D for many
 equal things. Take things that are used again and again from a list instead of making new ones.
+When the game is on the phone and you have the phone tools, open it and measure it while it is played:
+run_actions with "smoothness" set to its package, and actions that move the hero (a long swipe on the
+joystick, taps on the jump button). It tells how many pictures a second the phone really shows. If it
+is not smooth, make it lighter and measure again.

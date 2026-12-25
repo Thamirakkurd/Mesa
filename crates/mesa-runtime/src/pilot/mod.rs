@@ -25,6 +25,7 @@ pub mod persistent;
 pub mod rish;
 mod rows;
 pub mod selftest;
+mod smooth;
 pub mod stage_server;
 pub mod status;
 pub mod stop;
