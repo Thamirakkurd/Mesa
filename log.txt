@@ -74,3 +74,16 @@ KEPT 22_both
 KEYBOARD True
 KEPT 23_both
 BOTH [('Mesa Assistant. Listening. The microphone is on. Tap to open, hold to turn off.', 959, 1406)]
+DRIVER
+  14:28:39.528mesa_daemon::pilot::driver: driver: runs after 4108 ms
+  14:28:40.324mesa_daemon::assistant: assistant: started run=1 mode=Act backend=planner provider=custom model=fake-1
+  14:28:43.256mesa_daemon::assistant::planner::run: assistant: turn 1 items=0 picture=false prompt_chars=3298 screen_ms=291
+  14:28:45.522mesa_daemon::assistant::planner::run: assistant: turn 1 steps=1 reply_ms=2265 prepared=false
+  14:28:47.140mesa_daemon::assistant::planner::run: assistant: turn 2 items=0 picture=true prompt_chars=3295 screen_ms=1592
+  14:28:48.908mesa_daemon::assistant::planner::run: assistant: turn 2 steps=1 reply_ms=1766 prepared=false
+  14:28:49.686mesa_daemon::assistant::planner::run: assistant: turn 3 items=0 picture=true prompt_chars=3338 screen_ms=543
+  14:29:01.971mesa_daemon::assistant::planner::run: assistant: turn 3 steps=2 reply_ms=12285 prepared=false
+  14:29:02.298mesa_daemon::assistant::planner::run: assistant: turn 4 items=0 picture=true prompt_chars=3328 screen_ms=326
+  14:29:03.177mesa_daemon::assistant::planner::run: assistant: turn 4 steps=1 reply_ms=877 prepared=false
+  14:29:03.186mesa_daemon::assistant::planner::run: assistant: task took first step after 1.1 s · finished in 20.2 s · 4 questions to the model · reading the screen 577 ms
+CRASH 

@@ -547,3 +547,7 @@
 12-25 14:29:34.200 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(VRI[Mesa Assistant]#69) as ready
 12-25 14:29:34.569 W/SurfaceSyncGroup( 5916): Adding transaction to a completed SurfaceSyncGroup(VRI[Mesa Assistant]#69).  Applying immediately
 12-25 14:29:36.304 W/libc    ( 7523): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:29:37.123 I/LAB     ( 5916): AT	Mesa Assistant. Listening. The microphone is on. Tap to open, hold to turn off.	959	1406
+12-25 14:30:03.302 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:29:37.123 I/LAB     ( 5916): AT	Mesa Assistant. Listening. The microphone is on. Tap to open, hold to turn off.	959	1406
+12-25 14:30:03.302 I/MesaSpike( 5916): unhandled host request: assistant_status
