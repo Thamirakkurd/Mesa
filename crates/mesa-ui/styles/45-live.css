@@ -349,7 +349,7 @@
   background: radial-gradient(110% 80% at 50% 28%, var(--s2), var(--s1));
 }
 
-:root[data-theme="light"] :is(.made[data-kind="model"].there, .picture-view.model-view) {
+:root[data-theme="light"] :is(.md .made[data-kind="model"].there, .picture-view.model-view) {
   background: radial-gradient(110% 80% at 50% 28%, var(--s1), var(--s2));
 }
 

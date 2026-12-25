@@ -144,7 +144,7 @@ impl Pipe {
                         step("Package APK", Running, 65, "Assemble the production release APK", 62),
                         step("Install", Waiting, 0, "", 0),
                     ]),
-                    _ => TestStage::Failed(BuildProblem {
+                    _ => TestStage::Failed(BuildProblem { ours: false,
                         what: "\"Build native daemon (arm64-v8a, 16 KB pages)\" in the project's recipe went wrong".into(),
                         lines: vec!["error[E0425]: cannot find value `sun`".into(), "--> crates/mesa-runtime/src/lib.rs:4:5".into()],
                     }),
