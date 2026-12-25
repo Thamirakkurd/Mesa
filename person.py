@@ -1,10 +1,20 @@
 """A free, rigged person gets a hammer in the hand; pictures, numbers and a file with the moves."""
 import sys; sys.path.insert(0, "/root")
-import bpy, show
+import bpy, show, glob
 bpy.ops.wm.read_factory_settings(use_empty=True)
-show.timed("IMPORT", bpy.ops.import_scene.gltf, filepath="/root/person.glb")
+bodies = [f for f in glob.glob("/root/body/**/*", recursive=True) if f.lower().endswith((".glb", ".gltf"))]
+body = next((f for f in bodies if "superhero_male" in f.lower() and "godot" in f.lower()), None) or next((f for f in bodies if "male" in f.lower()), bodies[0])
+print("BODY", body)
+show.timed("IMPORT", bpy.ops.import_scene.gltf, filepath=body)
 arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
-print("BONES", [b.name for b in arm.data.bones][:60]); print("MOVES", [a.name for a in bpy.data.actions][:60])
+mine = set(bpy.data.objects)
+show.timed("MOVES", bpy.ops.import_scene.gltf, filepath="/root/moves.glb")
+other = next(o for o in bpy.data.objects if o.type == "ARMATURE" and o not in mine)
+names = {b.name for b in arm.data.bones}; theirs = {b.name for b in other.data.bones}
+print("BONES", len(names), "SAME", len(names & theirs), sorted(names - theirs)[:20])
+print("MOVES", [a.name for a in bpy.data.actions][:60])
+for o in list(bpy.data.objects):
+    if o not in mine: bpy.data.objects.remove(o)
 hand = next(b for b in arm.data.bones if "hand" in b.name.lower() and b.name.lower().endswith(("_r", ".r", "right")))
 def mat(n, c, metal):
     m = bpy.data.materials.new(n); m.use_nodes = True; b = m.node_tree.nodes["Principled BSDF"]
