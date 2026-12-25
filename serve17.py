@@ -20,7 +20,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 # Like a quick model that looks at the picture: it names places, and it takes the wrong button first.
                 spots = [(l.replace(" (open now)", ""), int(x), int(y)) for n, l, x, y in found]
                 answer = [p for p in spots if any(re.search(rf"(^|\W){r}($|\W)", p[0]) for r in RIGHT)]
-                again = [p for p in spots if p[0] == "Play again" and p[2] < 880]; tab = [p for p in spots if p[0] == "Play"]
+                tab = [p for p in spots if p[0] == "Play"]; again = [p for p in spots if p[0] == "Play again" and p[2] < (tab[0][2] - 25 if tab else 940)]
                 if answer: out = f"tap {answer[0][1]} {answer[0][2]}\n"; asked["tab"] = 0
                 elif again: out = f"tap {again[0][1]} {again[0][2]}\n"; asked["tab"] = 0
                 elif tab and "wrong button" not in user and asked.get("tab", 0) < 7: out = f"tap {tab[0][1]} {tab[0][2]}\n"; asked["tab"] = asked.get("tab", 0) + 1
