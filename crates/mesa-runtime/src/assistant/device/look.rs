@@ -55,6 +55,7 @@ impl PilotPlannerDevice {
     }
 
     async fn look_at_all(&self) -> Screen {
+        self.keep_second().await;
         if let Some(hands) = self.pilot.hands_on(self.display()) {
             match hands.screen(self.display()).await {
                 Ok(screen) => {
@@ -64,6 +65,10 @@ impl PilotPlannerDevice {
                 Err(HandsError::Locked(app)) => return locked(&app),
                 Err(err) => log::debug!("assistant: cannot read the screen: {err}"),
             }
+        }
+        if self.display().is_some() {
+            // The shell would read what the user sees.
+            return Screen::default();
         }
         self.look_through_shell().await
     }
@@ -117,6 +122,9 @@ impl PilotPlannerDevice {
             if !activity.is_empty() {
                 return activity;
             }
+        }
+        if self.display().is_some() {
+            return String::new();
         }
         match self.shell(apps::CURRENT_ACTIVITY_COMMAND).await {
             Ok(text) => apps::parse_resumed_activity(&text).unwrap_or_default(),

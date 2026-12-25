@@ -90,6 +90,13 @@ impl PilotPlannerDevice {
         self
     }
 
+    /// Have the second screen again if it was lost.
+    async fn keep_second(&self) {
+        if let Some(second) = &self.second {
+            second.keep().await;
+        }
+    }
+
     fn display(&self) -> Option<u32> {
         self.second.as_ref()?.display()
     }

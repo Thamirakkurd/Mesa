@@ -130,13 +130,32 @@ impl DriverClient {
 
     /// Wait until the driver is running. `false` when it cannot be started.
     pub async fn ready(&self) -> bool {
-        self.wanted.store(true, Ordering::Release);
-        // Somebody waits for it, so a failure a moment ago does not count.
-        *lock(&self.failed_at) = None;
-        if let Err(err) = self.start().await {
+        if let Err(err) = self.start_now().await {
             log::info!("driver: did not start: {err}");
         }
         self.is_connected()
+    }
+
+    /// Start it for somebody who waits for it: a failure a moment ago does not count, and one
+    /// is not the end.
+    async fn start_now(&self) -> Result<(), String> {
+        self.wanted.store(true, Ordering::Release);
+        *lock(&self.failed_at) = None;
+        if self.start().await.is_ok() {
+            return Ok(());
+        }
+        *lock(&self.failed_at) = None;
+        self.start().await
+    }
+
+    /// Is cancelled once the driver that runs now has gone, and everything that it made.
+    pub fn lifetime(&self) -> CancellationToken {
+        let gone = self.link().map(|link| link.gone);
+        gone.unwrap_or_else(|| {
+            let gone = CancellationToken::new();
+            gone.cancel();
+            gone
+        })
     }
 
     /// Start the driver again if it stopped while it was still needed.
@@ -378,13 +397,7 @@ impl DriverClient {
 
     /// Give Mesa's window a screen for the app in Draft UI. It starts the driver.
     pub async fn open_live(&self) -> Result<(), String> {
-        self.wanted.store(true, Ordering::Release);
-        // The user waits for it, so a failure a moment ago does not count, and one is not the end.
-        *lock(&self.failed_at) = None;
-        if self.start().await.is_err() {
-            *lock(&self.failed_at) = None;
-            self.start().await?;
-        }
+        self.start_now().await?;
         let window = format!("LIVE {}.live", *lock(&self.app_id));
         self.live(window).await?;
         self.is_live.store(true, Ordering::Release);

@@ -34,8 +34,16 @@ pub struct Second {
     display: AtomicU32,
     /// The user has taken over what was on it. From then on both use the same screen.
     is_over: AtomicBool,
+    made: Mutex<Made>,
+}
+
+/// What belongs to the screen that is there now.
+struct Made {
+    size: (u32, u32),
+    /// Is cancelled when the driver has gone, and the screen with it.
+    gone: CancellationToken,
     /// Ends the pictures for the user.
-    shown: Mutex<CancellationToken>,
+    shown: CancellationToken,
 }
 
 impl Second {
@@ -52,7 +60,11 @@ impl Second {
             events,
             display: AtomicU32::new(0),
             is_over: AtomicBool::new(false),
-            shown: Mutex::new(CancellationToken::new()),
+            made: Mutex::new(Made {
+                size: (0, 0),
+                gone: CancellationToken::new(),
+                shown: CancellationToken::new(),
+            }),
         }
     }
 
@@ -62,29 +74,52 @@ impl Second {
 
     /// Make the screen, if it is not there yet.
     pub async fn open(&self, (width, height): (i32, i32)) -> Result<(), String> {
-        let mut shown = self.shown.lock().await;
+        let mut made = self.made.lock().await;
         if self.display().is_some() || self.is_over.load(Ordering::Acquire) {
             return Ok(());
         }
+        made.size = (
+            width.clamp(480, 1080) as u32,
+            height.clamp(800, 2400) as u32,
+        );
+        self.make(&mut made).await
+    }
+
+    /// Make it again if it has gone together with the driver. What was open on it is closed.
+    pub async fn keep(&self) {
+        let mut made = self.made.lock().await;
+        if self.display().is_none() || !made.gone.is_cancelled() {
+            return;
+        }
+        match self.make(&mut made).await {
+            Ok(()) => log::info!("assistant: a new second screen"),
+            Err(err) => log::info!("assistant: no second screen any more: {err}"),
+        }
+    }
+
+    async fn make(&self, made: &mut Made) -> Result<(), String> {
         let driver = self.pilot.driver();
         // Only the driver can make one, so wait for it if it has just started.
         if !driver.ready().await {
             return Err("it needs Shizuku".to_owned());
         }
-        let width = width.clamp(480, 1080) as u32;
-        let height = height.clamp(800, 2400) as u32;
-        let made = driver.create_virtual_display(width, height, DENSITY).await;
-        let display = made.map_err(|err| err.to_string())?;
+        let gone = driver.lifetime();
+        let (width, height) = made.size;
+        let display = driver
+            .create_virtual_display(width, height, DENSITY)
+            .await?;
         self.display.store(display, Ordering::Release);
         // The model sees this one from now on.
         self.ring.use_display(Some(display));
-        *shown = CancellationToken::new();
+        made.gone = gone;
+        made.shown.cancel();
+        made.shown = CancellationToken::new();
         tokio::spawn(show(
             self.pilot.clone(),
             display,
             self.run_id,
             self.events.clone(),
-            shown.clone(),
+            made.shown.clone(),
         ));
         Ok(())
     }
@@ -92,8 +127,8 @@ impl Second {
     /// Take it away, with the apps that are still on it. The assistant goes on with the
     /// phone's own screen.
     pub async fn close(&self) {
-        let shown = self.shown.lock().await;
-        shown.cancel();
+        let made = self.made.lock().await;
+        made.shown.cancel();
         self.ring.use_display(None);
         let display = self.display.swap(0, Ordering::AcqRel);
         if display != 0 {
@@ -119,7 +154,8 @@ async fn show(
     events: mpsc::Sender<AssistantWorkerEvent>,
     stop: CancellationToken,
 ) {
-    let mut last = Vec::new();
+    // The first one takes away what the window may still show from before.
+    let mut last = None;
     let mut changed = Instant::now();
     loop {
         let moves = changed.elapsed() < REST;
@@ -138,11 +174,11 @@ async fn show(
             let Ok(frame) = picture.await else { continue };
             frame.jpeg
         };
-        if jpeg == last {
+        if last.as_ref() == Some(&jpeg) {
             continue;
         }
         changed = Instant::now();
-        last.clone_from(&jpeg);
+        last = Some(jpeg.clone());
         // A picture nobody has time for is not worth waiting for.
         let _ = events.try_send(AssistantWorkerEvent::Preview { run_id, jpeg });
     }
