@@ -13,5 +13,5 @@ done
 [ -n "$ok" ] || exit 1
 timeout 20 adb root; sleep 4; adb connect localhost:5555; sleep 2
 adb shell 'getprop ro.build.version.release; getprop ro.product.cpu.abilist; uname -a; getenforce; pm list packages | grep -i webview; dumpsys webviewupdate | head -12; ping -c1 -W3 8.8.8.8 | tail -2; getprop | grep dns'
-MORE=$(cat which) timeout 2400 python3 -u look.py 2>&1 | tee out/log.txt
+MORE=$(cat which) timeout 3000 python3 -u look.py 2>&1 | tee out/log.txt
 adb logcat -d -v time | grep -vE "chatty|Bluetooth|wifi" | tail -4000 > out/logcat.txt; true
