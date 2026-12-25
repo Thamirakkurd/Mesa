@@ -20,5 +20,5 @@ for i in range(220):
     if "ubuntu-26.04" in t[:14]: break
     time.sleep(6)
 say("moved after", int(time.time() - t0)); time.sleep(12); keep("11_after"); print(sh("ps -A -o PID,PPID,STAT,WCHAN:24,ARGS | grep -E 'proot|apt|dpkg' | grep -v grep | cut -c1-220"))
- press(206, 400, 2); typed("cat /root/mine2.txt; head -1 /etc/os-release; claude --version; jq --version; tree --version; git --version; node --version", 15); keep("12_new_ubuntu")
+press(206, 400, 2); typed("cat /root/mine2.txt; head -1 /etc/os-release; claude --version; jq --version; tree --version; git --version; node --version", 15); keep("12_new_ubuntu")
 print(log("mesa_daemon|FATAL", 60))
