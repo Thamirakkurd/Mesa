@@ -50,9 +50,12 @@ say("alpha people"); time.sleep(14); keep("190_again"); tapped("second screen");
 sh(f"am force-stop {C}"); page(); time.sleep(5); say("hotel people"); time.sleep(7); keep("192_before"); sh("pkill -9 -f com.thamir.mesa.driver.Main"); time.sleep(14); keep("193_after"); print("AFTER", second(), sh("am stack list | grep -E 'taskId|displayId'")[:1500]); mesaswords()
 # --- both write at the same time
 say("stop"); time.sleep(2); sh(f"su 0 am startservice -n {P}/.MesaService --es lab_action assistant_stop"); time.sleep(3); sh(f"am force-stop {C}")
-page(); time.sleep(5); sh("input keyevent 219"); time.sleep(6); f = film("both", 60); say("foxtrot write"); time.sleep(3); sh("input tap 540 201"); time.sleep(7); keep("20_writes")
+page(); time.sleep(5); sh("input keyevent 219"); time.sleep(6); f = film("both", 90); say("foxtrot write"); time.sleep(3); sh("input tap 540 201"); began = time.time()
+def shown(): return "mInputShown=true" in sh("dumpsys input_method | grep mInputShown")
+while not shown() and time.time() - began < 30: time.sleep(1)
+print("KEYBOARD after", round(time.time() - began, 1), shown()); time.sleep(1.5); keep("20_writes")
 for x, y in [(851, 2021), (843, 1713), (731, 2021), (275, 1713)] * 3: sh(f"input tap {x} {y}"); time.sleep(0.35)
-keep("21_both"); time.sleep(5); keep("22_both")
+keep("21_both"); print("KEYBOARD", shown()); time.sleep(6); keep("22_both"); print("KEYBOARD", shown())
 for x, y in [(851, 2021), (843, 1713), (731, 2021), (275, 1713)]: sh(f"input tap {x} {y}"); time.sleep(0.35)
 time.sleep(4); keep("23_both"); print("BOTH", where()); fetch(f, "both"); mesaswords(); crash(); dumpmesa()
 # --- drawings and locks on the phone's own screen
