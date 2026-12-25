@@ -132,6 +132,14 @@ fn doors_come_and_go_with_the_programs() {
     fs::write(debian.join("usr/bin/ffmpeg"), "").expect("a file");
     let list = "/.\n/usr\n/usr/bin\n/usr/bin/lmms\n/usr/share/lmms/a\n";
     fs::write(debian.join("var/lib/dpkg/info/lmms.list"), list).expect("a file");
+    // It is also behind a name of Debian, and behind one that Ubuntu has itself.
+    let shared = debian.join("var/lib/dpkg/alternatives");
+    fs::create_dir_all(&shared).expect("folders");
+    for name in ["studio", "awk"] {
+        let about = format!("auto\n/usr/bin/{name}\n\n/usr/bin/lmms\n20\n\n");
+        fs::write(shared.join(name), about).expect("a file");
+    }
+    std::os::unix::fs::symlink("/etc/alternatives/awk", ubuntu.join("usr/bin/awk")).expect("link");
     let kept = Kept {
         id: "lmms".to_owned(),
         ..Kept::default()
@@ -140,7 +148,9 @@ fn doors_come_and_go_with_the_programs() {
     write_doors(data, &ubuntu, 4711, "secret").expect("doors");
     assert!(read("ffmpeg").contains("mesa-run ffmpeg"));
     assert!(read("lmms").contains("mesa-run lmms"));
+    assert!(read("studio").contains("mesa-run studio"));
+    assert_eq!(read("awk"), "");
     Kept::write(data, &[]).expect("written");
     write_doors(data, &ubuntu, 4711, "secret").expect("doors");
-    assert_eq!(read("lmms"), "");
+    assert_eq!(read("lmms") + &read("studio"), "");
 }

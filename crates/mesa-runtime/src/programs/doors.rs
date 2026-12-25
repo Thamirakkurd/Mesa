@@ -46,7 +46,8 @@ pub fn write(data: &Path, ubuntu: &Path, port: u16, token: &str) -> io::Result<(
         MESAS.contains(&name)
             || ["usr/bin", "usr/sbin"]
                 .iter()
-                .any(|at| ubuntu.join(at).join(name).exists())
+                // A link may lead to a place in Ubuntu, which cannot be followed from here.
+                .any(|at| ubuntu.join(at).join(name).symlink_metadata().is_ok())
     };
     for command in catalog::known().iter().flat_map(|entry| entry.commands) {
         // What Ubuntu has itself stays, until the user installs a newer one.
@@ -55,7 +56,10 @@ pub fn write(data: &Path, ubuntu: &Path, port: u16, token: &str) -> io::Result<(
         }
     }
     for kept in debian::Kept::read(data) {
-        names.extend(commands(data, &kept.id));
+        let brought = commands(data, &kept.id);
+        let shared = shared_names(data, &brought);
+        names.extend(shared.into_iter().filter(|name| !own(name)));
+        names.extend(brought);
     }
     for entry in fs::read_dir(&bin)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -117,4 +121,21 @@ fn commands(data: &Path, package: &str) -> Vec<String> {
         Some(name).filter(is_name)
     });
     found.map(str::to_owned).collect()
+}
+
+/// Names such as `figlet`, behind which Debian puts one of several programs: `figlet-figlet`.
+fn shared_names(data: &Path, commands: &[String]) -> Vec<String> {
+    let folder = debian::folder(data).join("var/lib/dpkg/alternatives");
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = files.filter_map(|file| {
+        let about = fs::read_to_string(file.path()).ok()?;
+        // The first line is "auto" or "manual", then comes the name, and later the programs.
+        let mut programs = about
+            .lines()
+            .filter_map(|line| line.strip_prefix("/usr/bin/"));
+        let name = programs.next()?.to_owned();
+        let is_ours = programs.any(|program| commands.iter().any(|one| one == program));
+        is_ours.then_some(name)
+    });
+    names.collect()
 }

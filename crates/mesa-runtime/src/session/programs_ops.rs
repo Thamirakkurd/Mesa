@@ -190,6 +190,8 @@ impl Session {
                         })
                         .await?;
                         programs::furnish(&data).map_err(|err| err.to_string())?;
+                        let from = if is_new { BASE_PART } else { 0 };
+                        step(what, from);
                         let mut args = vec!["install".to_owned()];
                         args.extend(programs::packages(&id));
                         let work = Work {
@@ -198,7 +200,6 @@ impl Session {
                             args,
                             binds: Vec::new(),
                         };
-                        let from = if is_new { BASE_PART } else { 0 };
                         programs::run_work(work, |one| match one {
                             News::Percent(percent) => {
                                 let left = u32::from(100 - from) * u32::from(percent) / 100;
