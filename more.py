@@ -1,5 +1,5 @@
 press(273, 822, 10); keep("02_terminal"); press(206, 400, 2); typed("uname -m; id -u; head -1 /etc/os-release; ls --version | head -1", 5); keep("03_typed")
-press(372, 58, 2); keep("04_menu"); press(300, 164, 4); keep("05_tools")
+press(372, 58, 2); keep("04_menu"); press(247, 238, 4); keep("05_tools")
 t0 = time.time()
 for i in range(60):
     t = sh(f"ls {F}/ubuntu/usr/bin/git {F}/ubuntu/usr/bin/node {F}/ubuntu/usr/bin/ffmpeg 2>&1; ps -A -o ARGS | grep -E 'apt-get|dpkg' | head -3; tail -2 {F}/ubuntu/var/log/dpkg.log")
