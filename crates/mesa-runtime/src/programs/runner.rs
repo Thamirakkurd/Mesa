@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::chip::DRAW;
 use super::{debian, doors};
+use crate::shape;
 use crate::shared::Shared;
 use crate::shell::launch::prepare_launch;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
@@ -127,6 +128,12 @@ async fn run(
     let is_package = args.first().is_some_and(|first| first == GET);
     let name = args.get(usize::from(is_package)).cloned();
     let name = name.ok_or("The name of a program is missing")?;
+    if name == shape::COMMAND && !is_package {
+        if !shape::is_there(&data) {
+            get(port, name, false, answer).await?;
+        }
+        return make_shape(&shared, from, &cwd, &args[1..], answer).await;
+    }
     let draws = wants_chip || DRAW.contains(&name.as_str());
     if is_package || !is_whole(&data, &name) {
         get(port, name, is_package, answer).await?;
@@ -344,6 +351,84 @@ async fn get(
             end = &mut end => return end.unwrap_or_else(|_| Err("Mesa is closing".to_owned())),
         }
     }
+}
+
+const SHAPE_HELP: &str = "mesa-shape PICTURE [NAME] makes NAME.glb from a picture of one thing. \
+    It takes about 3 minutes, so allow a long time limit. If the picture is named hero_front.png, \
+    then hero_back.png, hero_right_side.png and hero_left_side.png beside it paint the other sides.";
+
+/// `mesa-shape`: Mesa makes the model itself, and tells how far it is.
+async fn make_shape(
+    shared: &Shared,
+    from: u32,
+    cwd: &str,
+    args: &[String],
+    answer: &mut OwnedWriteHalf,
+) -> Result<i32, String> {
+    let picture = match args {
+        [picture, ..] if !picture.starts_with('-') && args.len() <= 2 => picture,
+        _ => return Err(SHAPE_HELP.to_owned()),
+    };
+    let data = shared.data_dir().to_path_buf();
+    let bind = seen_by(from, &data);
+    let host = |guest: &str| host_path(&data, bind.as_deref(), cwd, guest);
+    let front = host(picture)?;
+    if !front.is_file() {
+        return Err(format!("There is no file {picture}"));
+    }
+    let name = args.get(1).unwrap_or(picture);
+    let name = Path::new(name).with_extension("glb");
+    let name = name.to_string_lossy().into_owned();
+    let to = host(&name)?;
+    let (tell, mut told) = mpsc::unbounded_channel();
+    let last = std::sync::atomic::AtomicU8::new(0);
+    let tell = move |what: &str, percent: u8| {
+        // A line for each tenth is enough.
+        if last.swap(percent / 10, std::sync::atomic::Ordering::Relaxed) != percent / 10 {
+            let _ = tell.send(format!("say {what} {percent} %\n"));
+        }
+    };
+    let transport = std::sync::Arc::clone(&shared.transport);
+    let work = shape::make(&data, transport, shape::Pictures::beside(&front), &to, tell);
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            Some(line) = told.recv() => {
+                let _ = answer.write_all(line.as_bytes()).await;
+            }
+            done = &mut work => {
+                done?;
+                break;
+            }
+        }
+    }
+    let line = format!(
+        "say {name} is ready. Its longest side is 1 metre, it stands on the ground and looks \
+         to +Z. It has no bones. Look at it with: mesa-3d look {name}\n"
+    );
+    let _ = answer.write_all(line.as_bytes()).await;
+    Ok(0)
+}
+
+/// Where a file of the caller is on the phone. Only its project, `/root` and `/tmp` count.
+pub(super) fn host_path(
+    data: &Path,
+    bind: Option<&str>,
+    cwd: &str,
+    guest: &str,
+) -> Result<PathBuf, String> {
+    let whole = Path::new(cwd).join(guest);
+    let ubuntu = ubuntu_rootfs_dir(data);
+    let own = ["root", "tmp"].map(|name| (ubuntu.join(name), PathBuf::from(format!("/{name}"))));
+    let project = bind.and_then(|bind| bind.rsplit_once(':'));
+    let project = project.map(|(host, place)| (PathBuf::from(host), PathBuf::from(place)));
+    for (host, place) in project.into_iter().chain(own) {
+        if let Ok(rest) = whole.strip_prefix(&place) {
+            return crate::files::safe_join(&host, &rest.to_string_lossy());
+        }
+    }
+    Err(format!("{guest} is not in the project"))
 }
 
 /// A program with all that it started. They end when nobody waits for them any more.

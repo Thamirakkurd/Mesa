@@ -13,6 +13,7 @@ respect it.
 | Command | For |
 | --- | --- |
 | `mesa-3d help` | 3D models, bodies that move, game assets (.glb). Read it before you begin |
+| `mesa-shape PICTURE [NAME]` | a painted 3D model (.glb) from a picture of one thing, in about 3 minutes and without the internet. Use it for people, animals, clothes and all that is hard to build from simple shapes. Beside `hero_front.png`, the pictures `hero_back.png`, `hero_right_side.png` and `hero_left_side.png` paint the other sides. The model has many triangles and no bones: finish it with mesa-3d |
 | `blender -b` | everything else of Blender, without its window |
 | `mesa-game help` | games with Godot, also with models from mesa-3d, and Android apps of them. Read it before you begin |
 | `openscad -o part.stl part.scad` | parts for 3D printing |

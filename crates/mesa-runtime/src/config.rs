@@ -49,6 +49,8 @@ pub const HOST_EVENT_PILOT_ACTIVE: u32 = 5;
 /// Host event asking Kotlin to bind (`1`) or unbind (`0`) the isolated
 /// `:speech` worker service using `<filesDir>/speech/request`.
 pub const HOST_EVENT_SPEECH_WORKER: u32 = 6;
+/// The same for the `:shape` helper of the 3D maker, with `<filesDir>/shape/request`.
+pub const HOST_EVENT_SHAPE_WORKER: u32 = 7;
 
 /// Newest messages replayed into a freshly attached renderer.
 pub const APP_MESSAGE_LIMIT: usize = 200;

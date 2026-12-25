@@ -16,6 +16,7 @@ use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{FieldLabel, Group, GroupNote};
 use crate::ui::kit::sheet::Sheet;
 use crate::ui::kit::Tile;
+use crate::ui::shell::nav::{MenuRoute, Nav, View};
 use crate::ui::shell::overlay::Overlay;
 
 /// How long the user has to stop typing before Debian is asked.
@@ -30,6 +31,15 @@ fn ask(op: ProgramsOp) {
 /// Look at how it is, for the page and for the row that leads to it.
 pub fn look() {
     ask(ProgramsOp::Look);
+}
+
+/// Make a 3D model from this picture of the open project. The page shows how far it is.
+pub fn make_shape(app: Signal<AppModel>, nav: Nav, rel: String) {
+    let project_id = app.peek().active_project_id.clone().unwrap_or_default();
+    ask(ProgramsOp::MakeShape { project_id, rel });
+    let mut route = nav.route;
+    route.set(vec![MenuRoute::Home, MenuRoute::Programs]);
+    nav.select(app, View::Menu);
 }
 
 /// "3 installed", for the row in the menu.

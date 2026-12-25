@@ -4,6 +4,8 @@
 //! Only one thing is done at a time. Whatever else is wanted meanwhile waits for its turn.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mesa_core::now_ms;
@@ -14,8 +16,10 @@ use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
+use crate::files;
 use crate::programs::{self, Kept, News, ProgramNeed, Work};
 use crate::resources::storage;
+use crate::shape;
 use crate::ubuntu::{self, other_linux, ubuntu_ready, ubuntu_rootfs_dir};
 
 /// How often it looks for newer versions while somebody opens the page.
@@ -40,6 +44,24 @@ pub(super) struct ProgramsState {
     newest: HashMap<String, String>,
     looked_at: Option<Instant>,
     updated_at: u64,
+    /// This picture becomes a 3D model as soon as the 3D maker is there.
+    picture: Option<Picture>,
+}
+
+/// A picture in a project, which becomes a 3D model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Picture {
+    project_id: String,
+    root: PathBuf,
+    /// Its place in the project.
+    rel: String,
+}
+
+impl Picture {
+    fn model(&self) -> String {
+        let model = Path::new(&self.rel).with_extension("glb");
+        model.to_string_lossy().into_owned()
+    }
 }
 
 struct Job {
@@ -56,12 +78,14 @@ enum Task {
     UpdateUbuntu,
     MoveUbuntu,
     RemoveBefore,
+    MakeShape(Picture),
 }
 
 impl Task {
     fn id(&self) -> &str {
         match self {
             Self::Install(id) | Self::Remove(id) => id,
+            Self::MakeShape(_) => shape::ID,
             Self::UpdateUbuntu | Self::MoveUbuntu | Self::RemoveBefore => ProgramWork::UBUNTU,
         }
     }
@@ -128,8 +152,32 @@ impl Session {
                 }
             }
             ProgramsOp::RemoveBefore => self.want(Task::RemoveBefore).await,
+            ProgramsOp::MakeShape { project_id, rel } => self.make_shape(project_id, rel).await,
         }
         self.show_programs().await;
+    }
+
+    /// Without the 3D maker, the user is asked first whether to install it.
+    async fn make_shape(&mut self, project_id: String, rel: String) {
+        let Some((project_id, _, root)) = self.project_root(&project_id).await else {
+            return self
+                .emit_notice("files", false, "This project is gone")
+                .await;
+        };
+        let picture = Picture {
+            project_id,
+            root,
+            rel,
+        };
+        if shape::is_there(self.shared.data_dir()) {
+            return self.want(Task::MakeShape(picture)).await;
+        }
+        self.programs.picture = Some(picture);
+        if self.programs.shown.ask.is_none() {
+            self.programs.asked += 1;
+            let (number, program) = (self.programs.asked, self.program(shape::ID));
+            self.programs.shown.ask = Some(ProgramAsk { number, program });
+        }
     }
 
     async fn want(&mut self, task: Task) {
@@ -162,6 +210,7 @@ impl Session {
         let data = self.shared.data_dir().to_path_buf();
         let launcher = self.shared.launcher().filter(|_| ubuntu_ready(&data));
         let launcher = launcher.ok_or("Ubuntu has to be set up first")?;
+        let transport = Arc::clone(&self.shared.transport);
         let debian = other_linux(&launcher, &programs::folder(&data));
         self.programs.number += 1;
         let number = self.programs.number;
@@ -176,6 +225,9 @@ impl Session {
         let step =
             move |what: &str, percent: u8| step(Told::Step(number, what.to_owned(), percent));
         let what = match &task {
+            // It looks itself how much room it needs: a part may be there from before.
+            Task::Install(id) if id == shape::ID => "Downloading",
+            Task::MakeShape(_) => "Looking at the picture",
             Task::Install(id) => {
                 let program = self.program(id);
                 let needed = u64::from(program.download_mb + program.size_mb) * 1_000_000;
@@ -196,6 +248,18 @@ impl Session {
         tokio::spawn(async move {
             let work = async {
                 match does {
+                    Task::Install(id) if id == shape::ID => {
+                        shape::install(&data, |percent| news(News::Percent(percent))).await?;
+                        news(News::Grows(shape::MEGABYTES as i32));
+                        Ok(())
+                    }
+                    Task::Remove(id) if id == shape::ID => shape::remove(&data).await,
+                    Task::MakeShape(picture) => {
+                        let front = files::safe_join(&picture.root, &picture.rel)?;
+                        let to = files::safe_join(&picture.root, &picture.model())?;
+                        let pictures = shape::Pictures::beside(&front);
+                        shape::make(&data, transport, pictures, &to, &step).await
+                    }
                     Task::Install(id) => {
                         let is_new = !programs::folder(&data).join("etc/debian_version").exists();
                         programs::ensure_debian(&data, |percent| {
@@ -376,6 +440,17 @@ impl Session {
                     log::warn!("the list of programs could not be written: {err}");
                 }
             }
+            (Task::MakeShape(picture), Ok(())) => {
+                let model = picture.model();
+                if !self.shared.host_status().ui_foreground {
+                    let text = format!("{model} is ready");
+                    self.post_notification("3D maker", &text).await;
+                }
+                self.show_new_file(&picture.project_id, &model).await;
+            }
+            (Task::MakeShape(_), Err(why)) => {
+                self.emit_notice("programs", false, why.clone()).await;
+            }
             (Task::UpdateUbuntu, Ok(())) => self.set_ubuntu_updated(now_ms()),
             (Task::MoveUbuntu, Ok(())) => {
                 self.set_ubuntu_updated(now_ms());
@@ -385,7 +460,13 @@ impl Session {
             _ => {}
         }
         self.shared.write_doors();
-        self.answer_needs(job.task.id(), done);
+        if job.task == Task::Install(shape::ID.to_owned()) {
+            let picture = self.programs.picture.take().filter(|_| done.is_ok());
+            self.programs.next.extend(picture.map(Task::MakeShape));
+        }
+        if !matches!(job.task, Task::MakeShape(_)) {
+            self.answer_needs(job.task.id(), done);
+        }
         self.begin_next().await;
     }
 
@@ -495,7 +576,11 @@ impl Session {
         if install {
             self.want(Task::Install(id)).await;
         } else {
-            self.programs.refused.insert(id.clone(), Instant::now());
+            // The user may tap the button again at once, and an AI may not.
+            let was_a_tap = id == shape::ID && self.programs.picture.take().is_some();
+            if !was_a_tap {
+                self.programs.refused.insert(id.clone(), Instant::now());
+            }
             self.answer_needs(&id, Err(refusal(&name)));
         }
         self.ask_next().await;

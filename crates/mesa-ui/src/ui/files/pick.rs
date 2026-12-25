@@ -10,6 +10,7 @@ use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd};
 use crate::ui::kit::sheet::{Sheet, SheetFrame, SheetSize};
 use crate::ui::kit::{ActionRow, ActionSheet, Chip};
+use crate::ui::programs;
 use crate::ui::shell::layers::close_action;
 use crate::ui::shell::nav::{use_back_layer, ActionTarget, Nav};
 
@@ -21,13 +22,25 @@ fn these(names: &[String]) -> String {
     }
 }
 
+/// Pictures that the 3D maker can read.
+fn shows_a_thing(name: &str) -> bool {
+    let kind = name
+        .rsplit_once('.')
+        .map(|(_, kind)| kind.to_ascii_lowercase());
+    kind.is_some_and(|kind| matches!(kind.as_str(), "png" | "jpg" | "jpeg"))
+}
+
 /// The bar above the tabs while files are selected.
 #[component]
 pub fn PickBar(mut app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
-    let (count, busy) = {
+    let (count, busy, picture) = {
         let model = app.read();
-        (model.files_picked.len(), model.files_busy)
+        let picture = match model.files_picked.as_slice() {
+            [name] if shows_a_thing(name) => Some(model.path_in_folder(name)),
+            _ => None,
+        };
+        (model.files_picked.len(), model.files_busy, picture)
     };
     let ask = move |target: ActionTarget| {
         let mut action = nav.action;
@@ -64,6 +77,17 @@ pub fn PickBar(mut app: Signal<AppModel>) -> Element {
                     label: "Save",
                     title: "Save on the phone",
                     on_tap: move |()| app.write().work_on_picked("Saving", FileWork::Save),
+                }
+                if let Some(rel) = picture {
+                    PickButton {
+                        icon: IconName::Cube,
+                        label: "3D",
+                        title: "Make a 3D model from it",
+                        on_tap: move |()| {
+                            app.write().files_picked.clear();
+                            programs::make_shape(app, nav, rel.clone());
+                        },
+                    }
                 }
                 if count == 1 {
                     PickButton {

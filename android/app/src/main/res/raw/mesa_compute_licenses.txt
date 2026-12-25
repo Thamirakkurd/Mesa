@@ -256,3 +256,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+TripoSG (https://github.com/VAST-AI-Research/TripoSG), DINOv2 as part of it, and BiRefNet
+MIT License. The 3D maker downloads them when the user installs it, made ready for the Snapdragon
+8 Elite by Spotnack (https://huggingface.co/spotnack/spotnackgen-sm8750-qnn). The Qualcomm AI
+Runtime libraries come from Maven Central under Qualcomm's own licence.

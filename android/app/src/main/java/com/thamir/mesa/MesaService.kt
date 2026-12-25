@@ -32,6 +32,8 @@ class MesaService : Service() {
     private lateinit var pilotNotifier: PilotProgressNotifier
     private val speechLock = Any()
     private var speechConn: ServiceConnection? = null
+    private val shapeLock = Any()
+    private var shapeConn: ServiceConnection? = null
 
     /**
      * Set when the task was removed while a run was live: the service
@@ -396,7 +398,46 @@ class MesaService : Service() {
             HOST_EVENT_SESSIONS -> onSessions(value)
             HOST_EVENT_PILOT_ACTIVE -> onPilotActive(value)
             HOST_EVENT_SPEECH_WORKER -> onSpeechWorker(value)
+            HOST_EVENT_SHAPE_WORKER -> onShapeWorker(value == 1)
             else -> Log.i(TAG, "unhandled host event $kind=$value")
+        }
+    }
+
+    /** Start the helper of the 3D maker, or let it go. `shape/request` says what it needs. */
+    private fun onShapeWorker(start: Boolean) {
+        synchronized(shapeLock) {
+            shapeConn?.let { old ->
+                shapeConn = null
+                runCatching { unbindService(old) }
+            }
+            if (!start) return
+            val lines = runCatching { File(filesDir, "shape/request").readLines() }
+                .getOrDefault(emptyList())
+            if (lines.size < 2) {
+                Log.w(TAG, "incomplete request for the 3D maker")
+                return
+            }
+            val intent = Intent(this, ShapeWorkerService::class.java)
+                .putExtra(ShapeWorkerService.EXTRA_SOCKET, lines[0])
+                .putExtra(ShapeWorkerService.EXTRA_DIR, lines[1])
+            val conn = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+
+                override fun onServiceDisconnected(name: ComponentName?) = onShapeGone(this)
+            }
+            val bound = runCatching {
+                bindService(intent, conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+            }
+            if (bound.getOrDefault(false)) shapeConn = conn
+        }
+    }
+
+    /** Android would start it again, and it would have nothing to do. */
+    private fun onShapeGone(conn: ServiceConnection) {
+        synchronized(shapeLock) {
+            if (shapeConn !== conn) return
+            shapeConn = null
+            runCatching { unbindService(conn) }
         }
     }
 
@@ -776,6 +817,7 @@ class MesaService : Service() {
         // 2, 3 and 4 are no longer used.
         const val HOST_EVENT_PILOT_ACTIVE = 5
         const val HOST_EVENT_SPEECH_WORKER = 6
+        const val HOST_EVENT_SHAPE_WORKER = 7
 
         private const val TAG = "MesaSpike"
         private const val CHANNEL_ID = "mesa-runtime"

@@ -2,6 +2,8 @@
 
 use mesa_proto::{Program, ProgramGroup};
 
+use crate::shape;
+
 pub struct Entry {
     pub id: &'static str,
     pub name: &'static str,
@@ -39,6 +41,17 @@ const ENTRIES: &[Entry] = &[
         commands: &["godot", "mesa-game"],
         download_mb: 300,
         size_mb: 884,
+    },
+    Entry {
+        id: shape::ID,
+        name: "3D maker",
+        about: "Turns a picture into a 3D model",
+        group: Making,
+        // It is no program of Linux: Mesa itself does the work, see `crate::shape`.
+        packages: &[shape::COMMAND],
+        commands: &[shape::COMMAND],
+        download_mb: shape::MEGABYTES,
+        size_mb: shape::MEGABYTES,
     },
     Entry {
         id: "openscad",

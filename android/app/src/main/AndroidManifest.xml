@@ -97,6 +97,10 @@
             android:process=":speech"
             android:exported="false" />
         <service
+            android:name=".ShapeWorkerService"
+            android:process=":shape"
+            android:exported="false" />
+        <service
             android:name=".MesaAccessibilityService"
             android:exported="false"
             android:label="Mesa Assistant"

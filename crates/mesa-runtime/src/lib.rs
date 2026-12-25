@@ -38,6 +38,7 @@ pub mod resources;
 pub mod rootfs;
 pub mod sectioned;
 pub mod session;
+pub mod shape;
 pub mod shared;
 pub mod shell;
 pub mod site;

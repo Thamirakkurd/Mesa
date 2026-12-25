@@ -33,6 +33,7 @@ required=(
     "lib/arm64-v8a/libturnip_check.so"
     "lib/arm64-v8a/libmesa_daemon.so"
     "lib/arm64-v8a/libmesa_compute.so"
+    "lib/arm64-v8a/libmesa_shape.so"
     "lib/arm64-v8a/libggml-htp-v79.so"
     "assets/$ASSET"
     "assets/index.html"

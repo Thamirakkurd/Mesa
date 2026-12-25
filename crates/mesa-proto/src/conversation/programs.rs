@@ -138,4 +138,9 @@ pub enum ProgramsOp {
     MoveBack,
     /// Delete the Ubuntu before.
     RemoveBefore,
+    /// Make a 3D model from this picture of a project, beside it.
+    MakeShape {
+        project_id: String,
+        rel: String,
+    },
 }

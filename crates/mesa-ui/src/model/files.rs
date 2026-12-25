@@ -151,6 +151,14 @@ impl AppModel {
         self.work_on_files(self.files_picked.clone(), work);
     }
 
+    /// The place in the project of a file in the open folder.
+    pub fn path_in_folder(&self, name: &str) -> String {
+        match self.files_rel.as_str() {
+            "" => name.to_owned(),
+            folder => format!("{folder}/{name}"),
+        }
+    }
+
     /// Let the daemon do something in the open folder.
     pub fn work_on_files(&self, names: Vec<String>, work: FileWork) {
         bridge::send_body(ClientBody::WorkOnFiles {

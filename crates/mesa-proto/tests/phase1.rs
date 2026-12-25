@@ -1720,6 +1720,10 @@ fn programs_keep_their_shape() {
         ProgramsOp::MoveUbuntu,
         ProgramsOp::MoveBack,
         ProgramsOp::RemoveBefore,
+        ProgramsOp::MakeShape {
+            project_id: "p1".to_owned(),
+            rel: "art/hero_front.png".to_owned(),
+        },
     ] {
         roundtrip_client(ClientBody::Programs(op));
     }

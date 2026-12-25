@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::catalog;
 use crate::rootfs::{extract_rootfs_with, ROOTFS_MARKER};
+use crate::shape;
 use crate::ubuntu::{download_with_resume, ensure_guest_network, forget_download, PAUSES};
 
 /// The files that Docker's official Debian is made of.
@@ -131,10 +132,14 @@ async fn download(data: &Path, tell: &mut impl FnMut(u8)) -> Result<PathBuf, Str
     Ok(archive)
 }
 
-/// Every package that is installed, with its version.
+/// Every package that is installed, with its version, and the 3D maker.
 pub fn installed(data: &Path) -> HashMap<String, String> {
     let status = fs::read_to_string(folder(data).join("var/lib/dpkg/status"));
-    read_status(&status.unwrap_or_default())
+    let mut found = read_status(&status.unwrap_or_default());
+    if shape::is_there(data) {
+        found.insert(shape::COMMAND.to_owned(), shape::VERSION.to_owned());
+    }
+    found
 }
 
 pub(super) fn read_status(status: &str) -> HashMap<String, String> {

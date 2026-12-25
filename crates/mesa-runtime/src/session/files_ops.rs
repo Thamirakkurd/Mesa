@@ -273,6 +273,15 @@ impl Session {
         });
     }
 
+    /// Open a file that Mesa has just made, and list its folder again.
+    pub(super) async fn show_new_file(&mut self, project_id: &str, rel: &str) {
+        let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
+        self.list_project_dir(project_id.to_owned(), folder.to_owned(), false)
+            .await;
+        self.read_project_file(project_id.to_owned(), rel.to_owned())
+            .await;
+    }
+
     /// Read one project file for the code viewer.
     async fn read_project_file(&mut self, project_id: String, rel: String) {
         if rel.starts_with('/') {
