@@ -1,2 +1,10 @@
 LocalSend-1.19.1-android-x64.apk Performing Streamed Install
 Success
+Seal-1.13.1-x86_64-release.apk Performing Streamed Install
+Success
+Traceback (most recent call last):
+  File "/home/runner/work/Mesa/Mesa/rounds.py", line 2, in <module>
+    exec(open("select.py").read().split('sh("input keyevent 219")')[0].replace('words_model="fake-1"', 'words_model="slow-1"').replace('model_id="fake-1"', 'model_id="slow-1"'))
+  File "<string>", line 3, in <module>
+  File "<string>", line 26, in <module>
+IndexError: list index out of range
