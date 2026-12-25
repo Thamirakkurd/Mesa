@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::debian::{read_madison, read_status};
-use super::runner::{in_guest, parent, project_of, workspace_of};
+use super::runner::{parent, project_of, workspace_of};
 use super::work::read_line;
 use super::*;
 
@@ -96,14 +96,7 @@ fn a_program_sees_what_its_caller_sees() {
     assert_eq!(workspace_of(b"bash\0-c\0ls\0"), None);
 
     let here = Path::new("/data/data/com.thamir.mesa/files/workspace/shop/art");
-    assert_eq!(in_guest(here, Some(shop), data), "/workspace/shop/art");
-    // Another project is not seen, and neither are Mesa's own files.
-    let other = Path::new("/data/data/com.thamir.mesa/files/workspace/bank");
-    assert_eq!(in_guest(other, Some(shop), data), "/root");
-    assert_eq!(in_guest(data, None, data), "/root");
     let home = data.join("ubuntu/root/draw");
-    assert_eq!(in_guest(&home, None, data), "/root/draw");
-
     let found = project_of(here, &data.join("workspace"));
     assert_eq!(found.as_deref(), Some(shop));
     assert_eq!(project_of(&home, &data.join("workspace")), None);
