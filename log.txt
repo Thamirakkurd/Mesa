@@ -1,0 +1,5 @@
+kicad: 577 MB
++ grep -E 'Need to get|^E:'
+Need to get 169 MB of archives.
+@@ version exit 0 in 0.2 s
+real	0m43.405s

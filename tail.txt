@@ -1,0 +1,17 @@
++ I kicad
++ apt-get install -y --no-install-recommends kicad
++ grep -E 'Need to get|^E:'
+Need to get 169 MB of archives.
++ apt-get clean
++ T version kicad-cli version
+++ date +%s.%N
++ local t=1798177223.849530523
++ timeout 300 kicad-cli version
+7.0.11
+++ python3 -c 'import time;print(round(time.time()-1798177223.849530523,1))'
++ echo '@@ version exit 0 in 0.2 s'
+@@ version exit 0 in 0.2 s
+
+real	0m43.405s
+user	0m8.935s
+sys	0m18.565s
