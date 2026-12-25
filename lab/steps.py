@@ -9,15 +9,15 @@ def office():
     chat("soffice --headless --convert-to pdf letter.txt && ls -la && head -c 8 letter.pdf; ls /workspace", "Install", "04_popup_office", after=watch)
     shot("06_chat_done"); programs(); pg.wait_for_timeout(1500); say("ROWS", rows()); shot("07_page_with_office")
 def why():
-    say(linux("bash -x /usr/local/share/mesa/apt.sh install sox 2>&1 | tail -40; ls -ld /tmp /var/tmp /var/lib/apt /var/lib/apt/lists/partial; cat /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/99*; cat /etc/resolv.conf; ls -la /", "debian")[-6000:])
+    say(linux("bash -x /usr/local/share/mesa/apt.sh install sox 2>&1 | tail -40; ls -ld /tmp /var/tmp /var/lib/apt /var/lib/apt/lists/partial; cat /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/99*; cat /etc/resolv.conf; ls -la /", "programs")[-6000:])
 def again():
     t0 = time.time(); chat("cp letter.txt two.txt; soffice --headless --convert-to pdf two.txt; ls *.pdf; echo code $?; echo hello | ffmpeg -version | head -1; which ffmpeg soffice"); say("took", int(time.time() - t0))
-def wall(): say(linux("ls -la /workspace /mnt 2>&1 | head", "debian")); chat("mesa-run bash -c 'ls /workspace /workspace/secret; id -u; pwd; cat; exit 7' < letter.txt; echo code $?")
+def wall(): say(linux("ls -la /workspace /mnt 2>&1 | head", "programs")); chat("mesa-run bash -c 'ls /workspace /workspace/secret; id -u; pwd; cat; exit 7' < letter.txt; echo code $?")
 def search():
     programs(); box = front().locator(".menu-filter"); box.fill("spectrum"); pg.wait_for_timeout(16000); say("FOUND", rows()[:12]); shot("08_search"); box.fill("sox"); pg.wait_for_timeout(14000); say("FOUND", rows()[:6])
     row("SoX").locator(".program-do").click(); pg.wait_for_timeout(1500); rest("SoX"); box.fill(""); pg.wait_for_timeout(800); say("ROWS", rows()[:5])
 def sheet():
-    programs(); row("SoX").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("09_sheet"); say(pg.locator(".sheet").last.inner_text().replace("\n", " | ")); pg.locator(".program-buttons .btn", has_text="Remove").click(); pg.wait_for_timeout(1500); rest("SoX"); say("sox door", os.path.exists(D + "/ubuntu/usr/local/bin/sox"), os.path.exists(D + "/debian/usr/bin/sox"))
+    programs(); row("SoX").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("09_sheet"); say(pg.locator(".sheet").last.inner_text().replace("\n", " | ")); pg.locator(".program-buttons .btn", has_text="Remove").click(); pg.wait_for_timeout(1500); rest("SoX"); say("sox door", os.path.exists(D + "/ubuntu/usr/local/bin/sox"), os.path.exists(D + "/programs/usr/bin/sox"))
 def halt():
     programs(); row("Krita").locator(".program-do").click(); pg.wait_for_timeout(1000); row("Inkscape").locator(".program-do").click(); pg.wait_for_timeout(9000); say(rows()[:5]); shot("10_two"); row("Krita").locator(".program-do").click(); pg.wait_for_timeout(2500); say(rows()[:5]); row("Inkscape").locator(".program-do").click(); pg.wait_for_timeout(2500); say(rows()[:5]); say("left", subprocess.run("pgrep -af 'apt|dpkg' | head", shell=True, capture_output=True, text=True).stdout)
 def named():
