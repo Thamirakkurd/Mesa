@@ -1,0 +1,1 @@
+/usr/local/lib/android/sdk/platforms/android-37.2-beta3 /usr/local/lib/android/sdk/build-tools/37.0.0
