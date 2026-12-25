@@ -1,0 +1,18 @@
++ I freecad freecad-python3
++ apt-get install -y --no-install-recommends freecad freecad-python3
++ grep -E 'Need to get|^E:'
+E: Package 'freecad' has no installation candidate
+E: Unable to locate package freecad-python3
++ apt-get clean
++ T step freecadcmd -c 'import Part; b=Part.makeBox(40,30,10).cut(Part.makeCylinder(6,12)); b.exportStep("/root/out.step"); print("@@ step made")'
+++ date +%s.%N
++ local t=1798177179.853946776
++ timeout 300 freecadcmd -c 'import Part; b=Part.makeBox(40,30,10).cut(Part.makeCylinder(6,12)); b.exportStep("/root/out.step"); print("@@ step made")'
+timeout: failed to run command 'freecadcmd': No such file or directory
+++ python3 -c 'import time;print(round(time.time()-1798177179.853946776,1))'
++ echo '@@ step exit 127 in 0.0 s'
+@@ step exit 127 in 0.0 s
+
+real	0m0.271s
+user	0m0.207s
+sys	0m0.056s

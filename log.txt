@@ -1,0 +1,4 @@
+freecad: -132 MB
++ grep -E 'Need to get|^E:'
+@@ step exit 127 in 0.0 s
+real	0m0.271s
