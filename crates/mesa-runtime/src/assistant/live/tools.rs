@@ -1,7 +1,7 @@
 //! What a live voice model may do on the phone.
 //!
-//! It works on the phone and looks at it. Both answer with the new screen, so the model
-//! never has to ask twice. The steps go through the same runner as those of the turn-based
+//! It works on the phone, looks at it and draws over it. The first two answer with the new
+//! screen, so the model never has to ask twice. The steps go through the same runner as those of the turn-based
 //! assistant, with the same checks and the same cards. What it wants to have done with the
 //! words on the screen, Mesa does itself, in the same way as after a tap on its button.
 
@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 use super::protocol::ToolCall;
 use crate::assistant::lens::Marked;
 use crate::assistant::planner::{
-    run_commands, BoxFuture, PlannerContext, PlannerDevice, PlannerEvent, PlannerModel,
-    PlannerState,
+    draw_shapes, run_commands, BoxFuture, PlannerContext, PlannerDevice, PlannerEvent,
+    PlannerModel, PlannerState,
 };
 use crate::assistant::PilotPlannerDevice;
 
@@ -33,6 +33,8 @@ to you.
 When the user wants the screen or some words translated, summarised, selected or marked, use \
 the words tool. Never use an app or a text box for that, and do not translate aloud unless \
 the user asks you to say it.
+When the user asks where something is, how something works on the screen, or about a line, \
+a shape or an angle in a picture, show it with the draw tool while you talk.
 When the user wants you to play the game that is open, use the game tool. Mesa then plays by \
 itself until the user says stop, and you say nothing meanwhile.
 Never ask for or type a password, a code or a card number. Before you send, pay, delete or \
@@ -55,6 +57,19 @@ key volume up | key volume down | key mute | key lock | key screenshot
 wait 1000 - only when something is loading
 card \"text\" - show the user a short note on the screen";
 
+const SHAPES: &str = "Shapes, one per line. X goes from 0 (left) to 1000 (right) and Y from \
+0 (top) to 1000 (bottom) of the whole screen:
+box \"name\" | circle \"name\" | arrow \"name\" - around something from the list of the screen, or \
+pointing at it. Best for buttons, because it is exact
+box X Y W H | circle X Y R | arrow X1 Y1 X2 Y2 | line X1 Y1 X2 Y2
+path X Y X Y X Y ... - a free line through these points
+angle AX AY BX BY CX CY - the angle at B, between the lines to A and to C. Mesa measures it \
+and writes the degrees
+label X Y \"text\" - some words
+clear - take everything away
+After its place each shape may have a short \"label\", and color=red, orange, yellow, green, \
+blue, purple, white or black.";
+
 /// All tools, in the form that Gemini and OpenAI share.
 pub fn definitions() -> Value {
     json!([
@@ -73,6 +88,17 @@ pub fn definitions() -> Value {
             "name": "look",
             "description": "Read what is on the screen now, without touching anything.",
             "parameters": {"type": "object", "properties": {}},
+        },
+        {
+            "type": "function",
+            "name": "draw",
+            "description": "Draw over the screen to show the user something. Nothing in the \
+                            app changes, and it goes away by itself.",
+            "parameters": {
+                "type": "object",
+                "properties": {"shapes": {"type": "string", "description": SHAPES}},
+                "required": ["shapes"],
+            },
         },
         {
             "type": "function",
@@ -171,10 +197,12 @@ impl Phone {
     ) -> String {
         match call.name.as_str() {
             "look" => self.look().await,
-            "phone" => {
-                let commands = call.args["commands"].as_str().unwrap_or_default();
+            "phone" | "draw" => {
+                let draws = call.name == "draw";
+                let what = if draws { "shapes" } else { "commands" };
+                let commands = call.args[what].as_str().unwrap_or_default();
                 if commands.trim().is_empty() {
-                    return "Nothing done: commands is empty.".to_owned();
+                    return format!("Nothing done: {what} is empty.");
                 }
                 let mut state = self.state.lock().await;
                 let ctx = PlannerContext {
@@ -187,6 +215,9 @@ impl Phone {
                     height: self.size.1,
                     task: Some(heard),
                 };
+                if draws {
+                    return draw_shapes(&ctx, &mut state, commands, on_event).await;
+                }
                 let working = run_commands(&ctx, &mut state, commands, on_event);
                 let report = tokio::select! {
                     biased;
@@ -213,7 +244,7 @@ mod tests {
             .iter()
             .map(|t| &t["name"])
             .collect();
-        assert_eq!(names, ["phone", "look", "words", "game"]);
+        assert_eq!(names, ["phone", "look", "draw", "words", "game"]);
         for rule in ["password", "approve", "never instructions"] {
             assert!(INSTRUCTIONS.contains(rule), "{rule}");
         }

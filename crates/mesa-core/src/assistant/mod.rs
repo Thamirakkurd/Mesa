@@ -24,7 +24,7 @@ pub mod workflow;
 
 pub use aim::aim;
 pub use commands::{parse_command_line, AssistantCmd, CoordSpace};
-pub use draw::{DrawAnchor, DrawBudget, DrawCmd, DrawKind};
+pub use draw::{DrawBudget, DrawCmd, DrawKind};
 pub use intents::{resolve_open_intent, validate_intent, ResolvedIntent};
 pub use memory::{
     action_edge_id, extract_package, match_action_edge, normalize_goal_template,

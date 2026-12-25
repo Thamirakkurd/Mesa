@@ -180,6 +180,8 @@ pub fn build_system_prompt(
          - stroke X Y X Y ... | stroke curve X Y X Y X Y ... | stroke oval X Y RX RY \
            (one finger movement along these points, to draw in an app)\n\
          - draw box X Y W H [\"label\"] | draw circle #N [\"label\"] | draw arrow X1 Y1 X2 Y2 | \
+           draw line X1 Y1 X2 Y2 [\"label\"] | draw path X Y X Y ... | \
+           draw angle AX AY BX BY CX CY (at B; Mesa writes the degrees) | \
            draw label #N \"text\" | draw card \"text\" | draw clear \
            (marks over the screen for the user; nothing in the app changes)\n\
          Execution rules:\n\

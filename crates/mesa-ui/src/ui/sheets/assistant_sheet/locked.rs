@@ -98,6 +98,7 @@ fn LockRow(one: PhoneApp) -> Element {
     } else {
         "kit-switch"
     };
+    let (package, locked) = (one.package.clone(), one.locked);
     rsx! {
         button {
             class: "kit-row",
@@ -106,8 +107,8 @@ fn LockRow(one: PhoneApp) -> Element {
             aria_checked: one.locked.to_string(),
             onclick: move |_| {
                 bridge::send_body(ClientBody::LockApp {
-                    package: one.package.clone(),
-                    locked: !one.locked,
+                    package: package.clone(),
+                    locked: !locked,
                 });
             },
             img { class: "app-icon", src: "/app-icon/{one.package}", alt: "", loading: "lazy" }

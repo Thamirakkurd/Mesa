@@ -481,10 +481,17 @@ pub fn parse_command_line(
         "done" => AssistantCmd::Done {
             summary: capped(&args.join(" "), 300),
         },
-        other => match parse_draw_line(other, args, width, height, space)? {
-            Some(cmd) => AssistantCmd::Draw(cmd),
-            None => return Err(format!("unknown command {other:?}")),
-        },
+        "draw" => {
+            let shape = arg(0).ok_or("draw needs a shape")?.to_ascii_lowercase();
+            let cmd = parse_draw_line(&shape, &args[1..], width, height, space)?;
+            AssistantCmd::Draw(cmd.ok_or_else(|| format!("unknown shape {shape:?}"))?)
+        }
+        // Other shapes are words that a sentence may begin with.
+        "card" | "answer" | "clear" => {
+            let cmd = parse_draw_line(&verb, args, width, height, space)?;
+            AssistantCmd::Draw(cmd.ok_or_else(|| format!("unknown shape {verb:?}"))?)
+        }
+        other => return Err(format!("unknown command {other:?}")),
     };
     Ok(Some(cmd))
 }

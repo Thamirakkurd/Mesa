@@ -668,12 +668,50 @@ impl super::Session {
     /// The overlay takes the flat tab-separated lines it paints; the UI takes
     /// the structured items it renders in the sheet.
     pub(super) async fn emit_assistant_draw(&mut self, items: Vec<AssistantDrawItem>) {
+        self.wipe_when_moved(&items);
         let lines: Vec<String> = items.iter().map(AssistantDrawItem::to_wire_line).collect();
         let _ = self
             .shared
             .transport
             .host_request("assistant_draw", &lines.join("\n"));
         self.emit(DaemonBody::AssistantDraw(items)).await;
+    }
+
+    /// What was drawn belongs to the page as it is now. Once the page moves, it is wrong.
+    fn wipe_when_moved(&mut self, items: &[AssistantDrawItem]) {
+        /// The page may still be coming to rest.
+        const REST: std::time::Duration = std::time::Duration::from_millis(400);
+        // The numbers on the controls are drawn anew with each look.
+        let is_on_page = |item: &AssistantDrawItem| {
+            !matches!(&*item.kind, "clear" | "erase" | "card" | "answer")
+                && !item.id.starts_with("som-")
+        };
+        self.assistant.drawn.cancel();
+        let run = self.assistant.active_run.as_ref();
+        let Some(run) = run.filter(|_| items.iter().any(is_on_page)) else {
+            return;
+        };
+        let drawn = run.cancel.child_token();
+        self.assistant.drawn = drawn.clone();
+        let (pilot, transport) = (self.shared.pilot(), self.shared.transport.clone());
+        tokio::spawn(async move {
+            let moved = async {
+                tokio::time::sleep(REST).await;
+                match pilot.hands().map(|hands| hands.changes().moves()) {
+                    Some(mut moves) => moves.changed().await.is_ok(),
+                    None => false,
+                }
+            };
+            tokio::select! {
+                biased;
+                () = drawn.cancelled() => {}
+                is_wrong = moved => {
+                    if is_wrong {
+                        let _ = transport.host_request("assistant_draw", "\tmoved");
+                    }
+                }
+            }
+        });
     }
 
     /// Publish the confirmation card to the dock.

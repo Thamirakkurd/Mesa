@@ -2,25 +2,95 @@
 
 use super::commands::CoordSpace;
 
-/// Where a shape is anchored.
+/// Most points of a free line.
+const MAX_POINTS: usize = 120;
+
+pub type Point = (i32, i32);
+
+/// Where a shape is, in pixels.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DrawAnchor {
-    Point { x: i32, y: i32 },
-    Element { index: u32 },
+pub enum Place {
+    /// Cards have a place of their own.
+    None,
+    /// The corners of a box, the middle and the edge of a circle, or the points of a line.
+    Points(Vec<Point>),
+    /// At the control with this number.
+    Element(u32),
+    /// At the control with this name.
+    Named(String),
 }
 
 /// What a draw command paints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrawKind {
-    Box { w: i32, h: i32 },
-    Circle { r: i32 },
-    Arrow { x2: i32, y2: i32 },
-    Step { n: u32 },
+    Box,
+    Circle,
+    Line,
+    Arrow,
+    /// Between two legs. The corner is the second of its three points.
+    Angle,
+    /// A line through many points.
+    Path,
+    Step {
+        n: u32,
+    },
     Label,
     Card,
     Answer,
-    Erase { id: String },
+    Erase {
+        id: String,
+    },
     Clear,
+}
+
+impl DrawKind {
+    fn named(verb: &str) -> Option<Self> {
+        Some(match verb {
+            "box" | "frame" => Self::Box,
+            "circle" => Self::Circle,
+            "line" => Self::Line,
+            "arrow" => Self::Arrow,
+            "angle" => Self::Angle,
+            "path" => Self::Path,
+            "step" => Self::Step { n: 1 },
+            "label" | "text" => Self::Label,
+            "card" => Self::Card,
+            "answer" => Self::Answer,
+            "erase" => Self::Erase { id: String::new() },
+            "clear" => Self::Clear,
+            _ => return None,
+        })
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Box => "box",
+            Self::Circle => "circle",
+            Self::Line => "line",
+            Self::Arrow => "arrow",
+            Self::Angle => "angle",
+            Self::Path => "path",
+            Self::Step { .. } => "step",
+            Self::Label => "label",
+            Self::Card => "card",
+            Self::Answer => "answer",
+            Self::Erase { .. } => "erase",
+            Self::Clear => "clear",
+        }
+    }
+
+    /// How many numbers say where it is, and how to write them.
+    fn numbers(&self) -> (usize, &'static str) {
+        match self {
+            Self::Box => (4, "X Y W H"),
+            Self::Circle => (3, "X Y R"),
+            Self::Line | Self::Arrow => (4, "X1 Y1 X2 Y2"),
+            Self::Angle => (6, "X Y of one leg, the corner, and the other leg"),
+            Self::Path => (4, "X Y X Y ..."),
+            Self::Step { .. } | Self::Label => (2, "X Y"),
+            Self::Card | Self::Answer | Self::Erase { .. } | Self::Clear => (0, ""),
+        }
+    }
 }
 
 /// One annotation, as emitted by the planner or a live tool call.
@@ -28,7 +98,7 @@ pub enum DrawKind {
 pub struct DrawCmd {
     pub id: Option<String>,
     pub kind: DrawKind,
-    pub anchor: Option<DrawAnchor>,
+    pub place: Place,
     pub text: String,
     pub color: String,
     pub keep: bool,
@@ -42,26 +112,35 @@ impl DrawCmd {
     }
 
     pub fn to_canonical(&self) -> String {
-        let kind = match &self.kind {
-            DrawKind::Box { w, h } => format!("box {w} {h}"),
-            DrawKind::Circle { r } => format!("circle {r}"),
-            DrawKind::Arrow { x2, y2 } => format!("arrow {x2} {y2}"),
-            DrawKind::Step { n } => format!("step {n}"),
-            DrawKind::Label => "label".to_owned(),
-            DrawKind::Card => "card".to_owned(),
-            DrawKind::Answer => "answer".to_owned(),
-            DrawKind::Erase { id } => format!("erase {id}"),
-            DrawKind::Clear => "clear".to_owned(),
+        let id = self.id.iter().map(|id| format!("@{id}"));
+        let number = match &self.kind {
+            DrawKind::Step { n } => Some(n.to_string()),
+            DrawKind::Erase { id } => Some(id.clone()),
+            _ => None,
         };
-        let id = self
-            .id
-            .as_ref()
-            .map(|id| format!("@{id} "))
-            .unwrap_or_default();
-        format!("draw {id}{kind} {}", self.text.trim())
-            .trim_end()
-            .to_owned()
+        let place = match &self.place {
+            Place::None => None,
+            Place::Element(index) => Some(format!("#{index}")),
+            Place::Named(name) => Some(format!("{name:?}")),
+            Place::Points(points) => {
+                let points = points.iter().map(|(x, y)| format!("{x},{y}"));
+                Some(points.collect::<Vec<_>>().join(" "))
+            }
+        };
+        let words = ["draw", self.kind.name()].map(str::to_owned).into_iter();
+        let words = words.chain(id).chain(number).chain(place);
+        let words = words.chain([self.text.trim().to_owned()]);
+        let words: Vec<String> = words.filter(|word| !word.is_empty()).collect();
+        words.join(" ")
     }
+}
+
+/// The angle at the second of three points, in degrees.
+pub fn degrees((ax, ay): Point, (x, y): Point, (bx, by): Point) -> f64 {
+    let one = f64::from(ay - y).atan2(f64::from(ax - x));
+    let other = f64::from(by - y).atan2(f64::from(bx - x));
+    let turn = (one - other).abs().to_degrees();
+    turn.min(360.0 - turn)
 }
 
 /// Named colours accepted in `color=`.
@@ -287,6 +366,9 @@ impl DrawBudget {
 
 /// Parse one draw line. `verb` is the already-lowercased leading token and
 /// `args` its tokenized remainder.
+///
+/// First comes the place, as numbers, as `#N` or as the `"name"` of a control, and then the
+/// words. `@id`, `color=` and `keep` may stand anywhere.
 pub fn parse_draw_line(
     verb: &str,
     args: &[String],
@@ -294,104 +376,119 @@ pub fn parse_draw_line(
     height: i32,
     space: CoordSpace,
 ) -> Result<Option<DrawCmd>, String> {
-    let kind = match verb {
-        "box" => DrawKind::Box {
-            w: args.first().and_then(|v| v.parse().ok()).unwrap_or(120),
-            h: args.get(1).and_then(|v| v.parse().ok()).unwrap_or(80),
-        },
-        "circle" => DrawKind::Circle {
-            r: args.first().and_then(|v| v.parse().ok()).unwrap_or(48),
-        },
-        "arrow" => DrawKind::Arrow {
-            x2: args.first().and_then(|v| v.parse().ok()).unwrap_or(0),
-            y2: args.get(1).and_then(|v| v.parse().ok()).unwrap_or(0),
-        },
-        "step" => DrawKind::Step {
-            n: args.first().and_then(|v| v.parse().ok()).unwrap_or(1),
-        },
-        "label" => DrawKind::Label,
-        "card" => DrawKind::Card,
-        "answer" => DrawKind::Answer,
-        "erase" => DrawKind::Erase {
-            id: args.first().cloned().unwrap_or_default(),
-        },
-        "clear" => DrawKind::Clear,
-        _ => return Ok(None),
+    let Some(mut kind) = DrawKind::named(verb) else {
+        return Ok(None);
     };
-
     let mut id = None;
     let mut color = "red".to_owned();
     let mut keep = false;
-    let mut anchor = None;
-    let mut words: Vec<String> = Vec::new();
-    // Shape geometry is positional and may precede the anchor; keep it so the
-    // anchor scan can consume exactly the two leading numbers.
-    let geometry = match kind {
-        DrawKind::Box { .. } | DrawKind::Circle { .. } | DrawKind::Arrow { .. } => 2,
-        DrawKind::Step { .. } => 1,
-        _ => 0,
-    };
+    let mut words: Vec<&str> = Vec::new();
     for arg in args {
-        if let Some(rest) = arg.strip_prefix('@') {
-            // `@tN` is an element anchor; every other `@` word names the shape.
-            if let Some(index) = rest.strip_prefix('t').and_then(|n| n.parse::<u32>().ok()) {
-                anchor = Some(DrawAnchor::Element { index });
-                continue;
-            }
-            if rest
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                && !rest.is_empty()
-                && rest.len() <= 24
-            {
-                id = Some(rest.to_owned());
-                continue;
-            }
-        }
-        if let Some(value) = arg.strip_prefix("color=") {
-            color = parse_color(value)?;
-            continue;
-        }
-        if arg == "keep" {
-            keep = true;
-            continue;
-        }
-        words.push(arg.clone());
-    }
-    // `box|circle|arrow W H X Y text` and `step N X Y text`: the anchor is the
-    // pair right after the geometry.
-    if anchor.is_none() && geometry > 0 {
-        let pair: Vec<i32> = words
-            .iter()
-            .skip(geometry)
-            .take(2)
-            .map_while(|word| word.parse::<i32>().ok())
-            .collect();
-        if let [x, y] = pair[..] {
-            if (0..width).contains(&x) && (0..height).contains(&y) {
-                anchor = Some(DrawAnchor::Point { x, y });
-                // Geometry and anchor are both positional: drop them from text.
-                words.drain(0..geometry + 2);
-            }
+        let is_id = |id: &str| {
+            let fits = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+            (1..=24).contains(&id.len()) && id.chars().all(fits)
+        };
+        match arg.strip_prefix('@').filter(|id| is_id(id)) {
+            Some(name) => id = Some(name.to_owned()),
+            None if arg.starts_with("color=") => color = parse_color(&arg["color=".len()..])?,
+            None if arg == "keep" => keep = true,
+            None => words.push(arg),
         }
     }
-    // Coordinates are already device pixels; `space` only affects command
-    // parsing, annotations are anchored or free text.
-    let _ = space;
+    match &mut kind {
+        DrawKind::Erase { id: which } => {
+            let name = id
+                .take()
+                .or_else(|| words.first().map(|&word| word.to_owned()));
+            *which = name.ok_or("draw erase needs the @id of a shape")?;
+        }
+        DrawKind::Step { n } if !words.is_empty() => {
+            let number = words.remove(0);
+            *n = number.parse().map_err(|_| "draw step needs its number")?;
+        }
+        _ => {}
+    }
+    let place = place(&kind, &mut words, width, height, space)?;
     let text = strip_markdown_links(&words.join(" "));
-    let text = match kind {
-        DrawKind::Label => text.chars().take(120).collect(),
-        DrawKind::Card => text.chars().take(600).collect(),
-        DrawKind::Answer => text.chars().take(4000).collect(),
-        _ => text,
+    let longest = match kind {
+        DrawKind::Card => 600,
+        DrawKind::Answer => 4000,
+        _ => 120,
     };
     Ok(Some(DrawCmd {
         id,
         kind,
-        anchor,
-        text,
+        place,
+        text: text.chars().take(longest).collect(),
         color,
         keep,
+    }))
+}
+
+/// Take the place out of the words.
+fn place(
+    kind: &DrawKind,
+    words: &mut Vec<&str>,
+    width: i32,
+    height: i32,
+    space: CoordSpace,
+) -> Result<Place, String> {
+    let (needed, form) = kind.numbers();
+    if needed == 0 {
+        return Ok(Place::None);
+    }
+    let at_element = matches!(
+        kind,
+        DrawKind::Box
+            | DrawKind::Circle
+            | DrawKind::Arrow
+            | DrawKind::Step { .. }
+            | DrawKind::Label
+    );
+    let first = words.first().copied().unwrap_or_default();
+    if let Some(index) = first.strip_prefix('#').filter(|_| at_element) {
+        let index = index
+            .parse()
+            .map_err(|_| format!("no control is called {first}"))?;
+        words.remove(0);
+        return Ok(Place::Element(index));
+    }
+    let numbers = words.iter().map_while(|word| {
+        let word = word.trim_matches(|c| ",()".contains(c));
+        word.parse::<f64>().ok().filter(|number| number.is_finite())
+    });
+    let mut numbers: Vec<f64> = numbers.collect();
+    if numbers.is_empty() && at_element && !first.is_empty() {
+        let name = words.remove(0).to_owned();
+        return Ok(Place::Named(name));
+    }
+    let is_path = *kind == DrawKind::Path;
+    if is_path {
+        numbers.truncate(numbers.len() / 2 * 2);
+    }
+    if numbers.len() < needed || numbers.len() > MAX_POINTS * 2 {
+        return Err(format!("draw {} needs {form}", kind.name()));
+    }
+    if !is_path {
+        // "line 1 2 3 4 5 cm": what follows is the label.
+        numbers.truncate(needed);
+    }
+    words.drain(..numbers.len());
+    let scale = |value: f64, extent: i32| match space {
+        CoordSpace::Pixels => value.round() as i32,
+        CoordSpace::Norm1000 => (value * f64::from(extent) / 1000.0).round() as i32,
+    };
+    let point = |x: f64, y: f64| (scale(x, width), scale(y, height));
+    Ok(Place::Points(match (kind, &numbers[..]) {
+        (DrawKind::Box, &[x, y, w, h]) => vec![point(x, y), point(x + w, y + h)],
+        (DrawKind::Circle, &[x, y, r]) => {
+            let (x, y) = point(x, y);
+            vec![(x, y), (x + scale(r, width), y)]
+        }
+        (_, numbers) => numbers
+            .chunks(2)
+            .map(|pair| point(pair[0], pair[1]))
+            .collect(),
     }))
 }
 
@@ -414,12 +511,14 @@ mod tests {
 
     #[test]
     fn parses_kind_options_and_text() {
-        let cmd = draw("label @a1 color=blue keep hello world").expect("cmd");
+        let cmd = draw("label @a1 color=blue keep 10 20 hello world").expect("cmd");
         assert_eq!(cmd.id.as_deref(), Some("a1"));
         assert_eq!(cmd.kind, DrawKind::Label);
         assert_eq!(cmd.color, "blue");
         assert!(cmd.keep);
+        assert_eq!(cmd.place, Place::Points(vec![(10, 20)]));
         assert_eq!(cmd.text, "hello world");
+        assert_eq!(cmd.to_canonical(), "draw label @a1 10,20 hello world");
     }
 
     #[test]
@@ -428,17 +527,64 @@ mod tests {
     }
 
     #[test]
-    fn numeric_anchor_is_extracted() {
-        // box W H X Y text
-        let cmd = draw("box 200 100 300 200 hello").expect("cmd");
-        assert_eq!(cmd.kind, DrawKind::Box { w: 200, h: 100 });
-        assert_eq!(cmd.anchor, Some(DrawAnchor::Point { x: 300, y: 200 }));
-        assert_eq!(cmd.text, "hello");
-        let element = draw("circle @t3 look here").expect("cmd");
-        assert_eq!(element.anchor, Some(DrawAnchor::Element { index: 3 }));
-        // Out-of-screen numbers stay part of the text.
-        let offscreen = draw("label 5000 5000 nope").expect("cmd");
-        assert_eq!(offscreen.anchor, None);
+    fn every_shape_has_its_place() {
+        for (line, place, text) in [
+            (
+                "box 300 200 200 100 here",
+                vec![(300, 200), (500, 300)],
+                "here",
+            ),
+            ("circle 300 200 50", vec![(300, 200), (350, 200)], ""),
+            ("line 1 2 3 4 5 cm", vec![(1, 2), (3, 4)], "5 cm"),
+            ("arrow 1 2 3 4", vec![(1, 2), (3, 4)], ""),
+            (
+                "angle 0 100 0 0 100 0",
+                vec![(0, 100), (0, 0), (100, 0)],
+                "",
+            ),
+            ("path 1 2 3 4 5 6 way", vec![(1, 2), (3, 4), (5, 6)], "way"),
+            ("step 2 30 40", vec![(30, 40)], ""),
+        ] {
+            let cmd = draw(line).expect("cmd");
+            assert_eq!(cmd.place, Place::Points(place), "{line}");
+            assert_eq!(cmd.text, text, "{line}");
+        }
+    }
+
+    #[test]
+    fn shapes_may_stand_at_a_control() {
+        let cmd = draw("circle #3 look here").expect("cmd");
+        assert_eq!(cmd.place, Place::Element(3));
+        assert_eq!(cmd.text, "look here");
+        let words = ["Send now", "press this"].map(str::to_owned);
+        let cmd = parse_draw_line("box", &words, 1080, 2400, CoordSpace::Norm1000);
+        let cmd = cmd.expect("parses").expect("cmd");
+        assert_eq!(cmd.place, Place::Named("Send now".to_owned()));
+        assert_eq!(cmd.text, "press this");
+    }
+
+    #[test]
+    fn numbers_may_be_shares_of_the_screen() {
+        let words = ["0", "500", "1000", "500"].map(str::to_owned);
+        let cmd = parse_draw_line("line", &words, 1080, 2400, CoordSpace::Norm1000);
+        let place = cmd.expect("parses").expect("cmd").place;
+        assert_eq!(place, Place::Points(vec![(0, 1200), (1080, 1200)]));
+    }
+
+    #[test]
+    fn a_shape_without_its_numbers_is_told_so() {
+        let words = ["1", "2"].map(str::to_owned);
+        let refused = parse_draw_line("line", &words, 1080, 2400, CoordSpace::Pixels);
+        assert_eq!(refused, Err("draw line needs X1 Y1 X2 Y2".to_owned()));
+    }
+
+    #[test]
+    fn angles_are_measured() {
+        assert_eq!(degrees((0, 100), (0, 0), (100, 0)).round(), 90.0);
+        assert_eq!(degrees((100, 0), (0, 0), (100, 100)).round(), 45.0);
+        // Over the point where the counting begins.
+        assert_eq!(degrees((-100, 10), (0, 0), (-100, -10)).round(), 11.0);
+        assert_eq!(degrees((100, 0), (0, 0), (-100, 0)).round(), 180.0);
     }
 
     #[test]
@@ -484,7 +630,7 @@ mod tests {
         let label = DrawCmd {
             id: None,
             kind: DrawKind::Label,
-            anchor: None,
+            place: Place::None,
             text: "hi".to_owned(),
             color: "red".to_owned(),
             keep: false,
@@ -521,7 +667,7 @@ mod tests {
         let kept = DrawCmd {
             id: None,
             kind: DrawKind::Label,
-            anchor: None,
+            place: Place::None,
             text: "k".to_owned(),
             color: "red".to_owned(),
             keep: true,

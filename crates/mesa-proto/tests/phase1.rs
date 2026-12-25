@@ -227,6 +227,8 @@ fn sample_snapshot() -> AppSnapshot {
             words_provider: "gemini".to_owned(),
             words_model: String::new(),
             words_language: "fr".to_owned(),
+            locked_apps: vec!["com.example.notes".to_owned()],
+            unlocked_apps: vec!["com.example.bank".to_owned()],
         },
         is_dev_flavor: false,
         mcp_servers: sample_mcp_servers(),
@@ -536,6 +538,11 @@ fn assistant_client_variants_round_trip() {
         model_id: "qwen2.5-3b-instruct-q4_k_m.gguf".to_owned(),
         ..AssistantSettings::default()
     }));
+    roundtrip_client(ClientBody::ListPhoneApps);
+    roundtrip_client(ClientBody::LockApp {
+        package: "com.example.notes".to_owned(),
+        locked: true,
+    });
     roundtrip_client(ClientBody::AcceptAssistantDisclosure {
         providers: vec!["google".to_owned(), "openai".to_owned()],
     });
@@ -560,14 +567,19 @@ fn assistant_daemon_variants_round_trip() {
     roundtrip_daemon(DaemonBody::AssistantDraw(vec![AssistantDrawItem {
         id: "a1".to_owned(),
         kind: "label".to_owned(),
-        x: 10,
-        y: 20,
+        points: vec![(10, 20)],
         text: "here".to_owned(),
         color: "red".to_owned(),
         keep: false,
         ..AssistantDrawItem::default()
     }]));
     roundtrip_daemon(DaemonBody::AssistantDraw(Vec::new()));
+    roundtrip_daemon(DaemonBody::PhoneApps(vec![PhoneApp {
+        package: "com.example.bank".to_owned(),
+        name: "Example Bank".to_owned(),
+        kind: "Bank".to_owned(),
+        locked: true,
+    }]));
 }
 
 #[test]
