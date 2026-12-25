@@ -12,7 +12,7 @@ say(sh(f"mkdir -p {FILES}/workspace {W}; cp -R /data/local/tmp/shop {R}; cp /dat
 say(adb("install", "-r", "-g", "-i", P, f, t=300).strip()[-300:]); say(sh(f"pm list packages -i | grep mesatest"))
 main = sh(f"cmd package resolve-activity --brief {app}").split()[-1]; say(main); w, h = [int(n) for n in re.findall(r"\d+", sh("wm size").split(":")[-1])]; D = 420 / 160
 def start(n):
-    sh(f"am force-stop {app}; logcat -c; logcat -G 16M"); say(sh(f"am start -W -n {main}")[-200:]); time.sleep(24); keep(f"{n}_begin"); say(sh("logcat -d -v brief | grep -iE 'godot|mesa_tune|SCRIPT|JavaClass' | grep -vE "CompositionEngine|Vulkan" | tail -25")[-3000:])
+    sh(f"am force-stop {app}; logcat -c; logcat -G 16M"); say(sh(f"am start -W -n {main}")[-200:]); time.sleep(24); keep(f"{n}_begin"); say(sh("logcat -d -v brief | grep -iE 'godot|mesa_tune|SCRIPT|JavaClass' | grep -vE 'CompositionEngine|Vulkan' | tail -25")[-3000:])
 def tap(x, y): sh(f"input tap {int(x)} {int(y)}")
 def hero(): return sh(f"grep export_range {R}/hero.gd; ls -la {R}/hero.gd")
 def bar(): return int(re.findall(r"\d+", sh("dumpsys window | grep -m1 -E 'mStable|InsetsSource.*statusBars.*frame'"))[-1] or 0) if False else 0
