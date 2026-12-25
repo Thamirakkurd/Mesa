@@ -228,17 +228,26 @@ impl Shared {
             self.pilot.set_guest_launcher(launcher.clone());
             *guard = Some(launcher);
         }
-        *self.fast_debian.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .fast_debian
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Whether running programs in Debian passed vroot's self-test (`None` = untried).
     pub fn fast_debian(&self) -> Option<bool> {
-        *self.fast_debian.lock().unwrap_or_else(PoisonError::into_inner)
+        *self
+            .fast_debian
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Remember whether running programs in Debian can use vroot (`None` to try again).
     pub fn set_fast_debian(&self, ok: Option<bool>) {
-        *self.fast_debian.lock().unwrap_or_else(PoisonError::into_inner) = ok;
+        *self
+            .fast_debian
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ok;
     }
 
     /// Point the configured PRoot launcher at a fully staged Ubuntu rootfs.
