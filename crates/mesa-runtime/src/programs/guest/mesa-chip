@@ -9,16 +9,15 @@ OFF=/root/.config/mesa-chip-off
 # What the driver needs, and what programs find it with.
 PARTS="libvulkan1 libx11-xcb1 libxcb-keysyms1 libxcb-randr0 libxcb-shm0 libxcb-xfixes0 libexpat1 libzstd1"
 
-get_parts() {
+# In a shell of its own, because tools.sh has other things under the same names.
+get_parts() (
     . "$HERE/tools.sh"
-    local parts
     parts=$(missing $PARTS)
-    [ -n "$parts" ] || return 0
-    # apt never waits for an answer, and another one may be at work.
+    [ -n "$parts" ] || exit 0
+    # Nothing here can answer a question of apt.
     export DEBIAN_FRONTEND=noninteractive
-    { apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-        -o DPkg::Lock::Timeout=120 $parts; } > /dev/null 2>&1 < /dev/null
-}
+    { apt update -qq && apt install -y -qq --no-install-recommends $parts; } > /dev/null 2>&1 < /dev/null
+)
 
 # Tells "ready NAME", "no REASON" or "off". It tries the chip only when something is new, or when
 # it is told to, because a driver that hangs takes its time.
