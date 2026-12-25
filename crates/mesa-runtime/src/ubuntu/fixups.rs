@@ -1,4 +1,4 @@
-//! Ubuntu Base 24.04 fixups and guest-side toolchain installation.
+//! Ubuntu Base fixups and guest-side toolchain installation.
 
 use std::collections::HashSet;
 use std::ffi::CString;
@@ -10,14 +10,18 @@ use std::process::Command;
 /// Official cdimage mirror; TLS only, no cleartext fallback.
 pub(super) const UBUNTU_BASE_URL: &str = concat!(
     "https://cdimage.ubuntu.com/ubuntu-base/releases/",
-    "24.04/release"
+    "26.04/release"
 );
-pub(super) const UBUNTU_VERSION: &str = "24.04";
+pub(super) const UBUNTU_VERSION: &str = "26.04";
 
 /// Idempotent, non-interactive guest toolchain bootstrap.
 pub const TOOLCHAIN_SCRIPT: &str = "set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o DPkg::Lock::Timeout=60 update
+if apt-cache show coreutils-from-gnu > /dev/null 2>&1; then
+  apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends --allow-remove-essential \
+    coreutils-from-gnu coreutils-from-uutils-
+fi
 apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends git ca-certificates
 echo MESA_GIT_OK
 apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \

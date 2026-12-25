@@ -300,6 +300,8 @@ fn toast_scope(scope: &str) -> bool {
             | "git"
             | "test_app"
             | "own_tasks"
+            | "programs"
+            | "devtools"
     )
 }
 

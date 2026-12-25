@@ -1,7 +1,6 @@
 pub mod assistant_sheet;
 pub mod backup_sheet;
 pub mod ci_sheet;
-pub mod devtools_sheet;
 pub mod diff_sheet;
 pub mod git_sheet;
 pub mod mcp_sheet;

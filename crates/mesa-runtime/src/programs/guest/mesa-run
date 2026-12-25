@@ -1,0 +1,21 @@
+#!/bin/bash
+# Mesa: a door. Runs a program that lives in the Linux beside Ubuntu, with the input and output
+# of this command. The arguments go through files, so that nothing in them needs care.
+d=$(mktemp -d /tmp/mesa-run.XXXXXXXX) || exit 1
+trap 'rm -rf "$d"' EXIT
+printf '%s\0' "$@" > "$d/args" && mkfifo "$d/in" "$d/out" "$d/err" || exit 1
+exec 3<> /dev/tcp/127.0.0.1/@PORT@ || { echo "Mesa does not answer" >&2; exit 1; }
+printf '{"mesa_bridge_auth":"@TOKEN@","mesa_run":"%s","from":%s}\n' "${d##*/}" $$ >&3
+cat "$d/out" & out=$!
+cat "$d/err" >&2 & err=$!
+cat <&0 > "$d/in" & in=$!
+code=1
+while read -r what rest <&3; do
+    case "$what" in
+    say) echo "Mesa: $rest" >&2 ;;
+    ran) code=$rest; wait $out $err; break ;;
+    no) echo "Mesa: $rest" >&2; break ;;
+    esac
+done
+kill $out $err $in 2> /dev/null
+exit "$code"

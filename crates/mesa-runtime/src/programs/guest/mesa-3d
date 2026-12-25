@@ -1,10 +1,10 @@
 #!/bin/bash
-# 3D models with Blender, without its window: makes them, looks at them, and counts what they
+# Mesa: a door. 3D models with Blender, without its window: makes them, looks at them, and counts what they
 # cost a phone. The work itself is in mesa3d.py.
 HERE=/usr/local/share/mesa
 HOME_3D=/opt/mesa-3d
-PEOPLE=@PEOPLE@
-SUM=@SUM@
+PEOPLE=https://raw.githubusercontent.com/Thamirakkurd/Mesa/0d2a5e3f5e9b61975dc7f4b60a72a549c64f7f62/people.tar.xz
+SUM=dedd241120f4663f040f0f1e10c2c8fbc342ded21ab6d4d59c357c5308b96c0e
 
 stop() { echo "$*" >&2; exit 1; }
 
@@ -17,8 +17,7 @@ mesa-3d look FILE [NAME]        the same picture and numbers for a .glb, .gltf, 
 mesa-3d moves                   the ready movements for people
 mesa-3d help
 
-The first time it installs Blender (260 MB) and, for people, the free bodies (@SIZE@). Allow a
-long time limit then. If it is cut off, run the same line again.
+For people it gets the free bodies the first time (14 MB).
 
 The picture shows the model from the front, the back, the right and from above. ALWAYS look at
 it, and correct the script until the model is right. Work in small steps: first the rough shape,
@@ -66,9 +65,9 @@ X
 # The free bodies, hair and movements.
 people() {
     [ -e "$HOME_3D/ready" ] && [ "$(cat "$HOME_3D/ready")" = "$SUM" ] && return
-    echo "Getting the free bodies and movements (@SIZE@)"
+    echo "Getting the free bodies and movements (14 MB)"
     rm -rf "$HOME_3D" && mkdir -p "$HOME_3D"
-    curl -fL --retry 4 --retry-delay 2 -sS -o "$HOME_3D/pack" "$PEOPLE" &&
+    python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(*sys.argv[1:])' "$PEOPLE" "$HOME_3D/pack" &&
         echo "$SUM  $HOME_3D/pack" | sha256sum -c --status &&
         python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="data")' \
             "$HOME_3D/pack" "$HOME_3D" || stop "The free bodies could not be downloaded. Try again later."
@@ -77,10 +76,9 @@ people() {
 }
 
 blend() {
-    command -v blender > /dev/null || mesa-get 3d || exit 1
     # What Blender says about itself helps nobody, all else may.
-    blender -b --factory-startup --python-exit-code 1 -P "$HERE/mesa3d.py" -- "$@" 2>&1 | grep -avE \
-        '^(Fra:|Saved:|Time:|Blender [0-9q]|Read (prefs|blend)|Data are loaded|glTF import finished|could not get a list of mounted|[0-9:]+ \| |  *regex_dot|  *new_name)|SyntaxWarning|^$'
+    PYTHONWARNINGS=ignore blender -b --factory-startup --python-exit-code 1 -P "$HERE/mesa3d.py" -- "$@" 2>&1 | grep -avE \
+        '^(Blender [0-9q]|INFO |ERROR MeshOptimizer|[0-9:.]+  render |could not get a list of mounted)|^$'
     return "${PIPESTATUS[0]}"
 }
 

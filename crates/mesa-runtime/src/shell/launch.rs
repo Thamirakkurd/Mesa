@@ -154,6 +154,16 @@ pub struct ExecPlan {
 }
 
 impl ExecPlan {
+    /// Show one more folder in the guest: `/on/the/phone:/in/the/guest`.
+    pub fn bind(&mut self, folders: &str) -> io::Result<()> {
+        // What comes after the root folder belongs to the shell.
+        let at = self.argv.iter().position(|arg| arg.as_bytes() == b"-r");
+        let at = at.ok_or_else(|| io::Error::other("there is no guest to show it in"))?;
+        let new = [c_arg("-b")?, c_arg(folders)?];
+        self.argv.splice(at..at, new);
+        Ok(())
+    }
+
     /// Spawn-ready std command: the plan program, `argv[1..]`, `extra_args`,
     /// then a cleared environment rebuilt from the plan `envp` entries.
     pub fn into_std_command(&self, extra_args: &[&str]) -> std::process::Command {

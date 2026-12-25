@@ -146,7 +146,7 @@ impl Session {
         let data_dir = self.shared.data_dir().to_path_buf();
         if !ubuntu_ready(&data_dir) {
             self.harness_info_mut(id).state = HarnessState::Error;
-            self.harness_info_mut(id).message = "Install Ubuntu 24.04 first".to_owned();
+            self.harness_info_mut(id).message = "Install Ubuntu first".to_owned();
             return;
         }
         if let Err(problem) = check_room(&data_dir, install_bytes(id)) {
@@ -193,7 +193,7 @@ impl Session {
         let data_dir = self.shared.data_dir().to_path_buf();
         if !ubuntu_ready(&data_dir) {
             self.harness_info_mut(id).state = HarnessState::Error;
-            self.harness_info_mut(id).message = "Install Ubuntu 24.04 first".to_owned();
+            self.harness_info_mut(id).message = "Install Ubuntu first".to_owned();
             return;
         }
         let Some(launcher) = self.shared.launcher() else {

@@ -13,12 +13,12 @@ use mesa_proto::{
     GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LivePage, LocalLlmStatus,
     McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage, NoDraft, Notice,
     OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit,
-    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus, RestoreReport,
-    RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary,
-    ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
-    TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart, TableSynthesis,
-    TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary, TurnDiff,
-    UpdateStatus, UsageBucket, UsageSummary,
+    Programs, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus,
+    RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings,
+    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
+    StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart,
+    TableSynthesis, TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary,
+    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -465,6 +465,10 @@ pub struct AppModel {
     pub test_app: TestApp,
     /// The triggers and tasks that models have made.
     pub own_tasks: OwnTasks,
+    /// The Linux programs, and the Ubuntu below them.
+    pub programs: Programs,
+    /// The one whose sheet is open.
+    pub program_open: String,
     /// The answer that Draft UI shows no more, because the user goes on with the drawing.
     pub draft_read: Option<String>,
     /// Pending jump-to-message target `(session_id, message_id)`; the chat

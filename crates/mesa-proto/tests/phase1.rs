@@ -1680,3 +1680,52 @@ fn draft_ui_frames_round_trip() {
         note: "Android said no".to_owned(),
     }));
 }
+
+#[test]
+fn programs_keep_their_shape() {
+    for op in [
+        ProgramsOp::Look,
+        ProgramsOp::Find("maps".to_owned()),
+        ProgramsOp::Install("blender".to_owned()),
+        ProgramsOp::Remove("blender".to_owned()),
+        ProgramsOp::Stop("ubuntu".to_owned()),
+        ProgramsOp::Answer {
+            number: 3,
+            install: true,
+        },
+        ProgramsOp::UpdateUbuntu,
+        ProgramsOp::MoveUbuntu,
+        ProgramsOp::MoveBack,
+        ProgramsOp::RemoveBefore,
+    ] {
+        roundtrip_client(ClientBody::Programs(op));
+    }
+    let program = Program {
+        id: "blender".to_owned(),
+        name: "Blender".to_owned(),
+        about: "3D models".to_owned(),
+        group: ProgramGroup::Making,
+        version: "5.3".to_owned(),
+        newest: "5.3.1".to_owned(),
+        download_mb: 275,
+        size_mb: 1074,
+    };
+    assert!(program.has_update());
+    roundtrip_daemon(DaemonBody::Programs(Programs {
+        list: vec![program.clone()],
+        work: Some(ProgramWork {
+            id: ProgramWork::UBUNTU.to_owned(),
+            what: "Updating".to_owned(),
+            percent: 40,
+        }),
+        waiting: vec!["gimp".to_owned()],
+        ask: Some(ProgramAsk { number: 3, program }),
+        free_bytes: 94_000_000_000,
+        ubuntu: UbuntuState {
+            version: "24.04.3".to_owned(),
+            next: "26.04".to_owned(),
+            ..UbuntuState::default()
+        },
+        ..Programs::default()
+    }));
+}

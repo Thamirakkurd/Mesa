@@ -1,4 +1,4 @@
-//! Ubuntu Base 24.04 ARM64 bootstrap in the app-private data directory.
+//! Ubuntu Base ARM64 bootstrap in the app-private data directory.
 //!
 //! Nothing here logs URLs with credentials or token material. Progress frames
 //! carry byte counts, stage names and a version only.
@@ -7,6 +7,7 @@ mod download;
 mod fixups;
 mod guest_net;
 pub mod links;
+mod next;
 mod state;
 
 use std::path::{Path, PathBuf};
@@ -19,17 +20,53 @@ use crate::rootfs::{extract_rootfs_with, rootfs_installed, ROOTFS_MARKER};
 use download::download_ubuntu;
 use fixups::UBUNTU_BASE_URL;
 
-pub use download::verify_sha256;
+pub use download::{download_with_resume, verify_sha256};
 pub use fixups::{
     cstrings_to_args, ensure_guest_groups, missing_group_lines, run_guest_script,
     validate_ubuntu_rootfs, TOOLCHAIN_SCRIPT,
 };
 pub use guest_net::{ensure_guest_network, GuestJobs, APT_LOCK_OPT};
+pub use next::{
+    before as ubuntu_before, move_back, move_on, other_linux, remove_before, state as ubuntu_state,
+};
 pub use state::percent;
 
-/// Directory holding the staged Ubuntu rootfs (sibling of the Alpine tree).
+/// The folder of the Ubuntu that is in use.
 pub fn ubuntu_rootfs_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("ubuntu")
+    next::active(data_dir)
+}
+
+/// Put a fresh Ubuntu of the newest release into the empty folder `home`.
+async fn prepare(data_dir: &Path, home: &Path, mut tell: impl FnMut(u8)) -> Result<(), String> {
+    let client = Client::builder().timeout(Duration::from_secs(1200)).build();
+    let client = client.map_err(|err| err.to_string())?;
+    let archive = ubuntu_archive(data_dir);
+    let version = fixups::UBUNTU_VERSION;
+    let mut told = 0;
+    let file = download_ubuntu(
+        &client,
+        UBUNTU_BASE_URL,
+        &archive,
+        version,
+        |done, total| {
+            let now = percent(done, total);
+            if now != told {
+                told = now;
+                tell(now);
+            }
+        },
+    )
+    .await?;
+    let (home, version) = (home.to_owned(), version_from_file(&file));
+    let unpacked = tokio::task::spawn_blocking(move || {
+        extract_rootfs_with(&archive, &home, &version, validate_ubuntu_rootfs)?;
+        ensure_guest_network(&home);
+        ensure_guest_groups(&home)
+    });
+    let unpacked = unpacked.await.map_err(std::io::Error::other);
+    unpacked
+        .and_then(|done| done)
+        .map_err(|err| format!("Ubuntu could not be unpacked: {err}"))
 }
 
 /// True only when a complete, versioned Ubuntu tree is ready for activation.
@@ -165,9 +202,9 @@ where
         1,
         1,
         if extracted {
-            "Ubuntu 24.04 ready"
+            "Ubuntu is ready"
         } else {
-            "Ubuntu 24.04 was already installed"
+            "Ubuntu was already installed"
         },
     );
     report(done.clone());
@@ -206,6 +243,6 @@ mod tests {
             version_from_file("ubuntu-base-24.04-base-arm64.tar.gz"),
             "24.04"
         );
-        assert_eq!(version_from_file("unknown.tar.gz"), "24.04");
+        assert_eq!(version_from_file("unknown.tar.gz"), "26.04");
     }
 }

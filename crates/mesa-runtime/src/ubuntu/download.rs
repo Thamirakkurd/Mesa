@@ -129,7 +129,7 @@ async fn remote_size(client: &Client, url: &str) -> u64 {
 }
 
 /// Download and verify a single URL, resuming a prior `.part` when possible.
-pub(super) async fn download_with_resume<F>(
+pub async fn download_with_resume<F>(
     client: &Client,
     url: &str,
     archive: &Path,

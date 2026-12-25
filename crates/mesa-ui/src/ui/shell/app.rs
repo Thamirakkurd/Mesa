@@ -25,10 +25,10 @@ use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::files::pick::PickBar;
 use crate::ui::kit::NoticeToast;
 use crate::ui::menu::menu_home::MenuTab;
+use crate::ui::programs::{close_pop_up, ProgramPopUp, ProgramSheet};
 use crate::ui::sheets::assistant_sheet::AssistantSheet;
 use crate::ui::sheets::backup_sheet::BackupSheet;
 use crate::ui::sheets::ci_sheet::CiSheet;
-use crate::ui::sheets::devtools_sheet::DevToolsSheet;
 use crate::ui::sheets::diff_sheet::DiffSheet;
 use crate::ui::sheets::git_sheet::GitSheet;
 use crate::ui::sheets::mcp_sheet::McpServersSheet;
@@ -203,6 +203,7 @@ pub fn App() -> Element {
             Layers { app, overlay }
             {sheet_for(overlay(), app, stream, overlay, nav.view)}
             SelectTextHost { app }
+            ProgramPopUp { app }
             PermissionModal { app }
         }
     }
@@ -259,7 +260,7 @@ fn sheet_for(
         Overlay::GetCode => rsx! { GetCodeSheet { app, overlay } },
         Overlay::McpServers => rsx! { McpServersSheet { app, overlay } },
         Overlay::Skills => rsx! { SkillsHubSheet { app, overlay } },
-        Overlay::DevTools => rsx! { DevToolsSheet { app, overlay } },
+        Overlay::Program => rsx! { ProgramSheet { app, overlay } },
         Overlay::Backup => rsx! { BackupSheet { app, overlay } },
         Overlay::Diff => rsx! { DiffSheet { app, overlay } },
         Overlay::Ci => rsx! { CiSheet { app, overlay } },
@@ -292,6 +293,9 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
                     model.permission_minimized = true;
                     return true;
                 }
+            }
+            if close_pop_up(back_app) {
+                return true;
             }
             if back_action.peek().is_some() {
                 back_action.set(None);
@@ -708,6 +712,7 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
         DaemonBody::Draft(view) => on_draft(&mut stores.app.write(), view),
         DaemonBody::DraftCode(code) => stores.app.write().draft_code = code,
         DaemonBody::OwnTasks(own_tasks) => stores.app.write().own_tasks = own_tasks,
+        DaemonBody::Programs(programs) => stores.app.write().programs = programs,
         DaemonBody::Live(live) => on_live(&mut stores.app.write(), live),
         DaemonBody::LivePage(page) => stores.app.write().live_pages.push(page),
         DaemonBody::TestApp(test_app) => stores.app.write().test_app = test_app,

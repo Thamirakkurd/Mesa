@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use mesa_core::SkillRow;
 
-use super::catalog::{builtin_pilot_workflow, BUILTIN_PILOT_SLUG};
+use super::catalog::{builtin_skills, is_builtin};
 use super::frontmatter::valid_slug;
 
 /// Marker file written into every harness folder Mesa owns.
@@ -39,28 +39,27 @@ pub fn sync_all(skills_root: &Path, dirs: &[PathBuf], enabled: &[SkillRow]) -> R
     Ok(())
 }
 
-/// Mirror the built-in pilot workflow `SKILL.md` into one harness tree.
+/// Mirror the skills that come with Mesa into one harness tree.
 ///
-/// Skipped when the user installed their own skill under the same slug, when
+/// One is skipped when the user installed their own skill under the same slug, when
 /// the target is a symlink, or when an unmanaged user folder already owns
 /// the slug (the same protections as imported-skill sync).
 fn sync_builtin(dest: &Path, enabled: &[SkillRow]) -> Result<(), String> {
-    if enabled.iter().any(|row| row.slug == BUILTIN_PILOT_SLUG) {
-        return Ok(());
+    for skill in builtin_skills() {
+        let target = dest.join(&skill.slug);
+        let is_theirs = enabled.iter().any(|row| row.slug == skill.slug)
+            || is_symlink(&target)
+            || (target.exists() && !is_managed(&target));
+        if is_theirs {
+            continue;
+        }
+        fs::create_dir_all(&target).map_err(|e| io_err("create builtin skill dir", &target, e))?;
+        let skill_md = target.join("SKILL.md");
+        fs::write(&skill_md, skill.markdown.as_bytes())
+            .map_err(|e| io_err("write builtin SKILL.md", &skill_md, e))?;
+        write_marker(&target)?;
     }
-    let target = dest.join(BUILTIN_PILOT_SLUG);
-    if is_symlink(&target) {
-        return Ok(());
-    }
-    if target.exists() && !is_managed(&target) {
-        return Ok(());
-    }
-    fs::create_dir_all(&target).map_err(|e| io_err("create builtin skill dir", &target, e))?;
-    let skill_md = target.join("SKILL.md");
-    let markdown = builtin_pilot_workflow().markdown;
-    fs::write(&skill_md, markdown.as_bytes())
-        .map_err(|e| io_err("write builtin SKILL.md", &skill_md, e))?;
-    write_marker(&target)
+    Ok(())
 }
 
 fn sync_enabled(skills_root: &Path, dest: &Path, enabled: &[SkillRow]) -> Result<(), String> {
@@ -128,11 +127,8 @@ fn remove_stale(dest: &Path, enabled: &[SkillRow]) -> Result<(), String> {
         }
         let path = entry.path();
         let slug = entry.file_name().to_string_lossy().into_owned();
-        // The built-in pilot workflow is always active: never pruned.
-        if slug == BUILTIN_PILOT_SLUG
-            || enabled.iter().any(|row| row.slug == slug)
-            || !is_managed(&path)
-        {
+        // What comes with Mesa is always active: never pruned.
+        if is_builtin(&slug) || enabled.iter().any(|row| row.slug == slug) || !is_managed(&path) {
             continue;
         }
         fs::remove_dir_all(&path).map_err(|e| io_err("remove stale skill", &path, e))?;
@@ -173,7 +169,7 @@ mod tests {
     use mesa_core::SkillRow;
 
     use super::{harness_skill_dirs, sync_all, MANAGED_MARKER};
-    use crate::skills::catalog::BUILTIN_PILOT_SLUG;
+    use crate::skills::catalog::{BUILTIN_PILOT_SLUG, BUILTIN_PROGRAMS_SLUG};
 
     fn temp_root(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -271,6 +267,9 @@ mod tests {
             let markdown = fs::read_to_string(builtin.join("SKILL.md")).expect("builtin SKILL.md");
             assert!(markdown.contains("ci_trigger_or_watch"), "{markdown}");
             assert!(builtin.join(MANAGED_MARKER).is_file());
+            let programs = dest.join(BUILTIN_PROGRAMS_SLUG).join("SKILL.md");
+            let programs = fs::read_to_string(programs).expect("programs SKILL.md");
+            assert!(programs.contains("mesa-3d"), "{programs}");
         }
         // A second sync with an empty enabled set must not prune the builtin.
         sync_all(&skills_root, &dirs, &[]).expect("resync");

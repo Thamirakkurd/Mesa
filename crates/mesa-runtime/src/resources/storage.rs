@@ -141,6 +141,11 @@ pub fn clean(data: &Path, all: bool) -> u64 {
     freed
 }
 
+/// What a folder takes on the phone.
+pub fn size(folder: &Path) -> u64 {
+    Counter::default().count(folder)
+}
+
 /// Adds up files. What was counted once does not count again.
 #[derive(Default)]
 struct Counter {
@@ -194,8 +199,18 @@ pub fn report(data: &Path, around: &[PathBuf]) -> StorageReport {
         ),
         (
             "Ubuntu",
-            "With all tools and programs",
+            "With all tools for the AIs",
             count(std::slice::from_ref(&ubuntu)),
+        ),
+        (
+            "The Ubuntu before",
+            "For the way back",
+            count(&Vec::from_iter(crate::ubuntu::ubuntu_before(data))),
+        ),
+        (
+            "Programs",
+            "Under Tools you can remove each of them",
+            count(&[crate::programs::folder(data)]),
         ),
         ("Mesa itself", "", count(&[data.to_owned()]) + count(around)),
     ];

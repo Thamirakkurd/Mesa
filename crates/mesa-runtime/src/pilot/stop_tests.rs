@@ -480,7 +480,7 @@ async fn low_level_recovery_cancels_a_stuck_call_without_stopping_its_request() 
 #[tokio::test]
 async fn bridge_stop_blocks_old_connections_and_reconnects_until_rearmed() {
     let rig = rig();
-    let port = start_pilot_bridge(Arc::clone(&rig.service), DeskPort::new().0)
+    let port = start_pilot_bridge(Arc::clone(&rig.service), DeskPort::new().0, None)
         .await
         .expect("bridge port");
     let mut old = BridgeClient::connect(&rig.service, port).await;
@@ -526,7 +526,7 @@ async fn bridge_stop_blocks_old_connections_and_reconnects_until_rearmed() {
 async fn bridge_stop_without_bridge_use_blocks_nothing() {
     let rig = rig();
     assert!(!rig.service.user_stop());
-    let port = start_pilot_bridge(Arc::clone(&rig.service), DeskPort::new().0)
+    let port = start_pilot_bridge(Arc::clone(&rig.service), DeskPort::new().0, None)
         .await
         .expect("bridge port");
     let mut client = BridgeClient::connect(&rig.service, port).await;
@@ -916,7 +916,7 @@ async fn paused_progress_update_after_stop_is_suppressed_and_new_run_reports() {
 /// run, and A retired. Returns the rig, the bridge port and A's old socket.
 async fn retired_stopped_bridge() -> (Rig, u16, BridgeClient) {
     let rig = rig();
-    let port = start_pilot_bridge(Arc::clone(&rig.service), DeskPort::new().0)
+    let port = start_pilot_bridge(Arc::clone(&rig.service), DeskPort::new().0, None)
         .await
         .expect("bridge port");
     let token_a = CancellationToken::new();
@@ -1027,7 +1027,7 @@ async fn stale_cancelled_superseded_and_unrequested_start_signals_never_reopen_t
 #[tokio::test]
 async fn a_start_signal_while_a_stopped_run_is_unretired_does_not_reopen() {
     let rig = rig();
-    let port = start_pilot_bridge(Arc::clone(&rig.service), DeskPort::new().0)
+    let port = start_pilot_bridge(Arc::clone(&rig.service), DeskPort::new().0, None)
         .await
         .expect("bridge port");
     rig.service

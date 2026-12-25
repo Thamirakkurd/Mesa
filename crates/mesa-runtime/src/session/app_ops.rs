@@ -91,6 +91,7 @@ impl Session {
             self.emit_queue(session_id).await;
         }
         self.emit_attachments().await;
+        self.emit_programs().await;
         if self.voice.whisper_installing {
             self.emit_setting_patch("voice_whisper_installing", "true".to_owned())
                 .await;
@@ -441,6 +442,7 @@ impl Session {
             ClientBody::TestApp(op) => self.on_test_app(op).await,
             ClientBody::Live(op) => self.on_live_command(op).await,
             ClientBody::OwnTasks(op) => self.on_own_tasks_command(op).await,
+            ClientBody::Programs(op) => self.on_programs_command(op).await,
             other => self.on_conversation_command(other).await,
         }
     }

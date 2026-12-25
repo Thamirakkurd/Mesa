@@ -134,7 +134,7 @@ impl Session {
             info.installed = false;
             if info.state != HarnessState::Installing && info.state != HarnessState::SigningIn {
                 info.state = HarnessState::NotInstalled;
-                info.message = "Install Ubuntu 24.04 first".to_owned();
+                info.message = "Install Ubuntu first".to_owned();
             }
             return;
         }

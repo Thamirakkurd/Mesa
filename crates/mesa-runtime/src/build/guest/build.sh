@@ -15,7 +15,7 @@ NDK=$HOME_OF_TOOLS/ndk
 # ---- Rust parts, as `cargo ndk` builds them ----
 
 rust_tools() {
-    packages "clang-18 lld-18 libc6-dev"
+    packages "clang lld libc6-dev"
     if ! [ -x /root/.cargo/bin/rustup ]; then
         say "tool Rust"
         fetch https://sh.rustup.rs /tmp/rustup.sh && sh /tmp/rustup.sh -y -q --profile minimal --no-modify-path ||
@@ -30,14 +30,13 @@ rust_tools() {
         "$JAVA_HOME/bin/java" "$HERE/Sysroot.java" "$NDK" && touch "$NDK/ready" ||
             fail "Android's libraries could not be downloaded"
     fi
-    local own=/usr/lib/llvm-18/lib/clang/18
-    ln -sfn $own/include "$NDK/clang/include"
+    ln -sfn "$(clang -print-resource-dir)/include" "$NDK/clang/include"
     mkdir -p "$NDK/bin"
     cat > "$NDK/bin/clang" <<X
 #!/bin/sh
-exec clang-18 --target=aarch64-linux-android$MIN_SDK --sysroot=$NDK/sysroot -resource-dir=$NDK/clang -fuse-ld=lld -L$NDK/clang/lib/linux/aarch64 -Wl,-z,max-page-size=16384 -Wno-unused-command-line-argument "\$@"
+exec clang --target=aarch64-linux-android$MIN_SDK --sysroot=$NDK/sysroot -resource-dir=$NDK/clang -fuse-ld=lld -L$NDK/clang/lib/linux/aarch64 -Wl,-z,max-page-size=16384 -Wno-unused-command-line-argument "\$@"
 X
-    sed 's/clang-18/clang++-18/' "$NDK/bin/clang" > "$NDK/bin/clang++"
+    sed 's/exec clang /exec clang++ /' "$NDK/bin/clang" > "$NDK/bin/clang++"
     chmod +x "$NDK/bin/clang" "$NDK/bin/clang++"
 }
 
@@ -49,8 +48,8 @@ rust_parts() {
         rustup target add aarch64-linux-android > /dev/null 2>&1 ||
             fail "Rust's part for Android could not be downloaded"
         at=$OUT/rust/${dir//\//-}
-        CARGO_TARGET_DIR=$at CARGO_TERM_COLOR=never HOST_CC=clang-18 \
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang-18 \
+        CARGO_TARGET_DIR=$at CARGO_TERM_COLOR=never HOST_CC=clang \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang \
             CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$tool/clang \
             CC_aarch64_linux_android=$tool/clang CXX_aarch64_linux_android=$tool/clang++ AR_aarch64_linux_android=ar \
             cargo build --release --target aarch64-linux-android 2>&1 < /dev/null || mistake "The Rust part has a mistake"
@@ -73,7 +72,7 @@ app() {
 mkdir -p "$HOME_OF_TOOLS" "$OUT"
 rm -rf "$OUT/jniLibs"
 say "step Tools"
-packages "ca-certificates curl git unzip openjdk-$JAVA-jdk-headless qemu-user-static"
+packages "ca-certificates curl git unzip openjdk-$JAVA-jdk-headless $QEMU_PACKAGE"
 gradle_tool
 licences
 intel

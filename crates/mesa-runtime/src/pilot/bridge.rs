@@ -30,6 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 use super::{mcp::PilotServer, PilotService};
 use crate::own_tasks::mcp::{ARGUMENT, CHAT_ENV};
 use crate::own_tasks::{DeskPort, Place};
+use crate::programs::ProgramsPort;
 
 /// JSON key of the mandatory bridge authentication line.
 const BRIDGE_AUTH_KEY: &str = "mesa_bridge_auth";
@@ -37,6 +38,9 @@ const BRIDGE_AUTH_KEY: &str = "mesa_bridge_auth";
 const LAUNCH_ACK_KEY: &str = "mesa_launch_ack";
 /// JSON key of the chat whose model wants its triggers and tasks, instead of the pilot.
 const TASKS_KEY: &str = "mesa_tasks_of";
+/// JSON key of a call of `mesa-run`, and of the process that it comes from.
+const RUN_KEY: &str = "mesa_run";
+const FROM_KEY: &str = "from";
 
 /// Largest single JSON-RPC line accepted from a guest.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -97,6 +101,8 @@ enum BridgeAuth {
     AuthenticatedWithLaunch(String),
     /// Bridge token, for the triggers and tasks of this chat.
     Tasks(String),
+    /// Bridge token, to run a program of the Linux beside Ubuntu.
+    Run { call: String, from: u32 },
 }
 
 /// True when `line` starts with an HTTP verb followed by a space or the end.
@@ -126,6 +132,13 @@ fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
     if let Some(chat) = object.get(TASKS_KEY) {
         return Some(BridgeAuth::Tasks(chat.as_str()?.to_owned()));
     }
+    if let Some(call) = object.get(RUN_KEY) {
+        let from = object.get(FROM_KEY)?.as_u64()?;
+        return Some(BridgeAuth::Run {
+            call: call.as_str()?.to_owned(),
+            from: u32::try_from(from).ok()?,
+        });
+    }
     match object.get(LAUNCH_ACK_KEY) {
         None => Some(BridgeAuth::Authenticated),
         Some(ack) => ack
@@ -135,7 +148,11 @@ fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
 }
 
 /// Bind a loopback listener on a random port and serve MCP on it.
-pub async fn start_pilot_bridge(pilot: Arc<PilotService>, desk: DeskPort) -> Result<u16, String> {
+pub async fn start_pilot_bridge(
+    pilot: Arc<PilotService>,
+    desk: DeskPort,
+    programs: Option<ProgramsPort>,
+) -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|err| format!("cannot bind the mesa-pilot bridge: {err}"))?;
@@ -157,8 +174,9 @@ pub async fn start_pilot_bridge(pilot: Arc<PilotService>, desk: DeskPort) -> Res
                     let server = Arc::new(base.clone().with_bridge_lease(pilot.bridge_lease()));
                     let service = Arc::clone(&pilot);
                     let (expected, desk) = (token.clone(), desk.clone());
+                    let programs = programs.clone();
                     tokio::spawn(async move {
-                        serve_connection(stream, server, service, desk, expected).await;
+                        serve_connection(stream, server, service, desk, programs, expected).await;
                     });
                 }
                 Err(err) => {
@@ -180,6 +198,7 @@ async fn serve_connection(
     server: Arc<PilotServer>,
     pilot: Arc<PilotService>,
     desk: DeskPort,
+    programs: Option<ProgramsPort>,
     expected: String,
 ) {
     let (read_half, mut write_half) = stream.into_split();
@@ -220,6 +239,14 @@ async fn serve_connection(
             }));
         }
         BridgeAuth::Authenticated => {}
+        BridgeAuth::Run { call, from } => {
+            if let Some(programs) = programs {
+                // The caller sends one line only, so nothing of it is lost in `reader`.
+                let caller = reader.into_inner();
+                crate::programs::serve(programs, &call, from, caller, write_half).await;
+            }
+            return;
+        }
     }
     // A model may think for long before it wants to wake up again.
     let idle = match own_tasks {
@@ -360,7 +387,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a folder");
         let pilot = Arc::new(PilotService::new(dir.path(), "com.thamir.mesa"));
         let (desk, mut asks) = DeskPort::new();
-        let port = start_pilot_bridge(Arc::clone(&pilot), desk)
+        let port = start_pilot_bridge(Arc::clone(&pilot), desk, None)
             .await
             .expect("a port");
         let script = dir.path().join("mesa-pilot");

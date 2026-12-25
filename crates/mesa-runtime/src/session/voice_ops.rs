@@ -1061,7 +1061,7 @@ fn whisper_install_tail(stdout: &[u8], stderr: &[u8]) -> String {
 fn guest_tmp_dir(launcher: &ShellLauncher, data_dir: &Path) -> PathBuf {
     match launcher {
         ShellLauncher::Proot { rootfs, .. } => rootfs.join("tmp"),
-        ShellLauncher::Direct { .. } => data_dir.join("ubuntu").join("tmp"),
+        ShellLauncher::Direct { .. } => crate::ubuntu::ubuntu_rootfs_dir(data_dir).join("tmp"),
     }
 }
 

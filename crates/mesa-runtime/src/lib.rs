@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod own_tasks;
 pub mod pilot;
 pub mod procmon;
+pub mod programs;
 pub mod project_import;
 pub mod provider;
 pub mod pty;

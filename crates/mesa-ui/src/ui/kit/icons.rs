@@ -71,6 +71,9 @@ pub enum IconName {
     Trash,
     /// Into another folder.
     Move,
+    Cube,
+    Note,
+    Map,
 }
 
 const LAYOUT: &str =
@@ -79,6 +82,11 @@ const UNDO: &str =
     r#"<path d="M8.500 13.500L4 9l4.500-4.500M4 9h10.500a5.500 5.500 0 0 1 0 11H12"/>"#;
 const TRASH: &str = r#"<path d="M5 7h14M10 7V5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2M7 7l.8 11a2 2 0 0 0 2 2h4.400a2 2 0 0 0 2-2L17 7"/>"#;
 const MOVE: &str = r#"<path d="M4 17V7a2 2 0 0 1 2-2h3.500l2 2.500H18a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM9 13.200h6M12.700 10.900l2.300 2.300-2.300 2.300"/>"#;
+const CUBE: &str =
+    r#"<path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path d="M4 7.500l8 4.500 8-4.500M12 12v9"/>"#;
+const NOTE: &str = r#"<circle cx="7.500" cy="17.500" r="2.500"/><circle cx="17" cy="15.500" r="2.500"/><path d="M10 17.500V6l9.500-2v11.500"/>"#;
+const MAP: &str =
+    r#"<path d="M9 5L3.500 7v12L9 17l6 2 5.500-2V5L15 7z"/><path d="M9 5v12M15 7v12"/>"#;
 const CHART: &str = r#"<path d="M5 20v-8M12 20V4M19 20v-5"/>"#;
 const CHIP: &str = r#"<rect x="7" y="7" width="10" height="10" rx="2.5"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/>"#;
 const LINK: &str = r#"<path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/>"#;
@@ -195,12 +203,18 @@ impl IconName {
             IconName::Undo => UNDO,
             IconName::Trash => TRASH,
             IconName::Move => MOVE,
+            IconName::Cube => CUBE,
+            IconName::Note => NOTE,
+            IconName::Map => MAP,
         }
     }
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 50] = [
+    const ALL: [IconName; 53] = [
+        IconName::Cube,
+        IconName::Note,
+        IconName::Map,
         IconName::Trash,
         IconName::Move,
         IconName::Link,

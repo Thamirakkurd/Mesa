@@ -151,6 +151,8 @@ pub enum MenuRoute {
     Tools,
     /// The triggers and tasks of models.
     OwnTasks,
+    /// Linux programs, and the Ubuntu below them.
+    Programs,
     Settings,
     Page(SettingsPage),
     Provider(String),
@@ -173,7 +175,9 @@ impl MenuRoute {
             Self::Projects => "projects",
             Self::Tools => "tools",
             Self::Settings => "settings",
-            Self::OwnTasks | Self::Page(_) | Self::Provider(_) | Self::Cli(..) => "detail",
+            Self::OwnTasks | Self::Programs | Self::Page(_) | Self::Provider(_) | Self::Cli(..) => {
+                "detail"
+            }
         }
     }
 
@@ -183,6 +187,7 @@ impl MenuRoute {
             Self::Projects => "Projects",
             Self::Tools => "Tools",
             Self::OwnTasks => "Tasks and triggers",
+            Self::Programs => "Programs",
             Self::Settings => "Settings",
             Self::Page(page) => page.title(),
             Self::Provider(_) => "API provider",

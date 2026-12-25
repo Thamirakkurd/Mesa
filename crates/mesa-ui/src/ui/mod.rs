@@ -4,6 +4,7 @@ pub mod files;
 pub mod kit;
 pub mod menu;
 pub mod own_tasks;
+pub mod programs;
 pub mod sheets;
 pub mod shell;
 pub mod terminal;

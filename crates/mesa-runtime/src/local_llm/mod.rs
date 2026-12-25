@@ -42,7 +42,7 @@ pub fn rootfs_dir(launcher: &ShellLauncher) -> Option<PathBuf> {
 pub fn host_models_dir(launcher: Option<&ShellLauncher>, data_dir: &Path) -> PathBuf {
     let rootfs = launcher
         .and_then(rootfs_dir)
-        .unwrap_or_else(|| data_dir.join("ubuntu"));
+        .unwrap_or_else(|| crate::ubuntu::ubuntu_rootfs_dir(data_dir));
     models::models_host_dir(&rootfs)
 }
 

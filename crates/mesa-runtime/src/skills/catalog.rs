@@ -12,6 +12,7 @@ use crate::pilot::mcp::builtin_tool_specs;
 
 /// Slug of the always-active built-in pilot workflow skill.
 pub const BUILTIN_PILOT_SLUG: &str = "mesa-pilot-workflow";
+pub const BUILTIN_PROGRAMS_SLUG: &str = "mesa-linux-programs";
 
 /// A discoverable skill plus its complete, ready-to-install `SKILL.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +158,41 @@ pub fn builtin_pilot_workflow() -> BuiltinSkill {
         builtin: true,
         markdown: render_skill_md(&parsed),
     }
+}
+
+/// The programs of Linux that a model can use, and how it gets them.
+pub fn builtin_programs() -> BuiltinSkill {
+    let parsed = ParsedSkill {
+        name: "Linux Programs".to_owned(),
+        description: "Real programs of Linux on this phone, installed when they are needed: 3D \
+                      models and game assets (Blender), photos, logos and drawings, music, sound \
+                      and video, Word, Excel, PowerPoint and PDF, text from scans, maps and KML, \
+                      circuits, 3D printing, games with Godot, and thousands more. Read it before \
+                      making or changing any such file."
+            .to_owned(),
+        category: "Programs".to_owned(),
+        version: String::new(),
+        author: String::new(),
+        tags: vec!["programs".to_owned()],
+        body: crate::programs::guide().to_owned(),
+    };
+    BuiltinSkill {
+        slug: BUILTIN_PROGRAMS_SLUG.to_owned(),
+        name: parsed.name.clone(),
+        description: parsed.description.clone(),
+        category: parsed.category.clone(),
+        builtin: true,
+        markdown: render_skill_md(&parsed),
+    }
+}
+
+/// The skills that come with Mesa and are always there.
+pub fn builtin_skills() -> [BuiltinSkill; 2] {
+    [builtin_pilot_workflow(), builtin_programs()]
+}
+
+pub fn is_builtin(slug: &str) -> bool {
+    [BUILTIN_PILOT_SLUG, BUILTIN_PROGRAMS_SLUG].contains(&slug)
 }
 
 /// One `- \`tool\` — description` line per registered pilot tool.

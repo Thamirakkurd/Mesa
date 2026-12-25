@@ -184,7 +184,7 @@ impl Session {
 
     /// Toggle one skill and re-sync both harnesses so it appears/disappears.
     async fn toggle_skill(&mut self, slug: &str, enabled: bool) {
-        if slug == catalog::BUILTIN_PILOT_SLUG {
+        if catalog::is_builtin(slug) {
             self.emit_notice("skills", false, "Built-in skill is always active")
                 .await;
             return;
@@ -215,7 +215,7 @@ impl Session {
 
     /// Delete a skill's on-disk folder and its metadata row.
     async fn uninstall_skill(&mut self, slug: &str) {
-        if slug == catalog::BUILTIN_PILOT_SLUG {
+        if catalog::is_builtin(slug) {
             self.emit_notice("skills", false, "Built-in skill cannot be removed")
                 .await;
             return;

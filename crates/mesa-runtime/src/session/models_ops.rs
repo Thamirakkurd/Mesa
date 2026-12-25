@@ -187,6 +187,7 @@ impl Session {
             }
             AuxEvent::Show(body) => self.emit(*body).await,
             AuxEvent::StorageCounted(report) => self.on_storage_counted(report).await,
+            AuxEvent::Programs(told) => self.on_programs_told(told).await,
             AuxEvent::PageRead {
                 id,
                 site,

@@ -52,9 +52,9 @@ const MAX_GREP_MATCHES: usize = 500;
 /// Directory names the pure-Rust grep walk never descends into.
 const GREP_SKIP_DIRS: [&str; 3] = [".git", "node_modules", "target"];
 
-/// Deadline for one async `run_command` child (matches the old guest
-/// `timeout 60` wrapper).
-const RUN_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// A command may take so many seconds, unless the model asks for more.
+const RUN_SECONDS: u64 = 60;
+const MOST_SECONDS: u64 = 900;
 
 /// Per-stream bound on captured `run_command` output (2 × 256 KiB max).
 const RUN_OUTPUT_CAP_BYTES: usize = 256 * 1024;
@@ -395,8 +395,8 @@ enum RunOutcome {
     Failed(String),
     /// The turn's cancellation token fired (user tapped Stop).
     Cancelled,
-    /// The 60 s deadline fired.
-    TimedOut,
+    /// It took longer than so many seconds.
+    TimedOut(u64),
 }
 
 pub async fn run_command_async(
@@ -443,6 +443,11 @@ async fn run_command_guarded(
     if command_text.trim().is_empty() {
         return err(call, "command must not be empty");
     }
+    let asked = call
+        .arguments
+        .get("seconds")
+        .and_then(|seconds| seconds.as_u64());
+    let seconds = asked.unwrap_or(RUN_SECONDS).clamp(1, MOST_SECONDS);
     let mut tokio_command = match build_run_command(workspace, &command_text) {
         Ok(command) => command,
         Err(reason) => return err(call, format!("guest execution failed: {reason}")),
@@ -462,7 +467,7 @@ async fn run_command_guarded(
     let outcome = tokio::select! {
         biased;
         _ = token.cancelled() => RunOutcome::Cancelled,
-        _ = tokio::time::sleep(RUN_COMMAND_TIMEOUT) => RunOutcome::TimedOut,
+        _ = tokio::time::sleep(Duration::from_secs(seconds)) => RunOutcome::TimedOut(seconds),
         waited = child.wait() => match waited {
             Ok(_) => RunOutcome::Completed,
             // The daemon's `waitpid(-1)` reaper may collect the status first;
@@ -483,7 +488,10 @@ async fn run_command_guarded(
         RunOutcome::Completed => err(call, exit_error_text(code, &clean)),
         RunOutcome::Failed(reason) => err(call, format!("guest execution failed: {reason}")),
         RunOutcome::Cancelled => err(call, marked_text("[cancelled]", &clean)),
-        RunOutcome::TimedOut => err(call, marked_text("[timed out after 60s]", &clean)),
+        RunOutcome::TimedOut(seconds) => err(
+            call,
+            marked_text(&format!("[timed out after {seconds}s]"), &clean),
+        ),
     }
 }
 

@@ -13,7 +13,7 @@
   flex: 1 1 auto;
 }
 
-:is(.git-output, .devtools-log pre, .code-box, .diff-pre, .perm-command, .perm-preview) {
+:is(.git-output, .code-box, .diff-pre, .perm-command, .perm-preview) {
   max-height: 42vh;
   margin: 10px 0;
   padding: 14px 16px;
@@ -370,7 +370,6 @@ button.tl-step:active {
 
 /* Lists with buttons: backups, tools, servers, skills, checks, revisions. */
 .backup-row,
-.devtool-row,
 .mcp-row,
 .skill-row,
 .ci-run,
@@ -382,7 +381,6 @@ button.tl-step:active {
 }
 
 .backup-row,
-.devtool-row,
 .skill-row {
   display: flex;
   flex-wrap: wrap;
@@ -390,7 +388,7 @@ button.tl-step:active {
   gap: 10px;
 }
 
-:is(.backup-text, .devtool-text, .skill-row-text) {
+:is(.backup-text, .skill-row-text) {
   display: grid;
   flex: 1 1 200px;
   gap: 3px;
@@ -398,7 +396,7 @@ button.tl-step:active {
   overflow-wrap: anywhere;
 }
 
-:is(.backup-row, .devtool-row, .skill-row) strong,
+:is(.backup-row, .skill-row) strong,
 .mcp-name,
 .ci-run-name {
   font: var(--t-row);
@@ -406,7 +404,6 @@ button.tl-step:active {
 
 .backup-note,
 .backup-meta,
-.devtool-desc,
 .skill-description,
 .skill-category,
 .mcp-detail,
@@ -441,20 +438,11 @@ button.tl-step:active {
   margin: 6px 0 0;
 }
 
-.devtools-head,
 .ci-controls {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
-}
-
-.devtools-head {
-  justify-content: space-between;
-}
-
-.devtool-version {
-  justify-self: start;
 }
 
 .mcp-row-head,
