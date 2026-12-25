@@ -5,14 +5,14 @@ T0 = time.time(); say = lambda *a: print(f"[{int(time.time() - T0)} s] ANDROID",
 def keep(n):
     im = Image.open(io.BytesIO(adb("exec-out", "screencap", "-p", raw=True))).convert("RGB"); im.resize((540, int(im.height * 540 / im.width))).save(f"out/{n}.jpg", quality=88); say("KEPT", n)
 f, app = sys.argv[1:3]; P = "com.thamir.mesa"; FILES = f"/data/data/{P}/files"; R = f"{FILES}/workspace/shop"
-sh("settings put system screen_off_timeout 3600000; settings put global hide_error_dialogs 1; settings put global policy_control immersive.preconfirms=*"); say(adb("install", "-r", "-g", glob.glob("mesaapk/*.apk")[0], t=300).strip()[-300:])
+sh("settings put system screen_off_timeout 3600000; settings put global hide_error_dialogs 1; settings put secure immersive_mode_confirmations confirmed"); say(adb("install", "-r", "-g", glob.glob("mesaapk/*.apk")[0], t=300).strip()[-300:])
 sh(f"am start -W -n {P}/.MainActivity"); time.sleep(25); keep("60_mesa"); own = sh(f"stat -c %u:%g {FILES}/mesa.db").strip(); say("own", own)
 adb("push", "data/workspace/shop", "/data/local/tmp/shop", t=100); open("inst", "w").write(f"{app}\n{int(time.time() * 1000)}"); adb("push", "inst", "/data/local/tmp/inst"); W = f"{FILES}/ubuntu/opt/mesa-android/work/shop"
 say(sh(f"mkdir -p {FILES}/workspace {W}; cp -R /data/local/tmp/shop {R}; cp /data/local/tmp/inst {W}/installed; chown -R {own} {FILES}/workspace {FILES}/ubuntu; restorecon -R {FILES}/workspace; touch -d 2026-12-01 {R}/hero.gd; ls -la {R}/hero.gd; cat {W}/installed"))
 say(adb("install", "-r", "-g", "-i", P, f, t=300).strip()[-300:]); say(sh(f"pm list packages -i | grep mesatest"))
 main = sh(f"cmd package resolve-activity --brief {app}").split()[-1]; say(main); w, h = [int(n) for n in re.findall(r"\d+", sh("wm size").split(":")[-1])]; D = 420 / 160
 def start(n):
-    sh(f"am force-stop {app}; logcat -c; logcat -G 16M"); say(sh(f"am start -W -n {main}")[-200:]); time.sleep(12); keep(f"{n}_begin"); say(sh("logcat -d -v brief | grep -iE 'godot|mesa_tune|SCRIPT|JavaClass' | grep -v 'Vulkan' | tail -25")[-3000:])
+    sh(f"am force-stop {app}; logcat -c; logcat -G 16M"); say(sh(f"am start -W -n {main}")[-200:]); time.sleep(24); keep(f"{n}_begin"); say(sh("logcat -d -v brief | grep -iE 'godot|mesa_tune|SCRIPT|JavaClass' | grep -vE "CompositionEngine|Vulkan" | tail -25")[-3000:])
 def tap(x, y): sh(f"input tap {int(x)} {int(y)}")
 def hero(): return sh(f"grep export_range {R}/hero.gd; ls -la {R}/hero.gd")
 def bar(): return int(re.findall(r"\d+", sh("dumpsys window | grep -m1 -E 'mStable|InsetsSource.*statusBars.*frame'"))[-1] or 0) if False else 0
