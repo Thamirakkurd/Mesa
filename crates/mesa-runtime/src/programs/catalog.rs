@@ -22,7 +22,7 @@ const ENTRIES: &[Entry] = &[
     Entry {
         id: "blender",
         name: "Blender",
-        about: "3D models, people that move, and pictures of them",
+        about: "3D models, people and pictures",
         group: Making,
         packages: &["blender", "python3-numpy", "ca-certificates"],
         commands: &["blender", "mesa-3d"],
