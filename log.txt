@@ -23,3 +23,9 @@ up True
   HOLD DID open quiet
   HOLD DID policy 2
 ######## B display 3
+up True
+== 1 the user has the keyboard: mInputShown=true hiddenByPolicy=false client=ClientState{b2f9a87 focusedWindow=android.os.BinderProxy@62a07c imeshown | D3 ; mCurrentFocus=Window{e6fd308 u0 com.google.android.contacts/com.android.contacts.activities.PeopleActivity} ; D0 ; mCurrentFocus=Window{2cc4d05 u0 com.android.chrome/com.google.android.apps.chrome.Main}
+   D2 texts: ['Search contacts', 'Search contacts', 'All contacts', 'No contacts yet', 'Contacts', 'Organize']
+== 2 Mesa tapped a text field: mInputShown=true hiddenByPolicy=false client=ClientState{b2f9a87 focusedWindow=android.os.BinderProxy@62a07c imeshown | D3 ; mCurrentFocus=Window{e6fd308 u0 com.google.android.contacts/com.android.contacts.activities.PeopleActivity} ; D0 ; mCurrentFocus=Window{2cc4d05 u0 com.android.chrome/com.google.android.apps.chrome.Main}
+   D2 texts: ['Search contacts', 'Search contacts', 'Search contacts', 'All contacts', 'No contacts yet']
+== 3 the user writes on: mInputShown=true hiddenByPolicy=false client=ClientState{b2f9a87 focusedWindow=android.os.BinderProxy@62a07c imeshown | D3 ; mCurrentFocus=Window{e6fd308 u0 com.google.android.contacts/com.android.contacts.activities.PeopleActivity} ; D0 ; mCurrentFocus=Window{2cc4d05 u0 com.android.chrome/com.google.android.apps.chrome.Main}
