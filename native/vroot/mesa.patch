@@ -20,7 +20,7 @@ index 740f425..90ad24d 100644
  #define __NR_geteuid            175
  #define __NR_getgid             176
 diff --git a/include/vr_types.h b/include/vr_types.h
-index 45417a6..acfb13d 100644
+index 45417a6..c9a8f1a 100644
 --- a/include/vr_types.h
 +++ b/include/vr_types.h
 @@ -253,6 +253,12 @@ struct vr_dirent64 {
@@ -46,7 +46,7 @@ index 45417a6..acfb13d 100644
  #define SIGPIPE   13
  #define SIGALRM   14
  #define SIGTERM   15
-@@ -348,6 +356,7 @@ struct vr_ucontext {
+@@ -348,12 +356,14 @@ struct vr_ucontext {
  };
  
  /* Seccomp & BPF */
@@ -54,7 +54,14 @@ index 45417a6..acfb13d 100644
  #define PR_SET_NAME             15
  #define PR_GET_SECCOMP          21
  #define PR_SET_SECCOMP          22
-@@ -503,6 +512,7 @@ struct vr_cap_data {
+ #define PR_SET_CHILD_SUBREAPER  36
+ #define PR_SET_NO_NEW_PRIVS     38
+ #define PR_GET_NO_NEW_PRIVS     39
++#define PR_GET_AUXV             0x41555856
+ 
+ #define SECCOMP_MODE_FILTER     2
+ #define SECCOMP_SET_MODE_FILTER 1
+@@ -503,6 +513,7 @@ struct vr_cap_data {
  #define AT_SECURE       23
  #define AT_RANDOM       25
  #define AT_EXECFN       31
@@ -63,10 +70,45 @@ index 45417a6..acfb13d 100644
  typedef struct {
      uint8_t  e_ident[EI_NIDENT];
 diff --git a/include/vroot.h b/include/vroot.h
-index b88c2ae..0606d60 100644
+index b88c2ae..2385433 100644
 --- a/include/vroot.h
 +++ b/include/vroot.h
-@@ -80,6 +80,9 @@ struct vr_proc_state {
+@@ -21,7 +21,7 @@ struct vr_bind {
+ };
+ 
+ /* Magic token passed across real kernel execve via unlinked memfd */
+-#define VR_HANDOFF_MAGIC   0x56524f4f54484433ULL /* "VROOTHD3" */
++#define VR_HANDOFF_MAGIC   0x56524f4f54484434ULL /* "VROOTHD4" */
+ #define VR_ENV_HANDOFF_KEY "__VROOT_HANDOFF_FD="
+ 
+ struct vr_cred {
+@@ -61,10 +61,14 @@ struct vr_exec_handoff {
+     int              interp_fd;
+     char             host_elf[VR_PATH_MAX];
+     char             guest_exe[VR_PATH_MAX];
++    char             guest_fn[VR_PATH_MAX];
+     struct vr_cred   cred;
+     struct vr_config cfg;
+ };
+ 
++/* The kernel's list for a program has 50 words on ARM64, with the two zeros at its end. */
++#define VR_AUXV_WORDS 64
++
+ /* Mutable per-process state */
+ struct vr_proc_state {
+     volatile pid_t      init_pid;
+@@ -72,6 +76,10 @@ struct vr_proc_state {
+     size_t              page_size;
+     char                host_exe[VR_PATH_MAX];
+     char                guest_exe[VR_PATH_MAX];
++    /* The name with which it was started, which can be a link to guest_exe. Programs with many
++     * names, as Ubuntu's basic commands, find out by it which one they are. */
++    char                guest_fn[VR_PATH_MAX];
++    uintptr_t           auxv[VR_AUXV_WORDS];
+     volatile uint32_t   cred_seq;
+     volatile uint32_t   has_vf_cred;
+     vr_spinlock_t       cred_lock;
+@@ -80,6 +88,9 @@ struct vr_proc_state {
      struct vr_ksigaction guest_sigsys;
  };
  
@@ -76,7 +118,7 @@ index b88c2ae..0606d60 100644
  /* Lockless async-signal-reentrant path scratch arena (keeps stack frames < 2 KiB
   * for Go 32 KiB g0 sigaltstack and glibc posix_spawn vfork stacks) */
  struct vr_arena {
-@@ -109,6 +112,10 @@ void vr_proc_arm_dontfork(void);
+@@ -109,6 +120,10 @@ void vr_proc_arm_dontfork(void);
  bool vr_in_vfork_child(void);
  void vr_vfs_init(void);
  void vr_dircache_invalidate_all(void);
@@ -87,7 +129,7 @@ index b88c2ae..0606d60 100644
  int  vr_translate_path(int dirfd, const char *guest_in, enum vr_resolve_mode mode,
                         char out_host[VR_PATH_MAX], char out_guest[VR_PATH_MAX]);
  int  vr_detranslate_path(const char *host_path, char out_guest[VR_PATH_MAX]);
-@@ -120,11 +127,20 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
+@@ -120,11 +135,20 @@ long vr_retry_with_dac_override(const char *host_path, bool is_dir_op,
  
  /* l2s.c */
  bool vr_is_l2s_target(const char *link_target);
@@ -111,7 +153,7 @@ index b88c2ae..0606d60 100644
  int  vr_l2s_statx_fixup(const char *host_path, unsigned int mask, struct vr_statx *stx);
  long vr_l2s_linkat(const char *old_host, const char *new_host);
 diff --git a/src/elf.c b/src/elf.c
-index 19d6e0c..61472f9 100644
+index 19d6e0c..a011c25 100644
 --- a/src/elf.c
 +++ b/src/elf.c
 @@ -200,9 +200,19 @@ int vr_prepare_and_exec(int dirfd, const char *guest_path,
@@ -133,7 +175,7 @@ index 19d6e0c..61472f9 100644
 +     * used costs nothing. Too many of them is for the kernel to say, not for us. */
 +    const size_t lists = (size_t)(VR_SHEBANG_MAX + 1) * ((size_t)argc + 2 * VR_SHEBANG_MAX + 4) +
 +                         (size_t)envc + 2;
-+    const size_t scratch_sz = 256 * 1024 + lists * sizeof(char *);
++    const size_t scratch_sz = 256 * 1024 + VR_PATH_MAX + lists * sizeof(char *);
      uint8_t *scratch = (uint8_t *)sys_mmap(NULL, scratch_sz, PROT_READ | PROT_WRITE,
                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
      if (scratch == MAP_FAILED)
@@ -149,7 +191,21 @@ index 19d6e0c..61472f9 100644
      char **cur_argv = (char **)SCRATCH_ALLOC((size_t)(argc + 2) * sizeof(char *));
      if (!cur_argv) {
          sys_munmap(scratch, scratch_sz);
-@@ -419,11 +424,6 @@ int vr_prepare_and_exec(int dirfd, const char *guest_path,
+@@ -388,6 +393,13 @@ int vr_prepare_and_exec(int dirfd, const char *guest_path,
+     hd->interp_fd = interp_fd;
+     vr_strlcpy(hd->host_elf, host_elf, sizeof(hd->host_elf));
+     vr_strlcpy(hd->guest_exe, canon_guest, sizeof(hd->guest_exe));
++    /* As the kernel calls it: a script keeps its own name, and not that of its interpreter. */
++    if (use_fd_open_path)
++        vr_snprintf(hd->guest_fn, sizeof(hd->guest_fn), "/dev/fd/%d", dirfd);
++    else if (guest_path[0] == '/' || dirfd == AT_FDCWD)
++        vr_strlcpy(hd->guest_fn, guest_path, sizeof(hd->guest_fn));
++    else
++        vr_snprintf(hd->guest_fn, sizeof(hd->guest_fn), "/dev/fd/%d/%s", dirfd, guest_path);
+     hd->cred = vr_get_current_cred();
+     hd->cred.keep_caps = false;
+     if (g_cfg.id_mode != VR_ID_NONE) {
+@@ -419,11 +431,6 @@ int vr_prepare_and_exec(int dirfd, const char *guest_path,
      }
  
      /* Build final_envp with trailing __VROOT_HANDOFF_FD=<fd> */
@@ -161,7 +217,22 @@ index 19d6e0c..61472f9 100644
      char **final_envp = (char **)SCRATCH_ALLOC((size_t)(envc + 2) * sizeof(char *));
      char *hd_env = (char *)SCRATCH_ALLOC(48);
      if (!final_envp || !hd_env) {
-@@ -730,6 +730,12 @@ void vr_complete_handoff_and_jump(uintptr_t raw_sp, int handoff_fd) {
+@@ -677,6 +684,7 @@ void vr_complete_handoff_and_jump(uintptr_t raw_sp, int handoff_fd) {
+     g_proc.cred      = g_handoff_tmp.cred;
+     vr_strlcpy(g_proc.host_exe, g_handoff_tmp.host_elf, sizeof(g_proc.host_exe));
+     vr_strlcpy(g_proc.guest_exe, g_handoff_tmp.guest_exe, sizeof(g_proc.guest_exe));
++    vr_strlcpy(g_proc.guest_fn, g_handoff_tmp.guest_fn, sizeof(g_proc.guest_fn));
+ 
+     /* Arm dontfork sentinel & initialize per-process subsystems */
+     vr_proc_arm_dontfork();
+@@ -724,16 +732,27 @@ void vr_complete_handoff_and_jump(uintptr_t raw_sp, int handoff_fd) {
+         case AT_PHNUM:  auxv[i + 1] = g_main_elf.phnum;      break;
+         case AT_ENTRY:  auxv[i + 1] = g_main_elf.entry;      break;
+         case AT_BASE:   auxv[i + 1] = at_base;             break;
+-        case AT_EXECFN: auxv[i + 1] = (uintptr_t)g_proc.guest_exe; break;
++        case AT_EXECFN: auxv[i + 1] = (uintptr_t)g_proc.guest_fn; break;
+         case AT_UID:    auxv[i + 1] = g_proc.cred.ruid;    break;
+         case AT_EUID:   auxv[i + 1] = g_proc.cred.euid;    break;
          case AT_GID:    auxv[i + 1] = g_proc.cred.rgid;    break;
          case AT_EGID:   auxv[i + 1] = g_proc.cred.egid;    break;
          case AT_SECURE: auxv[i + 1] = 0;                   break;
@@ -174,6 +245,15 @@ index 19d6e0c..61472f9 100644
          default: break;
          }
      }
+ 
++    /* Some programs ask the kernel for this list (PR_GET_AUXV), which knows only ours. The two
++     * zeros at its end are there already. */
++    int kept_words = aux_words < VR_AUXV_WORDS - 2 ? aux_words : VR_AUXV_WORDS - 2;
++    memcpy(g_proc.auxv, auxv, (size_t)kept_words * sizeof(uintptr_t));
++
+     /* Set /proc/<pid>/comm to guest executable basename */
+     const char *slash = vr_strrchr(g_proc.guest_exe, '/');
+     const char *comm  = slash ? slash + 1 : g_proc.guest_exe;
 diff --git a/src/l2s.c b/src/l2s.c
 index 693d4f4..6f8402c 100644
 --- a/src/l2s.c
@@ -1195,7 +1275,7 @@ index 1996fa0..ba1f0ee 100644
  
      /* Initialize child runtime state */
 diff --git a/src/seccomp.c b/src/seccomp.c
-index 3afb9ac..472a838 100644
+index 3afb9ac..e173a96 100644
 --- a/src/seccomp.c
 +++ b/src/seccomp.c
 @@ -80,18 +80,18 @@ static const int k_base_trap_nrs[] = {
@@ -1220,7 +1300,25 @@ index 3afb9ac..472a838 100644
      __NR_sendmsg,
      __NR_recvmsg,
  };
-@@ -303,6 +303,19 @@ int vr_install_seccomp(void) {
+@@ -276,11 +276,13 @@ int vr_install_seccomp(void) {
+     /* 3b. rt_sigprocmask(how, set, oldset, sz): trap ONLY when set != NULL */
+     emit_trap_if_arg_set(prog, &idx, __NR_rt_sigprocmask, 1);
+ 
+-    /* 3c. prctl(option, ...): trap ONLY PR_GET_SECCOMP / PR_SET_SECCOMP / PR_GET_NO_NEW_PRIVS */
+-    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 6);
++    /* 3c. prctl(option, ...): trap ONLY PR_GET_SECCOMP / PR_SET_SECCOMP / PR_GET_AUXV /
++     * PR_GET_NO_NEW_PRIVS */
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 7);
+     prog[idx++] = VR_BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct vr_seccomp_data, args[0]));
+-    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_GET_SECCOMP, 3, 0);
+-    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SECCOMP, 2, 0);
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_GET_SECCOMP, 4, 0);
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SECCOMP, 3, 0);
++    prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_GET_AUXV, 2, 0);
+     prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_GET_NO_NEW_PRIVS, 1, 0);
+     prog[idx++] = VR_BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+     prog[idx++] = VR_BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+@@ -303,6 +305,19 @@ int vr_install_seccomp(void) {
      emit_trap_if_arg_set(prog, &idx, __NR_accept4, 1);              /* peer sockaddr out */
      emit_trap_if_arg_set(prog, &idx, __NR_recvfrom, 4);             /* source sockaddr out */
      emit_trap_if_arg_set(prog, &idx, __NR_utimensat, 1);            /* path (NULL = futimens) */
@@ -1241,7 +1339,7 @@ index 3afb9ac..472a838 100644
          /* getsockopt(fd, SOL_SOCKET, SO_PEERCRED, ...): peer uid/gid rewrite */
          prog[idx++] = VR_BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getsockopt, 0, 6);
 diff --git a/src/trap.c b/src/trap.c
-index f37ca4a..e0ea432 100644
+index f37ca4a..8cbdfd5 100644
 --- a/src/trap.c
 +++ b/src/trap.c
 @@ -162,6 +162,7 @@ static bool is_plain_leaf_name(const char *s) {
@@ -1437,6 +1535,22 @@ index f37ca4a..e0ea432 100644
      case __NR_faccessat:
      case __NR_faccessat2:
      case __NR_getcwd:
+@@ -1490,6 +1535,15 @@ static long dispatch_syscall(int nr, long a0, long a1, long a2, long a3, long a4
+             return -EACCES;
+         if (opt == PR_GET_NO_NEW_PRIVS)
+             return 0;
++        if (opt == PR_GET_AUXV) {
++            /* The kernel fills what there is room for, and tells how long all of it is. */
++            const size_t all = sizeof(g_proc.auxv);
++            const size_t room = (size_t)a2;
++            if (a3 || a4)
++                return -EINVAL;
++            memcpy((void *)a1, g_proc.auxv, room < all ? room : all);
++            return (long)all;
++        }
+         return VR_SYS5(__NR_prctl, a0, a1, a2, a3, a4);
+     }
+ 
 diff --git a/src/vfs.c b/src/vfs.c
 index 6cfcf22..f3ad0eb 100644
 --- a/src/vfs.c

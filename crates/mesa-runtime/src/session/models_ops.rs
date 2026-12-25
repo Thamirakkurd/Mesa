@@ -146,6 +146,10 @@ impl Session {
             }
             AuxEvent::ToolchainDone { ok, text } => {
                 self.emit_notice("toolchain", ok, text).await;
+                // Ubuntu has other basic commands now, which may be what was missing.
+                if ok && !self.fast_ubuntu.active {
+                    self.try_fast_ubuntu(false).await;
+                }
             }
             AuxEvent::GitResult(result) => {
                 if result.op == "clone" {
