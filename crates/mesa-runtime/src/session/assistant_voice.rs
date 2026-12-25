@@ -344,7 +344,9 @@ impl super::Session {
         self.shared.local_llm().advise_resident();
         // An idle on-phone run reads the screen into its model right away.
         run.playback.heard.notify_one();
-        if run.capture_cancel.is_none() || run.ring.is_held().is_some() {
+        // The task will be done on another screen than this picture would show.
+        let elsewhere = run.ring.display().is_some();
+        if run.capture_cancel.is_none() || run.ring.is_held().is_some() || elsewhere {
             return;
         }
         let recent = std::time::Duration::from_millis(700);

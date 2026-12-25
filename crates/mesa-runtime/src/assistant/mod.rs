@@ -25,7 +25,7 @@ pub mod voice;
 
 use std::sync::Arc;
 
-pub use background::take_over;
+pub use background::Second;
 pub use capture::{capture_frame, push_external_frame, spawn_shizuku_capture_loop};
 pub use device::PilotPlannerDevice;
 pub use frame_ring::{FrameRing, ScreenFrame};
@@ -74,7 +74,6 @@ pub enum AssistantWorkerEvent {
     /// A picture of the background display, for the user.
     Preview {
         run_id: u64,
-        display: u32,
         jpeg: Vec<u8>,
     },
     /// News from a live conversation.
@@ -319,7 +318,8 @@ pub struct PlannerSpawnArgs {
     pub worker_tx: tokio::sync::mpsc::Sender<AssistantWorkerEvent>,
     pub confirmations: bool,
     pub show_numbers: bool,
-    pub background_display: bool,
+    /// The screen to work on instead of the phone's own.
+    pub second: Option<Arc<Second>>,
     pub action_memory_enabled: bool,
     pub memory: Option<Arc<dyn planner::ActionMemoryStore>>,
     pub screen: screen::ScreenInput,
@@ -360,7 +360,7 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         worker_tx,
         confirmations,
         show_numbers,
-        background_display,
+        second,
         action_memory_enabled,
         memory,
         screen,
@@ -371,25 +371,14 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
         model: model_id,
     } = labels;
     tokio::spawn(async move {
-        let pilot_for_vd = Arc::clone(&pilot);
-        let mut device = PilotPlannerDevice::new(pilot).with_run(
-            run_id,
-            ring.clone(),
-            worker_tx.clone(),
-            cancel.clone(),
-        );
+        let mut device = PilotPlannerDevice::new(pilot)
+            .with_run(run_id, ring.clone(), worker_tx.clone(), cancel.clone())
+            .with_second(second.clone());
         device.fast = playback.fast.clone();
-        let mut background = None;
-        if background_display {
-            let opened = background::Background::open(pilot_for_vd, (width, height)).await;
-            let text = match opened {
-                Ok(opened) => {
-                    device.set_display(opened.display);
-                    opened.show(run_id, worker_tx.clone());
-                    background = Some(opened);
-                    "Working in the background. You can keep using the phone.".to_owned()
-                }
-                Err(err) => format!("No background display, {err}. Using the screen."),
+        if let Some(second) = &second {
+            let text = match second.open((width, height)).await {
+                Ok(()) => "Working on a second screen. You can keep using the phone.".to_owned(),
+                Err(err) => format!("No second screen, {err}. Using yours."),
             };
             let _ = worker_tx.try_send(AssistantWorkerEvent::Notice {
                 run_id,
@@ -627,8 +616,8 @@ pub fn spawn_planner_task(args: PlannerSpawnArgs) -> tokio::task::JoinHandle<()>
                 break;
             }
         }
-        if let Some(background) = background {
-            background.close().await;
+        if let Some(second) = second {
+            second.close().await;
         }
         log::info!("assistant: worker exited run={run_id}");
         // Notify the session without overwriting the published result label.

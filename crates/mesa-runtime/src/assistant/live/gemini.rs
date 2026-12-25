@@ -83,7 +83,7 @@ impl Protocol for Gemini {
             "model": model,
             "store": false,
             "system_instruction": instructions,
-            "tools": tools::definitions(),
+            "tools": brief.tools,
             "generation_config": {
                 "thinking_level": thinking,
                 "speech_config": [{"voice": "Fola", "language": "en-US"}],
@@ -239,6 +239,7 @@ mod tests {
     fn brief() -> Brief {
         Brief {
             instructions: "Be brief.".to_owned(),
+            tools: tools::definitions(false),
             task: Some("open maps".to_owned()),
             earlier: String::new(),
         }

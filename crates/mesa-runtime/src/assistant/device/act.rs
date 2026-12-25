@@ -54,12 +54,13 @@ impl PilotPlannerDevice {
             }
             _ => {}
         }
-        if self.display.is_none() {
-            if let Some((x, y)) = self.first_touch(&cmd) {
+        if let Some((x, y)) = self.first_touch(&cmd) {
+            if self.display().is_none() {
                 self.pilot.uncover(x, y).await;
             }
+            self.pilot.show_touch(self.display(), (x, y), self.size());
         }
-        if let Some(hands) = self.pilot.hands_on(self.display) {
+        if let Some(hands) = self.pilot.hands_on(self.display()) {
             match self.touch(&hands, &cmd).await {
                 Some(Ok(())) => return ExecOutcome::Executed,
                 // Repeating it could send, buy or delete something twice.
@@ -89,7 +90,7 @@ impl PilotPlannerDevice {
 
     /// Do it directly. `None` when these hands do not know the command.
     async fn touch(&self, hands: &Hands<'_>, cmd: &AssistantCmd) -> Option<Result<(), HandsError>> {
-        let display = self.display;
+        let display = self.display();
         Some(match cmd {
             AssistantCmd::Tap { x, y } => hands.tap(*x, *y, display).await,
             AssistantCmd::DoubleTap { x, y } => hands.double_tap(*x, *y, display).await,
@@ -106,7 +107,7 @@ impl PilotPlannerDevice {
     }
 
     async fn touch_through_shell(&self, cmd: &AssistantCmd) -> ExecOutcome {
-        let display = self.display;
+        let display = self.display();
         let commands = match cmd {
             AssistantCmd::Tap { x, y } => Ok(vec![input::tap_command(*x, *y, display)]),
             // One shell line: a round trip between the taps would make them two taps.
@@ -197,7 +198,7 @@ impl PilotPlannerDevice {
             AssistantCmd::Scroll { x, y, dx, dy } => {
                 let short = size.is_some_and(|(_, height)| dx == 0 && dy.abs() < height / 4);
                 let ms = if short { SHORT_SCROLL_MS } else { SCROLL_MS };
-                if self.display.is_none() && dx == 0 {
+                if self.display().is_none() && dx == 0 {
                     above = self.pilot.dock_over(x, y);
                 }
                 ((x, y), (x - dx, y - dy), ms)

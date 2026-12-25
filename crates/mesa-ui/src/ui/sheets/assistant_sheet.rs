@@ -381,9 +381,9 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
         if running {
             if !state.preview.is_empty() {
                 div { class: "assistant-preview",
-                    img { src: "data:image/jpeg;base64,{state.preview}", alt: "What the assistant is doing in the background" }
+                    img { src: "data:image/jpeg;base64,{state.preview}", alt: "What the assistant is doing on its second screen" }
                     div {
-                        strong { "Working in the background" }
+                        strong { "Working on its second screen" }
                         p { class: "assistant-caption", "Take over to continue this app yourself." }
                         button {
                             r#type: "button",
@@ -604,12 +604,21 @@ fn Preferences(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                 },
             }
             SwitchRow {
-                label: "Background display".to_owned(),
-                sub: "Run automation on an off-screen virtual display while Mesa stays in front."
+                label: "Second screen".to_owned(),
+                sub: "Mesa works on a screen of its own, and you go on using the phone. A small \
+                      window shows what it does. Needs Shizuku."
                     .to_owned(),
                 on: settings.background_display,
                 on_toggle: move |_| {
                     update_settings(app, |s| s.background_display = !s.background_display);
+                },
+            }
+            SwitchRow {
+                label: "Show where Mesa taps".to_owned(),
+                sub: "A dot appears at each place that it touches.".to_owned(),
+                on: settings.show_touches,
+                on_toggle: move |_| {
+                    update_settings(app, |s| s.show_touches = !s.show_touches);
                 },
             }
             SwitchRow {

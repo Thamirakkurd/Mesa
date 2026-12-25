@@ -44,7 +44,7 @@ impl PilotPlannerDevice {
         let named = self.resolve_app_on_host(target).await;
         let direct = self
             .pilot
-            .hands_on(self.display)
+            .hands_on(self.display())
             .filter(|hands| !hands.has_shizuku());
         let package = match named {
             Some(package) => package,
@@ -77,7 +77,7 @@ impl PilotPlannerDevice {
         if package == SETTINGS && !target.contains('.') {
             return self.start_and_wait("android.settings.SETTINGS", None).await;
         }
-        let before = match self.display {
+        let before = match self.display() {
             None => self.front().await,
             Some(_) => String::new(),
         };
@@ -88,7 +88,7 @@ impl PilotPlannerDevice {
             Some(hands) => hands.open_app(&package).await,
             None => None,
         };
-        match (opened, self.display) {
+        match (opened, self.display()) {
             (Some(opened), _) => opened.map_err(|err| err.to_string())?,
             (None, Some(display)) => {
                 let command = apps::launch_app_on_display_command(&package, display)?;
@@ -137,19 +137,23 @@ impl PilotPlannerDevice {
 
     /// Start an intent that has already been checked.
     pub(super) async fn start(&self, action: &str, data: Option<&str>) -> Result<(), String> {
-        if let Some(hands) = self.pilot.hands_on(self.display) {
+        if let Some(hands) = self.pilot.hands_on(self.display()) {
             if let Some(started) = hands.start(action, data).await {
                 return started.map_err(|err| err.to_string());
             }
         }
-        self.run_checked(&apps::intent_command_on_display(action, data, self.display))
-            .await
+        self.run_checked(&apps::intent_command_on_display(
+            action,
+            data,
+            self.display(),
+        ))
+        .await
     }
 
     /// Start an intent, and wait until its app has taken over from Mesa or the home
     /// screen. Which app that will be is not known.
     async fn start_and_wait(&self, action: &str, data: Option<&str>) -> Result<(), String> {
-        let before = match self.display {
+        let before = match self.display() {
             None => self.front().await,
             Some(_) => String::new(),
         };

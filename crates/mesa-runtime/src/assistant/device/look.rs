@@ -43,7 +43,7 @@ impl PilotPlannerDevice {
         let mut screen = self.look_at_all().await;
         let ours = screen.activity.starts_with("com.thamir.mesa");
         let covered =
-            ours && self.display.is_none() && self.pilot.own_sheet.load(Ordering::Relaxed);
+            ours && self.display().is_none() && self.pilot.own_sheet.load(Ordering::Relaxed);
         if covered || screen.activity == NOTHING_OPEN {
             // The list would hold the conversation itself, and a model that reads its own
             // task there presses it.
@@ -55,8 +55,8 @@ impl PilotPlannerDevice {
     }
 
     async fn look_at_all(&self) -> Screen {
-        if let Some(hands) = self.pilot.hands_on(self.display) {
-            match hands.screen(self.display).await {
+        if let Some(hands) = self.pilot.hands_on(self.display()) {
+            match hands.screen(self.display()).await {
                 Ok(screen) => {
                     self.remember_size(screen.width, screen.height);
                     return screen;
@@ -79,7 +79,7 @@ impl PilotPlannerDevice {
             ui_tree::UI_DUMP_COMMAND,
         );
         let call = self.pilot.begin_call();
-        match self.pilot.locked_in_front(&call, self.display).await {
+        match self.pilot.locked_in_front(&call, self.display()).await {
             Ok(None) => {}
             Ok(Some(app)) => return locked(&app),
             Err(err) => {
@@ -136,8 +136,8 @@ impl PilotPlannerDevice {
         if ring.projection_only() {
             return ring.newest_if_fresh();
         }
-        if let Some(hands) = self.pilot.hands_on(self.display) {
-            match hands.frame(MAX_EDGE, JPEG_QUALITY, self.display).await {
+        if let Some(hands) = self.pilot.hands_on(self.display()) {
+            match hands.frame(MAX_EDGE, JPEG_QUALITY, self.display()).await {
                 Ok(frame) => {
                     return capture::push_current_frame(
                         ring,
@@ -151,7 +151,7 @@ impl PilotPlannerDevice {
                 Err(err) => log::debug!("assistant: no direct screenshot: {err}"),
             }
         }
-        if !self.has_shell() {
+        if !self.has_shell() || self.display().is_some() {
             return None;
         }
         match capture::capture_frame_fast(&self.pilot).await {
@@ -169,7 +169,7 @@ impl PilotPlannerDevice {
     /// Returns `false` when nothing changed.
     pub(super) async fn settle(&self, after_seq: u64) -> bool {
         let settled = async {
-            if let Some(hands) = self.pilot.hands_on(self.display) {
+            if let Some(hands) = self.pilot.hands_on(self.display()) {
                 let wait = if self.fast.load(Ordering::Acquire) {
                     SETTLE_FAST
                 } else {

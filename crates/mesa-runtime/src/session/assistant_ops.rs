@@ -6,6 +6,7 @@
 //! holds a secret or uses process-global mutable session state.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mesa_proto::{
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::assistant::control::{Part, Playback, Sentence, Task};
 use crate::assistant::frame_ring::FrameRing;
 use crate::assistant::voice::VoiceCapture;
-use crate::assistant::{ASSISTANT_TASK_CAPACITY, MAX_RECENT_TRANSCRIPT};
+use crate::assistant::{Second, ASSISTANT_TASK_CAPACITY, MAX_RECENT_TRANSCRIPT};
 
 /// SQLite `app_meta` key holding the JSON settings blob.
 pub const SETTINGS_KEY: &str = "assistant_settings";
@@ -192,8 +193,10 @@ pub struct AssistantActor {
     pub active_cancel: Option<CancellationToken>,
     /// Cancels the background Shizuku capture loop, if one is running.
     pub capture_cancel: Option<CancellationToken>,
-    /// The display this run works on, if it is not the phone's own.
-    pub background: Option<u32>,
+    /// The screen this run works on, if the user wants to keep the phone's own.
+    pub second: Option<Arc<Second>>,
+    /// The newest picture of it, as a JPEG in base64.
+    pub second_picture: String,
     /// The live backend for this run, when the run is a live one.
     pub live: Option<crate::assistant::live::session::LiveSession>,
     /// The risky action awaiting an answer.
@@ -257,7 +260,8 @@ impl Default for AssistantActor {
             active_cancel: None,
             capture_cancel: None,
             live: None,
-            background: None,
+            second: None,
+            second_picture: String::new(),
             pending_confirm: None,
             mic: false,
             voice_continuous: false,
@@ -489,6 +493,7 @@ impl AssistantActor {
         self.voice_continuous = false;
         self.tts_speaking = false;
         self.capture = None;
+        self.second = None;
         self.pending_confirm = None;
         self.status = AssistantStatus {
             running: true,

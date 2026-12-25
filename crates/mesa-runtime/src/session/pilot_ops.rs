@@ -61,6 +61,9 @@ impl Session {
                 self.stop_assistant().await;
             }
             "assistant_cancel_task" => self.cancel_assistant_task().await,
+            // From the small window of the second screen.
+            "second_stop" => self.stop_work().await,
+            "second_take_over" => self.take_over_assistant().await,
             // The same words the user could say.
             "assistant_pause" => self.send_assistant_text("Pause".to_owned()).await,
             "assistant_continue" => self.send_assistant_text("Continue".to_owned()).await,

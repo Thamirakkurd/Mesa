@@ -17,6 +17,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
@@ -74,7 +75,14 @@ public final class Main {
     /** Least time between two change notices. */
     private static final long NOTICE_GAP_MS = 12;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
-    private static final int VD_FLAGS = 1 | 8 | 64 | 1024; // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | TRUSTED
+    // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL | TRUSTED: what the
+    // user does not take over is closed with it, and does not jump onto the phone's own screen.
+    private static final int VD_FLAGS = 1 | 8 | 64 | 256 | 1024;
+    /**
+     * TOUCH_FEEDBACK_DISABLED | OWN_FOCUS, from Android 14 on: the assistant writes there while
+     * the user writes on the phone's own screen, and neither takes the keyboard from the other.
+     */
+    private static final int VD_OWN_FOCUS = 1 << 13 | 1 << 14;
 
     private static final class VirtualDisplaySlot {
         final VirtualDisplay display;
@@ -873,7 +881,9 @@ public final class Main {
         ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
         VirtualDisplay vd = null;
         try {
-            vd = createDisplay("mesa-bg", width, height, dpi, reader.getSurface(), VD_FLAGS);
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    ? VD_FLAGS | VD_OWN_FOCUS : VD_FLAGS;
+            vd = createDisplay("mesa-bg", width, height, dpi, reader.getSurface(), flags);
             if (vd == null || vd.getDisplay() == null) {
                 throw new IllegalStateException("virtual display unavailable on this device");
             }
@@ -882,6 +892,7 @@ public final class Main {
                 vd.release();
                 throw new IllegalStateException("invalid virtual display id " + displayId);
             }
+            keyboardOn(displayId, KEYBOARD_HIDDEN);
             synchronized (virtualDisplays) {
                 VirtualDisplaySlot prev = virtualDisplays.put(
                         displayId, new VirtualDisplaySlot(vd, reader, width, height));
@@ -959,6 +970,26 @@ public final class Main {
             throw new IllegalStateException(String.valueOf(reason.getMessage()), reason);
         }
         return null;
+    }
+
+    /** Where the keyboard goes for a display, as in WindowManager.DISPLAY_IME_POLICY_*. */
+    static final int KEYBOARD_LOCAL = 0;
+    static final int KEYBOARD_HIDDEN = 2;
+
+    /** Without this it comes on the phone's own screen, over the app of the user. */
+    static void keyboardOn(int displayId, int policy) {
+        try {
+            Object windows = service("window", "android.view.IWindowManager$Stub");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                windows.getClass().getMethod("setDisplayImePolicy", int.class, int.class)
+                        .invoke(windows, displayId, policy);
+            } else {
+                windows.getClass().getMethod("setShouldShowIme", int.class, boolean.class)
+                        .invoke(windows, displayId, policy == KEYBOARD_LOCAL);
+            }
+        } catch (Exception err) {
+            Log.w(LiveScreen.TAG, "the keyboard comes on the phone's own screen", err);
+        }
     }
 
     /** The shell's context, or null where this process may not have one. */

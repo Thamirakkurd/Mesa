@@ -229,6 +229,7 @@ fn sample_snapshot() -> AppSnapshot {
             words_language: "fr".to_owned(),
             locked_apps: vec!["com.example.notes".to_owned()],
             unlocked_apps: vec!["com.example.bank".to_owned()],
+            show_touches: true,
         },
         is_dev_flavor: false,
         mcp_servers: sample_mcp_servers(),

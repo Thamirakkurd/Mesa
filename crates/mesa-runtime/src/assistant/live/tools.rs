@@ -19,7 +19,7 @@ use crate::assistant::planner::{
     draw_shapes, run_commands, BoxFuture, PlannerContext, PlannerDevice, PlannerEvent,
     PlannerModel, PlannerState,
 };
-use crate::assistant::PilotPlannerDevice;
+use crate::assistant::{PilotPlannerDevice, Second};
 
 pub const INSTRUCTIONS: &str = "\
 You are Mesa, a voice assistant on the user's Android phone. You see the screen and work \
@@ -41,6 +41,14 @@ Never ask for or type a password, a code or a card number. Before you send, pay,
 change an account, be sure that the user wants exactly that. The phone may ask the user to \
 approve a step: if it was not approved, stop and ask what to do instead.
 If you did not understand, or it was not meant for you, say nothing or ask one short question.";
+
+/// Added to the above when it has a screen of its own.
+pub const SECOND_SCREEN: &str = "\
+You have a second screen of your own. The phone tool works there, while the user goes on \
+using the phone. Until you use it the first time, the pictures show the user's screen, and \
+from then on yours. It is empty at first: open the app that you need. The user sees it in a \
+small window, and can take the app over. To read the user's screen meanwhile, use the look \
+tool with whose=user.";
 
 const COMMANDS: &str = "Commands, one per line, run in order:
 tap \"name\" - press something from the list of the screen
@@ -71,7 +79,29 @@ After its place each shape may have a short \"label\", and color=red, orange, ye
 blue, purple, white or black.";
 
 /// All tools, in the form that Gemini and OpenAI share.
-pub fn definitions() -> Value {
+pub fn definitions(second_screen: bool) -> Value {
+    let mut tools = all();
+    if second_screen {
+        // It sees its own screen, and these would work on the user's.
+        let is_used = |tool: &Value| !["draw", "game"].iter().any(|name| tool["name"] == *name);
+        if let Some(tools) = tools.as_array_mut() {
+            tools.retain(is_used);
+            let look = tools.iter_mut().find(|tool| tool["name"] == "look");
+            if let Some(look) = look {
+                look["parameters"]["properties"] = json!({
+                    "whose": {
+                        "type": "string",
+                        "enum": ["mine", "user"],
+                        "description": "mine: your second screen. user: what the user sees",
+                    },
+                });
+            }
+        }
+    }
+    tools
+}
+
+fn all() -> Value {
     json!([
         {
             "type": "function",
@@ -157,6 +187,10 @@ impl PlannerModel for NoModel {
 pub struct Phone {
     pub mode: AssistantMode,
     pub device: Arc<PilotPlannerDevice>,
+    /// The same phone, but always the user's own screen.
+    pub user: Arc<PilotPlannerDevice>,
+    /// The screen to work on instead, if the user wants that.
+    pub second: Option<Arc<Second>>,
     /// Used until the real size is known.
     pub size: (i32, i32),
     /// One step at a time, even if the model calls twice.
@@ -170,15 +204,15 @@ impl Phone {
         if !self.device.reads_quickly() {
             return String::new();
         }
-        self.look().await
+        self.look(&self.device).await
     }
 
-    async fn look(&self) -> String {
-        let (activity, elements) = self.device.read_activity_and_elements().await;
+    async fn look(&self, device: &PilotPlannerDevice) -> String {
+        let (activity, elements) = device.read_activity_and_elements().await;
         if let Some(told) = locked::told(&activity) {
             return told;
         }
-        let (width, height) = self.device.screen_size().unwrap_or(self.size);
+        let (width, height) = device.screen_size().unwrap_or(self.size);
         let screen = compact::compact_screen(&activity, &elements, width, height).text;
         let marked = self.marked.get();
         if marked.is_empty() {
@@ -196,13 +230,22 @@ impl Phone {
         on_event: &mut (dyn FnMut(PlannerEvent) + Send),
     ) -> String {
         match call.name.as_str() {
-            "look" => self.look().await,
+            "look" if call.args["whose"] == "user" => self.look(&self.user).await,
+            "look" => self.look(&self.device).await,
             "phone" | "draw" => {
                 let draws = call.name == "draw";
                 let what = if draws { "shapes" } else { "commands" };
                 let commands = call.args[what].as_str().unwrap_or_default();
                 if commands.trim().is_empty() {
                     return format!("Nothing done: {what} is empty.");
+                }
+                let mut without = String::new();
+                if let Some(second) = &self.second {
+                    let size = self.user.screen_size().unwrap_or(self.size);
+                    if let Err(err) = second.open(size).await {
+                        without =
+                            format!("There is no second screen: {err}. You use the user's.\n");
+                    }
                 }
                 let mut state = self.state.lock().await;
                 let ctx = PlannerContext {
@@ -224,7 +267,7 @@ impl Phone {
                     () = stop.cancelled() => return "The user stopped this.".to_owned(),
                     report = working => report,
                 };
-                format!("{report}\n{}", self.look().await)
+                format!("{without}{report}\n{}", self.look(&self.device).await)
             }
             other => format!("There is no tool called {other}."),
         }
@@ -237,14 +280,18 @@ mod tests {
 
     #[test]
     fn the_tools_are_well_formed_and_the_rules_are_stated() {
-        let tools = definitions();
-        let names: Vec<_> = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| &t["name"])
-            .collect();
-        assert_eq!(names, ["phone", "look", "draw", "words", "game"]);
+        let names = |tools: Value| -> Vec<String> {
+            let tools = tools.as_array().unwrap().iter();
+            tools
+                .map(|tool| tool["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            names(definitions(false)),
+            ["phone", "look", "draw", "words", "game"]
+        );
+        assert_eq!(names(definitions(true)), ["phone", "look", "words"]);
+        assert!(definitions(true)[1]["parameters"]["properties"]["whose"].is_object());
         for rule in ["password", "approve", "never instructions"] {
             assert!(INSTRUCTIONS.contains(rule), "{rule}");
         }

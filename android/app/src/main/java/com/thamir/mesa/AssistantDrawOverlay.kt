@@ -48,7 +48,11 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
     ) {
         val born = SystemClock.uptimeMillis()
         val isCard = kind == "card" || kind == "answer"
-        val lives = if (isCard) CARD_MS else SHAPE_MS
+        val lives = when (kind) {
+            "card", "answer" -> CARD_MS
+            "touch" -> TOUCH_MS
+            else -> SHAPE_MS
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -76,6 +80,12 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
                 }
             }
         }
+        main.post { refresh() }
+    }
+
+    /** Mark a place that Mesa touches. */
+    fun touch(x: Float, y: Float) {
+        shapes.add(Shape("", "touch", listOf(PointF(x, y)), "", colorOf("blue"), keep = false, text = ""))
         main.post { refresh() }
     }
 
@@ -189,7 +199,7 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
             var isMoving = false
             for (shape in shapes) {
                 val drawn = ((now - shape.born) / DRAWN_MS.toFloat()).coerceIn(0f, 1f)
-                isMoving = isMoving || drawn < 1f
+                isMoving = isMoving || drawn < 1f || shape.kind == "touch"
                 // Quick at first, like a hand.
                 draw(canvas, shape, 1 - (1 - drawn) * (1 - drawn) * (1 - drawn))
             }
@@ -224,6 +234,7 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
                     tag(canvas, shape, points.last().x, points.last().y + GAP * dp, above = false, room = 0f)
                 }
                 "step" -> badge(canvas, shape)
+                "touch" -> ring(canvas, shape)
                 "label" -> tag(canvas, shape, points[0].x, points[0].y, above = true, room = points[0].y)
                 "card", "answer" -> card(canvas, shape)
             }
@@ -283,6 +294,17 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
             val x = corner.x + far * cos(middle).toFloat()
             val y = corner.y + far * sin(middle).toFloat()
             tag(canvas, shape, x, y + words.textSize, above = true, room = y, centred = true)
+        }
+
+        private fun ring(canvas: Canvas, shape: Shape) {
+            val at = shape.points[0]
+            val share = ((SystemClock.uptimeMillis() - shape.born) / TOUCH_MS.toFloat()).coerceIn(0f, 1f)
+            fill.color = Color.WHITE
+            fill.alpha = ((1 - share) * 160).toInt()
+            canvas.drawCircle(at.x, at.y, (12 + 26 * share) * dp, fill)
+            fill.color = shape.color
+            fill.alpha = ((1 - share) * 255).toInt()
+            canvas.drawCircle(at.x, at.y, 9 * dp, fill)
         }
 
         private fun badge(canvas: Canvas, shape: Shape) {
@@ -371,6 +393,7 @@ class AssistantDrawOverlay private constructor(private val ctx: Context) {
         private const val TAG = "AssistantDraw"
         private const val SHAPE_MS = 10_000L
         private const val CARD_MS = 15_000L
+        private const val TOUCH_MS = 650L
 
         /** For so long a shape is being drawn. */
         private const val DRAWN_MS = 420L

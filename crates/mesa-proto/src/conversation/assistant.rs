@@ -145,6 +145,9 @@ pub struct AssistantSettings {
     /// Packages that Mesa would lock by itself, such as banks, and the user does not want to.
     #[serde(default)]
     pub unlocked_apps: Vec<String>,
+    /// Mark each place where Mesa taps.
+    #[serde(default)]
+    pub show_touches: bool,
 }
 
 /// One app on the phone.
@@ -186,6 +189,7 @@ impl Default for AssistantSettings {
             words_language: String::new(),
             locked_apps: Vec::new(),
             unlocked_apps: Vec::new(),
+            show_touches: false,
         }
     }
 }
