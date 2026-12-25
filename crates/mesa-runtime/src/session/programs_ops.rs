@@ -362,6 +362,8 @@ impl Session {
                 if let Err(err) = Kept::write(&data, &kept) {
                     log::warn!("the list of programs could not be written: {err}");
                 }
+                // Try Debian's faster layer again once a new program is in place.
+                self.shared.set_fast_debian(None);
                 if !self.shared.host_status().ui_foreground {
                     let text = format!("{} is ready", program.name);
                     self.post_notification("Programs", &text).await;
