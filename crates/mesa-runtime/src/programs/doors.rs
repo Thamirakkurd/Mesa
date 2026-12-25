@@ -42,7 +42,7 @@ const START: [(&str, &str); 11] = [
     ("project.godot", include_str!("guest/start/project.godot")),
 ];
 /// What `mesa-game` reads, and how Godot becomes a package.
-const GAME: [(&str, &str); 7] = [
+const GAME: [(&str, &str); 8] = [
     ("godot.sh", include_str!("guest/godot.sh")),
     ("game_app.py", include_str!("guest/game_app.py")),
     ("game_new.py", include_str!("guest/game_new.py")),
