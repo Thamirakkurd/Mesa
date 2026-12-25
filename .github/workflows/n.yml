@@ -1,0 +1,11 @@
+name: lab npm
+on: { push: { branches: [lab/npm] } }
+permissions: { contents: read }
+jobs:
+  t:
+    strategy: { fail-fast: false, matrix: { proot: [c0b2d098469a64a88c0a7e240b1a1dc252988cdb, 03b831a8bbe91e2ee9501d4cdd1f3ef32b99f12a], order: [first, after] } }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash run.sh ${{ matrix.proot }} ${{ matrix.order }}
