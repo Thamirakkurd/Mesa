@@ -221,6 +221,9 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
             let (argv, layer_env) = match vroot {
                 Some(vroot) => (vroot_args(vroot, rootfs, cwd)?, Vec::new()),
                 None => {
+                    // Inside of an app, Android has two names for its folder, and PRoot works
+                    // with the real one. Links to the other one would lead nowhere.
+                    let real = rootfs.canonicalize().unwrap_or_else(|_| rootfs.clone());
                     let mut env = vec![
                         c_path_env("PROOT_LOADER=", loader)?,
                         c_path_env("PROOT_TMP_DIR=", tmp_dir)?,
@@ -228,14 +231,21 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
                     // Files with several names go where vroot keeps them, too. Otherwise PRoot
                     // leaves them beside their first name, and they are lost with its folder:
                     // programs that `cargo install` had just made could not be found.
-                    let chains = rootfs.join(CHAINS);
+                    let chains = real.join(CHAINS);
                     if chains.is_dir() || fs::create_dir(&chains).is_ok() {
                         env.push(c_path_env("PROOT_L2S_DIR=", &chains)?);
                     }
                     if o.no_seccomp {
                         env.push(c_arg("PROOT_NO_SECCOMP=1")?);
                     }
-                    (proot_args(proot, rootfs, cwd)?, env)
+                    let mut args = proot_args(proot, &real, cwd)?;
+                    if real != *rootfs {
+                        // Links that were made with the other name lead there again.
+                        let other = rootfs.join(CHAINS);
+                        let at = args.len() - 2;
+                        args.splice(at..at, [c_arg("-b")?, c_path(&other)?]);
+                    }
+                    (args, env)
                 }
             };
             build_guest_plan(argv, layer_env, rootfs, o)
@@ -634,6 +644,25 @@ mod tests {
             assert!(text(&plan.envp).contains(&chains));
         }
         assert!(dir.path().join(".l2s").is_dir());
+    }
+
+    #[test]
+    fn a_folder_with_two_names_is_given_by_its_real_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("data");
+        fs::create_dir_all(real.join("ubuntu")).unwrap();
+        let other = dir.path().join("user");
+        std::os::unix::fs::symlink(&real, &other).unwrap();
+        let mut launcher = proot();
+        if let ShellLauncher::Proot { rootfs, .. } = &mut launcher {
+            *rootfs = other.join("ubuntu");
+        }
+        let plan = build_exec_plan(&launcher, &options(false)).expect("plan");
+        let (args, real) = (text(&plan.argv), real.join("ubuntu").display().to_string());
+        let old_links = format!("{}/ubuntu/.l2s", other.display());
+        let at = args.iter().position(|arg| *arg == real).unwrap();
+        assert_eq!(args[at - 3..at], ["-b", &old_links, "-r"]);
+        assert!(text(&plan.envp).contains(&format!("PROOT_L2S_DIR={real}/.l2s")));
     }
 
     #[test]
