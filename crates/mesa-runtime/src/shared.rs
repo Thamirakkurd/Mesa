@@ -20,6 +20,8 @@ pub struct Shared {
     seq: AtomicU64,
     host: Mutex<HostStatus>,
     launcher: Mutex<Option<ShellLauncher>>,
+    /// Whether running programs in Debian passed vroot's self-test (`None` = untried).
+    fast_debian: Mutex<Option<bool>>,
     shell_setup: Mutex<String>,
     last_os_exit: Mutex<Option<OsExitReason>>,
     /// Decrypted provider keys, resident only in daemon memory.
@@ -85,6 +87,7 @@ impl Shared {
             seq: AtomicU64::new(0),
             host: Mutex::new(HostStatus::default()),
             launcher: Mutex::new(None),
+            fast_debian: Mutex::new(None),
             shell_setup: Mutex::new(String::new()),
             last_os_exit: Mutex::new(None),
             provider_keys: Mutex::new(HashMap::new()),
@@ -225,6 +228,26 @@ impl Shared {
             self.pilot.set_guest_launcher(launcher.clone());
             *guard = Some(launcher);
         }
+        *self
+            .fast_debian
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Whether running programs in Debian passed vroot's self-test (`None` = untried).
+    pub fn fast_debian(&self) -> Option<bool> {
+        *self
+            .fast_debian
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remember whether running programs in Debian can use vroot (`None` to try again).
+    pub fn set_fast_debian(&self, ok: Option<bool>) {
+        *self
+            .fast_debian
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ok;
     }
 
     /// Point the configured PRoot launcher at a fully staged Ubuntu rootfs.

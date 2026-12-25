@@ -237,10 +237,15 @@ fn furnish(rootfs: &Path) -> io::Result<()> {
     fs::write(share.join("move.sh"), SCRIPT)
 }
 
-/// The same layer with another Linux in it. Always PRoot: the faster one has not been tried
-/// there yet.
+/// The same layer with another Linux in it. Always PRoot: installing, updating and moving
+/// stay there.
 pub fn other_linux(launcher: &ShellLauncher, other: &Path) -> ShellLauncher {
-    let mut launcher = launcher.clone().with_fast_layer(false);
+    other_linux_with_layer(launcher, other, false)
+}
+
+/// The same layer with another Linux in it, using the faster layer (vroot) when `fast` is true.
+pub fn other_linux_with_layer(launcher: &ShellLauncher, other: &Path, fast: bool) -> ShellLauncher {
+    let mut launcher = launcher.clone().with_fast_layer(fast);
     if let ShellLauncher::Proot { rootfs, .. } = &mut launcher {
         *rootfs = other.to_owned();
     }
