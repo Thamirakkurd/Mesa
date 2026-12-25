@@ -32,7 +32,7 @@ def programs():
 def rows(): return pg.evaluate("[...document.querySelectorAll('.stack-front .program-row')].map(r=>r.innerText.replace(/\\n+/g,' | '))")
 def row(name): return front().locator(".program-row", has_text=name).first
 def problem(): return pg.evaluate("[...document.querySelectorAll('.programs-page .warn, .toast-slot')].map(e=>e.innerText).join(' / ')")
-def rest(name, limit=900, pic=None):
+def rest(name, limit=700, pic=None):
     """Until nothing goes on with it."""
     e = time.time() + limit; last = ""; seen = set()
     while time.time() < e:
@@ -42,7 +42,7 @@ def rest(name, limit=900, pic=None):
         if "…" not in t and "Waits" not in t: say("ROW", t, "after", len(seen), "steps; problem:", problem()); return t
         pg.wait_for_timeout(1000)
     say("!! still", last); return last
-def chat(command, answer=None, pic=None, limit=1500, after=None):
+def chat(command, answer=None, pic=None, limit=700, after=None):
     """Tell the AI to run a command. `answer` is the button in the pop-up."""
     pg.evaluate("mesaBack()"); pg.click('.tab[aria-label^="Chat"]'); pg.wait_for_timeout(900)
     before = open("out/ai.log").read().count("| TOOL "); done0 = len(re.findall(r"\| TOOL \S", open("out/ai.log").read()))

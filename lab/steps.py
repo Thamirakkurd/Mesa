@@ -23,9 +23,9 @@ def halt():
 def named():
     chat("mesa-get figlet && figlet Mesa", "Install", "11_popup_figlet"); chat("mesa-get ../bad; mesa-get no-such-program-x; echo code $?", "Install")
 def blender():
-    chat("mesa-3d | head -30", "Install", "12_popup_blender"); chat("cat > man.py <<'X'\nman = person('man', hair='SimpleParted', moves=['Idle_Loop', 'Walk_Loop'])\nsave('man')\nX\nmesa-3d man.py; ls -la")
+    chat("mesa-3d | head -30", "Install", "12_popup_blender"); chat("cat > man.py <<'X'\nman = person('man', hair='SimpleParted', moves=['Idle_Loop', 'Walk_Loop'])\nsave('man')\nX\nmesa-3d man.py; ls -la", limit=1500)
     for f in glob.glob(D + "/workspace/shop/*.png"): subprocess.run(["cp", f, "out/"])
-for name, does in [("first", first), ("refuse", refuse), ("office", office), ("why", why), ("again", again), ("wall", wall), ("search", search), ("sheet", sheet), ("halt", halt), ("named", named), ("blender", blender)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
+for name, does in [("first", first), ("refuse", refuse), ("office", office), ("again", again), ("wall", wall), ("search", search), ("sheet", sheet), ("halt", halt), ("named", named), ("blender", blender)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
 def go():
     programs(); pg.evaluate("document.querySelector('.stack-front').scrollTop=0"); row("Ubuntu").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("20_ubuntu_sheet"); pg.locator(".program-buttons .btn", has_text="Move to").click(); pg.wait_for_timeout(2000); shot("21_moving"); t0 = time.time(); rest("Ubuntu", 2400, "22_moving"); say("moved in", int(time.time() - t0)); shot("23_moved")
     say(open(D + "/ubuntu.active").read(), open(D + "/ubuntu.before").read())

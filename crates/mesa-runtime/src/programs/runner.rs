@@ -22,7 +22,7 @@ use crate::util::process::start;
 const GET: &str = "@get";
 /// `$1` holds the pipes, `$2` is the folder that the caller is in.
 const SCRIPT: &str = "exec < \"$1/in\" > \"$1/out\" 2> \"$1/err\"
-cd \"$2\" 2> /dev/null || cd /root
+cd \"${2:-/root}\" 2> /dev/null || cd /root
 shift 2
 exec \"$@\"";
 
@@ -86,8 +86,12 @@ async fn run(
     let args = fs::read(folder.join("args")).map_err(|err| err.to_string())?;
     let args = String::from_utf8(args).map_err(|_| "The arguments are not text")?;
     let mut args: Vec<String> = args.split('\0').map(str::to_owned).collect();
-    // Each argument ends with a zero.
+    // Each one ends with a zero. The folder that the caller is in comes first.
     args.pop();
+    if args.is_empty() {
+        return Err("This call of mesa-run is empty".to_owned());
+    }
+    let cwd = args.remove(0);
     let is_package = args.first().is_some_and(|first| first == GET);
     let name = args.get(usize::from(is_package)).cloned();
     let name = name.ok_or("The name of a program is missing")?;
@@ -101,7 +105,7 @@ async fn run(
     let _ = doors::furnish(&data);
     let launcher = shared.launcher().ok_or("Linux is not ready yet")?;
     let launcher = other_linux(&launcher, &debian::folder(&data));
-    let (bind, cwd) = seen_by(from, &data);
+    let bind = seen_by(from, &data);
     let mut guest = vec![format!("/tmp/{call}"), cwd];
     guest.extend(args);
     let options = LaunchOptions {
@@ -181,8 +185,8 @@ impl Drop for Running {
     }
 }
 
-/// What the caller sees of the projects, as an argument for the layer, and the folder it is in.
-fn seen_by(process: u32, data: &Path) -> (Option<String>, String) {
+/// What the caller sees of the projects, as an argument for the layer.
+fn seen_by(process: u32, data: &Path) -> Option<String> {
     let mut bind = None;
     let mut next = Some(process);
     // The layer itself is among those who started the caller.
@@ -198,10 +202,10 @@ fn seen_by(process: u32, data: &Path) -> (Option<String>, String) {
         let about = fs::read_to_string(format!("/proc/{id}/stat")).unwrap_or_default();
         next = parent(&about);
     }
-    let cwd = fs::read_link(format!("/proc/{process}/cwd")).unwrap_or_default();
-    let bind = bind.or_else(|| project_of(&cwd, &data.join("workspace")));
-    let cwd = in_guest(&cwd, bind.as_deref(), data);
-    (bind, cwd)
+    bind.or_else(|| {
+        let cwd = fs::read_link(format!("/proc/{process}/cwd")).ok()?;
+        project_of(&cwd, &data.join("workspace"))
+    })
 }
 
 /// The faster layer takes the place of its first program, and its arguments go with it. Then
@@ -243,21 +247,4 @@ pub(super) fn workspace_of(command: &[u8]) -> Option<String> {
 pub(super) fn parent(stat: &str) -> Option<u32> {
     let rest = stat.rsplit_once(')')?.1;
     rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-/// Where a folder of the phone is for those in Linux.
-pub(super) fn in_guest(folder: &Path, bind: Option<&str>, data: &Path) -> String {
-    let folder = plain(folder);
-    let shared = bind.and_then(|bind| bind.rsplit_once(':'));
-    if let Some((host, place)) = shared {
-        if let Ok(rest) = folder.strip_prefix(plain(Path::new(host))) {
-            return Path::new(place).join(rest).to_string_lossy().into_owned();
-        }
-    }
-    match folder.strip_prefix(plain(&ubuntu_rootfs_dir(data))) {
-        Ok(rest) if rest.starts_with("root") || rest.starts_with("tmp") => {
-            format!("/{}", rest.display())
-        }
-        _ => "/root".to_owned(),
-    }
 }
