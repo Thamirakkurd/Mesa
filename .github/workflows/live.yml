@@ -1,0 +1,14 @@
+name: lab apps
+on: { push: { branches: [lab/apps] } }
+permissions: { contents: write }
+jobs:
+  t:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { app: [godot, gimp, inkscape, libreoffice, kicad, qgis, openscad, freecad, tesseract, music, window, wine] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash run.sh ${{ matrix.app }}
+      - if: always()
+        run: |
+          cd out && git init -q -b o && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm out && git push -qf https://x-access-token:${{ github.token }}@github.com/${{ github.repository }} o:lab/apps-out-${{ matrix.app }}
