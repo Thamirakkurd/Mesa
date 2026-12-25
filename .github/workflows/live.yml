@@ -7,7 +7,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: bash ${{ hashFiles('which') && 'pack.sh' || 'run.sh' }}
+      - run: bash pack.sh
+      - run: bash test.sh
       - if: always()
         run: |
           cd out && git init -q -b o && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm out && git push -qf https://x-access-token:${{ github.token }}@github.com/${{ github.repository }} o:lab/blender-out
