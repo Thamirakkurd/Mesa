@@ -43,3 +43,26 @@ KEPT 44_back
 [250 s] BUTTON Files [401, 2152, 614, 2291]
 KEPT 45_files
 [256 s] BUTTON Assets [252, 330, 454, 451]
+KEPT 46_assets
+UI: Mesa | Game | Commit and push | Tag and release | Get code | Files actions | All files | Assets | Filter files | Models 4 | broken | broken | 7 B | hammer | hammer | 138 triangles | monkey | monkey | 968 triangles | smith | smith | 17,224 triangles | Pictures 4 | brick | grass | sky | stone | Sounds 3 | coin | jump | music | Chat | Files | Terminal | Menu
+KEPT 47_assets
+[290 s] BUTTON music [34, 2044, 1044, 2210]
+KEPT 48_music
+[296 s] BUTTON music [34, 2044, 1044, 2210]
+[302 s] BUTTON monkey [34, 1467, 527, 1546]
+KEPT 49_monkey
+KEPT 50_back
+CRASH 
+PAGE 
+D/nativeloader( 6249): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
+D/nativeloader( 6265): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
+D/nativeloader( 6293): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
+D/nativeloader( 6329): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
+I/chromium( 5916): [INFO:CONSOLE:152] "model: SyntaxError: Unexpected token 'o', "nothing" is not valid JSON", source: https://appassets.androidplatform.net/assets/static/mesa-made.js (152)
+E/GFXSTREAM( 5916): [GLClientState.cpp(298)] set vao to self, no-op (1)
+D/nativeloader( 6364): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
+D/nativeloader( 6391): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
+E/GFXSTREAM( 5916): [GLClientState.cpp(298)] set vao to self, no-op (1)
+I/MediaFocusControl(  662): requestAudioFocus() from uid/pid 10236/5916 AA=USAGE_MEDIA/CONTENT_TYPE_UNKNOWN clientId=android.media.AudioManager@f245d42org.chromium.content.browser.AudioFocusDelegate@9f20153 callingPack=com.thamir.mesa req=1 flags=0x0 sdk=36
+D/nativeloader( 6423): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
+D/nativeloader( 6449): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
