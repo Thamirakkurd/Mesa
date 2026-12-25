@@ -202,9 +202,14 @@ def add_sliders(folder):
 
 def godot(folder, *words):
     env = dict(os.environ, XDG_CONFIG_HOME=f"{TOOLS}/config")
-    run = subprocess.run(["godot", "--headless", "--path", folder, *words], env=env, text=True,
+    run = subprocess.run(["bash", f"{MESA}/godot_editor.sh", folder, *words], env=env, text=True,
                          errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     lines = [COLORS.sub("", line).rstrip() for line in run.stdout.splitlines()]
+    if lines and lines[-1].startswith("Godot crashed "):
+        print(*lines, sep="\n", flush=True)
+        # It is no mistake of the game.
+        tell("fail", "Godot crashes on this phone")
+        sys.exit(1)
     return [line for line in lines if line and not re.match(r"\[ *(\d+%|DONE) *\]|ADDING: |Godot Engine v", line)]
 
 
