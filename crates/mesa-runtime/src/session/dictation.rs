@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{AuxEvent, Session};
 use crate::assistant::packs;
-use crate::assistant::speech::Microphone;
+use crate::assistant::speech::{Guard, Microphone};
 use crate::assistant::voice::is_filler;
 use crate::assistant::AssistantWorkerEvent as Event;
 
