@@ -1,0 +1,32 @@
++ I inkscape
++ apt-get install -y --no-install-recommends inkscape
++ grep -E 'Need to get|^E:'
+Need to get 76.3 MB of archives.
++ apt-get clean
++ echo '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="#264"/><circle cx="200" cy="100" r="70" fill="#fc6"/></svg>'
++ T svg inkscape a.svg --export-type=png --export-filename=out.png
+++ date +%s.%N
++ local t=1798177205.902286952
++ timeout 300 inkscape a.svg --export-type=png --export-filename=out.png
+
+** (inkscape:7357): WARNING **: 05:40:06.225: Failed to wrap object of type 'GtkRecentManager'. Hint: this error is commonly caused by failing to call a library init() function.
+++ python3 -c 'import time;print(round(time.time()-1798177205.902286952,1))'
++ echo '@@ svg exit 0 in 0.3 s'
+@@ svg exit 0 in 0.3 s
++ T trace inkscape a.svg --export-plain-svg --export-filename=out.svg '--actions=select-all;object-to-path'
+++ date +%s.%N
++ local t=1798177206.254094560
++ timeout 300 inkscape a.svg --export-plain-svg --export-filename=out.svg '--actions=select-all;object-to-path'
+
+** (inkscape:7368): WARNING **: 05:40:06.574: Failed to wrap object of type 'GtkRecentManager'. Hint: this error is commonly caused by failing to call a library init() function.
+++ python3 -c 'import time;print(round(time.time()-1798177206.254094560,1))'
++ echo '@@ trace exit 0 in 0.3 s'
+@@ trace exit 0 in 0.3 s
++ ls -la out.png
+-rw-r--r-- 1 root root 4091 Dec 25 05:40 out.png
++ echo '@@ picture made'
+@@ picture made
+
+real	0m32.312s
+user	0m6.057s
+sys	0m17.823s

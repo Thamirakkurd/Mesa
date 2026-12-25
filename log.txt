@@ -1,0 +1,7 @@
+inkscape: 158 MB
++ grep -E 'Need to get|^E:'
+Need to get 76.3 MB of archives.
+@@ svg exit 0 in 0.3 s
+@@ trace exit 0 in 0.3 s
+@@ picture made
+real	0m32.312s
