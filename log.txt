@@ -1,1 +1,5 @@
   HOLD READY
+  HOLD DISPLAY 2
+  HOLD DID open
+  HOLD DID policy 2
+######## A display 2
