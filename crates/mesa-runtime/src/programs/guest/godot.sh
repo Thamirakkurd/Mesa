@@ -2,6 +2,8 @@
 #
 # It becomes a package of Debian, so that installing, updating and removing it works as for all
 # others. `apt.sh` reads this file.
+. /usr/local/share/mesa/godot_fix.sh
+
 godot_package() {
     local from=https://github.com/godotengine/godot-builds/releases tag version name at=/var/cache/mesa-godot
     install curl ca-certificates unzip > /dev/null 2>&1
@@ -21,6 +23,7 @@ godot_package() {
     # unzip also ends with an error when it only warns, so the file itself decides.
     unzip -q "$at.zip" -d "$at/usr/bin"
     mv "$at/usr/bin/$name" "$at/usr/bin/godot" || fail "Godot could not be unpacked"
+    godot_fix "$at/usr/bin/godot"
     # A screen that nobody sees is for pictures of the game, the last two are for Android apps.
     cat > "$at/DEBIAN/control" << X
 Package: mesa-godot

@@ -44,7 +44,7 @@ const START: [(&str, &str); 11] = [
 /// What `mesa-game` reads, and how Godot becomes a package.
 const GAME: [(&str, &str); 9] = [
     ("godot.sh", include_str!("guest/godot.sh")),
-    ("godot_editor.sh", include_str!("guest/godot_editor.sh")),
+    ("godot_fix.sh", include_str!("guest/godot_fix.sh")),
     ("game_app.py", include_str!("guest/game_app.py")),
     ("game_new.py", include_str!("guest/game_new.py")),
     ("game.md", include_str!("guest/game.md")),

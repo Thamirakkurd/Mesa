@@ -21,8 +21,8 @@ play() {
 # Godot has to read new files before the game can use them. In a new project it looks for its own
 # font and pictures before it has read them, and calls that a mistake.
 import() {
-    [ -d .godot ] || timeout -k 5 "$LIMIT" bash "$HERE/godot_editor.sh" . --import > /dev/null 2>&1
-    play bash "$HERE/godot_editor.sh" . --import | grep -E 'ERROR|WARNING|^ +(at|\[)'
+    [ -d .godot ] || timeout -k 5 "$LIMIT" godot --headless --path . --import > /dev/null 2>&1
+    play godot --headless --path . --import | grep -E 'ERROR|WARNING|^ +(at|\[)'
 }
 verdict() {
     if grep -qE '(ERROR|WARNING): ' "$FOUND"; then
@@ -65,6 +65,8 @@ case "$what" in
 help | -h | --help) exec cat "$HERE/game.md" ;;
 new) exec python3 "$HERE/game_new.py" "$@" ;;
 esac
+. "$HERE/godot_fix.sh"
+godot_fix_installed
 # Godot says "exit 0" whatever happens, so its words decide.
 FOUND=$(mktemp) PICTURES=$(mktemp -d)
 trap 'rm -rf "$FOUND" "$PICTURES" "$PICTURES.said"' EXIT
