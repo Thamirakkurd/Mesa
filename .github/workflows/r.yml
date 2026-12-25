@@ -5,8 +5,14 @@ concurrency: { group: lab-redroid, cancel-in-progress: true }
 jobs:
   t:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    env: { GH_TOKEN: "${{ github.token }}" }
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      - run: bash probe.sh
+        with: { persist-credentials: false }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: for i in $(seq 1 60); do gh run download "$(cat run_id)" -R "$GITHUB_REPOSITORY" -n mesa-arm64 -D apk && break; sleep 15; done; ls -la apk
+      - run: bash go.sh
+      - if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd out && rm -rf .git && git init -q -b o && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm out && git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" o:lab/redroid-out
