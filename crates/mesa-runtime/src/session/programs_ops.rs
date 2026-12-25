@@ -55,13 +55,14 @@ enum Task {
     Remove(String),
     UpdateUbuntu,
     MoveUbuntu,
+    RemoveBefore,
 }
 
 impl Task {
     fn id(&self) -> &str {
         match self {
             Self::Install(id) | Self::Remove(id) => id,
-            Self::UpdateUbuntu | Self::MoveUbuntu => ProgramWork::UBUNTU,
+            Self::UpdateUbuntu | Self::MoveUbuntu | Self::RemoveBefore => ProgramWork::UBUNTU,
         }
     }
 }
@@ -74,6 +75,8 @@ pub(crate) enum Told {
     Step(u64, String, u8),
     Newest(HashMap<String, String>),
     Found(Vec<Program>),
+    /// How many megabytes the Ubuntu before takes.
+    Before(u32),
 }
 
 impl Session {
@@ -87,7 +90,13 @@ impl Session {
             ProgramsOp::Install(id) => self.want(Task::Install(id)).await,
             ProgramsOp::Remove(id) => self.want(Task::Remove(id)).await,
             ProgramsOp::UpdateUbuntu => self.want(Task::UpdateUbuntu).await,
-            ProgramsOp::MoveUbuntu => self.want(Task::MoveUbuntu).await,
+            ProgramsOp::MoveUbuntu => {
+                self.want(Task::MoveUbuntu).await;
+                // What somebody does in the terminal now would stay in the old one.
+                if self.is_moving_ubuntu() {
+                    self.on_kill_shell().await;
+                }
+            }
             ProgramsOp::Stop(id) => {
                 let job = self.programs.job.take_if(|job| job.task.id() == id);
                 if job.is_some() {
@@ -110,12 +119,7 @@ impl Session {
                     Err(problem) => self.programs.shown.problem = problem,
                 }
             }
-            ProgramsOp::RemoveBefore => {
-                let data = self.shared.data_dir().to_path_buf();
-                let done = tokio::task::spawn_blocking(move || ubuntu::remove_before(&data)).await;
-                let done = done.unwrap_or_else(|err| Err(err.to_string()));
-                self.programs.shown.problem = done.err().unwrap_or_default();
-            }
+            ProgramsOp::RemoveBefore => self.want(Task::RemoveBefore).await,
         }
         self.show_programs().await;
     }
@@ -177,6 +181,7 @@ impl Session {
             Task::UpdateUbuntu => "Updating",
             Task::MoveUbuntu if self.pilot.keepalive_count > 0 => return Err(BUSY.to_owned()),
             Task::MoveUbuntu => "Downloading",
+            Task::RemoveBefore => "Deleting",
         };
         let (stop, stopped) = oneshot::channel();
         let does = task.clone();
@@ -239,6 +244,11 @@ impl Session {
                         }
                         Ok(())
                     }
+                    Task::RemoveBefore => {
+                        let done = move || ubuntu::remove_before(&data);
+                        let done = tokio::task::spawn_blocking(done).await;
+                        done.unwrap_or_else(|err| Err(err.to_string()))
+                    }
                 }
             };
             tokio::select! {
@@ -269,6 +279,10 @@ impl Session {
             }
             Told::Found(found) => {
                 self.programs.shown.found = found;
+                self.show_programs().await;
+            }
+            Told::Before(megabytes) => {
+                self.programs.shown.ubuntu.before_mb = megabytes;
                 self.show_programs().await;
             }
             Told::Step(number, what, percent) if number == self.programs.number => {
@@ -375,6 +389,12 @@ impl Session {
         self.try_fast_ubuntu(false).await;
         self.refresh_dev_tools().await;
         self.refresh_all_harnesses();
+    }
+
+    /// Whatever begins in Ubuntu now would stay behind.
+    pub(super) fn is_moving_ubuntu(&self) -> bool {
+        let job = self.programs.job.as_ref();
+        job.is_some_and(|job| job.task == Task::MoveUbuntu)
     }
 
     // ---- somebody in Linux needs a program ----
@@ -503,10 +523,19 @@ impl Session {
             state.shown.work = None;
         }
         state.shown.free_bytes = storage::free_and_total(&data).map_or(0, |(free, _)| free);
-        // Counting the files of the other Ubuntu takes a while, and they do not change.
         let old = std::mem::take(&mut state.shown.ubuntu);
-        state.shown.ubuntu = ubuntu::ubuntu_state(&data, &old);
+        state.shown.ubuntu = ubuntu::ubuntu_state(&data);
         state.shown.ubuntu.updated_at = state.updated_at;
+        if state.shown.ubuntu.before == old.before {
+            state.shown.ubuntu.before_mb = old.before_mb;
+        } else if let Some(folder) = ubuntu::ubuntu_before(&data) {
+            // Counting takes a while, and the other Ubuntu does not change.
+            let tx = self.aux_tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let megabytes = (storage::size(&folder) / 1_000_000) as u32;
+                let _ = tx.send(AuxEvent::Programs(Told::Before(megabytes)));
+            });
+        }
         let shown = state.shown.clone();
         self.emit(DaemonBody::Programs(shown)).await;
     }
@@ -627,6 +656,9 @@ impl Session {
     }
 }
 
+/// Why nothing can begin in Ubuntu while it moves.
+pub(super) const MOVING: &str =
+    "Mesa goes over to the newer Ubuntu now. Try it again when that is done.";
 const BUSY: &str = "An AI is working now. Wait until it is done, or stop it first.";
 
 fn refusal(name: &str) -> String {

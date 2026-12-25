@@ -67,32 +67,22 @@ fn order(version: &str) -> Vec<u32> {
     parts.filter_map(|part| part.parse().ok()).collect()
 }
 
-/// How it is now. Counting files takes a while, so what was `known` before is not counted again.
-pub fn state(data: &Path, known: &UbuntuState) -> UbuntuState {
+/// How it is now, without the size of the one before.
+pub fn state(data: &Path) -> UbuntuState {
     let version = release(&ubuntu_rootfs_dir(data));
     let newest = fixups::UBUNTU_VERSION;
     let is_old = !version.is_empty() && order(&version) < order(newest);
-    let folder = before(data);
-    let before = folder
-        .as_ref()
-        .map(|folder| release(folder))
-        .unwrap_or_default();
-    let before_mb = match &folder {
-        Some(_) if known.before == before && known.before_mb > 0 => known.before_mb,
-        Some(folder) => megabytes(storage::size(folder)),
-        None => 0,
-    };
+    // Nothing in one that is half deleted says which it was.
+    let before = before(data).map(|folder| match release(&folder) {
+        version if version.is_empty() => "before".to_owned(),
+        version => version,
+    });
     UbuntuState {
         next: if is_old { newest } else { "" }.to_owned(),
-        before,
-        before_mb,
-        updated_at: 0,
+        before: before.unwrap_or_default(),
         version,
+        ..UbuntuState::default()
     }
-}
-
-fn megabytes(bytes: u64) -> u32 {
-    u32::try_from(bytes / 1_000_000).unwrap_or(u32::MAX)
 }
 
 /// Set up the next Ubuntu and go over to it. `tell` hears what is done now and how far it is,
@@ -255,7 +245,6 @@ mod tests {
         let old = ubuntu(data, "ubuntu", "24.04.3");
         fs::create_dir_all(old.join(MODELS)).unwrap();
         fs::write(old.join(MODELS).join("a.gguf"), "model").unwrap();
-        let state = |data: &Path| state(data, &UbuntuState::default());
         let now = state(data);
         assert_eq!(
             (now.version.as_str(), now.next.as_str()),

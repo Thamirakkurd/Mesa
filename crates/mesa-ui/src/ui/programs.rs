@@ -594,7 +594,12 @@ fn UbuntuParts(state: UbuntuState, now: Now, on_done: EventHandler<()>) -> Eleme
             }
         }
         if !before.is_empty() && is_free {
-            FieldLabel { text: format!("Ubuntu {before} is kept, {}", room(state.before_mb)) }
+            FieldLabel {
+                text: match state.before_mb {
+                    0 => format!("Ubuntu {before} is kept"),
+                    size => format!("Ubuntu {before} is kept, {}", room(size)),
+                },
+            }
             GroupNote {
                 text: "If something does not work in the new one, go back. What you have changed in the new one stays there. When all is fine, delete the old one."
                     .to_owned(),

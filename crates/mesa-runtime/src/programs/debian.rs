@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::catalog;
 use crate::rootfs::{extract_rootfs_with, ROOTFS_MARKER};
-use crate::ubuntu::{download_with_resume, ensure_guest_network};
+use crate::ubuntu::{download_with_resume, ensure_guest_network, forget_download};
 
 /// The files that Docker's official Debian is made of.
 const BASE: &str = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/\
@@ -106,7 +106,8 @@ pub async fn ensure_debian(data: &Path, mut tell: impl FnMut(u8)) -> Result<(), 
         // that there is nothing newer.
         fs::remove_dir_all(home.join("var/lib/apt/lists"))?;
         ensure_guest_network(&home);
-        fs::remove_file(&archive)
+        forget_download(&archive);
+        Ok(())
     });
     let unpacked = unpacked
         .await
