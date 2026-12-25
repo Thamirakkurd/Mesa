@@ -37,8 +37,8 @@ const ENTRIES: &[Entry] = &[
         // Made of what its makers publish, by `godot.sh`.
         packages: &["mesa-godot"],
         commands: &["godot", "mesa-game"],
-        download_mb: 200,
-        size_mb: 545,
+        download_mb: 300,
+        size_mb: 884,
     },
     Entry {
         id: "openscad",

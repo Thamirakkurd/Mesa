@@ -13,7 +13,7 @@ const PROJECT: &str = "project.godot";
 /// An icon that is larger than this is not shown.
 const LARGEST: u64 = 2_000_000;
 /// What Godot takes with all that it needs, and its part for Android.
-const GODOT_MB: u32 = 760;
+const GODOT_MB: u32 = 884;
 const TEMPLATE_MB: u32 = 103;
 
 /// The folder of the game: the project itself, or one in it.
