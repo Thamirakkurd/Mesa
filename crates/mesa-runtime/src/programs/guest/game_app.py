@@ -127,7 +127,7 @@ def copy(project, to):
             path = f"{to}/{name}"
             shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
     first = not os.path.isdir(f"{to}/.godot")
-    skip = shutil.ignore_patterns(".git", "*.apk", "look.png*", *([] if first else [".godot"]))
+    skip = shutil.ignore_patterns(".git", "*.apk", "look.png*", "play.png*", *([] if first else [".godot"]))
     shutil.copytree(project, to, ignore=skip, dirs_exist_ok=True, symlinks=True)
 
 

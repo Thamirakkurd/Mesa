@@ -4,11 +4,19 @@ HERE=/usr/local/share/mesa
 
 stop() { echo "$*" >&2; exit 1; }
 
+# A mistake that comes back with every picture is told once.
+ONCE='
+    function tell() { if (text != "" && !told[text]++) printf "%s", text; text = "" }
+    /(ERROR|WARNING): /             { tell(); text = $0 "\n"; next }
+    text != "" && /^ +(at:|\[)/     { text = text $0 "\n"; next }
+                                    { tell(); print }
+    END                             { tell() }
+'
 # Where Mesa's own scripts are named, and what the graphics say about themselves, helps nobody.
 play() {
     timeout -k 5 "$LIMIT" "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' |
-        grep -vE '^(Godot Engine|\[ |Vulkan |OpenGL )|^ *$|GDScript backtrace|game_(check|sheet)\.gd|V-Sync|set_use_vsync' |
-        tee -a "$FOUND"
+        grep -vE '^(Godot Engine|\[ |Vulkan |OpenGL )|^ *$|GDScript backtrace|game_(check|sheet|play)\.gd|at: push_|V-Sync|set_use_vsync' |
+        awk "$ONCE" | tee -a "$FOUND"
 }
 # Godot has to read new files before the game can use them. In a new project it looks for its own
 # font and pictures before it has read them, and calls that a mistake.
@@ -24,6 +32,33 @@ verdict() {
     echo "No mistakes."
 }
 
+# Runs the game where nobody sees it, and fills $PICTURES.
+pictures() {
+    local before stage=(xvfb-run -a -s "-screen 0 1920x1920x24") game=(--path . --audio-driver Dummy --disable-vsync "$@")
+    LIMIT=300
+    import
+    # The graphics chip draws the game as it will look on the phone.
+    if mesa-chip ready; then
+        LIMIT=180 before=$(cat "$FOUND")
+        play "${stage[@]}" mesa-chip godot "${game[@]}" > "$PICTURES.said"
+        if compgen -G "$PICTURES/*.png" > /dev/null; then
+            cat "$PICTURES.said"
+            return
+        fi
+        # What went wrong there is no mistake of the game.
+        echo "$before" > "$FOUND"
+        echo "The graphics chip failed, so the picture is drawn without it."
+    fi
+    # Without the chip only the simplest way to draw is fast enough.
+    LIMIT=600
+    play "${stage[@]}" godot --rendering-method gl_compatibility "${game[@]}"
+}
+# Four moments of the game beside each other.
+show() {
+    LIMIT=60
+    play godot --headless --path . --script "$HERE/game_sheet.gd" -- "$PICTURES" "$PWD/$1"
+}
+
 what=${1:-help}
 shift
 case "$what" in
@@ -31,8 +66,8 @@ help | -h | --help) exec cat "$HERE/game.md" ;;
 new) exec python3 "$HERE/game_new.py" "$@" ;;
 esac
 # Godot says "exit 0" whatever happens, so its words decide.
-FOUND=$(mktemp)
-trap 'rm -rf "$FOUND" ${PICTURES:+"$PICTURES" "$PICTURES.said"}' EXIT
+FOUND=$(mktemp) PICTURES=$(mktemp -d)
+trap 'rm -rf "$FOUND" "$PICTURES" "$PICTURES.said"' EXIT
 while [ ! -f project.godot ]; do
     [ "$PWD" != / ] || stop "There is no project.godot here. See: mesa-game help"
     cd ..
@@ -48,32 +83,15 @@ check)
     verdict
     ;;
 look)
-    LENGTH=${1:-4} SCENE=$2 PICTURES=$(mktemp -d)
-    pictures() { compgen -G "$PICTURES/*.png" > /dev/null; }
-    film() {
-        play xvfb-run -a -s "-screen 0 1280x1280x24" "$@" --path . --audio-driver Dummy \
-            --disable-vsync --write-movie "$PICTURES/a.png" --fixed-fps 10 \
-            --quit-after "$((LENGTH * 10))" ${SCENE:+"$SCENE"} |
-            grep -vE '^(Movie|Done|Encoding|CPU|GPU|-+$|Recording|[0-9]+ frames)'
-    }
-    LIMIT=300
-    import
-    # The graphics chip draws the game as it will look on the phone.
-    if mesa-chip ready; then
-        LIMIT=180 BEFORE=$(cat "$FOUND")
-        film mesa-chip godot > "$PICTURES.said"
-        if pictures; then
-            cat "$PICTURES.said"
-        else
-            # What went wrong there is no mistake of the game.
-            echo "$BEFORE" > "$FOUND"
-            echo "The graphics chip failed, so the picture is drawn without it."
-        fi
-    fi
-    # Without the chip only the simplest way to draw is fast enough.
-    LIMIT=600
-    pictures || film godot --rendering-method gl_compatibility
-    play godot --headless --path . --script "$HERE/game_sheet.gd" -- "$PICTURES" "$PWD/look.png"
+    SCENE=$2
+    pictures --write-movie "$PICTURES/a.png" --fixed-fps 10 --quit-after "$((${1:-4} * 10))" ${SCENE:+"$SCENE"} |
+        grep -vE '^(Movie|Done|Encoding|CPU|GPU|-+$|Recording|[0-9]+ frames)'
+    show look.png
+    verdict
+    ;;
+play)
+    pictures --fixed-fps 30 --script "$HERE/game_play.gd" -- "${1:-15}" "$PICTURES"
+    show play.png
     verdict
     ;;
 app) exec python3 "$HERE/game_app.py" "$@" ;;
