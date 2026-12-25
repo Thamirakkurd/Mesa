@@ -176,7 +176,7 @@ fn probe_duration(
     if clean.contains(NO_FFMPEG) {
         return Err(err(
             call,
-            "ffmpeg is not installed in the guest. Install it (Settings → Developer tools → \
+            "ffmpeg is not installed in the guest. Install it (Menu → Tools → Programs → \
              FFmpeg, or run_command `apt-get install -y ffmpeg`) and call video_frames again.",
         ));
     }

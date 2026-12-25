@@ -18,6 +18,7 @@ use crate::ui::kit::{ListRow, Press};
 use crate::ui::menu::cli::CliPage;
 use crate::ui::menu::settings::{ProviderEditor, SettingsPageBody};
 use crate::ui::own_tasks::{self, OwnTasksPage};
+use crate::ui::programs::{self, ProgramsPage};
 use crate::ui::shell::nav::{ActionTarget, MenuRoute, Nav, SettingsPage, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -42,6 +43,7 @@ pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                     MenuRoute::Projects => rsx! { ProjectList { app, overlay } },
                     MenuRoute::Tools => rsx! { ToolsGroup { app, overlay } },
                     MenuRoute::OwnTasks => rsx! { OwnTasksPage { app } },
+                    MenuRoute::Programs => rsx! { ProgramsPage { app, overlay } },
                     MenuRoute::Settings => rsx! { SettingsList {} },
                     MenuRoute::Page(page) => rsx! { SettingsPageBody { app, page } },
                     MenuRoute::Provider(id) => rsx! {
@@ -505,12 +507,12 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
 #[component]
 fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
+    use_hook(programs::look);
     let model = app.read();
     let watching = model.ci.watching;
     let mcp = model.enabled_mcp_count();
     let skills = model.skills.iter().filter(|row| row.enabled).count();
-    let installed = model.dev_tools.iter().filter(|row| row.installed).count();
-    let total = model.dev_tools.len();
+    let installed = programs::summary(&model);
     let own = own_tasks::summary(&model);
     rsx! {
         div { class: "page menu-index",
@@ -541,11 +543,12 @@ fn ToolsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
             div { class: "section-label", "Development" }
             Group {
                 Row {
-                    icon: IconName::Terminal,
-                    label: "Developer tools".to_owned(),
-                    value: format!("{installed} / {total} installed"),
+                    icon: IconName::Cube,
+                    label: "Programs".to_owned(),
+                    sub: "Blender, LibreOffice and thousands more".to_owned(),
+                    value: installed,
                     end: RowEnd::Chevron,
-                    on_tap: move |_| overlay.set(Overlay::DevTools),
+                    on_tap: move |_| nav.push(MenuRoute::Programs),
                 }
                 Row {
                     icon: IconName::GitMerge,

@@ -37,6 +37,15 @@ fn meta_path(archive: &Path) -> PathBuf {
     sibling(archive, ".meta")
 }
 
+/// Delete an archive that is unpacked, and what was noted about it.
+pub fn forget_download(archive: &Path) {
+    for file in [archive.to_owned(), meta_path(archive)] {
+        if let Err(err) = fs::remove_file(&file) {
+            log::debug!("{} was not deleted: {err}", file.display());
+        }
+    }
+}
+
 /// Choose a restart/resume strategy for a partial download.
 fn generate_range_plan(
     part_len: u64,
@@ -129,7 +138,7 @@ async fn remote_size(client: &Client, url: &str) -> u64 {
 }
 
 /// Download and verify a single URL, resuming a prior `.part` when possible.
-pub(super) async fn download_with_resume<F>(
+pub async fn download_with_resume<F>(
     client: &Client,
     url: &str,
     archive: &Path,

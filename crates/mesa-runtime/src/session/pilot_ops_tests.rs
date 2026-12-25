@@ -646,7 +646,7 @@ async fn stopped_cli_stays_blocked_until_retired_and_new_cli_starts() {
         })
         .await;
 
-    let port = start_pilot_bridge(Arc::clone(&pilot), DeskPort::new().0)
+    let port = start_pilot_bridge(Arc::clone(&pilot), DeskPort::new().0, None)
         .await
         .expect("bridge port");
     let token = pilot.bridge_token();
@@ -993,7 +993,7 @@ impl CliRig {
                 enabled: true,
             })
             .await;
-        let port = start_pilot_bridge(Arc::clone(&pilot), DeskPort::new().0)
+        let port = start_pilot_bridge(Arc::clone(&pilot), DeskPort::new().0, None)
             .await
             .expect("bridge port");
         let token = pilot.bridge_token();

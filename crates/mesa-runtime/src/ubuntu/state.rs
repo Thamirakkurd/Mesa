@@ -73,14 +73,14 @@ pub fn pick_ubuntu_entry(sha256sums: &str) -> Option<(String, String)> {
 }
 
 fn is_ubuntu_base(file: &str) -> bool {
-    file.starts_with("ubuntu-base-24.04")
+    file.starts_with("ubuntu-base-26.04")
         && file.contains("-base-arm64.tar.gz")
         && !file.contains('/')
 }
 
-/// Point-release number: `24.04` is 0, `24.04.3` is 3.
+/// Point-release number: `26.04` is 0, `26.04.3` is 3.
 fn point_release(file: &str) -> u64 {
-    let rest = file.strip_prefix("ubuntu-base-24.04").unwrap_or("");
+    let rest = file.strip_prefix("ubuntu-base-26.04").unwrap_or("");
     let digits: String = rest
         .trim_start_matches('.')
         .chars()
@@ -129,15 +129,15 @@ mod tests {
         let sums = concat!(
             "\n   \n",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ",
-            "ubuntu-base-24.04-base-arm64.tar.gz\n",
+            "ubuntu-base-26.04-base-arm64.tar.gz\n",
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *",
-            "ubuntu-base-24.04.1-base-arm64.tar.gz\n",
+            "ubuntu-base-26.04.1-base-arm64.tar.gz\n",
             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  ",
-            "ubuntu-base-24.04-base-amd64.tar.gz\n",
+            "ubuntu-base-26.04-base-amd64.tar.gz\n",
         );
         let (sha, file) = pick_ubuntu_entry(sums).expect("an arm64 entry");
         assert_eq!(sha, "b".repeat(64));
-        assert_eq!(file, "ubuntu-base-24.04.1-base-arm64.tar.gz");
+        assert_eq!(file, "ubuntu-base-26.04.1-base-arm64.tar.gz");
         assert!(pick_ubuntu_entry("\n  \nnonsense\n").is_none());
     }
 }

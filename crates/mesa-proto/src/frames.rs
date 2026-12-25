@@ -13,12 +13,12 @@ use crate::conversation::{
     DraftView, FileContent, FileWork, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult,
     HarnessId, HarnessLog, HarnessOp, LiveOp, LivePage, LocalLlmStatus, LocalTuning, MadePiece,
     McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, OwnTasks, OwnTasksOp,
-    PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary,
-    QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport, RootfsProgress, SearchHit,
-    SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles, SessionSummary,
-    ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta, StreamFinished,
-    TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, TestApp, TestAppOp,
-    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
+    PermissionDecision, PermissionPrompt, Programs, ProgramsOp, ProjectSummary, ProviderInfo,
+    QueuedItemSummary, QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport,
+    RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles,
+    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
+    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
+    TestApp, TestAppOp, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -753,6 +753,8 @@ pub enum ClientBody {
         url: String,
         phone: DraftPhone,
     },
+    /// Linux programs, and the Ubuntu below them.
+    Programs(ProgramsOp),
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -977,6 +979,7 @@ pub enum DaemonBody {
     Live(DraftLive),
     /// Another page was found. The first one has the number 0.
     LivePage(LivePage),
+    Programs(Programs),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

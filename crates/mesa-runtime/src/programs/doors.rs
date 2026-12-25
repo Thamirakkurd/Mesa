@@ -1,0 +1,153 @@
+//! The small commands in Ubuntu that lead to the programs in Debian.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::{catalog, debian};
+use crate::build::TOOLS_SCRIPT;
+
+const BIN: &str = "usr/local/bin";
+const SHARE: &str = "usr/local/share/mesa";
+/// Mesa works with these itself, and gets them for Ubuntu when they are missing.
+const MESAS: [&str; 2] = ["ffmpeg", "ffprobe"];
+/// The second line of each door. Nothing without it is ever changed or deleted.
+const SIGN: &str = "# Mesa: a door.";
+const APT: &str = include_str!("guest/apt.sh");
+const RUN: &str = include_str!("guest/mesa-run");
+const GET: &str = include_str!("guest/mesa-get");
+const GUIDE: &str = include_str!("guest/programs.md");
+const MODELS: &str = include_str!("guest/mesa3d.py");
+const MODELS_DOOR: &str = include_str!("guest/mesa-3d");
+const GAME_DOOR: &str = include_str!("guest/mesa-game");
+/// What `mesa-game` reads.
+const GAME: [(&str, &str); 3] = [
+    ("game.md", include_str!("guest/game.md")),
+    ("game_check.gd", include_str!("guest/game_check.gd")),
+    ("game_sheet.gd", include_str!("guest/game_sheet.gd")),
+];
+
+/// What the AIs are told about the programs.
+pub fn guide() -> &'static str {
+    GUIDE
+}
+
+/// Bring the doors in Ubuntu up to date: after Mesa has started, and whenever a program came or
+/// went. `port` and `token` are those of the bridge.
+pub fn write(data: &Path, ubuntu: &Path, port: u16, token: &str) -> io::Result<()> {
+    let share = ubuntu.join(SHARE);
+    fs::create_dir_all(&share)?;
+    fs::write(share.join("tools.sh"), TOOLS_SCRIPT)?;
+    fs::write(share.join("apt.sh"), APT)?;
+    fs::write(share.join("programs.md"), GUIDE)?;
+    let bin = ubuntu.join(BIN);
+    fs::create_dir_all(&bin)?;
+    let run = RUN.replace("@PORT@", &port.to_string());
+    door(&bin.join("mesa-run"), &run.replace("@TOKEN@", token))?;
+    door(&bin.join("mesa-get"), GET)?;
+
+    let mut names = BTreeSet::new();
+    let own = |name: &str| {
+        MESAS.contains(&name)
+            || ["usr/bin", "usr/sbin"]
+                .iter()
+                // A link may lead to a place in Ubuntu, which cannot be followed from here.
+                .any(|at| ubuntu.join(at).join(name).symlink_metadata().is_ok())
+    };
+    for command in catalog::known().iter().flat_map(|entry| entry.commands) {
+        // What Ubuntu has itself stays, until the user installs a newer one.
+        if debian::is_there(data, command) || !own(command) {
+            names.insert((*command).to_owned());
+        }
+    }
+    for kept in debian::Kept::read(data) {
+        let brought = commands(data, &kept.id);
+        let shared = shared_names(data, &brought);
+        names.extend(shared.into_iter().filter(|name| !own(name)));
+        names.extend(brought);
+    }
+    for entry in fs::read_dir(&bin)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_own = matches!(name.as_str(), "mesa-run" | "mesa-get");
+        if !is_own && !names.contains(&name) && is_door(&entry.path()) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    for name in &names {
+        let path = bin.join(name);
+        // A program that the user put there is not ours.
+        if path.symlink_metadata().is_err() || is_door(&path) {
+            let text = format!("#!/bin/bash\n{SIGN}\nexec /usr/local/bin/mesa-run {name} \"$@\"\n");
+            door(&path, &text)?;
+        }
+    }
+    Ok(())
+}
+
+/// Mesa's own files in Debian.
+pub fn furnish(data: &Path) -> io::Result<()> {
+    let home = debian::folder(data);
+    let share = home.join(SHARE);
+    fs::create_dir_all(&share)?;
+    fs::write(share.join("tools.sh"), TOOLS_SCRIPT)?;
+    fs::write(share.join("apt.sh"), APT)?;
+    fs::write(share.join("mesa3d.py"), MODELS)?;
+    for (name, text) in GAME {
+        fs::write(share.join(name), text)?;
+    }
+    let bin = home.join(BIN);
+    fs::create_dir_all(&bin)?;
+    door(&bin.join("mesa-3d"), MODELS_DOOR)?;
+    door(&bin.join("mesa-game"), GAME_DOOR)
+}
+
+fn is_door(path: &Path) -> bool {
+    let text = fs::read(path).unwrap_or_default();
+    String::from_utf8_lossy(&text[..text.len().min(200)]).contains(SIGN)
+}
+
+fn door(path: &Path, text: &str) -> io::Result<()> {
+    // A program that reads it now keeps the old one.
+    let new = path.with_extension("mesa-new");
+    fs::write(&new, text)?;
+    // Only Mesa's own user may read the token.
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o700))?;
+    fs::rename(&new, path)
+}
+
+/// The commands that a package brought.
+fn commands(data: &Path, package: &str) -> Vec<String> {
+    let info = debian::folder(data).join("var/lib/dpkg/info");
+    let lists = [format!("{package}.list"), format!("{package}:arm64.list")];
+    let list = lists
+        .iter()
+        .find_map(|name| fs::read_to_string(info.join(name)).ok());
+    let is_name = |name: &&str| !name.is_empty() && !name.contains('/');
+    let list = list.unwrap_or_default();
+    let found = list.lines().filter_map(|line| {
+        let name = line
+            .strip_prefix("/usr/bin/")
+            .or_else(|| line.strip_prefix("/usr/games/"))?;
+        Some(name).filter(is_name)
+    });
+    found.map(str::to_owned).collect()
+}
+
+/// Names such as `figlet`, behind which Debian puts one of several programs: `figlet-figlet`.
+fn shared_names(data: &Path, commands: &[String]) -> Vec<String> {
+    let folder = debian::folder(data).join("var/lib/dpkg/alternatives");
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = files.filter_map(|file| {
+        let about = fs::read_to_string(file.path()).ok()?;
+        // The first line is "auto" or "manual", then comes the name, and later the programs.
+        let mut programs = about
+            .lines()
+            .filter_map(|line| line.strip_prefix("/usr/bin/"));
+        let name = programs.next()?.to_owned();
+        let is_ours = programs.any(|program| commands.iter().any(|one| one == program));
+        is_ours.then_some(name)
+    });
+    names.collect()
+}

@@ -13,6 +13,14 @@ export PATH=$HOME/.cargo/bin:$PATH
 # for a version.
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 
+# Google's programs for Intel computers run through QEMU. Newer releases of Ubuntu have it under
+# another name.
+RELEASE=$(. /etc/os-release && echo "$VERSION_ID $VERSION_CODENAME")
+case "$RELEASE" in
+"24.04 "*) QEMU=qemu-x86_64-static QEMU_PACKAGE=qemu-user-static ;;
+*) QEMU=qemu-x86_64 QEMU_PACKAGE=qemu-user ;;
+esac
+
 say() { echo "@@ $*"; }
 # Something of Mesa or of Ubuntu does not work, or a mistake in the project.
 fail() { say "fail $*"; exit 1; }
@@ -97,7 +105,7 @@ intel() {
     local work one
     work=$(mktemp -d) && mkdir -p "$work/state/lists/partial" "$work/cache/archives/partial" "$INTEL"
     echo "deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg]" \
-        "http://archive.ubuntu.com/ubuntu noble main" > "$work/list"
+        "http://archive.ubuntu.com/ubuntu ${RELEASE#* } main" > "$work/list"
     : > "$work/status"
     local other=(-o APT::Architecture=amd64 -o APT::Architectures::=amd64
         -o "Dir::State=$work/state" -o "Dir::State::status=$work/status"
@@ -121,7 +129,7 @@ aapt2() {
     mkdir -p "${AAPT2%/*}"
     cat > "$AAPT2" <<X
 #!/bin/sh
-exec qemu-x86_64-static -L $INTEL "\$(ls -d $SDK/build-tools/*/aapt2 | sort -V | tail -n 1)" "\$@"
+exec $QEMU -L $INTEL "\$(ls -d $SDK/build-tools/*/aapt2 | sort -V | tail -n 1)" "\$@"
 X
     chmod +x "$AAPT2"
 }

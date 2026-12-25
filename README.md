@@ -25,7 +25,11 @@ on one phone.
 - **Tasks and triggers**: a model can wake itself up again, at a time or when a check succeeds,
   and give work to a task that runs beside the chat. It decides by itself whether that helps.
   You see all of it in one list, can stop it, and set how often a day it may happen.
-- **Ubuntu 24.04** inside the app, without root: a terminal, Git, Node.js and your projects.
+- **Real Linux programs**: Blender, GIMP, LibreOffice, QGIS, KiCad, FFmpeg and thousands more,
+  each installed by itself, always in its newest version. The AIs work with them. When one is
+  missing, Mesa asks you, installs it, and the AI goes on.
+- **Ubuntu 26.04** inside the app, without root: a terminal, Git, Node.js and your projects. A
+  newer Ubuntu is set up beside the one you have, and you can go back.
 
 It needs a 64-bit ARM phone with Android 10 or later. The engine is written in Rust, the
 pages in Rust with [Dioxus](https://github.com/DioxusLabs/dioxus), and the Android shell in
@@ -51,6 +55,8 @@ Mesa stands on the work of others. Thank you to:
 | [vroot](https://github.com/qwerty123yucy/vroot) | "Faster Ubuntu": runs Ubuntu's programs without root and with little delay. Mesa's changes are in [`native/vroot`](native/vroot). | MIT |
 | [PRoot](https://github.com/termux/proot) (Termux) | Runs Ubuntu's programs without root | GPL-2.0-or-later |
 | [Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/) and [Alpine Linux](https://alpinelinux.org) | The Linux systems inside of the app | several |
+| [Debian](https://www.debian.org) | Where the Linux programs come from | several |
+| [Quaternius](https://quaternius.com) | The bodies, hair and movements for 3D people | CC0-1.0 |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | Runs language models on the phone | MIT |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Speech to text and text to speech on the phone | Apache-2.0 |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | The engine below sherpa-onnx | MIT |
@@ -61,5 +67,5 @@ Mesa stands on the work of others. Thank you to:
 | [Material Icons](https://github.com/google/material-design-icons) | The icons of the apps that Draft UI shows | Apache-2.0 |
 | [Roboto Flex](https://github.com/googlefonts/roboto-flex) and [Roboto Mono](https://github.com/googlefonts/robotomono) | The app's letters | OFL-1.1 |
 
-Claude, ChatGPT, Codex, Antigravity, Ubuntu and the other names belong to their owners. Mesa
+Claude, ChatGPT, Codex, Antigravity, Ubuntu, Debian and the other names belong to their owners. Mesa
 is not made or approved by them.

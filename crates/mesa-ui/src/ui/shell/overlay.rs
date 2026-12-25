@@ -15,7 +15,8 @@ pub enum Overlay {
     GetCode,
     McpServers,
     Skills,
-    DevTools,
+    /// A Linux program, or Ubuntu.
+    Program,
     Backup,
     Diff,
     Ci,

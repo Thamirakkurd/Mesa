@@ -39,6 +39,7 @@ mod own_tasks_ops;
 mod permission_ops;
 mod picture_ops;
 mod pilot_ops;
+mod programs_ops;
 mod project_ops;
 mod queue_ops;
 mod resource_ops;
@@ -251,6 +252,7 @@ pub struct Session {
     site_number: u32,
     /// The app of a project as a real app beside the user's own.
     test_app: build_ops::TestAppState,
+    programs: programs_ops::ProgramsState,
     /// The triggers and tasks that models have made.
     own_tasks: own_tasks_ops::OwnTasksState,
     /// Assistant (Skydive) settings, status and the running task's cancel handle.
@@ -549,6 +551,7 @@ pub(crate) enum AuxEvent {
     /// Tell the pages something that a background task has found out.
     Show(Box<DaemonBody>),
     StorageCounted(StorageReport),
+    Programs(programs_ops::Told),
     /// A web page that another app shared, for the attachment `id`.
     PageRead {
         id: String,
@@ -1001,6 +1004,7 @@ impl Session {
             site: None,
             site_number: 0,
             test_app: build_ops::TestAppState::default(),
+            programs: programs_ops::ProgramsState::default(),
             own_tasks: own_tasks_ops::OwnTasksState::default(),
             assistant: assistant_ops::AssistantActor::default(),
             assistant_worker_tx,
@@ -1091,6 +1095,8 @@ impl Session {
         // Without its sender this one is silent.
         let asks = self.shared.take_desk_asks();
         let mut desk_asks = asks.unwrap_or_else(|| crate::own_tasks::DeskPort::new().1);
+        let needs = self.shared.take_program_needs();
+        let mut needs = needs.unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
         let mut assistant_audio_rx = self.assistant_audio_rx.take();
         let assistant_frame_slot = self.assistant_frame_slot.take();
 
@@ -1177,6 +1183,7 @@ impl Session {
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
                 Some(ask) = desk_asks.recv() => self.on_desk_ask(ask).await,
+                Some(need) = needs.recv() => self.on_program_need(need).await,
                 Some(ev) = assistant_worker_rx.recv() => self.on_assistant_worker_event(ev).await,
                 Some(sound) = async {
                     match assistant_audio_rx.as_mut() {

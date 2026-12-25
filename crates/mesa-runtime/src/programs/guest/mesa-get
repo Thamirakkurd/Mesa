@@ -1,0 +1,6 @@
+#!/bin/bash
+# Mesa: a door. Installs a program of Debian by its name, after the user has said yes.
+[ -n "$1" ] || exec cat /usr/local/share/mesa/programs.md
+for name in "$@"; do
+    /usr/local/bin/mesa-run @get "$name" < /dev/null || exit
+done

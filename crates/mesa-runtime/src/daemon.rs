@@ -129,6 +129,7 @@ impl MesaDaemon {
             .block_on(crate::pilot::bridge::start_pilot_bridge(
                 shared.pilot(),
                 shared.desk().clone(),
+                Some(shared.programs_port()),
             ))
             .unwrap_or_else(|err| {
                 log::error!("mesa-pilot bridge did not start: {err}");

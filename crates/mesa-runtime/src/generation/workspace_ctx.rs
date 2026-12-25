@@ -100,7 +100,10 @@ const WORKSPACE_RULES: &str = "\nAnswer questions about the project itself (name
 remote, branch) from these details before running tools. Stay inside the working \
 directory. Attachments are only the files listed with the user's current message; \
 never browse `.mesa/`. If the listing is empty, the code has not been downloaded \
-yet: say so and suggest Get code in the Files tab instead of searching elsewhere.\n";
+yet: say so and suggest Get code in the Files tab instead of searching elsewhere.
+For 3D models, photos, drawings, sound, video, Office files, PDF, scans or maps, real Linux \
+programs are there, such as `mesa-3d`, `soffice`, `ffmpeg` or `gimp-console`: run `mesa-get` \
+to see them all.\n";
 
 /// Append one `Label: value` line, skipping absent values.
 fn push_field(out: &mut String, label: &str, value: &str) {

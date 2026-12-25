@@ -1,0 +1,53 @@
+# Installs, updates and removes programs, in Ubuntu and in Debian.
+#
+# Lines that begin with "@@" are for Mesa, and so are those of apt that say how far it is. An
+# install that was stopped on its way goes on the next time.
+. /usr/local/share/mesa/tools.sh
+HOME_OF_TOOLS=/var/lib/mesa
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+
+work() { apt "$1" -y --no-install-recommends -o Dpkg::Use-Pty=0 -o APT::Status-Fd=3 "${@:2}" 3>&1; }
+
+# One program that dpkg could not finish keeps all others away.
+insist() {
+    local round
+    work "$@" && return
+    apt clean
+    for round in 1 2 3 4; do
+        mend || [ $round = 1 ] || break
+        work install -f
+        work "$@" && return
+    done
+    return 1
+}
+
+mkdir -p "$HOME_OF_TOOLS"
+dpkg --configure -a
+what=$1
+shift
+case "$what" in
+install)
+    apt update -qq || fail "The list of programs could not be downloaded. Is the phone online?"
+    insist install "$@"
+    [ -z "$(missing "$@")" ] || fail "Debian could not install $(missing "$@" | tr '\n' ' ')"
+    ;;
+remove)
+    insist purge "$@" || fail "It could not be removed"
+    insist autoremove --purge
+    ;;
+upgrade)
+    apt update -qq || fail "The list of programs could not be downloaded. Is the phone online?"
+    insist upgrade --with-new-pkgs || fail "Not everything could be updated"
+    insist autoremove
+    ;;
+find)
+    # Without what only other programs need.
+    [ -n "$(ls /var/lib/apt/lists/*_Packages* 2> /dev/null)" ] || apt update -qq
+    apt-cache search --names-only -- "$1" > /tmp/found
+    apt-cache search -- "$1" >> /tmp/found
+    grep -vE '^(lib|gir1|golang-|ruby-|node-|r-cran|python3?-|fonts-|haskell|ghc-|elpa-|php-)|^[^ ]*-(dev|doc|dbg|data|common|l10n|dbgsym|examples|tests?|locales?|i18n) ' /tmp/found |
+        awk '!seen[$1]++' | head -n 40 | sed 's/^/@@ found /'
+    ;;
+esac
+apt clean
+say "done"

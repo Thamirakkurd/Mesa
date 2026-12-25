@@ -151,13 +151,20 @@ pub(super) fn mutating_contracts() -> [ToolContract; 3] {
         },
         ToolContract {
             name: "run_command",
-            description: "Run a shell command in the project root inside the guest.",
+            description: "Run a shell command in the project root inside the guest. It is \
+                          stopped after 60 seconds, unless you give it more.",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
                         "description": "Shell command run from the project root.",
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 900,
+                        "description": "How long it may take, for builds, installs and downloads.",
                     }
                 },
                 "required": ["command"],

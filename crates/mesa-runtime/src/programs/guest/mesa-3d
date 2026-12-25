@@ -1,0 +1,101 @@
+#!/bin/bash
+# Mesa: a door. 3D models with Blender, without its window: makes them, looks at them, and counts what they
+# cost a phone. The work itself is in mesa3d.py.
+HERE=/usr/local/share/mesa
+HOME_3D=/opt/mesa-3d
+PEOPLE=https://raw.githubusercontent.com/Thamirakkurd/Mesa/0d2a5e3f5e9b61975dc7f4b60a72a549c64f7f62/people.tar.xz
+SUM=dedd241120f4663f040f0f1e10c2c8fbc342ded21ab6d4d59c357c5308b96c0e
+
+stop() { echo "$*" >&2; exit 1; }
+
+help() {
+    cat << 'X'
+mesa-3d make SCRIPT.py [NAME]   runs a Blender script, saves NAME.glb and NAME.png, and tells
+                                the triangles, surfaces, bones, size in metres and movements
+mesa-3d look FILE [NAME]        the same picture and numbers for a .glb, .gltf, .fbx, .obj, .stl
+                                or .blend that is there already
+mesa-3d moves                   the ready movements for people
+mesa-3d help
+
+For people it gets the free bodies the first time (14 MB).
+
+The picture shows the model from the front, the back, the right and from above. ALWAYS look at
+it, and correct the script until the model is right. Work in small steps: first the rough shape,
+then the details.
+
+In SCRIPT.py all of Blender (bpy) can be used, and these are ready without an import. Lengths are
+in metres, Z is up, and the front looks to -Y:
+
+paint(thing, color="#8a3b1e", metal=0, rough=0.7, picture=None, bumps=None, glow=0, repeat=1)
+unwrap(thing)                   before a picture lies on a thing that was built from points
+smooth(thing, angle=40)         round surfaces look round
+join(a, b, ..., name="hammer")  one thing is faster to draw than many
+lighter(thing, triangles)       leaves out what is hardly seen
+
+rig = person("male" or "female", height=1.8)    a ready body with 65 bones
+hair(rig, "beard", color="#1c1210")             beard, buzzed, buzzed_female, parted, long, buns
+moves(rig, "Sprint_Loop", "Jump_Start")         ready movements, by their names
+pose(rig, "Sprint_Loop", at=0.3)                how the person stands in the picture
+hold(rig, thing, "hand_r", place=(0, 0, 0), turn=(0, 0, 0))
+                                fastens a thing to a bone. Y runs along the bone
+clothe(rig, "trousers", ["pelvis", "thigh", "calf"], out=0.02, loose=0.06)
+                                clothes made from the skin: they bend with the body. The skin
+                                below them is left out
+bones(rig)                      Head, neck_01, spine_01 to spine_03, clavicle_l, upperarm_l,
+                                lowerarm_l, hand_l, pelvis, thigh_l, calf_l, foot_l, ball_l,
+                                and the same with _r
+
+An example, hammer.py:
+    bpy.ops.mesh.primitive_cylinder_add(radius=0.02, depth=0.8, vertices=12)
+    stick = bpy.context.object
+    paint(stick, "#5a3a1c")
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0.38))
+    head = bpy.context.object
+    head.scale = (0.3, 0.14, 0.14)
+    head.modifiers.new("edges", "BEVEL").width = 0.01
+    paint(head, "#6d7278", metal=1, rough=0.35)
+    join(stick, head, name="hammer")
+
+A game on a phone: 10,000 to 15,000 triangles for the hero, 500 to 3,000 for things on the way,
+few surfaces, pictures up to 1024 wide. The bodies, hair and movements are by Quaternius and free
+for every use (CC0).
+X
+}
+
+# The free bodies, hair and movements.
+people() {
+    [ -e "$HOME_3D/ready" ] && [ "$(cat "$HOME_3D/ready")" = "$SUM" ] && return
+    echo "Getting the free bodies and movements (14 MB)"
+    rm -rf "$HOME_3D" && mkdir -p "$HOME_3D"
+    python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(*sys.argv[1:])' "$PEOPLE" "$HOME_3D/pack" &&
+        echo "$SUM  $HOME_3D/pack" | sha256sum -c --status &&
+        python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="data")' \
+            "$HOME_3D/pack" "$HOME_3D" || stop "The free bodies could not be downloaded. Try again later."
+    rm "$HOME_3D/pack"
+    echo "$SUM" > "$HOME_3D/ready"
+}
+
+blend() {
+    # What Blender says about itself helps nobody, all else may.
+    PYTHONWARNINGS=ignore blender -b --factory-startup --python-exit-code 1 -P "$HERE/mesa3d.py" -- "$@" 2>&1 | grep -avE \
+        '^(Blender [0-9q]|INFO |[0-9:]+ \| INFO: |ERROR MeshOptimizer|[0-9:.]+  render |could not get a list of mounted)|^$'
+    return "${PIPESTATUS[0]}"
+}
+
+what=$1 file=$2
+case "$what" in
+make | look)
+    [ -f "$file" ] || stop "There is no file ${file:-named}. See: mesa-3d help"
+    file=$(realpath "$file")
+    name=$(realpath -m "${3:-${file%.*}}")
+    name=${name%.glb}
+    if [ "$what" = make ] && grep -qE '\b(person|moves|hair)\(' "$file"; then people; fi
+    blend "$what" "$file" "$name"
+    ;;
+moves)
+    people
+    cat "$HOME_3D/moves/list"
+    ;;
+"" | help | -h | --help) help ;;
+*) stop "mesa-3d does not know \"$what\". See: mesa-3d help" ;;
+esac

@@ -1,0 +1,97 @@
+/* Linux programs: the page, the sheet of one, and the pop-up when an AI needs one. */
+.programs-top {
+  display: grid;
+  gap: 2px;
+  margin: 4px 8px 14px;
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.programs-top strong {
+  color: var(--on);
+  font: var(--t-title);
+}
+
+.programs-page .kit-row-sub {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The row opens the sheet, and its button does the next thing at once. */
+.program-row {
+  padding: 0 18px 0 0;
+}
+
+.program-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  min-height: 64px;
+  padding: 10px 0 10px 18px;
+  color: var(--on);
+  text-align: left;
+}
+
+.program-do {
+  flex: none;
+  min-width: 84px;
+  min-height: 40px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+.program-do:not(.primary) {
+  background: var(--pc);
+  color: var(--on-pc);
+}
+
+.program-bar {
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--s3);
+}
+
+.program-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--p);
+  transition: width 0.4s var(--glide);
+}
+
+.program-hero {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 6px 8px 18px;
+  text-align: center;
+}
+
+.program-hero .tile {
+  width: 72px;
+  height: 72px;
+  border-radius: 24px;
+}
+
+.program-hero p {
+  margin: 0;
+  color: var(--soft);
+  font: var(--t-body);
+}
+
+.program-buttons {
+  display: flex;
+  gap: 10px;
+}
+
+.program-buttons > .btn {
+  flex: 1;
+}
+
+.program-after {
+  margin: 14px 8px 0;
+  text-align: center;
+}

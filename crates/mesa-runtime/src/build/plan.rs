@@ -66,10 +66,14 @@ impl Plan {
         let tools = &TOOLS[1..];
         let mut needed = vec![
             (format!("usr/lib/jvm/java-{}-openjdk-arm64", self.java), 300),
-            ("usr/bin/qemu-x86_64-static".to_owned(), 180),
             (format!("{tools}/sdk/platforms"), 320),
             (format!("{tools}/gradle-home/caches"), 850),
         ];
+        // Each release of Ubuntu has it under another name.
+        let qemu = ["usr/bin/qemu-x86_64", "usr/bin/qemu-x86_64-static"];
+        if !qemu.iter().any(|name| rootfs.join(name).exists()) {
+            needed.push((qemu[0].to_owned(), 180));
+        }
         let wants = self.recipe.as_ref().map(Recipe::wants);
         // What other people have made for recipes, and the tools that it brings.
         if self
@@ -94,7 +98,7 @@ impl Plan {
             needed.push((format!("{tools}/gradle-{}", self.gradle), 150));
         }
         if self.recipe.is_none() && !self.rust.is_empty() {
-            needed.push(("usr/bin/clang-18".to_owned(), 300));
+            needed.push(("usr/bin/clang".to_owned(), 300));
             needed.push(("root/.cargo/bin/rustup".to_owned(), 720));
             needed.push((format!("{tools}/ndk/ready"), 90));
         }

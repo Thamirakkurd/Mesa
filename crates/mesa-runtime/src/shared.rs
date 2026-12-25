@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mesa_proto::{encode_daemon_frame, DaemonBody, ProtoError};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::host::{HostStatus, OsExitReason};
 use crate::own_tasks::{DeskAsk, DeskPort};
+use crate::programs::{ProgramNeed, ProgramsPort};
 use crate::shell::ShellLauncher;
 use crate::transport::Transport;
 
@@ -40,6 +41,9 @@ pub struct Shared {
     /// The way to the triggers and tasks of models, and what comes out at its end.
     desk: DeskPort,
     desk_asks: Mutex<Option<UnboundedReceiver<DeskAsk>>>,
+    /// The same for programs that somebody in Linux needs.
+    needs: UnboundedSender<ProgramNeed>,
+    needed: Mutex<Option<UnboundedReceiver<ProgramNeed>>>,
     /// Managed local `llama-server` child (guest PRoot, loopback only).
     local_llm: Arc<crate::local_llm::LocalLlmService>,
     /// Managed local `whisper-server` child (guest PRoot, loopback only).
@@ -75,6 +79,7 @@ impl Shared {
         pilot: Arc<crate::pilot::PilotService>,
     ) -> Self {
         let (desk, desk_asks) = DeskPort::new();
+        let (needs, needed) = tokio::sync::mpsc::unbounded_channel();
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
@@ -91,6 +96,8 @@ impl Shared {
             pilot_port: AtomicU16::new(0),
             desk,
             desk_asks: Mutex::new(Some(desk_asks)),
+            needs,
+            needed: Mutex::new(Some(needed)),
             local_llm: Arc::new(crate::local_llm::LocalLlmService::new()),
             whisper_server: Arc::new(crate::voice_server::WhisperServerService::new()),
             assistant_run_id: AtomicU64::new(0),
@@ -303,6 +310,34 @@ impl Shared {
         asks.unwrap_or_else(PoisonError::into_inner).take()
     }
 
+    /// What the bridge needs to run programs for those in Linux.
+    pub fn programs_port(self: &Arc<Self>) -> ProgramsPort {
+        ProgramsPort {
+            shared: Arc::downgrade(self),
+            needs: self.needs.clone(),
+        }
+    }
+
+    /// The session takes this once.
+    pub fn take_program_needs(&self) -> Option<UnboundedReceiver<ProgramNeed>> {
+        let needed = self.needed.lock();
+        needed.unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// Bring the commands in Ubuntu up to date that lead to other programs.
+    pub fn write_doors(&self) {
+        let port = self.pilot_port();
+        if port == 0 || !crate::ubuntu::ubuntu_ready(&self.data_dir) {
+            return;
+        }
+        let ubuntu = crate::ubuntu::ubuntu_rootfs_dir(&self.data_dir);
+        let token = self.pilot.bridge_token();
+        let written = crate::programs::write_doors(&self.data_dir, &ubuntu, port, &token);
+        if let Err(err) = written {
+            log::warn!("the doors to the programs could not be written: {err}");
+        }
+    }
+
     /// Loopback port of the in-daemon MCP bridge (0 when unavailable).
     pub fn pilot_port(&self) -> u16 {
         self.pilot_port.load(Ordering::SeqCst)
@@ -333,6 +368,7 @@ impl Shared {
             Ok(None) => {}
             Err(err) => log::warn!("could not write the mesa-pilot guest bridge: {err}"),
         }
+        self.write_doors();
     }
 
     /// Clone of the shell setup progress/error reported by the host.

@@ -1,0 +1,54 @@
+#!/bin/bash
+# Mesa: a door. Finds mistakes in a Godot game and takes pictures of it, without a window.
+HERE=/usr/local/share/mesa
+
+stop() { echo "$*" >&2; exit 1; }
+
+# Where Mesa's own scripts are named, and what the graphics say about themselves, helps nobody.
+play() {
+    timeout -k 5 "$LIMIT" "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' |
+        grep -vE '^(Godot Engine|\[ |Vulkan |OpenGL )|^ *$|GDScript backtrace|game_(check|sheet)\.gd|V-Sync|set_use_vsync' |
+        tee -a "$FOUND"
+}
+# Godot has to read new files before the game can use them.
+import() { play godot --headless --path . --import | grep -E 'ERROR|WARNING|^ +(at|\[)'; }
+verdict() {
+    if grep -qE '(ERROR|WARNING): ' "$FOUND"; then
+        echo "There are mistakes: $(grep -cE 'ERROR: ' "$FOUND") errors, $(grep -c 'WARNING: ' "$FOUND") warnings."
+        exit 1
+    fi
+    echo "No mistakes."
+}
+
+what=${1:-help}
+shift
+case "$what" in help | -h | --help) exec cat "$HERE/game.md" ;; esac
+# Godot says "exit 0" whatever happens, so its words decide.
+FOUND=$(mktemp)
+trap 'rm -rf "$FOUND" "$PICTURES"' EXIT
+while [ ! -f project.godot ]; do
+    [ "$PWD" != / ] || stop "There is no project.godot here. See: mesa-game help"
+    cd ..
+done
+
+case "$what" in
+check)
+    # All scripts and scenes, then the first seconds of the game.
+    LIMIT=300
+    import
+    play godot --headless --path . --script "$HERE/game_check.gd"
+    play godot --headless --path . --fixed-fps 60 --quit-after "$((${1:-5} * 60))"
+    verdict
+    ;;
+look)
+    # $1: seconds of the game, $2: a scene instead of the first one
+    LIMIT=600 PICTURES=$(mktemp -d)
+    import
+    play xvfb-run -a -s "-screen 0 1280x1280x24" godot --path . --audio-driver Dummy \
+        --rendering-method gl_compatibility --disable-vsync --write-movie "$PICTURES/a.png" --fixed-fps 10 \
+        --quit-after "$((${1:-4} * 10))" ${2:+"$2"} | grep -vE '^(Movie|Done|Encoding|CPU|GPU|-+$|Recording|[0-9]+ frames)'
+    play godot --headless --path . --script "$HERE/game_sheet.gd" -- "$PICTURES" "$PWD/look.png"
+    verdict
+    ;;
+*) stop "mesa-game does not know \"$what\". See: mesa-game help" ;;
+esac

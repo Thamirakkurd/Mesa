@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::harness_gen_ops::WORK_HINT;
 use super::picture_ops::{read_files, FilesByMessage};
+use super::programs_ops::MOVING;
 use super::{LiveGen, Looked, OpenCli, PendingStreamChunk, Session};
 use crate::attachments::{self, StagedAttachment};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
@@ -97,6 +98,12 @@ impl Session {
             return;
         }
         let assistant_id = self.insert_turns(&session_id, &text).await;
+        if self.is_moving_ubuntu() {
+            self.pending_turn_attachments.clear();
+            self.fail_without_key(&assistant_id, &session_id, MOVING.to_owned())
+                .await;
+            return;
+        }
         if is_harness_provider(&provider_id) {
             self.on_send_harness_message(
                 &session_id,

@@ -126,7 +126,7 @@ facts() {
 
 mkdir -p "$HOME" "$OUT" "$HOME_OF_TOOLS/actions"
 say "step Tools"
-packages "ca-certificates git curl tar unzip rsync gcc openjdk-$JAVA-jdk-headless qemu-user-static" \
+packages "ca-certificates git curl tar unzip rsync gcc openjdk-$JAVA-jdk-headless $QEMU_PACKAGE" \
     openssl bzip2 g++ make jq wget autoconf automake libtool libssl-dev libsqlite3-dev libyaml-dev pkg-config \
     python-is-python3 python3-pip python3-venv tree xz-utils bison flex m4 brotli lz4 zstd zip file patchelf \
     pigz shellcheck sqlite3 time gawk gettext perl cmake ninja-build openssh-client
