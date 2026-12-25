@@ -86,6 +86,18 @@ impl Session {
         self.restarting_shell = false;
     }
 
+    /// A new shell, as big as the last one was.
+    pub(super) async fn reopen_terminal(&mut self) {
+        let (stream_id, cols, rows) = (self.shell_stream_id, self.shell_cols, self.shell_rows);
+        self.spawn_shell(stream_id, cols, rows, false).await;
+    }
+
+    /// A line of Mesa's own on the terminal, which has no shell now.
+    pub(super) async fn say_in_terminal(&mut self, text: &str) {
+        self.pty.ring.write(format!("\r\n{text}\r\n").as_bytes());
+        self.drain_pty().await;
+    }
+
     async fn spawn_shell_inner(
         &mut self,
         stream_id: u32,
@@ -102,6 +114,7 @@ impl Session {
 
         if self.is_moving_ubuntu() {
             self.health.last_shell_exit = MOVING.to_owned();
+            self.say_in_terminal(MOVING).await;
             self.emit_health().await;
             return;
         }
