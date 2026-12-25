@@ -1,0 +1,6 @@
+ready on 8123
+ready on 8123
+HOST clear_notifications s1
+HOST assistant_status {"backend":"Planner","error":"","label":"","last_result":"","mic":false,"mode":"Guide","only_my_voice":false,"run_id":0,"running":false,"v":1}
+HOST assistant_dock_sheet 0
+HOST clear_notifications s1

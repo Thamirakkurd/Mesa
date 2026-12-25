@@ -1,0 +1,23 @@
+[7 s] ==== godot
+[14 s] PICTURE 30_godot
+[46 s] ROW Godot | 4.8 · 884 MB after 17 steps; problem: 
+[46 s] installed in 32
+[46 s] ['Ubuntu 24.04.5 | 26.04 is there | Update', 'Godot | 4.8 · 884 MB', 'Blender | 3D models, people and pictures\xa0· 5.3.1 | Install']
+[47 s] PICTURE 31_godot
+[49 s] ==== chip
+[49 s] file ['/home/runner/work/Mesa/Mesa/data/programs/usr/local/share/mesa/chip'] 381033114 15875296 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026
+no the driver does not know this chip
+
+[58 s] SHEET Godot |  | Makes games |  | Version | 4.8 | On the phone | 884 MB | Graphics chip | Not used | Remove
+[59 s] PICTURE 35_tried
+[59 s] file ['/home/runner/work/Mesa/Mesa/data/programs/usr/local/share/mesa/chip'] 381033114 15875296 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026
+no the driver does not know this chip
+
+[68 s] SHEET Godot |  | Makes games |  | Version | 4.8 | On the phone | 884 MB | Graphics chip | Not used | Remove
+[69 s] PICTURE 35_not
+[70 s] file ['/home/runner/work/Mesa/Mesa/data/programs/usr/local/share/mesa/chip'] 1 1
+no the driver crashed
+
+[79 s] SHEET Godot |  | Makes games |  | Version | 4.8 | On the phone | 884 MB | Graphics chip | Adreno 830 | Remove
+[80 s] PICTURE 35_adreno
+[82 s] page errors []
