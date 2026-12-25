@@ -3,7 +3,8 @@
 # anything from the network.
 set -euo pipefail
 
-DEST="${1:?usage: fetch-three.sh DEST}"
+mkdir -p "${1:?usage: fetch-three.sh DEST}"
+DEST="$(cd "$1" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -21,5 +22,4 @@ cd "$TMP"
 npm install --silent --no-audit --no-fund --no-save 'three@0.188.0' "esbuild@$ESBUILD" >/dev/null
 npx --no-install esbuild entry.js --bundle --minify --format=esm --target=chrome120 \
   --legal-comments=eof --outfile=three.js --log-level=warning
-mkdir -p "$DEST"
 cp three.js "$DEST/three.js"
