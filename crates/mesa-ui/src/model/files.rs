@@ -40,6 +40,15 @@ impl AppModel {
         self.files_listing = Some(listing);
     }
 
+    /// What git says comes later than the folder. By then another one may be open.
+    pub fn apply_git_marks(&mut self, marked: FilesListing) {
+        if let Some(shown) = &mut self.files_listing {
+            if shown.project_id == marked.project_id && shown.rel == marked.rel {
+                *shown = marked;
+            }
+        }
+    }
+
     /// Those of another project may still be on their way.
     pub fn apply_assets(&mut self, assets: Assets) {
         if self.active_project_id.as_ref() == Some(&assets.project_id) {
@@ -201,5 +210,26 @@ impl AppModel {
                 expected_size_bytes: file.size_bytes,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_of_git_belong_to_the_folder_that_is_open() {
+        let folder = |rel: &str, truncated| FilesListing {
+            project_id: "one".to_owned(),
+            rel: rel.to_owned(),
+            truncated,
+            ..FilesListing::default()
+        };
+        let mut app = AppModel::default();
+        app.apply_files_listing(folder("models", false));
+        app.apply_git_marks(folder("", true));
+        assert_eq!(app.files_listing, Some(folder("models", false)));
+        app.apply_git_marks(folder("models", true));
+        assert_eq!(app.files_listing, Some(folder("models", true)));
     }
 }

@@ -60,7 +60,7 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    own_words, AppearanceMode, CiRun, DaemonBody, DevToolInfo, DraftWay, FastUbuntu,
+    own_words, AppearanceMode, CiRun, DaemonBody, DevToolInfo, DraftWay, FastUbuntu, FilesListing,
     GitHubDeviceFlow, GitHubRepo, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry,
     McpTestResult, PlanLimit, QueuedItemSummary, QuotaSettings, RootfsProgress,
     SectionedRunSummary, SectionedSettings, ShizukuStatus, StorageReport, ThinkingLevel,
@@ -185,6 +185,8 @@ pub struct Session {
     aux_tx: UnboundedSender<AuxEvent>,
     /// Receiver half taken once by `run`, paired with `aux_tx`.
     aux_rx: Option<UnboundedReceiver<AuxEvent>>,
+    /// The project that git was asked about last, and its answer.
+    git_marks: (String, HashMap<String, String>),
     /// Pending interactive permission prompts in arrival order.
     pub(super) pending_permissions: Vec<permission_ops::PendingPermission>,
     /// "Allow for session" rules per chat session (never persisted).
@@ -551,6 +553,8 @@ impl PilotSessionState {
 pub(crate) enum AuxEvent {
     /// Tell the pages something that a background task has found out.
     Show(Box<DaemonBody>),
+    /// What git says about the files of a project, and the folder for which it was asked.
+    GitMarks(HashMap<String, String>, Box<FilesListing>),
     StorageCounted(StorageReport),
     Programs(programs_ops::Told),
     /// A web page that another app shared, for the attachment `id`.
@@ -965,6 +969,7 @@ impl Session {
             permission_tx,
             permission_rx: Some(permission_rx),
             aux_tx,
+            git_marks: Default::default(),
             aux_rx: Some(aux_rx),
             pending_permissions: Vec::new(),
             session_allowlists: permission_ops::AllowlistMap::new(),

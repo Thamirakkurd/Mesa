@@ -993,6 +993,8 @@ pub enum DaemonBody {
     Programs(Programs),
     PhoneApps(Vec<PhoneApp>),
     Assets(Assets),
+    /// The same folder once more, now with what git says about its files.
+    MarkedFolder(FilesListing),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`
