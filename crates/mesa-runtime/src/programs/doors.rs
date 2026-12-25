@@ -27,8 +27,10 @@ const CHIP_DOOR: &str = include_str!("guest/mesa-chip");
 const CHIP: &str = r#"{"file_format_version": "1.0.1", "ICD": {"api_version": "1.4.0",
 "library_path": "/usr/local/share/mesa/libturnip.so"}}
 "#;
-/// What `mesa-game` reads.
-const GAME: [(&str, &str); 3] = [
+/// What `mesa-game` reads, and how Godot becomes a package.
+const GAME: [(&str, &str); 5] = [
+    ("godot.sh", include_str!("guest/godot.sh")),
+    ("game_app.py", include_str!("guest/game_app.py")),
     ("game.md", include_str!("guest/game.md")),
     ("game_check.gd", include_str!("guest/game_check.gd")),
     ("game_sheet.gd", include_str!("guest/game_sheet.gd")),

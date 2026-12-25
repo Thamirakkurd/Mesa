@@ -169,17 +169,38 @@ pub fn is_there(data: &Path, command: &str) -> bool {
     is_name && places.iter().any(is_in)
 }
 
-/// The newest versions of these packages that Debian has.
+/// The newest versions of these packages that Debian has, and those of the makers.
 pub async fn newest(packages: &[String]) -> Result<HashMap<String, String>, reqwest::Error> {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(30));
+    let client = client.build()?;
     let query = [
         ("package", packages.join(" ")),
         ("s", "unstable".to_owned()),
         ("a", "arm64,all".to_owned()),
         ("f", "json".to_owned()),
     ];
-    let answer = client.build()?.get(MADISON).query(&query).send().await?;
-    Ok(read_madison(&answer.error_for_status()?.json().await?))
+    let answer = client.get(MADISON).query(&query).send().await?;
+    let mut found = read_madison(&answer.error_for_status()?.json().await?);
+    for (package, page) in catalog::MAKERS {
+        let answer = client.head(page).send().await;
+        match answer.map(|answer| version_in(answer.url().path())) {
+            Ok(Some(version)) => {
+                found.insert(package.to_owned(), version);
+            }
+            Ok(None) => log::warn!("{page} leads to no version"),
+            Err(err) => log::warn!("{package}: {err}"),
+        }
+    }
+    Ok(found)
+}
+
+/// `/godotengine/godot-builds/releases/tag/4.8-stable` is 4.8.
+pub(super) fn version_in(path: &str) -> Option<String> {
+    let version = path.rsplit('/').next()?.strip_suffix("-stable")?;
+    let is_version = version
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.');
+    (is_version && !version.is_empty()).then(|| version.to_owned())
 }
 
 /// `[{"blender": {"unstable": {"5.3.1+dfsg-1": {…}}}}]`

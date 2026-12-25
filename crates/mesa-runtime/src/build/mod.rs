@@ -5,6 +5,7 @@
 //! Ubuntu. For all others [`recipe`] does what the project does on GitHub. [`build`] runs one of
 //! them and tells how far it is.
 
+mod game;
 mod plan;
 mod recipe;
 mod run;
@@ -20,6 +21,9 @@ pub use run::{build, write_scripts, Build, Log, News, Place, TOOLS_SCRIPT};
 
 /// Where everything for building lies in Ubuntu.
 pub const TOOLS: &str = "/opt/mesa-android";
+
+/// Games are made by a program in the other Linux, which sees the home folder only.
+const FOLDER_OF_GAMES: &str = "root/.cache/mesa-game";
 
 /// What building a project makes, as a folder of Ubuntu.
 fn work_folder(project: &str) -> String {
@@ -81,10 +85,15 @@ pub fn is_name(project: &str) -> bool {
 
 /// Delete what building a project made. The project itself is gone already.
 pub fn forget(rootfs: &Path, project: &str) {
+    if !is_name(project) {
+        return;
+    }
     let work = rootfs.join(work_folder(project).trim_start_matches('/'));
-    if is_name(project) && work.is_dir() {
-        if let Err(err) = remove_tree(rootfs, &work) {
-            log::warn!("what was built from {project} could not be deleted: {err}");
+    for work in [work, game::work_folder(rootfs, project)] {
+        if work.is_dir() {
+            if let Err(err) = remove_tree(rootfs, &work) {
+                log::warn!("what was built from {project} could not be deleted: {err}");
+            }
         }
     }
 }
@@ -100,6 +109,8 @@ mod tests {
         for name in ["star", "moon"] {
             std::fs::create_dir_all(work.join(name).join("build")).expect("folders");
         }
+        let game = dir.path().join("root/.cache/mesa-game/star");
+        std::fs::create_dir_all(game.join("copy")).expect("folders");
         for odd in ["", ".", "..", "../work", "/", "sun"] {
             forget(dir.path(), odd);
         }
@@ -116,5 +127,6 @@ mod tests {
         assert_eq!(installed(dir.path(), "star"), None);
         forget(dir.path(), "star");
         assert!(!work.join("star").exists() && work.join("moon").is_dir());
+        assert!(!game.exists());
     }
 }

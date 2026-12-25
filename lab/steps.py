@@ -8,35 +8,28 @@ def game():
     t0 = time.time(); chat("mesa-game check 3; echo code $?", limit=900); say("check took", int(time.time() - t0)); t0 = time.time(); chat("mesa-game look 3; echo code $?; ls -la look.png", limit=900); say("look took", int(time.time() - t0))
     subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/look.png {D}/workspace/shop/models/man.png out/"])
     chat("sed -i s/move_and_slide/move_and_slid/ hero.gd; mesa-game check 1; echo code $?", limit=900); say("size", subprocess.run(f"du -sm {D}/programs", shell=True, capture_output=True, text=True).stdout)
-def driver(which):
-    subprocess.run(["bash", "-c", f"cp -L {which} p/src/new && mv p/src/new p/src/libturnip.so"])
-def chip():
-    chat("mesa-chip help; mesa-chip; ls -la /usr/local/share/mesa; mesa-chip echo runs without", limit=600)
-    chat("apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers vulkan-tools mesa-utils xvfb xauth libgl1 libgl1-mesa-dri > /dev/null 2>&1; mesa-get mesa-vulkan-drivers; echo code $?", "Install", limit=1500)
-    chat("mesa-chip again", limit=300); driver("soft.so")
-    chat("date +%s.%N; mesa-chip; date +%s.%N; mesa-chip; date +%s.%N; cat /usr/local/share/mesa/chip; mesa-chip vulkaninfo --summary | grep -E 'deviceName|driverName'", limit=600)
-    chat("mesa-chip xvfb-run -a glxinfo -B | grep -E 'renderer|version string|direct'; xvfb-run -a glxinfo -B | grep -E 'renderer string'; mesa-chip xvfb-run -a -s '-screen 0 640x480x24' bash -c 'timeout 5 glxgears; timeout 5 vkcube --c 30; echo cube $?'", limit=600)
-def look(name):
-    t0 = time.time(); chat("rm -f look.png; mesa-game look 3; echo code $?; ls -la look.png", limit=1200); say(name, "look took", int(time.time() - t0))
-    subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/look.png out/look_{name}.png; cat {D}/programs/usr/local/share/mesa/chip"])
-def games():
-    subprocess.run(["bash", "-c", f"cp lab/eevee.py {D}/workspace/shop/"])
-    look("soft"); chat("godot --path . --quit-after 2 --headless --version; mesa-run xvfb-run -a mesa-chip godot --path . --quit-after 5 2>&1 | grep -E 'Vulkan|OpenGL' ", limit=600)
-    driver("bad.so"); look("bad")
-    chat("mesa-chip off; mesa-chip", limit=100); driver("soft.so"); look("off"); chat("mesa-chip on", limit=300)
-def gl():
-    subprocess.run(["bash", "-c", f"mkdir -p {D}/workspace/shop && cp -R lab/game/. {D}/workspace/shop/; sed -i 's#models/man.glb#x#' {D}/workspace/shop/main.tscn; sed -i 's/rendering_method=.*/rendering_method=\"gl_compatibility\"/' {D}/workspace/shop/project.godot; grep render {D}/workspace/shop/project.godot"])
-    chat("mesa-game look 2; mesa-run xvfb-run -a mesa-chip godot --path . --quit-after 5 2>&1 | grep -E 'Vulkan|OpenGL'", limit=600); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/look.png out/look_gl.png"])
-def blender():
-    chat("blender -b -P eevee.py 2>&1 | tail -15; ls -la eevee.png", limit=900); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/eevee.png out/"])
 def prepare():
     subprocess.run(["bash", "-c", f"mkdir -p {D}/workspace/shop && cp -R lab/game/. {D}/workspace/shop/ && cp lab/hammer.py lab/smith.py {D}/workspace/shop/"])
-    chat("mesa-3d make smith.py models/man; ls -la models", "Install", limit=1500)
-def fact(value, note=None):
-    pg.evaluate("""([value, note]) => { const v=[...document.querySelectorAll('.kit-row-label')].filter(e=>e.innerText.trim()==='On the phone' && e.closest('.kit-row').offsetParent).pop().closest('.kit-row');
-        document.querySelectorAll('.lab-new').forEach(e=>e.remove()); const n=v.cloneNode(true); n.classList.add('lab-new'); n.querySelector('.kit-row-label').innerText='Graphics chip'; n.querySelector('.kit-row-value').innerText=value; v.after(n); }""", [value, note])
-def sheet():
-    programs(); row("Godot").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("40_before"); fact("Adreno 830"); shot("41_used"); fact("Not used"); shot("42_not")
-def order():
-    chat("mesa-get mesa-vulkan-drivers; echo code $?", "Install", limit=1500); driver("soft.so")
-for name, does in [("godot", godot), ("sheet", sheet), ("order", order), ("gl", gl)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
+    chat("mesa-3d make smith.py models/man | tail -3; ls -la models", "Install", limit=1500)
+def game():
+    say("versions", linux("dpkg-query -W -f='${Package} ${Version} ${Installed-Size}\n' mesa-godot apksigner default-jre-headless; godot --version; du -sm /", "programs"))
+    t0 = time.time(); chat("mesa-game check 2; echo code $?", limit=900); say("check took", int(time.time() - t0))
+    t0 = time.time(); chat("mesa-game look 3; echo code $?", limit=900); say("look took", int(time.time() - t0)); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/look.png out/look48.png"])
+def app():
+    t0 = time.time(); chat("mesa-game app; echo code $?; ls -la; git status --short 2>/dev/null | head", limit=1200); say("app took", int(time.time() - t0))
+    t0 = time.time(); chat("mesa-game app second.apk; echo code $?; ls -la *.apk", limit=1200); say("second time", int(time.time() - t0))
+    say(linux("cd /root/.cache/mesa-game; find . -maxdepth 3 | head -20; cat shop/copy/export_presets.cfg; du -sm .")); say(linux(f"apksigner verify -v --print-certs /mnt/a.apk | head -12", "programs") if subprocess.run(["bash", "-c", f"mkdir -p {D}/programs/mnt; cp {D}/workspace/shop/second.apk {D}/programs/mnt/a.apk"]) else "")
+def button():
+    pg.evaluate("mesaBack()"); pg.click('.tab[aria-label^="Chat"]'); pg.wait_for_timeout(900); pg.click(".draft-btn"); pg.wait_for_timeout(3000); shot("40_offer"); t0 = time.time()
+    pg.locator("button", has_text="Build it").click(); pg.wait_for_timeout(4000); shot("41_building")
+    for i in range(300):
+        pg.wait_for_timeout(1000)
+        if not pg.locator("h2", has_text="Building").count(): break
+    say("built in", int(time.time() - t0)); pg.wait_for_timeout(1500); shot("42_ready"); say(linux("ls -la /root/.cache/mesa-game/shop"))
+    open("out/app_id", "w").write("com.mesa.akre.mesatest")
+def mistake():
+    subprocess.run(["bash", "-c", f"cd {D}/workspace/shop && cp hero.gd /tmp/hero.gd && sed -i 's/func _physics_process/func _physics_process(((/' hero.gd"]); chat("mesa-game app third.apk; echo code $?; ls *.apk", limit=600); subprocess.run(["bash", "-c", f"cp /tmp/hero.gd {D}/workspace/shop/"])
+def phone(): subprocess.run(["bash", "lab/phone.sh"])
+def remove():
+    programs(); row("Godot").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("60_sheet"); pg.locator(".program-buttons .btn", has_text="Remove").last.click(); pg.wait_for_timeout(1500); rest("Godot", 300); say(rows()[:4]); say(linux("du -sm /; dpkg -l | wc -l", "programs"))
+for name, does in [("godot", godot), ("man", prepare), ("game", game), ("app", app), ("button", button), ("mistake", mistake), ("phone", phone), ("remove", remove)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])

@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 use mesa_draw::AndroidApp;
 
 use super::recipe::Recipe;
-use super::TOOLS;
+use super::{game, TOOLS};
 
 /// Everything that a build has to know.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
+    /// It is made with Godot. Of the words below only the folder, the name and the icon count.
+    pub is_game: bool,
     /// What the project does on GitHub, if the app needs more than `build.sh` can do. The words
     /// below for Gradle and Rust are of no use then.
     pub recipe: Option<Recipe>,
@@ -63,6 +65,9 @@ impl Plan {
 
     /// So many megabytes of tools are not in Ubuntu yet. Measured with a small and a large app.
     pub fn missing_mb(&self, rootfs: &Path) -> u32 {
+        if self.is_game {
+            return game::missing_mb(rootfs);
+        }
         let tools = &TOOLS[1..];
         let mut needed = vec![
             (format!("usr/lib/jvm/java-{}-openjdk-arm64", self.java), 300),
@@ -109,6 +114,9 @@ impl Plan {
     }
 
     pub fn read(root: &Path) -> Buildable {
+        if let Some(plan) = game::read(root, folder_name(root)) {
+            return Buildable::Yes(Box::new(plan));
+        }
         let recipe = Recipe::find(root);
         let app = AndroidApp::read(root);
         let home = app.as_ref().and_then(|app| home_of(root, &app.module));
@@ -134,6 +142,7 @@ impl Plan {
         let module = format!(":{}", module.to_string_lossy().replace('/', ":"));
         let relative = home.strip_prefix(root).unwrap_or(Path::new(""));
         let mut plan = Plan {
+            is_game: false,
             recipe: recipe.filter(|recipe| files.has_cpp() || !recipe.is_plain(root)),
             home: relative.to_string_lossy().into_owned(),
             module,

@@ -89,6 +89,7 @@ fn AppStage(app: Signal<AppModel>) -> Element {
         icon,
         stage,
         note,
+        is_game,
     } = app.read().test_app.clone();
     match stage {
         TestStage::NoApp => rsx! { p { class: "try-middle", "This project has no Android app." } },
@@ -103,7 +104,7 @@ fn AppStage(app: Signal<AppModel>) -> Element {
             minutes,
         } => rsx! {
             h2 { "The real app" }
-            Offer { name, tools_mb, parts, minutes }
+            Offer { name, tools_mb, parts, minutes, is_game }
             Drawing { app }
         },
         TestStage::Building(steps) => rsx! {
@@ -153,7 +154,7 @@ fn Drawing(app: Signal<AppModel>) -> Element {
 
 /// What will happen, before anything does.
 #[component]
-fn Offer(name: String, tools_mb: u32, parts: Vec<String>, minutes: u32) -> Element {
+fn Offer(name: String, tools_mb: u32, parts: Vec<String>, minutes: u32, is_game: bool) -> Element {
     let size = match tools_mb {
         0..1000 => format!("{} MB", tools_mb.div_ceil(100) * 100),
         _ => format!("{}.{} GB", tools_mb / 1000, tools_mb % 1000 / 100),
@@ -204,7 +205,7 @@ fn Offer(name: String, tools_mb: u32, parts: Vec<String>, minutes: u32) -> Eleme
             onclick: move |_| ask(TestAppOp::Build),
             "Build it"
         }
-        if tools_mb > 0 {
+        if tools_mb > 0 && !is_game {
             p { class: "try-terms",
                 "This uses Google's Android SDK. By building you agree to "
                 button {

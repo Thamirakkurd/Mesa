@@ -172,6 +172,7 @@ impl Session {
                     name: plan.name.clone(),
                     test_name: plan.test_name(),
                     icon: plan.icon.clone(),
+                    is_game: plan.is_game,
                     stage: TestStage::New {
                         tools_mb: plan.missing_mb(&rootfs),
                         parts: plan.recipe.as_ref().map_or(Vec::new(), Recipe::jobs),
