@@ -1,0 +1,12 @@
+name: lab mirrors
+on: { push: { branches: [lab/mirrors] } }
+permissions: { contents: read }
+jobs:
+  t:
+    strategy: { matrix: { os: [ubuntu-24.04-arm, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: |
+          date -u
+          for u in http://deb.debian.org/debian https://deb.debian.org/debian http://ftp.debian.org/debian http://ftp.de.debian.org/debian http://ftp.nl.debian.org/debian http://ftp.tr.debian.org/debian http://cdn-fastly.deb.debian.org/debian http://cloudfront.debian.net/debian http://ftp.us.debian.org/debian; do for s in sid trixie; do echo "== $u $s"; curl -fsSL -m 20 -D h "$u/dists/$s/InRelease" | grep -aE "^(Date|Valid-Until):"; grep -iE "^(age|last-modified|x-cache):" h | tr -d '\r' | tr '\n' ' '; echo; done; done
+          curl -fsSL -m 20 http://deb.debian.org/debian/project/trace/master | head -5
