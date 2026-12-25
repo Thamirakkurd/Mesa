@@ -1,6 +1,13 @@
 """A stand-in for an AI service. It translates, plays a game, and is slow when it is told to."""
 import json, os, re, time, http.server, socketserver
 log = open("out/serve.log", "a"); asked = {}
+SCRIPT = {
+    "alpha": ["open com.android.settings\n", 'tap @"Battery"\n', "wait 2500\n", "scroll down\n", "wait 6000\n", "key back\nwait 6000\n", 'scroll down\nwait 3000\n', "scroll up\nwait 8000\n", 'done "All seen"\n'],
+    "bravo": ['draw box "Battery" "Tap here"\ndraw angle 200 1500 540 1000 900 1500 color=blue\ndraw line 100 1750 980 1750 "one line"\ndraw arrow 950 2050 760 1850 "look" color=green\ndraw path 100 2150 200 2050 300 2150 400 2050 500 2150 color=purple\ndone "Shown"\n'],
+    "charlie": ["open com.google.android.contacts\n", "tap 500 500\n", 'done "tapped"\n'],
+    "delta": ["tap 500 500\n", 'done "I cannot see it"\n'],
+    "foxtrot": ["open com.android.settings\n", 'tap @"Search Settings"\nwait 1500\n', 'type "second screen"\nwait 9000\n', 'done "Written"\n'],
+}
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -30,7 +37,9 @@ class H(http.server.BaseHTTPRequestHandler):
             if not os.path.exists("rounds"): out = "uncover" if first == 0 else f"tap #{good[0]}\n" if good else "wait 500\n"
         elif "You translate the words" in system: out = "0|English\n" + "\n".join(f"{l.split('|')[0]}|ئەمە وەرگێڕانە" for l in user.splitlines())
         elif "You help somebody with a text" in system: out = "ئەمە وەرگێڕانی کوردییە بۆ ئەو وشانەی کە هەڵبژێردراون."
-        else: out = 'done "ok"'
+        else:
+            low = user.lower(); told = [(low.rfind(w), w) for w in SCRIPT if w in low]; w = max(told)[1] if told else ""
+            n = asked.get(w, 0); asked[w] = n + 1; steps = SCRIPT.get(w, ['done "ok"']); out = steps[min(n, len(steps) - 1)]
         log.write(json.dumps(dict(t=round(t0, 2), slow=slow, pics=pics, system=system[:40], wish="always tap Egypt" in user, user=user[-900:], model=b.get("model"))) + "\n"); log.flush()
         if slow: time.sleep(40)
         try:
