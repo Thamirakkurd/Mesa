@@ -7,11 +7,12 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use mesa_proto::UbuntuState;
 
-use super::{fixups, links, prepare, ubuntu_rootfs_dir};
+use super::{fixups, prepare, ubuntu_rootfs_dir};
 use crate::build::TOOLS;
 use crate::programs::{run_work, News, Work};
 use crate::resources::storage;
@@ -188,9 +189,23 @@ fn remove(folder: &Path) -> Result<(), String> {
     if !folder.exists() {
         return Ok(());
     }
-    let removed = links::remove_tree(folder, folder);
-    let text = |err| format!("{} could not be deleted: {err}", folder.display());
-    removed.map(|_| ()).map_err(text)
+    // Some programs lock their folders, even for the one who owns them.
+    let removed = fs::remove_dir_all(folder).or_else(|_| {
+        unlock(folder)?;
+        fs::remove_dir_all(folder)
+    });
+    removed.map_err(|err| format!("{} could not be deleted: {err}", folder.display()))
+}
+
+fn unlock(folder: &Path) -> io::Result<()> {
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            unlock(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn write_name(data: &Path, file: &str, name: Option<std::ffi::OsString>) -> io::Result<()> {
@@ -274,6 +289,11 @@ mod tests {
         let now = state(data);
         // It is there already, so it is not offered again.
         assert_eq!((now.next.as_str(), now.before.as_str()), ("", "26.04.1"));
+        // Go keeps what it has downloaded in locked folders.
+        let locked = new.join("root/go/pkg");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("a"), "").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
         remove_before(data).unwrap();
         assert!(!new.exists() && old.exists());
         let now = state(data);
