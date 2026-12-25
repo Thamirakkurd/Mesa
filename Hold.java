@@ -49,6 +49,7 @@ public class Hold {
         Looper.prepareMainLooper();
         Object t = Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         shell = ((Context) t.getClass().getMethod("getSystemContext").invoke(t)).createPackageContext("com.android.shell", 0);
+        try { Class<?> m = Class.forName("com.android.internal.os.ApplicationSharedMemory"); m.getMethod("setInstance", m).invoke(null, m.getMethod("create").invoke(null)); } catch (Throwable e) { say("no memory " + e + " " + e.getCause()); }
         Handler h = new Handler(Looper.getMainLooper());
         new Thread(() -> { try { BufferedReader in = new BufferedReader(new InputStreamReader(System.in)); String line; while ((line = in.readLine()) != null) { String[] f = line.trim().split(" "); h.post(() -> { try { run(f); } catch (Throwable e) { Throwable c = e.getCause() == null ? e : e.getCause(); say("ERR " + String.join(" ", f) + " " + c); } }); } } catch (IOException e) { say("ERR " + e); } }).start();
         say("READY"); Looper.loop();

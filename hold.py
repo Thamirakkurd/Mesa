@@ -23,13 +23,18 @@ C = "com.google.android.contacts"
 sh("settings put secure show_ime_with_hard_keyboard 1; settings put system screen_off_timeout 1800000; settings put global hide_error_dialogs 1"); sh("echo 'chrome --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line; am set-debug-app --persistent com.android.chrome; pm grant com.android.chrome android.permission.POST_NOTIFICATIONS")
 for p in ("POST_NOTIFICATIONS", "READ_CONTACTS", "WRITE_CONTACTS"): sh(f"pm grant {C} android.permission.{p}")
 time.sleep(4); do("open", 4); D = next((l.split()[1] for l in said if l.startswith("DISPLAY")), "?"); print("DISPLAY", D)
-def page(): sh("am start -W -a android.intent.action.VIEW -d http://10.0.2.2:5173/words.html -n com.android.chrome/com.google.android.apps.chrome.Main")
+def page(): sh("am start -W --display 0 -a android.intent.action.VIEW -d http://10.0.2.2:5173/words.html -n com.android.chrome/com.google.android.apps.chrome.Main")
 def there(): return sh(f"am start -W --display {D} -n {C}/com.android.contacts.activities.PeopleActivity")
 def field(): sh("input -d 0 tap 540 201")  # Chrome's address
 def search(): sh(f"input -d {D} tap 500 180")  # Contacts' search at 320 dpi
+def clean():
+    # what Contacts asks for first
+    for _ in range(3):
+        sh("uiautomator dump /sdcard/u.xml"); x = sh("cat /sdcard/u.xml")
 def begin(policy):
-    sh(f"am force-stop {C}"); sh("am force-stop com.android.chrome"); do(f"policy {policy}"); print(there()[-200:]); page(); time.sleep(12); field(); print("up", until(shown, 25)); time.sleep(2)
-page(); time.sleep(20)
+    sh(f"am force-stop {C}"); sh("am force-stop com.android.chrome"); do(f"policy {policy}"); print(there()[-200:]); time.sleep(2); page(); time.sleep(12); print("ON", sh("am stack list | grep -E visible=true | cut -c1-160")); field(); print("up", until(shown, 25)); time.sleep(2)
+sh(f"am start -W --display 0 -n {C}/com.android.contacts.activities.PeopleActivity"); time.sleep(6); keep("first"); print("FIRST", sh("dumpsys window displays | grep mCurrentFocus")); print(sh(f"dumpsys package {C} | grep -E 'granted=false'")); sh("input -d 0 keyevent 4"); time.sleep(2); keep("first2"); print("FIRST", sh("dumpsys window displays | grep mCurrentFocus"))
+page(); time.sleep(20); keep("first3")
 for policy in (2, 0):
     print(f"######## policy {policy}", flush=True); begin(policy); state("1 the user has the keyboard"); keep(f"p{policy}_1")
     search(); time.sleep(4); state("2 Mesa tapped a text field"); keep(f"p{policy}_2")
