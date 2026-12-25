@@ -296,7 +296,7 @@
   background: none;
 }
 
-/* ---- a picture or a video that a model made, in its answer ---- */
+/* ---- a picture, a video or a 3D model that a model made, in its answer ---- */
 .made {
   position: relative;
   display: block;
@@ -341,6 +341,33 @@
 
 .made.gone .made-name::after {
   content: " · not on the phone any more";
+}
+
+/* A 3D model stands on a floor of the page's own colour. */
+.made[data-kind="model"].there,
+.picture-view.model-view {
+  background: radial-gradient(110% 80% at 50% 28%, var(--s2), var(--s1));
+}
+
+:root[data-theme="light"] :is(.made[data-kind="model"].there, .picture-view.model-view) {
+  background: radial-gradient(110% 80% at 50% 28%, var(--s1), var(--s2));
+}
+
+.made[data-kind="model"].there::after {
+  content: "Turn it";
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  padding: 9px 15px 10px;
+  border-radius: 19px;
+  background: var(--glass);
+  box-shadow: var(--edge);
+  color: var(--on);
+  font: 600 14px/1.3 var(--sans);
+}
+
+.made.plain .made-name::after {
+  content: " · tap to open it";
 }
 
 /* A longer video waits for a tap. */
@@ -402,6 +429,82 @@
 
 .picture-btn.copy {
   right: 72px;
+}
+
+/* ---- a 3D model, large ---- */
+.model-view .picture-btn {
+  color: var(--on);
+}
+
+.model-stage,
+.model-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.model-canvas {
+  touch-action: none;
+  animation: fade 0.35s ease-out;
+}
+
+.model-dock {
+  position: absolute;
+  right: 12px;
+  bottom: calc(var(--sab) + 12px);
+  left: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 16px 0;
+  border-radius: 30px;
+  color: var(--on);
+  touch-action: pan-x;
+}
+
+.model-dock b,
+.model-dock small {
+  overflow: hidden;
+  padding: 0 20px;
+  text-overflow: ellipsis;
+}
+
+.model-dock b {
+  font: 650 18px/1.35 var(--sans);
+  white-space: nowrap;
+}
+
+.model-dock small {
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.model-moves {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 14px 16px 0;
+  scrollbar-width: none;
+}
+
+.model-move {
+  flex: none;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 22px;
+  background: var(--glass-in);
+  color: var(--on);
+  font: 600 15px/1 var(--sans);
+}
+
+.model-move.on {
+  background: var(--p);
+  color: var(--on-p);
+}
+
+/* A tap on the one that plays holds it. */
+.model-move.on[aria-pressed="false"] {
+  opacity: 0.65;
 }
 
 .picture-note {

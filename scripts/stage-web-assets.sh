@@ -20,6 +20,7 @@ cp crates/mesa-ui/static/* "$OUT/static/"
 # One file for the page, many for people: the numbers in the names give the order.
 cat crates/mesa-ui/styles/[0-9]*.css > "$OUT/static/mesa.css"
 "$ROOT/scripts/fetch-xterm.sh" "$OUT/static"
+"$ROOT/scripts/fetch-three.sh" "$OUT/static"
 
 INDEX="$OUT/index.html"
 if [[ ! -f "$INDEX" ]]; then
@@ -51,6 +52,7 @@ if ! grep -q 'mesa-bridge.js' "$INDEX"; then
     <script src="/assets/static/mesa-live.js"></script>
     <script src="/assets/static/mesa-draft.js"></script>
     <script src="/assets/static/mesa-stage.js"></script>
+    <script src="/assets/static/mesa-model.js"></script>
     <script src="/assets/static/mesa-made.js"></script>
 EOF
   # Inject immediately after the <head> tag, even in a minified single-line

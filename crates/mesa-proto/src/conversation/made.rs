@@ -1,4 +1,4 @@
-//! Files that a model made and names in its answer: pictures, short videos, and others.
+//! Files that a model made and names in its answer: pictures, short videos, 3D models, and others.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,10 +7,12 @@ use serde::{Deserialize, Serialize};
 pub enum MadeKind {
     Picture,
     Video,
+    /// Something in 3D, with its colours and movements.
+    Model,
 }
 
 /// The kinds of files that can be shown, by the end of their names.
-const SHOWN: [(&str, &str, MadeKind); 12] = [
+const SHOWN: [(&str, &str, MadeKind); 13] = [
     ("jpg", "image/jpeg", MadeKind::Picture),
     ("jpeg", "image/jpeg", MadeKind::Picture),
     ("png", "image/png", MadeKind::Picture),
@@ -23,6 +25,7 @@ const SHOWN: [(&str, &str, MadeKind); 12] = [
     ("m4v", "video/mp4", MadeKind::Video),
     ("webm", "video/webm", MadeKind::Video),
     ("mov", "video/quicktime", MadeKind::Video),
+    ("glb", "model/gltf-binary", MadeKind::Model),
 ];
 
 /// The id of a picture that stands in the files of the phone, and not in a message.
@@ -135,6 +138,10 @@ mod tests {
         assert_eq!(
             made_kind("clip.webm"),
             Some(("video/webm", MadeKind::Video))
+        );
+        assert_eq!(
+            made_kind("models/man.glb"),
+            Some(("model/gltf-binary", MadeKind::Model))
         );
         assert_eq!(made_kind("notes.md"), None);
         assert_eq!(made_kind("png"), None);

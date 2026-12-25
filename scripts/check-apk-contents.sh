@@ -44,6 +44,8 @@ required=(
     "assets/static/mesa-draft.js"
     "assets/static/mesa-stage.js"
     "assets/static/mesa-made.js"
+    "assets/static/mesa-model.js"
+    "assets/static/three.js"
     "assets/static/xterm.js"
 )
 

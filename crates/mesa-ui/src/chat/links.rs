@@ -119,7 +119,7 @@ impl Links {
     }
 }
 
-/// `mesa-made.js` puts the picture or the video there. `sure`: the answer shows it, and does not
+/// `mesa-made.js` puts the picture, the video or the model there. `sure`: the answer shows it, and does not
 /// only name it. So its words stay when the file is gone.
 fn made_html(path: &str, words: &str, kind: MadeKind, sure: bool) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
@@ -127,6 +127,7 @@ fn made_html(path: &str, words: &str, kind: MadeKind, sure: bool) -> String {
     let kind = match kind {
         MadeKind::Picture => "picture",
         MadeKind::Video => "video",
+        MadeKind::Model => "model",
     };
     format!(
         "<span class=\"made\" role=\"button\" aria-label=\"{words}\" data-kind=\"{kind}\" \

@@ -1,5 +1,5 @@
 /*
- * Pictures and short videos that a model made and names in its answer.
+ * Pictures, short videos and 3D models that a model made and names in its answer.
  *
  * The renderer writes `.made[data-file]`. When one comes near the screen, this script asks the
  * engine for the file, piece by piece, and puts it there. A tap opens it large; a tap on a
@@ -100,7 +100,13 @@
       }
       tidy();
     },
-    url: function (path) { return (files.get(path) || {}).url || ''; }
+    url: function (path) { return (files.get(path) || {}).url || ''; },
+    // A 3D model that is on the page already, large.
+    turn: function (id, path) {
+      var host = document.getElementById(id);
+      var file = files.get(path);
+      if (host && file && file.url) { window.mesaModel.open(host, file.url, path.split('/').pop()); }
+    }
   };
 
   // Those that nobody sees make room.
@@ -120,10 +126,33 @@
 
   function calm() { return document.documentElement.dataset.motion === 'reduced'; }
 
+  // For the small picture of a 3D model, in the points of a sharp screen.
+  var STILL = { width: 1040, height: 860 };
+
+  /* `mesa-model.js` draws a picture of it. The same bytes are drawn once. */
+  function still(file) {
+    if (file.drawn !== file.stamp) {
+      file.drawn = file.stamp;
+      file.still = window.mesaModel.still(file.url, STILL.width, STILL.height);
+    }
+    return file.still;
+  }
+
   function fill(card, file) {
+    if (card.dataset.kind !== 'model') { place(card, file.url); return; }
+    still(file).then(function (url) {
+      if (card.isConnected) { place(card, url); }
+    }).catch(function (error) {
+      console.warn('model:', error);
+      // Its name stays. A tap opens it in another app.
+      card.classList.add('plain');
+    });
+  }
+
+  function place(card, url) {
     var video = card.dataset.kind === 'video';
     var shown = card.querySelector('img, video');
-    if (shown && shown.src === file.url) { return; }
+    if (shown && shown.src === url) { return; }
     if (shown) { shown.remove(); }
     var piece = document.createElement(video ? 'video' : 'img');
     if (video) {
@@ -144,7 +173,7 @@
       piece.decoding = 'async';
     }
     piece.addEventListener('error', function () { gone(card); });
-    piece.src = file.url;
+    piece.src = url;
     card.insertBefore(piece, card.firstChild);
     card.classList.add('there');
   }
@@ -209,6 +238,7 @@
 
   function kindOf(path) {
     if (/\.(jpe?g|png|gif|webp|avif|svg|bmp)$/i.test(path)) { return 'picture'; }
+    if (/\.glb$/i.test(path)) { return 'model'; }
     return /\.(mp4|m4v|webm|mov)$/i.test(path) ? 'video' : '';
   }
   // Also for the list of files.

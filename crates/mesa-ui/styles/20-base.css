@@ -79,6 +79,8 @@ strong {
 .action-cancel,
 .toast,
 .home-card,
+.model-dock,
+.model-view .picture-btn,
 .scroll-pill {
   background: var(--glass);
   -webkit-backdrop-filter: blur(24px) saturate(1.5);
@@ -99,6 +101,8 @@ strong {
     .action-cancel,
     .toast,
     .home-card,
+    .model-dock,
+    .model-view .picture-btn,
     .scroll-pill
   ),
 :root[data-blur="off"] .dock-bar::before {

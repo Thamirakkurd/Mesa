@@ -1,5 +1,5 @@
-//! Files that a model made and names in its answer. `mesa-made.js` shows pictures and videos
-//! there and tells here what was tapped.
+//! Files that a model made and names in its answer. `mesa-made.js` shows pictures, videos and 3D
+//! models there and tells here what was tapped.
 
 use dioxus::prelude::*;
 use js_sys::Reflect;
@@ -31,7 +31,11 @@ fn as_picture(path: &str, kind: &str) -> AttachmentSummary {
     AttachmentSummary {
         id: format!("{MADE_ID}{path}"),
         name: path.rsplit('/').next().unwrap_or(path).to_owned(),
-        kind: if kind == "video" { "video" } else { "image" }.to_owned(),
+        kind: match kind {
+            "video" | "model" => kind,
+            _ => "image",
+        }
+        .to_owned(),
         ..AttachmentSummary::default()
     }
 }
@@ -89,5 +93,7 @@ mod tests {
             ("clip.mp4", "video")
         );
         assert_eq!(video.id, "made:/root/out/clip.mp4");
+        assert_eq!(as_picture("models/man.glb", "model").kind, "model");
+        assert_eq!(as_picture("a.png", "picture").kind, "image");
     }
 }
