@@ -13,7 +13,7 @@ def start():
     say(linux("grep -h 'Get:\\|Fetched' /var/log/apt/term.log | tail -2; ls -la /usr/bin/godot; dpkg-query -W -f='${Installed-Size} ${Package}\\n' | sort -n | tail -12", "programs"))
     t0 = time.time(); chat("mesa-game check 2; echo code $?", limit=900); say("check took", int(time.time() - t0))
     t0 = time.time(); chat("mesa-game look 3; echo code $?", limit=900); say("look took", int(time.time() - t0)); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/look.png out/look_start.png"])
-    chat("mesa-game app; echo code $?; ls *.apk", limit=1200)
+    t0 = time.time(); chat("mesa-game play; echo code $?", limit=1200); say("play took", int(time.time() - t0)); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/play.png out/play_start.png"])
 def button():
     pg.evaluate("mesaBack()"); pg.click('.tab[aria-label^="Chat"]'); pg.wait_for_timeout(900); pg.click(".draft-btn"); pg.wait_for_timeout(3000); t0 = time.time()
     pg.locator("button", has_text="Build it").click(); pg.wait_for_timeout(4000)

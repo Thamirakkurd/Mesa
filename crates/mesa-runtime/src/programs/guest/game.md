@@ -1,13 +1,16 @@
 mesa-game new FOLDER [NAME]      a small game that already runs, to begin with
 mesa-game check [SECONDS]        loads every script and scene, runs the first seconds of the game,
                                  and tells all mistakes. Ends with 1 when there are any
+mesa-game play [SECONDS]         plays the game itself with two thumbs, saves play.png, and tells who moved,
+                                 who fell out of the world, and what is too heavy for a phone
 mesa-game look [SECONDS] [SCENE] saves look.png: four moments of the running game side by side
 mesa-game app [FILE.apk]         makes an Android app of the game, to keep or to send to others
 mesa-game help
 
 They need no window. Begin with `mesa-game new`: a hero who runs and jumps, a joystick and a button for
 two thumbs, coins with sounds, a font for Kurdish and Latin, light that is good for a phone. Then make
-it the user's own game. Work in small steps: write, `mesa-game check`, `mesa-game look`, and ALWAYS look
+it the user's own game. Before you say that a game is done, let `mesa-game play` try it, and look at
+play.png, too. Work in small steps: write, `mesa-game check`, `mesa-game look`, and ALWAYS look
 at the picture before you go on. `godot` itself says "exit 0" even when all has gone wrong.
 
 FILES. A game is a folder of text files, and you write all of them yourself. The smallest one is

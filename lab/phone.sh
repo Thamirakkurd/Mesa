@@ -14,4 +14,4 @@ done
 timeout 20 adb root; sleep 4; adb connect localhost:5555; sleep 2
 adb shell 'getprop ro.build.version.release; getprop ro.product.cpu.abilist; uname -a; getenforce; pm list packages | grep -i webview; dumpsys webviewupdate | head -12; ping -c1 -W3 8.8.8.8 | tail -2; getprop | grep dns'
 G=$PWD/data/ubuntu/root/.cache/mesa-game/shop/app.apk; ls -la $G && timeout 600 python3 -u lab/play.py $G "$(cat out/app_id)"
-adb logcat -d -v time | grep -iE "godot|vulkan|fatal" | tail -400 > out/logcat.txt; true
+true
