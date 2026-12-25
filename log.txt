@@ -1,0 +1,105 @@
+mesa 2026-11-24 c0b2d09 tests: take a helper of test-4cb68feb only if it prints its report
+newest 2026-12-24 03b831a statx: report the device of the file when emulated
+v5.1.107.105
+v5.1.107.104
+v5.1.107.103
+/usr/bin/clang --target=aarch64-linux-gnu  -static -nostdlib -Wl,-T,scripts/vroot.ld -Wl,--build-id=none -Wl,-z,noexecstack -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-e,_start -fuse-ld=lld -o build/vroot build/src/rt.c.o build/src/seccomp.c.o build/src/vfs.c.o build/src/l2s.c.o build/src/procfs.c.o build/src/netlink.c.o build/src/elf.c.o build/src/trap.c.o build/src/main.c.o build/src/start.S.o
+  [PASS] Zero SIMD/FP instructions in vroot binary
+  [PASS] Register x28 (Go g) & x18 (Android SCS) strictly preserved
+  [PASS] 16 KB PT_LOAD alignment (0x4000) & non-executable stack verified
+bash: /home/runner/work/Mesa/Mesa/s/scripts/check-elf-align.sh: No such file or directory
+guest_torture.c
+libvroot.so
+vroot-LICENSE.txt
+fastroot 2026-12-25 d84cc8b 3.4.0: fastroot, mttyd, terminal, and chat optimizations; unified New Chat and OLED left side menu
+first 2026-11-04
+AGENTS.md
+CONTRIBUTING.md
+LICENSE
+Makefile
+NOTICE
+README.md
+SECURITY.md
+TESTING.md
+bench
+compat.sh
+debug
+docs
+example
+gdb
+gdbpy.S
+launch.c
+patch.c
+pathnr.h
+scan.h
+static.c
+stub.S
+sys.h
+sysv.c
+termux
+translate.c
+      |                                   ^
+translate.c: In function ‘maps_find’:
+translate.c:1754:51: note: at offset 64 into destination object ‘dev’ of size 16
+ 1754 | typedef struct { unsigned long lo, off, ino; char dev[16]; } mapent;
+      |                                                   ^
+fastroot/fastroot-launch
+fastroot/libfastroot.so
+9
+ldd (Ubuntu GLIBC 2.39-0ubuntu8.8) 2.39
+ls (GNU coreutils) 9.4
+v18.19.1
+== mesa
+@@ start bash                   5 ms  exit 0
+@@ find /usr                 1137 ms  exit 0
+@@ du /usr                   2457 ms  exit 0
+@@ git clone                  321 ms  exit 0
+@@ git status                 125 ms  exit 0
+@@ python                     818 ms  exit 0
+@@ second names                13 ms  exit 0
+@@ folders                     21 ms  exit 0
+@@ node                        97 ms  exit 0
+@@ npm install                802 ms  exit 243
+@@ claude --version             3 ms  exit 127
+/root/t.sh: line 2: claude: command not found
+/root/t.sh: line 2: claude: command not found
+@@ codex --version              3 ms  exit 127
+/root/t.sh: line 2: codex: command not found
+/root/t.sh: line 2: codex: command not found
+@@ apt install               1763 ms  exit 0
+== newest
+@@ start bash                   5 ms  exit 0
+@@ find /usr                  916 ms  exit 0
+@@ du /usr                   1856 ms  exit 0
+@@ git clone                  273 ms  exit 0
+@@ git status                 109 ms  exit 0
+@@ python                     554 ms  exit 0
+@@ second names                12 ms  exit 0
+@@ folders                     19 ms  exit 0
+@@ node                        98 ms  exit 0
+@@ npm install                799 ms  exit 243
+@@ claude --version             2 ms  exit 127
+/root/t.sh: line 2: claude: command not found
+/root/t.sh: line 2: claude: command not found
+@@ codex --version              3 ms  exit 127
+/root/t.sh: line 2: codex: command not found
+/root/t.sh: line 2: codex: command not found
+@@ apt install                918 ms  exit 0
+== vroot
+@@ start bash                   3 ms  exit 0
+@@ find /usr                  134 ms  exit 0
+@@ du /usr                    211 ms  exit 0
+@@ git clone                  196 ms  exit 0
+@@ git status                  63 ms  exit 0
+@@ python                     108 ms  exit 0
+@@ second names                 8 ms  exit 0
+@@ folders                     13 ms  exit 0
+@@ node                        89 ms  exit 0
+@@ npm install               1809 ms  exit 0
+@@ claude --version             2 ms  exit 127
+/root/t.sh: line 2: claude: command not found
+/root/t.sh: line 2: claude: command not found
+@@ codex --version              2 ms  exit 127
+/root/t.sh: line 2: codex: command not found
+/root/t.sh: line 2: codex: command not found
+@@ apt install                808 ms  exit 0
