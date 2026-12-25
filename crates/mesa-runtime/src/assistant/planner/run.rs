@@ -367,12 +367,17 @@ impl Run {
             }
         }
         let own_sheet = activity == OWN_SHEET;
+        let is_empty = own_sheet && ctx.device.has_own_screen();
+        if is_empty {
+            self.feedback
+                .push_str("No app is open on your screen. Open one first.\n");
+        }
         // "Back" and "home" may lead here too.
         let by_key = self
             .actions
             .last()
             .is_some_and(|step| step.starts_with("Ran key"));
-        if own_sheet && state.left && !by_key {
+        if own_sheet && !is_empty && state.left && !by_key {
             let reason = "You came back to Mesa, so I stopped.".to_owned();
             return Turn::End(End::Stopped(reason));
         }

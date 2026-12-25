@@ -17,7 +17,7 @@ use super::protocol::ToolCall;
 use crate::assistant::lens::Marked;
 use crate::assistant::planner::{
     draw_shapes, run_commands, BoxFuture, PlannerContext, PlannerDevice, PlannerEvent,
-    PlannerModel, PlannerState,
+    PlannerModel, PlannerState, OWN_SHEET,
 };
 use crate::assistant::{PilotPlannerDevice, Second};
 
@@ -211,6 +211,9 @@ impl Phone {
         let (activity, elements) = device.read_activity_and_elements().await;
         if let Some(told) = locked::told(&activity) {
             return told;
+        }
+        if activity == OWN_SHEET && device.has_own_screen() {
+            return "No app is open on your screen.".to_owned();
         }
         let (width, height) = device.screen_size().unwrap_or(self.size);
         let screen = compact::compact_screen(&activity, &elements, width, height).text;

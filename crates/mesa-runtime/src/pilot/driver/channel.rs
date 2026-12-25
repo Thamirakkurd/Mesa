@@ -16,9 +16,10 @@ use crate::pilot::rish::RishOutput;
 /// Longest wait for an answer. A long swipe takes its own duration on top. Android itself
 /// waits up to 5 s until a busy app has taken a key or a touch. Giving up earlier would cost
 /// the driver, and the second screen with it.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(8);
-/// Here it waits as long for each question about the app's window.
-const TREE_TIMEOUT: Duration = Duration::from_secs(12);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(12);
+/// Here it waits as long for each question about the app's window. The driver ends a look by
+/// itself before this.
+const TREE_TIMEOUT: Duration = Duration::from_secs(20);
 /// A driver that connects must introduce itself at once.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 /// Time the driver gets to report a command it had to end.
@@ -71,9 +72,13 @@ impl Channel {
             Ok(Err(err)) => Err(HandsError::Unanswered(format!(
                 "driver connection lost: {err}"
             ))),
-            Err(_) => Err(HandsError::Unanswered(
-                "the driver did not answer".to_owned(),
-            )),
+            Err(_) => {
+                let what = command.split(' ').next().unwrap_or_default();
+                log::info!("driver: no answer to {what}");
+                Err(HandsError::Unanswered(
+                    "the driver did not answer".to_owned(),
+                ))
+            }
         }
     }
 

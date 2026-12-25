@@ -55,6 +55,7 @@ public final class ScreenState {
      */
     public static final String OWN_GLASS = "Mesa Assistant";
 
+    private static final long LOOK_MS = 6_000;
     /** The answer in a locked app. Its package follows. */
     private static final String LOCKED = "ERR locked ";
 
@@ -86,8 +87,8 @@ public final class ScreenState {
         void refresh();
 
         /**
-         * The apps that can be seen on a display, also behind a dialog, or null where Android
-         * does not tell.
+         * The apps that can be seen on a display, also behind a dialog, with the topmost one
+         * first, or null where Android does not tell.
          */
         default Set<String> seen(int displayId) {
             return null;
@@ -117,6 +118,8 @@ public final class ScreenState {
     /** The packages in which Mesa neither looks nor touches anything. */
     private volatile Set<String> locked = Collections.emptySet();
     private int keyboard;
+    /** A look ends here with what it has got. Android waits 5 s for each answer of a busy app. */
+    private long lookUntil;
     /** The text boxes of the last look. */
     private final List<AccessibilityNodeInfo> boxes = new ArrayList<>();
     /** The one of them that was pressed since then. */
@@ -187,7 +190,9 @@ public final class ScreenState {
                     return app;
                 }
             }
-        } else if (displayId == 0 && names.contains(lastApp) && !source.isApp(lastPackage)) {
+            return null;
+        }
+        if (displayId == 0 && names.contains(lastApp) && !source.isApp(lastPackage)) {
             return lastApp;
         }
         boolean known = false;
@@ -439,6 +444,7 @@ public final class ScreenState {
     /** The visible controls and labels of one display, as one line of JSON. */
     public String dump(int displayId) throws Exception {
         long seen = version();
+        lookUntil = SystemClock.uptimeMillis() + LOOK_MS;
         source.refresh();
         boxes.clear();
         JSONArray nodes = new JSONArray();
@@ -466,10 +472,9 @@ public final class ScreenState {
                 collect(root, bounds, nodes, 0);
             }
         }
-        boolean empty = displayId != 0 && (windows == null || windows.isEmpty());
         JSONObject payload = new JSONObject();
         payload.put("v", seen);
-        describe(payload, top.app, empty);
+        describe(payload, top.app, displayId);
         payload.put("w", screen.right);
         payload.put("h", screen.bottom);
         flag(payload, "tip", top.tip);
@@ -482,8 +487,16 @@ public final class ScreenState {
         return MESA.contentEquals(String.valueOf(root.getPackageName())) && !MESA.equals(lastPackage);
     }
 
-    private void describe(JSONObject payload, String app, boolean empty) throws Exception {
-        String pkg = app.isEmpty() && !empty ? lastPackage : app;
+    private void describe(JSONObject payload, String app, int displayId) throws Exception {
+        boolean empty = isEmpty(displayId);
+        String pkg = app;
+        if (app.isEmpty() && displayId == 0) {
+            pkg = lastPackage;
+        } else if (app.isEmpty()) {
+            // The last one may be on the user's screen.
+            Set<String> seen = source.seen(displayId);
+            pkg = seen == null || seen.isEmpty() ? "" : seen.iterator().next();
+        }
         boolean known = !pkg.isEmpty() && !lastClass.isEmpty() && pkg.equals(lastPackage);
         payload.put("pkg", pkg);
         payload.put("act", empty ? NOTHING_OPEN : known ? pkg + "/" + lastClass : pkg);
@@ -514,7 +527,7 @@ public final class ScreenState {
         }
         JSONObject payload = new JSONObject();
         payload.put("v", seen);
-        describe(payload, top.app, false);
+        describe(payload, top.app, displayId);
         payload.put("w", screen.right);
         payload.put("h", screen.bottom);
         payload.put("blocks", text.blocks);
@@ -575,7 +588,8 @@ public final class ScreenState {
     private void collect(
             AccessibilityNodeInfo node, Rect bounds, JSONArray out, int depth)
             throws Exception {
-        if (node == null || depth > MAX_DEPTH || out.length() >= MAX_NODES || !node.isVisibleToUser()) {
+        if (node == null || depth > MAX_DEPTH || out.length() >= MAX_NODES || !node.isVisibleToUser()
+                || SystemClock.uptimeMillis() > lookUntil) {
             return;
         }
         node.getBoundsInScreen(bounds);

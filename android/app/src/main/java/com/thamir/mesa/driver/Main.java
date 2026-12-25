@@ -44,7 +44,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -163,8 +163,8 @@ public final class Main {
     }
 
     /**
-     * The apps that can be seen on a display, also behind a dialog, or null before Android 12,
-     * which calls all of this differently.
+     * The apps that can be seen on a display, also behind a dialog, with the topmost one first,
+     * or null before Android 12, which calls all of this differently.
      */
     private static Set<String> appsSeenOn(int displayId) {
         try {
@@ -172,20 +172,20 @@ public final class Main {
             List<?> roots = (List<?>) Class.forName("android.app.IActivityTaskManager")
                     .getMethod("getAllRootTaskInfosOnDisplay", int.class)
                     .invoke(tasks, displayId);
-            Set<String> names = new HashSet<>();
+            Set<String> names = new LinkedHashSet<>();
             for (Object root : roots) {
                 Class<?> info = root.getClass();
                 if (!info.getField("visible").getBoolean(root)) {
                     continue;
                 }
-                for (String name : (String[]) info.getField("childTaskNames").get(root)) {
-                    names.add(name.split("/", 2)[0]);
-                }
-                for (String field : new String[] {"baseActivity", "topActivity"}) {
+                for (String field : new String[] {"topActivity", "baseActivity"}) {
                     ComponentName activity = (ComponentName) info.getField(field).get(root);
                     if (activity != null) {
                         names.add(activity.getPackageName());
                     }
+                }
+                for (String name : (String[]) info.getField("childTaskNames").get(root)) {
+                    names.add(name.split("/", 2)[0]);
                 }
             }
             return names;

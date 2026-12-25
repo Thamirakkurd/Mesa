@@ -173,6 +173,10 @@ impl PilotPlannerDevice {
 }
 
 impl PlannerDevice for PilotPlannerDevice {
+    fn has_own_screen(&self) -> bool {
+        self.display().is_some()
+    }
+
     fn activity(&self) -> BoxFuture<'_, String> {
         Box::pin(self.read_activity())
     }

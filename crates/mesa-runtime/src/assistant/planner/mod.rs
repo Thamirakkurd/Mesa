@@ -183,6 +183,10 @@ pub trait PlannerDevice: Send + Sync {
     fn shows_tip(&self) -> bool {
         false
     }
+    /// Whether it works on a screen of its own, and not on the user's.
+    fn has_own_screen(&self) -> bool {
+        false
+    }
     /// Whether the model can accept a screenshot this turn.
     ///
     /// Text-only backends override this with `false`: the planner then skips
