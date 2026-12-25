@@ -170,3 +170,380 @@
 12-25 14:28:21.218 E/AppOps  (  662): attributionTag  not declared in manifest of com.thamir.mesa
 12-25 14:28:25.004 W/libc    ( 6477): Access denied finding property "vendor.mesa.virtgpu.kumquat"
 12-25 14:28:27.454 W/libc    ( 6486): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:57.188 V/ActivityTaskManager(  662): TaskLaunchParamsModifier: phase=3 task=Task{fc69412 #14 type=standard A=10236:com.thamir.mesa} activity=ActivityRecord{213817245 u0 com.thamir.mesa/.MainActivity t-1} display-from-task=0 display-id=0 task-display-area-windowing-mode=1 suggested-display-area=DefaultTaskDisplayArea@139508247 inherit-from-task=fullscreen non-freeform-task-display-area display-area=DefaultTaskDisplayArea@139508247 skip-bounds-fullscreen
+12-25 14:25:57.188 I/ActivityTaskManager(  662): START u0 {flg=0x10000000 xflg=0x5 cmp=com.thamir.mesa/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (com.android.shell) (BAL_ALLOW_PERMISSION) result code=0
+12-25 14:25:57.189 V/WindowManagerShell( 1140): Transition requested (#37): android.os.BinderProxy@a96e83f TransitionRequestInfo { type = OPEN, triggerTask = TaskInfo{userId=0 taskId=14 effectiveUid=10236 displayId=0 isRunning=true baseIntent=Intent { flg=0x10000000 cmp=com.thamir.mesa/.MainActivity } baseActivity=ComponentInfo{com.thamir.mesa/com.thamir.mesa.MainActivity} topActivity=ComponentInfo{com.thamir.mesa/com.thamir.mesa.MainActivity} origActivity=null realActivity=ComponentInfo{com.thamir.mesa/com.thamir.mesa.MainActivity} realActivityIsAppLockEnabled=false numActivities=1 lastActiveTime=234161 supportsMultiWindow=true supportsMultiWindowWithoutConstraints=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{android.os.BinderProxy@cbe450c} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=Rect(0, 128 - 0, 0) topActivityInfo=ActivityInfo{9553e55 com.thamir.mesa.MainActivity} launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=false isInteractive=false isVisible=false isVisibleRequested=false isTopActivityNoDisplay=false isSleeping=false locusId=null displayAreaFeatureId=1 isTopActivityTransparent=false isActivityStackTransparent=false lastNonFullscreenBounds=null leafTaskBoundsFromOptions= false capturedLink=null capturedLinkTimestamp=0 requestedVisibleTypes=503 topActivityRequestOpenInBrowserEducationTimestamp=0 appCompatTaskInfo=AppCompatTaskInfo { topActivityInSizeCompat=false isLeafTask= true eligibleForLetterboxEducation= false isLetterboxEducationEnabled= true isLetterboxDoubleTapEnabled= false eligibleForUserAspectRatioButton= false topActivityBoundsLetterboxed= false isFromLetterboxDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 topActivityAppBounds=Rect(0, 0 - 1080, 2400) isUserFullscreenOverrideEnabled=false isSystemFullscreenOverrideEnabled=false hasMinAspectRatioOverride=false topActivityLetterboxBounds=null topNonResizableActivityAspectRatio=-1.0} topActivityMainWindowFrame=null isAppBubble=false}, pipChange = null, remoteTransitionInfo = null, displayChanges = null, requestedLocation = null, userChange = null, windowingLayerChange = null, fullscreenRequestChange = null, flags = 0, debugId = 37 }
+12-25 14:25:57.380 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:57.477 D/WindowManager(  662): setClientSurface Surface(name=VRI-Splash Screen com.thamir.mesa#218)/@0x99a20d for 2dc39d1 Splash Screen com.thamir.mesa
+12-25 14:25:57.489 I/Surface ( 1140): Creating surface for consumer VRI[mesa]#13(BLAST Consumer)13 with slotExpansion=1 for 64 slots
+12-25 14:25:57.498 I/Surface ( 1140): Creating surface for consumer 3757d28 SurfaceView[Splash Screen com.thamir.mesa]#14(BLAST Consumer)14 with slotExpansion=1 for 64 slots
+12-25 14:25:57.607 I/ActivityManager(  662): Background started FGS: Allowed [callingPackage: com.thamir.mesa; callingUid: 10236; uidState: TOP ; uidBFSL: [BFSL]; BFGS denied: false; intent: Intent { xflg=0x4 cmp=com.thamir.mesa/.MesaService }; code:PROC_STATE_TOP; tempAllowListReason:<,reasonCode:SYSTEM_ALLOW_LISTED,duration:9223372036854775807,callingUid:-1>; allowWiu:12; targetSdkVersion:36; callerTargetSdkVersion:36; startForegroundCount:0; bindFromPackage:null; isBindService:false]
+12-25 14:25:57.754 I/cr_VariationsUtils( 5916): Failed reading seed file "/data/user/0/com.thamir.mesa/app_webview/variations_seed_new"
+12-25 14:25:57.754 I/cr_VariationsUtils( 5916): Failed reading seed file "/data/user/0/com.thamir.mesa/app_webview/variations_seed"
+12-25 14:25:58.005 I/ActivityManager(  662): Start proc 5981:com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0/u0i3 for bound-service {com.thamir.mesa/org.chromium.content.app.SandboxedProcessService0:0}
+12-25 14:25:58.077 V/WindowManager(  662): Sent Transition (#37) createdAt=12-25 14:25:57.163 via request=TransitionRequestInfo { type = OPEN, triggerTask = TaskInfo{userId=0 taskId=14 effectiveUid=10236 displayId=0 isRunning=true baseIntent=Intent { flg=0x10000000 cmp=com.thamir.mesa/.MainActivity } baseActivity=ComponentInfo{com.thamir.mesa/com.thamir.mesa.MainActivity} topActivity=ComponentInfo{com.thamir.mesa/com.thamir.mesa.MainActivity} origActivity=null realActivity=ComponentInfo{com.thamir.mesa/com.thamir.mesa.MainActivity} realActivityIsAppLockEnabled=false numActivities=1 lastActiveTime=234161 supportsMultiWindow=true supportsMultiWindowWithoutConstraints=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{RemoteToken{5e5ad22 Task{fc69412 #14 type=standard A=10236:com.thamir.mesa}}} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=Rect(0, 128 - 0, 0) topActivityInfo=ActivityInfo{7d743b3 com.thamir.mesa.MainActivity} launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=false isInteractive=false isVisible=false isVisibleRequested=false isTopActivityNoDisplay=false isSleeping=false locusId=null displayAreaFeatureId=1 isTopActivityTransparent=false isActivityStackTransparent=false lastNonFullscreenBounds=null leafTaskBoundsFromOptions= false capturedLink=null capturedLinkTimestamp=0 requestedVisibleTypes=503 topActivityRequestOpenInBrowserEducationTimestamp=0 appCompatTaskInfo=AppCompatTaskInfo { topActivityInSizeCompat=false isLeafTask= true eligibleForLetterboxEducation= false isLetterboxEducationEnabled= true isLetterboxDoubleTapEnabled= false eligibleForUserAspectRatioButton= false topActivityBoundsLetterboxed= false isFromLetterboxDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 topActivityAppBounds=Rect(0, 0 - 1080, 2400) isUserFullscreenOverrideEnabled=false isSystemFullscreenOverrideEnabled=false hasMinAspectRatioOverride=false topActivityLetterboxBounds=null topNonResizableActivityAspectRatio=-1.0} topActivityMainWindowFrame=null isAppBubble=false}, pipChange = null, remoteTransitionInfo = null, displayChanges = null, requestedLocation = null, userChange = null, windowingLayerChange = null, fullscreenRequestChange = null, flags = 0, debugId = 37 }
+12-25 14:25:58.077 V/WindowManager(  662):         {WCT{RemoteToken{5e5ad22 Task{fc69412 #14 type=standard A=10236:com.thamir.mesa}}} m=OPEN f=MOVE_TO_TOP|FLAG_CHANGED_INTERACTIVE leash=Surface(name=Task=14#212)/@0xbfe2504 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) epz=Point(1080, 2400) d=0 taskParent=-1 winMode=1 userId=0},
+12-25 14:25:58.147 D/SharedPreferencesImpl( 5916): Time required to fsync /data/user/0/com.thamir.mesa/shared_prefs/WebViewChromiumPrefs.xml: [<1: 0, <2: 0, <4: 0, <8: 0, <16: 0, <32: 0, <64: 0, <128: 0, <256: 0, <512: 1, <1024: 0, <2048: 0, <4096: 0, <8192: 0, <16384: 0, >=16384: 0]
+12-25 14:25:58.364 D/ConnectivityService(  662): requestNetwork for uid/pid:10236/5916 activeRequest: null callbackRequest: 211 [NetworkRequest [ REQUEST id=212, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10236 RequestorUid: 10236 RequestorPkg: com.thamir.mesa UnderlyingNetworks: Null] ]] callback flags: 0 order: 2147483647 isUidTracked: false declaredMethods: AVAIL|LOST|NC|LP
+12-25 14:25:58.366 D/WifiNetworkFactory(  662): got request NetworkRequest [ REQUEST id=212, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10236 RequestorUid: 10236 RequestorPkg: com.thamir.mesa UnderlyingNetworks: Null] ]
+12-25 14:25:58.366 V/WifiNetworkFactory(  662): Accepted network request NetworkRequest [ REQUEST id=212, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10236 RequestorUid: 10236 RequestorPkg: com.thamir.mesa UnderlyingNetworks: Null] ]
+12-25 14:25:58.366 D/UntrustedWifiNetworkFactory(  662): got request NetworkRequest [ REQUEST id=212, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10236 RequestorUid: 10236 RequestorPkg: com.thamir.mesa UnderlyingNetworks: Null] ]
+12-25 14:25:58.366 D/OemPaidWifiNetworkFactory(  662): got request NetworkRequest [ REQUEST id=212, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10236 RequestorUid: 10236 RequestorPkg: com.thamir.mesa UnderlyingNetworks: Null] ]
+12-25 14:25:58.366 D/MultiInternetWifiNetworkFactory(  662): got request NetworkRequest [ REQUEST id=212, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10236 RequestorUid: 10236 RequestorPkg: com.thamir.mesa UnderlyingNetworks: Null] ]
+12-25 14:25:58.543 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:58.557 W/libc    ( 5916): Access denied finding property "vendor.mesa.log"
+12-25 14:25:58.557 W/libc    ( 5916): Access denied finding property "vendor.mesa.log.level"
+12-25 14:25:58.557 W/libc    ( 5916): Access denied finding property "vendor.mesa.log.prefix"
+12-25 14:25:58.557 W/libc    ( 5916): Access denied finding property "vendor.mesa.gallium.print.options"
+12-25 14:25:58.557 W/libc    ( 5916): Access denied finding property "vendor.mesa.log.file.auto"
+12-25 14:25:58.557 W/libc    ( 5916): Access denied finding property "vendor.mesa.log.file"
+12-25 14:25:58.557 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:58.558 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:58.558 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:58.558 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:58.764 D/SharedPreferencesImpl( 5916): Time required to fsync /data/user/0/com.thamir.mesa/shared_prefs/WebViewChromiumPrefs.xml: [<1: 0, <2: 0, <4: 0, <8: 0, <16: 0, <32: 0, <64: 0, <128: 0, <256: 0, <512: 2, <1024: 0, <2048: 0, <4096: 0, <8192: 0, <16384: 0, >=16384: 0]
+12-25 14:25:59.064 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.073 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.125 D/vulkan  ( 5916): searching for layers in '/data/app/~~_2o7zQDCFI9X9H1pC0K0XA==/com.thamir.mesa-ii0WTLLpi2jTpWO9OAZZFg==/lib/arm64'
+12-25 14:25:59.131 D/vulkan  ( 5916): searching for layers in '/data/app/~~_2o7zQDCFI9X9H1pC0K0XA==/com.thamir.mesa-ii0WTLLpi2jTpWO9OAZZFg==/base.apk!/lib/arm64-v8a'
+12-25 14:25:59.152 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.168 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.168 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.168 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.168 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.168 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.168 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.168 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.168 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.168 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.168 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.168 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.238 W/libc    ( 5916): Access denied finding property "vendor.mesa.vk.trace"
+12-25 14:25:59.238 W/libc    ( 5916): Access denied finding property "vendor.mesa.vk.trace.per.submit"
+12-25 14:25:59.238 W/libc    ( 5916): Access denied finding property "vendor.mesa.vk.trace.frame"
+12-25 14:25:59.238 W/libc    ( 5916): Access denied finding property "vendor.mesa.vk.trace.trigger"
+12-25 14:25:59.458 W/libc    ( 5916): Access denied finding property "vendor.mesa.vk.wsi.debug"
+12-25 14:25:59.459 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.459 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.460 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.460 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.462 W/libc    ( 5916): Access denied finding property "vendor.mesa.vk.wsi.present.mode"
+12-25 14:25:59.462 W/libc    ( 5916): Access denied finding property "vendor.mesa.vk.wsi.headless.swapchain"
+12-25 14:25:59.462 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.463 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.463 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.463 E/MESA    ( 5916): Failed to open rendernode: No such file or directory
+12-25 14:25:59.465 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:25:59.490 D/nativeloader( 5916): Load /data/app/~~_2o7zQDCFI9X9H1pC0K0XA==/com.thamir.mesa-ii0WTLLpi2jTpWO9OAZZFg==/lib/arm64/libmesa_daemon.so using class loader ns clns-9 (caller=/data/app/~~_2o7zQDCFI9X9H1pC0K0XA==/com.thamir.mesa-ii0WTLLpi2jTpWO9OAZZFg==/base.apk): ok
+12-25 14:25:59.515 W/libc    ( 5916): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:26:00.344 I/mesa    ( 5916): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:46379
+12-25 14:26:00.452 I/mesa    ( 5916): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 14:26:00.458 I/MesaSpike( 5916): last process exit: OTHER: [ISOLATED NOT NEEDED] isolated not needed status=0
+12-25 14:26:00.506 I/mesa    ( 5916): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 14:26:00.512 D/CoreBackPreview(  662): Window{afc5cdf u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@4c80763, mPriority=-1, mIsAnimationCallback=false, mOverrideBehavior=0}
+12-25 14:26:00.517 D/WindowManager(  662): setClientSurface Surface(name=VRI-com.thamir.mesa/com.thamir.mesa.MainActivity#228)/@0xfeac19 for afc5cdf com.thamir.mesa/com.thamir.mesa.MainActivity
+12-25 14:26:00.825 I/ActivityTaskManager(  662): Displayed com.thamir.mesa/.MainActivity for user 0: +3s667ms
+12-25 14:26:00.865 D/CoreBackPreview(  662): Window{afc5cdf u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@6be718e, mPriority=0, mIsAnimationCallback=true, mOverrideBehavior=0}
+12-25 14:26:01.088 D/ProfileInstaller( 5916): Skipping profile installation for com.thamir.mesa
+12-25 14:26:01.223 I/mesa    ( 5916): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:46379
+12-25 14:26:01.276 I/ImeTracker(  662): com.thamir.mesa:10716a71: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false userId 0 displayId 0
+12-25 14:26:01.284 I/ImeTracker(  662): com.thamir.mesa:2608f2ae: onRequestHide at ORIGIN_SERVER reason HIDE_SOFT_INPUT fromUser false userId 0 displayId 0
+12-25 14:26:01.291 I/ImeTracker(  662): com.thamir.mesa:2608f2ae: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-25 14:26:01.294 I/GoogleInputMethodService( 1689): GoogleInputMethodService.onStartInput():1446 onStartInput(EditorInfo{EditorInfo{packageName=com.thamir.mesa, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-25 14:26:01.303 I/ImeTracker( 5916): com.thamir.mesa:10716a71: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-25 14:26:01.305 W/PackageConfigPersister(  662): App-specific configuration not found for packageName: com.thamir.mesa and userId: 0
+12-25 14:26:02.645 W/mesa-page( 5916): the window is empty, repair 1
+12-25 14:26:02.781 I/mesa    ( 5916): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 14:26:02.809 I/MesaSpike( 5916): shell bootstrap ready
+12-25 14:26:02.812 I/mesa    ( 5916): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 14:26:03.045 I/mesa    ( 5916): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 14:26:03.047 I/mesa    ( 5916): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:46379
+12-25 14:26:03.058 I/mesa    ( 5916): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 14:26:03.059 I/MesaSpike( 5916): shell bootstrap ready
+12-25 14:26:03.060 I/mesa    ( 5916): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 14:26:03.074 I/mesa    ( 5916): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 14:26:03.077 I/mesa    ( 5916): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:46379
+12-25 14:26:03.107 I/mesa    ( 5916): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 14:26:03.108 I/MesaSpike( 5916): shell bootstrap ready
+12-25 14:26:03.117 I/mesa    ( 5916): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 14:26:03.118 I/mesa    ( 5916): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 14:26:03.125 I/mesa    ( 5916): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:46379
+12-25 14:26:03.188 I/mesa    ( 5916): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 14:26:03.188 I/MesaSpike( 5916): shell bootstrap ready
+12-25 14:26:03.731 I/mesa    ( 5916): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 14:26:03.875 I/mesa    ( 5916): mesa_daemon::session::skill_ops: synced 0 skills into all harnesses
+12-25 14:26:03.949 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:26:04.851 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:26:04.892 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:26:04.997 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:26:05.306 I/com.thamir.mesa( 5916): Background concurrent mark compact GC freed 3813KB AllocSpace bytes, 21(600KB) LOS objects, 49% free, 3505KB/7010KB, paused 490us,7.780ms total 168.471ms
+12-25 14:26:05.384 I/mesa    ( 5916): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 14:26:05.423 I/mesa    ( 5916): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 14:26:05.480 I/mesa    ( 5916): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 14:26:05.523 I/mesa    ( 5916): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 14:26:05.757 I/mesa    ( 5916): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 14:26:09.364 W/rish    ( 6084): type=1400 audit(0.0:33): avc:  denied  { read } for  name="u:object_r:odsign_prop:s0" dev="tmpfs" ino=293 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:odsign_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:09.364 W/rish    ( 6084): type=1400 audit(0.0:34): avc:  denied  { getattr } for  path="/apex/apex-info-list.xml" dev="tmpfs" ino=109 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:apex_info_file:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:09.524 W/main    ( 6084): type=1400 audit(0.0:35): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:09.552 W/main    ( 6084): type=1400 audit(0.0:36): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:09.552 W/main    ( 6084): type=1400 audit(0.0:37): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:09.627 I/ActivityTaskManager(  662): START u0 {act=rikka.shizuku.intent.action.REQUEST_BINDER flg=0x18010000 pkg=com.hamondev.shevery cmp=com.hamondev.shevery/moe.shizuku.manager.legacy.ShellRequestHandlerActivity (has extras)} with LAUNCH_MULTIPLE from uid 10236 (com.thamir.mesa) (BAL_ALLOW_VISIBLE_WINDOW) result code=0
+12-25 14:26:09.648 I/com.thamir.mesa( 5916): Background young concurrent mark compact GC freed 420KB AllocSpace bytes, 6(3096KB) LOS objects, 43% free, 3953KB/7010KB, paused 135us,25.086ms total 99.125ms
+12-25 14:26:10.018 W/libc    ( 5383): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:26:10.150 I/Shizuku ( 6084): Received server binder, attaching application for com.thamir.mesa
+12-25 14:26:10.557 I/ImeTracker(  662): com.thamir.mesa:90ecc962: onRequestHide at ORIGIN_SERVER reason HIDE_SAME_WINDOW_FOCUSED_WITHOUT_EDITOR fromUser false userId 0 displayId 0
+12-25 14:26:10.581 I/GoogleInputMethodService( 1689): GoogleInputMethodService.onStartInput():1446 onStartInput(EditorInfo{EditorInfo{packageName=com.thamir.mesa, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-25 14:26:10.584 W/PackageConfigPersister(  662): App-specific configuration not found for packageName: com.thamir.mesa and userId: 0
+12-25 14:26:10.588 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:26:10.663 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:26:10.758 I/ImeTracker( 5916): com.thamir.mesa:90ecc962: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-25 14:26:10.896 W/rish    ( 6111): type=1400 audit(0.0:40): avc:  denied  { read } for  name="u:object_r:odsign_prop:s0" dev="tmpfs" ino=293 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:odsign_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:10.896 W/rish    ( 6111): type=1400 audit(0.0:41): avc:  denied  { getattr } for  path="/apex/apex-info-list.xml" dev="tmpfs" ino=109 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:apex_info_file:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:11.056 W/main    ( 6111): type=1400 audit(0.0:42): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:11.056 W/main    ( 6111): type=1400 audit(0.0:43): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:11.056 W/main    ( 6111): type=1400 audit(0.0:44): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:26:11.197 I/ActivityTaskManager(  662): START u0 {act=rikka.shizuku.intent.action.REQUEST_BINDER flg=0x18010000 pkg=com.hamondev.shevery cmp=com.hamondev.shevery/moe.shizuku.manager.legacy.ShellRequestHandlerActivity (has extras)} with LAUNCH_MULTIPLE from uid 10236 (com.thamir.mesa) (BAL_ALLOW_VISIBLE_WINDOW) result code=0
+12-25 14:26:11.689 W/ActivityTaskManager(  662): Activity top resumed state loss timeout for ActivityRecord{213817245 u0 com.thamir.mesa/.MainActivity t14}
+12-25 14:26:11.695 W/ActivityTaskManager(  662): Activity pause timeout for ActivityRecord{213817245 u0 com.thamir.mesa/.MainActivity t14}
+12-25 14:26:11.724 W/libc    ( 5383): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:26:11.947 I/Shizuku ( 6111): Received server binder, attaching application for com.thamir.mesa
+12-25 14:26:12.025 I/mesa    ( 5916): mesa_daemon::session::mcp_ops: synced 8 MCP servers into 4 config files
+12-25 14:26:12.027 I/ImeTracker(  662): com.thamir.mesa:37a9af9: onRequestHide at ORIGIN_SERVER reason HIDE_SAME_WINDOW_FOCUSED_WITHOUT_EDITOR fromUser false userId 0 displayId 0
+12-25 14:26:12.060 I/GoogleInputMethodService( 1689): GoogleInputMethodService.onStartInput():1446 onStartInput(EditorInfo{EditorInfo{packageName=com.thamir.mesa, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-25 14:26:12.090 W/PackageConfigPersister(  662): App-specific configuration not found for packageName: com.thamir.mesa and userId: 0
+12-25 14:26:12.176 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:26:12.229 I/ImeTracker( 5916): com.thamir.mesa:37a9af9: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-25 14:26:25.968 W/libc    ( 6143): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:26:35.557 I/GoogleInputMethodService( 1689): GoogleInputMethodService.onStartInput():1446 onStartInput(EditorInfo{EditorInfo{packageName=com.thamir.mesa, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=12000000, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-25 14:26:35.560 W/PackageConfigPersister(  662): App-specific configuration not found for packageName: com.thamir.mesa and userId: 0
+12-25 14:26:49.153 W/libc    ( 6207): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:26:59.943 W/libc    ( 6231): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:27:06.356 I/AccessibilityNodeInfoDumper( 6249): Null child 0/1, parent: android.view.accessibility.AccessibilityNodeInfo@80006cbd; boundsInParent: Rect(0, 0 - 1080, 2400); boundsInScreen: Rect(0, 0 - 1080, 2400); boundsInWindow: Rect(0, 0 - 1080, 2400); packageName: com.thamir.mesa; className: android.widget.FrameLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; containerTitle: null; viewIdResName: null; uniqueId: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; granularScrollingSupported: false; importantForAccessibility: true; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]; isTextSelectable: false
+12-25 14:27:10.188 I/AccessibilityNodeInfoDumper( 6265): Null child 0/6, parent: android.view.accessibility.AccessibilityNodeInfo@9138; boundsInParent: Rect(0, 60 - 389, 119); boundsInScreen: Rect(28, 2110 - 1050, 2265); boundsInWindow: Rect(28, 2110 - 1050, 2265); packageName: com.thamir.mesa; className: android.view.View; text: ; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: ; containerTitle: null; viewIdResName: null; uniqueId: 112; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: true; granularScrollingSupported: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SHOW_ON_SCREEN - null, AccessibilityAction: ACTION_SCROLL_RIGHT - null, AccessibilityAction: ACTION_PAGE_RIGHT - null, AccessibilityAction: ACTION_CONTEXT_CLICK - null, AccessibilityAction: ACTION_NEXT_HTML_ELEMENT - null, AccessibilityAction: ACTION_PREVIOUS_HTML_ELEMENT - null, AccessibilityAction: ACTION_SCROLL_FORWARD - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null]; isTextSelectable: false
+12-25 14:27:10.188 I/AccessibilityNodeInfoDumper( 6265): Null child 1/6, parent: android.view.accessibility.AccessibilityNodeInfo@9138; boundsInParent: Rect(0, 60 - 389, 119); boundsInScreen: Rect(28, 2110 - 1050, 2265); boundsInWindow: Rect(28, 2110 - 1050, 2265); packageName: com.thamir.mesa; className: android.view.View; text: ; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: ; containerTitle: null; viewIdResName: null; uniqueId: 112; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: true; granularScrollingSupported: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SHOW_ON_SCREEN - null, AccessibilityAction: ACTION_SCROLL_RIGHT - null, AccessibilityAction: ACTION_PAGE_RIGHT - null, AccessibilityAction: ACTION_CONTEXT_CLICK - null, AccessibilityAction: ACTION_NEXT_HTML_ELEMENT - null, AccessibilityAction: ACTION_PREVIOUS_HTML_ELEMENT - null, AccessibilityAction: ACTION_SCROLL_FORWARD - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null]; isTextSelectable: false
+12-25 14:27:10.188 I/AccessibilityNodeInfoDumper( 6265): Null child 2/6, parent: android.view.accessibility.AccessibilityNodeInfo@9138; boundsInParent: Rect(0, 60 - 389, 119); boundsInScreen: Rect(28, 2110 - 1050, 2265); boundsInWindow: Rect(28, 2110 - 1050, 2265); packageName: com.thamir.mesa; className: android.view.View; text: ; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: ; containerTitle: null; viewIdResName: null; uniqueId: 112; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: true; granularScrollingSupported: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SHOW_ON_SCREEN - null, AccessibilityAction: ACTION_SCROLL_RIGHT - null, AccessibilityAction: ACTION_PAGE_RIGHT - null, AccessibilityAction: ACTION_CONTEXT_CLICK - null, AccessibilityAction: ACTION_NEXT_HTML_ELEMENT - null, AccessibilityAction: ACTION_PREVIOUS_HTML_ELEMENT - null, AccessibilityAction: ACTION_SCROLL_FORWARD - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null]; isTextSelectable: false
+12-25 14:27:10.188 I/AccessibilityNodeInfoDumper( 6265): Null child 3/6, parent: android.view.accessibility.AccessibilityNodeInfo@9138; boundsInParent: Rect(0, 60 - 389, 119); boundsInScreen: Rect(28, 2110 - 1050, 2265); boundsInWindow: Rect(28, 2110 - 1050, 2265); packageName: com.thamir.mesa; className: android.view.View; text: ; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: ; containerTitle: null; viewIdResName: null; uniqueId: 112; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: true; granularScrollingSupported: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SHOW_ON_SCREEN - null, AccessibilityAction: ACTION_SCROLL_RIGHT - null, AccessibilityAction: ACTION_PAGE_RIGHT - null, AccessibilityAction: ACTION_CONTEXT_CLICK - null, AccessibilityAction: ACTION_NEXT_HTML_ELEMENT - null, AccessibilityAction: ACTION_PREVIOUS_HTML_ELEMENT - null, AccessibilityAction: ACTION_SCROLL_FORWARD - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null]; isTextSelectable: false
+12-25 14:27:10.188 I/AccessibilityNodeInfoDumper( 6265): Null child 4/6, parent: android.view.accessibility.AccessibilityNodeInfo@9138; boundsInParent: Rect(0, 60 - 389, 119); boundsInScreen: Rect(28, 2110 - 1050, 2265); boundsInWindow: Rect(28, 2110 - 1050, 2265); packageName: com.thamir.mesa; className: android.view.View; text: ; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: ; containerTitle: null; viewIdResName: null; uniqueId: 112; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: true; granularScrollingSupported: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SHOW_ON_SCREEN - null, AccessibilityAction: ACTION_SCROLL_RIGHT - null, AccessibilityAction: ACTION_PAGE_RIGHT - null, AccessibilityAction: ACTION_CONTEXT_CLICK - null, AccessibilityAction: ACTION_NEXT_HTML_ELEMENT - null, AccessibilityAction: ACTION_PREVIOUS_HTML_ELEMENT - null, AccessibilityAction: ACTION_SCROLL_FORWARD - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null]; isTextSelectable: false
+12-25 14:27:10.189 I/AccessibilityNodeInfoDumper( 6265): Null child 5/6, parent: android.view.accessibility.AccessibilityNodeInfo@9138; boundsInParent: Rect(0, 60 - 389, 119); boundsInScreen: Rect(28, 2110 - 1050, 2265); boundsInWindow: Rect(28, 2110 - 1050, 2265); packageName: com.thamir.mesa; className: android.view.View; text: ; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: ; containerTitle: null; viewIdResName: null; uniqueId: 112; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: true; granularScrollingSupported: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SHOW_ON_SCREEN - null, AccessibilityAction: ACTION_SCROLL_RIGHT - null, AccessibilityAction: ACTION_PAGE_RIGHT - null, AccessibilityAction: ACTION_CONTEXT_CLICK - null, AccessibilityAction: ACTION_NEXT_HTML_ELEMENT - null, AccessibilityAction: ACTION_PREVIOUS_HTML_ELEMENT - null, AccessibilityAction: ACTION_SCROLL_FORWARD - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null]; isTextSelectable: false
+12-25 14:27:12.345 W/libc    ( 6282): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:27:22.695 W/libc    ( 6291): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:27:25.531 I/com.thamir.mesa( 5916): Background concurrent mark compact GC freed 1100KB AllocSpace bytes, 6(2368KB) LOS objects, 49% free, 3489KB/6978KB, paused 238us,3.212ms total 203.638ms
+12-25 14:27:28.371 W/libc    ( 6326): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:27:31.758 I/chromium( 5916): [INFO:CONSOLE:152] "model: SyntaxError: Unexpected token 'o', "nothing" is not valid JSON", source: https://appassets.androidplatform.net/assets/static/mesa-made.js (152)
+12-25 14:27:55.886 W/libc    ( 6362): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:03.014 W/libc    ( 6389): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:05.439 D/com.thamir.mesa( 5916): PlayerBase::PlayerBase()
+12-25 14:28:05.511 E/AppOps  (  662): attributionTag  not declared in manifest of com.thamir.mesa
+12-25 14:28:05.512 E/AppOps  (  662): attributionTag  not declared in manifest of com.thamir.mesa
+12-25 14:28:05.519 W/AppOps  (  662): Noting op not finished: uid 10236 pkg com.thamir.mesa code 154 startTime of in progress event=1798208885512
+12-25 14:28:05.519 I/MediaFocusControl(  662): requestAudioFocus() from uid/pid 10236/5916 AA=USAGE_MEDIA/CONTENT_TYPE_UNKNOWN clientId=android.media.AudioManager@f245d42org.chromium.content.browser.AudioFocusDelegate@9f20153 callingPack=com.thamir.mesa req=1 flags=0x0 sdk=36
+12-25 14:28:08.553 W/libc    ( 6421): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:21.217 E/AppOps  (  662): attributionTag  not declared in manifest of com.thamir.mesa
+12-25 14:28:21.218 E/AppOps  (  662): attributionTag  not declared in manifest of com.thamir.mesa
+12-25 14:28:25.004 W/libc    ( 6477): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:27.454 W/libc    ( 6486): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:28.374 V/WindowManager(  662):         {WCT{RemoteToken{5e5ad22 Task{fc69412 #14 type=standard A=10236:com.thamir.mesa}}} m=TO_BACK f=FLAG_CHANGED_INTERACTIVE leash=Surface(name=Task=14#212)/@0xbfe2504 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) epz=Point(1080, 2400) d=0 taskParent=-1 winMode=1 userId=0}
+12-25 14:28:29.387 W/libc    ( 6504): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:29.445 W/libc    ( 6504): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:30.641 D/CoreBackPreview(  662): Window{afc5cdf u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@9a40080, mPriority=-1, mIsAnimationCallback=false, mOverrideBehavior=0}
+12-25 14:28:31.223 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.223 W/libc    ( 6600): Access denied finding property "vendor.mesa.log"
+12-25 14:28:31.223 W/libc    ( 6600): Access denied finding property "vendor.mesa.log.level"
+12-25 14:28:31.223 W/libc    ( 6600): Access denied finding property "vendor.mesa.log.prefix"
+12-25 14:28:31.224 W/libc    ( 6600): Access denied finding property "vendor.mesa.gallium.print.options"
+12-25 14:28:31.224 W/libc    ( 6600): Access denied finding property "vendor.mesa.log.file.auto"
+12-25 14:28:31.224 W/libc    ( 6600): Access denied finding property "vendor.mesa.log.file"
+12-25 14:28:31.224 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.224 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.224 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.224 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.231 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.231 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.237 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.237 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.237 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.237 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.238 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.238 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.238 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.238 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.238 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.238 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.238 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.238 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.239 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.trace"
+12-25 14:28:31.239 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.trace.per.submit"
+12-25 14:28:31.239 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.trace.frame"
+12-25 14:28:31.239 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.trace.trigger"
+12-25 14:28:31.246 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.wsi.debug"
+12-25 14:28:31.246 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.246 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.246 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.246 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.247 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.wsi.present.mode"
+12-25 14:28:31.247 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.wsi.headless.swapchain"
+12-25 14:28:31.247 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.247 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.247 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.247 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.250 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.324 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.324 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.324 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.324 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.325 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.325 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.325 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.325 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.325 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.325 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.325 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.325 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.326 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.trace"
+12-25 14:28:31.326 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.trace.per.submit"
+12-25 14:28:31.326 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.trace.frame"
+12-25 14:28:31.326 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.trace.trigger"
+12-25 14:28:31.330 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.wsi.debug"
+12-25 14:28:31.330 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.330 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.330 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.330 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.332 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.wsi.present.mode"
+12-25 14:28:31.332 W/libc    ( 6600): Access denied finding property "vendor.mesa.vk.wsi.headless.swapchain"
+12-25 14:28:31.332 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.332 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.332 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.332 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.332 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.332 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.332 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.332 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.332 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.332 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.333 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.333 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.333 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.333 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.333 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.333 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.334 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.334 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.334 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.334 E/MESA    ( 6600): Failed to open rendernode: No such file or directory
+12-25 14:28:31.493 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:31.555 W/libc    ( 6600): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:34.686 W/libc    ( 1449): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:35.373 W/WindowManager(  662): App com.thamir.mesa has a system alert window (type = 2038) with FLAG_NOT_TOUCHABLE and LayoutParams.alpha = 1.00 > 0.80, setting alpha to 0.80 to let touches pass through (if this is isn't desirable, remove flag FLAG_NOT_TOUCHABLE).
+12-25 14:28:35.390 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:28:35.594 W/AppOps  (  662): Noting op not finished: uid 10236 pkg com.thamir.mesa code 24 startTime of in progress event=1798208915373
+12-25 14:28:35.610 W/AppOps  (  662): Noting op not finished: uid 10236 pkg com.thamir.mesa code 24 startTime of in progress event=1798208915373
+12-25 14:28:35.772 W/rish    ( 6694): type=1400 audit(0.0:48): avc:  denied  { read } for  name="u:object_r:odsign_prop:s0" dev="tmpfs" ino=293 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:odsign_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:35.776 W/rish    ( 6694): type=1400 audit(0.0:49): avc:  denied  { getattr } for  path="/apex/apex-info-list.xml" dev="tmpfs" ino=109 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:apex_info_file:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:35.780 W/rish    ( 6696): type=1400 audit(0.0:50): avc:  denied  { read } for  name="u:object_r:odsign_prop:s0" dev="tmpfs" ino=293 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:odsign_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:35.784 W/rish    ( 6696): type=1400 audit(0.0:51): avc:  denied  { getattr } for  path="/apex/apex-info-list.xml" dev="tmpfs" ino=109 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:apex_info_file:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:35.958 W/AppOps  (  662): Noting op not finished: uid 10236 pkg com.thamir.mesa code 24 startTime of in progress event=1798208915373
+12-25 14:28:36.016 W/WindowManager(  662): App com.thamir.mesa has a system alert window (type = 2038) with FLAG_NOT_TOUCHABLE and LayoutParams.alpha = 1.00 > 0.80, setting alpha to 0.80 to let touches pass through (if this is isn't desirable, remove flag FLAG_NOT_TOUCHABLE).
+12-25 14:28:36.022 D/CoreBackPreview(  662): Window{ef10375 u0 Mesa Assistant}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@ae646f3, mPriority=-1, mIsAnimationCallback=false, mOverrideBehavior=0}
+12-25 14:28:36.027 D/WindowManager(  662): setClientSurface Surface(name=VRI-Mesa Assistant#279)/@0x9c6fb0 for ef10375 Mesa Assistant
+12-25 14:28:36.033 I/Surface ( 5916): Creating surface for consumer VRI[Mesa Assistant]#1(BLAST Consumer)1 with slotExpansion=1 for 64 slots
+12-25 14:28:36.319 D/CoreBackPreview(  662): Window{fdb61f1 u0 Mesa Assistant}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@c95c5ae, mPriority=-1, mIsAnimationCallback=false, mOverrideBehavior=0}
+12-25 14:28:36.319 D/WindowManager(  662): setClientSurface Surface(name=VRI-Mesa Assistant#280)/@0x945f4f for fdb61f1 Mesa Assistant
+12-25 14:28:36.327 I/Surface ( 5916): Creating surface for consumer VRI[Mesa Assistant]#2(BLAST Consumer)2 with slotExpansion=1 for 64 slots
+12-25 14:28:36.565 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:28:36.564 W/main    ( 6696): type=1400 audit(0.0:52): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:36.575 W/ActivityManager(  662): FGS type change for com.thamir.mesa/.MesaService from 1073741824 to 1073741952
+12-25 14:28:36.564 W/main    ( 6696): type=1400 audit(0.0:53): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:36.564 W/main    ( 6696): type=1400 audit(0.0:54): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:36.564 W/main    ( 6696): type=1400 audit(0.0:55): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:36.564 W/main    ( 6696): type=1400 audit(0.0:56): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:36.645 D/WindowManager(  662): setClientSurface Surface(name=VRI-Mesa Assistant#281)/@0xa54f65e for 3332c2d Mesa Assistant
+12-25 14:28:36.651 E/ActivityTaskManager(  662): Activity start ONLY allowed by BAL_ALLOW_NON_APP_VISIBLE_WINDOW uid has non-app visible window {2038=1}: [callingPackage: com.thamir.mesa; callingPackageTargetSdk: 36; callingUid: 10236; callingPid: 6694; appSwitchState: 2; callingUidHasVisibleActivity: false; callingUidHasVisibleNotPinnedActivity: false; callingUidHasNonAppVisibleWindow: true; callingUidProcState: FOREGROUND_SERVICE; isCallingUidPersistentSystemProcess: false; allowBalExemptionForSystemProcess: false; intent: Intent { act=rikka.shizuku.intent.action.REQUEST_BINDER flg=0x18010000 pkg=com.hamondev.shevery cmp=com.hamondev.shevery/moe.shizuku.manager.legacy.ShellRequestHandlerActivity (has extras) }; callerApp: null; balAllowedByPiCreator: BSP.ALLOW_BAL; resultIfPiCreatorAllowsBal: BAL_ALLOW_NON_APP_VISIBLE_WINDOW; callerStartMode: MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED; hasRealCaller: true; isCallForResult: false; isPendingIntent: false; autoOptInReason: notPendingIntent; realCallingPackage: com.thamir.mesa; realCallingPackageTargetSdk: -1; realCallingUid: 10236; realCallingPid: 6694; realCallingUidHasVisibleActivity: false; realCallingUidHasVisibleNotPinnedActivity: false; realCallingUidHasNonAppVisibleWindow: true; realCallingUidProcState: FOREGROUND_SERVICE; isRealCallingUidPersistentSystemProcess: false; originatingPendingIntent: null; realCallerApp: null; balAllowedByPiSender: BSP.ALLOW_BAL; resultIfPiSenderAllowsBal: BAL_ALLOW_NON_APP_VISIBLE_WINDOW; realCallerStartMode: MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED; balDontBringExistingBackgroundTaskStackToFg: true]
+12-25 14:28:36.655 I/Surface ( 5916): Creating surface for consumer VRI[Mesa Assistant]#3(BLAST Consumer)3 with slotExpansion=1 for 64 slots
+12-25 14:28:36.667 I/ActivityTaskManager(  662): START u0 {act=rikka.shizuku.intent.action.REQUEST_BINDER flg=0x18010000 pkg=com.hamondev.shevery cmp=com.hamondev.shevery/moe.shizuku.manager.legacy.ShellRequestHandlerActivity (has extras)} with LAUNCH_MULTIPLE from uid 10236 (com.thamir.mesa) (BAL_ALLOW_NON_APP_VISIBLE_WINDOW) result code=0
+12-25 14:28:36.692 E/ActivityTaskManager(  662): Activity start ONLY allowed by BAL_ALLOW_NON_APP_VISIBLE_WINDOW uid has non-app visible window {2038=1}: [callingPackage: com.thamir.mesa; callingPackageTargetSdk: 36; callingUid: 10236; callingPid: 6696; appSwitchState: 2; callingUidHasVisibleActivity: false; callingUidHasVisibleNotPinnedActivity: false; callingUidHasNonAppVisibleWindow: true; callingUidProcState: FOREGROUND_SERVICE; isCallingUidPersistentSystemProcess: false; allowBalExemptionForSystemProcess: false; intent: Intent { act=rikka.shizuku.intent.action.REQUEST_BINDER flg=0x18010000 pkg=com.hamondev.shevery cmp=com.hamondev.shevery/moe.shizuku.manager.legacy.ShellRequestHandlerActivity (has extras) }; callerApp: null; balAllowedByPiCreator: BSP.ALLOW_BAL; resultIfPiCreatorAllowsBal: BAL_ALLOW_NON_APP_VISIBLE_WINDOW; callerStartMode: MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED; hasRealCaller: true; isCallForResult: false; isPendingIntent: false; autoOptInReason: notPendingIntent; realCallingPackage: com.thamir.mesa; realCallingPackageTargetSdk: -1; realCallingUid: 10236; realCallingPid: 6696; realCallingUidHasVisibleActivity: false; realCallingUidHasVisibleNotPinnedActivity: false; realCallingUidHasNonAppVisibleWindow: true; realCallingUidProcState: FOREGROUND_SERVICE; isRealCallingUidPersistentSystemProcess: false; originatingPendingIntent: null; realCallerApp: null; balAllowedByPiSender: BSP.ALLOW_BAL; resultIfPiSenderAllowsBal: BAL_ALLOW_NON_APP_VISIBLE_WINDOW; realCallerStartMode: MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED; balDontBringExistingBackgroundTaskStackToFg: true]
+12-25 14:28:36.714 I/ActivityTaskManager(  662): START u0 {act=rikka.shizuku.intent.action.REQUEST_BINDER flg=0x18010000 pkg=com.hamondev.shevery cmp=com.hamondev.shevery/moe.shizuku.manager.legacy.ShellRequestHandlerActivity (has extras)} with LAUNCH_MULTIPLE from uid 10236 (com.thamir.mesa) (BAL_ALLOW_NON_APP_VISIBLE_WINDOW) result code=0
+12-25 14:28:36.827 E/AppOps  (  662): attributionTag  not declared in manifest of com.thamir.mesa
+12-25 14:28:36.830 E/AppOps  (  662): attributionTag  not declared in manifest of com.thamir.mesa
+12-25 14:28:36.848 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:28:36.900 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:28:37.806 I/Shizuku ( 6696): Received server binder, attaching application for com.thamir.mesa
+12-25 14:28:38.280 W/rish    ( 6733): type=1400 audit(0.0:62): avc:  denied  { read } for  name="u:object_r:odsign_prop:s0" dev="tmpfs" ino=293 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:odsign_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:38.304 W/rish    ( 6733): type=1400 audit(0.0:63): avc:  denied  { getattr } for  path="/apex/apex-info-list.xml" dev="tmpfs" ino=109 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:apex_info_file:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:38.644 W/main    ( 6733): type=1400 audit(0.0:64): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:38.672 W/main    ( 6733): type=1400 audit(0.0:65): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:38.708 W/main    ( 6733): type=1400 audit(0.0:66): avc:  denied  { read } for  name="u:object_r:build_attestation_prop:s0" dev="tmpfs" ino=101 scontext=u:r:untrusted_app_34:s0:c236,c256,c512,c768 tcontext=u:object_r:build_attestation_prop:s0 tclass=file permissive=0 app=com.thamir.mesa
+12-25 14:28:38.806 E/ActivityTaskManager(  662): Activity start ONLY allowed by BAL_ALLOW_NON_APP_VISIBLE_WINDOW uid has non-app visible window {2038=3}: [callingPackage: com.thamir.mesa; callingPackageTargetSdk: 36; callingUid: 10236; callingPid: 6733; appSwitchState: 2; callingUidHasVisibleActivity: false; callingUidHasVisibleNotPinnedActivity: false; callingUidHasNonAppVisibleWindow: true; callingUidProcState: FOREGROUND_SERVICE; isCallingUidPersistentSystemProcess: false; allowBalExemptionForSystemProcess: false; intent: Intent { act=rikka.shizuku.intent.action.REQUEST_BINDER flg=0x18010000 pkg=com.hamondev.shevery cmp=com.hamondev.shevery/moe.shizuku.manager.legacy.ShellRequestHandlerActivity (has extras) }; callerApp: null; balAllowedByPiCreator: BSP.ALLOW_BAL; resultIfPiCreatorAllowsBal: BAL_ALLOW_NON_APP_VISIBLE_WINDOW; callerStartMode: MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED; hasRealCaller: true; isCallForResult: false; isPendingIntent: false; autoOptInReason: notPendingIntent; realCallingPackage: com.thamir.mesa; realCallingPackageTargetSdk: -1; realCallingUid: 10236; realCallingPid: 6733; realCallingUidHasVisibleActivity: false; realCallingUidHasVisibleNotPinnedActivity: false; realCallingUidHasNonAppVisibleWindow: true; realCallingUidProcState: FOREGROUND_SERVICE; isRealCallingUidPersistentSystemProcess: false; originatingPendingIntent: null; realCallerApp: null; balAllowedByPiSender: BSP.ALLOW_BAL; resultIfPiSenderAllowsBal: BAL_ALLOW_NON_APP_VISIBLE_WINDOW; realCallerStartMode: MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED; balDontBringExistingBackgroundTaskStackToFg: true]
+12-25 14:28:38.823 I/ActivityTaskManager(  662): START u0 {act=rikka.shizuku.intent.action.REQUEST_BINDER flg=0x18010000 pkg=com.hamondev.shevery cmp=com.hamondev.shevery/moe.shizuku.manager.legacy.ShellRequestHandlerActivity (has extras)} with LAUNCH_MULTIPLE from uid 10236 (com.thamir.mesa) (BAL_ALLOW_NON_APP_VISIBLE_WINDOW) result code=0
+12-25 14:28:38.892 D/AndroidRuntime( 6758): Calling main entry com.thamir.mesa.driver.Main
+12-25 14:28:39.108 W/libc    ( 5383): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:39.528 I/mesa    ( 5916): mesa_daemon::pilot::driver: driver: runs after 4108 ms
+12-25 14:28:39.624 I/Shizuku ( 6733): Received server binder, attaching application for com.thamir.mesa
+12-25 14:28:40.018 D/SurfaceFlinger(  518): Creating virtual display: mesa-bg
+12-25 14:28:40.020 I/DisplayDeviceRepository(  662): Display device added: DisplayDeviceInfo{"mesa-bg": uniqueId="virtual:com.android.shell,2000,mesa-bg,0", 1080 x 2400, modeId 2, renderFrameRate 60.0, hasArrSupport false, frameRateCategoryRate null, supportedRefreshRates [], defaultModeId 2, userPreferredModeId -1, supportedModes [{id=2, parentModeId=-1, sfModeId=-1, flags=, width=1080, height=2400, fps=60.0, vsync=60.0, alternativeRefreshRates=[], supportedHdrTypes=[]}], colorMode 0, supportedColorModes [0], hdrCapabilities null, isForceSdr false, allmSupported false, gameContentTypeSupported false, density 320, 320.0 x 320.0 dpi, appVsyncOff 0, presDeadline 16666666, touch VIRTUAL, rotation 0, type VIRTUAL, deviceProductInfo null, state UNKNOWN, committedState UNKNOWN, owner com.android.shell (uid 2000), frameRateOverride , brightnessMinimum 0.0, brightnessMaximum 1.0, brightnessDefault 0.0, brightnessDim -1.0, hdrSdrRatio NaN, FLAG_OWN_CONTENT_ONLY, FLAG_DESTROY_CONTENT_ON_REMOVAL, FLAG_TRUSTED, FLAG_TOUCH_FEEDBACK_DISABLED, FLAG_OWN_FOCUS, FLAG_STEAL_TOP_FOCUS_DISABLED, installOrientation 0, displayShape DisplayShape{type=3, displayWidth=1080, displayHeight=2400, physicalPixelDisplaySizeRatio=1.0, rotation=0, offsetX=0, offsetY=0, scale=1.0}}
+12-25 14:28:40.072 I/DisplayDevice(  662): [2] Layerstack set to 2 for virtual:com.android.shell,2000,mesa-bg,0
+12-25 14:28:40.262 I/InputManager-JNI(  662): Viewport [1] to add: virtual:com.android.shell,2000,mesa-bg,0, isActive: false
+12-25 14:28:40.278 V/ShellDesktopMode( 1140): DesktopDisplayEventHandler: handlePotentialReconnect: No preserved display found for uniqueDisplayId=virtual:com.android.shell,2000,mesa-bg,0; aborting.
+12-25 14:28:40.306 V/ShellDesktopMode( 1140): FullscreenReconnectHandler: handlePotentialReconnect: No preserved display found for uniqueDisplayId=virtual:com.android.shell,2000,mesa-bg,0; aborting.
+12-25 14:28:40.306 V/ShellDesktopMode( 1140): FullscreenReconnectHandler: onDisplayAdded: displayId=2, uniqueId=virtual:com.android.shell,2000,mesa-bg,0
+12-25 14:28:40.306 V/WindowManagerShell( 1140): PipDisplayReconnectHandler: handlePotentialReconnect: No preserved display found for uniqueDisplayId=virtual:com.android.shell,2000,mesa-bg,0; aborting.
+12-25 14:28:40.306 V/WindowManagerShell( 1140): PipDisplayReconnectHandler: onDisplayAdded: displayId=2, uniqueId=virtual:com.android.shell,2000,mesa-bg,0
+12-25 14:28:40.311 V/ShellDesktopMode( 1140): DesktopDisplayEventHandler: handlePotentialReconnect: No preserved display found for uniqueDisplayId=virtual:com.android.shell,2000,mesa-bg,0; aborting.
+12-25 14:28:40.324 I/mesa    ( 5916): mesa_daemon::assistant: assistant: started run=1 mode=Act backend=planner provider=custom model=fake-1
+12-25 14:28:40.333 I/DisplayPowerController[2](  662): BrightnessEvent: brt=0.0(0.0%), nits=-1.0, lux=-1.0, reason=manual, strat=FallbackBrightnessStrategy, state=ON, stateReason=DEFAULT_POLICY, policy=BRIGHT, flags=, initBrt=NaN, rcmdBrt=NaN, preBrt=NaN, preLux=0.0, wasShortTermModelActive=false, autoBrightness=false (default), unclampedBrt=0.0, hbmMax=1.0, hbmMode=off, thrmMax=1.0, rbcStrength=-1, powerFactor=1.0, physDisp=mesa-bg(virtual:com.android.shell,2000,mesa-bg,0), logicalId=2, slowChange=false, rampSpeed=1.0, colorTemp=NaN, thermalStatus=none
+12-25 14:28:40.341 D/VirtualDisplayAdapter(  662): Changing state of virtual display mesa-bg from UNKNOWN to ON
+12-25 14:28:40.341 D/VirtualDisplayAdapter(  662): Requesting power mode for display mesa-bg to 2
+12-25 14:28:40.344 I/DisplayDeviceRepository(  662): Display device changed state: "mesa-bg", ON
+12-25 14:28:40.344 I/InputManager-JNI(  662): Viewport [1] to add: virtual:com.android.shell,2000,mesa-bg,0, isActive: true
+12-25 14:28:40.456 E/SurfaceFlinger(  518): [mesa-bg] getUniqueId: Invalid operation on virtual display
+12-25 14:28:40.642 D/SurfaceFlinger(  518): Setting power mode 2 on virtual display 11529215050145200997 mesa-bg
+12-25 14:28:42.374 W/libc    ( 6849): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:42.577 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(wmsSync-VRI[Mesa Assistant]#10) as ready
+12-25 14:28:42.579 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(VRI[Mesa Assistant]#11) as ready
+12-25 14:28:42.692 W/libc    ( 6827): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:42.905 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:28:42.958 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:28:43.256 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: turn 1 items=0 picture=false prompt_chars=3298 screen_ms=291
+12-25 14:28:45.522 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: turn 1 steps=1 reply_ms=2265 prepared=false
+12-25 14:28:46.129 W/libc    ( 6758): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:46.791 I/InputDispatcher(  662): ef10375 Mesa Assistant spent 2114ms processing MotionEvent(deviceId=-1, eventTime=401651000000ns, source=TOUCHSCREEN, displayId=0,action=OUTSIDE, actionButton=0x00000000, flags=0x0, metaState=0x00000000, buttonState=0x00000000, classification=NONE, xPrecision=1.0, yPrecision=1.0, xCursorPosition=nan, yCursorPosition=nan, pointers=[0: (0.0, 0.0)]), policyFlags=0x6b000000
+12-25 14:28:47.140 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: turn 2 items=0 picture=true prompt_chars=3295 screen_ms=1592
+12-25 14:28:47.247 W/libc    ( 1689): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:47.409 W/AppOps  (  662): Noting op not finished: uid 10236 pkg com.thamir.mesa code 24 startTime of in progress event=1798208915373
+12-25 14:28:47.944 D/WindowManager(  662): setClientSurface Surface(name=VRI-Mesa Assistant#318)/@0x18ee17b for a610923 Mesa Assistant
+12-25 14:28:47.960 I/Surface ( 5916): Creating surface for consumer VRI[Mesa Assistant]#4(BLAST Consumer)4 with slotExpansion=1 for 64 slots
+12-25 14:28:48.758 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(VRI[Mesa Assistant]#22) as ready
+12-25 14:28:48.883 W/libc    ( 1689): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:48.908 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: turn 2 steps=1 reply_ms=1766 prepared=false
+12-25 14:28:49.022 W/libc    ( 1689): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:49.512 W/SurfaceSyncGroup( 5916): Adding transaction to a completed SurfaceSyncGroup(VRI[Mesa Assistant]#22).  Applying immediately
+12-25 14:28:49.686 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: turn 3 items=0 picture=true prompt_chars=3338 screen_ms=543
+12-25 14:28:50.057 W/libc    ( 6958): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:55.163 W/libc    ( 6958): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:55.403 W/libc    ( 1145): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:58.332 W/libc    ( 1145): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:28:58.983 D/WindowManager(  662): setClientSurface Surface(name=VRI-Mesa Assistant#334)/@0x88f037e for fdb61f1 Mesa Assistant
+12-25 14:28:59.241 I/Surface ( 5916): Creating surface for consumer VRI[Mesa Assistant]#5(BLAST Consumer)5 with slotExpansion=1 for 64 slots
+12-25 14:29:00.754 W/libc    ( 7224): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:29:01.220 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(VRI[Mesa Assistant]#31) as ready
+12-25 14:29:01.971 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: turn 3 steps=2 reply_ms=12285 prepared=false
+12-25 14:29:02.219 W/SurfaceSyncGroup( 5916): Adding transaction to a completed SurfaceSyncGroup(VRI[Mesa Assistant]#31).  Applying immediately
+12-25 14:29:02.298 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: turn 4 items=0 picture=true prompt_chars=3328 screen_ms=326
+12-25 14:29:03.177 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: turn 4 steps=1 reply_ms=877 prepared=false
+12-25 14:29:03.186 I/mesa    ( 5916): mesa_daemon::assistant::planner::run: assistant: task took first step after 1.1 s · finished in 20.2 s · 4 questions to the model · reading the screen 577 ms
+12-25 14:29:03.296 I/MesaSpike( 5916): unhandled host request: assistant_status
+12-25 14:29:09.698 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(VRI[Mesa Assistant]#39) as ready
+12-25 14:29:10.188 W/SurfaceSyncGroup( 5916): Adding transaction to a completed SurfaceSyncGroup(VRI[Mesa Assistant]#39).  Applying immediately
+12-25 14:29:10.207 W/InputDispatcher(  662): Not creating InputTarget for a610923 Mesa Assistant, no input channel
+12-25 14:29:10.252 D/WindowManager(  662): setClientSurface Surface(name=VRI-Mesa Assistant#343)/@0x4a28c77 for fdb61f1 Mesa Assistant
+12-25 14:29:10.565 I/Surface ( 5916): Creating surface for consumer VRI[Mesa Assistant]#6(BLAST Consumer)6 with slotExpansion=1 for 64 slots
+12-25 14:29:12.686 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(VRI[Mesa Assistant]#46) as ready
+12-25 14:29:13.225 W/SurfaceSyncGroup( 5916): Adding transaction to a completed SurfaceSyncGroup(VRI[Mesa Assistant]#46).  Applying immediately
+12-25 14:29:17.356 W/libc    ( 7375): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:29:23.452 D/WindowManager(  662): setClientSurface Surface(name=VRI-Mesa Assistant#344)/@0xd33019e for fdb61f1 Mesa Assistant
+12-25 14:29:23.852 I/Surface ( 5916): Creating surface for consumer VRI[Mesa Assistant]#7(BLAST Consumer)7 with slotExpansion=1 for 64 slots
+12-25 14:29:25.590 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(VRI[Mesa Assistant]#61) as ready
+12-25 14:29:25.714 W/SurfaceSyncGroup( 5916): Adding transaction to a completed SurfaceSyncGroup(VRI[Mesa Assistant]#61).  Applying immediately
+12-25 14:29:26.892 W/libc    ( 7421): Access denied finding property "vendor.mesa.virtgpu.kumquat"
+12-25 14:29:34.200 E/SurfaceSyncGroup( 5916): Failed to receive transaction ready in 1000ms. Marking SurfaceSyncGroup(VRI[Mesa Assistant]#69) as ready
+12-25 14:29:34.569 W/SurfaceSyncGroup( 5916): Adding transaction to a completed SurfaceSyncGroup(VRI[Mesa Assistant]#69).  Applying immediately
+12-25 14:29:36.304 W/libc    ( 7523): Access denied finding property "vendor.mesa.virtgpu.kumquat"

@@ -70,3 +70,7 @@ KEYBOARD after 9.9 True
 KEPT 20_writes
 KEPT 21_both
 KEYBOARD True
+KEPT 22_both
+KEYBOARD True
+KEPT 23_both
+BOTH [('Mesa Assistant. Listening. The microphone is on. Tap to open, hold to turn off.', 959, 1406)]
