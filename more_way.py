@@ -12,13 +12,13 @@ press(206, 400, 2); typed("echo mine > /root/mine.txt; ln /root/mine.txt /root/m
 sh(f"am force-stop {P}"); time.sleep(2); say(adb("install", "-r", "-d", "-g", glob.glob("apk/*.apk")[0], t=300).strip()[-200:]); sh(f"am start -W -n {A}"); time.sleep(20); keep("05_new_mesa")
 tools(60); keep("06_new_tools"); press(206, 400, 2); typed("clear; cat /root/mine2.txt; git --version; node --version; curl -fsSL https://claude.ai/install.sh | bash > /tmp/c.log 2>&1; claude --version; apt-get install -y -qq tree > /tmp/tree.log 2>&1; tree --version", 80); keep("06b_claude"); say(sh(f"tail -4 {U}/tmp/tree.log {U}/tmp/c.log"))
 sh("input keyevent 4"); time.sleep(1); press(353, 822, 3); press(311, 58, 3); press(206, 435, 10); keep("07_programs"); press(333, 265, 3); keep("08_sheet")
-raw = sh("dumpsys window | grep mCurrentFocus"); press(206, 802, 4); keep("09_moving"); t0 = time.time()
+press(206, 802, 4); keep("09_moving"); t0 = time.time(); press(219, 822, 4); keep("09b_terminal")
 for i in range(220):
     t = sh(f"cat {F}/ubuntu.active 2>/dev/null; ls {F} | tr '\\n' ' '; du -sm {F}/ubuntu-26.04 2>/dev/null | cut -f1; ps -A -o ARGS | grep -E 'apt-get|dpkg|move.sh|tar ' | grep -v grep | head -3 | cut -c1-160; tail -1 {F}/ubuntu-26.04/var/log/dpkg.log 2>/dev/null")
     if i % 6 == 0: say(t[-600:])
     if i % 25 == 0: keep(f"10_moving_{i:03}")
     if "ubuntu-26.04" in t[:14]: break
     time.sleep(6)
-say("moved after", int(time.time() - t0)); time.sleep(8); keep("11_after"); print(sh("ps -A -o PID,PPID,STAT,WCHAN:24,ARGS | grep -E 'proot|apt|dpkg' | grep -v grep | cut -c1-220"))
-press(219, 822, 8); press(206, 400, 2); typed("cat /root/mine2.txt; head -1 /etc/os-release; claude --version; jq --version; tree --version; git --version; node --version", 15); keep("12_new_ubuntu")
+say("moved after", int(time.time() - t0)); time.sleep(12); keep("11_after"); print(sh("ps -A -o PID,PPID,STAT,WCHAN:24,ARGS | grep -E 'proot|apt|dpkg' | grep -v grep | cut -c1-220"))
+ press(206, 400, 2); typed("cat /root/mine2.txt; head -1 /etc/os-release; claude --version; jq --version; tree --version; git --version; node --version", 15); keep("12_new_ubuntu")
 print(log("mesa_daemon|FATAL", 60))
