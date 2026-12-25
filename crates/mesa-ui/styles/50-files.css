@@ -95,6 +95,11 @@
   background: none;
 }
 
+/* It stands on the tile itself, and says nothing more. */
+.asset .made[data-kind="model"].there {
+  background: none;
+}
+
 .asset .made[data-kind="model"].there::after {
   content: none;
 }
