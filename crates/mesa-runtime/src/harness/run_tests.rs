@@ -25,6 +25,13 @@ fn claude_args_add_model_and_resume_only_when_set() {
     assert!(args.iter().any(|arg| arg == "opus"));
     assert!(args.iter().any(|arg| arg == "--resume"));
     assert!(args.iter().any(|arg| arg == "s-9"));
+    // It plans only when the user has chosen that.
+    let own_plan = |mode, read_only| {
+        let args = claude_args("default", mode, read_only, None);
+        !args.iter().any(|arg| arg == "EnterPlanMode,ExitPlanMode")
+    };
+    assert!(own_plan("plan", false) && own_plan("bypassPermissions", true));
+    assert!(!own_plan("bypassPermissions", false) && !own_plan("acceptEdits", false));
     // With auto-approve too: Claude's questions come back the same way.
     let args = claude_args("default", "bypassPermissions", false, None);
     assert!(args.iter().any(|arg| arg == "--input-format"));

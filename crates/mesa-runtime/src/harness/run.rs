@@ -412,6 +412,12 @@ pub fn claude_args(model: &str, mode: &str, read_only: bool, resume: Option<&str
     .to_vec();
     push_model(&mut args, model);
     extend_permission_args(&mut args, HarnessId::Claude, mode, read_only);
+    // Whether to plan is the user's choice in Mesa. When Claude goes into its plan mode by itself,
+    // that takes a turn each to begin, to write the plan, to correct it and to end it.
+    if super::permissions::effective_perm_mode(mode, read_only) != Some(PermMode::Plan) {
+        args.push("--disallowedTools".to_owned());
+        args.push("EnterPlanMode,ExitPlanMode".to_owned());
+    }
     if let Some(id) = resume.filter(|id| !id.trim().is_empty()) {
         args.push("--resume".to_owned());
         args.push(id.to_owned());
@@ -1244,7 +1250,11 @@ async fn reply_to(run: &HarnessRun, pending: &PendingTool) -> PermissionReply {
         ..PermissionReply::default()
     };
     if run.plan_mode && pending.tool_name == "ExitPlanMode" {
-        return refused("Plan mode: stay in plan mode");
+        // Without a clear end, it corrects the plan and asks again.
+        return refused(
+            "The user cannot see the plan file, and decides in the chat. Write the plan as your \
+             answer, if you have not yet, and end your turn. Do not ask to leave plan mode again.",
+        );
     }
     let Some(tx) = run.permission_tx.as_ref() else {
         return refused("Nobody is there to answer. Decide yourself, and say what you chose.");
