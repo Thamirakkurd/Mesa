@@ -8,9 +8,9 @@ use std::path::Path;
 
 use super::{catalog, debian};
 use crate::build::TOOLS_SCRIPT;
+use crate::shell::SHARE;
 
 const BIN: &str = "usr/local/bin";
-const SHARE: &str = "usr/local/share/mesa";
 /// Mesa works with these itself, and gets them for Ubuntu when they are missing.
 const MESAS: [&str; 2] = ["ffmpeg", "ffprobe"];
 /// The second line of each door. Nothing without it is ever changed or deleted.
@@ -22,6 +22,11 @@ const GUIDE: &str = include_str!("guest/programs.md");
 const MODELS: &str = include_str!("guest/mesa3d.py");
 const MODELS_DOOR: &str = include_str!("guest/mesa-3d");
 const GAME_DOOR: &str = include_str!("guest/mesa-game");
+const CHIP_DOOR: &str = include_str!("guest/mesa-chip");
+/// Tells programs that use Vulkan where the driver is.
+const CHIP: &str = r#"{"file_format_version": "1.0.1", "ICD": {"api_version": "1.4.0",
+"library_path": "/usr/local/share/mesa/libturnip.so"}}
+"#;
 /// What `mesa-game` reads.
 const GAME: [(&str, &str); 3] = [
     ("game.md", include_str!("guest/game.md")),
@@ -47,6 +52,7 @@ pub fn write(data: &Path, ubuntu: &Path, port: u16, token: &str) -> io::Result<(
     let run = RUN.replace("@PORT@", &port.to_string());
     door(&bin.join("mesa-run"), &run.replace("@TOKEN@", token))?;
     door(&bin.join("mesa-get"), GET)?;
+    chip(&share, &bin)?;
 
     let mut names = BTreeSet::new();
     let own = |name: &str| {
@@ -70,7 +76,7 @@ pub fn write(data: &Path, ubuntu: &Path, port: u16, token: &str) -> io::Result<(
     }
     for entry in fs::read_dir(&bin)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_own = matches!(name.as_str(), "mesa-run" | "mesa-get");
+        let is_own = matches!(name.as_str(), "mesa-run" | "mesa-get" | "mesa-chip");
         if !is_own && !names.contains(&name) && is_door(&entry.path()) {
             fs::remove_file(entry.path())?;
         }
@@ -100,7 +106,13 @@ pub fn furnish(data: &Path) -> io::Result<()> {
     let bin = home.join(BIN);
     fs::create_dir_all(&bin)?;
     door(&bin.join("mesa-3d"), MODELS_DOOR)?;
-    door(&bin.join("mesa-game"), GAME_DOOR)
+    door(&bin.join("mesa-game"), GAME_DOOR)?;
+    chip(&share, &bin)
+}
+
+fn chip(share: &Path, bin: &Path) -> io::Result<()> {
+    fs::write(share.join("turnip.json"), CHIP)?;
+    door(&bin.join("mesa-chip"), CHIP_DOOR)
 }
 
 fn is_door(path: &Path) -> bool {

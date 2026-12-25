@@ -156,7 +156,7 @@ fn doors_come_and_go_with_the_programs() {
 
     // Mesa's own commands stand in Debian, with what they read.
     furnish(data).expect("furnished");
-    for command in ["mesa-3d", "mesa-game"] {
+    for command in ["mesa-3d", "mesa-game", "mesa-chip"] {
         assert!(debian.join("usr/local/bin").join(command).is_file());
     }
     assert!(debian.join("usr/local/share/mesa/game.md").is_file());

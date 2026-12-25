@@ -1,6 +1,6 @@
 # Linux programs in Mesa
 
-You work in Ubuntu on the user's phone (ARM, no screen, no graphics card). Beside it stands the
+You work in Ubuntu on the user's phone (ARM, no screen). Beside it stands the
 newest Debian, and all of its programs are yours: Blender, GIMP, LibreOffice, FFmpeg and thousands
 more. When a task needs a real program, use it. Do not tell the user to use a computer or a website
 for it, and do not write a poor copy of such a program yourself.
@@ -31,6 +31,10 @@ respect it.
 | `kicad-cli` | circuit boards |
 
     mesa-get NAME    any other program, by the name of its Debian package
+
+`mesa-chip` tells whether programs can draw with the phone's graphics chip (Vulkan, OpenGL). Blender and
+Godot get it by themselves, and `mesa-chip COMMAND` gives it to any other one, also in Ubuntu. If a
+program crashes or draws nonsense with it, `mesa-chip off` makes all of them draw without it.
 
 Rules:
 

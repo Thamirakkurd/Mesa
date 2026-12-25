@@ -95,12 +95,16 @@ impl Session {
                 // What somebody does in the terminal now would stay in the old one.
                 if self.is_moving_ubuntu() {
                     self.on_kill_shell().await;
+                    self.say_in_terminal(MOVING).await;
                 }
             }
             ProgramsOp::Stop(id) => {
                 let job = self.programs.job.take_if(|job| job.task.id() == id);
-                if job.is_some() {
+                if let Some(job) = job {
                     self.keepalive_end();
+                    if job.task == Task::MoveUbuntu {
+                        self.reopen_terminal().await;
+                    }
                 }
                 self.programs.next.retain(|task| task.id() != id);
                 self.answer_needs(&id, Err("The user has stopped it".to_owned()));
@@ -375,6 +379,7 @@ impl Session {
                 self.set_ubuntu_updated(now_ms());
                 self.use_other_ubuntu().await;
             }
+            (Task::MoveUbuntu, Err(_)) => self.reopen_terminal().await,
             _ => {}
         }
         self.shared.write_doors();
@@ -386,11 +391,13 @@ impl Session {
     async fn use_other_ubuntu(&mut self) {
         self.shared.activate_ubuntu_rootfs();
         self.open_cli = None;
-        // The terminals still are in the other one.
-        self.on_kill_shell().await;
+        // Tells the page which one it is now.
+        self.ensure_ubuntu(false);
         self.sync_mcp_configs().await;
         self.sync_skill_configs().await;
         self.try_fast_ubuntu(false).await;
+        // The terminal still is in the other one, or was closed for the move.
+        self.reopen_terminal().await;
         self.refresh_dev_tools().await;
         self.refresh_all_harnesses();
     }

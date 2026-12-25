@@ -41,6 +41,8 @@ position = Vector3(0, -0.5, 0)
 shape = SubResource("floor")
 [node name="Man" parent="." instance=ExtResource("2")]
 
+A shape only stops things and is not seen. What is seen is a MeshInstance3D with a mesh, such as a
+sub_resource of type "PlaneMesh" (size = Vector2(20, 20)), or a model.
 Keep scenes small, one for each thing, and put them together with `instance`. A 3D scene stays dark
 without a DirectionalLight3D (shadow_enabled = true) and a WorldEnvironment with an Environment.
 

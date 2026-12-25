@@ -22,6 +22,10 @@ tail -25 used.log | tee -a $L
 mkdir -p data/workspace/shop; echo "Dear reader, this is a letter." > data/workspace/shop/letter.txt; mkdir -p data/workspace/secret; echo "secret of another project" > data/workspace/secret/s.txt
 mkdir web; tar -xf pay/*.tar* -C web 2>/dev/null || cp -R pay/. web/; W=$(dirname $(find web -name index.html | head -1)); cp lab/shim.js $W/static/; sed -i 's#<script src="/assets/static/mesa-bridge.js"></script>#<script src="/assets/static/mesa-bridge.js"></script><script src="/assets/static/shim.js"></script>#' $W/index.html; echo "web $W"
 python3 lab/ai.py > out/ai.log 2>&1 &
+# The chip: its place in Android, the real driver, and two stand-ins.
+sudo touch /dev/kgsl-3d0; sudo chmod 666 /dev/kgsl-3d0; T=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '[.artifacts[]|select(.name|startswith("engine-turnip"))][0]|[.name,.workflow_run.id]|@tsv'); echo "driver: $T"; set -- $T
+gh run download "$2" -R "$GITHUB_REPOSITORY" -n "$1" -D turnip; ls -la turnip; chmod +x turnip/*.so; cp turnip/*.so p/src/
+gcc -shared -fPIC -o soft.so lab/shim.c -ldl; gcc -DBAD -shared -fPIC -o bad.so lab/shim.c -ldl
 export RUST_LOG=info W
 timeout 5400 python3 -u lab/drive.py 2>&1 | tee -a $L
 tail -c 30000 server.log > out/server.log; true
