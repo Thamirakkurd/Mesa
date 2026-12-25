@@ -1,12 +1,12 @@
 name: Live Mesa 17
-on: { push: { branches: ["lab/live-game17"] } }
+on: { push: { branches: ["lab/live-game17old"] } }
 permissions: { contents: write, actions: read }
-concurrency: { group: live-game17, cancel-in-progress: true }
+concurrency: { group: live-game17old, cancel-in-progress: true }
 jobs:
   look:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env: { GH_TOKEN: "${{ github.token }}", TOKEN: "${{ github.token }}", OUT: "lab/live-game-out17", FORK: "HmnDev-Tech/shevery" }
+    env: { GH_TOKEN: "${{ github.token }}", TOKEN: "${{ github.token }}", OUT: "lab/live-game-out17old", FORK: "HmnDev-Tech/shevery" }
     steps:
       - uses: actions/checkout@v4
       - run: |
