@@ -1,7 +1,7 @@
 //! What a cloud, CLI or text-only model reads each turn. On-phone models use
 //! the much shorter [`mesa_core::assistant::compact`] prompt instead.
 
-use mesa_core::assistant::compact;
+use mesa_core::assistant::{compact, locked};
 use mesa_proto::AssistantMode;
 
 use super::{PlannerContext, PlannerHistoryTurn, PlannerPrompt, MAX_HISTORY_CHARS};
@@ -15,6 +15,9 @@ pub(super) fn describe_screen(
     activity: &str,
     attached_frame: Option<&ScreenFrame>,
 ) -> String {
+    if let Some(told) = locked::told(activity) {
+        return format!("{told}\n");
+    }
     let mut out = format!("activity: {activity}\n");
     if let Some(frame) = attached_frame {
         out.push_str(&format!(

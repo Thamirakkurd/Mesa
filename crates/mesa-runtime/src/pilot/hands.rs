@@ -29,6 +29,8 @@ pub enum HandsError {
     NotSent(String),
     /// The phone answered that it could not do it.
     Refused(String),
+    /// The user does not want Mesa to look or touch in this app.
+    Locked(String),
     /// It was sent, but no answer came. It may have worked, so it must never be
     /// repeated: a second tap could send, buy or delete something.
     Unanswered(String),
@@ -37,7 +39,7 @@ pub enum HandsError {
 impl HandsError {
     /// Whether doing the same thing another way is safe.
     pub fn may_retry(&self) -> bool {
-        !matches!(self, Self::Unanswered(_))
+        !matches!(self, Self::Unanswered(_) | Self::Locked(_))
     }
 }
 
@@ -45,6 +47,9 @@ impl fmt::Display for HandsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotSent(reason) | Self::Refused(reason) => f.write_str(reason),
+            Self::Locked(app) => {
+                write!(f, "{app} is locked. Mesa does not look, tap or type in it.")
+            }
             Self::Unanswered(reason) => write!(f, "{reason}; it may still have worked"),
         }
     }
@@ -163,13 +168,25 @@ impl Hands<'_> {
             Helper::Service => a11y::ask(self.pilot, &line).await?,
         };
         match reply.strip_prefix("ERR ") {
-            Some(reason) => Err(HandsError::Refused(reason.to_owned())),
+            Some(reason) => Err(self.pilot.locks.refused(reason)),
             None => Ok(reply),
         }
     }
 
     async fn act(&self, line: String) -> Result<(), HandsError> {
         self.ask(line).await.map(|_| ())
+    }
+
+    /// The name of a locked app that can be seen now.
+    pub(super) async fn locked_in_front(
+        &self,
+        display: Option<u32>,
+    ) -> Result<Option<String>, HandsError> {
+        match self.ask(format!("FRONT {}", display.unwrap_or(0))).await {
+            Ok(_) => Ok(None),
+            Err(HandsError::Locked(name)) => Ok(Some(name)),
+            Err(err) => Err(err),
+        }
     }
 
     /// Read every visible control and label.
@@ -272,7 +289,10 @@ impl Hands<'_> {
     ) -> Result<Frame, HandsError> {
         let line = format!("FRAME {max_edge} {quality} {}", display.unwrap_or(0));
         if let Helper::Driver(driver) = &self.helper {
-            return driver.frame(line).await;
+            return driver.frame(line).await.map_err(|err| match err {
+                HandsError::Refused(reason) => self.pilot.locks.refused(&reason),
+                err => err,
+            });
         }
         let reply = self.ask(line).await?;
         parse_text_frame(&reply)

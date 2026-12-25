@@ -21,6 +21,8 @@ use mesa_proto::{
 
 /// Longest a start waits to learn the size of the screen.
 pub(super) const SCREEN_SIZE_WAIT: std::time::Duration = std::time::Duration::from_millis(700);
+/// Longest a picture waits to learn whether a locked app is on it.
+const FRONT_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 /// Taken when the size is not known in time.
 pub(super) const USUAL_SCREEN: (i32, i32) = (1080, 2400);
 
@@ -81,6 +83,9 @@ impl super::Session {
             ClientBody::DeleteAssistantWorkflow { id } => {
                 self.delete_assistant_workflow(id).await;
             }
+            // The phone is not asked again: it tells by itself when an app comes or goes.
+            ClientBody::ListPhoneApps => self.emit_phone_apps().await,
+            ClientBody::LockApp { package, locked } => self.lock_app(package, locked).await,
             ClientBody::TakeOverAssistant => self.take_over_assistant().await,
             ClientBody::AssistantSheetOpen(open) => {
                 let covered = &self.shared.pilot().own_sheet;
@@ -1402,6 +1407,11 @@ impl super::Session {
         if let Some(ring) = self.assistant.active_ring() {
             if ring.projection_only() && ring.is_held().is_none() {
                 crate::assistant::capture::note_external_frame();
+                let pilot = self.shared.pilot();
+                let seen = tokio::time::timeout(FRONT_WAIT, pilot.may_be_seen()).await;
+                if seen != Ok(true) {
+                    return;
+                }
                 crate::assistant::push_external_frame(&ring, jpeg, width, height, String::new())
                     .await;
             }
@@ -1416,6 +1426,9 @@ impl super::Session {
         // Protect authoritative consent state.
         settings.disclosure_accepted = prev.disclosure_accepted;
         settings.disclosed_providers = prev.disclosed_providers.clone();
+        // These have a message of their own.
+        settings.locked_apps.clone_from(&prev.locked_apps);
+        settings.unlocked_apps.clone_from(&prev.unlocked_apps);
         if was_running {
             // Only what concerns the voice may change while a run is active.
             let mut locked = prev.clone();

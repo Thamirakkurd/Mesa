@@ -299,6 +299,7 @@ class MainActivity : ComponentActivity() {
 
         assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/app-icon/") { id -> PhoneApps.icon(this, id) }
             .build()
         insets = InsetsBridge(root) { webView }
         applyHighRefreshRate()

@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mesa_core::assistant::locked::LOCKED;
 use mesa_core::assistant::ElementNode;
 
 use super::PilotPlannerDevice;
@@ -12,7 +13,7 @@ use crate::assistant::grounder::ui_element_to_node;
 use crate::assistant::planner::{OWN_SHEET, SETTLE_TIMEOUT};
 use crate::pilot::apps;
 use crate::pilot::changes::Settle;
-use crate::pilot::hands::Screen;
+use crate::pilot::hands::{HandsError, Screen};
 use crate::pilot::ui_tree::{self, UiElement};
 
 /// Longest wait for a shell screen read (the phone's own limit is 6 s).
@@ -60,6 +61,7 @@ impl PilotPlannerDevice {
                     self.remember_size(screen.width, screen.height);
                     return screen;
                 }
+                Err(HandsError::Locked(app)) => return locked(&app),
                 Err(err) => log::debug!("assistant: cannot read the screen: {err}"),
             }
         }
@@ -77,6 +79,14 @@ impl PilotPlannerDevice {
             ui_tree::UI_DUMP_COMMAND,
         );
         let call = self.pilot.begin_call();
+        match self.pilot.locked_in_front(&call, self.display).await {
+            Ok(None) => {}
+            Ok(Some(app)) => return locked(&app),
+            Err(err) => {
+                log::debug!("assistant: cannot tell which app is in front: {err}");
+                return Screen::default();
+            }
+        }
         let output = match self
             .pilot
             .run_with_timeout(&call, &command, UI_DUMP_TIMEOUT)
@@ -137,6 +147,7 @@ impl PilotPlannerDevice {
                     )
                     .await;
                 }
+                Err(HandsError::Locked(_)) => return None,
                 Err(err) => log::debug!("assistant: no direct screenshot: {err}"),
             }
         }
@@ -202,6 +213,14 @@ impl PilotPlannerDevice {
         ring.wait_after(after_seq, true, Duration::from_millis(250))
             .await
             .is_some()
+    }
+}
+
+/// All that may be known of the page of a locked app.
+fn locked(app: &str) -> Screen {
+    Screen {
+        activity: format!("{LOCKED}{app}"),
+        ..Screen::default()
     }
 }
 

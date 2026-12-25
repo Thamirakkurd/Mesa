@@ -139,6 +139,22 @@ pub struct AssistantSettings {
     /// The language of the last translation.
     #[serde(default)]
     pub words_language: String,
+    /// Packages that the user has locked: Mesa neither looks nor touches anything in them.
+    #[serde(default)]
+    pub locked_apps: Vec<String>,
+    /// Packages that Mesa would lock by itself, such as banks, and the user does not want to.
+    #[serde(default)]
+    pub unlocked_apps: Vec<String>,
+}
+
+/// One app on the phone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneApp {
+    pub package: String,
+    pub name: String,
+    /// `Bank`, `Payment` or `Passwords`, or nothing.
+    pub kind: String,
+    pub locked: bool,
 }
 
 fn default_true() -> bool {
@@ -168,6 +184,8 @@ impl Default for AssistantSettings {
             words_provider: String::new(),
             words_model: String::new(),
             words_language: String::new(),
+            locked_apps: Vec::new(),
+            unlocked_apps: Vec::new(),
         }
     }
 }

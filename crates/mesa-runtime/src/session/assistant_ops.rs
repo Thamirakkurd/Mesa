@@ -223,6 +223,8 @@ pub struct AssistantActor {
     pub tts_speaking: bool,
     /// What it has read last. The microphone may have heard it, too.
     pub said: String,
+    /// The apps on the phone: package and name.
+    pub phone_apps: std::collections::BTreeMap<String, String>,
     /// The in-flight push-to-talk recording, when the mic is actually open.
     pub capture: Option<VoiceCapture>,
     /// User-saved procedural workflows loaded from SQLite (Schema V21).
@@ -269,6 +271,7 @@ impl Default for AssistantActor {
             sentence: None,
             tts_speaking: false,
             said: String::new(),
+            phone_apps: std::collections::BTreeMap::new(),
             capture: None,
             workflows: Vec::new(),
             last_task: String::new(),

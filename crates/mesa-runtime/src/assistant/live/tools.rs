@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use mesa_core::assistant::compact;
+use mesa_core::assistant::{compact, locked};
 use mesa_proto::AssistantMode;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
@@ -149,6 +149,9 @@ impl Phone {
 
     async fn look(&self) -> String {
         let (activity, elements) = self.device.read_activity_and_elements().await;
+        if let Some(told) = locked::told(&activity) {
+            return told;
+        }
         let (width, height) = self.device.screen_size().unwrap_or(self.size);
         let screen = compact::compact_screen(&activity, &elements, width, height).text;
         let marked = self.marked.get();

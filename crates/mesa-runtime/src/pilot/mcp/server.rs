@@ -535,6 +535,7 @@ impl PilotServer {
                     // counts as "not yet visible" and polling continues
                     // until the deadline instead of erroring early.
                     let remaining = deadline.saturating_duration_since(Instant::now());
+                    self.service.refuse_locked(call, None).await?;
                     let dump = async {
                         if let Some(screen) = self.service.read_screen().await {
                             return Ok(screen.elements);
@@ -730,6 +731,7 @@ impl PilotServer {
         // exit 124 (or a command-timeout error), which is a non-fatal notice —
         // the cached snapshot is kept and inspection continues via
         // screenshot/capture_burst.
+        self.service.refuse_locked(call, None).await?;
         if let Some(screen) = self.service.read_screen().await {
             let size = Some((screen.width, screen.height));
             return Ok(self.keep_snapshot(screen.elements, size));
@@ -850,6 +852,11 @@ impl PilotServer {
         call: &PilotCall,
     ) -> Result<Vec<String>, String> {
         let display_id = optional_u32(args, "display_id");
+        let leaves = name == "press_key"
+            && optional_str(args, "key").is_some_and(|key| crate::pilot::locks::is_leaving(&key));
+        if !leaves {
+            self.service.refuse_locked(call, display_id).await?;
+        }
         let resolved = self.resolve_text_target(name, args, call).await?;
         let commands = self.input_commands(name, &resolved, display_id)?;
         let mut lines: Vec<String> = Vec::new();

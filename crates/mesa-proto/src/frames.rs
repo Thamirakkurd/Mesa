@@ -13,8 +13,8 @@ use crate::conversation::{
     DraftView, FileContent, FileWork, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult,
     HarnessId, HarnessLog, HarnessOp, LiveOp, LivePage, LocalLlmStatus, LocalTuning, MadePiece,
     McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, OwnTasks, OwnTasksOp,
-    PermissionDecision, PermissionPrompt, Programs, ProgramsOp, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport,
+    PermissionDecision, PermissionPrompt, PhoneApp, Programs, ProgramsOp, ProjectSummary,
+    ProviderInfo, QueuedItemSummary, QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport,
     RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles,
     SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
     StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
@@ -755,6 +755,13 @@ pub enum ClientBody {
     },
     /// Linux programs, and the Ubuntu below them.
     Programs(ProgramsOp),
+    /// Tell which apps are on the phone, and which of them are locked for Mesa.
+    ListPhoneApps,
+    /// Lock an app for Mesa, or let Mesa look and tap in it again.
+    LockApp {
+        package: String,
+        locked: bool,
+    },
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -980,6 +987,7 @@ pub enum DaemonBody {
     /// Another page was found. The first one has the number 0.
     LivePage(LivePage),
     Programs(Programs),
+    PhoneApps(Vec<PhoneApp>),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

@@ -18,6 +18,7 @@ pub mod driver;
 pub mod framing;
 pub mod hands;
 pub mod input;
+pub mod locks;
 pub mod mcp;
 pub mod paths;
 pub mod persistent;
@@ -201,6 +202,7 @@ pub struct PilotService {
     /// Persistent `app_process` helper (`com.thamir.mesa.driver.Main`) for
     /// ~13 ms `UiAutomation` tree reads, <5 ms taps, Unicode text and frames.
     driver: Arc<driver::DriverClient>,
+    locks: locks::Locks,
 }
 
 /// [`PilotService::capture_guard`] handle: dropping it shows the
@@ -317,6 +319,7 @@ impl PilotService {
             guest_launcher: Mutex::new(None),
             bridge_token: Mutex::new(String::new()),
             driver,
+            locks: locks::Locks::default(),
         }
     }
 

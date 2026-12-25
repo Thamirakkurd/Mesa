@@ -118,6 +118,9 @@ impl Session {
                     }
                 }
             }
+            action if action.starts_with("apps\t") => {
+                self.on_phone_apps(&action["apps\t".len()..]).await;
+            }
             "dock_open" => self.shared.pilot().dock_opened(true),
             "dock_closed" => self.shared.pilot().dock_opened(false),
             action if action.starts_with("dock_bounds\t") => {

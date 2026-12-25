@@ -60,6 +60,8 @@ pub struct DriverClient {
     /// An app is on its screen, which would go with it.
     is_live: Arc<AtomicBool>,
     failed_at: Mutex<Option<Instant>>,
+    /// Packages in which the driver refuses to look or touch, with commas between them.
+    locked: Mutex<String>,
     changes: Arc<ScreenChanges>,
     /// The way to the app, which keeps its floating button above the keyboard.
     host: Arc<Mutex<Option<HostRequestSink>>>,
@@ -79,6 +81,7 @@ impl DriverClient {
             wanted: AtomicBool::new(false),
             is_live: Arc::default(),
             failed_at: Mutex::new(None),
+            locked: Mutex::default(),
             changes: Arc::default(),
             host: Arc::default(),
         }
@@ -155,6 +158,18 @@ impl DriverClient {
         }
     }
 
+    /// Keep out of these apps from now on, also after the next start.
+    pub(super) async fn lock_apps(&self, packages: String) {
+        // A start that is under way may have told the old ones already.
+        let _not_while_starting = self.starting.lock().await;
+        let command = format!("LOCKED {packages}");
+        *lock(&self.locked) = packages;
+        if self.is_connected() && self.ask(command).await.is_err() {
+            // It must not go on without knowing them.
+            self.stop().await;
+        }
+    }
+
     /// The shell command that starts the driver.
     ///
     /// It runs straight from Mesa's own installed APK, which Android already treats
@@ -183,7 +198,13 @@ impl DriverClient {
         }
         let started = self.launch().await;
         *lock(&self.failed_at) = started.is_err().then(Instant::now);
-        let connections = started?;
+        let mut connections = started?;
+        let locked = lock(&self.locked).clone();
+        if !locked.is_empty() {
+            // Before anything else can be asked of it.
+            let told = connections.commands.ask(&format!("LOCKED {locked}")).await;
+            told.map_err(|err| err.to_string())?;
+        }
         if self.wanted.load(Ordering::Acquire) {
             self.adopt(connections);
         }

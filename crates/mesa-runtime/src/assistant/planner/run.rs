@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use mesa_core::assistant::commands::AssistantCmd;
+use mesa_core::assistant::locked::LOCKED;
 use mesa_core::assistant::{clock, compact, in_words, memory, scroll, ActionEdge, ElementNode};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
@@ -22,6 +23,7 @@ use super::{
 };
 use crate::assistant::frame_ring::ScreenFrame;
 use crate::assistant::screen::Observation;
+use crate::pilot::hands::HandsError;
 
 /// After this many replies that did not work out, the model may think longer.
 const TROUBLES: u32 = 2;
@@ -151,6 +153,7 @@ async fn wait_for_content(
     // Mesa's sheet stays on top while an app opens, unless the user brought it back.
     let opening = opened && !state.left;
     while (opening || activity != OWN_SHEET)
+        && !activity.starts_with(LOCKED)
         && state.blank_app.as_ref() != Some(&activity)
         && began.elapsed() < timeout
         && !ctx.cancel.is_cancelled()
@@ -355,6 +358,13 @@ impl Run {
         self.looking += began.elapsed();
         if ctx.cancel.is_cancelled() {
             return Turn::End(End::Paused);
+        }
+        if let Some(app) = activity.strip_prefix(LOCKED) {
+            if !self.actions.is_empty() {
+                // Up to here it was done. The user goes on alone.
+                let reason = HandsError::Locked(app.to_owned()).to_string();
+                return Turn::End(End::Stopped(reason));
+            }
         }
         let own_sheet = activity == OWN_SHEET;
         // "Back" and "home" may lead here too.

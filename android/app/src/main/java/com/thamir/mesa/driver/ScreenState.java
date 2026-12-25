@@ -12,6 +12,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -53,6 +55,13 @@ public final class ScreenState {
      */
     public static final String OWN_GLASS = "Mesa Assistant";
 
+    /** The answer in a locked app. Its package follows. */
+    private static final String LOCKED = "ERR locked ";
+
+    /** Home, back, volume, power, recent apps, and a video that plays elsewhere. */
+    private static final Set<Integer> LEAVING = new HashSet<>(Arrays.asList(
+            3, 4, 24, 25, 26, 85, 86, 87, 88, 126, 127, 164, 187, 223, 224));
+
     /** The answer while the assistant itself covers the page, as when the user writes in it. */
     public static final String COVERED = "covered by the assistant";
 
@@ -90,6 +99,8 @@ public final class ScreenState {
     private volatile String lastPackage = "";
     private volatile String lastClass = "";
     private volatile boolean windowsChanged = true;
+    /** The packages in which Mesa neither looks nor touches anything. */
+    private volatile Set<String> locked = Collections.emptySet();
     private int keyboard;
     /** The text boxes of the last look. */
     private final List<AccessibilityNodeInfo> boxes = new ArrayList<>();
@@ -101,6 +112,83 @@ public final class ScreenState {
 
     public ScreenState(Source source) {
         this.source = source;
+    }
+
+    /** Keep out of these apps from now on. There are commas between the packages. */
+    public void lockApps(String packages) {
+        Set<String> names = new HashSet<>(Arrays.asList(packages.split(",")));
+        names.remove("");
+        locked = names;
+    }
+
+    /**
+     * The answer to a command that would look or touch while a locked app can be seen, or null
+     * when it may go on. Rust and the shell trust this and ask nobody else.
+     */
+    public String refusal(String[] command) {
+        int display;
+        switch (command[0]) {
+            case "FRONT":
+            case "TREE":
+            case "TEXT":
+                display = 1;
+                break;
+            case "KEY":
+                if (LEAVING.contains(Integer.parseInt(command[1]))) {
+                    return null;
+                }
+                display = 2;
+                break;
+            case "SET_TEXT":
+            case "TRACE":
+                display = 2;
+                break;
+            case "TAP":
+            case "DOUBLE_TAP":
+            case "FRAME":
+                display = 3;
+                break;
+            case "SWIPE":
+                display = 6;
+                break;
+            default:
+                return null;
+        }
+        String app = lockedApp(command.length > display ? Integer.parseInt(command[display]) : 0);
+        return app == null ? null : LOCKED + app;
+    }
+
+    /** A locked app that can be seen on this display, or null. */
+    private String lockedApp(int displayId) {
+        Set<String> names = locked;
+        if (names.isEmpty()) {
+            return null;
+        }
+        boolean known = false;
+        List<AccessibilityWindowInfo> windows = source.windows(displayId);
+        for (int i = 0; windows != null && i < windows.size(); i++) {
+            AccessibilityWindowInfo win = windows.get(i);
+            if (win == null || isOwn(win)
+                    || win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                continue;
+            }
+            AccessibilityNodeInfo root = win.getRoot();
+            CharSequence owner = root == null ? null : root.getPackageName();
+            // A window that is still opening has no controls yet.
+            boolean opens = owner == null && (win.isActive() || win.isFocused());
+            String app = opens ? lastPackage : String.valueOf(owner);
+            if (names.contains(app)) {
+                return app;
+            }
+            known |= owner != null;
+        }
+        if (known || displayId != 0) {
+            return null;
+        }
+        AccessibilityNodeInfo root = source.activeRoot();
+        CharSequence owner = root == null ? null : root.getPackageName();
+        String app = owner == null ? lastPackage : owner.toString();
+        return names.contains(app) ? app : null;
     }
 
     /** Count an event when it says something about the app being controlled. */

@@ -13,6 +13,7 @@ pub mod flow;
 pub mod game;
 pub mod intents;
 pub mod lens;
+pub mod locked;
 pub mod memory;
 pub mod safety;
 pub mod scroll;

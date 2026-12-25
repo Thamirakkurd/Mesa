@@ -365,9 +365,22 @@ public final class Main {
     }
 
     private void handleCommand(String cmd, String[] parts, DataOutputStream out) throws Exception {
+        String refusal = screen.refusal(parts);
+        if (refusal != null) {
+            writeLine(out, refusal);
+            return;
+        }
         switch (cmd) {
             case "PING":
                 writeLine(out, "PONG");
+                break;
+            case "LOCKED":
+                screen.lockApps(parts.length >= 2 ? parts[1] : "");
+                writeLine(out, "OK");
+                break;
+            case "FRONT":
+                // A locked app was answered above.
+                writeLine(out, "OK");
                 break;
             case "TREE": {
                 int displayId = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;

@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::pilot::bridge::mint_bridge_token;
+use crate::pilot::hands::HandsError;
 use crate::pilot::PilotService;
 
 use super::frame_ring::FrameRing;
@@ -188,6 +189,7 @@ async fn capture_frame_with_thumb(
     hide_pilot_overlay: bool,
 ) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
     let call = pilot.begin_call();
+    pilot.refuse_locked(&call, None).await?;
     let _guard = if hide_pilot_overlay {
         Some(pilot.begin_capture_for(&call).await?)
     } else {
@@ -330,6 +332,8 @@ pub fn spawn_shizuku_capture_loop(
                             )
                             .await;
                         }
+                        // The shell must not take one instead.
+                        Err(HandsError::Locked(_)) => handled = true,
                         Err(err) => log::debug!("assistant: no direct screenshot: {err}"),
                     }
                 }

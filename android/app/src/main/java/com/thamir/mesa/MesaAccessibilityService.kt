@@ -126,7 +126,9 @@ class MesaAccessibilityService : AccessibilityService() {
         worker.post {
             if (worker === handler) wake()
             val answer = try {
-                run(command.split(' '))
+                val parts = command.split(' ')
+                screen.lockApps(PhoneApps.locked)
+                screen.refusal(parts.toTypedArray()) ?: run(parts)
             } catch (err: Exception) {
                 "ERR ${err.message ?: err.javaClass.simpleName}".replace('\n', ' ')
             }
@@ -209,6 +211,8 @@ class MesaAccessibilityService : AccessibilityService() {
             }
         }
         "FRAME" -> frame(parts[1].toInt(), parts[2].toInt())
+        // A locked app was answered before.
+        "FRONT" -> "OK"
         else -> "ERR ${parts[0]} needs Shizuku"
     }
 
