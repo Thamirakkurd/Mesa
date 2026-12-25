@@ -23,14 +23,16 @@ def halt():
 def named():
     chat("mesa-get figlet && figlet Mesa", "Install", "11_popup_figlet"); chat("mesa-get ../bad; mesa-get no-such-program-x; echo code $?", "Install")
 def blender():
-    chat("mesa-3d | head -30", "Install", "12_popup_blender"); chat("cat > man.py <<'X'\nman = person('man', hair='SimpleParted', moves=['Idle_Loop', 'Walk_Loop'])\nsave('man')\nX\nmesa-3d man.py; ls -la", limit=1500)
+    chat("mesa-3d | head -30", "Install", "12_popup_blender"); chat("cat > man.py <<'X'\nman = person('man', hair='SimpleParted', moves=['Idle_Loop', 'Walk_Loop'])\nsave('man')\nX\ntime mesa-3d make man.py; ls -la", limit=1500)
     for f in glob.glob(D + "/workspace/shop/*.png"): subprocess.run(["cp", f, "out/"])
 for name, does in [("first", first), ("refuse", refuse), ("office", office), ("again", again), ("wall", wall), ("search", search), ("sheet", sheet), ("halt", halt), ("named", named), ("blender", blender)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
+def moving_block():
+    chat("echo hello from the old one", limit=40); say(pg.locator(".chat-scroller").inner_text()[-260:]); shot("21b_blocked")
 def go():
-    programs(); pg.evaluate("document.querySelector('.stack-front').scrollTop=0"); row("Ubuntu").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("20_ubuntu_sheet"); pg.locator(".program-buttons .btn", has_text="Move to").click(); pg.wait_for_timeout(2000); shot("21_moving"); t0 = time.time(); rest("Ubuntu", 2400, "22_moving"); say("moved in", int(time.time() - t0)); shot("23_moved")
+    programs(); pg.evaluate("document.querySelector('.stack-front').scrollTop=0"); row("Ubuntu").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("20_ubuntu_sheet"); pg.locator(".program-buttons .btn", has_text="Move to").click(); pg.wait_for_timeout(2000); shot("21_moving"); t0 = time.time(); pg.evaluate("mesaBack()"); pg.click('.tab[aria-label^="Terminal"]'); pg.wait_for_timeout(2500); shot("21a_terminal"); moving_block(); programs(); rest("Ubuntu", 2400, "22_moving"); say("moved in", int(time.time() - t0)); shot("23_moved")
     say(open(D + "/ubuntu.active").read(), open(D + "/ubuntu.before").read())
 def works():
-    chat("cat /etc/os-release | head -3; claude --version; codex --version; node --version; python3 --version; java -version 2>&1 | head -1; jq --version; prettier --version; git config --global user.name; cat /root/notes.txt /root/notes2.txt '/root/a folder/'*; ls -la /root/.mesa/models; tail -1 /root/.bashrc; cowsay hi | head -3; ls --version | head -1; ls /workspace; ls -la /root | head -40")
+    chat("cat /etc/os-release | head -3; claude --version; codex --version; node --version; python3 --version; java -version 2>&1 | head -1; jq --version; UV_USE_IO_URING=0 prettier --version; git config --global user.name; cat /root/notes.txt /root/notes2.txt '/root/a folder/'*; ls -la /root/.mesa/models; tail -1 /root/.bashrc; /usr/games/cowsay hi | head -3; ls --version | head -1; ls /workspace; ls -la /root | head -40")
     chat("cp letter.txt three.txt; soffice --headless --convert-to pdf three.txt; ls -la *.pdf; which soffice ffmpeg; apt-get install -y -qq tree 2>&1 | tail -2; tree /workspace | head")
 def back():
     programs(); row("Ubuntu").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("24_ubuntu_after"); pg.locator(".program-buttons .btn", has_text="Go back").click(); pg.wait_for_timeout(3000); say(rows()[:2], problem()); chat("head -3 /etc/os-release; claude --version; ls /root/.mesa/models; soffice --version")
@@ -38,5 +40,5 @@ def back():
 def update():
     programs(); row("Ubuntu").locator(".program-do").click(); pg.wait_for_timeout(1500); rest("Ubuntu", 1200); shot("25_updated")
 def delete():
-    programs(); row("Ubuntu").locator(".program-open").click(); pg.wait_for_timeout(1200); k = pg.locator(".program-buttons .btn.danger"); k.click(); pg.wait_for_timeout(500); shot("26_sure"); k.click(); pg.wait_for_timeout(9000); say(rows()[:1], os.listdir(D)); chat("head -3 /etc/os-release; claude --version; cat /root/notes2.txt")
+    programs(); row("Ubuntu").locator(".program-open").click(); pg.wait_for_timeout(1200); k = pg.locator(".program-buttons .btn.danger"); k.click(); pg.wait_for_timeout(500); shot("26_sure"); k.click(); pg.wait_for_timeout(1200); shot("27_deleting"); rest("Ubuntu"); say(rows()[:1], os.listdir(D)); chat("head -3 /etc/os-release; claude --version; cat /root/notes2.txt")
 for name, does in [("go", go), ("works", works), ("back", back), ("update", update), ("delete", delete)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])

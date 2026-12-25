@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use mesa_core::{now_ms, ProcEvent, ProcEventKind};
 use mesa_proto::{DaemonBody, ShellSpawned, SHELL_STREAM_ID};
 
+use super::programs_ops::MOVING;
 use super::Session;
 use crate::config::{HOST_EVENT_SESSIONS, SECCOMP_FALLBACK_WINDOW};
 use crate::shell::launch::prepare_launch;
@@ -99,6 +100,11 @@ impl Session {
         self.shell_cols = cols;
         self.shell_rows = rows;
 
+        if self.is_moving_ubuntu() {
+            self.health.last_shell_exit = MOVING.to_owned();
+            self.emit_health().await;
+            return;
+        }
         let Some(launcher) = self.shared.launcher() else {
             let setup = self.shared.shell_setup();
             self.health.last_shell_exit = if setup.is_empty() {

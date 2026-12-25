@@ -9,7 +9,7 @@ N=$(curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ | 
 curl -fsSL "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$N" | tar -xz -C data/ubuntu
 V=${N#ubuntu-base-}; printf %s "${V%-base-arm64.tar.gz}" > data/ubuntu/.mesa-rootfs; mkdir -p data/ubuntu/.l2s
 rm -f data/ubuntu/etc/resolv.conf; echo nameserver 8.8.8.8 > data/ubuntu/etc/resolv.conf
-R="/usr/bin/env -i HOME=/root DEBIAN_FRONTEND=noninteractive PATH=/root/.local/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PROOT_TMP_DIR=$H/tmp PROOT_L2S_DIR=$H/data/ubuntu/.l2s PROOT_LOADER=$LAB_LOADER $LAB_PROOT --kill-on-exit --link2symlink -0 -r $H/data/ubuntu -b /dev -b /proc -b /sys -w /root"
+R="/usr/bin/env -i UV_USE_IO_URING=0 HOME=/root DEBIAN_FRONTEND=noninteractive PATH=/root/.local/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PROOT_TMP_DIR=$H/tmp PROOT_L2S_DIR=$H/data/ubuntu/.l2s PROOT_LOADER=$LAB_LOADER $LAB_PROOT --kill-on-exit --link2symlink -0 -r $H/data/ubuntu -b /dev -b /proc -b /sys -w /root"
 [ -e lab/quick ] || time $R /bin/bash -c '
 apt-get update -qq; apt-get install -y -qq --no-install-recommends git ca-certificates curl ripgrep nodejs npm ffmpeg python3
 apt-get install -y -qq --no-install-recommends jq cowsay openjdk-21-jdk-headless

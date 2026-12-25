@@ -45,14 +45,14 @@ def rest(name, limit=700, pic=None):
 def chat(command, answer=None, pic=None, limit=700, after=None):
     """Tell the AI to run a command. `answer` is the button in the pop-up."""
     pg.evaluate("mesaBack()"); pg.click('.tab[aria-label^="Chat"]'); pg.wait_for_timeout(900)
-    before = open("out/ai.log").read().count("| TOOL "); done0 = len(re.findall(r"\| TOOL \S", open("out/ai.log").read()))
+    before = open("out/ai.log").read().count("| TOOL "); done0 = len([f for f in re.findall(r"\| TOOL ([\s\S]*?)(?=\nASK |\Z)", open("out/ai.log").read()) if f.strip()])
     box = pg.locator(".composer textarea").first; box.fill("RUN " + command); pg.wait_for_timeout(300); pg.keyboard.press("Enter"); pg.wait_for_timeout(500)
     if box.input_value(): pg.locator(".composer button.send, .composer button[title='Send'], .composer button[aria-label='Send']").first.click()
     e = time.time() + limit
     while time.time() < e:
         if answer and pg.locator(".sheet-title", has_text="Install").count():
             say("POP-UP", pg.locator(".sheet").last.inner_text().replace("\n", " | ")); pic and shot(pic); pg.wait_for_timeout(2500); pg.locator(".program-buttons .btn", has_text=answer).last.click(); answer = None; pg.wait_for_timeout(1500); pic and shot(pic + "_after"); after and after()
-        text = open("out/ai.log").read(); found = re.findall(r"\| TOOL (\S[\s\S]*?)(?=\nASK |\Z)", text)
+        text = open("out/ai.log").read(); found = [f for f in re.findall(r"\| TOOL ([\s\S]*?)(?=\nASK |\Z)", text) if f.strip()]
         if len(found) > done0: say("AI GOT", found[-1].strip()[-900:]); pg.wait_for_timeout(1200); return found[-1]
         pg.wait_for_timeout(1000)
     say("!! no result", pg.locator(".chat-scroller").inner_text()[-500:]); shot("bad"); return ""

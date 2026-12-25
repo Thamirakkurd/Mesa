@@ -20,7 +20,7 @@ use crate::rootfs::{extract_rootfs_with, rootfs_installed, ROOTFS_MARKER};
 use download::download_ubuntu;
 use fixups::UBUNTU_BASE_URL;
 
-pub use download::{download_with_resume, verify_sha256};
+pub use download::{download_with_resume, forget_download, verify_sha256};
 pub use fixups::{
     cstrings_to_args, ensure_guest_groups, missing_group_lines, run_guest_script,
     validate_ubuntu_rootfs, TOOLCHAIN_SCRIPT,
@@ -60,6 +60,7 @@ async fn prepare(data_dir: &Path, home: &Path, mut tell: impl FnMut(u8)) -> Resu
     let (home, version) = (home.to_owned(), version_from_file(&file));
     let unpacked = tokio::task::spawn_blocking(move || {
         extract_rootfs_with(&archive, &home, &version, validate_ubuntu_rootfs)?;
+        forget_download(&archive);
         ensure_guest_network(&home);
         ensure_guest_groups(&home)
     });
