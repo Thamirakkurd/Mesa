@@ -1,0 +1,71 @@
+total 15588
+drwxr-xr-x  2 runner runner     4096 Dec 25 10:30 .
+drwxr-xr-x 10 runner runner     4096 Dec 25 10:30 ..
+-rw-r--r--  1 runner runner      255 Dec 25 10:30 SHA256SUMS
+-rwxr-xr-x  1 runner runner 15875296 Dec 25 10:30 libturnip.so
+-rwxr-xr-x  1 runner runner    67496 Dec 25 10:30 libturnip_check.so
+-rw-r--r--  1 runner runner     1372 Dec 25 10:30 turnip-LICENSE.txt
+turnip/libturnip.so:       ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked, BuildID[sha1]=b10870a6e81e22a0a9cbe8f302ee7c3cf0cec68f, stripped
+turnip/libturnip_check.so: ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux-aarch64.so.1, BuildID[sha1]=5eb7cc604007f8d8904757f4af90be1d5b54bcf9, for GNU/Linux 3.7.0, stripped
+== direct, no libs
+no the driver does not load: libxcb.so.1: cannot open shared object file: No such file or directory
+code 1
+total 15580
+drwxr-xr-x 2 root root     4096 Dec 25 10:30 .
+drwxr-xr-x 4 root root     4096 Dec 25 10:30 ..
+-rwxr-xr-x 1 root root 15875296 Dec 25 10:30 libturnip.so
+-rwxr-xr-x 1 root root    67496 Dec 25 10:30 libturnip_check.so
+== with libs
+no the driver does not know this chip
+code 1
+ready llvmpipe (LLVM 20.1.2, 128 bits)
+code 0
+== with a file in place of the chip
+TU: warning: Unable to open neither /dev/dma_heap/system nor /dev/ion, VK_KHR_external_memory_fd would be unavailable: No such file or directory
+no the driver does not know this chip
+code 1
+ready llvmpipe (LLVM 20.1.2, 128 bits)
+code 0
+== outside
+no the driver does not load: libxcb-keysyms.so.1: cannot open shared object file: No such file or directory
+1
+fstat(3, {st_mode=S_IFREG|0644, st_size=133104, ...}) = 0
+mmap(NULL, 196688, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_DENYWRITE, -1, 0) = 0xffd7d1daf000
+mmap(0xffd7d1db0000, 131152, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3, 0) = 0xffd7d1db0000
+munmap(0xffd7d1daf000, 4096)            = 0
+munmap(0xffd7d1dd1000, 57424)           = 0
+mprotect(0xffd7d1dc0000, 61440, PROT_NONE) = 0
+mmap(0xffd7d1dcf000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3, 0x1f000) = 0xffd7d1dcf000
+close(3)                                = 0
+openat(AT_FDCWD, "/lib/aarch64-linux-gnu/libxcb-shm.so.0", O_RDONLY|O_CLOEXEC) = 3
+read(3, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0\267\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+fstat(3, {st_mode=S_IFREG|0644, st_size=67576, ...}) = 0
+mmap(NULL, 196696, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_DENYWRITE, -1, 0) = 0xffd7d1d7f000
+mmap(0xffd7d1d80000, 131160, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3, 0) = 0xffd7d1d80000
+munmap(0xffd7d1d7f000, 4096)            = 0
+munmap(0xffd7d1da1000, 57432)           = 0
+mprotect(0xffd7d1d82000, 118784, PROT_NONE) = 0
+mmap(0xffd7d1d9f000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3, 0xf000) = 0xffd7d1d9f000
+close(3)                                = 0
+openat(AT_FDCWD, "/lib/aarch64-linux-gnu/libxcb-keysyms.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+newfstatat(AT_FDCWD, "/lib/aarch64-linux-gnu/", {st_mode=S_IFDIR|0755, st_size=49152, ...}, 0) = 0
+openat(AT_FDCWD, "/usr/lib/aarch64-linux-gnu/libxcb-keysyms.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+newfstatat(AT_FDCWD, "/usr/lib/aarch64-linux-gnu/", {st_mode=S_IFDIR|0755, st_size=49152, ...}, 0) = 0
+openat(AT_FDCWD, "/lib/libxcb-keysyms.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+newfstatat(AT_FDCWD, "/lib/", {st_mode=S_IFDIR|0755, st_size=4096, ...}, 0) = 0
+openat(AT_FDCWD, "/usr/lib/libxcb-keysyms.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+newfstatat(AT_FDCWD, "/usr/lib/", {st_mode=S_IFDIR|0755, st_size=4096, ...}, 0) = 0
+munmap(0xffd7d30d5000, 38724)           = 0
+munmap(0xffd7d1f90000, 16022368)        = 0
+munmap(0xffd7d1f50000, 196776)          = 0
+munmap(0xffd7d1e90000, 721040)          = 0
+munmap(0xffd7d1e40000, 262744)          = 0
+munmap(0xffd7d1e10000, 131104)          = 0
+munmap(0xffd7d1de0000, 131144)          = 0
+munmap(0xffd7d1db0000, 131152)          = 0
+munmap(0xffd7d1d80000, 131160)          = 0
+fstat(1, {st_mode=S_IFIFO|0600, st_size=0, ...}) = 0
+write(1, "no the driver does not load: lib"..., 108no the driver does not load: libxcb-keysyms.so.1: cannot open shared object file: No such file or directory
+) = 108
+exit_group(1)                           = ?
++++ exited with 1 +++
