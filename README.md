@@ -53,6 +53,7 @@ Mesa stands on the work of others. Thank you to:
 | Project | What it does in Mesa | Licence |
 | --- | --- | --- |
 | [vroot](https://github.com/qwerty123yucy/vroot) | "Faster Ubuntu": runs Ubuntu's programs without root and with little delay. Mesa's changes are in [`native/vroot`](native/vroot). | MIT |
+| [Turnip](https://docs.mesa3d.org/drivers/freedreno.html) (Mesa 3D) | Lets programs in Linux draw with the graphics chip of Snapdragon phones. What is changed in it is in [`native/turnip`](native/turnip). | MIT |
 | [PRoot](https://github.com/termux/proot) (Termux) | Runs Ubuntu's programs without root | GPL-2.0-or-later |
 | [Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/) and [Alpine Linux](https://alpinelinux.org) | The Linux systems inside of the app | several |
 | [Debian](https://www.debian.org) | Where the Linux programs come from | several |

@@ -1,0 +1,80 @@
+#!/bin/bash
+# Mesa: a door. The phone's graphics chip, for programs in Linux.
+HERE=/usr/local/share/mesa
+DRIVER=$HERE/libturnip.so
+# Two lines: for which driver and Android the chip was tried, and what came out.
+SAID=$HERE/chip
+# What the driver needs, and what programs find it with.
+PARTS="libvulkan1 libx11-xcb1 libxcb-keysyms1 libxcb-randr0 libxcb-shm0 libxcb-xfixes0 libexpat1 libzstd1"
+
+get_parts() {
+    . "$HERE/tools.sh"
+    local parts
+    parts=$(missing $PARTS)
+    [ -n "$parts" ] || return 0
+    # apt never waits for an answer, and another one may be at work.
+    export DEBIAN_FRONTEND=noninteractive
+    { apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+        -o DPkg::Lock::Timeout=120 $parts; } > /dev/null 2>&1 < /dev/null
+}
+
+# Tells "ready NAME", "no REASON" or "off". It tries the chip only when something is new, or when
+# it is told to, because a driver that hangs takes its time.
+state() {
+    local mark was said
+    [ -s "$DRIVER" ] || { echo "no Mesa can do this on Snapdragon phones only"; return; }
+    mark="$(cksum < "$DRIVER") $(uname -rv)"
+    { read -r was; read -r said; } 2> /dev/null < "$SAID"
+    [ "$said" != off ] || { echo off; return; }
+    if [ "$was" != "$mark" ] || [ "$1" = again ]; then
+        get_parts
+        said=$("$HERE/libturnip_check.so" "$DRIVER" 2> /dev/null | tail -n 1)
+        case "$said" in "ready "* | "no "*) ;; *) said="no the driver crashed" ;; esac
+        printf '%s\n%s\n' "$mark" "$said" > "$SAID"
+    fi
+    echo "$said"
+}
+
+use_it() {
+    export VK_DRIVER_FILES=$HERE/turnip.json
+    # OpenGL goes over Vulkan. The other two are for screens that nobody sees (xvfb-run).
+    export MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 MESA_VK_WSI_DEBUG=sw
+}
+
+case "$1" in
+"" | again)
+    said=$(state "$1")
+    case "$said" in
+    ready*) echo "The graphics chip works: ${said#ready }" ;;
+    off) echo "The graphics chip is switched off. \"mesa-chip on\" switches it on." ;;
+    *) echo "The graphics chip cannot be used: ${said#no }. Programs draw without it, only slower." ;;
+    esac
+    ;;
+ready) [[ "$(state)" == ready* ]] ;;
+off) printf '\noff\n' > "$SAID" ;;
+on) rm -f "$SAID"; exec "$0" ;;
+help | -h | --help)
+    cat << 'X'
+mesa-chip              tells whether programs in Linux can draw with the phone's graphics chip
+mesa-chip COMMAND ...  runs a program with it (Vulkan and OpenGL), or without it if it cannot be used
+mesa-chip again        tries the chip anew
+mesa-chip off | on     if programs crash or draw nonsense with it
+X
+    ;;
+*)
+    program=$(command -v "$1")
+    # It lives in the other Linux, and that is where the chip must be ready for it.
+    if head -c 200 "$program" 2> /dev/null | grep -aq '^exec /usr/local/bin/mesa-run'; then
+        exec /usr/local/bin/mesa-run mesa-chip "$@"
+    fi
+    [[ "$(state)" == ready* ]] || exec "$@"
+    use_it
+    "$@"
+    code=$?
+    # It was killed by its own fault, not by somebody (130, 137, 143).
+    case $code in 132 | 134 | 135 | 136 | 139)
+        echo "Mesa: $1 crashed while it used the graphics chip. \"mesa-chip off\" makes it draw without." >&2 ;;
+    esac
+    exit $code
+    ;;
+esac

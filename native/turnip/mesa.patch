@@ -1,0 +1,310 @@
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index f02f6ce..01e9a68 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -498,6 +498,11 @@ struct fd_dev_info {
+ 
+       /* On a750+ SUBPASS_FENCE also implicitly does CCU_RESOLVE_CLEAN */
+       bool subpass_fence_cleans_resolve;
++
++      /* On a8xx sampling a cube map with a direction that has no defined
++       * face projection (NaN, the zero vector) may hang the GPU.
++       */
++      bool cube_coord_hang_quirk;
+    } props;
+ 
+ #define FD_QUIRK(info, name) (info)->quirks.name
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 5a953a0..84a28d9 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1442,6 +1442,7 @@ a8xx_base = GPUProps(
+         round_robin_errata = False,
+         max_texel_buffer_range_elements = (1 << 29) - 1,
+         max_storage_buffer_range_bytes = (1 << 31) - 1,
++        cube_coord_hang_quirk = True,
+ 
+         QCTDD10204462 = False,
+         QCTDD11147232 = False,
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index b98502c..4e620dc 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -718,6 +718,61 @@ ir3_nir_min_lod_workaround(nir_shader *shader)
+       nir_metadata_control_flow, NULL);
+ }
+ 
++/* Sampling a cube map with a direction that has no defined face projection
++ * (a NaN component, the zero vector, or more than one infinite component)
++ * can hang the GPU. Such directions give undefined results, so replace NaN
++ * with zero, clamp to finite values and turn the zero vector into +Z.
++ */
++static bool
++ir3_nir_lower_cube_coord_cb(struct nir_builder *b, nir_tex_instr *tex,
++                            void *_data)
++{
++   if (tex->sampler_dim != GLSL_SAMPLER_DIM_CUBE)
++      return false;
++
++   int src_idx = nir_tex_instr_src_index(tex, nir_tex_src_coord);
++   if (src_idx < 0)
++      return false;
++
++   b->cursor = nir_before_instr(&tex->instr);
++
++   nir_def *coord = tex->src[src_idx].src.ssa;
++   unsigned bit_size = coord->bit_size;
++   nir_def *dir = nir_trim_vector(b, coord, 3);
++   nir_def *max = nir_imm_floatN_t(b, bit_size == 16 ? 65504.0 : FLT_MAX,
++                                   bit_size);
++
++   dir = nir_bcsel(b, nir_fisnan(b, dir), nir_imm_zero(b, 3, bit_size), dir);
++   dir = nir_fclamp(b, dir, nir_fneg(b, max), max);
++
++   nir_def *abs = nir_fabs(b, dir);
++   nir_def *major = nir_fmax(b, nir_fmax(b, nir_channel(b, abs, 0),
++                                         nir_channel(b, abs, 1)),
++                             nir_channel(b, abs, 2));
++   nir_def *z = nir_bcsel(b, nir_feq_imm(b, major, 0.0),
++                          nir_imm_floatN_t(b, 1.0, bit_size),
++                          nir_channel(b, dir, 2));
++
++   nir_def *comps[4] = {
++      nir_channel(b, dir, 0),
++      nir_channel(b, dir, 1),
++      z,
++   };
++   if (coord->num_components > 3)
++      comps[3] = nir_channel(b, coord, 3);
++
++   nir_src_rewrite(&tex->src[src_idx].src,
++                   nir_vec(b, comps, coord->num_components));
++   return true;
++}
++
++static bool
++ir3_nir_lower_cube_coord(nir_shader *shader)
++{
++   return nir_shader_tex_pass(shader, ir3_nir_lower_cube_coord_cb,
++                              nir_metadata_control_flow, NULL);
++}
++
+ void
+ ir3_finalize_nir(struct ir3_compiler *compiler,
+                  const struct ir3_shader_nir_options *options,
+@@ -788,6 +843,9 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
+    NIR_PASS(_, s, ir3_nir_lower_sparse_residency);
+    NIR_PASS(_, s, ir3_nir_min_lod_workaround);
+ 
++   if (compiler->info->props.cube_coord_hang_quirk)
++      NIR_PASS(_, s, ir3_nir_lower_cube_coord);
++
+    /* for opencl kernels, TPL1_MODE_CNTL should be configured for
+     * isammode=CL and .arraycoordroundmode = ROUND_NEAREST_EVEN,
+     * as opposed to gl/vk compute shaders which follow GL rules:
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 5ae6692..853c16b 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -1210,6 +1210,8 @@ r3d_common(struct tu_cmd_buffer *cmd, struct tu_cs *cs, enum r3d_type type,
+          .gfx_shared_const = true,
+          .cs_bindless = CHIP == A6XX ? 0x1f : 0xff,
+          .gfx_bindless = CHIP == A6XX ? 0x1f : 0xff,));
++   if (CHIP >= A8XX)
++      tu_emit_bindless_invalidate<CHIP>(cs, true, true);
+ 
+    with_crb (cs, 2 * 5 + 2 * 12) {
+       tu6_emit_xs_config<CHIP>(crb, { .vs = vs, .fs = fs });
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index f78a9ce..d23092b 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2527,6 +2527,8 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+          .gfx_shared_const = true,
+          .cs_bindless = CHIP == A6XX ? 0x1f : 0xff,
+          .gfx_bindless = CHIP == A6XX ? 0x1f : 0xff,));
++   if (CHIP >= A8XX)
++      tu_emit_bindless_invalidate<CHIP>(cs, true, true);
+ 
+    tu_cs_emit_wfi(cs);
+ 
+@@ -4864,10 +4866,9 @@ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
+       }
+    }
+ 
+-   tu_cs_emit_regs(cs, SP_UPDATE_CNTL(CHIP,
+-      .cs_bindless = bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ? CHIP == A6XX ? 0x1f : 0xff : 0,
+-      .gfx_bindless = bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS ? CHIP == A6XX ? 0x1f : 0xff : 0,
+-   ));
++   tu_emit_bindless_invalidate<CHIP>(
++      cs, bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS,
++      bind_point == VK_PIPELINE_BIND_POINT_COMPUTE);
+ 
+    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+       assert(cs->cur == cs->end); /* validate draw state size */
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 14c38d7..bb5c6ff 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -928,6 +928,26 @@ void tu6_emit_blit_scissor(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+ 
+ void tu_disable_draw_states(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
+ 
++/* A8XX dropped the bindless bits from SP_UPDATE_CNTL, the bindless descriptor
++ * caches are invalidated through dedicated registers instead.
++ */
++template <chip CHIP>
++static inline void
++tu_emit_bindless_invalidate(struct tu_cs *cs, bool gfx, bool compute)
++{
++   if (CHIP >= A8XX) {
++      if (gfx)
++         tu_cs_emit_regs(cs, A6XX_SP_GFX_BINDLESS_INVALIDATE(.dword = 1));
++      if (compute)
++         tu_cs_emit_regs(cs, A6XX_SP_CS_BINDLESS_INVALIDATE(.dword = 1));
++   } else {
++      tu_cs_emit_regs(cs, SP_UPDATE_CNTL(CHIP,
++         .cs_bindless = compute ? CHIP == A6XX ? 0x1f : 0xff : 0,
++         .gfx_bindless = gfx ? CHIP == A6XX ? 0x1f : 0xff : 0,
++      ));
++   }
++}
++
+ void tu6_apply_depth_bounds_workaround(struct tu_device *device,
+                                        uint32_t *rb_depth_cntl);
+ 
+diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+index 27f035f..6e72ffa 100644
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -57,6 +57,9 @@ struct tu_bo {
+     * export file descriptor.
+     */
+    int shared_fd;
++
++   /* Virtual BO the GPU accesses this BO through, or 0 if none. */
++   uint32_t alias_handle;
+ #endif
+ 
+    bool implicit_sync : 1;
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 5ff28b1..d429c26 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -271,6 +271,95 @@ kgsl_align_flag(uint64_t align)
+    return 0;
+ }
+ 
++/* On A8XX, freeing IB memory with a plain GPUMEM_FREE_ID leads to GPU hangs,
++ * even when the GPU is idle. Fetching IBs through a virtual BO alias whose
++ * range is unbound before the memory is freed avoids them.
++ */
++static bool
++kgsl_bo_needs_alias(struct tu_device *dev, enum tu_bo_alloc_flags flags)
++{
++   return (flags & TU_BO_ALLOC_NO_32B_ROLLOVER) &&
++          dev->physical_device->has_sparse &&
++          dev->physical_device->info->chip >= A8XX;
++}
++
++static VkResult
++kgsl_bo_create_alias(struct tu_device *dev, struct tu_bo *bo, uint64_t align)
++{
++   int fd = dev->physical_device->local_fd;
++
++   struct kgsl_gpuobj_alloc alloc = {
++      .size = bo->size,
++      .flags = KGSL_MEMFLAGS_VBO | KGSL_MEMFLAGS_VBO_NO_MAP_ZERO |
++               kgsl_align_flag(align),
++   };
++
++   if (safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &alloc)) {
++      return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                       "GPUOBJ_ALLOC failed (%s)", strerror(errno));
++   }
++
++   struct kgsl_gpumem_get_info info = {
++      .id = alloc.id,
++   };
++
++   struct kgsl_gpumem_bind_range range = {
++      .length = bo->size,
++      .child_id = bo->gem_handle,
++      .op = KGSL_GPUMEM_RANGE_OP_BIND,
++   };
++
++   struct kgsl_gpumem_bind_ranges bind = {
++      .ranges = (uint64_t)(uintptr_t)&range,
++      .ranges_nents = 1,
++      .ranges_size = sizeof(range),
++      .id = alloc.id,
++   };
++
++   if (safe_ioctl(fd, IOCTL_KGSL_GPUMEM_GET_INFO, &info) ||
++       safe_ioctl(fd, IOCTL_KGSL_GPUMEM_BIND_RANGES, &bind)) {
++      VkResult result =
++         vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                   "binding IB alias failed (%s)", strerror(errno));
++
++      struct kgsl_gpumem_free_id req = {
++         .id = alloc.id,
++      };
++      safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
++      return result;
++   }
++
++   bo->alias_handle = alloc.id;
++   bo->iova = info.gpuaddr;
++   return VK_SUCCESS;
++}
++
++static void
++kgsl_bo_destroy_alias(struct tu_device *dev, struct tu_bo *bo)
++{
++   int fd = dev->physical_device->local_fd;
++
++   struct kgsl_gpumem_bind_range range = {
++      .length = bo->size,
++      .child_id = bo->gem_handle,
++      .op = KGSL_GPUMEM_RANGE_OP_UNBIND,
++   };
++
++   struct kgsl_gpumem_bind_ranges unbind = {
++      .ranges = (uint64_t)(uintptr_t)&range,
++      .ranges_nents = 1,
++      .ranges_size = sizeof(range),
++      .id = bo->alias_handle,
++   };
++
++   safe_ioctl(fd, IOCTL_KGSL_GPUMEM_BIND_RANGES, &unbind);
++
++   struct kgsl_gpumem_free_id req = {
++      .id = bo->alias_handle,
++   };
++   safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
++}
++
+ static VkResult
+ kgsl_bo_init(struct tu_device *dev,
+              struct vk_object_base *base,
+@@ -362,6 +451,10 @@ kgsl_bo_init(struct tu_device *dev,
+       result = kgsl_sparse_vma_map(dev, lazy_vma, bo, 0);
+    } else if (flags & TU_BO_ALLOC_REPLAYABLE) {
+       result = kgsl_bo_user_map(dev, bo, client_iova);
++   } else if (kgsl_bo_needs_alias(dev, flags)) {
++      result = kgsl_bo_create_alias(dev, bo, align);
++      if (result != VK_SUCCESS)
++         kgsl_bo_finish(dev, bo);
+    }
+ 
+    if (result != VK_SUCCESS)
+@@ -505,6 +598,9 @@ kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo)
+ 
+    TU_RMV(bo_destroy, dev, bo);
+ 
++   if (bo->alias_handle)
++      kgsl_bo_destroy_alias(dev, bo);
++
+    struct kgsl_gpumem_free_id req = {
+       .id = bo->gem_handle
+    };

@@ -41,6 +41,7 @@ const ENTRIES: &[Entry] = &[
             "xauth",
             "libgl1",
             "libgl1-mesa-dri",
+            "libvulkan1",
             "fonts-noto-core",
         ],
         commands: &["godot", "mesa-game"],

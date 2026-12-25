@@ -25,7 +25,7 @@ shift
 case "$what" in help | -h | --help) exec cat "$HERE/game.md" ;; esac
 # Godot says "exit 0" whatever happens, so its words decide.
 FOUND=$(mktemp)
-trap 'rm -rf "$FOUND" "$PICTURES"' EXIT
+trap 'rm -rf "$FOUND" "$PICTURES" "$PICTURES.said"' EXIT
 while [ ! -f project.godot ]; do
     [ "$PWD" != / ] || stop "There is no project.godot here. See: mesa-game help"
     cd ..
@@ -41,12 +41,31 @@ check)
     verdict
     ;;
 look)
-    # $1: seconds of the game, $2: a scene instead of the first one
-    LIMIT=600 PICTURES=$(mktemp -d)
+    LENGTH=${1:-4} SCENE=$2 PICTURES=$(mktemp -d)
+    pictures() { compgen -G "$PICTURES/*.png" > /dev/null; }
+    film() {
+        play xvfb-run -a -s "-screen 0 1280x1280x24" "$@" --path . --audio-driver Dummy \
+            --disable-vsync --write-movie "$PICTURES/a.png" --fixed-fps 10 \
+            --quit-after "$((LENGTH * 10))" ${SCENE:+"$SCENE"} |
+            grep -vE '^(Movie|Done|Encoding|CPU|GPU|-+$|Recording|[0-9]+ frames)'
+    }
+    LIMIT=300
     import
-    play xvfb-run -a -s "-screen 0 1280x1280x24" godot --path . --audio-driver Dummy \
-        --rendering-method gl_compatibility --disable-vsync --write-movie "$PICTURES/a.png" --fixed-fps 10 \
-        --quit-after "$((${1:-4} * 10))" ${2:+"$2"} | grep -vE '^(Movie|Done|Encoding|CPU|GPU|-+$|Recording|[0-9]+ frames)'
+    # The graphics chip draws the game as it will look on the phone.
+    if mesa-chip ready; then
+        LIMIT=180 BEFORE=$(cat "$FOUND")
+        film mesa-chip godot > "$PICTURES.said"
+        if pictures; then
+            cat "$PICTURES.said"
+        else
+            # What went wrong there is no mistake of the game.
+            echo "$BEFORE" > "$FOUND"
+            echo "The graphics chip failed, so the picture is drawn without it."
+        fi
+    fi
+    # Without the chip only the simplest way to draw is fast enough.
+    LIMIT=600
+    pictures || film godot --rendering-method gl_compatibility
     play godot --headless --path . --script "$HERE/game_sheet.gd" -- "$PICTURES" "$PWD/look.png"
     verdict
     ;;
