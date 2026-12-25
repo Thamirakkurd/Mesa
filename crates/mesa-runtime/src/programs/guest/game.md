@@ -1,6 +1,7 @@
 mesa-game check [SECONDS]        loads every script and scene, runs the first seconds of the game,
                                  and tells all mistakes. Ends with 1 when there are any
 mesa-game look [SECONDS] [SCENE] saves look.png: four moments of the running game side by side
+mesa-game app [FILE.apk]         makes an Android app of the game, to keep or to send to others
 mesa-game help
 
 Both need no window. Work in small steps: write, `mesa-game check`, `mesa-game look`, and ALWAYS look
@@ -65,6 +66,12 @@ action_right, action_up and action_down (such as &"ui_left"), and read it in _ph
 KURDISH AND ARABIC. The letters join and go from right to left by themselves. The font has to know
 them: put a .ttf of Noto Sans Arabic or Vazirmatn into the game, or use a SystemFont with
 font_names = PackedStringArray("Noto Sans Arabic", "sans-serif").
+
+THE APP. The user plays the game on this phone with Draft UI: it builds a test app and installs it.
+Say so when the game runs without mistakes. `mesa-game app` makes the .apk itself. Its icon is
+config/icon="res://icon.png" below [application], a square picture of 512 or more. A project may have
+its own export_presets.cfg with platform="Android", for permissions such as
+permissions/internet=true or version/name="1.2". Do not set up Google's tools, nothing needs them.
 
 FAST ON A PHONE. Use the "mobile" renderer, one light with a shadow, and MultiMeshInstance3D for many
 equal things. Take things that are used again and again from a list instead of making new ones.

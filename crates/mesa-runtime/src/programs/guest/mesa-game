@@ -25,7 +25,7 @@ shift
 case "$what" in help | -h | --help) exec cat "$HERE/game.md" ;; esac
 # Godot says "exit 0" whatever happens, so its words decide.
 FOUND=$(mktemp)
-trap 'rm -rf "$FOUND" "$PICTURES" "$PICTURES.said"' EXIT
+trap 'rm -rf "$FOUND" ${PICTURES:+"$PICTURES" "$PICTURES.said"}' EXIT
 while [ ! -f project.godot ]; do
     [ "$PWD" != / ] || stop "There is no project.godot here. See: mesa-game help"
     cd ..
@@ -69,5 +69,6 @@ look)
     play godot --headless --path . --script "$HERE/game_sheet.gd" -- "$PICTURES" "$PWD/look.png"
     verdict
     ;;
+app) exec python3 "$HERE/game_app.py" "$@" ;;
 *) stop "mesa-game does not know \"$what\". See: mesa-game help" ;;
 esac

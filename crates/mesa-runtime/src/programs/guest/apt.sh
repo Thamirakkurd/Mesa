@@ -28,7 +28,14 @@ shift
 case "$what" in
 install)
     apt update -qq || fail "The list of programs could not be downloaded. Is the phone online?"
-    insist install "$@"
+    parts=("$@")
+    if [ "$1" = mesa-godot ]; then
+        . /usr/local/share/mesa/godot.sh
+        godot_package
+        parts[0]=$PACKAGE
+    fi
+    insist install "${parts[@]}"
+    rm -f /var/cache/mesa-godot*
     [ -z "$(missing "$@")" ] || fail "Debian could not install $(missing "$@" | tr '\n' ' ')"
     ;;
 remove)

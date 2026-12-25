@@ -1678,6 +1678,7 @@ fn draft_ui_frames_round_trip() {
             ours: false,
         }),
         note: "Android said no".to_owned(),
+        is_game: true,
     }));
 }
 

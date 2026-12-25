@@ -637,7 +637,7 @@ pub fn ProgramPopUp(app: Signal<AppModel>) -> Element {
             on_close: move |()| answer(app, number, false),
             Hero {
                 icon: icon(program.group),
-                text: "The AI needs it, and it is not on the phone yet.".to_owned(),
+                text: "It is needed now, and it is not on the phone yet.".to_owned(),
             }
             Facts { program }
             div { class: "program-buttons",
@@ -654,7 +654,7 @@ pub fn ProgramPopUp(app: Signal<AppModel>) -> Element {
                     "Install"
                 }
             }
-            p { class: "kit-note program-after", "After that the AI goes on by itself." }
+            p { class: "kit-note program-after", "After that it goes on by itself." }
         }
     }
 }

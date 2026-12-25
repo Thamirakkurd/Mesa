@@ -18,11 +18,12 @@ use crate::harness::strip_ansi;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 use crate::util::process::{merge_output, start, stop_group};
 
-const SCRIPTS: [(&str, &str); 9] = [
+const SCRIPTS: [(&str, &str); 10] = [
     ("app.sh", include_str!("guest/app.sh")),
     ("build.sh", include_str!("guest/build.sh")),
     ("computer.sh", include_str!("guest/computer.sh")),
     ("flutter.sh", include_str!("guest/flutter.sh")),
+    ("game.sh", include_str!("guest/game.sh")),
     ("intel.c", include_str!("guest/intel.c")),
     ("mesa.gradle", include_str!("guest/mesa.gradle")),
     ("sdkmanager.sh", include_str!("guest/sdkmanager.sh")),
@@ -85,6 +86,7 @@ pub fn build(plan: &Plan, place: Place, tell: impl Fn(News) + Send + Sync + 'sta
         };
         let ended = match &plan.recipe {
             Some(recipe) => ubuntu.follow_recipe(&plan, recipe).await,
+            None if plan.is_game => ubuntu.build_game(&plan).await,
             None => ubuntu.build_directly(&plan).await,
         };
         match ended {
@@ -118,6 +120,18 @@ struct Ubuntu<'a, F> {
 }
 
 impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
+    async fn build_game(&mut self, plan: &Plan) -> io::Result<News> {
+        write_scripts(&self.place.rootfs, &SCRIPTS)?;
+        // What is noted about the project stands there.
+        let out = work_folder(&self.place.folder);
+        fs::create_dir_all(self.place.rootfs.join(out.trim_start_matches('/')))?;
+        let settings = [
+            ("PROJECT", project_in_guest(plan, self.place)),
+            ("NAME", plan.test_name()),
+        ];
+        self.script("game.sh", &settings).await
+    }
+
     async fn build_directly(&mut self, plan: &Plan) -> io::Result<News> {
         write_scripts(&self.place.rootfs, &SCRIPTS)?;
         let settings = [
