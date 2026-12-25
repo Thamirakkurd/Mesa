@@ -1,0 +1,12 @@
+name: lab redroid
+on: { push: { branches: [lab/redroid] } }
+permissions: { contents: write, actions: read }
+concurrency: { group: lab-redroid, cancel-in-progress: true }
+jobs:
+  t:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash probe.sh
