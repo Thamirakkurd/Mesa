@@ -1,0 +1,23 @@
+name: lab programs
+on: { push: { branches: [lab/programs] } }
+permissions: { contents: write, actions: read }
+concurrency: { group: lab-programs, cancel-in-progress: true }
+jobs:
+  t:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 110
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.91.0" }
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: lab-programs }
+      - run: CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_STRIP=true cargo build --release -p mesa-runtime --example lab_server 2>&1 | tail -40
+      - run: |
+          for i in $(seq 1 60); do gh run download "$(cat lab/run_id)" -R "$GITHUB_REPOSITORY" -n mesa-web-payload -D pay && break; sleep 10; done; find pay | head -20
+          pip install -q playwright pillow --break-system-packages && playwright install --with-deps chromium 2>&1 | tail -2
+      - run: bash lab/run.sh
+      - name: Hand over
+        if: always()
+        run: bash lab/hand.sh
