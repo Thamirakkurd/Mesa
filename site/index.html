@@ -1,0 +1,5 @@
+<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Home</title>
+<style>body{font:18px sans-serif;margin:0;padding:24px;background:#eef6ee}nav a{margin-right:16px}input{font:inherit;width:90%;padding:12px;margin-top:300px}</style>
+<nav><a href="/">Home</a><a href="/about.html">About</a><a href="/settings.html">Settings</a><a href="https://example.com/">Out</a></nav><h1>Home page</h1><p>Hello from the project's own server.</p>
+<button onclick="this.textContent='Pressed'">Press me</button><br><input placeholder="Your name"><p id=k></p>
+<script>console.error('a mistake on index');fetch('http://127.0.0.1:9100/').then(()=>k.textContent='REACHED ANOTHER PORT',e=>k.textContent='other port: closed');document.querySelector('input').oninput=e=>k.textContent='typed '+e.target.value;</script>
