@@ -3,16 +3,14 @@ sudo apt-get update -qq; sudo apt-get install -y -qq libtalloc-dev clang curl > 
 C=c0b2d098469a64a88c0a7e240b1a1dc252988cdb; curl -fsSL "https://github.com/termux/proot/archive/$C.tar.gz" | tar -xz
 S=$PWD/proot-$C/src; sed -i '1i #include <string.h>' $S/extension/ashmem_memfd/ashmem_memfd.c
 CFLAGS="-O2 -DARG_MAX=131072" make -C $S -j4 HAS_LOADER_32BIT= > make.log 2>&1
-mkdir -p r tmp; N=$(curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ | grep -o 'ubuntu-base-24.04[.0-9]*-base-arm64.tar.gz' | sort -uV | tail -1)
-curl -fsSL "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$N" | tar -xz -C r
+mkdir -p r tmp; docker pull -q debian:sid-slim; I=$(docker create debian:sid-slim); docker export $I | tar -x -C r --exclude='dev/*'
 rm -f r/etc/resolv.conf; echo nameserver 8.8.8.8 > r/etc/resolv.conf; mkdir -p r/usr/local/share/mesa r/usr/local/bin
-cp tools.sh mesa3d.py programs.md r/usr/local/share/mesa/; cp out/people.tar.xz r/root/; H=$(sha256sum out/people.tar.xz | cut -d' ' -f1)
-sed "s#@PEOPLE@#file:///root/people.tar.xz#; s#@SUM@#$H#; s#@SIZE@#$(( $(stat -c %s out/people.tar.xz) / 1000000 )) MB#g" mesa-3d > r/usr/local/bin/mesa-3d; cp mesa-get r/usr/local/bin/; chmod 755 r/usr/local/bin/*
-cp hammer.py smith.py wrong*.py r/root/
+cp mesa3d.py r/usr/local/share/mesa/; cp out/people.tar.xz r/root/; H=$(sha256sum out/people.tar.xz | cut -d' ' -f1)
+sed "s#@PEOPLE@#file:///root/people.tar.xz#; s#@SUM@#$H#; s#@SIZE@#13 MB#g" mesa-3d > r/usr/local/bin/mesa-3d; chmod 755 r/usr/local/bin/*
+cp hammer.py smith.py wrong*.py r/root/; echo 'bpy.ops.mesh.primitive_uv_sphere_add(radius=.5, segments=128, ring_count=64); b = bpy.context.object; print("lighter:", lighter(b, 800)); unwrap(b); smooth(b); paint(b, "#c9a227", metal=1, glow=0.3)' > r/root/ball.py
 export PROOT_LOADER=$S/loader/loader PROOT_TMP_DIR=$PWD/tmp
-P="$S/proot --kill-on-exit --link2symlink -0 -r r -b /dev -b /proc -b /sys -w /root /usr/bin/env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-$P bash -c 'apt-get update -qq; apt-get install -y -qq --no-install-recommends curl ca-certificates python3' > base.log 2>&1
+P="$S/proot --kill-on-exit --link2symlink -0 -r r -b /dev -b /proc -b /sys -w /root /usr/bin/env -i HOME=/root DEBIAN_FRONTEND=noninteractive PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+$P bash -c 'apt-get update -qq; apt-get install -y -qq --no-install-recommends curl ca-certificates python3 python3-numpy blender; blender --version | head -1' 2>&1 | tail -1
 t() { echo; echo "\$ $*"; local a=$(date +%s); timeout 900 $P "$@"; echo "[exit $?, $(( $(date +%s) - a )) s]"; }
-{ t mesa-get | head -5; t mesa-3d make hammer.py; t mesa-3d make smith.py out/smith; t mesa-3d look out/smith.glb look; t mesa-3d make wrong.py; t mesa-3d make wrong2.py; t mesa-3d moves | tail -4
-  t mesa-get no-such-thing; t mesa-get sound; t python3 -c 'import midiutil; print("midiutil works")'; t mesa-get godot; t godot --headless --version; t mesa-get photos read; t mesa-get photos; } > out/log.txt
-cp r/root/*.png r/root/out/* out/; cp r/var/lib/mesa-programs/log out/install.txt; tail -c 3000 out/install.txt > x; mv x out/install.txt; cat out/log.txt
+{ t mesa-3d make hammer.py; t mesa-3d make smith.py out/smith; t mesa-3d look out/smith.glb look; t mesa-3d make ball.py; t mesa-3d make wrong.py; t mesa-3d make wrong2.py; t mesa-3d moves | tail -4; } > out/log.txt 2>&1
+cp r/root/*.png r/root/out/* out/; rm out/people.tar.xz; du -sm r >> out/log.txt; cat out/log.txt

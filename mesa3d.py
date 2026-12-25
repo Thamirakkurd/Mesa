@@ -43,9 +43,7 @@ def paint(thing, color=(0.8, 0.8, 0.8), metal=0.0, rough=0.7, picture=None, bump
     skin.inputs["Metallic"].default_value = metal
     skin.inputs["Roughness"].default_value = rough
     if glow:
-        # It was called differently before Blender 4.
-        name = "Emission Color" if "Emission Color" in skin.inputs else "Emission"
-        skin.inputs[name].default_value = (*_color(color), 1)
+        skin.inputs["Emission Color"].default_value = (*_color(color), 1)
         skin.inputs["Emission Strength"].default_value = glow
     if picture or bumps:
         place, size = nodes.new("ShaderNodeTexCoord"), nodes.new("ShaderNodeMapping")
@@ -91,10 +89,7 @@ def unwrap(thing):
 def smooth(thing, angle=40):
     """Round surfaces look round, and edges sharper than `angle` stay edges."""
     _only(thing)
-    if hasattr(bpy.ops.object, "shade_smooth_by_angle"):
-        bpy.ops.object.shade_smooth_by_angle(angle=math.radians(angle))
-    else:
-        bpy.ops.object.shade_smooth(use_auto_smooth=True, auto_smooth_angle=math.radians(angle))
+    bpy.ops.object.shade_smooth_by_angle(angle=math.radians(angle))
 
 
 def join(*things, name=None):
@@ -293,8 +288,7 @@ def clothe(rig, name, bones, out=0.012, loose=0.0, hide=True):
         v.co += v.normal * (width / size)
     _drop(cloth, [part < 0.5 for part in covered])
     if hide:
-        below = {g.index for g in skin.vertex_groups if g.index in wanted}
-        inside = [sum(g.weight for g in v.groups if g.group in below) > 0.5 for v in skin.data.vertices]
+        inside = [sum(g.weight for g in v.groups if g.group in wanted) > 0.5 for v in skin.data.vertices]
         # A narrow edge stays, or there would be a gap.
         edge = {v for e in skin.data.edges if inside[e.vertices[0]] != inside[e.vertices[1]]
                 for v in e.vertices}
@@ -460,7 +454,7 @@ def _open(file):
     elif end == "obj":
         bpy.ops.wm.obj_import(filepath=file)
     elif end == "stl":
-        bpy.ops.import_mesh.stl(filepath=file)
+        bpy.ops.wm.stl_import(filepath=file)
     elif end == "blend":
         bpy.ops.wm.open_mainfile(filepath=file)
     else:
