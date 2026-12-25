@@ -103,6 +103,7 @@ async fn run(
     let is_package = args.first().is_some_and(|first| first == GET);
     let name = args.get(usize::from(is_package)).cloned();
     let name = name.ok_or("The name of a program is missing")?;
+    let draws = wants_chip || DRAW.contains(&name.as_str());
     if is_package || !is_whole(&data, &name) {
         get(port, name, is_package, answer).await?;
         if is_package {
@@ -115,7 +116,7 @@ async fn run(
     let launcher = other_linux(&launcher, &debian::folder(&data));
     let bind = seen_by(from, &data);
     let mut guest = vec![format!("/tmp/{call}"), cwd];
-    if wants_chip || DRAW.contains(&name.as_str()) {
+    if draws {
         guest.push(CHIP.to_owned());
     }
     guest.extend(args);

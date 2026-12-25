@@ -529,8 +529,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        build_exec_plan, prepare_launch, scoped_workspace_bind, GuestExec, LaunchOptions,
-        ShellLauncher,
+        build_exec_plan, chip_binds, prepare_launch, scoped_workspace_bind, GuestExec,
+        LaunchOptions, ShellLauncher, SHARE,
     };
 
     #[test]
