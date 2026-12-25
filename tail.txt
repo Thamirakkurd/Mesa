@@ -1,0 +1,99 @@
++ sed -i 's/^CheckSpace/#CheckSpace/; s/^#DisableSandbox/DisableSandbox/' /etc/pacman.conf
++ grep -q '^DisableSandbox' /etc/pacman.conf
++ pacman-key --init
++ pacman-key --populate archlinuxarm
++ pacman -Sy --noconfirm
++ tail -2
++ sed 's/^/@@ /'
+@@  alarm downloading...
+@@  aur downloading...
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si blender
+++ sed -n 's/^Version *: //p'
++ echo '@@ version blender '
+@@ version blender 
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si gimp
+++ sed -n 's/^Version *: //p'
++ echo '@@ version gimp 3.2.8-2'
+@@ version gimp 3.2.8-2
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si inkscape
+++ sed -n 's/^Version *: //p'
++ echo '@@ version inkscape 1.4.4-10'
+@@ version inkscape 1.4.4-10
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si libreoffice-fresh
+++ sed -n 's/^Version *: //p'
++ echo '@@ version libreoffice-fresh 26.8.3-3'
+@@ version libreoffice-fresh 26.8.3-3
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si krita
+++ sed -n 's/^Version *: //p'
++ echo '@@ version krita 6.0.5-1'
+@@ version krita 6.0.5-1
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si kdenlive
+++ sed -n 's/^Version *: //p'
++ echo '@@ version kdenlive 26.12.0-2'
+@@ version kdenlive 26.12.0-2
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si freecad
+++ sed -n 's/^Version *: //p'
++ echo '@@ version freecad 26.3-3'
+@@ version freecad 26.3-3
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si kicad
+++ sed -n 's/^Version *: //p'
++ echo '@@ version kicad 10.0.9-4'
+@@ version kicad 10.0.9-4
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si qgis
+++ sed -n 's/^Version *: //p'
++ echo '@@ version qgis 4.4.1-1'
+@@ version qgis 4.4.1-1
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si godot
+++ sed -n 's/^Version *: //p'
++ echo '@@ version godot 3.2.3-2'
+@@ version godot 3.2.3-2
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si ffmpeg
+++ sed -n 's/^Version *: //p'
++ echo '@@ version ffmpeg 2:9.1-4'
+@@ version ffmpeg 2:9.1-4
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si tesseract
+++ sed -n 's/^Version *: //p'
++ echo '@@ version tesseract 5.5.6-1'
+@@ version tesseract 5.5.6-1
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si openscad
+++ sed -n 's/^Version *: //p'
++ echo '@@ version openscad 2021.01-24'
+@@ version openscad 2021.01-24
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si fluidsynth
+++ sed -n 's/^Version *: //p'
++ echo '@@ version fluidsynth 2.6.4-1'
+@@ version fluidsynth 2.6.4-1
++ for p in blender gimp inkscape libreoffice-fresh krita kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ pacman -Si audacity
+++ sed -n 's/^Version *: //p'
++ echo '@@ version audacity 1:3.7.9-2'
+@@ version audacity 1:3.7.9-2
+++ date +%s
++ t=1798177699
++ pacman -Su --noconfirm --needed blender python-numpy
+++ date +%s
++ echo '@@ blender exit 1 in 0 s'
+@@ blender exit 1 in 0 s
++ tail -3 b.log
++ sed 's/^/@@ /'
+@@ error: target not found: blender
++ blender -b -P scene.py
++ grep -E '^@@|rror'
+
+real	0m7.693s
+user	0m2.379s
+sys	0m0.632s

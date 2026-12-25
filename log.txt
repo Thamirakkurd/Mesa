@@ -1,0 +1,21 @@
+@@  alarm downloading...
+@@  aur downloading...
+@@ version blender 
+@@ version gimp 3.2.8-2
+@@ version inkscape 1.4.4-10
+@@ version libreoffice-fresh 26.8.3-3
+@@ version krita 6.0.5-1
+@@ version kdenlive 26.12.0-2
+@@ version freecad 26.3-3
+@@ version kicad 10.0.9-4
+@@ version qgis 4.4.1-1
+@@ version godot 3.2.3-2
+@@ version ffmpeg 2:9.1-4
+@@ version tesseract 5.5.6-1
+@@ version openscad 2021.01-24
+@@ version fluidsynth 2.6.4-1
+@@ version audacity 1:3.7.9-2
+@@ blender exit 1 in 0 s
+@@ error: target not found: blender
+real	0m7.693s
+2107	r
