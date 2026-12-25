@@ -1,0 +1,14 @@
+name: lab newest
+on: { push: { branches: [lab/newest] } }
+permissions: { contents: write }
+jobs:
+  t:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { way: [nix, ubuntu26, debian, arch] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash run.sh ${{ matrix.way }}
+      - if: always()
+        run: |
+          cd out && git init -q -b o && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm out && git push -qf https://x-access-token:${{ github.token }}@github.com/${{ github.repository }} o:lab/newest-out-${{ matrix.way }}

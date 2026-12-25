@@ -1,0 +1,2 @@
+apt-get update -qq 2>&1 | tail -3 | sed 's/^/@@ /'; for p in blender gimp inkscape libreoffice-calc krita kdenlive freecad kicad qgis godot3 godot ffmpeg tesseract-ocr openscad fluidsynth audacity; do v=$(apt-cache policy $p | sed -n "s/.*Candidate: //p"); echo "@@ version $p $v"; done
+t=$(date +%s); apt-get install -y -qq --no-install-recommends blender python3-numpy > b.log 2>&1; echo "@@ blender exit $? in $(( $(date +%s) - t )) s"; tail -2 b.log | sed "s/^/@@ /"; blender -b -P scene.py 2>&1 | grep -E "^@@|rror"
