@@ -1,0 +1,8 @@
+qgis: 1486 MB
++ grep -E 'Need to get|^E:'
+Need to get 315 MB of archives.
+@@ version exit 0 in 0.1 s
+@@ list exit 0 in 3.4 s
+@@ kml exit 0 in 0.1 s
+@@ kml made
+real	1m31.411s

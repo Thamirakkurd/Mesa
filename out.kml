@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document id="root_doc">
+<Schema name="p" id="p">
+	<SimpleField name="x" type="float"></SimpleField>
+	<SimpleField name="y" type="float"></SimpleField>
+</Schema>
+<Folder><name>p</name>
+  <Placemark>
+	<ExtendedData><SchemaData schemaUrl="#p">
+		<SimpleData name="x">44</SimpleData>
+		<SimpleData name="y">36.2</SimpleData>
+	</SchemaData></ExtendedData>
+      <Point><coordinates>44.0,36.2</coordinates></Point>
+  </Placemark>
+  <Placemark>
+	<ExtendedData><SchemaData schemaUrl="#p">
+		<SimpleData name="x">44.1</SimpleData>
+		<SimpleData name="y">36.3</SimpleData>
+	</SchemaData></ExtendedData>
+      <Point><coordinates>44.1,36.3</coordinates></Point>
+  </Placemark>
+</Folder>
+</Document></kml>

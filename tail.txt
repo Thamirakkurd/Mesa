@@ -1,0 +1,51 @@
++ I qgis-providers qgis python3-qgis gdal-bin
++ apt-get install -y --no-install-recommends qgis-providers qgis python3-qgis gdal-bin
++ grep -E 'Need to get|^E:'
+Need to get 315 MB of archives.
++ apt-get clean
++ export QT_QPA_PLATFORM=offscreen
++ QT_QPA_PLATFORM=offscreen
++ T version qgis_process --version
+++ date +%s.%N
++ local t=1798177265.416897497
++ timeout 300 qgis_process --version
+QGIS 3.34.4-Prizren 'Prizren' (exported)
+QGIS code branchRelease 3.34
+Qt version 5.15.13
+Python version 3.12.2
+GDAL/OGR version 3.8.4
+PROJ version 9.4.0
+EPSG Registry database version v11.004 (2024-02-24)
+GEOS version 3.12.1-CAPI-1.18.1
+SQLite version 3.45.1
+OS Ubuntu 24.04.5 LTS
+++ python3 -c 'import time;print(round(time.time()-1798177265.416897497,1))'
++ echo '@@ version exit 0 in 0.1 s'
+@@ version exit 0 in 0.1 s
++ T list qgis_process list
++ tail -3
+++ date +%s.%N
++ local t=1798177265.543361125
++ timeout 300 qgis_process list
+QStandardPaths: XDG_RUNTIME_DIR not set, defaulting to '/tmp/runtime-root'
+++ python3 -c 'import time;print(round(time.time()-1798177265.543361125,1))'
++ echo '@@ list exit 0 in 3.4 s'
+Scripts
+
+@@ list exit 0 in 3.4 s
++ printf 'x,y\n44.0,36.2\n44.1,36.3\n'
++ T kml ogr2ogr -f KML out.kml p.csv -oo X_POSSIBLE_NAMES=x -oo Y_POSSIBLE_NAMES=y
+++ date +%s.%N
++ local t=1798177268.927103057
++ timeout 300 ogr2ogr -f KML out.kml p.csv -oo X_POSSIBLE_NAMES=x -oo Y_POSSIBLE_NAMES=y
+++ python3 -c 'import time;print(round(time.time()-1798177268.927103057,1))'
++ echo '@@ kml exit 0 in 0.1 s'
+@@ kml exit 0 in 0.1 s
++ ls -la out.kml
+-rw-r--r-- 1 root root 780 Dec 25 05:41 out.kml
++ echo '@@ kml made'
+@@ kml made
+
+real	1m31.411s
+user	0m33.728s
+sys	0m42.571s
