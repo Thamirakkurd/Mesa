@@ -16,6 +16,8 @@ const CELL: u32 = 8;
 /// A cell this much lighter or darker has changed, and so many of them are no noise.
 const SHADE: u8 = 14;
 const FEW: usize = 5;
+/// One in so many cells is much of the picture.
+const MUCH: usize = 50;
 /// What lies under Mesa's button is painted over with this, and a little around it.
 const COVER: Rgb<u8> = Rgb([90, 90, 90]);
 const AROUND: i32 = 8;
@@ -58,10 +60,20 @@ impl Print {
             // The phone was turned.
             return true;
         }
+        self.changes(other) >= FEW
+    }
+
+    fn changes(&self, other: &Self) -> usize {
         let both = self.cells.iter().zip(&other.cells);
         both.filter(|cells| matches!(cells, (Some(a), Some(b)) if a.abs_diff(*b) > SHADE))
             .count()
-            >= FEW
+    }
+
+    /// Whether much of it is new: the next question, or another page. Less than that can be a
+    /// clock, or a flag that turns by itself.
+    pub fn is_another(&self, other: &Self) -> bool {
+        let same_shape = self.width == other.width && self.cells.len() == other.cells.len();
+        !same_shape || self.changes(other) * MUCH >= self.cells.len()
     }
 }
 
@@ -77,11 +89,32 @@ pub async fn prepare(
         .ok()?
 }
 
+/// Only what is compared.
+pub async fn print(frame: ScreenFrame, button: Option<Place>, screen: (i32, i32)) -> Option<Print> {
+    let print = move || read(&frame, button, screen).map(|(_, print)| print);
+    tokio::task::spawn_blocking(print).await.ok()?
+}
+
 fn prepare_now(
     mut frame: ScreenFrame,
     button: Option<Place>,
     screen: (i32, i32),
 ) -> Option<(ScreenFrame, Print)> {
+    let (picture, print) = read(&frame, button, screen)?;
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, QUALITY)
+        .encode_image(&picture)
+        .ok()?;
+    (frame.width, frame.height) = picture.dimensions();
+    frame.jpeg = jpeg;
+    Some((frame, print))
+}
+
+fn read(
+    frame: &ScreenFrame,
+    button: Option<Place>,
+    screen: (i32, i32),
+) -> Option<(RgbImage, Print)> {
     let image = image::load_from_memory_with_format(&frame.jpeg, ImageFormat::Jpeg).ok()?;
     let mut picture = match image.width().max(image.height()) > PICTURE_EDGE {
         true => image.thumbnail(PICTURE_EDGE, PICTURE_EDGE).into_rgb8(),
@@ -96,13 +129,7 @@ fn prepare_now(
         }
     }
     let print = Print::of(&picture, covered);
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, QUALITY)
-        .encode_image(&picture)
-        .ok()?;
-    (frame.width, frame.height) = picture.dimensions();
-    frame.jpeg = jpeg;
-    Some((frame, print))
+    Some((picture, print))
 }
 
 /// The same place in a picture of another size. Its sides belong to it.
@@ -160,7 +187,7 @@ mod tests {
     }
 
     fn print(squares: &[(u32, u32, u32)], button: Option<Place>) -> Print {
-        prepare_now(screen(squares), button, SCREEN).unwrap().1
+        read(&screen(squares), button, SCREEN).unwrap().1
     }
 
     #[test]
@@ -170,6 +197,14 @@ mod tests {
         // A small piece went one field further, and a letter was written.
         assert!(before.differs(&print(&[(300, 600, 60)], None)));
         assert!(before.differs(&print(&[(200, 600, 60), (700, 1800, 50)], None)));
+    }
+
+    #[test]
+    fn a_clock_is_not_another_page() {
+        let before = print(&[(200, 600, 60)], None);
+        let clock = print(&[(200, 600, 60), (900, 700, 90)], None);
+        assert!(before.differs(&clock) && !before.is_another(&clock));
+        assert!(before.is_another(&print(&[(100, 500, 500)], None)));
     }
 
     #[test]

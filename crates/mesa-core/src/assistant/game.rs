@@ -2,6 +2,8 @@
 //!
 //! Nobody is asked anything meanwhile. What would need a yes is left out instead.
 
+use std::collections::HashSet;
+
 use super::commands::{parse_command_line, AssistantCmd, CoordSpace};
 use super::safety::{
     assess_command, matched_risks, normalize_for_match, SafetyAction, SafetyVerdict,
@@ -123,6 +125,61 @@ pub fn forbids_ai(text: &str) -> bool {
     let has = |term: &&str| said.contains(&format!(" {term} "));
     let any = |terms: &[&str]| terms.iter().any(has);
     any(&PLAIN) || (any(&SHORT) && any(&RULE))
+}
+
+/// What a label says about the page. A clock that runs and a score that counts are the same
+/// words all the time, so numbers only matter on buttons: "28", "2.7 K".
+fn words(element: &ElementNode) -> impl Iterator<Item = String> + '_ {
+    const NAME: usize = 3;
+    let labels = [&element.text, &element.content_desc];
+    labels.into_iter().filter_map(|label| {
+        let letters = |c: &char| c.is_alphabetic() || c.is_whitespace();
+        let text: String = label.chars().filter(letters).collect();
+        let text = normalize_for_match(&text);
+        if text.chars().count() >= NAME {
+            return Some(text);
+        }
+        let label = normalize_for_match(label);
+        (element.clickable && !label.is_empty()).then_some(label)
+    })
+}
+
+/// Whether the game has gone on since `seen`, to the next question or another page. A flag
+/// that turns or a clock that runs is not enough for that.
+pub fn has_gone_on(seen: &[ElementNode], now: &[ElementNode]) -> bool {
+    const SENTENCE: usize = 3;
+    // A page that cannot be read for a moment says nothing.
+    if now.is_empty() {
+        return false;
+    }
+    let now: HashSet<String> = now.iter().flat_map(words).collect();
+    let gone: HashSet<String> = seen
+        .iter()
+        .flat_map(words)
+        .filter(|words| !now.contains(words))
+        .collect();
+    let is_sentence = |words: &String| words.split(' ').count() >= SENTENCE;
+    gone.len() > 1 || gone.iter().any(is_sentence)
+}
+
+/// Whether something else is now where `seen` was: another answer in the same place.
+pub fn is_replaced(seen: &ElementNode, now: Option<&ElementNode>) -> bool {
+    let before: Vec<String> = words(seen).collect();
+    let now: Vec<String> = now.into_iter().flat_map(words).collect();
+    !before.is_empty() && before != now
+}
+
+/// The site that is open in a browser, from the name that browsers give to their address bar.
+pub fn site(elements: &[ElementNode]) -> Option<String> {
+    let is_bar = |element: &&ElementNode| {
+        let name = element.resource_id.rsplit('/').next().unwrap_or_default();
+        name.contains("url") || name.contains("location_bar")
+    };
+    let address = normalize_for_match(&elements.iter().find(is_bar)?.text);
+    let address = address.rsplit("://").next()?;
+    let host = address.split(['/', '?', '#', ' ']).next()?;
+    let host = host.trim_start_matches("www.");
+    host.contains('.').then(|| host.to_owned())
 }
 
 /// Whether Mesa may do this while it plays. It never asks: what needs a yes is not done.
@@ -249,6 +306,76 @@ mod tests {
         ] {
             assert!(!forbids_ai(text), "{text}");
         }
+    }
+
+    fn page(texts: &[&str], buttons: &[&str]) -> Vec<ElementNode> {
+        let text = |text: &&str| ElementNode {
+            clickable: false,
+            ..button(text)
+        };
+        let buttons = buttons.iter().map(|text| button(text));
+        texts.iter().map(text).chain(buttons).collect()
+    }
+
+    #[test]
+    fn the_next_question_is_told_from_a_clock_that_runs() {
+        let quiz = |number: &str, question: &str, clock: &str, answers: &[&str]| {
+            let mut buttons = vec!["GG", "Nice one!"];
+            buttons.extend(answers);
+            page(&[number, question, clock], &buttons)
+        };
+        let cities = ["Paris", "Rome", "Oslo", "Bern"];
+        let seen = quiz("Question 1 of 5", "Which city is in Italy?", "10", &cities);
+        let same = quiz("Question 1 of 5", "Which city is in Italy?", "7", &cities);
+        assert!(!has_gone_on(&seen, &same));
+        let mut result = same.clone();
+        result[6].text = "Rome +138 +135".to_owned();
+        result.extend(page(&["You took 2.4 seconds"], &[]));
+        assert!(!has_gone_on(&seen, &result), "the answer is shown");
+        assert!(!has_gone_on(&seen, &[]));
+
+        let next = quiz("Question 2 of 5", "Which sea is salty?", "10", &cities);
+        assert!(has_gone_on(&seen, &next), "only the question is new");
+        let sums = |question, answers: &[&str]| page(&[question, "10"], answers);
+        let before = sums("3 + 4", &["7", "8", "2.7 K"]);
+        assert!(has_gone_on(&before, &sums("5 + 6", &["11", "12", "3.1 K"])));
+
+        // What moves by itself: a flag, and the prices in a game about money.
+        let lobby = |flag, coins| page(&[flag, "Global rankings"], &["Play", coins]);
+        let seen = lobby("China", "Upgrade 120");
+        assert!(!has_gone_on(&seen, &lobby("Japan", "Upgrade 135")));
+    }
+
+    #[test]
+    fn another_answer_in_the_same_place_is_noticed() {
+        let paris = button("Paris");
+        assert!(is_replaced(&paris, Some(&button("Oslo"))) && is_replaced(&paris, None));
+        assert!(!is_replaced(
+            &button("Skip in 3"),
+            Some(&button("Skip in 2"))
+        ));
+        assert!(!is_replaced(&button(""), Some(&button("Oslo"))));
+    }
+
+    #[test]
+    fn a_browser_tells_which_site_is_open() {
+        let bar = |name: &str, text: &str| {
+            let mut bar = button(text);
+            name.clone_into(&mut bar.resource_id);
+            [button("Home"), bar]
+        };
+        let chrome = "com.android.chrome:id/url_bar";
+        let quiz = Some("quiz.example".to_owned());
+        assert_eq!(
+            site(&bar(chrome, "https://www.Quiz.example/play?a=1")),
+            quiz
+        );
+        assert_eq!(
+            site(&bar("a.b:id/location_bar_edit_text", "quiz.example")),
+            quiz
+        );
+        assert_eq!(site(&bar(chrome, "Search or type web address")), None);
+        assert_eq!(site(&bar("a.b:id/title", "quiz.example")), None);
     }
 
     #[test]

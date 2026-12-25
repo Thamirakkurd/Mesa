@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use mesa_core::assistant::ElementNode;
 use mesa_proto::AssistantMode;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -26,6 +27,10 @@ struct Phone {
     is_stuck: bool,
     /// It paints its own picture, and Android notices no change in it.
     paints: bool,
+    /// Its picture is another one after a second, without a move.
+    repaints: bool,
+    /// Something small in it moves by itself. Counts the pictures that were taken.
+    flickers: Option<Mutex<u32>>,
     done: Mutex<Vec<String>>,
     /// How often Mesa's own button was moved away.
     uncovered: Mutex<u32>,
@@ -102,7 +107,19 @@ impl PlannerDevice for Phone {
             true => 0,
             false => self.done.lock().unwrap().len() as u8 % 8,
         };
-        let picture = image::RgbImage::from_pixel(216, 480, image::Rgb([steps * 30; 3]));
+        let shade = match self.repaints && self.millis() > 1_000 {
+            true => 240,
+            false => steps * 30,
+        };
+        let mut picture = image::RgbImage::from_pixel(216, 480, image::Rgb([shade; 3]));
+        if let Some(count) = &self.flickers {
+            let mut count = count.lock().unwrap();
+            *count += 1;
+            let light = image::Rgb([(*count % 2) as u8 * 200; 3]);
+            for point in 0..24 * 24 {
+                picture.put_pixel(point % 24, point / 24, light);
+            }
+        }
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
             .encode_image(&picture)
@@ -162,6 +179,15 @@ impl PlannerModel for Player {
 
 /// Play for some seconds. Comes back with the news, and why it ended by itself.
 async fn play_for(phone: &Phone, player: &Player, seconds: u64) -> (Vec<GameNews>, Option<String>) {
+    play_knowing(phone, player, seconds, Forbidden::default()).await
+}
+
+async fn play_knowing(
+    phone: &Phone,
+    player: &Player,
+    seconds: u64,
+    forbidden: Forbidden,
+) -> (Vec<GameNews>, Option<String>) {
     let wishes = Wishes::default();
     wishes
         .lock()
@@ -180,7 +206,7 @@ async fn play_for(phone: &Phone, player: &Player, seconds: u64) -> (Vec<GameNews
     let mut state = PlannerState::new();
     let mut news = Vec::new();
     let mut tell = |one: GameNews| news.push(one);
-    let playing = play(ctx, &mut state, wishes, &mut tell);
+    let playing = play(ctx, &mut state, wishes, forbidden, &mut tell);
     let ended = timeout(Duration::from_secs(seconds), playing).await.ok();
     (news, ended)
 }
@@ -207,7 +233,7 @@ async fn it_plays_on_and_on() {
     let asked = player.asked.lock().unwrap();
     assert!(asked[0].contains("Your user wrote to you:\nTap the right answers"));
     assert!(asked[1].contains("Three lives"), "its own notes");
-    assert!(asked[1].contains("tap #1 -> done"));
+    assert!(asked[1].contains("tap #1 \"Paris\" -> done"));
     assert!(asked[2].contains("You wrote no move"));
     assert!(asked[3].contains("this leads out of the game"));
 }
@@ -306,20 +332,90 @@ async fn it_touches_nothing_after_the_user_has_left() {
     assert_eq!((done.as_str(), waited), ("tap 540 1200", false));
 }
 
-/// The next question came while the model was thinking about the last one.
+/// The next question comes while the model thinks about the last one. It has its answers in
+/// the same places, or even the same answers.
 #[tokio::test(start_paused = true)]
 async fn an_answer_that_comes_too_late_is_not_given() {
+    let quizzes = [
+        (["Paris", "Rome"], ["Oslo", "Bern"]),
+        (
+            ["Is the sky blue at noon?", "True"],
+            ["Do fish have warm blood?", "True"],
+        ),
+    ];
+    for (now, later) in quizzes {
+        for says in ["tap #2", "tap 500 200"] {
+            let phone = Phone {
+                buttons: now.to_vec(),
+                later: Some(later.to_vec()),
+                ..Phone::default()
+            };
+            let mut player = Player::new([Ok(says), Ok("wait 1000")]);
+            player.thinks = 4;
+            play_for(&phone, &player, 3).await;
+            let asked = player.asked.lock().unwrap();
+            assert_eq!(asked.len(), 2, "it does not wait for the old answer");
+            assert!(asked[1].contains(later[0]), "{}", asked[1]);
+            assert!(phone.done.lock().unwrap().is_empty(), "{says}");
+        }
+    }
+}
+
+/// The same in a game that paints its own picture.
+#[tokio::test(start_paused = true)]
+async fn the_next_question_is_seen_in_the_picture_alone() {
     let phone = Phone {
-        buttons: vec!["Paris", "Rome"],
-        later: Some(vec!["Oslo", "Bern"]),
+        paints: true,
+        repaints: true,
         ..Phone::default()
     };
-    let player = Player::new([Ok("tap #1"), Ok("wait 1000")]);
-    play_for(&phone, &player, 8).await;
-    let done = phone.done.lock().unwrap();
-    assert!(done.iter().all(|step| step.starts_with("wait")), "{done:?}");
+    let mut player = Player::new([Ok("tap 500 200")]);
+    player.thinks = 5;
+    play_for(&phone, &player, 4).await;
+    assert_eq!(player.asked.lock().unwrap().len(), 2);
+    assert!(phone.done.lock().unwrap().is_empty());
+}
+
+/// A flag turns by itself on the page where the next round begins. That is not the work of
+/// the wrong button.
+#[tokio::test(start_paused = true)]
+async fn a_wrong_button_is_told_from_one_that_works() {
+    let phone = Phone {
+        buttons: vec!["Play", "Play a stranger"],
+        paints: true,
+        is_stuck: true,
+        flickers: Some(Mutex::default()),
+        ..Phone::default()
+    };
+    let player = Player::new([Ok("tap #1")]);
+    play_for(&phone, &player, 20).await;
     let asked = player.asked.lock().unwrap();
-    assert!(asked[1].contains("must be chosen again"), "{}", asked[1]);
+    let small = "tap #1 \"Play\" -> only a small part of the picture changed";
+    assert!(asked[1].contains(small), "{}", asked[1]);
+    assert!(!asked[1].contains("it is the wrong button"));
+    let twice = "You pressed \"Play\" 2 times in a row";
+    assert!(asked[2].contains(twice), "{}", asked[2]);
+}
+
+/// Only one page of a site tells its rules.
+#[tokio::test(start_paused = true)]
+async fn a_game_that_forbids_ai_is_remembered() {
+    let forbidden = Forbidden::default();
+    let rules = Phone {
+        buttons: vec!["Fair play: no AI or outside help.", "Play"],
+        ..Phone::default()
+    };
+    let question = Phone {
+        buttons: vec!["Paris", "Rome"],
+        ..Phone::default()
+    };
+    let player = Player::new([Ok("tap #1")]);
+    let (_, ended) = play_for(&question, &player, 9).await;
+    assert_eq!(ended, None);
+    for phone in [&rules, &question] {
+        let (_, ended) = play_knowing(phone, &player, 9, Arc::clone(&forbidden)).await;
+        assert_eq!(ended.as_deref(), Some(FORBIDDEN));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -397,7 +493,7 @@ async fn a_game_that_paints_itself_is_seen_to_change() {
     let asked = player.asked.lock().unwrap();
     assert!(asked.len() > 12, "it keeps its pace: {}", asked.len());
     let last = asked.last().unwrap();
-    assert!(last.contains("tap 500 500 -> done"), "{last}");
+    assert!(last.contains("tap 500 500 \"Board\" -> done"), "{last}");
     assert!(!last.contains("moves changed nothing"), "{last}");
 }
 
@@ -421,7 +517,7 @@ async fn a_picture_that_stays_the_same_tells_that_nothing_changed() {
     let player = Player::new([Ok("tap 500 500")]);
     play_for(&phone, &player, 60).await;
     let asked = player.asked.lock().unwrap();
-    assert!(asked[2].contains("tap 500 500 -> nothing changed"));
+    assert!(asked[2].contains("tap 500 500 \"Board\" -> nothing changed"));
     assert!(asked[2].contains("2 moves changed nothing"));
 }
 
