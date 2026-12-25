@@ -158,7 +158,7 @@ impl Session {
             .and_then(|d| d.mic.as_ref())
         {
             // A full queue loses 20 ms. The next words matter more than a message about it.
-            let _ = mic.feed(pcm, false);
+            let _ = mic.feed(pcm, Guard::None);
         }
     }
 

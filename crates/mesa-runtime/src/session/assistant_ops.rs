@@ -219,9 +219,10 @@ pub struct AssistantActor {
     pub flow: mesa_core::assistant::flow::Flow,
     /// That sentence, once its first command is on its way.
     pub sentence: Option<Sentence>,
-    /// Android TTS is currently speaking a Planner reply; continuous listening
-    /// waits for `tts_done` (or timeout) so the mic never hears itself.
+    /// Mesa is reading a reply aloud, until `tts_done` (or a timeout).
     pub tts_speaking: bool,
+    /// What it has read last. The microphone may have heard it, too.
+    pub said: String,
     /// The in-flight push-to-talk recording, when the mic is actually open.
     pub capture: Option<VoiceCapture>,
     /// User-saved procedural workflows loaded from SQLite (Schema V21).
@@ -267,6 +268,7 @@ impl Default for AssistantActor {
             flow: mesa_core::assistant::flow::Flow::default(),
             sentence: None,
             tts_speaking: false,
+            said: String::new(),
             capture: None,
             workflows: Vec::new(),
             last_task: String::new(),

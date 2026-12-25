@@ -664,6 +664,13 @@ impl Session {
         result: Result<std::path::PathBuf, String>,
         fallback_text: String,
     ) {
+        if !self.assistant.tts_speaking && fallback_text == self.assistant.said {
+            // The user has begun to talk before the voice was ready.
+            if let Ok(path) = result {
+                let _ = std::fs::remove_file(path);
+            }
+            return;
+        }
         match result {
             Ok(path) => {
                 let _ = self

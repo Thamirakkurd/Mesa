@@ -159,10 +159,11 @@ impl super::Session {
         self.emit(self.assistant.controls()).await;
     }
 
-    /// Say `text` with the voice the user has chosen. Mesa does not listen meanwhile.
+    /// Say `text` with the voice the user has chosen, until somebody talks over it.
     pub(super) fn read_aloud(&mut self, run_id: u64, text: String) {
         let spoken_letters = text.chars().count() as u64;
         self.assistant.tts_speaking = true;
+        self.assistant.said.clone_from(&text);
         if self.voice.tts_engine == "neural" && self.voice.tts_neural_available {
             let voice = self.voice.tts_voice.clone();
             self.spawn_neural_tts_speak(voice, text);
@@ -193,6 +194,31 @@ impl super::Session {
                 }
             }
         });
+    }
+
+    /// Say no more.
+    pub(super) fn hush(&mut self) {
+        self.assistant.tts_speaking = false;
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+    }
+
+    /// Of what was heard while Mesa was reading aloud, the part that somebody said. Then
+    /// Mesa is silent at once, so that the rest of it is heard better.
+    async fn talked_over(&mut self, text: String) -> String {
+        use crate::assistant::{control, own_voice, voice};
+        let is_order = || voice::is_spoken_stop(&text) || control::parse(&text).is_some();
+        let words = match own_voice::over(&text, &self.assistant.said) {
+            Some(words) => words,
+            None if is_order() && !own_voice::says(&self.assistant.said, &text) => text,
+            None => return String::new(),
+        };
+        if self.assistant.tts_speaking {
+            self.hush();
+            if self.assistant.state == AssistantLifecycleState::Speaking {
+                self.resume_continuous_voice_listening().await;
+            }
+        }
+        words
     }
 
     /// Emit one transcript line and retain it in the bounded Recent replay buffer.
@@ -333,10 +359,16 @@ impl super::Session {
             AssistantWorkerEvent::Lesson { text, sample, .. } => {
                 self.hear_lesson(&text, sample).await;
             }
-            AssistantWorkerEvent::SpeechText { text, done, .. } => {
+            AssistantWorkerEvent::SpeechText {
+                text, done, over, ..
+            } => {
                 if !self.assistant.voice_continuous {
                     return;
                 }
+                let text = match over {
+                    true => self.talked_over(text).await,
+                    false => text,
+                };
                 // A partial can only update the preview and pre-capture the screen.
                 // It can never authorize a tap before endpointing completes.
                 self.tell_dock("user", if done { "" } else { &text }, false);
@@ -347,9 +379,8 @@ impl super::Session {
                 })
                 .await;
                 if !done {
-                    if !text.trim().is_empty()
-                        && !self.assistant.tts_speaking
-                        && self.assistant.pending_confirm.is_none()
+                    // Mesa's own words may still be among the first ones.
+                    if !text.trim().is_empty() && !over && self.assistant.pending_confirm.is_none()
                     {
                         self.precapture_for_partial_speech();
                         if let Some(run) = self.assistant.active_run.as_ref() {
@@ -370,8 +401,8 @@ impl super::Session {
                 }
                 if !crate::assistant::voice::is_filler(&text) {
                     let steering = crate::assistant::control::parse(&text);
-                    if self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking {
-                        // No voice approvals and no commands from our own speaker.
+                    if self.assistant.pending_confirm.is_some() {
+                        // Nobody approves anything with the voice.
                         use crate::assistant::control::Control::{Halt, Stop};
                         if !matches!(steering, Some(Stop | Halt)) {
                             return;
@@ -953,7 +984,7 @@ impl super::Session {
             .shared
             .transport
             .host_request("assistant_audio_flush", "");
-        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.hush();
         let _ = self
             .shared
             .transport
@@ -1058,14 +1089,12 @@ impl super::Session {
                     run.ring.set_privacy_hold(None);
                 }
                 run.playback.replace(&run.cancel);
-                self.assistant.tts_speaking = false;
-                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+                self.hush();
                 return false;
             }
             _ => return false,
         };
-        self.assistant.tts_speaking = false;
-        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.hush();
         self.assistant.transition(state, Some(String::new()), None);
         self.emit_assistant_transcript("system", notice.to_owned(), true)
             .await;
@@ -1117,8 +1146,7 @@ impl super::Session {
         }
         run.playback.replace(&run.cancel);
         run.resume_thinking = false;
-        self.assistant.tts_speaking = false;
-        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.hush();
         self.assistant.transition(
             AssistantLifecycleState::Ready,
             Some(String::new()),
@@ -1136,6 +1164,10 @@ impl super::Session {
         let text = text.trim().to_owned();
         if text.is_empty() {
             return;
+        }
+        if self.assistant.tts_speaking {
+            // Whoever has a new wish has heard enough.
+            self.hush();
         }
         if self.is_about_game(&text).await {
             self.rearm_legacy_voice();
@@ -1218,8 +1250,6 @@ impl super::Session {
         {
             if let Some(run) = self.assistant.active_run.as_mut() {
                 run.playback.replace(&run.cancel);
-                self.assistant.tts_speaking = false;
-                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
                 barge_in = true;
             }
         }
@@ -1393,8 +1423,7 @@ impl super::Session {
             locked.only_my_voice = settings.only_my_voice;
             self.assistant.settings = locked;
             if !self.assistant.settings.spoken_replies {
-                self.assistant.tts_speaking = false;
-                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+                self.hush();
                 let _ = self
                     .shared
                     .transport

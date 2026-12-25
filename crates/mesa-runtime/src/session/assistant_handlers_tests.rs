@@ -515,6 +515,7 @@ async fn voice_controls_do_not_replay_or_submit_unfinished_speech() {
         run_id,
         text: text.into(),
         done,
+        over: false,
     };
     session
         .on_assistant_worker_event(heard("Open", false))
@@ -582,6 +583,7 @@ async fn stop_here_and_pause_are_no_tasks() {
         run_id,
         text: text.into(),
         done: true,
+        over: false,
     };
     let paused = |session: &crate::session::Session| {
         let run = session.assistant.active_run.as_ref().expect("a run");
@@ -658,6 +660,7 @@ async fn commands_start_while_the_sentence_is_still_spoken() {
         run_id,
         text: text.into(),
         done,
+        over: false,
     };
     for text in ["Open YouTube", "Open YouTube and search"] {
         session.on_assistant_worker_event(heard(text, false)).await;
@@ -722,6 +725,7 @@ async fn live_barge_in_interrupts_active_thinking_task_without_prefix() {
         run_id,
         text: text.into(),
         done,
+        over: false,
     };
     session
         .on_assistant_worker_event(heard("Open YouTube", true))
@@ -1503,4 +1507,50 @@ async fn continuous_voice_recovers_silently_from_empty_speech() {
     assert!(session.assistant.is_recording());
     assert!(session.assistant.status.error.is_empty());
     session.stop_assistant().await;
+}
+
+/// The microphone also hears Mesa's own voice. What somebody else says meanwhile counts, and
+/// then Mesa is silent.
+#[tokio::test]
+async fn the_user_may_talk_over_an_answer() {
+    use crate::assistant::AssistantWorkerEvent;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, _outbound, _dir) = live_rig_with_outbound();
+    session
+        .assistant
+        .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+    let mut tasks = session.assistant.attach_task_channel().unwrap();
+    session.assistant.settings.backend = AssistantBackendKind::Planner;
+    session.assistant.voice_continuous = true;
+    let run_id = session.assistant.active_run_id();
+    let heard = |text: &str, done| AssistantWorkerEvent::SpeechText {
+        run_id,
+        text: text.into(),
+        done,
+        over: true,
+    };
+    let answer = "The weather in Duhok is sunny today, with 14 degrees.";
+
+    session.read_aloud(run_id, answer.to_owned());
+    for own in ["The weather in", "The weather in the hook is sunny."] {
+        session.on_assistant_worker_event(heard(own, false)).await;
+        session.on_assistant_worker_event(heard(own, true)).await;
+        assert!(session.assistant.tts_speaking, "{own}");
+        assert!(tasks.try_recv().is_err(), "{own}");
+    }
+
+    let both = "The weather in Duhok is open YouTube";
+    session.on_assistant_worker_event(heard(both, false)).await;
+    assert!(!session.assistant.tts_speaking);
+    assert!(tasks.try_recv().is_err(), "the sentence is not over");
+    session
+        .on_assistant_worker_event(heard("The weather in Duhok is open YouTube please.", true))
+        .await;
+    assert_eq!(tasks.try_recv().unwrap().0, "open YouTube please.");
+
+    // Whoever writes has heard enough, too.
+    session.read_aloud(run_id, answer.to_owned());
+    session.send_assistant_text("Open Maps".to_owned()).await;
+    assert!(!session.assistant.tts_speaking);
 }

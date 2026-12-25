@@ -25,7 +25,7 @@ on one phone.
 - **Tasks and triggers**: a model can wake itself up again, at a time or when a check succeeds,
   and give work to a task that runs beside the chat. It decides by itself whether that helps.
   You see all of it in one list, can stop it, and set how often a day it may happen.
-- **Real Linux programs**: Blender, GIMP, LibreOffice, QGIS, KiCad, FFmpeg and thousands more,
+- **Real Linux programs**: Blender, Godot, GIMP, LibreOffice, QGIS, KiCad, FFmpeg and thousands more,
   each installed by itself, always in its newest version. The AIs work with them. When one is
   missing, Mesa asks you, installs it, and the AI goes on.
 - **Ubuntu 26.04** inside the app, without root: a terminal, Git, Node.js and your projects. A
@@ -54,6 +54,7 @@ Mesa stands on the work of others. Thank you to:
 | --- | --- | --- |
 | [vroot](https://github.com/qwerty123yucy/vroot) | "Faster Ubuntu": runs Ubuntu's programs without root and with little delay. Mesa's changes are in [`native/vroot`](native/vroot). | MIT |
 | [Turnip](https://docs.mesa3d.org/drivers/freedreno.html) (Mesa 3D) | Lets programs in Linux draw with the graphics chip of Snapdragon phones. What is changed in it is in [`native/turnip`](native/turnip). | MIT |
+| [Godot](https://godotengine.org) | Makes games, and turns them into apps | MIT |
 | [PRoot](https://github.com/termux/proot) (Termux) | Runs Ubuntu's programs without root | GPL-2.0-or-later |
 | [Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/) and [Alpine Linux](https://alpinelinux.org) | The Linux systems inside of the app | several |
 | [Debian](https://www.debian.org) | Where the Linux programs come from | several |

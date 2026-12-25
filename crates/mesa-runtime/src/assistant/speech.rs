@@ -49,7 +49,18 @@ const FORGET: u32 = u32::MAX;
 
 struct Frame {
     pcm: Vec<u8>,
-    protected: bool,
+    guard: Guard,
+}
+
+/// Why words may not count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Guard {
+    #[default]
+    None,
+    /// Mesa reads something aloud, and the microphone may hear that.
+    Reading,
+    /// Mesa asks for a decision. Nobody says yes to that with the voice.
+    Asking,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,8 +464,8 @@ struct FlushState {
 }
 
 impl Microphone {
-    pub fn feed(&self, pcm: Vec<u8>, protected: bool) -> FeedOutcome {
-        self.queue.push(Frame { pcm, protected })
+    pub fn feed(&self, pcm: Vec<u8>, guard: Guard) -> FeedOutcome {
+        self.queue.push(Frame { pcm, guard })
     }
 
     /// Nothing more follows. `SpeechOver` comes when all of it has become text.
@@ -717,9 +728,14 @@ impl Reporter {
         let _ = self.output.send(event.scoped(&self.cancel)).await;
     }
 
-    async fn words(&self, text: String, done: bool) {
-        let run_id = self.run_id;
-        self.send(Event::SpeechText { run_id, text, done }).await;
+    async fn words(&self, text: String, done: bool, guard: Guard) {
+        self.send(Event::SpeechText {
+            run_id: self.run_id,
+            text,
+            done,
+            over: guard == Guard::Reading,
+        })
+        .await;
     }
 
     async fn over(&self) {
@@ -803,7 +819,7 @@ pub(super) async fn read(
 /// An utterance that is over, and waits for its text.
 struct Closing {
     by: tokio::time::Instant,
-    protected: bool,
+    guard: Guard,
 }
 
 async fn live(
@@ -856,7 +872,7 @@ async fn live(
                     if ended {
                         closing.push_back(Closing {
                             by: tokio::time::Instant::now() + LIMIT,
-                            protected: std::mem::take(&mut voice.protected),
+                            guard: std::mem::take(&mut voice.guard),
                         });
                         partial.clear();
                     }
@@ -895,13 +911,14 @@ async fn live(
                     continue;
                 }
                 // Everybody may stop Mesa, whoever it listens to.
-                let unwanted = (ended.protected || !counts) && !voice::is_spoken_stop(&text);
+                let unwanted =
+                    (ended.guard == Guard::Asking || !counts) && !voice::is_spoken_stop(&text);
                 let text = if noise || unwanted {
                     String::new()
                 } else {
                     text
                 };
-                tx.words(text, true).await;
+                tx.words(text, true, ended.guard).await;
                 if is_last && closing.is_empty() {
                     tx.over().await;
                 }
@@ -909,15 +926,17 @@ async fn live(
             b'S' => {
                 let sample = Sample::parse(&text).ok_or("Invalid speech result")?;
                 match gate.sample(sample) {
-                    Verdict::Go(Some(text)) if closing.is_empty() && !voice.protected => {
-                        tx.words(text, false).await;
+                    Verdict::Go(Some(text))
+                        if closing.is_empty() && voice.guard != Guard::Asking =>
+                    {
+                        tx.words(text, false, voice.guard).await;
                     }
                     Verdict::Stranger if closing.is_empty() => {
                         voice.crowd.was_theirs();
                         voice.forget(&mut engine.input).await?;
                         closing.push_back(Closing {
                             by: tokio::time::Instant::now() + LIMIT,
-                            protected: std::mem::take(&mut voice.protected),
+                            guard: std::mem::take(&mut voice.guard),
                         });
                         partial.clear();
                     }
@@ -925,12 +944,12 @@ async fn live(
                 }
             }
             b'P' if closing.is_empty()
-                && !voice.protected
+                && voice.guard != Guard::Asking
                 && voice.heard.spoken >= MIN_SPOKEN_MS =>
             {
                 partial.clone_from(&text);
                 if gate.may_begin(&text) || voice::is_spoken_stop(&text) {
-                    tx.words(text, false).await;
+                    tx.words(text, false, voice.guard).await;
                 }
             }
             _ => {}
@@ -968,7 +987,7 @@ struct Endpoint {
     /// Bytes given to the engine for this utterance.
     sent: usize,
     silence: usize,
-    protected: bool,
+    guard: Guard,
     noise_floor: f32,
     heard: Heard,
     /// Only one person counts, and others may go on talking.
@@ -982,7 +1001,7 @@ impl Default for Endpoint {
             lead: VecDeque::new(),
             sent: 0,
             silence: 0,
-            protected: false,
+            guard: Guard::None,
             noise_floor: INITIAL_NOISE_FLOOR,
             heard: Heard::default(),
             only: false,
@@ -1028,7 +1047,7 @@ impl Endpoint {
         frame: Frame,
         partial: &str,
     ) -> Result<bool, String> {
-        let Frame { pcm, protected } = frame;
+        let Frame { pcm, guard } = frame;
         if pcm.is_empty() || pcm.len() > 32000 || !pcm.len().is_multiple_of(2) {
             return Err("Invalid microphone frame".into());
         }
@@ -1074,7 +1093,9 @@ impl Endpoint {
             self.remember(pcm);
         }
         let voiced = loud && !nobody;
-        self.protected |= protected && loud;
+        if loud {
+            self.guard = self.guard.max(guard);
+        }
         self.silence = if voiced { 0 } else { self.silence + length };
         // The cap fails closed. Never run a truncated command.
         if self.sent > 60 * 1000 * BYTES_PER_MS {

@@ -14,6 +14,7 @@ pub mod grounder;
 pub mod lens;
 pub mod live;
 pub mod model;
+pub mod own_voice;
 pub mod packs;
 pub mod planner;
 pub mod screen;
@@ -96,6 +97,8 @@ pub enum AssistantWorkerEvent {
         run_id: u64,
         text: String,
         done: bool,
+        /// Mesa was reading aloud meanwhile, so some of it may be Mesa itself.
+        over: bool,
     },
     /// Mesa plays a game by itself.
     Game {
