@@ -424,6 +424,12 @@ fn tool_pill_buckets(view: &MessageView) -> Vec<Vec<ToolCallDelta>> {
     buckets
 }
 
+/// Whether the newest thing of a running turn is its text, and no step.
+pub(crate) fn writes(view: &MessageView) -> bool {
+    let buckets = tool_pill_buckets(view);
+    !view.msg.content.is_empty() && buckets.last().is_none_or(Vec::is_empty)
+}
+
 /// Glyph for a group: the shared tool glyph, or the generic one for a mix.
 fn group_icon(calls: &[ToolCallDelta]) -> IconName {
     let Some(first) = calls.first() else {
@@ -522,7 +528,7 @@ fn AssistantBody(
     let buckets = tool_pill_buckets(&view);
     let said = bubbles(&view.doc.completed, &buckets);
     let message_id = msg.id.clone();
-    let activity = live_activity(&msg.thinking, &msg.tool_trace);
+    let activity = live_activity(&msg.thinking, &msg.tool_trace, writes(&view));
     let last_calls = buckets.last().cloned().unwrap_or_default();
     let show_live = streaming && !activity.is_empty();
     let waiting = streaming && empty && !show_live;

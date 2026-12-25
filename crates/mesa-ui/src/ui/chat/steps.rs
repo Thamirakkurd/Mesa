@@ -67,34 +67,27 @@ pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
     sentence_case(&text)
 }
 
-/// What a running turn is doing right now: an in-flight (`result.is_none()`)
-/// tool call first, then the newest meaningful `▸` harness activity line,
-/// else the latest tool call.
-pub fn live_activity(thinking: &str, calls: &[ToolCallDelta]) -> String {
+/// What a running turn is doing right now: the call that is not finished, or what the agent
+/// says that it waits for. Between two steps it thinks, or it `writes` its answer. The name of a
+/// finished step would look as if that step took all the time.
+pub fn live_activity(thinking: &str, calls: &[ToolCallDelta], writes: bool) -> String {
     if let Some(running) = calls.iter().rev().find(|call| call.result.is_none()) {
-        return Step::of(running).title();
+        return Step::of(running).doing();
     }
-    let harness_line = thinking
-        .lines()
-        .rev()
-        .filter_map(|line| {
-            let trimmed = line.trim_start();
-            let rest = trimmed.strip_prefix('▸')?.trim();
-            if rest.is_empty()
-                || rest.starts_with("system_message")
-                || rest.starts_with("error_message")
-                || rest.starts_with('{')
-                || rest.starts_with('[')
-            {
-                None
-            } else {
-                Some(rest.to_owned())
-            }
-        })
-        .next();
-    harness_line
-        .or_else(|| calls.last().map(|call| Step::of(call).title()))
-        .unwrap_or_default()
+    let newest = thinking.lines().rev().find(|line| !line.trim().is_empty());
+    let waits_for = newest
+        .and_then(|line| line.trim_start().strip_prefix('▸'))
+        .map(str::trim)
+        .filter(|words| {
+            let noise = ["Going on", "system_message", "error_message", "{", "["];
+            !words.is_empty() && !noise.iter().any(|start| words.starts_with(start))
+        });
+    match waits_for {
+        Some(words) => words.to_owned(),
+        None if calls.is_empty() => String::new(),
+        None if writes => "Writing the answer".to_owned(),
+        None => "Thinking".to_owned(),
+    }
 }
 
 /// Result lines shown in the detail view before the overflow note.
@@ -195,9 +188,21 @@ mod tests {
     #[test]
     fn live_activity_prefers_the_harness_line() {
         let calls = [call("read_file", r#"{"path":"a.rs"}"#)];
-        assert_eq!(live_activity("hmm\n▸ Bash ls\n", &calls), "Bash ls");
-        assert_eq!(live_activity("hmm", &calls), "Read a.rs");
-        assert_eq!(live_activity("", &[]), "");
+        let waits = "hmm\n▸ Claude is overloaded. Trying again\n";
+        assert_eq!(
+            live_activity(waits, &calls, false),
+            "Claude is overloaded. Trying again"
+        );
+        assert_eq!(live_activity("", &[], false), "");
+    }
+
+    #[test]
+    fn a_finished_step_is_not_what_it_does_now() {
+        let calls = [call("ExitPlanMode", r#"{"plan":"Do it"}"#)];
+        assert_eq!(live_activity("hmm", &calls, false), "Thinking");
+        assert_eq!(live_activity("hmm", &calls, true), "Writing the answer");
+        let old = "▸ Claude is overloaded\n▸ Going on\nhmm";
+        assert_eq!(live_activity(old, &calls, false), "Thinking");
     }
 
     #[test]
@@ -205,11 +210,15 @@ mod tests {
         let mut running = call("Read", r#"{"file_path":"src/lib.rs"}"#);
         running.result = None;
         assert_eq!(
-            live_activity("▸ system_message\n▸ {\"raw\":1}\n", &[running]),
-            "Read lib.rs"
+            live_activity("▸ system_message\n▸ {\"raw\":1}\n", &[running], false),
+            "Reading lib.rs"
         );
         assert_eq!(
-            live_activity("▸ error_message\n▸ {\"raw\":1}\n▸ system_message", &[]),
+            live_activity(
+                "▸ error_message\n▸ {\"raw\":1}\n▸ system_message",
+                &[],
+                false
+            ),
             ""
         );
     }
