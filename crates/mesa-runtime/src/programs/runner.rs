@@ -16,7 +16,7 @@ use super::{debian, doors};
 use crate::shared::Shared;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions};
 use crate::ubuntu::{other_linux, ubuntu_rootfs_dir};
-use crate::util::process::{start, stop_group};
+use crate::util::process::start;
 
 /// In front of the name that `mesa-get` wants, in place of a command.
 const GET: &str = "@get";

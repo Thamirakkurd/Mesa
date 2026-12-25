@@ -343,9 +343,9 @@ fn UbuntuRow(
     now: Now,
 ) -> Element {
     let has_next = !state.next.is_empty();
-    let sub = match has_next {
-        true => format!("{} is there", state.next),
-        false => updated(&state),
+    let (sub, action) = match has_next {
+        true => (format!("{} is there", state.next), "Look"),
+        false => (updated(&state), "Update"),
     };
     rsx! {
         OpenRow {
@@ -354,7 +354,7 @@ fn UbuntuRow(
             sub,
             now,
             id: ProgramWork::UBUNTU.to_owned(),
-            action: if has_next { "Look" } else { "Update" },
+            action,
             is_main: has_next,
             on_open: move |()| open(app, overlay, ProgramWork::UBUNTU),
             on_action: move |()| match has_next {
