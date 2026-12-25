@@ -493,7 +493,7 @@ async fn a_game_that_paints_itself_is_seen_to_change() {
     let asked = player.asked.lock().unwrap();
     assert!(asked.len() > 12, "it keeps its pace: {}", asked.len());
     let last = asked.last().unwrap();
-    assert!(last.contains("tap 500 500 \"Board\" -> done"), "{last}");
+    assert!(last.contains("tap 500 500 -> done"), "{last}");
     assert!(!last.contains("moves changed nothing"), "{last}");
 }
 
@@ -517,7 +517,7 @@ async fn a_picture_that_stays_the_same_tells_that_nothing_changed() {
     let player = Player::new([Ok("tap 500 500")]);
     play_for(&phone, &player, 60).await;
     let asked = player.asked.lock().unwrap();
-    assert!(asked[2].contains("tap 500 500 \"Board\" -> nothing changed"));
+    assert!(asked[2].contains("tap 500 500 -> nothing changed"));
     assert!(asked[2].contains("2 moves changed nothing"));
 }
 
