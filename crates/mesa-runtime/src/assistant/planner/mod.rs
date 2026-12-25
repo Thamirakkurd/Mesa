@@ -39,7 +39,7 @@ pub use ahead::Idle;
 pub use annotate::draw_cmd_to_item;
 pub use batch::run_commands;
 pub use mesa_core::assistant::compact::OWN_SHEET;
-pub use play::{play, GameNews, Wishes};
+pub use play::{play, Forbidden, GameNews, Wishes};
 use prompt::truncate_history;
 pub use run::{run_planner, REPLACES};
 

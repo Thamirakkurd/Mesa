@@ -16,7 +16,7 @@ use super::lens_ops::Choice;
 use crate::assistant::lens::spare::PLAYING;
 use crate::assistant::lens::{Job, Link};
 use crate::assistant::planner::{
-    play, GameNews, PlannerContext, PlannerDevice, PlannerState, Wishes,
+    play, Forbidden, GameNews, PlannerContext, PlannerDevice, PlannerState, Wishes,
 };
 use crate::assistant::{AssistantWorkerEvent, PilotPlannerDevice};
 use crate::conv_writer::ConvCmd;
@@ -37,6 +37,8 @@ pub struct GameMode {
     playing: Arc<AtomicBool>,
     /// What the user has written about this game.
     wishes: Wishes,
+    /// The games and sites that do not allow AI.
+    forbidden: Forbidden,
 }
 
 impl GameMode {
@@ -159,6 +161,7 @@ impl super::Session {
         self.assistant.game.moves = 0;
         self.assistant.game.wishes = Wishes::default();
         let wishes = Arc::clone(&self.assistant.game.wishes);
+        let forbidden = Arc::clone(&self.assistant.game.forbidden);
         self.assistant.game.stop = Some(link.stop.clone());
         self.assistant.game.playing.store(true, Ordering::Release);
         self.show_game(&format!("on\t{note}"));
@@ -194,7 +197,7 @@ impl super::Session {
             let error = tokio::select! {
                 biased;
                 () = link.stop.cancelled() => return,
-                error = play(ctx, &mut state, wishes, &mut tell) => error,
+                error = play(ctx, &mut state, wishes, forbidden, &mut tell) => error,
             };
             let news = GameNews::Ended { error };
             let event = AssistantWorkerEvent::Game { run_id, news }.scoped(&link.stop);

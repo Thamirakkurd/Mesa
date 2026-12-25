@@ -24,7 +24,7 @@ use super::{
     ExecOutcome, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL, OPEN_TIMEOUT,
     OWN_SHEET, STREAK_WARN,
 };
-use crate::assistant::grounder::match_confident;
+use crate::assistant::grounder::{control_at, match_confident};
 
 /// How long a planned label may take to appear on the next screen.
 const FIND_TIMEOUT: Duration = Duration::from_millis(2500);
@@ -1107,10 +1107,18 @@ impl Batch {
             AssistantCmd::Tap { x, y }
             | AssistantCmd::DoubleTap { x, y }
             | AssistantCmd::LongPress { x, y, .. } => {
-                if self.moved {
+                let time_has_passed = self.moved;
+                if time_has_passed {
                     self.refresh(ctx, state).await;
                 }
-                Ok(state.grounder.at_point(*x, *y).cloned())
+                let now = state.grounder.at_point(*x, *y).cloned();
+                // The next question has its answers in the same places.
+                let planned = control_at(&self.seen, *x, *y);
+                let planned = planned.filter(|_| state.playing && time_has_passed);
+                match planned.filter(|planned| game::is_replaced(planned, now.as_ref())) {
+                    Some(gone) => Err(format!("{:?} is not there any more", label(gone))),
+                    None => Ok(now),
+                }
             }
             AssistantCmd::TypeText { .. } | AssistantCmd::PressKey { .. } if self.moved => {
                 self.refresh(ctx, state).await;

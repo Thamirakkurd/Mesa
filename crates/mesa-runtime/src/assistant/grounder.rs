@@ -210,12 +210,17 @@ impl Grounder {
 
     /// The smallest named or clickable control under a point.
     pub fn at_point(&self, x: i32, y: i32) -> Option<&ElementNode> {
-        self.elements
-            .iter()
-            .filter(|el| el.clickable || el.password || !el.labels().is_empty())
-            .filter(|el| (el.cx - x).abs() * 2 <= el.width && (el.cy - y).abs() * 2 <= el.height)
-            .min_by_key(|el| i64::from(el.width) * i64::from(el.height))
+        control_at(&self.elements, x, y)
     }
+}
+
+/// The same for controls that were read at another time.
+pub fn control_at(elements: &[ElementNode], x: i32, y: i32) -> Option<&ElementNode> {
+    elements
+        .iter()
+        .filter(|el| el.clickable || el.password || !el.labels().is_empty())
+        .filter(|el| (el.cx - x).abs() * 2 <= el.width && (el.cy - y).abs() * 2 <= el.height)
+        .min_by_key(|el| i64::from(el.width) * i64::from(el.height))
 }
 
 #[cfg(test)]
