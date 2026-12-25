@@ -1,0 +1,6 @@
+gimp: 224 MB
++ grep -E 'Need to get|^E:'
+Need to get 89.3 MB of archives.
+@@ blur exit 0 in 3.3 s
+@@ picture made
+real	0m37.769s

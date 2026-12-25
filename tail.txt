@@ -1,0 +1,25 @@
++ I gimp imagemagick
++ apt-get install -y --no-install-recommends gimp imagemagick
++ grep -E 'Need to get|^E:'
+Need to get 89.3 MB of archives.
++ apt-get clean
++ convert -size 800x600 plasma:fractal in.png
++ T blur gimp -i -d -f -b '(let* ((i (car (gimp-file-load RUN-NONINTERACTIVE "/root/in.png" "in.png"))) (d (car (gimp-image-get-active-layer i)))) (plug-in-gauss RUN-NONINTERACTIVE i d 20 20 0) (gimp-file-save RUN-NONINTERACTIVE i d "/root/out.png" "out.png"))' -b '(gimp-quit 0)'
+++ date +%s.%N
++ local t=1798177219.735791880
++ timeout 300 gimp -i -d -f -b '(let* ((i (car (gimp-file-load RUN-NONINTERACTIVE "/root/in.png" "in.png"))) (d (car (gimp-image-get-active-layer i)))) (plug-in-gauss RUN-NONINTERACTIVE i d 20 20 0) (gimp-file-save RUN-NONINTERACTIVE i d "/root/out.png" "out.png"))' -b '(gimp-quit 0)'
+using gegl copy
+batch command executed successfully
+gimp: GEGL-WARNING: (../gegl/buffer/gegl-tile-handler-cache.c:1076):gegl_tile_cache_destroy: runtime check failed: (g_queue_is_empty (&cache_queue))
+EEEEeEeek! 3 GeglBuffers leaked
+++ python3 -c 'import time;print(round(time.time()-1798177219.735791880,1))'
++ echo '@@ blur exit 0 in 3.3 s'
+@@ blur exit 0 in 3.3 s
++ ls -la out.png
+-rw-r--r-- 1 root root 1988955 Dec 25 05:40 out.png
++ echo '@@ picture made'
+@@ picture made
+
+real	0m37.769s
+user	0m7.383s
+sys	0m19.196s
