@@ -13,8 +13,8 @@ def driver(which):
 def chip():
     chat("mesa-chip help; mesa-chip; ls -la /usr/local/share/mesa; mesa-chip echo runs without", limit=600)
     chat("apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers vulkan-tools mesa-utils xvfb xauth libgl1 libgl1-mesa-dri > /dev/null 2>&1; mesa-get mesa-vulkan-drivers; echo code $?", "Install", limit=1500)
-    driver("soft.so")
-    chat("time mesa-chip; time mesa-chip; cat /usr/local/share/mesa/chip; mesa-chip vulkaninfo --summary | grep -E 'deviceName|driverName'", limit=600)
+    chat("mesa-chip again", limit=300); driver("soft.so")
+    chat("date +%s.%N; mesa-chip; date +%s.%N; mesa-chip; date +%s.%N; cat /usr/local/share/mesa/chip; mesa-chip vulkaninfo --summary | grep -E 'deviceName|driverName'", limit=600)
     chat("mesa-chip xvfb-run -a glxinfo -B | grep -E 'renderer|version string|direct'; xvfb-run -a glxinfo -B | grep -E 'renderer string'; mesa-chip xvfb-run -a -s '-screen 0 640x480x24' bash -c 'timeout 5 glxgears; timeout 5 vkcube --c 30; echo cube $?'", limit=600)
 def look(name):
     t0 = time.time(); chat("rm -f look.png; mesa-game look 3; echo code $?; ls -la look.png", limit=1200); say(name, "look took", int(time.time() - t0))
@@ -25,7 +25,7 @@ def games():
     driver("bad.so"); look("bad")
     chat("mesa-chip off; mesa-chip", limit=100); driver("soft.so"); look("off"); chat("mesa-chip on", limit=300)
 def blender():
-    chat("time blender -b -P eevee.py 2>&1 | tail -15", limit=900); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/eevee.png out/"])
+    chat("blender -b -P eevee.py 2>&1 | tail -15; ls -la eevee.png", limit=900); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/eevee.png out/"])
 def prepare():
     subprocess.run(["bash", "-c", f"mkdir -p {D}/workspace/shop && cp -R lab/game/. {D}/workspace/shop/ && cp lab/hammer.py lab/smith.py {D}/workspace/shop/"])
     chat("mesa-3d make smith.py models/man; ls -la models", "Install", limit=1500)
