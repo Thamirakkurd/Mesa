@@ -32,9 +32,7 @@ fn harness_effort(id: HarnessId, thinking: ThinkingLevel) -> Option<String> {
 /// How to work with a user who talks while the work goes on.
 pub(super) const WORK_HINT: &str = "The user may write to you while you work, and you read it \
 between two steps. Answer first, in one or two sentences, then go on with your work together \
-with what they ask for. Do not start over. Keep a list of the steps with your tool for that when \
-the work has several, and look at the whole list again when a wish comes: add, join, drop or move \
-steps, and say in one sentence if you change the order, and why.";
+with what they ask for. Do not start over.";
 
 /// For a CLI that was ended after a step, because it cannot read anything between two.
 const BROKEN_OFF: &str = "[While you worked]\nThe user wrote this while you were still working. \

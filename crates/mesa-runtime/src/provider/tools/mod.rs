@@ -244,16 +244,7 @@ impl ToolWorkspace {
 ///
 /// `video_frames` only stages scratch JPEGs under the git-excluded `.mesa/tmp/`
 /// and deletes them before returning, so it stays available in read-only mode.
-pub const READ_ONLY_TOOLS: [&str; 5] = [
-    "list_dir",
-    "read_file",
-    "grep_search",
-    video_tool::NAME,
-    STEPS_TOOL,
-];
-
-/// Keeps the list of the work that the user sees above the text box.
-pub const STEPS_TOOL: &str = "update_steps";
+pub const READ_ONLY_TOOLS: [&str; 4] = ["list_dir", "read_file", "grep_search", video_tool::NAME];
 
 /// Mutating builtin tool names, appended only when not read-only.
 pub const MUTATING_TOOLS: [&str; 3] = ["write_file", "edit_file", "run_command"];
@@ -335,10 +326,6 @@ fn execute_builtin_inner(
     }
     if !is_builtin_tool(&call.name) {
         return err(call, format!("unknown tool '{}'", call.name));
-    }
-    if call.name == STEPS_TOOL {
-        // The page reads the list out of the call itself.
-        return ok(call, "The user sees the list.".to_owned());
     }
     let Some(workspace) = workspace else {
         return err(
