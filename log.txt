@@ -66,3 +66,7 @@ E/GFXSTREAM( 5916): [GLClientState.cpp(298)] set vao to self, no-op (1)
 I/MediaFocusControl(  662): requestAudioFocus() from uid/pid 10236/5916 AA=USAGE_MEDIA/CONTENT_TYPE_UNKNOWN clientId=android.media.AudioManager@f245d42org.chromium.content.browser.AudioFocusDelegate@9f20153 callingPack=com.thamir.mesa req=1 flags=0x0 sdk=36
 D/nativeloader( 6423): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
 D/nativeloader( 6449): InitDefaultPublicLibraries for_preload=1: libandroid.so:libaaudio.so:libamidi.so:libbinder_ndk.so:libc.so:libcamera2ndk.so:libdl.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libicu.so:libicui18n.so:libicuuc.so:libjnigraphics.so:liblog.so:libmediandk.so:libm.so:libnat
+KEYBOARD after 9.9 True
+KEPT 20_writes
+KEPT 21_both
+KEYBOARD True
