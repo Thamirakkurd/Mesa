@@ -1,0 +1,14 @@
+name: lab turnip
+on: { push: { branches: [lab/turnip] } }
+permissions: { contents: write }
+concurrency: { group: lab-turnip, cancel-in-progress: true }
+jobs:
+  t:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash build.sh
+      - if: always()
+        run: |
+          cd out && git init -q -b o && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm out && git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" o:lab/turnip-out
