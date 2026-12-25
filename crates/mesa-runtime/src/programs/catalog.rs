@@ -44,8 +44,8 @@ const ENTRIES: &[Entry] = &[
             "fonts-noto-core",
         ],
         commands: &["godot", "mesa-game"],
-        download_mb: 138,
-        size_mb: 488,
+        download_mb: 200,
+        size_mb: 545,
     },
     Entry {
         id: "openscad",
