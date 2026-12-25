@@ -78,7 +78,7 @@ people() {
 blend() {
     # What Blender says about itself helps nobody, all else may.
     PYTHONWARNINGS=ignore blender -b --factory-startup --python-exit-code 1 -P "$HERE/mesa3d.py" -- "$@" 2>&1 | grep -avE \
-        '^(Blender [0-9q]|INFO |ERROR MeshOptimizer|[0-9:.]+  render |could not get a list of mounted)|^$'
+        '^(Blender [0-9q]|INFO |[0-9:]+ \| INFO: |ERROR MeshOptimizer|[0-9:.]+  render |could not get a list of mounted)|^$'
     return "${PIPESTATUS[0]}"
 }
 

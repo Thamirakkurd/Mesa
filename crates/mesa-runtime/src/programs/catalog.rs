@@ -34,8 +34,16 @@ const ENTRIES: &[Entry] = &[
         name: "Godot",
         about: "Makes games",
         group: Making,
-        packages: &["godot"],
-        commands: &["godot"],
+        // A screen that nobody sees, to take pictures of the game.
+        packages: &[
+            "godot",
+            "xvfb",
+            "xauth",
+            "libgl1",
+            "libgl1-mesa-dri",
+            "fonts-noto-core",
+        ],
+        commands: &["godot", "mesa-game"],
         download_mb: 138,
         size_mb: 488,
     },

@@ -387,7 +387,8 @@ def look(file, samples=20):
     middle, size = (low + high) / 2, max((high - low).length, 0.01)
     if not scene.world:
         scene.world = bpy.data.worlds.new("sky")
-    scene.world.use_nodes = True
+    if bpy.app.version < (5, 0):
+        scene.world.use_nodes = True
     scene.world.node_tree.nodes["Background"].inputs[0].default_value = (0.62, 0.68, 0.78, 1)
     sun = bpy.data.objects.new("mesa sun", bpy.data.lights.new("mesa sun", "SUN"))
     sun.data.energy, sun.data.angle = 3.5, 0.2

@@ -115,7 +115,11 @@ impl Session {
                     ubuntu::move_back(&data)
                 };
                 match done {
-                    Ok(()) => self.use_other_ubuntu().await,
+                    Ok(()) => {
+                        // Nobody knows when that one was brought up to date.
+                        self.set_ubuntu_updated(0);
+                        self.use_other_ubuntu().await;
+                    }
                     Err(problem) => self.programs.shown.problem = problem,
                 }
             }
