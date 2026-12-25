@@ -15,4 +15,5 @@ sh(f"am start -W -n {A}"); time.sleep(30); keep("01_first"); print(sh("uiautomat
 for i in range(60):
     if "24.04" in sh(f"cat {F}/ubuntu/.mesa-rootfs"): break
     time.sleep(5)
+print("LINKS", sh(f"ls -la /data/user /data/data | head -8; echo in the app:; nsenter -t $(pidof {P} | cut -d' ' -f1) -m -- /system/bin/ls -la /data/user /data/data; mount | grep -E ' /data' | head; ls -la {F}/ubuntu/usr/bin/perl* {F}/ubuntu/.l2s | head -12"))
 say("Ubuntu there:", sh(f"cat {F}/ubuntu/.mesa-rootfs; head -3 {F}/ubuntu/etc/os-release")); exec(open(os.environ.get("MORE", "more.py")).read())
