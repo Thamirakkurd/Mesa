@@ -1,0 +1,49 @@
+name: Bench Debian vroot
+
+on:
+  push:
+    branches:
+      - 'bench/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ARM64 PRoot vs vroot benchmark
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run benchmark
+        run: bash scripts/bench-debian-vroot.sh .bench-out
+
+      - name: Print summary to step summary
+        if: always()
+        run: |
+          {
+            echo "## Ubuntu 26.04 (commit 68793952)"
+            echo '```'
+            cat .bench-out/ubuntu2604.txt 2>/dev/null || echo "missing"
+            echo '```'
+            echo "## Versions"
+            echo '```'
+            cat .bench-out/versions.txt 2>/dev/null || echo "missing"
+            echo '```'
+            echo "## Summary"
+            echo '```'
+            cat .bench-out/summary.txt 2>/dev/null || echo "missing"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark results (no APKs or keys)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-debian-vroot
+          path: .bench-out
+          if-no-files-found: warn
+          retention-days: 1
