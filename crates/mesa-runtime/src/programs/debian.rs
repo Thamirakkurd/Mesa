@@ -102,6 +102,9 @@ pub async fn ensure_debian(data: &Path, mut tell: impl FnMut(u8)) -> Result<(), 
     let unpacked = tokio::task::spawn_blocking(move || {
         extract_rootfs_with(&archive, &home, RELEASE, validate)?;
         fs::create_dir_all(home.join("workspace"))?;
+        // An old list of programs comes with it, but with the date of today. Debian would say
+        // that there is nothing newer.
+        fs::remove_dir_all(home.join("var/lib/apt/lists"))?;
         ensure_guest_network(&home);
         fs::remove_file(&archive)
     });

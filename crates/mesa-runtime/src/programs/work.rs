@@ -1,5 +1,7 @@
 //! Runs `apt.sh` in one of the Linux systems, and tells how far it is.
 
+use std::collections::VecDeque;
+
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::runner::Running;
@@ -8,6 +10,8 @@ use crate::util::process::{merge_output, start};
 
 /// Where the scripts are, seen from inside.
 const SCRIPT: &str = "exec bash \"/usr/local/share/mesa/$1\" \"${@:2}\"";
+/// So many lines are kept for the log.
+const LAST_WORDS: usize = 20;
 /// This much of the way is the download.
 const LOADING: f32 = 45.0;
 
@@ -61,13 +65,26 @@ pub async fn run(work: Work, mut tell: impl FnMut(News)) -> Result<(), String> {
     let output = merge_output(&mut command).map_err(not_started)?;
     let _running = Running(start(command).await.map_err(not_started)?);
     let mut lines = BufReader::new(output).split(b'\n');
+    // The last words of apt say why something did not succeed.
+    let mut last = VecDeque::new();
     while let Ok(Some(line)) = lines.next_segment().await {
         let line = String::from_utf8_lossy(&line);
         match read_line(&line) {
             // Nothing after this matters, and a program may hold the output open.
-            Some(News::Done(done)) => return done,
+            Some(News::Done(done)) => {
+                if done.is_err() {
+                    let words: Vec<String> = last.into();
+                    log::warn!("{} did not succeed:\n{}", work.script, words.join("\n"));
+                }
+                return done;
+            }
             Some(news) => tell(news),
-            None => log::debug!("programs: {}", line.trim()),
+            None => {
+                if last.len() == LAST_WORDS {
+                    last.pop_front();
+                }
+                last.push_back(line.trim().to_owned());
+            }
         }
     }
     Err("It ended before it was done. Try it again.".to_owned())

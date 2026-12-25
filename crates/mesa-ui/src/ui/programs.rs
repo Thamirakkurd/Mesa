@@ -313,7 +313,8 @@ fn ProgramRow(
             format!("{} · {}{new}", program.version, room(program.size_mb))
         }
         false if program.newest.is_empty() => program.about.clone(),
-        false => format!("{} · {}", program.about, program.newest),
+        // A version never stands alone in a line.
+        false => format!("{}\u{a0}· {}", program.about, program.newest),
     };
     let action = match (program.is_there(), has_update) {
         (false, _) => "Install",
@@ -344,7 +345,7 @@ fn UbuntuRow(
 ) -> Element {
     let has_next = !state.next.is_empty();
     let (sub, action) = match has_next {
-        true => (format!("{} is there", state.next), "Look"),
+        true => (format!("{} is there", state.next), "Update"),
         false => (updated(&state), "Update"),
     };
     rsx! {
