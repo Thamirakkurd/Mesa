@@ -20,7 +20,9 @@ const BUTTON := 46.0
 const FOOT := 72.0
 const ROUND := 28.0
 const GROWS := 0.2
+## More rows than these are reached with a finger. The part of a row tells that there are more.
 const SHOWN := 4
+const PART := 0.45
 
 ## Glass: what lies below it, soft and tinted, with round corners.
 const GLASS := """shader_type canvas_item;
@@ -59,6 +61,10 @@ class Dial:
 	func words(value: float) -> String:
 		return str(roundi(value)) if whole else String.num(value, maxi(step_decimals(step), 1))
 
+	## As a script has it, with all that is behind the point.
+	func exact(value: float) -> String:
+		return str(roundi(value)) if whole else String.num(value, 6)
+
 var colors := {
 	glass = Color("f6e9f1d9"), on = Color("2a1a24"), soft = Color("5c4452"),
 	accent = Color("8c356c"), on_accent = Color.WHITE, button = Color("ead2df"),
@@ -69,6 +75,7 @@ var kept := {}
 var font := SystemFont.new()
 var glass := ColorRect.new()
 var page := Control.new()
+var rows := Control.new()
 var is_open := false
 var grown := 0.0
 var grows: Tween
@@ -79,6 +86,7 @@ var finger := -1
 var began := Vector2.ZERO
 var holds: Dial
 var is_scrolling := false
+var is_sliding := false
 var is_mouse_ours := false
 
 func _ready() -> void:
@@ -86,14 +94,18 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	font.font_names = ["Roboto"]
 	font.font_weight = 500
+	# Sharp letters, also when the game's own window is stretched.
+	font.oversampling = 1.0
 	var shader := Shader.new()
 	shader.code = GLASS
 	glass.material = ShaderMaterial.new()
 	glass.material.shader = shader
-	for part: Control in [glass, page]:
+	for part: Control in [glass, page, rows]:
 		part.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		part.clip_contents = true
 		add_child(part)
 	page.draw.connect(_draw_page)
+	rows.draw.connect(_draw_rows)
 	hide()
 	read_kept()
 	get_tree().node_added.connect(_on_node_added)
@@ -196,7 +208,7 @@ func change(dial: Dial, value: float) -> void:
 	dial.owners = there
 	dial.now = value
 	said = ""
-	page.queue_redraw()
+	redraw()
 
 func changed() -> Array[Dial]:
 	return dials.filter(func(one: Dial) -> bool: return not is_equal_approx(one.now, before_keep(one)))
@@ -218,10 +230,10 @@ func keep() -> void:
 		return
 	var words := numbers.map(func(one: Dial) -> Dictionary: return {
 		scripts = one.scripts, name = one.name,
-		from = one.words(before_keep(one)), to = one.words(one.now),
+		from = one.exact(before_keep(one)), to = one.exact(one.now),
 	})
 	if ask_mesa("keep", JSON.stringify(words)) == "":
-		said = "Mesa could not keep it"
+		said = "Not kept"
 	else:
 		for one in numbers:
 			kept[one.script_file + ":" + one.name] = [one.first, one.now]
@@ -229,10 +241,10 @@ func keep() -> void:
 		if file:
 			file.store_string(JSON.stringify({build = BUILD, numbers = kept}))
 		said = "Kept"
-	page.queue_redraw()
+	redraw()
 	await get_tree().create_timer(2.0, true, false, true).timeout
 	said = ""
-	page.queue_redraw()
+	redraw()
 
 ## Mesa's answer, or nothing when it is not there or says no.
 func ask_mesa(what: String, words: String) -> String:
@@ -248,9 +260,13 @@ func ask_mesa(what: String, words: String) -> String:
 
 # ---- the panel ----
 
+func redraw() -> void:
+	page.queue_redraw()
+	rows.queue_redraw()
+
 func appear() -> void:
 	if visible:
-		page.queue_redraw()
+		redraw()
 		return
 	var text := ask_mesa("look", "")
 	var look: Variant = JSON.parse_string(text) if text != "" else null
@@ -273,7 +289,12 @@ func room() -> Rect2:
 	return Rect2(free.position / dp(), free.size / dp()).grow(-EDGE)
 
 func rows_height() -> float:
-	return minf(dials.size(), SHOWN) * ROW
+	var most := SHOWN + PART if dials.size() > SHOWN else float(SHOWN)
+	return minf(minf(dials.size(), most) * ROW, room().size.y - TOP - FOOT)
+
+## How far the rows can go up.
+func hidden_height() -> float:
+	return dials.size() * ROW - rows_height()
 
 ## Where the panel is, on its way between the small button (0) and all of it (1).
 func place(way := grown) -> Rect2:
@@ -305,24 +326,25 @@ func _process(_delta: float) -> void:
 	for part: Control in [glass, page]:
 		part.position = here.position
 		part.size = here.size
+	rows.position = here.position + Vector2(0, TOP) * dp()
+	rows.size = Vector2(here.size.x, minf(rows_height() * dp(), here.size.y - TOP * dp()))
 	# Glass costs a little, so the small button goes without.
 	glass.visible = grown > 0
 	glass.material.set_shader_parameter("tint", colors.glass)
 	glass.material.set_shader_parameter("size", here.size)
 	glass.material.set_shader_parameter("corner", lerpf(BUTTON / 2, ROUND, grown) * dp())
 	glass.material.set_shader_parameter("blur", 34.0 * dp())
-	page.clip_contents = true
-	page.queue_redraw()
+	redraw()
 
-func box(rect: Rect2, color: Color, corner := 100.0) -> void:
+func box(on: Control, rect: Rect2, color: Color) -> void:
 	var style := StyleBoxFlat.new()
 	style.bg_color = color
-	style.set_corner_radius_all(int(minf(corner, minf(rect.size.x, rect.size.y) / 2) * dp()))
+	style.set_corner_radius_all(int(minf(rect.size.x, rect.size.y) / 2 * dp()))
 	style.corner_detail = 12
-	page.draw_style_box(style, Rect2(rect.position * dp(), rect.size * dp()))
+	on.draw_style_box(style, Rect2(rect.position * dp(), rect.size * dp()))
 
-func write(text: String, at: Vector2, color: Color, wide: float, to := HORIZONTAL_ALIGNMENT_LEFT) -> void:
-	page.draw_string(font, at * dp(), text, to, wide * dp(), roundi(16 * dp()), color)
+func write(on: Control, text: String, at: Vector2, color: Color, wide: float, to := HORIZONTAL_ALIGNMENT_LEFT) -> void:
+	on.draw_string(font, at * dp(), text, to, wide * dp(), roundi(16 * dp()), color)
 
 func line(points: PackedVector2Array, color: Color) -> void:
 	for i in points.size():
@@ -337,7 +359,7 @@ func _draw_page() -> void:
 	var clear := 1.0 - minf(grown * 3, 1.0)
 	if clear > 0:
 		# The small button: three sliders.
-		box(Rect2(Vector2.ZERO, size), faded(colors.glass, clear))
+		box(page, Rect2(Vector2.ZERO, size), faded(colors.glass, clear))
 		for i in 3:
 			var y := 16.0 + i * 7
 			var x: float = [26.0, 18.0, 29.0][i]
@@ -349,30 +371,35 @@ func _draw_page() -> void:
 	# All of it stands where it will be, and the panel grows over it from the right.
 	var large := place(1.0).size
 	page.draw_set_transform(Vector2(size.x - large.x, 0) * dp())
-	var wide := large.x - PAD * 2
-	for i in dials.size():
-		var y := TOP + i * ROW - scrolled
-		if y < TOP - ROW * 0.4 or y > TOP + rows_height() - ROW * 0.6:
-			continue
-		var dial := dials[i]
-		var x := wide * inverse_lerp(dial.low, dial.high, dial.now) if dial.high > dial.low else 0.0
-		write(dial.label, Vector2(PAD, y + 26), faded(colors.on, seen), wide * 0.75)
-		write(dial.words(dial.now), Vector2(PAD, y + 26), faded(colors.soft, seen), wide, HORIZONTAL_ALIGNMENT_RIGHT)
-		box(Rect2(PAD, y + 44, wide, 6), faded(Color(colors.accent, 0.24), seen))
-		box(Rect2(PAD, y + 44, x, 6), faded(colors.accent, seen))
-		box(Rect2(PAD + clampf(x - 3, 0, wide - 6), y + 34, 6, 26), faded(colors.accent, seen))
 	var three := buttons(large)
 	var can := 0.45 if changed().is_empty() else 1.0
-	box(three.keep, faded(colors.accent, seen * (can if said == "" else 1.0)))
+	box(page, three.keep, faded(colors.accent, seen * (can if said == "" else 1.0)))
 	middle(said if said != "" else "Keep", three.keep, faded(colors.on_accent, seen))
-	box(three.undo, faded(colors.button, seen))
+	box(page, three.undo, faded(colors.button, seen))
 	middle("Undo", three.undo, faded(colors.on, seen * can))
-	box(three.close, faded(colors.button, seen))
+	box(page, three.close, faded(colors.button, seen))
 	var c: Vector2 = three.close.get_center()
 	line([c + Vector2(-6, 3), c + Vector2(0, -3), c + Vector2(6, 3)], faded(colors.on, seen))
 
+func _draw_rows() -> void:
+	var seen := clampf(grown * 2 - 1, 0, 1)
+	if seen == 0:
+		return
+	var large := place(1.0).size
+	rows.draw_set_transform(Vector2(rows.size.x - large.x * dp(), 0))
+	var wide := large.x - PAD * 2
+	for i in dials.size():
+		var y := i * ROW - scrolled
+		var dial := dials[i]
+		var x := wide * inverse_lerp(dial.low, dial.high, dial.now) if dial.high > dial.low else 0.0
+		write(rows, dial.label, Vector2(PAD, y + 26), faded(colors.on, seen), wide * 0.75)
+		write(rows, dial.words(dial.now), Vector2(PAD, y + 26), faded(colors.soft, seen), wide, HORIZONTAL_ALIGNMENT_RIGHT)
+		box(rows, Rect2(PAD, y + 44, wide, 6), faded(Color(colors.accent, 0.24), seen))
+		box(rows, Rect2(PAD, y + 44, x, 6), faded(colors.accent, seen))
+		box(rows, Rect2(PAD + clampf(x - 3, 0, wide - 6), y + 34, 6, 26), faded(colors.accent, seen))
+
 func middle(text: String, rect: Rect2, color: Color) -> void:
-	write(text, Vector2(rect.position.x, rect.get_center().y + 5.5), color, rect.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+	write(page, text, Vector2(rect.position.x, rect.get_center().y + 5.5), color, rect.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 
 ## The three buttons below the sliders, seen from the panel's own corner.
 func buttons(size: Vector2) -> Dictionary:
@@ -414,29 +441,34 @@ func press(event: InputEventScreenTouch) -> bool:
 	began = at
 	holds = null
 	is_scrolling = false
+	# With more sliders than there is room for, the finger shows first what it wants.
+	is_sliding = hidden_height() <= 0
 	var inside := at - place().position
 	var row := floori((inside.y - TOP + scrolled) / ROW)
 	if is_open and inside.y < TOP + rows_height() and row >= 0 and row < dials.size():
 		holds = dials[row]
-		if dials.size() <= SHOWN:
-			drag(at)
+		drag(at)
 	return true
 
 func drag(at: Vector2) -> void:
 	if holds == null:
 		return
-	# With more sliders than there is room for, up and down moves all of them.
-	if dials.size() > SHOWN and not is_scrolling and absf(at.y - began.y) > 8 and absf(at.y - began.y) > absf(at.x - began.x):
-		is_scrolling = true
+	var way := (at - began).abs()
+	if not is_sliding and not is_scrolling and maxf(way.x, way.y) > 8:
+		is_scrolling = way.y > way.x
+		is_sliding = not is_scrolling
 	if is_scrolling:
-		scrolled = clampf(scrolled + began.y - at.y, 0, dials.size() * ROW - rows_height())
+		scrolled = clampf(scrolled + began.y - at.y, 0, hidden_height())
 		began = at
-		page.queue_redraw()
-	else:
-		var wide: float = place().size.x - PAD * 2
-		var part: float = (at.x - place().position.x - PAD) / wide
-		var value: float = holds.low + snappedf(part * (holds.high - holds.low), holds.step)
-		change(holds, clampf(value, holds.low, holds.high))
+		redraw()
+	elif is_sliding:
+		slide(at)
+
+func slide(at: Vector2) -> void:
+	var wide: float = place().size.x - PAD * 2
+	var part: float = (at.x - place().position.x - PAD) / wide
+	var value: float = holds.low + snappedf(part * (holds.high - holds.low), holds.step)
+	change(holds, clampf(value, holds.low, holds.high))
 
 func let_go(event: InputEventScreenTouch) -> bool:
 	if event.index != finger:
@@ -444,8 +476,9 @@ func let_go(event: InputEventScreenTouch) -> bool:
 	finger = -1
 	var at := at_dp(event.position)
 	if holds != null:
-		if not is_scrolling:
-			drag(at)
+		# A tap on a slider moves it, too.
+		if not is_scrolling and not event.canceled:
+			slide(at)
 		return true
 	if event.canceled or not place().has_point(at):
 		return true
