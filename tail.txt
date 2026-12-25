@@ -1,0 +1,37 @@
++ I fluidsynth fluid-soundfont-gm sox ffmpeg csound python3-pip
++ apt-get install -y --no-install-recommends fluidsynth fluid-soundfont-gm sox ffmpeg csound python3-pip
++ grep -E 'Need to get|^E:'
+Need to get 268 MB of archives.
++ apt-get clean
++ pip install --break-system-packages -q midiutil
++ tail -1
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
++ python3 -
++ T music fluidsynth -ni /usr/share/sounds/sf2/FluidR3_GM.sf2 a.mid -F a.wav -r 44100
+++ date +%s.%N
++ local t=1798177218.453200535
++ timeout 300 fluidsynth -ni /usr/share/sounds/sf2/FluidR3_GM.sf2 a.mid -F a.wav -r 44100
+FluidSynth runtime version 2.3.4
+Copyright (C) 2000-2023 Peter Hanappe and others.
+Distributed under the LGPL license.
+SoundFont(R) is a registered trademark of Creative Technology Ltd.
+
+Rendering audio to file 'a.wav'..
+++ python3 -c 'import time;print(round(time.time()-1798177218.453200535,1))'
++ echo '@@ music exit 0 in 0.3 s'
+@@ music exit 0 in 0.3 s
++ T ogg ffmpeg -loglevel error -y -i a.wav out.ogg
+++ date +%s.%N
++ local t=1798177218.803504536
++ timeout 300 ffmpeg -loglevel error -y -i a.wav out.ogg
+++ python3 -c 'import time;print(round(time.time()-1798177218.803504536,1))'
++ echo '@@ ogg exit 0 in 0.3 s'
+@@ ogg exit 0 in 0.3 s
++ ls -la out.ogg
+-rw-r--r-- 1 root root 197546 Dec 25 05:40 out.ogg
++ echo '@@ music made'
+@@ music made
+
+real	0m37.469s
+user	0m8.740s
+sys	0m10.354s

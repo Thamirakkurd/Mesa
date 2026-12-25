@@ -1,0 +1,7 @@
+music: 475 MB
++ grep -E 'Need to get|^E:'
+Need to get 268 MB of archives.
+@@ music exit 0 in 0.3 s
+@@ ogg exit 0 in 0.3 s
+@@ music made
+real	0m37.469s
