@@ -82,10 +82,11 @@ public final class Main {
     // user does not take over is closed with it, and does not jump onto the phone's own screen.
     private static final int VD_FLAGS = 1 | 8 | 64 | 256 | 1024;
     /**
-     * TOUCH_FEEDBACK_DISABLED | OWN_FOCUS, from Android 14 on: the assistant writes there while
-     * the user writes on the phone's own screen, and neither takes the keyboard from the other.
+     * TOUCH_FEEDBACK_DISABLED | OWN_FOCUS | STEAL_TOP_FOCUS_DISABLED, from Android 14 on: the
+     * assistant writes there while the user writes on the phone's own screen, and neither takes
+     * the keyboard from the other. Without the last one, each touch there closes the user's.
      */
-    private static final int VD_OWN_FOCUS = 1 << 13 | 1 << 14;
+    private static final int VD_OWN_FOCUS = 1 << 13 | 1 << 14 | 1 << 16;
 
     private static final class VirtualDisplaySlot {
         final VirtualDisplay display;
