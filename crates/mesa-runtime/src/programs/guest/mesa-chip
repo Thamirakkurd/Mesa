@@ -4,6 +4,8 @@ HERE=/usr/local/share/mesa
 DRIVER=$HERE/libturnip.so
 # Two lines: for which driver and Android the chip was tried, and what came out.
 SAID=$HERE/chip
+# Both Linux systems have the same home.
+OFF=/root/.config/mesa-chip-off
 # What the driver needs, and what programs find it with.
 PARTS="libvulkan1 libx11-xcb1 libxcb-keysyms1 libxcb-randr0 libxcb-shm0 libxcb-xfixes0 libexpat1 libzstd1"
 
@@ -22,10 +24,10 @@ get_parts() {
 # it is told to, because a driver that hangs takes its time.
 state() {
     local mark was said
+    [ ! -e "$OFF" ] || { echo off; return; }
     [ -s "$DRIVER" ] || { echo "no Mesa can do this on Snapdragon phones only"; return; }
     mark="$(cksum < "$DRIVER") $(uname -rv)"
     { read -r was; read -r said; } 2> /dev/null < "$SAID"
-    [ "$said" != off ] || { echo off; return; }
     if [ "$was" != "$mark" ] || [ "$1" = again ]; then
         get_parts
         said=$("$HERE/libturnip_check.so" "$DRIVER" 2> /dev/null | tail -n 1)
@@ -51,8 +53,8 @@ case "$1" in
     esac
     ;;
 ready) [[ "$(state)" == ready* ]] ;;
-off) printf '\noff\n' > "$SAID" ;;
-on) rm -f "$SAID"; exec "$0" ;;
+off) mkdir -p "${OFF%/*}" && : > "$OFF" ;;
+on) rm -f "$OFF"; exec "$0" again ;;
 help | -h | --help)
     cat << 'X'
 mesa-chip              tells whether programs in Linux can draw with the phone's graphics chip
