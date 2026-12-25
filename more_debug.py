@@ -18,6 +18,7 @@ A = "apt-get -o DPkg::Lock::Timeout=60"
 variant("a_update", f"{A} update")
 variant("b_core", f"{A} install -y --no-install-recommends --allow-remove-essential coreutils-from-gnu coreutils-from-uutils-")
 variant("c_git", f"{A} install -y --no-install-recommends git ca-certificates")
+print("L2S", sh(f"ls -la {F}/ubuntu/.l2s | head; ls -la {F}/ubuntu/usr/bin/perl*"))
 variant("d_fix", "dpkg --configure -a; apt-get -o Dpkg::Use-Pty=0 -f install -y; " + f"{A} -o Dpkg::Use-Pty=0 install -y --no-install-recommends git ca-certificates")
 variant("e_node", f"{A} -o Dpkg::Use-Pty=0 install -y --no-install-recommends curl ripgrep nodejs npm", 260)
 variant("f_perl", "dpkg-preconfigure --help | head -3; perl -e 'print 5+5, qq(\\n)'; for i in 1 2 3 4 5; do perl -MIPC::Open3 -e 'my $p = open3(my $a, my $b, undef, q(echo hi)); waitpid $p, 0; print $?' ; done")
