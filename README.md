@@ -1,6 +1,6 @@
 # People for `mesa-3d`
 
-`people.tar.xz` holds two bodies, six kinds of hair and 86 movements for Mesa's 3D tool. Mesa
+`people.tar.xz` holds two bodies, six kinds of hair and 85 movements for Mesa's 3D tool. Mesa
 downloads it when an AI makes a person for the first time.
 
 All of it was made by [Quaternius](https://quaternius.com) and is free for every use
