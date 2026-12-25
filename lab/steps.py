@@ -9,7 +9,7 @@ def office():
     chat("soffice --headless --convert-to pdf letter.txt && ls -la && head -c 8 letter.pdf; ls /workspace", "Install", "04_popup_office", after=watch)
     shot("06_chat_done"); programs(); pg.wait_for_timeout(1500); say("ROWS", rows()); shot("07_page_with_office")
 def why():
-    say(linux("bash -x /usr/local/share/mesa/apt.sh install sox 2>&1 | tail -40; ls -ld /tmp /var/tmp /var/lib/apt /var/lib/apt/lists/partial; cat /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/99*; cat /etc/resolv.conf; ls -la /", "programs")[-6000:])
+    say(linux("date; ls -la /var/lib/apt/lists /var/lib/apt/lists/partial; head -c 1200 /var/lib/apt/lists/*InRelease | grep -aE 'Date|Valid'; apt-get update -o Debug::Acquire::http=true 2>&1 | head -60; echo ==== after; ls -la /var/lib/apt/lists; ls -la /etc/apt/apt.conf.d; cat /etc/apt/apt.conf.d/docker*", "programs")[-9000:])
 def again():
     t0 = time.time(); chat("cp letter.txt two.txt; soffice --headless --convert-to pdf two.txt; ls *.pdf; echo code $?; echo hello | ffmpeg -version | head -1; which ffmpeg soffice"); say("took", int(time.time() - t0))
 def wall(): say(linux("ls -la /workspace /mnt 2>&1 | head", "programs")); chat("mesa-run bash -c 'ls /workspace /workspace/secret; id -u; pwd; cat; exit 7' < letter.txt; echo code $?")
