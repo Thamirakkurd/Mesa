@@ -18,7 +18,9 @@ godot_package() {
         sed -un 's/.* \([0-9.]*\)%$/dlstatus:1:\1:Godot/p'
     curl -fsSL --retry 3 "$from/download/$tag/SHA512-SUMS.txt" | grep " $name.zip$" | sed "s# .*# $at.zip#" |
         sha512sum -c --status || fail "Godot could not be downloaded. Is the phone online?"
-    unzip -q "$at.zip" -d "$at/usr/bin" && mv "$at/usr/bin/$name" "$at/usr/bin/godot" || fail "Godot could not be unpacked"
+    # unzip also ends with an error when it only warns, so the file itself decides.
+    unzip -q "$at.zip" -d "$at/usr/bin"
+    mv "$at/usr/bin/$name" "$at/usr/bin/godot" || fail "Godot could not be unpacked"
     # A screen that nobody sees is for pictures of the game, the last two are for Android apps.
     cat > "$at/DEBIAN/control" << X
 Package: mesa-godot
@@ -33,6 +35,6 @@ Depends: libfontconfig1, libx11-6, libxcursor1, libxext6, libxi6, libxinerama1, 
  libgl1, libgl1-mesa-dri, libvulkan1, fonts-noto-core, xvfb, xauth, python3, default-jre-headless, apksigner
 Description: Godot, as its makers publish it
 X
-    dpkg-deb --root-owner-group -Znone -b "$at" "$PACKAGE" > /dev/null || fail "Godot could not be unpacked"
+    dpkg-deb --root-owner-group -Znone -b "$at" "$PACKAGE" > /dev/null || fail "Godot could not be made ready for Debian"
     rm -rf "$at" "$at.zip"
 }

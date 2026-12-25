@@ -5,6 +5,8 @@
 . /usr/local/share/mesa/tools.sh
 HOME_OF_TOOLS=/var/lib/mesa
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+# In an Android app new files belong to that app alone, and dpkg refuses to pack such folders.
+umask 022
 
 work() { apt "$1" -y --no-install-recommends -o Dpkg::Use-Pty=0 -o APT::Status-Fd=3 "${@:2}" 3>&1; }
 
