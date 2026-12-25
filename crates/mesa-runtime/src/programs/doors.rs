@@ -21,6 +21,13 @@ const GET: &str = include_str!("guest/mesa-get");
 const GUIDE: &str = include_str!("guest/programs.md");
 const MODELS: &str = include_str!("guest/mesa3d.py");
 const MODELS_DOOR: &str = include_str!("guest/mesa-3d");
+const GAME_DOOR: &str = include_str!("guest/mesa-game");
+/// What `mesa-game` reads.
+const GAME: [(&str, &str); 3] = [
+    ("game.md", include_str!("guest/game.md")),
+    ("game_check.gd", include_str!("guest/game_check.gd")),
+    ("game_sheet.gd", include_str!("guest/game_sheet.gd")),
+];
 
 /// What the AIs are told about the programs.
 pub fn guide() -> &'static str {
@@ -87,8 +94,13 @@ pub fn furnish(data: &Path) -> io::Result<()> {
     fs::write(share.join("tools.sh"), TOOLS_SCRIPT)?;
     fs::write(share.join("apt.sh"), APT)?;
     fs::write(share.join("mesa3d.py"), MODELS)?;
-    fs::create_dir_all(home.join(BIN))?;
-    door(&home.join(BIN).join("mesa-3d"), MODELS_DOOR)
+    for (name, text) in GAME {
+        fs::write(share.join(name), text)?;
+    }
+    let bin = home.join(BIN);
+    fs::create_dir_all(&bin)?;
+    door(&bin.join("mesa-3d"), MODELS_DOOR)?;
+    door(&bin.join("mesa-game"), GAME_DOOR)
 }
 
 fn is_door(path: &Path) -> bool {

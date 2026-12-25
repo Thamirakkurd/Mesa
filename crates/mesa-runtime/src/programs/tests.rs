@@ -153,4 +153,11 @@ fn doors_come_and_go_with_the_programs() {
     Kept::write(data, &[]).expect("written");
     write_doors(data, &ubuntu, 4711, "secret").expect("doors");
     assert_eq!(read("lmms") + &read("studio"), "");
+
+    // Mesa's own commands stand in Debian, with what they read.
+    furnish(data).expect("furnished");
+    for command in ["mesa-3d", "mesa-game"] {
+        assert!(debian.join("usr/local/bin").join(command).is_file());
+    }
+    assert!(debian.join("usr/local/share/mesa/game.md").is_file());
 }

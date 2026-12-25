@@ -14,7 +14,7 @@ respect it.
 | --- | --- |
 | `mesa-3d help` | 3D models, bodies that move, game assets (.glb). Read it before you begin |
 | `blender -b` | everything else of Blender, without its window |
-| `godot --headless` | games made with Godot |
+| `mesa-game help` | games with Godot, also with models from mesa-3d. Read it before you begin |
 | `openscad -o part.stl part.scad` | parts for 3D printing |
 | `freecadcmd` | exact parts, STEP files |
 | `gimp-console -i -b '(...)' -b '(gimp-quit 0)'` | photos |
