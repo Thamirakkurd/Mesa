@@ -1,12 +1,10 @@
 //! The pictures, 3D models, sounds and videos of a project, wherever they are in it.
 
-use std::collections::VecDeque;
-use std::fs;
 use std::path::Path;
 
 use mesa_proto::{made_kind, Asset};
 
-use crate::util::newest::is_made;
+use crate::util::walk::each_file;
 
 /// So many are shown.
 const MOST: usize = 400;
@@ -17,47 +15,22 @@ const MOST_LOOKED: usize = 30_000;
 /// and hidden folders are left out.
 pub fn find(root: &Path) -> (Vec<Asset>, bool) {
     let mut found = Vec::new();
-    let mut looked = 0;
-    // Nearest folders first: what lies deep comes from others more often.
-    let mut folders = VecDeque::from([(root.to_owned(), String::new())]);
-    while let Some((folder, rel)) = folders.pop_front() {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            looked += 1;
-            if looked > MOST_LOOKED || found.len() > MOST {
-                found.truncate(MOST);
-                sort(&mut found);
-                return (found, true);
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if name.starts_with('.') || (kind.is_dir() && is_made(&name)) {
-                continue;
-            }
-            let path = if rel.is_empty() {
-                name
-            } else {
-                format!("{rel}/{name}")
-            };
-            if kind.is_dir() {
-                folders.push_back((entry.path(), path));
-            } else if kind.is_file() && made_kind(&path).is_some() {
-                let size_bytes = entry.metadata().map_or(0, |about| about.len());
-                found.push(Asset { path, size_bytes });
-            }
+    let is_all = each_file(root, MOST_LOOKED, |path, entry| {
+        if made_kind(&path).is_some() {
+            let size_bytes = entry.metadata().map_or(0, |about| about.len());
+            found.push(Asset { path, size_bytes });
         }
-    }
-    sort(&mut found);
-    (found, false)
-}
-
-fn sort(found: &mut [Asset]) {
+        found.len() <= MOST
+    });
+    found.truncate(MOST);
     found.sort_by_cached_key(|asset| asset.path.to_lowercase());
+    (found, !is_all)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

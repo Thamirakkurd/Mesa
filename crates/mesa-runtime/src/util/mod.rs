@@ -5,3 +5,4 @@ pub mod newest;
 pub mod process;
 pub mod shell;
 pub mod text;
+pub mod walk;

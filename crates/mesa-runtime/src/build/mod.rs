@@ -9,6 +9,7 @@ mod game;
 mod plan;
 mod recipe;
 mod run;
+mod tune;
 
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -18,6 +19,7 @@ use crate::ubuntu::links::remove_tree;
 pub use plan::{hands, heap_mb, Buildable, Plan};
 pub use recipe::Recipe;
 pub use run::{build, write_scripts, Build, Log, News, Place, TOOLS_SCRIPT};
+pub use tune::keep as keep_numbers;
 
 /// Where everything for building lies in Ubuntu.
 pub const TOOLS: &str = "/opt/mesa-android";

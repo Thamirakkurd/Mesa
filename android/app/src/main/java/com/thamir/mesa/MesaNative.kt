@@ -30,6 +30,10 @@ object MesaNative {
     @JvmStatic
     external fun nativeBundledRootfsNeeded(filesDir: String): Boolean
 
+    /** Write the [numbers] of the test app [app] into its project. */
+    @JvmStatic
+    external fun nativeKeepNumbers(filesDir: String, app: String, numbers: String): Boolean
+
     /**
      * Stage/extract the rootfs (when needed) and configure the PRoot shell.
      * An empty result means ready, any other text is an error, and null means
