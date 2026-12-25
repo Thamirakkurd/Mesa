@@ -102,6 +102,36 @@ fn the_shape_wears_the_picture() {
 }
 
 #[test]
+fn the_left_side_is_the_right_one_in_a_mirror() {
+    let front = picture();
+    let cut = |image: &RgbaImage| Cut::new(image, plain_mask(image).unwrap()).unwrap();
+    // Green towards the front, which is on the right in this picture.
+    let right = RgbaImage::from_fn(200, 500, |x, y| match (x, y) {
+        (50..100, 50..450) => Rgba([90, 90, 90, 255]),
+        (100..150, 50..450) => Rgba([20, 160, 20, 255]),
+        _ => Rgba([255, 255, 255, 255]),
+    });
+    let painted = paint::paint(shape(1.0), &cut(&front), &[None, Some(cut(&right)), None]);
+    let side = painted.painting.width() as f32;
+    let mut seen = [0, 0];
+    for ((point, normal), place) in painted
+        .points
+        .iter()
+        .zip(&painted.normals)
+        .zip(&painted.places)
+    {
+        if normal[0].abs() < 0.95 || point[2].abs() < 0.03 {
+            continue;
+        }
+        let at = place.map(|along| (along * side) as u32);
+        let [red, green, _] = painted.painting.get_pixel(at[0], at[1]).0;
+        assert_eq!(green > red + 40, point[2] > 0.0, "{point:?}");
+        seen[usize::from(point[0] > 0.0)] += 1;
+    }
+    assert!(seen.iter().all(|count| *count > 20), "{seen:?}");
+}
+
+#[test]
 fn other_sides_lie_beside_the_front() {
     let folder = tempfile::tempdir().unwrap();
     for name in ["kawa_front.png", "kawa_back.png", "kawa_right_side.png"] {

@@ -405,7 +405,8 @@ async fn make_shape(
     }
     let line = format!(
         "say {name} is ready. Its longest side is 1 metre, it stands on the ground and looks \
-         to +Z. It has no bones. Look at it with: mesa-3d look {name}\n"
+         to +Z. It has no bones. For fewer triangles use lighter() of mesa-3d: it joins the \
+         double points first, or cracks would open. Look at it with: mesa-3d look {name}\n"
     );
     let _ = answer.write_all(line.as_bytes()).await;
     Ok(0)

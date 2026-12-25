@@ -110,6 +110,15 @@ def lighter(thing, triangles):
     """Leave out what is hardly seen, until about so many triangles are left."""
     now = _triangles(thing)
     if now > triangles:
+        # Where two colours meet, models from files have each point twice. Left like that, black
+        # cracks would open there.
+        join = thing.modifiers.new("join", "WELD")
+        join.merge_threshold = 0.0001
+        _only(thing)
+        while thing.modifiers[0] != join:
+            bpy.ops.object.modifier_move_up(modifier=join.name)
+        bpy.ops.object.modifier_apply(modifier=join.name)
+        now = _triangles(thing)
         change = thing.modifiers.new("lighter", "DECIMATE")
         change.ratio = triangles / now
         _only(thing)
