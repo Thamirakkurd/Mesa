@@ -1,0 +1,140 @@
++ apt-get update -qq
++ apt-get install -y -qq --no-install-recommends curl ca-certificates xz-utils
++ mkdir -p /nix /etc/nix
++ printf 'build-users-group =\nsandbox = false\nfilter-syscalls = false\nexperimental-features = nix-command flakes\nmax-jobs = 1\n'
++ curl -fsSL https://nixos.org/nix/install -o i.sh
++ sh i.sh --no-daemon --no-channel-add --yes
++ tail -3 nix.log
++ sed 's/^/@@ /'
+@@   . /root/.nix-profile/etc/profile.d/nix.sh
+@@ 
+@@ in your shell.
++ export PATH=/root/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/sbin:/usr/bin:/sbin:/bin
++ PATH=/root/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ nix --version
++ echo '@@ nix (Nix) 2.36.1'
+@@ nix (Nix) 2.36.1
+++ du -sm /nix
+++ cut -f1
++ echo '@@ nix itself 136 MB'
+@@ nix itself 136 MB
++ F=github:NixOS/nixpkgs/nixpkgs-unstable
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#blender.version
++ v=5.3.1
++ echo '@@ version blender 5.3.1'
+@@ version blender 5.3.1
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#gimp.version
++ v=3.2.8
++ echo '@@ version gimp 3.2.8'
+@@ version gimp 3.2.8
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#inkscape.version
++ v=1.4.4
++ echo '@@ version inkscape 1.4.4'
+@@ version inkscape 1.4.4
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#libreoffice.version
++ v=26.8.3.1
++ echo '@@ version libreoffice 26.8.3.1'
+@@ version libreoffice 26.8.3.1
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#krita.version
++ v=6.0.5.1
++ echo '@@ version krita 6.0.5.1'
+@@ version krita 6.0.5.1
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#kdePackages.kdenlive.version
++ v=26.12.0
++ echo '@@ version kdePackages.kdenlive 26.12.0'
+@@ version kdePackages.kdenlive 26.12.0
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#freecad.version
++ v=1.1.4
++ echo '@@ version freecad 1.1.4'
+@@ version freecad 1.1.4
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#kicad.version
++ v=10.0.9
++ echo '@@ version kicad 10.0.9'
+@@ version kicad 10.0.9
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#qgis.version
++ v=4.2.3
++ echo '@@ version qgis 4.2.3'
+@@ version qgis 4.2.3
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#godot.version
++ v=4.7.2-stable
++ echo '@@ version godot 4.7.2-stable'
+@@ version godot 4.7.2-stable
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#ffmpeg.version
++ v=9.0.2
++ echo '@@ version ffmpeg 9.0.2'
+@@ version ffmpeg 9.0.2
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#tesseract.version
++ v=5.5.5
++ echo '@@ version tesseract 5.5.5'
+@@ version tesseract 5.5.5
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#openscad.version
++ v=2021.01
++ echo '@@ version openscad 2021.01'
+@@ version openscad 2021.01
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#fluidsynth.version
++ v=2.5.6
++ echo '@@ version fluidsynth 2.5.6'
+@@ version fluidsynth 2.5.6
++ for p in blender gimp inkscape libreoffice krita kdePackages.kdenlive freecad kicad qgis godot ffmpeg tesseract openscad fluidsynth audacity
+++ nix eval --raw github:NixOS/nixpkgs/nixpkgs-unstable#audacity.version
++ v=4.0.0
++ echo '@@ version audacity 4.0.0'
+@@ version audacity 4.0.0
+++ date +%s
++ t=1798177703
++ nix profile install github:NixOS/nixpkgs/nixpkgs-unstable#blender
+++ date +%s
+++ du -sm /nix
+++ cut -f1
+++ grep -c '^building' b.log
++ echo '@@ blender exit 0 in 18 s, /nix 4528 MB; built here: 0'
+@@ blender exit 0 in 18 s, /nix 4528 MB; built here: 0
++ tail -3 b.log
++ sed 's/^/@@ /'
+@@ copying path '/nix/store/wvkp2h844y5shpigv5xfy4b657k73ark-openshadinglanguage-1.15.8.0' from 'https://cache.nixos.org'...
+@@ copying path '/nix/store/j2v3j1f6zwplag2v8jc6k9rldzyvclw2-python3.13-openusd-26.11.1' from 'https://cache.nixos.org'...
+@@ copying path '/nix/store/sm3r440gvjf5h4wzsgfk42w7wjdz53pk-blender-5.3.1' from 'https://cache.nixos.org'...
++ blender -b -P scene.py
++ grep -E '^@@|rror'
+00:01.365  cycles           | WARNING CUEW initialization failed: Error opening the library
+@@ no denoising bpy_struct: item.attr = val: enum "OPENIMAGEDENOISE" not found in ()
+@@ picture 0.4 s 5.3.1
+@@ glb
+++ date +%s
++ t=1798177731
++ nix profile install github:NixOS/nixpkgs/nixpkgs-unstable#gimp
+++ date +%s
+++ du -sm /nix
+++ cut -f1
++ echo '@@ gimp exit 0 in 3 s, /nix 4979 MB'
+@@ gimp exit 0 in 3 s, /nix 4979 MB
++ gimp --version
++ sed 's/^/@@ /'
+@@ GNU Image Manipulation Program version 3.2.8
+++ date +%s
++ t=1798177742
++ nix profile remove blender
++ nix store gc
+++ date +%s
+++ du -sm /nix
+++ cut -f1
++ echo '@@ removed blender in 2 s, /nix 4804 MB'
+@@ removed blender in 2 s, /nix 4804 MB
+
+real	1m16.384s
+user	0m49.266s
+sys	0m39.659s

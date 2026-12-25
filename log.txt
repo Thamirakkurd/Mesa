@@ -1,0 +1,32 @@
+@@   . /root/.nix-profile/etc/profile.d/nix.sh
+@@ 
+@@ in your shell.
+@@ nix (Nix) 2.36.1
+@@ nix itself 136 MB
+@@ version blender 5.3.1
+@@ version gimp 3.2.8
+@@ version inkscape 1.4.4
+@@ version libreoffice 26.8.3.1
+@@ version krita 6.0.5.1
+@@ version kdePackages.kdenlive 26.12.0
+@@ version freecad 1.1.4
+@@ version kicad 10.0.9
+@@ version qgis 4.2.3
+@@ version godot 4.7.2-stable
+@@ version ffmpeg 9.0.2
+@@ version tesseract 5.5.5
+@@ version openscad 2021.01
+@@ version fluidsynth 2.5.6
+@@ version audacity 4.0.0
+@@ blender exit 0 in 18 s, /nix 4528 MB; built here: 0
+@@ copying path '/nix/store/wvkp2h844y5shpigv5xfy4b657k73ark-openshadinglanguage-1.15.8.0' from 'https://cache.nixos.org'...
+@@ copying path '/nix/store/j2v3j1f6zwplag2v8jc6k9rldzyvclw2-python3.13-openusd-26.11.1' from 'https://cache.nixos.org'...
+@@ copying path '/nix/store/sm3r440gvjf5h4wzsgfk42w7wjdz53pk-blender-5.3.1' from 'https://cache.nixos.org'...
+@@ no denoising bpy_struct: item.attr = val: enum "OPENIMAGEDENOISE" not found in ()
+@@ picture 0.4 s 5.3.1
+@@ glb
+@@ gimp exit 0 in 3 s, /nix 4979 MB
+@@ GNU Image Manipulation Program version 3.2.8
+@@ removed blender in 2 s, /nix 4804 MB
+real	1m16.384s
+5333	r
