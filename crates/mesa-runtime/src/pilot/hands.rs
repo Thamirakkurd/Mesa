@@ -189,6 +189,12 @@ impl Hands<'_> {
         }
     }
 
+    /// Whether no app is open on a second screen.
+    pub async fn is_empty(&self, display: u32) -> bool {
+        let front = self.ask(format!("FRONT {display}")).await;
+        front.is_ok_and(|reply| reply == "OK none")
+    }
+
     /// Read every visible control and label.
     pub async fn screen(&self, display: Option<u32>) -> Result<Screen, HandsError> {
         let reply = self.ask(format!("TREE {}", display.unwrap_or(0))).await?;

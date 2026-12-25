@@ -12,6 +12,8 @@ use crate::pilot::apps;
 /// How long the list of installed apps stays good.
 const PACKAGES_FRESH: Duration = Duration::from_secs(60);
 const SETTINGS: &str = "com.android.settings";
+/// What is in front on a second screen without an app.
+const NOTHING: &str = "none";
 /// Longest wait for an app to come to the front. A cold start can take seconds.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 /// After this long without a change, something covers the app.
@@ -77,10 +79,7 @@ impl PilotPlannerDevice {
         if package == SETTINGS && !target.contains('.') {
             return self.start_and_wait("android.settings.SETTINGS", None).await;
         }
-        let before = match self.display() {
-            None => self.front().await,
-            Some(_) => String::new(),
-        };
+        let before = self.front().await;
         if before == package {
             return Ok(());
         }
@@ -92,7 +91,7 @@ impl PilotPlannerDevice {
             (Some(opened), _) => opened.map_err(|err| err.to_string())?,
             (None, Some(display)) => {
                 let command = apps::launch_app_on_display_command(&package, display)?;
-                return self.run_checked(&command).await;
+                self.run_checked(&command).await?;
             }
             (None, None) => {
                 let mut command = apps::launch_app_command(&package, None, None)?;
@@ -153,12 +152,10 @@ impl PilotPlannerDevice {
     /// Start an intent, and wait until its app has taken over from Mesa or the home
     /// screen. Which app that will be is not known.
     async fn start_and_wait(&self, action: &str, data: Option<&str>) -> Result<(), String> {
-        let before = match self.display() {
-            None => self.front().await,
-            Some(_) => String::new(),
-        };
+        let before = self.front().await;
         self.start(action, data).await?;
-        if before.starts_with("com.thamir.mesa") || before.contains("launcher") {
+        let is_nothing = before == NOTHING;
+        if is_nothing || before.starts_with("com.thamir.mesa") || before.contains("launcher") {
             let deadline = Instant::now() + OPEN_TIMEOUT;
             while Instant::now() < deadline && self.pause(Duration::from_millis(60)).await {
                 let front = self.front().await;

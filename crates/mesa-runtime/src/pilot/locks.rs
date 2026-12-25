@@ -8,10 +8,14 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::hands::HandsError;
-use super::{apps, PilotCall, PilotService};
+use super::{PilotCall, PilotService};
 
 /// What a helper answers for a locked app, before its package.
 const REFUSAL: &str = "locked ";
+
+/// The apps that can be seen, also behind a dialog, and the one in front.
+const SEEN_COMMAND: &str = "am stack list | grep visible=true; \
+    dumpsys activity activities | grep -E \"mResumedActivity|topResumedActivity\"";
 
 /// Keys that only leave the app, or have nothing to do with it.
 const LEAVING: [&str; 14] = [
@@ -69,7 +73,7 @@ impl Locks {
         let mut running = activities
             .split_whitespace()
             .filter_map(|word| word.split_once('/'))
-            .map(|(package, _)| package);
+            .map(|(package, _)| package.rsplit(['{', '=']).next().unwrap_or(package));
         running.find_map(|package| all.get(package).cloned())
     }
 }
@@ -101,7 +105,7 @@ impl PilotService {
             let front = hands.locked_in_front(display).await;
             return front.map_err(|err| err.to_string());
         }
-        let output = self.run(call, apps::CURRENT_ACTIVITY_COMMAND).await?;
+        let output = self.run(call, SEEN_COMMAND).await?;
         Ok(self.locks.first_in(&output.stdout_text()))
     }
 
@@ -159,6 +163,13 @@ mod tests {
         assert_eq!(locks().first_in(line).as_deref(), Some("FIB"));
         let line = "mResumedActivity: ActivityRecord{1 u0 com.example.fibre/.Main t1}";
         assert_eq!(locks().first_in(line), None);
+        // Android asks for a permission, and the app can be seen behind the question.
+        let line = "  taskId=24: com.example.fib/com.example.fib.Main bounds=[0,0][1080,2400] \
+                    userId=0 visible=true \
+                    topActivity=ComponentInfo{com.android.permissioncontroller/.GrantPermissions}";
+        assert_eq!(locks().first_in(line).as_deref(), Some("FIB"));
+        let line = "topActivity=ComponentInfo{com.example.fib/com.example.fib.Main}";
+        assert_eq!(locks().first_in(line).as_deref(), Some("FIB"));
     }
 
     #[test]

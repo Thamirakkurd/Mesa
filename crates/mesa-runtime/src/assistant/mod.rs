@@ -71,7 +71,7 @@ pub enum AssistantWorkerEvent {
     SpeechTest {
         results: Option<speech::TestResults>,
     },
-    /// A picture of the background display, for the user.
+    /// A picture of the second screen for the user, or none while no app is open there.
     Preview {
         run_id: u64,
         jpeg: Vec<u8>,

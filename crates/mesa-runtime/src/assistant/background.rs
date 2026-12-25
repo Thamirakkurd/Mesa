@@ -121,7 +121,6 @@ async fn show(
 ) {
     let mut last = Vec::new();
     let mut changed = Instant::now();
-    let mut is_empty = true;
     loop {
         let moves = changed.elapsed() < REST;
         tokio::select! {
@@ -131,21 +130,19 @@ async fn show(
         let Some(hands) = pilot.hands_on(Some(display)) else {
             continue;
         };
-        if is_empty {
-            // Black, until there is an app on it.
-            let screen = hands.screen(Some(display)).await;
-            is_empty = screen.map_or(true, |screen| screen.elements.is_empty());
-            changed = Instant::now();
-            continue;
-        }
-        let picture = hands.frame(PICTURE_EDGE, PICTURE_QUALITY, Some(display));
-        let Ok(frame) = picture.await else { continue };
-        if frame.jpeg == last {
+        let jpeg = if hands.is_empty(display).await {
+            // Without an app it is black, and there is nothing to see.
+            Vec::new()
+        } else {
+            let picture = hands.frame(PICTURE_EDGE, PICTURE_QUALITY, Some(display));
+            let Ok(frame) = picture.await else { continue };
+            frame.jpeg
+        };
+        if jpeg == last {
             continue;
         }
         changed = Instant::now();
-        last.clone_from(&frame.jpeg);
-        let jpeg = frame.jpeg;
+        last.clone_from(&jpeg);
         // A picture nobody has time for is not worth waiting for.
         let _ = events.try_send(AssistantWorkerEvent::Preview { run_id, jpeg });
     }

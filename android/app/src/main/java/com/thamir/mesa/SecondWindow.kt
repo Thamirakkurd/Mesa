@@ -171,34 +171,42 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
         return Rect(left, top, left + width, top + height)
     }
 
-    private fun put(place: Rect) {
-        params.x = place.left
-        params.y = place.top
-        params.width = place.width()
-        params.height = place.height()
-        pane?.let { manager.updateViewLayout(it, params) }
+    /**
+     * Where the glass is on the screen. The window itself is larger while the glass changes its
+     * size: then it holds both places.
+     */
+    private val glass = Rect()
+
+    private fun put(place: Rect, window: Rect = place) {
+        glass.set(place)
+        params.x = window.left
+        params.y = window.top
+        params.width = window.width()
+        params.height = window.height()
+        pane?.let {
+            manager.updateViewLayout(it, params)
+            it.requestLayout()
+        }
     }
 
     /** Change between small, a strip, and big. */
     private fun go(next: Form) {
         val pane = pane ?: return
-        val from = Rect(params.x, params.y, params.x + params.width, params.y + params.height)
-        form = next
+        val from = Rect(glass)
         val to = place(next)
+        form = next
         if (to.width() == from.width() && to.height() == from.height()) {
             slide(from, to)
             return
         }
-        // The window takes the size of the bigger one at once, and only what is in it moves.
-        val bigger = if (to.width() > from.width()) to else from
-        val smaller = if (bigger === to) from else to
-        if (bigger === to) {
-            put(to)
-            pane.told()
-        }
-        val share = smaller.width() / bigger.width().toFloat()
-        val (x, y) = (smaller.left - bigger.left).toFloat() to (smaller.top - bigger.top).toFloat()
-        val grows = bigger === to
+        // It always has the layout of the bigger one, and is drawn smaller on the way.
+        val grows = to.width() > from.width()
+        val big = if (grows) to else from
+        val small = if (grows) from else to
+        put(big, Rect(big).apply { union(small) })
+        if (grows) pane.told()
+        val share = small.width() / big.width().toFloat()
+        val (x, y) = (small.left - big.left).toFloat() to (small.top - big.top).toFloat()
         pane.inside.apply {
             pivotX = 0f
             pivotY = 0f
@@ -213,7 +221,6 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
                 .translationX(if (grows) 0f else x).translationY(if (grows) 0f else y)
                 .setDuration(if (MesaLook.still) 0 else 300).setInterpolator(EASE)
                 .withEndAction {
-                    if (grows) return@withEndAction
                     scaleX = 1f
                     scaleY = 1f
                     translationX = 0f
@@ -233,13 +240,20 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
                 if (this@SecondWindow.pane !== pane || pane.held) return
                 val share = ((SystemClock.uptimeMillis() - began) / time).coerceAtMost(1f)
                 val eased = EASE.getInterpolation(share)
-                params.x = from.left + ((to.left - from.left) * eased).roundToInt()
-                params.y = from.top + ((to.top - from.top) * eased).roundToInt()
-                manager.updateViewLayout(pane, params)
+                val x = from.left + ((to.left - from.left) * eased).roundToInt()
+                val y = from.top + ((to.top - from.top) * eased).roundToInt()
+                move(x, y)
                 if (share < 1f) pane.postOnAnimation(this)
             }
         }
         step.run()
+    }
+
+    private fun move(x: Int, y: Int) {
+        glass.offsetTo(x, y)
+        params.x = x
+        params.y = y
+        pane?.let { manager.updateViewLayout(it, params) }
     }
 
     /** The finger has let go: to a side, or out of the way. */
@@ -301,7 +315,7 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
         private val stop = IconButton(ctx, R.drawable.ic_dock_stop, 0.42f)
         private val less = IconButton(ctx, R.drawable.ic_dock_small, 0.5f)
         private val take = WordButton(ctx, strong = true).apply { text = "Take over" }
-        private val glass = GradientDrawable()
+        private val back = GradientDrawable()
 
         /** The finger is on the window. */
         var held = false
@@ -317,7 +331,7 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
         init {
             addView(inside)
             for (part in listOf(picture, line, take, less, stop)) inside.addView(part)
-            inside.background = glass
+            inside.background = back
             inside.clipToOutline = true
             less.contentDescription = "Make small"
             picture.contentDescription = "What Mesa does on its second screen"
@@ -339,9 +353,9 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
 
         fun look() {
             val palette = MesaLook.palette(ctx)
-            glass.setColor(palette.glass)
-            glass.cornerRadius = ctx.dp(26f)
-            glass.setStroke(ctx.dpi(1f), palette.line)
+            back.setColor(palette.glass)
+            back.cornerRadius = ctx.dp(26f)
+            back.setStroke(ctx.dpi(1f), palette.line)
             line.setTextColor(palette.on)
             stop.look(palette.glassIn, palette.on)
             less.look(palette.glassIn, palette.on)
@@ -364,11 +378,13 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
 
         override fun onMeasure(w: Int, h: Int) {
             setMeasuredDimension(MeasureSpec.getSize(w), MeasureSpec.getSize(h))
-            inside.measure(w, h)
+            inside.measure(exactly(glass.width()), exactly(glass.height()))
         }
 
-        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) =
-            inside.layout(0, 0, r - l, b - t)
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val (x, y) = glass.left - params.x to glass.top - params.y
+            inside.layout(x, y, x + glass.width(), y + glass.height())
+        }
 
         override fun onConfigurationChanged(next: Configuration) {
             super.onConfigurationChanged(next)
@@ -385,10 +401,22 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
                     drags = true
                     return true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> end()
+                MotionEvent.ACTION_UP -> {
+                    end()
+                    // So quick that Android told of no movement on the way.
+                    if (isFar(event) && form == Form.SMALL) {
+                        follow(event)
+                        drop(0f)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> end()
             }
             return form == Form.EDGE
         }
+
+        private fun follow(event: MotionEvent) =
+            move(startX + (event.rawX - fromX).roundToInt(), startY + (event.rawY - fromY).roundToInt())
 
         private fun begin(event: MotionEvent) {
             held = true
@@ -418,9 +446,7 @@ internal class SecondWindow(private val ctx: Context, private val on: Actions) {
                 MotionEvent.ACTION_MOVE -> {
                     drags = drags || (isFar(event) && form != Form.BIG)
                     if (drags) {
-                        params.x = startX + (event.rawX - fromX).roundToInt()
-                        params.y = startY + (event.rawY - fromY).roundToInt()
-                        manager.updateViewLayout(this, params)
+                        follow(event)
                     }
                 }
                 MotionEvent.ACTION_UP -> {

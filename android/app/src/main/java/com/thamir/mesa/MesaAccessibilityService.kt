@@ -45,6 +45,7 @@ class MesaAccessibilityService : AccessibilityService() {
         override fun refresh() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) clearCache()
         }
+        override fun isApp(name: String) = PhoneApps.isApp(name)
     })
     private val thread = HandlerThread("mesa-a11y").apply { start() }
     private val handler = Handler(thread.looper)

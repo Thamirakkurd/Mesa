@@ -85,6 +85,19 @@ public final class ScreenState {
          */
         void refresh();
 
+        /**
+         * The apps that can be seen on a display, also behind a dialog, or null where Android
+         * does not tell.
+         */
+        default Set<String> seen(int displayId) {
+            return null;
+        }
+
+        /** Whether it is an app of its own, and not a dialog of Android that lies over one. */
+        default boolean isApp(String name) {
+            return true;
+        }
+
         /** What one display shows now, or null when no picture of it can be taken. */
         default Bitmap picture(int displayId) {
             return null;
@@ -98,6 +111,8 @@ public final class ScreenState {
     private final Set<Integer> ownWindows = new HashSet<>();
     private volatile String lastPackage = "";
     private volatile String lastClass = "";
+    /** The app that was in front last. A dialog of Android over it is none. */
+    private volatile String lastApp = "";
     private volatile boolean windowsChanged = true;
     /** The packages in which Mesa neither looks nor touches anything. */
     private volatile Set<String> locked = Collections.emptySet();
@@ -164,6 +179,17 @@ public final class ScreenState {
         if (names.isEmpty()) {
             return null;
         }
+        // The list of windows leaves out an app while a dialog lies over it, but it can be seen.
+        Set<String> seen = source.seen(displayId);
+        if (seen != null) {
+            for (String app : seen) {
+                if (names.contains(app)) {
+                    return app;
+                }
+            }
+        } else if (displayId == 0 && names.contains(lastApp) && !source.isApp(lastPackage)) {
+            return lastApp;
+        }
         boolean known = false;
         List<AccessibilityWindowInfo> windows = source.windows(displayId);
         for (int i = 0; windows != null && i < windows.size(); i++) {
@@ -189,6 +215,19 @@ public final class ScreenState {
         CharSequence owner = root == null ? null : root.getPackageName();
         String app = owner == null ? lastPackage : owner.toString();
         return names.contains(app) ? app : null;
+    }
+
+    /** Whether no app is open on a second screen. */
+    public boolean isEmpty(int displayId) {
+        if (displayId == 0) {
+            return false;
+        }
+        Set<String> seen = source.seen(displayId);
+        if (seen != null) {
+            return seen.isEmpty();
+        }
+        List<AccessibilityWindowInfo> windows = source.windows(displayId);
+        return windows == null || windows.isEmpty();
     }
 
     /** Count an event when it says something about the app being controlled. */
@@ -221,6 +260,9 @@ public final class ScreenState {
                     && !cls.toString().startsWith("android.widget.")) {
                 lastPackage = owner.toString();
                 lastClass = cls.toString();
+                if (source.isApp(lastPackage)) {
+                    lastApp = lastPackage;
+                }
             }
         } else if (owner != null && (SYSTEM_UI.contentEquals(owner)
                 || (MESA.contentEquals(owner) && !MESA.equals(lastPackage)))) {

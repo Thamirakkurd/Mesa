@@ -584,6 +584,9 @@ impl super::Session {
                     }
                 }
             }
+            AssistantWorkerEvent::Preview { jpeg, .. } if jpeg.is_empty() => {
+                self.hide_second().await;
+            }
             AssistantWorkerEvent::Preview { jpeg, .. } => self.show_second(&jpeg).await,
             AssistantWorkerEvent::DrawRequested { items, .. } => {
                 self.emit_assistant_draw(items).await;

@@ -26,6 +26,13 @@ internal object PhoneApps {
     @Volatile
     var locked = ""
 
+    /** What has an icon, and the home screens. Everything else is a part of Android. */
+    @Volatile
+    private var apps = emptySet<String>()
+
+    /** Whether it is an app of its own. A dialog of Android, which lies over an app, is none. */
+    fun isApp(id: String) = apps.isEmpty() || id in apps
+
     private val changed = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = tell(context)
     }
@@ -53,7 +60,11 @@ internal object PhoneApps {
         val app = context.applicationContext
         Thread({
             val opened = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val names = app.packageManager.queryIntentActivities(opened, 0)
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val found = app.packageManager.queryIntentActivities(opened, 0)
+            apps = (found + app.packageManager.queryIntentActivities(home, 0))
+                .mapTo(mutableSetOf()) { it.activityInfo.packageName }
+            val names = found
                 .filter { it.activityInfo.packageName != app.packageName }
                 .associate { it.activityInfo.packageName to it.loadLabel(app.packageManager) }
             val lines = names.map { (id, name) -> "$id\t${name.toString().replace('\n', ' ')}" }

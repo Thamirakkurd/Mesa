@@ -122,7 +122,7 @@ impl DriverClient {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 if let Err(err) = driver.start().await {
-                    log::debug!("the driver did not start: {err}");
+                    log::info!("driver: did not start: {err}");
                 }
             });
         }
@@ -131,8 +131,10 @@ impl DriverClient {
     /// Wait until the driver is running. `false` when it cannot be started.
     pub async fn ready(&self) -> bool {
         self.wanted.store(true, Ordering::Release);
+        // Somebody waits for it, so a failure a moment ago does not count.
+        *lock(&self.failed_at) = None;
         if let Err(err) = self.start().await {
-            log::debug!("the driver did not start: {err}");
+            log::info!("driver: did not start: {err}");
         }
         self.is_connected()
     }
@@ -196,6 +198,7 @@ impl DriverClient {
         if lock(&self.failed_at).is_some_and(|at| at.elapsed() < START_BACKOFF) {
             return Err("a start failed a moment ago".to_owned());
         }
+        let began = Instant::now();
         let started = self.launch().await;
         *lock(&self.failed_at) = started.is_err().then(Instant::now);
         let mut connections = started?;
@@ -206,6 +209,7 @@ impl DriverClient {
             told.map_err(|err| err.to_string())?;
         }
         if self.wanted.load(Ordering::Acquire) {
+            log::info!("driver: runs after {} ms", began.elapsed().as_millis());
             self.adopt(connections);
         }
         Ok(())
@@ -433,9 +437,11 @@ async fn follow(
             () = link.gone.cancelled() => return,
             line = timeout(SILENCE_LIMIT, events.line()) => line,
         };
-        let Ok(Ok(Some(line))) = line else {
-            log::debug!("the driver has stopped");
-            return;
+        let line = match line {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => return log::info!("driver: it has ended"),
+            Ok(Err(err)) => return log::info!("driver: lost: {err}"),
+            Err(_) => return log::info!("driver: silent for too long"),
         };
         if let Some(version) = line.strip_prefix("V ").and_then(|v| v.parse().ok()) {
             changes.report(version);
@@ -445,7 +451,7 @@ async fn follow(
             keyboard(edge);
         }
         if lock(&link.last_used).elapsed() > IDLE_LIMIT && !is_used() {
-            log::debug!("the driver is no longer used");
+            log::info!("driver: no longer used");
             return;
         }
     }

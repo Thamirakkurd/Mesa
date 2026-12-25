@@ -3,6 +3,7 @@ package com.thamir.mesa.driver;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
@@ -43,8 +44,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -148,10 +151,47 @@ public final class Main {
             }
 
             @Override
+            public Set<String> seen(int displayId) {
+                return appsSeenOn(displayId);
+            }
+
+            @Override
             public Bitmap picture(int displayId) {
                 return Main.this.picture(displayId);
             }
         });
+    }
+
+    /**
+     * The apps that can be seen on a display, also behind a dialog, or null before Android 12,
+     * which calls all of this differently.
+     */
+    private static Set<String> appsSeenOn(int displayId) {
+        try {
+            Object tasks = service("activity_task", "android.app.IActivityTaskManager$Stub");
+            List<?> roots = (List<?>) Class.forName("android.app.IActivityTaskManager")
+                    .getMethod("getAllRootTaskInfosOnDisplay", int.class)
+                    .invoke(tasks, displayId);
+            Set<String> names = new HashSet<>();
+            for (Object root : roots) {
+                Class<?> info = root.getClass();
+                if (!info.getField("visible").getBoolean(root)) {
+                    continue;
+                }
+                for (String name : (String[]) info.getField("childTaskNames").get(root)) {
+                    names.add(name.split("/", 2)[0]);
+                }
+                for (String field : new String[] {"baseActivity", "topActivity"}) {
+                    ComponentName activity = (ComponentName) info.getField(field).get(root);
+                    if (activity != null) {
+                        names.add(activity.getPackageName());
+                    }
+                }
+            }
+            return names;
+        } catch (ReflectiveOperationException | RuntimeException err) {
+            return null;
+        }
     }
 
     /** What a display shows now. Its points can be read, and the caller recycles it. */
@@ -388,7 +428,7 @@ public final class Main {
                 break;
             case "FRONT":
                 // A locked app was answered above.
-                writeLine(out, "OK");
+                writeLine(out, screen.isEmpty(Integer.parseInt(parts[1])) ? "OK none" : "OK");
                 break;
             case "TREE": {
                 int displayId = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
