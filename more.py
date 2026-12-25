@@ -16,3 +16,4 @@ for i in range(80):
     time.sleep(6)
 say("sox after", int(time.time() - t0)); keep("13_installed"); print(log("mesa|proot|FATAL|AndroidRuntime|avc", 60) or "")
 press(273, 822, 4); press(206, 400, 2); typed("cd /tmp; sox -n a.wav synth 1 sine 440 && soxi a.wav; echo code $?", 12); keep("14_sox"); say(sh(f"ls -la {F}/ubuntu/tmp | tail -5"))
+sh("input keyevent 4"); time.sleep(1); press(353, 822, 3); say("links", sh(f"ls -la {F}/ubuntu/.l2s | head -8; ls -la {F}/ubuntu/usr/bin/perl*"))
