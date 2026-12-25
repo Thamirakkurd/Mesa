@@ -11,7 +11,8 @@ jobs:
         with: { persist-credentials: false }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: for i in $(seq 1 60); do gh run download "$(cat run_id)" -R "$GITHUB_REPOSITORY" -n mesa-arm64 -D apk && break; sleep 15; done; ls -la apk
-      - run: bash go.sh
+      - env: { SHARE: "${{ github.token }}" }
+        run: bash go.sh
       - if: always()
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |

@@ -1,0 +1,1 @@
+cd out && rm -rf .git && git init -q -b o && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm out && git push -qf "https://x-access-token:$SHARE@github.com/$GITHUB_REPOSITORY" o:lab/redroid-out; rm -rf .git
