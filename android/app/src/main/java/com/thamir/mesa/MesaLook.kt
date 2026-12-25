@@ -274,6 +274,23 @@ object MesaLook {
         )
     }
 
+    /**
+     * The colours of the sliders over a game, by the names that `guest/game_tune.gd` has for them.
+     * They are those of the page, which the game cannot read.
+     */
+    fun overGame(ctx: Context): Map<String, Int> {
+        val palette = palette(ctx)
+        val isDark = isDark(ctx)
+        return mapOf(
+            "glass" to if (isDark) colour(0.24, 0.03, 0.86) else colour(0.932, 0.024, 0.86),
+            "button" to if (isDark) colour(0.31, 0.04) else colour(0.888, 0.034),
+            "on" to palette.on,
+            "soft" to palette.soft,
+            "accent" to palette.p,
+            "on_accent" to palette.onP,
+        )
+    }
+
     /** The colours of what lies on another app's page. That app is dark when the phone is. */
     class Page(val back: Int, val front: Int, val mark: Int, val strong: Int, val menu: Int, val onMenu: Int)
 

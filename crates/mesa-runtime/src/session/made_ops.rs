@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use mesa_proto::{made_kind, ClientBody, DaemonBody, MadePiece};
+use mesa_proto::{made_kind, Assets, ClientBody, DaemonBody, MadePiece};
 
 use super::Session;
 use crate::pilot::paths::{guest_to_host, verify_confined};
@@ -53,7 +53,28 @@ impl Session {
                 let host = &self.shared.transport;
                 let _ = host.host_request("open_file", &asked.to_string());
             }
+            ClientBody::ListAssets => self.emit_assets().await,
             _ => {}
+        }
+    }
+
+    async fn emit_assets(&self) {
+        let project_id = self.active_project_id().await.unwrap_or_default();
+        let Some(project) = self.active_project_dir().await else {
+            return;
+        };
+        let Ok(root) = guest_to_host(self.shared.data_dir(), &format!("/workspace/{project}"))
+        else {
+            return;
+        };
+        let look = move || crate::files::assets::find(&root);
+        if let Ok((files, more)) = tokio::task::spawn_blocking(look).await {
+            let assets = Assets {
+                project_id,
+                files,
+                more,
+            };
+            self.emit(DaemonBody::Assets(assets)).await;
         }
     }
 

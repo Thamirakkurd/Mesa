@@ -61,6 +61,9 @@ impl Session {
                 self.stop_assistant().await;
             }
             "assistant_cancel_task" => self.cancel_assistant_task().await,
+            // From the small window of the second screen.
+            "second_stop" => self.stop_work().await,
+            "second_take_over" => self.take_over_assistant().await,
             // The same words the user could say.
             "assistant_pause" => self.send_assistant_text("Pause".to_owned()).await,
             "assistant_continue" => self.send_assistant_text("Continue".to_owned()).await,
@@ -117,6 +120,9 @@ impl Session {
                         self.stop_assistant().await;
                     }
                 }
+            }
+            action if action.starts_with("apps\t") => {
+                self.on_phone_apps(&action["apps\t".len()..]).await;
             }
             "dock_open" => self.shared.pilot().dock_opened(true),
             "dock_closed" => self.shared.pilot().dock_opened(false),
@@ -188,8 +194,7 @@ impl Session {
             }
         }
         // Interrupt any active TTS reply before re-opening the microphone.
-        self.assistant.tts_speaking = false;
-        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.hush();
         // Do NOT claim `Listening` yet: wait for Android to confirm actual
         // recording started through `nativeAssistantAudioState("started")`.
         // Use `start_asr` so Planner captures full-gain VOICE_RECOGNITION audio
@@ -205,8 +210,7 @@ impl Session {
         self.drop_lessons().await;
         self.assistant.speech = None;
         self.assistant.voice_continuous = false;
-        self.assistant.tts_speaking = false;
-        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.hush();
         let _ = self
             .shared
             .transport

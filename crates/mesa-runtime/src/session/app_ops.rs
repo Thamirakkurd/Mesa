@@ -397,6 +397,8 @@ impl Session {
             | ClientBody::OpenAccessibilitySettings
             | ClientBody::ChooseDefaultAssistant
             | ClientBody::TakeOverAssistant
+            | ClientBody::ListPhoneApps
+            | ClientBody::LockApp { .. }
             | ClientBody::AssistantSheetOpen(_)
             | ClientBody::ClearAssistantActionMemory) => {
                 self.on_assistant_command(command).await;
@@ -515,7 +517,9 @@ impl Session {
                 self.on_picture_command(command).await;
                 Ok(())
             }
-            command @ (ClientBody::ReadMade { .. } | ClientBody::OpenMade { .. }) => {
+            command @ (ClientBody::ReadMade { .. }
+            | ClientBody::OpenMade { .. }
+            | ClientBody::ListAssets) => {
                 self.on_made_command(command).await;
                 Ok(())
             }

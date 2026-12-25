@@ -651,6 +651,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::AssistantWorkflows(workflows) => {
             stores.app.write().assistant.workflows = workflows;
         }
+        DaemonBody::PhoneApps(apps) => stores.app.write().assistant.phone_apps = apps,
         DaemonBody::AssistantWorkflowSaveable(saveable) => {
             stores.app.write().assistant.workflow_saveable = saveable;
         }
@@ -668,6 +669,8 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
     match body {
         DaemonBody::FilesListing(listing) => stores.app.write().apply_files_listing(listing),
         DaemonBody::FileContent(content) => stores.app.write().apply_file_content(content),
+        DaemonBody::MarkedFolder(folder) => stores.app.write().apply_git_marks(folder),
+        DaemonBody::Assets(assets) => stores.app.write().apply_assets(assets),
         DaemonBody::SameNames(names) => stores.app.write().apply_same_names(names),
         DaemonBody::Shared { text } => {
             stores.app.write().add_to_draft(&text);

@@ -123,6 +123,22 @@ pub(super) fn app_tool_specs() -> Vec<ToolSpec> {
             }),
             &["package"],
         ),
+        tool(
+            "measure_smoothness",
+            "Tell how smoothly the app in front moves: pictures a second, how many came late, \
+             how long it stood still, and whether the phone is hot. Open the app first. It only \
+             counts while something moves; to play meanwhile, give `smoothness` to run_actions.",
+            json!({
+                "package": {"type": "string", "description": "Android package name."},
+                "seconds": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": smooth::MOST_SECONDS,
+                    "description": "How long to measure (default 10).",
+                },
+            }),
+            &["package"],
+        ),
     ]
 }
 
@@ -462,6 +478,11 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
                 },
                 "from_screenshot": from_screenshot_property(),
                 "display_id": display_id_property(),
+                "smoothness": {
+                    "type": "string",
+                    "description": "Package of the app that is played. Also tells how \
+                                    smoothly it moved meanwhile.",
+                },
             })),
             &["actions"],
         ),
@@ -517,6 +538,7 @@ pub const READ_ONLY_TOOL_NAMES: &[&str] = &[
     "wait_for_ui",
     "list_packages",
     "watch_logs",
+    "measure_smoothness",
 ];
 
 /// Whether a Pilot tool only inspects the device.

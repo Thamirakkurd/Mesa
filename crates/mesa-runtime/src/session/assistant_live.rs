@@ -131,6 +131,8 @@ impl super::Session {
             events.clone(),
             cancel.clone(),
         );
+        let user = PilotPlannerDevice::new(self.shared.pilot());
+        let device = device.with_second(self.assistant.second.clone());
         let settings = &self.assistant.settings;
         let mut state = PlannerState::new();
         state.confirmations_enabled = settings.confirmations;
@@ -143,13 +145,20 @@ impl super::Session {
             phone: tools::Phone {
                 mode: settings.mode,
                 device: Arc::new(device),
+                user: Arc::new(user),
+                second: self.assistant.second.clone(),
                 size: super::assistant_handlers::USUAL_SCREEN,
                 state: tokio::sync::Mutex::new(state),
                 marked: self.assistant.words.marked.clone(),
             },
         };
+        let has_second = self.assistant.second.is_some();
+        let more = if has_second { tools::SECOND_SCREEN } else { "" };
         let brief = Brief {
-            instructions: tools::INSTRUCTIONS.to_owned(),
+            instructions: format!("{}\n{more}", tools::INSTRUCTIONS)
+                .trim_end()
+                .to_owned(),
+            tools: tools::definitions(has_second),
             task: (!prompt.is_empty()).then_some(prompt),
             earlier: String::new(),
         };

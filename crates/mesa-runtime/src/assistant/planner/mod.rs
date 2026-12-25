@@ -36,8 +36,7 @@ use crate::assistant::grounder::Grounder;
 use crate::assistant::screen::ScreenInput;
 
 pub use ahead::Idle;
-pub use annotate::draw_cmd_to_item;
-pub use batch::run_commands;
+pub use batch::{draw_shapes, run_commands};
 pub use mesa_core::assistant::compact::OWN_SHEET;
 pub use play::{play, Forbidden, GameNews, Wishes};
 use prompt::truncate_history;
@@ -182,6 +181,10 @@ pub trait PlannerDevice: Send + Sync {
     }
     /// Whether the screen that was read last is a hint in a bubble that covers the page.
     fn shows_tip(&self) -> bool {
+        false
+    }
+    /// Whether it works on a screen of its own, and not on the user's.
+    fn has_own_screen(&self) -> bool {
         false
     }
     /// Whether the model can accept a screenshot this turn.

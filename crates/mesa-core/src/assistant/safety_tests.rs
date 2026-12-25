@@ -294,7 +294,7 @@ fn draw_asking_for_secret_is_hard_denied() {
     let cmd = AssistantCmd::Draw(super::super::draw::DrawCmd {
         id: None,
         kind: super::super::draw::DrawKind::Card,
-        anchor: None,
+        place: super::super::draw::Place::None,
         text: "enter your password below".to_owned(),
         color: "red".to_owned(),
         keep: false,

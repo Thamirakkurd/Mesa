@@ -8,11 +8,13 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 import zlib
 
 HOME = "/root"
+MESA = "/usr/local/share/mesa"
 RELEASES = "https://github.com/godotengine/godot-builds/releases/download"
 TEMPLATE = "android_release.apk"
 KEY = f"{HOME}/.android/debug.keystore"
@@ -175,6 +177,29 @@ def preset(folder, own, shown, ending):
     return app
 
 
+def has_ranges(folder):
+    """Whether a script has a number for a slider."""
+    for home, _, names in os.walk(folder):
+        for name in names:
+            if name.endswith(".gd"):
+                with open(f"{home}/{name}", encoding="utf-8", errors="replace") as file:
+                    if "@export_range" in file.read():
+                        return True
+    return False
+
+
+def add_sliders(folder):
+    """Sliders for the numbers that have a range, over the running game. Only for a test app."""
+    if not has_ranges(folder):
+        return
+    with open(f"{MESA}/game_tune.gd", encoding="utf-8") as file:
+        script = file.read().replace("@BUILD@", str(time.time_ns()))
+    with open(f"{folder}/mesa_tune.gd", "w", encoding="utf-8") as file:
+        file.write(script)
+    with open(f"{folder}/project.godot", "a", encoding="utf-8") as file:
+        file.write('\n[autoload]\n\nMesaTune="*res://mesa_tune.gd"\n')
+
+
 def godot(folder, *words):
     env = dict(os.environ, XDG_CONFIG_HOME=f"{TOOLS}/config")
     run = subprocess.run(["godot", "--headless", "--path", folder, *words], env=env, text=True,
@@ -238,6 +263,8 @@ def main():
         print("@@ step App", flush=True)
     copy(project, f"{work}/copy")
     app = preset(f"{work}/copy", own, sys.argv[2] if for_mesa else name, ".mesatest" if for_mesa else "")
+    if for_mesa:
+        add_sliders(f"{work}/copy")
     raw = f"{work}/raw.apk"
     if os.path.exists(raw):
         os.remove(raw)

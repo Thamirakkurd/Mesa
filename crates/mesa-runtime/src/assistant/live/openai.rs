@@ -84,7 +84,7 @@ impl OpenAi {
                         "voice": "marin",
                     },
                 },
-                "tools": tools::definitions(),
+                "tools": self.brief.tools,
                 "tool_choice": "auto",
             },
         })

@@ -84,6 +84,7 @@ class MesaService : Service() {
         running = true
         MesaAccessibilityService.reportState()
         AssistantRole.report(this)
+        PhoneApps.follow(this)
         val spoken = resources.configuration.locales
         val tags = List(spoken.size()) { spoken[it].toLanguageTag() }
         MesaNative.nativePilotAction("lens\tphone\t${tags.joinToString(",")}")
@@ -197,6 +198,7 @@ class MesaService : Service() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        PhoneApps.leave(this)
         AssistantAudioShim.stopAll()
         AssistantTtsShim.shutdown()
         ScreenCaptureShim.stop(this)
@@ -266,6 +268,7 @@ class MesaService : Service() {
                 val packageName = HostStatusProbe.resolveLauncherPackage(this, label)
                 MesaNative.nativePilotAction("resolve_app_reply\t$key\t$packageName")
             }
+            "locked_apps" -> PhoneApps.locked = payload
             // One command for the accessibility service, which stands in for Shizuku.
             "a11y" -> MesaAccessibilityService.submit(payload)
             "open_a11y_settings" -> run {
@@ -319,6 +322,8 @@ class MesaService : Service() {
             "assistant_say" -> AssistantDockOverlay.get(this).say(payload)
             "assistant_chips" -> AssistantDockOverlay.get(this).choice(payload)
             "assistant_app" -> AssistantDockOverlay.get(this).openApp(payload)
+            "second_screen" -> AssistantDockOverlay.get(this).secondScreen(payload)
+            "assistant_touch" -> AssistantDockOverlay.get(this).touching(payload)
             "assistant_game" -> AssistantDockOverlay.get(this).playing(payload)
             // It could not start, and says why.
             "assistant_page" -> AssistantStart.page(this, payload)

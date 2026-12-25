@@ -169,7 +169,7 @@ fn doors_come_and_go_with_the_programs() {
     for command in ["mesa-3d", "mesa-game", "mesa-chip"] {
         assert!(debian.join("usr/local/bin").join(command).is_file());
     }
-    for file in ["game.md", "game_app.py", "godot.sh", "start/project.godot"] {
+    for file in ["game.md", "game_app.py", "game_tune.gd", "godot.sh", "start/project.godot"] {
         assert!(debian.join("usr/local/share/mesa").join(file).is_file());
     }
 }

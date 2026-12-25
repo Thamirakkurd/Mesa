@@ -13,5 +13,6 @@ done
 [ -n "$ok" ] || exit 1
 timeout 20 adb root; sleep 4; adb connect localhost:5555; sleep 2
 adb shell 'getprop ro.build.version.release; getprop ro.product.cpu.abilist; uname -a; getenforce; pm list packages | grep -i webview; dumpsys webviewupdate | head -12; ping -c1 -W3 8.8.8.8 | tail -2; getprop | grep dns'
-G=$PWD/data/ubuntu/root/.cache/mesa-game/shop/app.apk; ls -la $G && timeout 600 python3 -u lab/play.py $G "$(cat out/app_id)"
+for i in $(seq 1 60); do gh run download "$(cat lab/run_id)" -R "$GITHUB_REPOSITORY" -n mesa-arm64 -D mesaapk && break; sleep 10; done; ls -la mesaapk
+G=$PWD/data/ubuntu/root/.cache/mesa-game/shop/app.apk; ls -la $G && timeout 600 python3 -u lab/tune.py $G "$(cat out/app_id)"
 true

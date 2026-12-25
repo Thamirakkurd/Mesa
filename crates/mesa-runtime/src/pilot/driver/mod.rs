@@ -60,6 +60,8 @@ pub struct DriverClient {
     /// An app is on its screen, which would go with it.
     is_live: Arc<AtomicBool>,
     failed_at: Mutex<Option<Instant>>,
+    /// Packages in which the driver refuses to look or touch, with commas between them.
+    locked: Mutex<String>,
     changes: Arc<ScreenChanges>,
     /// The way to the app, which keeps its floating button above the keyboard.
     host: Arc<Mutex<Option<HostRequestSink>>>,
@@ -79,6 +81,7 @@ impl DriverClient {
             wanted: AtomicBool::new(false),
             is_live: Arc::default(),
             failed_at: Mutex::new(None),
+            locked: Mutex::default(),
             changes: Arc::default(),
             host: Arc::default(),
         }
@@ -119,7 +122,7 @@ impl DriverClient {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 if let Err(err) = driver.start().await {
-                    log::debug!("the driver did not start: {err}");
+                    log::info!("driver: did not start: {err}");
                 }
             });
         }
@@ -127,11 +130,32 @@ impl DriverClient {
 
     /// Wait until the driver is running. `false` when it cannot be started.
     pub async fn ready(&self) -> bool {
-        self.wanted.store(true, Ordering::Release);
-        if let Err(err) = self.start().await {
-            log::debug!("the driver did not start: {err}");
+        if let Err(err) = self.start_now().await {
+            log::info!("driver: did not start: {err}");
         }
         self.is_connected()
+    }
+
+    /// Start it for somebody who waits for it: a failure a moment ago does not count, and one
+    /// is not the end.
+    async fn start_now(&self) -> Result<(), String> {
+        self.wanted.store(true, Ordering::Release);
+        *lock(&self.failed_at) = None;
+        if self.start().await.is_ok() {
+            return Ok(());
+        }
+        *lock(&self.failed_at) = None;
+        self.start().await
+    }
+
+    /// Is cancelled once the driver that runs now has gone, and everything that it made.
+    pub fn lifetime(&self) -> CancellationToken {
+        let gone = self.link().map(|link| link.gone);
+        gone.unwrap_or_else(|| {
+            let gone = CancellationToken::new();
+            gone.cancel();
+            gone
+        })
     }
 
     /// Start the driver again if it stopped while it was still needed.
@@ -152,6 +176,18 @@ impl DriverClient {
                 let _ = timeout(Duration::from_millis(250), channel.ask("QUIT")).await;
             }
             link.gone.cancel();
+        }
+    }
+
+    /// Keep out of these apps from now on, also after the next start.
+    pub(super) async fn lock_apps(&self, packages: String) {
+        // A start that is under way may have told the old ones already.
+        let _not_while_starting = self.starting.lock().await;
+        let command = format!("LOCKED {packages}");
+        *lock(&self.locked) = packages;
+        if self.is_connected() && self.ask(command).await.is_err() {
+            // It must not go on without knowing them.
+            self.stop().await;
         }
     }
 
@@ -181,10 +217,18 @@ impl DriverClient {
         if lock(&self.failed_at).is_some_and(|at| at.elapsed() < START_BACKOFF) {
             return Err("a start failed a moment ago".to_owned());
         }
+        let began = Instant::now();
         let started = self.launch().await;
         *lock(&self.failed_at) = started.is_err().then(Instant::now);
-        let connections = started?;
+        let mut connections = started?;
+        let locked = lock(&self.locked).clone();
+        if !locked.is_empty() {
+            // Before anything else can be asked of it.
+            let told = connections.commands.ask(&format!("LOCKED {locked}")).await;
+            told.map_err(|err| err.to_string())?;
+        }
         if self.wanted.load(Ordering::Acquire) {
+            log::info!("driver: runs after {} ms", began.elapsed().as_millis());
             self.adopt(connections);
         }
         Ok(())
@@ -353,13 +397,7 @@ impl DriverClient {
 
     /// Give Mesa's window a screen for the app in Draft UI. It starts the driver.
     pub async fn open_live(&self) -> Result<(), String> {
-        self.wanted.store(true, Ordering::Release);
-        // The user waits for it, so a failure a moment ago does not count, and one is not the end.
-        *lock(&self.failed_at) = None;
-        if self.start().await.is_err() {
-            *lock(&self.failed_at) = None;
-            self.start().await?;
-        }
+        self.start_now().await?;
         let window = format!("LIVE {}.live", *lock(&self.app_id));
         self.live(window).await?;
         self.is_live.store(true, Ordering::Release);
@@ -412,9 +450,11 @@ async fn follow(
             () = link.gone.cancelled() => return,
             line = timeout(SILENCE_LIMIT, events.line()) => line,
         };
-        let Ok(Ok(Some(line))) = line else {
-            log::debug!("the driver has stopped");
-            return;
+        let line = match line {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => return log::info!("driver: it has ended"),
+            Ok(Err(err)) => return log::info!("driver: lost: {err}"),
+            Err(_) => return log::info!("driver: silent for too long"),
         };
         if let Some(version) = line.strip_prefix("V ").and_then(|v| v.parse().ok()) {
             changes.report(version);
@@ -424,7 +464,7 @@ async fn follow(
             keyboard(edge);
         }
         if lock(&link.last_used).elapsed() > IDLE_LIMIT && !is_used() {
-            log::debug!("the driver is no longer used");
+            log::info!("driver: no longer used");
             return;
         }
     }

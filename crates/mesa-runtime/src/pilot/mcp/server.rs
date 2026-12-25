@@ -209,6 +209,7 @@ impl PilotServer {
                 self.call_vision_tool(name, args, call).await
             }
             "run_actions" => self.run_actions_tool(args, call).await,
+            "measure_smoothness" => self.measure_smoothness_tool(args, call).await,
             "get_current_activity" | "wait_for_ui" | "return_to_mesa" => {
                 self.call_nav_tool(name, args, call).await
             }
@@ -535,6 +536,7 @@ impl PilotServer {
                     // counts as "not yet visible" and polling continues
                     // until the deadline instead of erroring early.
                     let remaining = deadline.saturating_duration_since(Instant::now());
+                    self.service.refuse_locked(call, None).await?;
                     let dump = async {
                         if let Some(screen) = self.service.read_screen().await {
                             return Ok(screen.elements);
@@ -730,6 +732,7 @@ impl PilotServer {
         // exit 124 (or a command-timeout error), which is a non-fatal notice —
         // the cached snapshot is kept and inspection continues via
         // screenshot/capture_burst.
+        self.service.refuse_locked(call, None).await?;
         if let Some(screen) = self.service.read_screen().await {
             let size = Some((screen.width, screen.height));
             return Ok(self.keep_snapshot(screen.elements, size));
@@ -850,6 +853,11 @@ impl PilotServer {
         call: &PilotCall,
     ) -> Result<Vec<String>, String> {
         let display_id = optional_u32(args, "display_id");
+        let leaves = name == "press_key"
+            && optional_str(args, "key").is_some_and(|key| crate::pilot::locks::is_leaving(&key));
+        if !leaves {
+            self.service.refuse_locked(call, display_id).await?;
+        }
         let resolved = self.resolve_text_target(name, args, call).await?;
         let commands = self.input_commands(name, &resolved, display_id)?;
         let mut lines: Vec<String> = Vec::new();
@@ -1003,6 +1011,11 @@ impl PilotServer {
     ) -> Result<ToolOutcome, String> {
         let parsed = actions::parse_actions(args)?;
         let total = parsed.len();
+        let measured = optional_str(args, "smoothness");
+        let counted = match &measured {
+            Some(package) => self.count_pictures(package, call).await?,
+            None => String::new(),
+        };
         let _guard = self.service.begin_capture_for(call).await?;
         let display_id = optional_u32(args, "display_id");
         let before = if optional_str(args, "verify_after").as_deref() == Some("diff") {
@@ -1060,9 +1073,43 @@ impl PilotServer {
                 }
             }
         }
-        let text = format!("ran {total} action(s)\n{}", lines.join("\n"));
+        let mut text = format!("ran {total} action(s)\n{}", lines.join("\n"));
+        if let Some(package) = &measured {
+            let now = self.count_pictures(package, call).await?;
+            let told = smooth::report(&counted, &now, package);
+            text.push('\n');
+            text.push_str(&told.unwrap_or_else(|nothing| nothing));
+        }
         self.finish_after(text, args, call, DEFAULT_SETTLE_MS, before.as_deref())
             .await
+    }
+
+    /// `measure_smoothness`: watch for a while how fast the app draws.
+    async fn measure_smoothness_tool(
+        &self,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        let package = required_str(args, "package")?;
+        let seconds = optional_u32(args, "seconds").unwrap_or(smooth::SECONDS);
+        let seconds = seconds.clamp(2, smooth::MOST_SECONDS);
+        let before = self.count_pictures(&package, call).await?;
+        tokio::select! {
+            biased;
+            () = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+            () = tokio::time::sleep(Duration::from_secs(seconds.into())) => {}
+        }
+        let after = self.count_pictures(&package, call).await?;
+        smooth::report(&before, &after, &package).map(ToolOutcome::text)
+    }
+
+    /// What Android has counted for all apps until now.
+    async fn count_pictures(&self, package: &str, call: &PilotCall) -> Result<String, String> {
+        if !apps::valid_package(package) {
+            return Err(format!("{package} is no package name"));
+        }
+        let output = self.service.run(call, smooth::COMMAND).await?;
+        Ok(output.stdout_text())
     }
 
     /// `wait_for_stable`: poll small screen thumbnails until two in a row

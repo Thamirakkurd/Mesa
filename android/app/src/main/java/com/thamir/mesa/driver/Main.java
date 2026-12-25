@@ -3,6 +3,7 @@ package com.thamir.mesa.driver;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
@@ -17,6 +18,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
@@ -42,8 +44,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -74,7 +78,15 @@ public final class Main {
     /** Least time between two change notices. */
     private static final long NOTICE_GAP_MS = 12;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
-    private static final int VD_FLAGS = 1 | 8 | 64 | 1024; // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | TRUSTED
+    // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL | TRUSTED: what the
+    // user does not take over is closed with it, and does not jump onto the phone's own screen.
+    private static final int VD_FLAGS = 1 | 8 | 64 | 256 | 1024;
+    /**
+     * TOUCH_FEEDBACK_DISABLED | OWN_FOCUS | STEAL_TOP_FOCUS_DISABLED, from Android 14 on: the
+     * assistant writes there while the user writes on the phone's own screen, and neither takes
+     * the keyboard from the other. Without the last one, each touch there closes the user's.
+     */
+    private static final int VD_OWN_FOCUS = 1 << 13 | 1 << 14 | 1 << 16;
 
     private static final class VirtualDisplaySlot {
         final VirtualDisplay display;
@@ -140,10 +152,47 @@ public final class Main {
             }
 
             @Override
+            public Set<String> seen(int displayId) {
+                return appsSeenOn(displayId);
+            }
+
+            @Override
             public Bitmap picture(int displayId) {
                 return Main.this.picture(displayId);
             }
         });
+    }
+
+    /**
+     * The apps that can be seen on a display, also behind a dialog, with the topmost one first,
+     * or null before Android 12, which calls all of this differently.
+     */
+    private static Set<String> appsSeenOn(int displayId) {
+        try {
+            Object tasks = service("activity_task", "android.app.IActivityTaskManager$Stub");
+            List<?> roots = (List<?>) Class.forName("android.app.IActivityTaskManager")
+                    .getMethod("getAllRootTaskInfosOnDisplay", int.class)
+                    .invoke(tasks, displayId);
+            Set<String> names = new LinkedHashSet<>();
+            for (Object root : roots) {
+                Class<?> info = root.getClass();
+                if (!info.getField("visible").getBoolean(root)) {
+                    continue;
+                }
+                for (String field : new String[] {"topActivity", "baseActivity"}) {
+                    ComponentName activity = (ComponentName) info.getField(field).get(root);
+                    if (activity != null) {
+                        names.add(activity.getPackageName());
+                    }
+                }
+                for (String name : (String[]) info.getField("childTaskNames").get(root)) {
+                    names.add(name.split("/", 2)[0]);
+                }
+            }
+            return names;
+        } catch (ReflectiveOperationException | RuntimeException err) {
+            return null;
+        }
     }
 
     /** What a display shows now. Its points can be read, and the caller recycles it. */
@@ -365,9 +414,22 @@ public final class Main {
     }
 
     private void handleCommand(String cmd, String[] parts, DataOutputStream out) throws Exception {
+        String refusal = screen.refusal(parts);
+        if (refusal != null) {
+            writeLine(out, refusal);
+            return;
+        }
         switch (cmd) {
             case "PING":
                 writeLine(out, "PONG");
+                break;
+            case "LOCKED":
+                screen.lockApps(parts.length >= 2 ? parts[1] : "");
+                writeLine(out, "OK");
+                break;
+            case "FRONT":
+                // A locked app was answered above.
+                writeLine(out, screen.isEmpty(Integer.parseInt(parts[1])) ? "OK none" : "OK");
                 break;
             case "TREE": {
                 int displayId = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
@@ -860,7 +922,9 @@ public final class Main {
         ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
         VirtualDisplay vd = null;
         try {
-            vd = createDisplay("mesa-bg", width, height, dpi, reader.getSurface(), VD_FLAGS);
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    ? VD_FLAGS | VD_OWN_FOCUS : VD_FLAGS;
+            vd = createDisplay("mesa-bg", width, height, dpi, reader.getSurface(), flags);
             if (vd == null || vd.getDisplay() == null) {
                 throw new IllegalStateException("virtual display unavailable on this device");
             }
@@ -869,6 +933,7 @@ public final class Main {
                 vd.release();
                 throw new IllegalStateException("invalid virtual display id " + displayId);
             }
+            keyboardOn(displayId, KEYBOARD_HIDDEN);
             synchronized (virtualDisplays) {
                 VirtualDisplaySlot prev = virtualDisplays.put(
                         displayId, new VirtualDisplaySlot(vd, reader, width, height));
@@ -946,6 +1011,26 @@ public final class Main {
             throw new IllegalStateException(String.valueOf(reason.getMessage()), reason);
         }
         return null;
+    }
+
+    /** Where the keyboard goes for a display, as in WindowManager.DISPLAY_IME_POLICY_*. */
+    static final int KEYBOARD_LOCAL = 0;
+    static final int KEYBOARD_HIDDEN = 2;
+
+    /** Without this it comes on the phone's own screen, over the app of the user. */
+    static void keyboardOn(int displayId, int policy) {
+        try {
+            Object windows = service("window", "android.view.IWindowManager$Stub");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                windows.getClass().getMethod("setDisplayImePolicy", int.class, int.class)
+                        .invoke(windows, displayId, policy);
+            } else {
+                windows.getClass().getMethod("setShouldShowIme", int.class, boolean.class)
+                        .invoke(windows, displayId, policy == KEYBOARD_LOCAL);
+            }
+        } catch (Exception err) {
+            Log.w(LiveScreen.TAG, "the keyboard comes on the phone's own screen", err);
+        }
     }
 
     /** The shell's context, or null where this process may not have one. */

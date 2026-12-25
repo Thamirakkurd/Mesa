@@ -35,6 +35,169 @@
   background: var(--p);
 }
 
+/* ---- all pictures, 3D models and sounds of a project ---- */
+.asset-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 22px 6px 12px;
+  font: 650 17px/22px var(--sans);
+}
+
+.asset-title span {
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.asset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.asset-grid.small {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.asset {
+  overflow: hidden;
+  min-width: 0;
+  border-radius: 24px;
+  background: var(--s1);
+}
+
+.asset > b,
+.asset > small {
+  display: block;
+  overflow: hidden;
+  padding: 0 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset > b {
+  padding-top: 9px;
+  font: 600 15px/20px var(--sans);
+}
+
+.asset > small {
+  padding-bottom: 12px;
+  color: var(--soft);
+  font: 400 13.5px/18px var(--sans);
+}
+
+.asset .made {
+  height: 132px;
+  min-height: 0;
+  margin: 0;
+  border-radius: 0;
+  background: none;
+}
+
+/* It stands on the tile itself, and says nothing more. */
+.asset .made[data-kind="model"].there {
+  background: none;
+}
+
+.asset .made[data-kind="model"].there::after {
+  content: none;
+}
+
+.asset .made :is(img, video) {
+  height: 100%;
+  max-height: none;
+}
+
+.asset-grid.small .asset {
+  border-radius: 18px;
+}
+
+.asset-grid.small .made {
+  height: auto;
+  aspect-ratio: 1;
+}
+
+.asset-grid.small .made img {
+  object-fit: cover;
+}
+
+.asset-grid.small .made-name {
+  padding: 10px;
+  font-size: 12px;
+}
+
+/* A sound: a button, its name, its shape and how long it is. */
+.asset-list .asset {
+  border-radius: 6px;
+}
+
+.asset-list .asset + .asset {
+  margin-top: 3px;
+}
+
+.asset-list .asset:first-child {
+  border-top-left-radius: 24px;
+  border-top-right-radius: 24px;
+}
+
+.asset-list .asset:last-child {
+  border-bottom-right-radius: 24px;
+  border-bottom-left-radius: 24px;
+}
+
+.asset .made[data-kind="sound"] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 62px;
+  padding: 0 14px 0 10px;
+}
+
+.asset .made[data-kind="sound"] .made-name {
+  display: block;
+  flex: 1 1 0;
+  padding: 0;
+  color: var(--on);
+  font: 600 15px/20px var(--sans);
+}
+
+.sound-play {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 21px;
+  background: var(--p);
+  color: var(--on-p);
+}
+
+.sound-shape {
+  display: flex;
+  flex: 2 1 0;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+}
+
+.sound-shape i {
+  flex: 1;
+  min-height: 2px;
+  border-radius: 2px;
+  background: var(--p);
+  opacity: 0.45;
+}
+
+.sound-shape i.on {
+  opacity: 1;
+}
+
+.made[data-kind="sound"] small {
+  flex: none;
+  font: var(--t-sub);
+}
+
 .files-scroll > .search-field {
   margin-bottom: 12px;
 }

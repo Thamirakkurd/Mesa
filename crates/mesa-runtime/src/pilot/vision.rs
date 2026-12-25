@@ -188,6 +188,7 @@ pub(crate) async fn capture_png(
     call: &PilotCall,
     display_id: Option<u32>,
 ) -> Result<Vec<u8>, String> {
+    service.refuse_locked(call, display_id).await?;
     let marker = new_marker();
     let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.png");
     let command = screencap_command(display_id, &tmp);

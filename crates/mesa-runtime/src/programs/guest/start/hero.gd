@@ -2,19 +2,21 @@ extends CharacterBody3D
 ## The hero: the joystick moves him, and the button lets him jump. "Look" is only what is seen of
 ## him, so a model from Blender can take its place.
 
-const SPEED := 6.0
-const JUMP := 9.0
-const GRAVITY := 22.0
+## Numbers with a range get sliders in the test app, to try them while the game runs.
+@export_range(1, 15, 0.1) var speed := 6.0
+@export_range(1, 20, 0.1) var jump := 9.0
+@export_range(5, 60, 0.5) var gravity := 22.0
+
 const TURNS := 12.0
 
 func _physics_process(delta: float) -> void:
 	var stick := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
-	velocity.x = stick.x * SPEED
-	velocity.z = stick.y * SPEED
+	velocity.x = stick.x * speed
+	velocity.z = stick.y * speed
 	if not is_on_floor():
-		velocity.y -= GRAVITY * delta
+		velocity.y -= gravity * delta
 	elif Input.is_action_pressed("ui_accept"):
-		velocity.y = JUMP
+		velocity.y = jump
 		$Jump.play()
 	if stick.length() > 0.1:
 		# Forward is -Z.

@@ -6,7 +6,7 @@
 
 use super::assistant_models::PreparedPlanner;
 use crate::assistant::control::{Part, Sentence};
-use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels, REPLACES};
+use crate::assistant::{AssistantWorkerEvent, PlannerSpawnArgs, RunLabels, Second, REPLACES};
 use crate::conv_writer::ConvCmd;
 use crate::session::assistant_ops::{AssistantActor, AssistantLifecycleState, SETTINGS_KEY};
 use mesa_core::assistant::flow;
@@ -21,6 +21,8 @@ use mesa_proto::{
 
 /// Longest a start waits to learn the size of the screen.
 pub(super) const SCREEN_SIZE_WAIT: std::time::Duration = std::time::Duration::from_millis(700);
+/// Longest a picture waits to learn whether a locked app is on it.
+const FRONT_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 /// Taken when the size is not known in time.
 pub(super) const USUAL_SCREEN: (i32, i32) = (1080, 2400);
 
@@ -81,11 +83,15 @@ impl super::Session {
             ClientBody::DeleteAssistantWorkflow { id } => {
                 self.delete_assistant_workflow(id).await;
             }
+            // The phone is not asked again: it tells by itself when an app comes or goes.
+            ClientBody::ListPhoneApps => self.emit_phone_apps().await,
+            ClientBody::LockApp { package, locked } => self.lock_app(package, locked).await,
             ClientBody::TakeOverAssistant => self.take_over_assistant().await,
             ClientBody::AssistantSheetOpen(open) => {
                 let covered = &self.shared.pilot().own_sheet;
                 covered.store(open, std::sync::atomic::Ordering::Relaxed);
                 if open {
+                    self.emit_second().await;
                     self.prepare_phone_control();
                     self.prepare_assistant_model().await;
                     self.prewarm_assistant_speech(false);
@@ -124,6 +130,7 @@ impl super::Session {
         match receiver.await {
             Ok(Ok(value)) => {
                 self.assistant.settings = AssistantActor::settings_from_json(value.as_deref());
+                self.apply_show_touches();
             }
             Ok(Err(err)) => log::error!("assistant settings load failed: {err}"),
             Err(_) => log::error!("assistant settings receiver was dropped"),
@@ -159,10 +166,11 @@ impl super::Session {
         self.emit(self.assistant.controls()).await;
     }
 
-    /// Say `text` with the voice the user has chosen. Mesa does not listen meanwhile.
+    /// Say `text` with the voice the user has chosen, until somebody talks over it.
     pub(super) fn read_aloud(&mut self, run_id: u64, text: String) {
         let spoken_letters = text.chars().count() as u64;
         self.assistant.tts_speaking = true;
+        self.assistant.said.clone_from(&text);
         if self.voice.tts_engine == "neural" && self.voice.tts_neural_available {
             let voice = self.voice.tts_voice.clone();
             self.spawn_neural_tts_speak(voice, text);
@@ -193,6 +201,31 @@ impl super::Session {
                 }
             }
         });
+    }
+
+    /// Say no more.
+    pub(super) fn hush(&mut self) {
+        self.assistant.tts_speaking = false;
+        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+    }
+
+    /// Of what was heard while Mesa was reading aloud, the part that somebody said. Then
+    /// Mesa is silent at once, so that the rest of it is heard better.
+    async fn talked_over(&mut self, text: String) -> String {
+        use crate::assistant::{control, own_voice, voice};
+        let is_order = || voice::is_spoken_stop(&text) || control::parse(&text).is_some();
+        let words = match own_voice::over(&text, &self.assistant.said) {
+            Some(words) => words,
+            None if is_order() && !own_voice::says(&self.assistant.said, &text) => text,
+            None => return String::new(),
+        };
+        if self.assistant.tts_speaking {
+            self.hush();
+            if self.assistant.state == AssistantLifecycleState::Speaking {
+                self.resume_continuous_voice_listening().await;
+            }
+        }
+        words
     }
 
     /// Emit one transcript line and retain it in the bounded Recent replay buffer.
@@ -333,10 +366,16 @@ impl super::Session {
             AssistantWorkerEvent::Lesson { text, sample, .. } => {
                 self.hear_lesson(&text, sample).await;
             }
-            AssistantWorkerEvent::SpeechText { text, done, .. } => {
+            AssistantWorkerEvent::SpeechText {
+                text, done, over, ..
+            } => {
                 if !self.assistant.voice_continuous {
                     return;
                 }
+                let text = match over {
+                    true => self.talked_over(text).await,
+                    false => text,
+                };
                 // A partial can only update the preview and pre-capture the screen.
                 // It can never authorize a tap before endpointing completes.
                 self.tell_dock("user", if done { "" } else { &text }, false);
@@ -347,9 +386,8 @@ impl super::Session {
                 })
                 .await;
                 if !done {
-                    if !text.trim().is_empty()
-                        && !self.assistant.tts_speaking
-                        && self.assistant.pending_confirm.is_none()
+                    // Mesa's own words may still be among the first ones.
+                    if !text.trim().is_empty() && !over && self.assistant.pending_confirm.is_none()
                     {
                         self.precapture_for_partial_speech();
                         if let Some(run) = self.assistant.active_run.as_ref() {
@@ -370,8 +408,8 @@ impl super::Session {
                 }
                 if !crate::assistant::voice::is_filler(&text) {
                     let steering = crate::assistant::control::parse(&text);
-                    if self.assistant.pending_confirm.is_some() || self.assistant.tts_speaking {
-                        // No voice approvals and no commands from our own speaker.
+                    if self.assistant.pending_confirm.is_some() {
+                        // Nobody approves anything with the voice.
                         use crate::assistant::control::Control::{Halt, Stop};
                         if !matches!(steering, Some(Stop | Halt)) {
                             return;
@@ -546,11 +584,10 @@ impl super::Session {
                     }
                 }
             }
-            AssistantWorkerEvent::Preview { display, jpeg, .. } => {
-                let picture = crate::assistant::live::audio::encode(&jpeg);
-                self.assistant.background = Some(display);
-                self.emit(DaemonBody::AssistantPreview(picture)).await;
+            AssistantWorkerEvent::Preview { jpeg, .. } if jpeg.is_empty() => {
+                self.hide_second().await;
             }
+            AssistantWorkerEvent::Preview { jpeg, .. } => self.show_second(&jpeg).await,
             AssistantWorkerEvent::DrawRequested { items, .. } => {
                 self.emit_assistant_draw(items).await;
             }
@@ -632,12 +669,50 @@ impl super::Session {
     /// The overlay takes the flat tab-separated lines it paints; the UI takes
     /// the structured items it renders in the sheet.
     pub(super) async fn emit_assistant_draw(&mut self, items: Vec<AssistantDrawItem>) {
+        self.wipe_when_moved(&items);
         let lines: Vec<String> = items.iter().map(AssistantDrawItem::to_wire_line).collect();
         let _ = self
             .shared
             .transport
             .host_request("assistant_draw", &lines.join("\n"));
         self.emit(DaemonBody::AssistantDraw(items)).await;
+    }
+
+    /// What was drawn belongs to the page as it is now. Once the page moves, it is wrong.
+    fn wipe_when_moved(&mut self, items: &[AssistantDrawItem]) {
+        /// The page may still be coming to rest.
+        const REST: std::time::Duration = std::time::Duration::from_millis(400);
+        // The numbers on the controls are drawn anew with each look.
+        let is_on_page = |item: &AssistantDrawItem| {
+            !matches!(&*item.kind, "clear" | "erase" | "card" | "answer")
+                && !item.id.starts_with("som-")
+        };
+        self.assistant.drawn.cancel();
+        let run = self.assistant.active_run.as_ref();
+        let Some(run) = run.filter(|_| items.iter().any(is_on_page)) else {
+            return;
+        };
+        let drawn = run.cancel.child_token();
+        self.assistant.drawn = drawn.clone();
+        let (pilot, transport) = (self.shared.pilot(), self.shared.transport.clone());
+        tokio::spawn(async move {
+            let moved = async {
+                tokio::time::sleep(REST).await;
+                match pilot.hands().map(|hands| hands.changes().moves()) {
+                    Some(mut moves) => moves.changed().await.is_ok(),
+                    None => false,
+                }
+            };
+            tokio::select! {
+                biased;
+                () = drawn.cancelled() => {}
+                is_wrong = moved => {
+                    if is_wrong {
+                        let _ = transport.host_request("assistant_draw", "\tmoved");
+                    }
+                }
+            }
+        });
     }
 
     /// Publish the confirmation card to the dock.
@@ -752,6 +827,15 @@ impl super::Session {
         }
         let (run_id, cancel) = self.assistant.begin_run(mode, backend);
         self.shared.set_assistant_run_id(run_id);
+        if let Some(ring) = self
+            .assistant
+            .active_ring()
+            .filter(|_| settings.background_display)
+        {
+            let events = self.assistant_worker_tx.clone();
+            let second = Second::new(self.shared.pilot(), run_id, ring, events);
+            self.assistant.second = Some(std::sync::Arc::new(second));
+        }
         self.prepare_phone_control();
         self.emit_assistant_status().await;
         if !prompt.is_empty() {
@@ -830,7 +914,7 @@ impl super::Session {
                     worker_tx: self.assistant_worker_tx.clone(),
                     confirmations: self.assistant.settings.confirmations,
                     show_numbers: self.assistant.settings.show_numbers,
-                    background_display: self.assistant.settings.background_display,
+                    second: self.assistant.second.clone(),
                     action_memory_enabled: self.assistant.settings.action_memory_enabled,
                     memory: Some(std::sync::Arc::new(
                         crate::assistant::ConvActionMemory::new(self.writer_tx.clone()),
@@ -924,19 +1008,54 @@ impl super::Session {
             .await;
     }
 
-    /// Bring the app from the background display to the user, and stop working on it.
-    async fn take_over_assistant(&mut self) {
-        let Some(display) = self.assistant.background else {
+    /// Bring the app from the second screen to the user. From then on both use the same one.
+    pub(super) async fn take_over_assistant(&mut self) {
+        let Some(second) = self.assistant.second.clone() else {
             return;
         };
-        let pilot = self.shared.pilot();
-        match crate::assistant::take_over(&pilot, display).await {
-            Ok(()) => self.stop_assistant().await,
+        match second.hand_over().await {
+            Ok(()) => {
+                self.stop_work().await;
+                self.hide_second().await;
+            }
             Err(err) => {
                 let text = format!("Could not take over: {err}");
                 self.emit_assistant_transcript("system", text, false).await;
             }
         }
+    }
+
+    /// End what the assistant is doing on the phone, and go on listening.
+    pub(super) async fn stop_work(&mut self) {
+        match &self.assistant.live {
+            Some(live) => live.stop_work(),
+            None => self.cancel_assistant_task().await,
+        }
+    }
+
+    /// Show the user what happens on the second screen.
+    async fn show_second(&mut self, jpeg: &[u8]) {
+        let picture = crate::assistant::live::audio::encode(jpeg);
+        let _ = self
+            .shared
+            .transport
+            .host_request("second_screen", &picture);
+        self.assistant.second_picture = picture;
+        let is_open = &self.shared.pilot().own_sheet;
+        if is_open.load(std::sync::atomic::Ordering::Relaxed) {
+            self.emit_second().await;
+        }
+    }
+
+    async fn emit_second(&self) {
+        let picture = self.assistant.second_picture.clone();
+        self.emit(DaemonBody::AssistantPreview(picture)).await;
+    }
+
+    async fn hide_second(&mut self) {
+        let _ = self.shared.transport.host_request("second_screen", "");
+        self.assistant.second_picture.clear();
+        self.emit_second().await;
     }
 
     pub(super) async fn stop_assistant_inner(
@@ -953,7 +1072,7 @@ impl super::Session {
             .shared
             .transport
             .host_request("assistant_audio_flush", "");
-        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.hush();
         let _ = self
             .shared
             .transport
@@ -971,8 +1090,9 @@ impl super::Session {
         let _ = self.shared.transport.host_request("lens_hide", "");
         self.emit_assistant_draw(Vec::new()).await;
         self.emit_assistant_confirm(None).await;
-        if self.assistant.background.take().is_some() {
-            self.emit(DaemonBody::AssistantPreview(String::new())).await;
+        if let Some(second) = self.assistant.second.take() {
+            self.hide_second().await;
+            tokio::spawn(async move { second.close().await });
         }
         if let Some(err) = error {
             self.emit_assistant_transcript("assistant", err, true).await;
@@ -1058,14 +1178,12 @@ impl super::Session {
                     run.ring.set_privacy_hold(None);
                 }
                 run.playback.replace(&run.cancel);
-                self.assistant.tts_speaking = false;
-                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+                self.hush();
                 return false;
             }
             _ => return false,
         };
-        self.assistant.tts_speaking = false;
-        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.hush();
         self.assistant.transition(state, Some(String::new()), None);
         self.emit_assistant_transcript("system", notice.to_owned(), true)
             .await;
@@ -1117,8 +1235,7 @@ impl super::Session {
         }
         run.playback.replace(&run.cancel);
         run.resume_thinking = false;
-        self.assistant.tts_speaking = false;
-        let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+        self.hush();
         self.assistant.transition(
             AssistantLifecycleState::Ready,
             Some(String::new()),
@@ -1136,6 +1253,10 @@ impl super::Session {
         let text = text.trim().to_owned();
         if text.is_empty() {
             return;
+        }
+        if self.assistant.tts_speaking {
+            // Whoever has a new wish has heard enough.
+            self.hush();
         }
         if self.is_about_game(&text).await {
             self.rearm_legacy_voice();
@@ -1218,8 +1339,6 @@ impl super::Session {
         {
             if let Some(run) = self.assistant.active_run.as_mut() {
                 run.playback.replace(&run.cancel);
-                self.assistant.tts_speaking = false;
-                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
                 barge_in = true;
             }
         }
@@ -1372,6 +1491,11 @@ impl super::Session {
         if let Some(ring) = self.assistant.active_ring() {
             if ring.projection_only() && ring.is_held().is_none() {
                 crate::assistant::capture::note_external_frame();
+                let pilot = self.shared.pilot();
+                let seen = tokio::time::timeout(FRONT_WAIT, pilot.may_be_seen()).await;
+                if seen != Ok(true) {
+                    return;
+                }
                 crate::assistant::push_external_frame(&ring, jpeg, width, height, String::new())
                     .await;
             }
@@ -1386,15 +1510,18 @@ impl super::Session {
         // Protect authoritative consent state.
         settings.disclosure_accepted = prev.disclosure_accepted;
         settings.disclosed_providers = prev.disclosed_providers.clone();
+        // These have a message of their own.
+        settings.locked_apps.clone_from(&prev.locked_apps);
+        settings.unlocked_apps.clone_from(&prev.unlocked_apps);
         if was_running {
-            // Only what concerns the voice may change while a run is active.
+            // Only what the user hears and sees may change while a run is active.
             let mut locked = prev.clone();
             locked.spoken_replies = settings.spoken_replies;
             locked.only_my_voice = settings.only_my_voice;
+            locked.show_touches = settings.show_touches;
             self.assistant.settings = locked;
             if !self.assistant.settings.spoken_replies {
-                self.assistant.tts_speaking = false;
-                let _ = self.shared.transport.host_request("assistant_tts_stop", "");
+                self.hush();
                 let _ = self
                     .shared
                     .transport
@@ -1419,7 +1546,14 @@ impl super::Session {
             self.assistant.status.error.clear();
         }
         self.set_ears();
+        self.apply_show_touches();
         self.keep_assistant_settings(prev).await;
+    }
+
+    fn apply_show_touches(&self) {
+        let shows = &self.shared.pilot().show_touches;
+        let wanted = self.assistant.settings.show_touches;
+        shows.store(wanted, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Save the settings as they are now. When that fails, `prev` counts again.

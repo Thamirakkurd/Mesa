@@ -8,17 +8,17 @@ use std::collections::{HashMap, HashSet};
 
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
-    AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
-    DraftCode, DraftLive, FastUbuntu, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo,
-    GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LivePage, LocalLlmStatus,
-    McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage, NoDraft, Notice,
-    OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit,
-    Programs, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus,
-    RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings,
-    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
-    StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart,
-    TableSynthesis, TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary,
-    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
+    Assets, AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody,
+    DevToolInfo, DraftCode, DraftLive, FastUbuntu, FileContent, FilesListing, GitHubDeviceFlow,
+    GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LivePage,
+    LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage,
+    NoDraft, Notice, OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport,
+    PilotStatus, PlanLimit, Programs, ProjectSummary, ProviderInfo, QueuedItemSummary,
+    QuotaSettings, ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary,
+    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport,
+    StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef,
+    TableStart, TableSynthesis, TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -387,6 +387,10 @@ pub struct AppModel {
     pub ready: bool,
     /// Latest Files-tab listing (`None` until the first `ListDir` answers).
     pub files_listing: Option<FilesListing>,
+    /// The pictures, 3D models and sounds of the open project.
+    pub assets: Assets,
+    /// Whether the Files tab shows those, and not the folders.
+    pub assets_open: bool,
     /// Project-relative directory the Files tab is browsing (`""` = root).
     pub files_rel: String,
     /// Whether dotfiles and `.gitignore`d entries are shown.
@@ -530,6 +534,8 @@ impl AppModel {
             // Files/preview state is keyed to the project; never show the
             // previous project's tree or open file after a switch.
             self.files_listing = None;
+            self.assets = Assets::default();
+            self.assets_open = false;
             self.files_rel.clear();
             self.files_picked.clear();
             self.files_going = None;
@@ -726,6 +732,8 @@ impl AppModel {
             // Files/preview state is keyed to the project; never show the
             // previous project's tree or open file after a switch.
             self.files_listing = None;
+            self.assets = Assets::default();
+            self.assets_open = false;
             self.files_rel.clear();
             self.files_picked.clear();
             self.files_going = None;

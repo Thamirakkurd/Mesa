@@ -17,7 +17,7 @@ use mesa_core::assistant::lens::Wish;
 use mesa_core::assistant::safety::is_spoken_stop;
 use serde_json::Value;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
@@ -88,6 +88,7 @@ pub struct LiveSession {
     sound: mpsc::Sender<(Vec<u8>, usize)>,
     typed: mpsc::Sender<String>,
     stop: CancellationToken,
+    work_stop: Arc<Notify>,
 }
 
 impl LiveSession {
@@ -101,7 +102,9 @@ impl LiveSession {
         // Eight seconds of sound: connecting may take a while, and the user already talks.
         let (sound, sound_rx) = mpsc::channel(400);
         let (typed, typed_rx) = mpsc::channel(16);
+        let work_stop = Arc::new(Notify::new());
         let talk = Talk {
+            work_stop: work_stop.clone(),
             protocol,
             typed_waiting: Vec::new(),
             brief,
@@ -120,7 +123,12 @@ impl LiveSession {
             last_error: String::new(),
         };
         tokio::spawn(talk.run());
-        Self { sound, typed, stop }
+        Self {
+            sound,
+            typed,
+            stop,
+            work_stop,
+        }
     }
 
     /// Microphone samples, and how many milliseconds the speaker had played by then.
@@ -131,6 +139,11 @@ impl LiveSession {
 
     pub fn type_text(&self, text: String) -> bool {
         !self.stop.is_cancelled() && self.typed.try_send(text).is_ok()
+    }
+
+    /// End what it is doing on the phone. The conversation goes on.
+    pub fn stop_work(&self) {
+        self.work_stop.notify_one();
     }
 
     pub fn close(&self) {
@@ -155,6 +168,7 @@ enum End {
 }
 
 struct Talk {
+    work_stop: Arc<Notify>,
     protocol: Box<dyn Protocol>,
     brief: Brief,
     host: Arc<dyn LiveHost>,
@@ -246,6 +260,7 @@ impl Talk {
         quiet.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_sound = Instant::now();
         let gap = self.protocol.picture_gap();
+        let work_stop = self.work_stop.clone();
         let mut next_picture = Instant::now();
         loop {
             let frames = self.frames.clone();
@@ -262,6 +277,10 @@ impl Talk {
             tokio::select! {
                 biased;
                 () = self.stop.cancelled() => return End::Stopped,
+                () = work_stop.notified() => {
+                    self.hush();
+                    self.stop_tools();
+                }
                 message = stream.next() => {
                     let text = match message {
                         Some(Ok(Message::Text(text))) => text.to_string(),

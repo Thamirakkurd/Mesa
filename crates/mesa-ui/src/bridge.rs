@@ -61,6 +61,8 @@ extern "C" {
     fn js_made_open(path: &str);
     #[wasm_bindgen(js_name = mesaPicture)]
     fn js_picture_view(id: &str);
+    #[wasm_bindgen(js_namespace = mesaMade, js_name = turn)]
+    fn js_model_view(id: &str, path: &str);
     #[wasm_bindgen(js_namespace = mesaBridge)]
     fn send(bytes: &[u8]);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = onControl)]
@@ -331,6 +333,11 @@ pub fn open_made(path: &str) {
 /// Let two fingers zoom the picture in the element `id`, and a pull down close it.
 pub fn picture_view(id: &str) {
     js_picture_view(id);
+}
+
+/// Put the 3D model at `path` into the element `id`, where fingers turn it.
+pub fn model_view(id: &str, path: &str) {
+    js_model_view(id, path);
 }
 
 /// Pin a chat scroller and glide to the newest message.

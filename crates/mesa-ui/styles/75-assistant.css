@@ -334,3 +334,10 @@
 .assistant-page > .btn {
   width: 100%;
 }
+
+/* The icon of an app in a row, in the shape that the phone gives it. */
+.app-icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+}

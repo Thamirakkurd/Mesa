@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mesa_proto::{ClientBody, DaemonBody, FileContent, FileWork, GitOp, Notice, SameName};
+use mesa_proto::{
+    ClientBody, DaemonBody, FileContent, FileWork, FilesListing, GitOp, Notice, SameName,
+};
 
 use super::made_ops::gone;
 use super::{AuxEvent, Session};
@@ -170,28 +172,52 @@ impl Session {
         }
     }
 
-    /// List one project directory (host walk; badges from the guest runner).
+    /// Show a folder at once, with the marks that git gave last. It can take its time to say what
+    /// has changed since, so new marks follow.
     async fn list_project_dir(&mut self, project_id: String, rel: String, show_hidden: bool) {
         let Some((pid, root_path, root)) = self.project_root(&project_id).await else {
             self.emit_notice("files", false, "Select a project first")
                 .await;
             return;
         };
-        let badges = self.badge_reader(&root_path);
+        let known = match &self.git_marks {
+            (project, marks) if *project == pid => marks.clone(),
+            _ => HashMap::new(),
+        };
+        let look = move |marks: &HashMap<String, String>| {
+            tree::list_dir(&pid, &root, &rel, show_hidden, marks)
+        };
         let result = tokio::task::spawn_blocking(move || {
-            tree::list_dir(&pid, &root, &rel, show_hidden, &badges())
+            let listing = look(&known);
+            (listing, look, known)
         })
         .await;
         match result {
-            Ok(Ok(listing)) => {
+            Ok((Ok(listing), look, known)) => {
                 self.emit(DaemonBody::FilesListing(listing)).await;
+                let (read, tx) = (self.badge_reader(&root_path), self.aux_tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let marks = read();
+                    if let Some(listing) = look(&marks).ok().filter(|_| marks != known) {
+                        let _ = tx.send(AuxEvent::GitMarks(marks, Box::new(listing)));
+                    }
+                });
             }
-            Ok(Err(err)) => self.emit_notice("files", false, err).await,
+            Ok((Err(err), ..)) => self.emit_notice("files", false, err).await,
             Err(err) => {
                 self.emit_notice("files", false, format!("Listing failed: {err}"))
                     .await;
             }
         }
+    }
+
+    pub(super) async fn on_git_marks(
+        &mut self,
+        marks: HashMap<String, String>,
+        folder: FilesListing,
+    ) {
+        self.git_marks = (folder.project_id.clone(), marks);
+        self.emit(DaemonBody::MarkedFolder(folder)).await;
     }
 
     /// Copy, move, rename or delete files for the user. A large folder takes its time, so it

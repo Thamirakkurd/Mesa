@@ -157,7 +157,7 @@ fn frame_queue_drops_oldest_before_ready_and_reports_full_after_ready() {
     for i in 0..(QUEUE_CAPACITY + 5) {
         let outcome = queue.push(Frame {
             pcm: vec![i as u8; 2],
-            protected: false,
+            guard: Guard::None,
         });
         assert_eq!(outcome, FeedOutcome::Sent);
     }
@@ -165,7 +165,7 @@ fn frame_queue_drops_oldest_before_ready_and_reports_full_after_ready() {
     assert_eq!(
         queue.push(Frame {
             pcm: vec![0, 0],
-            protected: false,
+            guard: Guard::None,
         }),
         FeedOutcome::Full
     );
@@ -173,7 +173,7 @@ fn frame_queue_drops_oldest_before_ready_and_reports_full_after_ready() {
     assert_eq!(
         queue.push(Frame {
             pcm: vec![0, 0],
-            protected: false,
+            guard: Guard::None,
         }),
         FeedOutcome::Closed
     );
@@ -197,7 +197,7 @@ async fn endpoint_captures_quiet_speech_and_endpoints_cleanly() {
                 &mut sink,
                 Frame {
                     pcm: silence.clone(),
-                    protected: false,
+                    guard: Guard::None,
                 },
                 "",
             )
@@ -212,7 +212,7 @@ async fn endpoint_captures_quiet_speech_and_endpoints_cleanly() {
             &mut sink,
             Frame {
                 pcm: quiet_speech,
-                protected: false,
+                guard: Guard::None,
             },
             "",
         )
@@ -228,7 +228,7 @@ async fn endpoint_captures_quiet_speech_and_endpoints_cleanly() {
                 &mut sink,
                 Frame {
                     pcm: silence.clone(),
-                    protected: false,
+                    guard: Guard::None,
                 },
                 "",
             )
@@ -243,7 +243,7 @@ fn loud() -> Frame {
     let sample = |i: usize| (((i as f32) * 0.4).sin() * 3000.0) as i16;
     Frame {
         pcm: (0..320).flat_map(|i| sample(i).to_le_bytes()).collect(),
-        protected: false,
+        guard: Guard::None,
     }
 }
 
@@ -314,7 +314,7 @@ async fn only_a_voice_becomes_text() {
     };
     let silent = || Frame {
         pcm: vec![0; 640],
-        protected: false,
+        guard: Guard::None,
     };
     let queue = Arc::clone(&frames);
     let server = tokio::spawn(async move {
@@ -430,7 +430,7 @@ async fn a_stranger_is_not_heard() {
     };
     let silent = || Frame {
         pcm: vec![0; 640],
-        protected: false,
+        guard: Guard::None,
     };
     let queue = Arc::clone(&frames);
     let server = tokio::spawn(async move {

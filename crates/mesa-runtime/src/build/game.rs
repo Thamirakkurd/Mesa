@@ -17,7 +17,7 @@ const GODOT_MB: u32 = 884;
 const TEMPLATE_MB: u32 = 103;
 
 /// The folder of the game: the project itself, or one in it.
-fn find(root: &Path) -> Option<PathBuf> {
+pub(super) fn find(root: &Path) -> Option<PathBuf> {
     if root.join(PROJECT).is_file() {
         return Some(root.to_owned());
     }

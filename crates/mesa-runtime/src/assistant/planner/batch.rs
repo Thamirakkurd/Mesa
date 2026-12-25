@@ -11,7 +11,7 @@ use mesa_core::assistant::commands::{
     is_device_key, key_name, parse_command_line, AssistantCmd, CoordSpace,
 };
 use mesa_core::assistant::compact::SwitchCheck;
-use mesa_core::assistant::draw::{asks_for_secret, DrawAnchor, DrawCmd};
+use mesa_core::assistant::draw::{asks_for_secret, DrawCmd, Place};
 use mesa_core::assistant::intents::settings_page;
 use mesa_core::assistant::safety::{assess_command, SafetyAction};
 use mesa_core::assistant::scroll::{self, Far, Scroll, Way};
@@ -19,7 +19,7 @@ use mesa_core::assistant::{aim, compact, game, memory, som, ActionEdge, ElementN
 use mesa_proto::AssistantMode;
 use tokio::sync::mpsc;
 
-use super::annotate::draw_cmd_to_item;
+use super::annotate::draw_item;
 use super::{
     ExecOutcome, PlannerContext, PlannerEvent, PlannerState, GUIDE_MODE_REFUSAL, OPEN_TIMEOUT,
     OWN_SHEET, STREAK_WARN,
@@ -327,7 +327,9 @@ impl Batch {
                 None
             }
             AssistantCmd::Draw(draw) => {
-                annotate(state, &draw, on_event);
+                if let Err(problem) = annotate(state, &draw, on_event) {
+                    self.note.push_str(&format!("{problem}\n"));
+                }
                 None
             }
             AssistantCmd::Search { text } => self.search(ctx, state, text, on_event).await,
@@ -1595,30 +1597,65 @@ fn describe(cmd: &AssistantCmd, target: Option<&ElementNode>) -> String {
     }
 }
 
-fn annotate(state: &mut PlannerState, draw: &DrawCmd, on_event: Sink<'_>) {
+/// Draw over the screen what a live model describes, one shape for each line. It sees the
+/// screen in a picture, so its numbers are shares of the screen, from 0 to 1000.
+pub async fn draw_shapes(
+    ctx: &PlannerContext<'_>,
+    state: &mut PlannerState,
+    shapes: &str,
+    on_event: Sink<'_>,
+) -> String {
+    let (activity, elements) = ctx.device.read_activity_and_elements().await;
+    state.see(&activity, elements);
+    state.budget.new_turn();
+    let (width, height) = ctx.size();
+    let mut problems = Vec::new();
+    for shape in shapes
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let line = format!("draw {}", shape.trim_start_matches("draw "));
+        let drawn = match parse_command_line(&line, width, height, CoordSpace::Norm1000) {
+            Ok(Some(AssistantCmd::Draw(draw))) => annotate(state, &draw, on_event),
+            Ok(_) => Err("no shape".to_owned()),
+            Err(err) => Err(err),
+        };
+        if let Err(problem) = drawn {
+            problems.push(format!("{shape}: {problem}"));
+        }
+    }
+    match problems.is_empty() {
+        true => "Drawn. The user sees it now, until the page moves.".to_owned(),
+        false => format!("Not drawn: {}", problems.join("; ")),
+    }
+}
+
+/// Paint one shape for the user, or say why not.
+fn annotate(state: &mut PlannerState, draw: &DrawCmd, on_event: Sink<'_>) -> Result<(), String> {
     if draw.has_user_text() && asks_for_secret(&draw.text) {
         on_event(PlannerEvent::Notice(
             "I won't show that: it looks like a credential".to_owned(),
         ));
-        return;
+        return Err("nobody may ask the user for a password or a code".to_owned());
     }
-    if let Err(err) = state.budget.check(draw, mesa_core::now_ms()) {
-        on_event(PlannerEvent::Notice(err));
-        return;
-    }
-    let anchor = match draw.anchor {
-        Some(DrawAnchor::Element { index }) => match state.grounder.by_index(index) {
-            Some(el) => (el.cx, el.cy),
-            None => {
-                on_event(PlannerEvent::Notice(format!(
-                    "draw skipped: element #{index} is not on screen"
-                )));
-                return;
-            }
-        },
-        _ => (0, 0),
+    state.budget.check(draw, mesa_core::now_ms())?;
+    let (control, wanted) = match &draw.place {
+        Place::Element(index) => {
+            let control = state.grounder.by_index(*index).cloned();
+            (control, format!("#{index}"))
+        }
+        Place::Named(name) => {
+            let control = match_confident(name, state.grounder.elements());
+            (control, format!("{name:?}"))
+        }
+        Place::None | Place::Points(_) => (None, String::new()),
     };
-    on_event(PlannerEvent::Draw(vec![draw_cmd_to_item(draw, anchor)]));
+    if control.is_none() && !wanted.is_empty() {
+        return Err(format!("{wanted} is not on the screen"));
+    }
+    on_event(PlannerEvent::Draw(vec![draw_item(draw, control.as_ref())]));
+    Ok(())
 }
 
 /// Note a step that changed the screen. It is only stored once the whole task

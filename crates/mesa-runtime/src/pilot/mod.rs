@@ -18,12 +18,14 @@ pub mod driver;
 pub mod framing;
 pub mod hands;
 pub mod input;
+pub mod locks;
 pub mod mcp;
 pub mod paths;
 pub mod persistent;
 pub mod rish;
 mod rows;
 pub mod selftest;
+mod smooth;
 pub mod stage_server;
 pub mod status;
 pub mod stop;
@@ -104,6 +106,8 @@ fn return_budgets(timeout: Duration) -> ReturnBudgets {
 pub struct PilotService {
     /// Whether the assistant's own sheet covers Mesa.
     pub(crate) own_sheet: AtomicBool,
+    /// The user wants to see where Mesa taps.
+    pub(crate) show_touches: AtomicBool,
     /// Where Mesa's floating button takes touches: left, top, right and bottom.
     dock: Mutex<Option<[i32; 4]>>,
     /// When the user last touched the floating panel. Nothing: it is not open.
@@ -201,6 +205,7 @@ pub struct PilotService {
     /// Persistent `app_process` helper (`com.thamir.mesa.driver.Main`) for
     /// ~13 ms `UiAutomation` tree reads, <5 ms taps, Unicode text and frames.
     driver: Arc<driver::DriverClient>,
+    locks: locks::Locks,
 }
 
 /// [`PilotService::capture_guard`] handle: dropping it shows the
@@ -285,6 +290,7 @@ impl PilotService {
         let driver = Arc::new(driver::DriverClient::new(Arc::clone(&runner), app_id));
         Self {
             own_sheet: AtomicBool::new(false),
+            show_touches: AtomicBool::new(false),
             dock: Mutex::new(None),
             dock_used: Mutex::new(None),
             data_dir: data_dir.to_path_buf(),
@@ -317,6 +323,7 @@ impl PilotService {
             guest_launcher: Mutex::new(None),
             bridge_token: Mutex::new(String::new()),
             driver,
+            locks: locks::Locks::default(),
         }
     }
 
@@ -734,6 +741,21 @@ impl PilotService {
             tokio::time::sleep(PAUSE).await;
         }
         tokio::time::sleep(SETTLE).await;
+    }
+
+    /// Mark the place where Mesa is about to touch, if the user wants to see it.
+    pub(crate) fn show_touch(
+        &self,
+        display: Option<u32>,
+        (x, y): (i32, i32),
+        size: Option<(i32, i32)>,
+    ) {
+        if !self.show_touches.load(Ordering::Relaxed) {
+            return;
+        }
+        let (width, height) = size.unwrap_or_default();
+        let place = format!("{}\t{x}\t{y}\t{width}\t{height}", display.unwrap_or(0));
+        self.emit_host_request("assistant_touch", &place);
     }
 
     /// Forward one host request (`kind`, `payload`) to the installed sink

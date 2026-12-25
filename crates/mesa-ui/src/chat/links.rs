@@ -1,9 +1,10 @@
 //! What an answer names: addresses, files of the phone, and the pictures and videos among them.
 
-use mesa_proto::{local_file, made_kind, MadeKind};
+use mesa_proto::{local_file, made_kind, Asset, MadeKind};
 use pulldown_cmark::{Event, Tag, TagEnd};
 
 use super::blocks::escape_html;
+use crate::format::format_size;
 
 /// Turns the links and pictures of one part of an answer into what Mesa shows there.
 #[derive(Default)]
@@ -35,7 +36,7 @@ impl Links {
         match event {
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let path = local_file(&dest_url);
-                match path.and_then(|path| made_kind(&path).map(|(_, kind)| (path, kind))) {
+                match path.and_then(|path| shown_kind(&path).map(|kind| (path, kind))) {
                     Some((path, kind)) => self.picture = Some((path, kind, String::new())),
                     // The page loads nothing from the network, so this one is a link.
                     None => self.start(&dest_url, out),
@@ -110,7 +111,7 @@ impl Links {
         let Some(path) = local_file(link) else {
             return;
         };
-        if let Some((_, kind)) = made_kind(&path) {
+        if let Some(kind) = shown_kind(&path) {
             if !self.shown.contains(&path) {
                 self.shown.push(path.clone());
                 self.waiting.push((path, kind));
@@ -119,7 +120,30 @@ impl Links {
     }
 }
 
-/// `mesa-made.js` puts the picture or the video there. `sure`: the answer shows it, and does not
+/// What an answer shows by itself. A sound is only a link in it.
+fn shown_kind(path: &str) -> Option<MadeKind> {
+    let (_, kind) = made_kind(path)?;
+    (kind != MadeKind::Sound).then_some(kind)
+}
+
+/// One picture, model or sound among all of a project, with its name and what is known of it.
+pub fn asset_html(asset: &Asset) -> String {
+    let file = asset.path.rsplit('/').next().unwrap_or(&asset.path);
+    let name = file.rsplit_once('.').map_or(file, |(name, _)| name);
+    let Some((_, kind)) = made_kind(&asset.path) else {
+        return String::new();
+    };
+    let shown = made_html(&asset.path, name, kind, true);
+    if kind != MadeKind::Model {
+        return shown;
+    }
+    // `mesa-made.js` writes there how many triangles it has.
+    let size = format_size(asset.size_bytes);
+    let name = escape_html(name);
+    format!("{shown}<b>{name}</b><small class=\"asset-facts\">{size}</small>")
+}
+
+/// `mesa-made.js` puts the picture, the video or the model there. `sure`: the answer shows it, and does not
 /// only name it. So its words stay when the file is gone.
 fn made_html(path: &str, words: &str, kind: MadeKind, sure: bool) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
@@ -127,6 +151,8 @@ fn made_html(path: &str, words: &str, kind: MadeKind, sure: bool) -> String {
     let kind = match kind {
         MadeKind::Picture => "picture",
         MadeKind::Video => "video",
+        MadeKind::Model => "model",
+        MadeKind::Sound => "sound",
     };
     format!(
         "<span class=\"made\" role=\"button\" aria-label=\"{words}\" data-kind=\"{kind}\" \

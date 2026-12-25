@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::pilot::bridge::mint_bridge_token;
+use crate::pilot::hands::HandsError;
 use crate::pilot::PilotService;
 
 use super::frame_ring::FrameRing;
@@ -188,6 +189,7 @@ async fn capture_frame_with_thumb(
     hide_pilot_overlay: bool,
 ) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
     let call = pilot.begin_call();
+    pilot.refuse_locked(&call, None).await?;
     let _guard = if hide_pilot_overlay {
         Some(pilot.begin_capture_for(&call).await?)
     } else {
@@ -290,9 +292,9 @@ pub fn spawn_shizuku_capture_loop(
                 }
                 continue;
             }
-            let external_recent = external_frame_age()
-                .map(|age| age < EXTERNAL_FRESH)
-                .unwrap_or(false);
+            let display = ring.display();
+            let external_recent =
+                display.is_none() && external_frame_age().is_some_and(|age| age < EXTERNAL_FRESH);
             if external_recent {
                 if !sleep_unless_cancelled(IDLE_POLL, &cancel).await {
                     break;
@@ -301,8 +303,9 @@ pub fn spawn_shizuku_capture_loop(
             }
             // A direct screenshot, and only when something moved. Videos and games change
             // without telling anyone, so there is also one every now and then.
-            let mut handled = false;
-            if let Some(hands) = pilot.hands() {
+            // The shell only knows the phone's own screen.
+            let mut handled = display.is_some();
+            if let Some(hands) = pilot.hands_on(display) {
                 let mark = hands.changes().mark();
                 if last_mark == Some(mark) && last_look.elapsed() < UNREPORTED_CHANGE_LOOK {
                     handled = true;
@@ -310,9 +313,11 @@ pub fn spawn_shizuku_capture_loop(
                     let taken = tokio::select! {
                         biased;
                         () = cancel.cancelled() => return,
-                        taken = hands.frame(MAX_EDGE, JPEG_QUALITY, None) => taken,
+                        taken = hands.frame(MAX_EDGE, JPEG_QUALITY, display) => taken,
                     };
                     match taken {
+                        // The assistant has gone to another screen meanwhile.
+                        Ok(_) if ring.display() != display => handled = true,
                         Ok(frame) => {
                             handled = true;
                             last_mark = Some(mark);
@@ -330,6 +335,8 @@ pub fn spawn_shizuku_capture_loop(
                             )
                             .await;
                         }
+                        // The shell must not take one instead.
+                        Err(HandsError::Locked(_)) => handled = true,
                         Err(err) => log::debug!("assistant: no direct screenshot: {err}"),
                     }
                 }

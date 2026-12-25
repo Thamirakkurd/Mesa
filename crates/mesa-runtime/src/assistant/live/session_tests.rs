@@ -217,6 +217,26 @@ async fn the_phone_works_while_the_conversation_goes_on() {
     assert!(!session.stop.is_cancelled());
 }
 
+/// The button beside the second screen. The conversation goes on.
+#[tokio::test]
+async fn work_can_be_ended_without_a_word() {
+    let (listener, host, session) = start(None).await;
+    let mut server = accept(&listener).await;
+    next(&mut server).await;
+    for message in [
+        json!({"event_type": "interaction.created", "interaction_id": "i"}),
+        json!({"event_type": "function_call", "call_id": "slow", "name": "phone",
+            "arguments": {"commands": "wait"}}),
+    ] {
+        say(&mut server, message).await;
+    }
+    host.until(|update| *update == LiveUpdate::Working).await;
+    session.stop_work();
+    assert_eq!(next(&mut server).await["event_type"], "function_result");
+    assert_eq!(*host.calls.lock().unwrap(), [("slow".to_owned(), true)]);
+    assert!(!session.stop.is_cancelled());
+}
+
 #[tokio::test]
 async fn a_service_that_is_gone_ends_with_its_reason() {
     let (listener, host, _session) = start(None).await;

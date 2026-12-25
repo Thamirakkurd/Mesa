@@ -139,6 +139,25 @@ pub struct AssistantSettings {
     /// The language of the last translation.
     #[serde(default)]
     pub words_language: String,
+    /// Packages that the user has locked: Mesa neither looks nor touches anything in them.
+    #[serde(default)]
+    pub locked_apps: Vec<String>,
+    /// Packages that Mesa would lock by itself, such as banks, and the user does not want to.
+    #[serde(default)]
+    pub unlocked_apps: Vec<String>,
+    /// Mark each place where Mesa taps.
+    #[serde(default)]
+    pub show_touches: bool,
+}
+
+/// One app on the phone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneApp {
+    pub package: String,
+    pub name: String,
+    /// `Bank`, `Payment` or `Passwords`, or nothing.
+    pub kind: String,
+    pub locked: bool,
 }
 
 fn default_true() -> bool {
@@ -168,6 +187,9 @@ impl Default for AssistantSettings {
             words_provider: String::new(),
             words_model: String::new(),
             words_language: String::new(),
+            locked_apps: Vec::new(),
+            unlocked_apps: Vec::new(),
+            show_touches: false,
         }
     }
 }
@@ -298,18 +320,15 @@ pub struct AssistantWorkflowInfo {
     pub updated_at_ms: i64,
 }
 
-/// One annotation to paint, mirroring the overlay's flat draw line.
+/// One annotation to paint over the screen.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantDrawItem {
     pub id: String,
+    /// `box`, `circle`, `line`, `arrow`, `angle`, `path`, `step`, `label`, `card`, `answer`,
+    /// `erase` or `clear`.
     pub kind: String,
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-    pub x2: i32,
-    pub y2: i32,
-    pub r: i32,
+    /// Where it is, in pixels: two corners, the middle and the edge, or along a line.
+    pub points: Vec<(i32, i32)>,
     pub step: u32,
     pub text: String,
     pub color: String,
@@ -317,28 +336,23 @@ pub struct AssistantDrawItem {
 }
 
 impl AssistantDrawItem {
-    /// The tab-separated line `AssistantDrawOverlay` parses.
+    /// The tab-separated line that `AssistantDrawOverlay` reads.
     ///
     /// Tabs and newlines inside text/id fields are replaced with spaces so
-    /// untrusted labels can never corrupt the flat 13-field wire format.
+    /// untrusted labels can never corrupt it.
     pub fn to_wire_line(&self) -> String {
         let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        let points = self.points.iter().map(|(x, y)| format!("{x},{y}"));
+        [
             clean(&self.id),
             clean(&self.kind),
-            self.x,
-            self.y,
-            self.w,
-            self.h,
-            self.x2,
-            self.y2,
-            self.r,
-            self.step,
+            points.collect::<Vec<_>>().join(" "),
+            self.step.to_string(),
             clean(&self.color),
-            u8::from(self.keep),
+            u8::from(self.keep).to_string(),
             clean(&self.text),
-        )
+        ]
+        .join("\t")
     }
 }
 
@@ -379,20 +393,14 @@ mod tests {
     fn draw_item_wire_line_is_tab_separated() {
         let item = AssistantDrawItem {
             id: "a1".to_owned(),
-            kind: "label".to_owned(),
-            x: 10,
-            y: 20,
+            kind: "line".to_owned(),
+            points: vec![(10, 20), (30, 40)],
             color: "red".to_owned(),
             keep: true,
-            text: "hello".to_owned(),
+            text: "hello\tyou".to_owned(),
             ..AssistantDrawItem::default()
         };
         let line = item.to_wire_line();
-        let fields: Vec<&str> = line.split('\t').collect();
-        assert_eq!(fields.len(), 13);
-        assert_eq!(fields[0], "a1");
-        assert_eq!(fields[1], "label");
-        assert_eq!(fields[11], "1");
-        assert_eq!(fields[12], "hello");
+        assert_eq!(line, "a1\tline\t10,20 30,40\t0\tred\t1\thello you");
     }
 }

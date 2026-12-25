@@ -417,7 +417,9 @@ internal class WordButton(private val ctx: Context, private val strong: Boolean)
 /** A round button with a picture on it. */
 internal class IconButton(ctx: Context, picture: Int, private val part: Float) : View(ctx) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val icon: Drawable = ctx.getDrawable(picture)!!.mutate()
+    private var icon: Drawable = ctx.getDrawable(picture)!!.mutate()
+    private var shown = picture
+    private var front = 0
 
     init {
         isClickable = true
@@ -429,7 +431,17 @@ internal class IconButton(ctx: Context, picture: Int, private val part: Float) :
         }
     }
 
+    /** Another picture on the same button. */
+    fun show(picture: Int) {
+        if (picture == shown) return
+        shown = picture
+        icon = context.getDrawable(picture)!!.mutate()
+        icon.setTint(front)
+        invalidate()
+    }
+
     fun look(back: Int, front: Int) {
+        this.front = front
         fill.color = back
         icon.setTint(front)
         invalidate()

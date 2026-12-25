@@ -37,6 +37,10 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>
@@ -153,5 +157,10 @@
             android:authorities="${applicationId}.live"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <!-- For the test apps of games, which have no permission of their own to ask for. -->
+        <provider
+            android:name=".TuneDoor"
+            android:authorities="${applicationId}.tune"
+            android:exported="true" />
     </application>
 </manifest>

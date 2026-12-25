@@ -50,6 +50,7 @@ const GAME: [(&str, &str); 7] = [
     ("game_check.gd", include_str!("guest/game_check.gd")),
     ("game_play.gd", include_str!("guest/game_play.gd")),
     ("game_sheet.gd", include_str!("guest/game_sheet.gd")),
+    ("game_tune.gd", include_str!("guest/game_tune.gd")),
 ];
 
 /// What the AIs are told about the programs.
