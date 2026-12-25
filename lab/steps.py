@@ -32,4 +32,9 @@ def blender():
 def prepare():
     subprocess.run(["bash", "-c", f"mkdir -p {D}/workspace/shop && cp -R lab/game/. {D}/workspace/shop/ && cp lab/hammer.py lab/smith.py {D}/workspace/shop/"])
     chat("mesa-3d make smith.py models/man; ls -la models", "Install", limit=1500)
-for name, does in [("godot", godot), ("chip", chip), ("gl", gl)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
+def fact(value, note=None):
+    pg.evaluate("""([value, note]) => { const v=[...document.querySelectorAll('.kit-row-label')].filter(e=>e.innerText.trim()==='On the phone' && e.closest('.kit-row').offsetParent).pop().closest('.kit-row');
+        document.querySelectorAll('.lab-new').forEach(e=>e.remove()); const n=v.cloneNode(true); n.classList.add('lab-new'); n.querySelector('.kit-row-label').innerText='Graphics chip'; n.querySelector('.kit-row-value').innerText=value; v.after(n); }""", [value, note])
+def sheet():
+    programs(); row("Godot").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("40_before"); fact("Adreno 830"); shot("41_used"); fact("Not used"); shot("42_not")
+for name, does in [("godot", godot), ("chip", chip), ("sheet", sheet), ("gl", gl)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
