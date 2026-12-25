@@ -14,7 +14,7 @@ R="/usr/bin/env -i HOME=/root DEBIAN_FRONTEND=noninteractive PATH=/root/.local/b
 apt-get update -qq; apt-get install -y -qq --no-install-recommends git ca-certificates curl ripgrep nodejs npm ffmpeg python3
 apt-get install -y -qq --no-install-recommends jq cowsay openjdk-21-jdk-headless
 curl -fsSL https://claude.ai/install.sh | bash; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh
-npm i -g --silent prettier
+npm i -g prettier 2>&1 | tail -5; npm prefix -g
 echo "my notes" > /root/notes.txt; ln /root/notes.txt /root/notes2.txt; mkdir -p /root/.mesa/models /root/.config/x "/root/a folder"; echo weights > /root/.mesa/models/a.gguf; echo "Kurdî ێ" > "/root/a folder/ئەمە.txt"
 git config --global user.name Lab; echo "alias k=ls" >> /root/.bashrc
 claude --version; codex --version; prettier --version; ls -la /root/.local/bin' > used.log 2>&1
