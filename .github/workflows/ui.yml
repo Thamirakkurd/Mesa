@@ -1,0 +1,39 @@
+name: UI lab
+on: { push: { branches: ["lab/ui"] } }
+permissions: { contents: write }
+concurrency: { group: ui-lab, cancel-in-progress: true }
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.91.0", targets: wasm32-unknown-unknown }
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: ui-lab-web }
+      - uses: cargo-bins/cargo-binstall@main
+      - run: cargo binstall --no-confirm dioxus-cli@^0.7
+      - name: Pages
+        working-directory: crates/mesa-ui
+        run: MESA_GIT_SHA=lab dx bundle --platform web --release 2>&1 | tail -60
+      - run: bash scripts/stage-web-assets.sh
+      - name: Hand over
+        run: |
+          mkdir out && cp -R android/app/src/main/assets/. out/ && rm -rf out/rootfs* && du -sh out
+          cd out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Pages of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/ui-web
+  engine:
+    runs-on: ubuntu-24.04
+    if: ${{ contains(github.event.head_commit.message, '[engine]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.91.0" }
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: ui-lab-engine }
+      - run: CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_STRIP=true cargo build --release -p mesa-runtime --example lab_server 2>&1 | tail -40
+      - name: Hand over
+        run: |
+          mkdir out && cp target/release/examples/lab_server out/ && ls -la out
+          cd out && git init -q && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm "Engine of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:refs/heads/lab/ui-engine
