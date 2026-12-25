@@ -60,6 +60,38 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeBundledRootfsNeeded
     }
 }
 
+/// Write the numbers that the user has found in the test app of a game into its project.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeKeepNumbers(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    files_dir: JString<'_>,
+    app: JString<'_>,
+    numbers: JString<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut read = |value: &JString<'_>| {
+            text(&mut env, value).map_err(|err| {
+                clear_exc(&mut env);
+                err.to_string()
+            })
+        };
+        let (files_dir, app, numbers) = (read(&files_dir)?, read(&app)?, read(&numbers)?);
+        crate::build::keep_numbers(Path::new(&files_dir), &app, &numbers)
+    }));
+    match result {
+        Ok(Ok(())) => JNI_TRUE,
+        Ok(Err(err)) => {
+            log::warn!("the numbers of a game were not kept: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeKeepNumbers panicked");
+            JNI_FALSE
+        }
+    }
+}
+
 /// Run the Rust bootstrap and install the resulting launcher into the daemon.
 fn bootstrap_shell(dirs: &HostDirs) -> String {
     let mut report = |msg: &str| {

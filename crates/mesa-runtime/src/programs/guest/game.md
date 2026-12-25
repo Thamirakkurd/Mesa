@@ -73,6 +73,17 @@ action_right, action_up and action_down (such as &"ui_left"), and read it in _ph
 KURDISH AND ARABIC. The letters join and go from right to left by themselves. The font has to know
 them: `font.tres` of the new game does, and gui/theme/custom_font makes it the font of everything.
 
+SLIDERS. In the test app each number with a range gets a slider over the running game, behind the
+small button at the top right. The user moves it, sees at once how it plays, and "Keep" writes the
+number into your script, or into the scene when that sets it. So give a range to every number that
+decides how the game feels, and give it a clear name:
+
+@export_range(1, 15, 0.1) var speed := 6.0
+
+That is the least, the most, and one step. It works for float and int, in scripts of nodes. Read the
+number again each time that you use it, and do not copy it in _ready. After the user has kept some,
+the files have changed: read them before you write them.
+
 THE APP. The user plays the game on this phone with Draft UI: it builds a test app and installs it.
 Say so when the game runs without mistakes. `mesa-game app` makes the .apk itself. Its icon is
 config/icon="res://icon.png" below [application], a square picture of 512 or more. A project may have
