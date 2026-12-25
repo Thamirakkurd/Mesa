@@ -24,6 +24,18 @@ fn every_command_leads_to_one_program() {
 }
 
 #[test]
+fn the_graphics_chip_as_people_know_it() {
+    assert_eq!(
+        chip::read("1 2\nready Turnip Adreno (TM) 830\n"),
+        "Adreno 830"
+    );
+    assert_eq!(chip::read("1 2\nno the driver crashed\n"), "Not used");
+    assert_eq!(chip::read(""), "");
+    let dir = tempfile::tempdir().expect("a folder");
+    assert_eq!(chip_of(dir.path(), "gimp"), "");
+}
+
+#[test]
 fn versions_as_people_say_them() {
     for (full, said) in [
         ("5.3.1+dfsg-1", "5.3.1"),

@@ -19,7 +19,7 @@ const GUEST_PATH: &str = concat!(
 /// File name of the faster layer, beside `libproot.so`.
 pub const VROOT: &str = "libvroot.so";
 /// Where Snapdragon phones have their graphics chip.
-const CHIP: &str = "/dev/kgsl-3d0";
+pub const CHIP: &str = "/dev/kgsl-3d0";
 /// Mesa's own files in the guest.
 pub const SHARE: &str = "usr/local/share/mesa";
 

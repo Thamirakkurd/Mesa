@@ -1732,6 +1732,7 @@ fn programs_keep_their_shape() {
         newest: "5.3.1".to_owned(),
         download_mb: 275,
         size_mb: 1074,
+        chip: "Adreno 830".to_owned(),
     };
     assert!(program.has_update());
     roundtrip_daemon(DaemonBody::Programs(Programs {
