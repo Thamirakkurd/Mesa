@@ -1,0 +1,118 @@
+
+$ mesa-3d make hammer.py
+/usr/local/share/mesa/mesa3d.py:39: DeprecationWarning: 'Material.use_nodes' is expected to be removed in Blender 6.0
+  made.use_nodes = True
+INFO Draco is available, use library at /usr/lib/aarch64-linux-gnu/blender/scripts/addons_core/io_scene_gltf2/libbf_intern_draco_bridge.so
+ERROR MeshOptimizer is not available because library could not be found at /usr/lib/aarch64-linux-gnu/blender/scripts/addons_core/io_scene_gltf2/libbf_intern_meshopt_bridge.so
+/usr/local/share/mesa/mesa3d.py:385: DeprecationWarning: 'World.use_nodes' is expected to be removed in Blender 6.0
+  scene.world.use_nodes = True
+00:01.936  render           | Saved: '/tmp/mesa-3d-8713.png'
+00:02.220  render           | Saved: '/tmp/mesa-3d-8713.png'
+00:02.502  render           | Saved: '/tmp/mesa-3d-8713.png'
+00:02.820  render           | Saved: '/tmp/mesa-3d-8713.png'
+triangles: 88
+largest parts: hammer 88
+surfaces: 2
+pictures: 0
+bones: 0
+movements: 
+metres (wide, deep, high): 0.3, 0.14, 0.85
+file: 0.0 MB
+/root/hammer.glb - the model
+/root/hammer.png - above: front and back, below: right side and from above. Look at it.
+2 seconds
+[exit 0, 4 s]
+
+$ mesa-3d make smith.py out/smith
+Getting the free bodies and movements (13 MB)
+BONES ['root', 'pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head', 'clavicle_l', 'upperarm_l', 'lowerarm_l', 'hand_l', 'index_01_l', 'index_02_l', 'index_03_l', 'index_04_leaf_l', 'middle_01_l', 'middle_02_l', 'middle_03_l', 'middle_04_leaf_l', 'pinky_01_l', 'pinky_02_l', 'pinky_03_l', 'pinky_04_leaf_l', 'ring_01_l', 'ring_02_l', 'ring_03_l', 'ring_04_leaf_l', 'thumb_01_l', 'thumb_02_l', 'thumb_03_l', 'thumb_04_leaf_l', 'clavicle_r', 'upperarm_r', 'lowerarm_r', 'hand_r', 'index_01_r', 'index_02_r', 'index_03_r', 'index_04_leaf_r', 'middle_01_r', 'middle_02_r', 'middle_03_r', 'middle_04_leaf_r', 'pinky_01_r', 'pinky_02_r', 'pinky_03_r', 'pinky_04_leaf_r', 'ring_01_r', 'ring_02_r', 'ring_03_r', 'ring_04_leaf_r', 'thumb_01_r', 'thumb_02_r', 'thumb_03_r', 'thumb_04_leaf_r', 'thigh_l', 'calf_l', 'foot_l', 'ball_l', 'ball_leaf_l', 'thigh_r', 'calf_r', 'foot_r', 'ball_r', 'ball_leaf_r']
+/usr/local/share/mesa/mesa3d.py:39: DeprecationWarning: 'Material.use_nodes' is expected to be removed in Blender 6.0
+  made.use_nodes = True
+INFO Draco is available, use library at /usr/lib/aarch64-linux-gnu/blender/scripts/addons_core/io_scene_gltf2/libbf_intern_draco_bridge.so
+ERROR MeshOptimizer is not available because library could not be found at /usr/lib/aarch64-linux-gnu/blender/scripts/addons_core/io_scene_gltf2/libbf_intern_meshopt_bridge.so
+/usr/local/share/mesa/mesa3d.py:385: DeprecationWarning: 'World.use_nodes' is expected to be removed in Blender 6.0
+  scene.world.use_nodes = True
+00:32.552  render           | Saved: '/tmp/mesa-3d-8749.png'
+00:32.902  render           | Saved: '/tmp/mesa-3d-8749.png'
+00:33.324  render           | Saved: '/tmp/mesa-3d-8749.png'
+00:33.780  render           | Saved: '/tmp/mesa-3d-8749.png'
+triangles: 17224
+largest parts: SuperHero_Male 7750, shirt 2566, trousers 2250, vest 1320, beard 1034, Eyebrows 984
+surfaces: 11
+pictures: 9
+bones: 65
+movements: Idle_Loop, Jump_Land, Jump_Loop, Jump_Start, Slide_Loop, Sprint_Loop
+metres (wide, deep, high): 1.32, 1.65, 0.85
+file: 5.5 MB
+/root/out/smith.glb - the model
+/root/out/smith.png - above: front and back, below: right side and from above. Look at it.
+4 seconds
+[exit 0, 36 s]
+
+$ mesa-3d look out/smith.glb look
+/usr/local/share/mesa/mesa3d.py:385: DeprecationWarning: 'World.use_nodes' is expected to be removed in Blender 6.0
+  scene.world.use_nodes = True
+00:01.516  render           | Saved: '/tmp/mesa-3d-8783.png'
+00:02.008  render           | Saved: '/tmp/mesa-3d-8783.png'
+00:02.509  render           | Saved: '/tmp/mesa-3d-8783.png'
+00:03.006  render           | Saved: '/tmp/mesa-3d-8783.png'
+triangles: 17224
+largest parts: SuperHero_Male 7750, shirt 2566, trousers 2250, vest 1320, beard 1034, Eyebrows 984
+surfaces: 11
+pictures: 7
+bones: 65
+movements: Idle_Loop, Jump_Land, Jump_Loop, Jump_Start, Slide_Loop, Sprint_Loop
+metres (wide, deep, high): 0.89, 0.81, 1.81
+file: 5.5 MB
+/root/look.png - above: front and back, below: right side and from above. Look at it.
+3 seconds
+[exit 0, 4 s]
+
+$ mesa-3d make ball.py
+/usr/local/share/mesa/mesa3d.py:39: DeprecationWarning: 'Material.use_nodes' is expected to be removed in Blender 6.0
+  made.use_nodes = True
+lighter: 800
+INFO Draco is available, use library at /usr/lib/aarch64-linux-gnu/blender/scripts/addons_core/io_scene_gltf2/libbf_intern_draco_bridge.so
+ERROR MeshOptimizer is not available because library could not be found at /usr/lib/aarch64-linux-gnu/blender/scripts/addons_core/io_scene_gltf2/libbf_intern_meshopt_bridge.so
+/usr/local/share/mesa/mesa3d.py:385: DeprecationWarning: 'World.use_nodes' is expected to be removed in Blender 6.0
+  scene.world.use_nodes = True
+00:01.441  render           | Saved: '/tmp/mesa-3d-8812.png'
+00:01.882  render           | Saved: '/tmp/mesa-3d-8812.png'
+00:02.369  render           | Saved: '/tmp/mesa-3d-8812.png'
+00:02.896  render           | Saved: '/tmp/mesa-3d-8812.png'
+triangles: 800
+largest parts: Sphere 800
+surfaces: 1
+pictures: 0
+bones: 0
+movements: 
+metres (wide, deep, high): 1.0, 1.0, 1.0
+file: 0.0 MB
+/root/ball.glb - the model
+/root/ball.png - above: front and back, below: right side and from above. Look at it.
+2 seconds
+[exit 0, 4 s]
+
+$ mesa-3d make wrong.py
+Traceback (most recent call last):
+  File "/usr/local/share/mesa/mesa3d.py", line 486, in <module>
+    main()
+    ~~~~^^
+  File "/usr/local/share/mesa/mesa3d.py", line 477, in main
+    exec(code, {**globals(), "__name__": "__main__", "__file__": file})
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/wrong.py", line 1, in <module>
+    paint(nothing)
+          ^^^^^^^
+NameError: name 'nothing' is not defined
+Error: script failed, file: '/usr/local/share/mesa/mesa3d.py', exiting.
+[exit 1, 1 s]
+
+$ mesa-3d make wrong2.py
+There is no movement Fly. See: mesa-3d moves
+[exit 1, 7 s]
+Zombie_Idle_Loop
+Zombie_Scratch
+Zombie_Walk_Fwd_Loop
+[exit 0, 0 s]
+1152	r
