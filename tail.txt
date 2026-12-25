@@ -1,0 +1,31 @@
++ I libreoffice-calc libreoffice-writer
++ apt-get install -y --no-install-recommends libreoffice-calc libreoffice-writer
++ grep -E 'Need to get|^E:'
+Need to get 134 MB of archives.
++ apt-get clean
++ printf 'a,b\n1,2\n3,4\n'
++ T xlsx soffice --headless --convert-to xlsx a.csv
+++ date +%s.%N
++ local t=1798177210.164038391
++ timeout 300 soffice --headless --convert-to xlsx a.csv
+Warning: failed to launch javaldx - java may not function correctly
+convert /root/a.csv as a Calc document -> /root/a.xlsx using filter : Calc MS Excel 2007 XML
+++ python3 -c 'import time;print(round(time.time()-1798177210.164038391,1))'
++ echo '@@ xlsx exit 0 in 1.1 s'
+@@ xlsx exit 0 in 1.1 s
++ T pdf soffice --headless --convert-to pdf --outdir . a.xlsx
+++ date +%s.%N
++ local t=1798177211.224359083
++ timeout 300 soffice --headless --convert-to pdf --outdir . a.xlsx
+Warning: failed to launch javaldx - java may not function correctly
+convert /root/a.xlsx as a Calc document -> /root/a.pdf using filter : calc_pdf_Export
+++ python3 -c 'import time;print(round(time.time()-1798177211.224359083,1))'
++ echo '@@ pdf exit 0 in 0.9 s'
+@@ pdf exit 0 in 0.9 s
++ mv a.pdf out.pdf
++ echo '@@ pdf made'
+@@ pdf made
+
+real	0m29.613s
+user	0m6.785s
+sys	0m11.717s

@@ -1,0 +1,7 @@
+libreoffice: 313 MB
++ grep -E 'Need to get|^E:'
+Need to get 134 MB of archives.
+@@ xlsx exit 0 in 1.1 s
+@@ pdf exit 0 in 0.9 s
+@@ pdf made
+real	0m29.613s
