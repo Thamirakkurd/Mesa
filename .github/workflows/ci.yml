@@ -8,7 +8,7 @@ name: Mesa CI
 #   ndk-checks      cargo-ndk check + clippy for mesa-runtime
 #   web-bundle      Dioxus WASM bundle -> web assets -> rootfs  (artifact)
 #   native-payload  daemon, PRoot and vroot, arm64-v8a            (artifact)
-#   linux-layer     vroot at work on a real ARM64 Linux
+#   linux-layer     vroot at work on a real ARM64 Linux, and the graphics driver for it
 #   engine-*        speech and AI engines, and a real run of both
 #   package         one signed production ARM64 APK, checks, optional release
 #
@@ -468,6 +468,14 @@ jobs:
           path: .vroot-check
           build: bash scripts/check-vroot.sh .vroot-check
 
+      - name: Graphics driver (Turnip, its check tried without a chip)
+        uses: ./.github/actions/engine
+        with:
+          name: turnip
+          hash: ${{ hashFiles('scripts/build-turnip.sh', 'scripts/turnip-pins.env', 'native/turnip/**') }}
+          path: .turnip-cache
+          build: bash scripts/build-turnip.sh .turnip-cache
+
       - name: Timing summary
         if: always()
         run: bash scripts/ci-timing.sh summary "Linux layer"
@@ -615,10 +623,19 @@ jobs:
           path: .compute-cache
           build: bash scripts/build-compute.sh .compute-cache
 
+      # Only an ARM64 computer can build it: the Linux layer lane has done that.
+      - name: Graphics driver
+        uses: ./.github/actions/engine
+        with:
+          name: turnip
+          hash: ${{ hashFiles('scripts/build-turnip.sh', 'scripts/turnip-pins.env', 'native/turnip/**') }}
+          path: .turnip-cache
+          build: bash scripts/build-turnip.sh .turnip-cache
+
       - name: Place engines
         run: |
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          cp .speech-cache/*.so .compute-cache/*.so \
+          cp .speech-cache/*.so .compute-cache/*.so .turnip-cache/*.so \
             android/app/src/main/jniLibs/arm64-v8a/
 
       - name: Record payload sources

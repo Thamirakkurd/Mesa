@@ -20,6 +20,9 @@ use crate::util::process::start;
 
 /// In front of the name that `mesa-get` wants, in place of a command.
 const GET: &str = "@get";
+/// These draw with the graphics chip. `mesa-game` asks for it itself.
+const DRAW: [&str; 2] = ["blender", "godot"];
+const CHIP: &str = "mesa-chip";
 /// `$1` holds the pipes, `$2` is the folder that the caller is in.
 const SCRIPT: &str = "exec < \"$1/in\" > \"$1/out\" 2> \"$1/err\"
 cd \"${2:-/root}\" 2> /dev/null || cd /root
@@ -92,9 +95,15 @@ async fn run(
         return Err("This call of mesa-run is empty".to_owned());
     }
     let cwd = args.remove(0);
+    // `mesa-chip` is a part of each Linux, and here it stands in front of the program.
+    let wants_chip = args.len() > 1 && args[0] == CHIP;
+    if wants_chip {
+        args.remove(0);
+    }
     let is_package = args.first().is_some_and(|first| first == GET);
     let name = args.get(usize::from(is_package)).cloned();
     let name = name.ok_or("The name of a program is missing")?;
+    let draws = wants_chip || DRAW.contains(&name.as_str());
     if is_package || !is_whole(&data, &name) {
         get(port, name, is_package, answer).await?;
         if is_package {
@@ -107,6 +116,9 @@ async fn run(
     let launcher = other_linux(&launcher, &debian::folder(&data));
     let bind = seen_by(from, &data);
     let mut guest = vec![format!("/tmp/{call}"), cwd];
+    if draws {
+        guest.push(CHIP.to_owned());
+    }
     guest.extend(args);
     let options = LaunchOptions {
         no_seccomp: false,

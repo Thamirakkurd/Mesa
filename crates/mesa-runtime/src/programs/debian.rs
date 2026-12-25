@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::catalog;
 use crate::rootfs::{extract_rootfs_with, ROOTFS_MARKER};
-use crate::ubuntu::{download_with_resume, ensure_guest_network, forget_download};
+use crate::ubuntu::{download_with_resume, ensure_guest_network, forget_download, PAUSES};
 
 /// The files that Docker's official Debian is made of.
 const BASE: &str = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/\
@@ -65,6 +65,40 @@ fn validate(root: &Path) -> io::Result<()> {
 
 /// Get Debian, if it is not there yet. `tell` hears how much of it has come, of 100.
 pub async fn ensure_debian(data: &Path, mut tell: impl FnMut(u8)) -> Result<(), String> {
+    if is_ready(data) {
+        ensure_guest_network(&folder(data));
+        return Ok(());
+    }
+    let mut pauses = PAUSES.into_iter();
+    let archive = loop {
+        match download(data, &mut tell).await {
+            Ok(archive) => break archive,
+            Err(err) => log::warn!("the start of Debian: {err}"),
+        }
+        let pause = pauses.next();
+        let pause = pause.ok_or("Debian could not be downloaded. Is the phone online?")?;
+        tokio::time::sleep(pause).await;
+    };
+    let home = folder(data);
+    let unpacked = tokio::task::spawn_blocking(move || {
+        extract_rootfs_with(&archive, &home, RELEASE, validate)?;
+        fs::create_dir_all(home.join("workspace"))?;
+        // An old list of programs comes with it, but with the date of today. Debian would say
+        // that there is nothing newer.
+        fs::remove_dir_all(home.join("var/lib/apt/lists"))?;
+        ensure_guest_network(&home);
+        forget_download(&archive);
+        Ok(())
+    });
+    let unpacked = unpacked
+        .await
+        .map_err(io::Error::other)
+        .and_then(|done| done);
+    unpacked.map_err(|err| format!("Debian could not be unpacked: {err}"))
+}
+
+/// The small Debian from which all others are made. What came already is not loaded again.
+async fn download(data: &Path, tell: &mut impl FnMut(u8)) -> Result<PathBuf, String> {
     #[derive(Deserialize)]
     struct Layer {
         digest: String,
@@ -72,10 +106,6 @@ pub async fn ensure_debian(data: &Path, mut tell: impl FnMut(u8)) -> Result<(), 
     #[derive(Deserialize)]
     struct Manifest {
         layers: Vec<Layer>,
-    }
-    if is_ready(data) {
-        ensure_guest_network(&folder(data));
-        return Ok(());
     }
     let client = reqwest::Client::builder().timeout(PATIENCE).build();
     let client = client.map_err(|err| err.to_string())?;
@@ -98,22 +128,7 @@ pub async fn ensure_debian(data: &Path, mut tell: impl FnMut(u8)) -> Result<(), 
         }
     })
     .await?;
-    let home = folder(data);
-    let unpacked = tokio::task::spawn_blocking(move || {
-        extract_rootfs_with(&archive, &home, RELEASE, validate)?;
-        fs::create_dir_all(home.join("workspace"))?;
-        // An old list of programs comes with it, but with the date of today. Debian would say
-        // that there is nothing newer.
-        fs::remove_dir_all(home.join("var/lib/apt/lists"))?;
-        ensure_guest_network(&home);
-        forget_download(&archive);
-        Ok(())
-    });
-    let unpacked = unpacked
-        .await
-        .map_err(io::Error::other)
-        .and_then(|done| done);
-    unpacked.map_err(|err| format!("Debian could not be unpacked: {err}"))
+    Ok(archive)
 }
 
 /// Every package that is installed, with its version.

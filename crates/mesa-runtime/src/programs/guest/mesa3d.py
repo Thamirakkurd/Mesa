@@ -399,7 +399,7 @@ def look(file, samples=20):
     for thing in (sun, eye):
         scene.collection.objects.link(thing)
     scene.camera = eye
-    # The other engine needs a graphics card, which Ubuntu on a phone does not have.
+    # The other engine needs the graphics chip. This one draws the same on every phone.
     scene.render.engine = "CYCLES"
     scene.cycles.device, scene.cycles.samples = "CPU", samples
     scene.cycles.use_denoising = False

@@ -230,7 +230,7 @@ fn hand_over(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn furnish(rootfs: &Path) -> io::Result<()> {
-    let share = rootfs.join("usr/local/share/mesa");
+    let share = rootfs.join(crate::shell::SHARE);
     fs::create_dir_all(&share)?;
     fs::create_dir_all(rootfs.join(&NEXT[1..]))?;
     fs::write(share.join("tools.sh"), crate::build::TOOLS_SCRIPT)?;

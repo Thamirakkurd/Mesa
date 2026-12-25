@@ -18,6 +18,10 @@ const GUEST_PATH: &str = concat!(
 
 /// File name of the faster layer, beside `libproot.so`.
 pub const VROOT: &str = "libvroot.so";
+/// Where Snapdragon phones have their graphics chip.
+const CHIP: &str = "/dev/kgsl-3d0";
+/// Mesa's own files in the guest.
+pub const SHARE: &str = "usr/local/share/mesa";
 
 /// Where the shell binary comes from: the bundled guest, or a host shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,10 +252,31 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
                     (args, env)
                 }
             };
-            build_guest_plan(argv, layer_env, rootfs, o)
+            let mut plan = build_guest_plan(argv, layer_env, rootfs, o)?;
+            for bind in chip_binds(proot, rootfs, Path::new(CHIP)) {
+                plan.bind(&bind)?;
+            }
+            Ok(plan)
         }
         ShellLauncher::Direct { program, args } => build_direct_plan(program, args, &o.extra_env),
     }
+}
+
+/// The driver of the graphics chip and the program that tries it, for `mesa-chip` in the guest.
+/// They stay in the app's own folder, so that they always fit to this Mesa.
+fn chip_binds(proot: &Path, rootfs: &Path, chip: &Path) -> Vec<String> {
+    let share = rootfs.join(SHARE);
+    if !chip.exists() || !share.is_dir() {
+        return Vec::new();
+    }
+    let parts = ["libturnip.so", "libturnip_check.so"].map(|name| {
+        let host = proot.with_file_name(name);
+        let place = share.join(name);
+        // The layers need something in its place.
+        let is_there = host.is_file() && (place.exists() || fs::write(&place, "").is_ok());
+        is_there.then(|| format!("{}:/{SHARE}/{name}", host.display()))
+    });
+    parts.into_iter().flatten().collect()
 }
 
 /// PRoot reads and changes every system call from the outside. The guest sees the phone's
@@ -504,8 +529,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        build_exec_plan, prepare_launch, scoped_workspace_bind, GuestExec, LaunchOptions,
-        ShellLauncher,
+        build_exec_plan, chip_binds, prepare_launch, scoped_workspace_bind, GuestExec,
+        LaunchOptions, ShellLauncher, SHARE,
     };
 
     #[test]
@@ -644,6 +669,25 @@ mod tests {
             assert!(text(&plan.envp).contains(&chains));
         }
         assert!(dir.path().join(".l2s").is_dir());
+    }
+
+    #[test]
+    fn the_driver_of_the_chip_is_shown_in_the_guest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lib, ubuntu) = (dir.path().join("lib"), dir.path().join("ubuntu"));
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(ubuntu.join(SHARE)).unwrap();
+        for name in ["libturnip.so", "libturnip_check.so"] {
+            fs::write(lib.join(name), "x").unwrap();
+        }
+        let chip = dir.path().join("kgsl");
+        assert!(chip_binds(&lib.join("libproot.so"), &ubuntu, &chip).is_empty());
+        fs::write(&chip, "").unwrap();
+        let binds = chip_binds(&lib.join("libproot.so"), &ubuntu, &chip);
+        let driver = format!("{}/libturnip.so:/{SHARE}/libturnip.so", lib.display());
+        assert_eq!((binds.len(), &binds[0]), (2, &driver));
+        // Without the place in the guest there is nothing to show it in.
+        assert!(chip_binds(&lib.join("libproot.so"), &lib, &chip).is_empty());
     }
 
     #[test]

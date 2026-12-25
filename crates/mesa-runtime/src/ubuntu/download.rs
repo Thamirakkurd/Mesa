@@ -7,6 +7,7 @@
 use std::fs::{self, File};
 use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use reqwest::header::CONTENT_RANGE;
 use reqwest::{Client, StatusCode};
@@ -15,6 +16,13 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use super::state::{decide_staging, pick_ubuntu_entry, StagingPlan};
+
+/// A server can be busy for a moment. A download begins anew after each of these.
+pub const PAUSES: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(6),
+    Duration::from_secs(12),
+];
 
 /// Small checkpoint written next to the `.part` file after every flush.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +278,28 @@ where
 
 /// Resolve, download and verify the newest Ubuntu Base tarball.
 pub(super) async fn download_ubuntu<F>(
+    client: &Client,
+    base: &str,
+    archive: &Path,
+    version: &str,
+    mut progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u64, u64),
+{
+    let mut pauses = PAUSES.into_iter();
+    loop {
+        match download_once(client, base, archive, version, &mut progress).await {
+            Ok(file) => return Ok(file),
+            Err(err) => log::warn!("Ubuntu's download: {err}"),
+        }
+        let pause = pauses.next();
+        let pause = pause.ok_or("Ubuntu could not be downloaded. Is the phone online?")?;
+        tokio::time::sleep(pause).await;
+    }
+}
+
+async fn download_once<F>(
     client: &Client,
     base: &str,
     archive: &Path,
