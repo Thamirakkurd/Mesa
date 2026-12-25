@@ -12,6 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 
+use super::chip::DRAW;
 use super::{debian, doors};
 use crate::shared::Shared;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions};
@@ -20,8 +21,6 @@ use crate::util::process::start;
 
 /// In front of the name that `mesa-get` wants, in place of a command.
 const GET: &str = "@get";
-/// These draw with the graphics chip. `mesa-game` asks for it itself.
-const DRAW: [&str; 2] = ["blender", "godot"];
 const CHIP: &str = "mesa-chip";
 /// `$1` holds the pipes, `$2` is the folder that the caller is in.
 const SCRIPT: &str = "exec < \"$1/in\" > \"$1/out\" 2> \"$1/err\"

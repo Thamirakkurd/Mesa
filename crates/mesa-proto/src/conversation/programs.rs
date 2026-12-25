@@ -34,6 +34,8 @@ pub struct Program {
     pub download_mb: u32,
     /// Its room on the phone. Before it is installed this is a guess.
     pub size_mb: u32,
+    /// The graphics chip that draws for it, or that none does. Empty when there is nothing to say.
+    pub chip: String,
 }
 
 impl Program {

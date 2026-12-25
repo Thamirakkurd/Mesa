@@ -504,6 +504,9 @@ fn Facts(program: Program) -> Element {
             facts.push(("Newest", newest));
         }
         facts.push(("On the phone", room(program.size_mb)));
+        if !program.chip.is_empty() {
+            facts.push(("Graphics chip", program.chip.clone()));
+        }
     } else {
         if !newest.is_empty() {
             facts.push(("Version", format!("{newest}, the newest")));
