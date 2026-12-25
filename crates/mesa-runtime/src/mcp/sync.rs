@@ -41,6 +41,7 @@ const CLAUDE_PILOT_READONLY_TOOLS: &[&str] = &[
     "wait_for_ui",
     "list_packages",
     "watch_logs",
+    "measure_smoothness",
 ];
 
 /// Those for triggers and tasks. A trigger can run a command, so Claude asks for it as for

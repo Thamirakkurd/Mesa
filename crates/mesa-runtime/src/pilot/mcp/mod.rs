@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::{
     apps, burst, ci_tools, input, paths,
     rish::{self, RishOutput},
-    ui_tree, vision, BridgeLease, CallScope, PilotCall, PilotOwner, PilotService,
+    smooth, ui_tree, vision, BridgeLease, CallScope, PilotCall, PilotOwner, PilotService,
 };
 use crate::provider::tools::ToolWorkspace;
 use crate::util::args::{optional_i32, optional_str, optional_u32, required_str};

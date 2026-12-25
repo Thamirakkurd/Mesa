@@ -7,18 +7,19 @@
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
-    AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
-    AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
-    BackupFile, BuildStep, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftLive, DraftPhone,
-    DraftView, FileContent, FileWork, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult,
-    HarnessId, HarnessLog, HarnessOp, LiveOp, LivePage, LocalLlmStatus, LocalTuning, MadePiece,
-    McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, OwnTasks, OwnTasksOp,
-    PermissionDecision, PermissionPrompt, PhoneApp, Programs, ProgramsOp, ProjectSummary,
-    ProviderInfo, QueuedItemSummary, QuotaSettings, RecentMediaItem, ResourceStatus, RestoreReport,
-    RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SentFiles,
-    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
-    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
-    TestApp, TestAppOp, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
+    AppSnapshot, AppearanceMode, Assets, AssistantBackendKind, AssistantConfirmPrompt,
+    AssistantDrawItem, AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo,
+    AttachmentSummary, BackupFile, BuildStep, ChatMessage, CiStatus, DevToolInfo, DraftCode,
+    DraftLive, DraftPhone, DraftView, FileContent, FileWork, FilesListing, GitHubDeviceFlow,
+    GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LiveOp, LivePage,
+    LocalLlmStatus, LocalTuning, MadePiece, McpServerConfig, McpTestResult, MessagePage,
+    MessageUsage, Notice, OwnTasks, OwnTasksOp, PermissionDecision, PermissionPrompt, PhoneApp,
+    Programs, ProgramsOp, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
+    RecentMediaItem, ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionSummary,
+    SectionedRunSummary, SectionedSettings, SentFiles, SessionSummary, ShizukuStatus, SkillDetail,
+    SkillSummary, StorageReport, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
+    TableSeatDelta, TableStart, TableSynthesis, TestApp, TestAppOp, ThinkingLevel,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -762,6 +763,9 @@ pub enum ClientBody {
         package: String,
         locked: bool,
     },
+    /// Find the pictures, 3D models and sounds of the open project. Answered with
+    /// [`DaemonBody::Assets`].
+    ListAssets,
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -988,6 +992,9 @@ pub enum DaemonBody {
     LivePage(LivePage),
     Programs(Programs),
     PhoneApps(Vec<PhoneApp>),
+    Assets(Assets),
+    /// The same folder once more, now with what git says about its files.
+    MarkedFolder(FilesListing),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

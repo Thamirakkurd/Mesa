@@ -68,6 +68,7 @@ Mesa stands on the work of others. Thank you to:
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | The engine below sherpa-onnx | MIT |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Another way from speech to text, if you install it | MIT |
 | [xterm.js](https://github.com/xtermjs/xterm.js) | The terminal's screen | MIT |
+| [three.js](https://github.com/mrdoob/three.js) | Shows 3D models | MIT |
 | [Dioxus](https://github.com/DioxusLabs/dioxus) | The app's pages | MIT or Apache-2.0 |
 | [Shizuku](https://github.com/RikkaApps/Shizuku) | Lets the assistant work in other apps, and Draft UI show an app live, if you set it up | Apache-2.0 |
 | [Material Icons](https://github.com/google/material-design-icons) | The icons of the apps that Draft UI shows | Apache-2.0 |

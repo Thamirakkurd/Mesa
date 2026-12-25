@@ -5,6 +5,7 @@
 //! git-status badges come from the guest git runner, resolved by the session
 //! actor once per listing.
 
+pub mod assets;
 pub mod ignore;
 pub mod pack;
 pub mod ports;

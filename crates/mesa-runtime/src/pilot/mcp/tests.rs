@@ -10,7 +10,7 @@ use super::{
     PilotServer,
 };
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
-use crate::pilot::PilotService;
+use crate::pilot::{smooth, PilotService};
 
 #[derive(Default)]
 struct MockRunner {
@@ -45,6 +45,15 @@ impl RishRunner for MockRunner {
                 b"topResumedActivity=ActivityRecord{abc u0 \
                   com.example.app/.MainActivity t1}\n"
                     .to_vec()
+            } else if cmd == smooth::COMMAND {
+                let looks = self.calls.lock().expect("calls");
+                let looks = looks.iter().filter(|call| *call == cmd).count();
+                format!(
+                    "displayRefreshRate = 120 fps\nlayerName = com.example.app/.Main#7\n\
+                     present2present histogram is as below:\n16ms={} \n",
+                    looks * 300
+                )
+                .into_bytes()
             } else if cmd == "id" {
                 b"uid=2000(shell)".to_vec()
             } else {
@@ -119,8 +128,8 @@ async fn initialize_and_tools_list_expose_every_builtin_tool() {
 
     let listed = response(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await;
     let tools = listed["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 23);
-    assert_eq!(builtin_tool_specs().len(), 23);
+    assert_eq!(tools.len(), 24);
+    assert_eq!(builtin_tool_specs().len(), 24);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -947,6 +956,24 @@ async fn uninstall_app_refuses_protected_and_runs_pm_uninstall() {
     let uninstall_command =
         crate::pilot::apps::uninstall_command("com.bim.kmlgenerator").expect("command");
     assert!(runner.calls().iter().any(|call| call == &uninstall_command));
+}
+
+#[tokio::test]
+async fn it_tells_how_smoothly_an_app_moves_while_it_is_played() {
+    let (_dir, _service, server, _runner) = server();
+    let play = json!({"actions": [{"wait": 1}], "smoothness": "com.example.app"});
+    let played = call_tool(&server, "run_actions", play).await;
+    let text = played["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.starts_with("ran 1 action(s)"), "{text}");
+    assert!(
+        text.contains("(300 pictures;") && text.ends_with("SMOOTH."),
+        "{text}"
+    );
+    let bad = json!({"package": "x; reboot"});
+    let refused = call_tool(&server, "measure_smoothness", bad).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
 }
 
 #[tokio::test]
