@@ -588,6 +588,7 @@ impl Session {
         if let Some(mine) = mine {
             program.version = version(installed);
             program.size_mb = mine.size_mb;
+            program.chip = programs::chip_of(self.shared.data_dir(), id);
         }
         program.newest = version(&self.programs.newest);
         program

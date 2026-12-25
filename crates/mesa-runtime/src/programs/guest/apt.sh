@@ -37,6 +37,8 @@ install)
     insist install "${parts[@]}"
     rm -f /var/cache/mesa-godot*
     [ -z "$(missing "$@")" ] || fail "Debian could not install $(missing "$@" | tr '\n' ' ')"
+    # Tried now, the first picture does not have to wait for it.
+    case "$1" in blender | mesa-godot) mesa-chip > /dev/null ;; esac
     ;;
 remove)
     insist purge "$@" || fail "It could not be removed"

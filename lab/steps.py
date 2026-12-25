@@ -20,4 +20,9 @@ def button():
     say("built in", int(time.time() - t0)); pg.wait_for_timeout(1500); shot("42_ready")
     say(linux("tail -9 /root/.cache/mesa-game/shop/copy/project.godot; grep BUILD /root/.cache/mesa-game/shop/copy/mesa_tune.gd; find /opt/mesa-android/work/shop -maxdepth 1 | head -20; grep unique_name /root/.cache/mesa-game/shop/copy/export_presets.cfg")); open("out/app_id", "w").write(re.search(r'unique_name="([^"]+)"', linux("cat /root/.cache/mesa-game/shop/copy/export_presets.cfg")).group(1))
 def phone(): subprocess.run(["bash", "lab/phone.sh"])
-for name, does in [("godot", godot), ("start", start), ("button", button), ("phone", phone)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
+def chip():
+    for n, said in (("works", None), ("not", "1 1\nno the driver crashed\n"), ("adreno", "1 1\nready Turnip Adreno (TM) 830\n")):
+        f = glob.glob(D + "/programs/usr/local/share/mesa/chip"); say("file", f, open(f[0]).read() if f else "-")
+        if said: open(D + "/programs/usr/local/share/mesa/chip", "w").write(said)
+        pg.evaluate("mesaBack()"); pg.wait_for_timeout(600); programs(); pg.evaluate("mesaBack()"); pg.wait_for_timeout(600); programs(); row("Godot").click(); pg.wait_for_timeout(1500); say("SHEET", pg.locator(".sheet").last.inner_text().replace("\n", " | ")); shot("35_" + n); pg.evaluate("mesaBack()"); pg.wait_for_timeout(600)
+for name, does in [("godot", godot), ("chip", chip)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
