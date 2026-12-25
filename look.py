@@ -15,4 +15,4 @@ sh(f"am start -W -n {A}"); time.sleep(30); keep("01_first"); print(sh("uiautomat
 for i in range(60):
     if "26.04" in sh(f"cat {F}/ubuntu/.mesa-rootfs"): break
     time.sleep(5)
-say("Ubuntu there:", sh(f"cat {F}/ubuntu/.mesa-rootfs; head -3 {F}/ubuntu/etc/os-release")); exec(open("more.py").read())
+say("Ubuntu there:", sh(f"cat {F}/ubuntu/.mesa-rootfs; head -3 {F}/ubuntu/etc/os-release")); exec(open(os.environ.get("MORE", "more.py")).read())
