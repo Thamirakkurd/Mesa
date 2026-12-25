@@ -10,8 +10,12 @@ on one phone.
   and goes on. Other apps can share pictures, files, links and text into a new chat.
 - **Assistant** that listens, talks, sees the screen and can work in other apps, when you
   allow it. As your phone's digital assistant, it opens with the power button and can
-  translate, mark, summarise and explain what is on the screen. In a game it plays by itself
-  until you stop it.
+  translate, mark, summarise and explain what is on the screen, and draw on it to show you
+  something. In a game it plays by itself until you stop it.
+  - *Second screen*: it works on a screen of its own while you go on using the phone. A small
+    window shows what it does, and you can take over.
+  - *Locked apps*: it never looks, taps or types in banks, payment and password apps, or in
+    any other app that you lock.
 - **Draft UI** shows the app or website of a project while you change it. Ask for a change in
   the text box below, and the code and what you see change together.
   - *Real app*: Mesa builds an Android project on the phone itself and runs it live inside of

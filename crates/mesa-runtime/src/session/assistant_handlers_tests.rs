@@ -1554,3 +1554,45 @@ async fn the_user_may_talk_over_an_answer() {
     session.send_assistant_text("Open Maps".to_owned()).await;
     assert!(!session.assistant.tts_speaking);
 }
+
+/// Banks are locked until the user says otherwise, and any other app only if they say so.
+#[tokio::test]
+async fn banks_are_locked_and_the_user_decides_about_all_apps() {
+    use mesa_proto::{ClientBody, DaemonBody};
+
+    let mut rig = AssistantRig::new();
+    let apps = "apps\tcom.example.fib\tFIB\ncom.example.maps\tMaps";
+    rig.session.on_pilot_action(apps.to_owned()).await;
+    let locked = |rig: &mut AssistantRig| -> Vec<(String, bool)> {
+        let frames = rig.frames().into_iter().rev();
+        let mut told = frames.filter_map(|frame| match frame.body {
+            DaemonBody::PhoneApps(apps) => Some(apps),
+            _ => None,
+        });
+        let apps = told.next().expect("the page learns about it").into_iter();
+        apps.map(|app| (app.name, app.locked)).collect()
+    };
+    let is = |fib, maps| vec![("FIB".to_owned(), fib), ("Maps".to_owned(), maps)];
+    assert_eq!(locked(&mut rig), is(true, false));
+
+    for (package, is_locked) in [("com.example.fib", false), ("com.example.maps", true)] {
+        rig.send(ClientBody::LockApp {
+            package: package.to_owned(),
+            locked: is_locked,
+        })
+        .await;
+    }
+    assert_eq!(locked(&mut rig), is(false, true));
+
+    // What is as usual need not be remembered.
+    for (package, is_locked) in [("com.example.fib", true), ("com.example.maps", false)] {
+        rig.send(ClientBody::LockApp {
+            package: package.to_owned(),
+            locked: is_locked,
+        })
+        .await;
+    }
+    assert_eq!(locked(&mut rig), is(true, false));
+    let settings = &rig.session.assistant.settings;
+    assert!(settings.locked_apps.is_empty() && settings.unlocked_apps.is_empty());
+}
