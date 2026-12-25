@@ -1,0 +1,69 @@
+#!/bin/bash
+# Installs programs in Mesa's Ubuntu, so that it also works inside of an Android app and goes on
+# where it was stopped. The AIs in the chats call it, and it can be used in the terminal.
+HERE=/usr/local/share/mesa
+case "$1" in "" | help | -h | --help) exec cat "$HERE/programs.md" ;; esac
+. "$HERE/tools.sh"
+HOME_OF_TOOLS=/var/lib/mesa-programs
+mkdir -p "$HOME_OF_TOOLS"
+LOG=$HOME_OF_TOOLS/log
+
+stop() { echo "$*" >&2; exit 1; }
+
+godot() {
+    [ -x /usr/local/bin/godot ] && return
+    local work version
+    version=$(curl -fsSL --retry 3 https://api.github.com/repos/godotengine/godot/releases/latest |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])') ||
+        stop "GitHub does not say what the newest Godot is"
+    echo "Godot $version"
+    work=$(mktemp -d)
+    fetch "https://github.com/godotengine/godot/releases/download/$version/Godot_v${version}_linux.arm64.zip" \
+        "$work/godot.zip" && unzip -q "$work/godot.zip" -d "$work" &&
+        install_file "$work"/Godot_v*.arm64 /usr/local/bin/godot || stop "Godot could not be downloaded"
+    rm -rf "$work"
+}
+install_file() { chmod 755 "$1" && mv "$1" "$2"; }
+
+# The names in programs.md stand for more than one package.
+wanted=() with_godot=
+for name in "$@"; do
+    case "$name" in
+    3d | blender) wanted+=(blender python3-numpy) ;;
+    photos | gimp) wanted+=(gimp imagemagick librsvg2-common) ;;
+    drawings) wanted+=(inkscape) ;;
+    sound | music) wanted+=(fluidsynth fluid-soundfont-gm sox libsox-fmt-mp3 ffmpeg python3-midiutil) ;;
+    video) wanted+=(ffmpeg) ;;
+    office | libreoffice) wanted+=(libreoffice-calc libreoffice-writer libreoffice-impress fonts-noto-core) ;;
+    read | ocr) wanted+=(tesseract-ocr tesseract-ocr-eng tesseract-ocr-ara tesseract-ocr-kmr ghostscript imagemagick) ;;
+    maps) wanted+=(qgis qgis-providers python3-qgis gdal-bin) ;;
+    circuits) wanted+=(kicad) ;;
+    parts) wanted+=(openscad) ;;
+    godot) wanted+=(curl ca-certificates unzip python3 libfontconfig1) with_godot=1 ;;
+    -*) stop "mesa-get takes only names of programs" ;;
+    *) wanted+=("$name") ;;
+    esac
+done
+
+list=($(missing "${wanted[@]}"))
+if [ ${#list[@]} -gt 0 ]; then
+    dpkg --configure -a > "$LOG" 2>&1
+    apt update -qq >> "$LOG" 2>&1 || stop "Ubuntu's list of programs could not be downloaded. Is the phone online?"
+    # What apt would do, without doing it.
+    plan=$(LC_ALL=C apt-get install -y --no-install-recommends --print-uris "${list[@]}" 2>&1) ||
+        stop "Ubuntu cannot install this: $(grep -a '^E:' <<< "$plan" | head -n 3)"
+    grep -aE '^(Need to get|After this)' <<< "$plan"
+    room=$(df -Pm / | awk 'NR == 2 {print $4}')
+    needs=$(LC_ALL=C awk '/^After this operation/ {gsub(",", "", $4); n = $4; if ($5 == "GB") n *= 1000; if ($5 == "kB") n /= 1000; print int(n)}' <<< "$plan")
+    [ "${room:-99999}" -gt $((${needs:-0} * 3 / 2 + 300)) ] ||
+        stop "The phone has only $room MB left, and this needs about $((needs * 3 / 2 + 300)) MB"
+    echo "Installing: ${list[*]}"
+    if ! (packages "${list[*]}") >> "$LOG" 2>&1; then
+        grep -a '^@@ fail' "$LOG" | tail -n 1 | cut -c 9- >&2
+        grep -aE '^(E|ERROR): ' "$LOG" | tail -n 5 >&2
+        exit 1
+    fi
+    apt-get clean
+fi
+[ -z "$with_godot" ] || godot
+echo "Ready: $*"
