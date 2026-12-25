@@ -37,4 +37,9 @@ UI []
 KEPT 41_viewer
 UI: Mesa | My game Game | Draft UI | New chat | Chat actions | Make a smith for my game | Copy message | Select text | The smith is done. He has six movements, and the hammer is i | smith | smith.glb | Turn him to look at his back. | Copy message | Select text | Fork from here | Export .md | Scroll to latest | Ask Mesa | Add attachment | fake-1 | Voice input | Chat | Files | Terminal | Menu
 KEPT 42_turned
-[229 s] 
+[229 s] !! no button Jump ['Mesa', 'My game Game', 'Draft UI', 'New chat', 'Chat actions', 'Make a smith for my game', 'Copy message', 'Select text', 'The smith is done. He has six ', 'smith', 'smith.glb', 'Turn him to look at his back.', 'Copy message', 'Select text', 'Fork from here', 'Export .md', 'Scroll to latest', 'Ask Mesa', 'Add attachment', 'fake-1', 'Voice input', 'Chat', 'Files', 'Terminal', 'Menu', 'smith.glb', 'smith.glb', '1.78 m tall · 17,224 triangles', 'Close', 'Open in another app']
+KEPT 43_jump
+KEPT 44_back
+[250 s] BUTTON Files [401, 2152, 614, 2291]
+KEPT 45_files
+[256 s] BUTTON Assets [252, 330, 454, 451]
