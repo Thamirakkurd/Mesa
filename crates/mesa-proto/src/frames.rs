@@ -10,7 +10,7 @@ use crate::conversation::{
     AppSnapshot, AppearanceMode, AssistantBackendKind, AssistantConfirmPrompt, AssistantDrawItem,
     AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo, AttachmentSummary,
     BackupFile, BuildStep, ChatMessage, CiStatus, DevToolInfo, DraftCode, DraftLive, DraftPhone,
-    DraftView, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult,
+    DraftView, FileContent, FileWork, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult,
     HarnessId, HarnessLog, HarnessOp, LiveOp, LivePage, LocalLlmStatus, LocalTuning, MadePiece,
     McpServerConfig, McpTestResult, MessagePage, MessageUsage, Notice, OwnTasks, OwnTasksOp,
     PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo, QueuedItemSummary,
@@ -466,6 +466,15 @@ pub enum ClientBody {
         #[serde(default)]
         expected_size_bytes: u64,
     },
+    /// Copy, move, rename or delete the files `names` in the folder `rel`, or make a folder
+    /// there. Answered with a notice and the new [`DaemonBody::FilesListing`].
+    WorkOnFiles {
+        project_id: String,
+        rel: String,
+        names: Vec<String>,
+        show_hidden: bool,
+        work: FileWork,
+    },
     /// Start voice-to-prompt listening; `lang` is a BCP-47 tag or `None`
     /// for the device default. Answered by streamed
     /// [`DaemonBody::VoiceTranscript`] frames.
@@ -850,6 +859,8 @@ pub enum DaemonBody {
     FilesListing(FilesListing),
     /// One project file's viewer content (empty when binary/too large).
     FileContent(FileContent),
+    /// Files of these names are already where others were to go. Nothing was done yet.
+    SameNames(Vec<String>),
     /// Voice-to-prompt relay: interim (`partial`) or final transcript text,
     /// or a non-empty `error` while listening stopped. The UI appends a
     /// final `text` to the composer draft without clearing existing text.

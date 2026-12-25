@@ -61,6 +61,38 @@ pub struct FileContent {
     pub binary: bool,
 }
 
+/// What the user does with files in the Files tab. No model can ask for this: a chat sees only
+/// its own project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileWork {
+    /// Copy or move them into the folder `rel` of this or another project.
+    Bring {
+        project_id: String,
+        rel: String,
+        moving: bool,
+        same_name: SameName,
+    },
+    Rename {
+        to: String,
+    },
+    Delete,
+    /// Save them on the phone, where the user chooses. Several files become a zip.
+    Save,
+    NewFolder {
+        name: String,
+    },
+}
+
+/// What happens when a file of that name is already there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SameName {
+    /// Do nothing yet, and answer with [`DaemonBody::SameNames`](crate::DaemonBody::SameNames).
+    Ask,
+    Replace,
+    KeepBoth,
+    Skip,
+}
+
 /// The address of a server on this phone, tidied up. `None` for every other one.
 ///
 /// Only `http://localhost:<port>/...` and `http://127.0.0.1:<port>/...` pass, without a name or

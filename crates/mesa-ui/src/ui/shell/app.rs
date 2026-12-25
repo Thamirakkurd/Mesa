@@ -22,6 +22,7 @@ use crate::ui::chat::select_text::SelectTextHost;
 use crate::ui::chat::steps_sheet::StepsSheet;
 use crate::ui::draft::{install_draft_handler, on_draft, on_live, DraftUi};
 use crate::ui::files::files_view::{parent_rel, FilesView};
+use crate::ui::files::pick::PickBar;
 use crate::ui::kit::NoticeToast;
 use crate::ui::menu::menu_home::MenuTab;
 use crate::ui::sheets::assistant_sheet::AssistantSheet;
@@ -217,6 +218,10 @@ fn Dock(
     current: View,
 ) -> Element {
     let nav = use_context::<Nav>();
+    let picking = use_memo(move || {
+        let model = app.read();
+        !model.files_picked.is_empty() && model.files_file.is_none()
+    });
     rsx! {
         div { class: "dock",
             div { class: "toast-slot",
@@ -229,6 +234,8 @@ fn Dock(
                     Composer { app, stream, overlay }
                 } else if current == View::Terminal {
                     KeyBar {}
+                } else if current == View::Files && picking() {
+                    PickBar { app }
                 }
                 TabBar { app }
             }
@@ -391,7 +398,8 @@ fn tab_order(view: View) -> u8 {
     }
 }
 
-/// Close the open file, else go up one folder; `false` at the project root.
+/// Close the open file, else drop the selection, else go up one folder; `false` at the
+/// project root.
 /// Unsaved Quick Edit changes are never dropped silently: the first Back
 /// warns, a second Back with the same draft discards.
 fn files_back(mut app: Signal<AppModel>, mut armed: Signal<Option<String>>) -> bool {
@@ -417,6 +425,10 @@ fn files_back(mut app: Signal<AppModel>, mut armed: Signal<Option<String>>) -> b
     armed.set(None);
     if app.peek().files_file.is_some() {
         app.write().close_file();
+        return true;
+    }
+    if !app.peek().files_picked.is_empty() {
+        app.write().files_picked.clear();
         return true;
     }
     let rel = app.peek().files_rel.clone();
@@ -652,6 +664,7 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
     match body {
         DaemonBody::FilesListing(listing) => stores.app.write().apply_files_listing(listing),
         DaemonBody::FileContent(content) => stores.app.write().apply_file_content(content),
+        DaemonBody::SameNames(names) => stores.app.write().apply_same_names(names),
         DaemonBody::Shared { text } => {
             stores.app.write().add_to_draft(&text);
             show_chat(stores);

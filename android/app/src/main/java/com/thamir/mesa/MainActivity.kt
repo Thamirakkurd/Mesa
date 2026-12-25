@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var saveBackup: ActivityResultLauncher<String>
     private lateinit var saveMarkdown: ActivityResultLauncher<String>
     private lateinit var saveHtml: ActivityResultLauncher<String>
+    private lateinit var saveFile: ActivityResultLauncher<String>
     private var pendingExportPath: String? = null
     private var pendingPickId: String? = null
 
@@ -123,6 +124,15 @@ class MainActivity : ComponentActivity() {
         saveHtml = registerForActivityResult(ActivityResultContracts.CreateDocument("text/html")) {
             saveExport(it)
         }
+        // With this type Android keeps the name as it is, whatever the file is.
+        saveFile =
+            registerForActivityResult(
+                ActivityResultContracts.CreateDocument("application/octet-stream")
+            ) { uri ->
+                val source = pendingExportPath
+                pendingExportPath = null
+                if (source != null) IO_EXECUTOR.execute { saveProjectFile(source, uri) }
+            }
         // One fresh consent Intent per capture session: Android 14+ rejects a
         // reused Intent, so it is requested here and never cached.
         assistantAudioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -198,6 +208,7 @@ class MainActivity : ComponentActivity() {
                     if (kind == "pick_media") pickMedia.launch(types) else pickFile.launch(types)
                 }
                 "export_file" -> runOnUiThread { requestBackupCopy(payload) }
+                "save_file" -> runOnUiThread { requestBackupCopy(payload, fromProject = true) }
                 "copy_picture" -> IO_EXECUTOR.execute { PictureOut.copy(applicationContext, payload) }
                 "save_picture" -> IO_EXECUTOR.execute { PictureOut.save(applicationContext, payload) }
                 "open_file" -> IO_EXECUTOR.execute { PictureOut.open(applicationContext, payload) }
@@ -482,7 +493,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Only backups inside app-private storage may be exported through SAF. */
-    private fun requestBackupCopy(payload: String) {
+    private fun requestBackupCopy(payload: String, fromProject: Boolean = false) {
         // canonicalPath does realpath I/O; keep it off the UI thread.
         IO_EXECUTOR.execute {
             val source = canonicalBackupPath(payload)
@@ -494,7 +505,9 @@ class MainActivity : ComponentActivity() {
                 pendingExportPath = source
                 // Route by extension: session Markdown exports get the
                 // text/markdown document type; `.tar.gz` backups keep gzip.
-                if (source.endsWith(".md", ignoreCase = true)) {
+                if (fromProject) {
+                    saveFile.launch(File(source).name)
+                } else if (source.endsWith(".md", ignoreCase = true)) {
                     saveMarkdown.launch(safeName(File(source).name))
                 } else if (source.endsWith(".html", ignoreCase = true)) {
                     saveHtml.launch(safeName(File(source).name))
@@ -610,6 +623,7 @@ class MainActivity : ComponentActivity() {
         uri: Uri,
         successMessage: String,
         failureMessage: String,
+        scope: String = "backup",
     ) {
         val source = canonicalBackupPath(sourcePath) ?: return
         try {
@@ -618,11 +632,19 @@ class MainActivity : ComponentActivity() {
                     ?: throw IOException("no output stream")
                 output.use { input.copyTo(it, 64 * 1024) }
             }
-            MesaNative.nativeReportHostNotice("backup", true, successMessage)
+            MesaNative.nativeReportHostNotice(scope, true, successMessage)
         } catch (err: IOException) {
             Log.w(TAG, "export copy failed: ${err.javaClass.simpleName}")
-            MesaNative.nativeReportHostNotice("backup", false, failureMessage)
+            MesaNative.nativeReportHostNotice(scope, false, failureMessage)
         }
+    }
+
+    /** Files of a project wait in a copy, which goes away also when the user cancels. */
+    private fun saveProjectFile(source: String, uri: Uri?) {
+        if (uri != null) {
+            copyOutBackup(source, uri, "Saved on your phone", "It could not be saved", "files")
+        }
+        canonicalBackupPath(source)?.let { File(it).delete() }
     }
 
     /** Write the waiting export to the place that the user chose, or forget it. */

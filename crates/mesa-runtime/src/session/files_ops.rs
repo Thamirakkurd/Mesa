@@ -6,13 +6,77 @@
 //! through the existing runner, computed once per listing).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use mesa_proto::{ClientBody, DaemonBody, FileContent, GitOp};
+use mesa_proto::{ClientBody, DaemonBody, FileContent, FileWork, GitOp, Notice, SameName};
 
 use super::made_ops::gone;
-use super::Session;
+use super::{AuxEvent, Session};
+use crate::files::pack::pack;
+use crate::files::work::{self, Picked};
 use crate::files::{self, tree};
+
+/// How the work on some files ended.
+enum Done {
+    Said(String),
+    /// Nothing is done yet, for these are already there.
+    SameNames(Vec<String>),
+    /// This file is ready to be saved on the phone.
+    Packed(PathBuf),
+}
+
+/// `to` is the project called `to_name` that files go to, and `exports` the folder for those
+/// that leave Mesa.
+fn do_work(
+    picked: &Picked,
+    (to_name, to): (&str, &Path),
+    exports: &Path,
+    work: FileWork,
+) -> Result<Done, String> {
+    let said = match work {
+        FileWork::Bring {
+            rel,
+            moving,
+            same_name,
+            ..
+        } => {
+            if same_name == SameName::Ask {
+                let taken = work::taken(picked, to, &rel)?;
+                if !taken.is_empty() {
+                    return Ok(Done::SameNames(taken));
+                }
+            }
+            let count = work::bring(picked, to, &rel, moving, same_name)?;
+            let word = if moving { "moved" } else { "copied" };
+            match (count, picked.names.as_slice()) {
+                (0, _) => format!("Nothing was {word}"),
+                (1, [name]) => format!("“{name}” was {word} to {to_name}"),
+                _ => format!("{count} of {} {word} to {to_name}", picked.names.len()),
+            }
+        }
+        FileWork::Rename { to } => {
+            work::rename(picked, &to)?;
+            format!("Renamed to “{to}”")
+        }
+        FileWork::Delete => {
+            work::delete(picked)?;
+            match picked.names.as_slice() {
+                [name] => format!("“{name}” is deleted"),
+                names => format!("{} deleted", names.len()),
+            }
+        }
+        FileWork::Save => {
+            let packed = pack(picked, exports, to_name)?;
+            return Ok(Done::Packed(packed));
+        }
+        FileWork::NewFolder { name } => {
+            work::new_folder(&picked.root, &picked.rel, &name)?;
+            format!("“{name}” is ready")
+        }
+    };
+    Ok(Done::Said(said))
+}
 
 impl Session {
     /// Dispatch the Files control bodies; other commands are ignored.
@@ -44,6 +108,16 @@ impl Session {
                 )
                 .await;
             }
+            ClientBody::WorkOnFiles {
+                project_id,
+                rel,
+                names,
+                show_hidden,
+                work,
+            } => {
+                self.work_on_files(project_id, (rel, names), show_hidden, work)
+                    .await;
+            }
             _ => {}
         }
     }
@@ -63,33 +137,37 @@ impl Session {
         Some((project.id, project.root_path, root))
     }
 
-    /// Git badges for one listing from the guest runner (`M`/`??` rows).
-    async fn git_badges(&self, root_path: &str) -> HashMap<String, String> {
-        let Some(launcher) = self.shared.launcher() else {
-            return HashMap::new();
-        };
+    /// Reads the git badges (`M`/`??` rows) of a project. It runs git, so it is called beside
+    /// the session.
+    fn badge_reader(
+        &self,
+        root_path: &str,
+    ) -> impl FnOnce() -> HashMap<String, String> + Send + 'static {
+        let launcher = self.shared.launcher();
         let token = self
             .shared
             .provider_key("git_pat")
             .filter(|value| !value.is_empty());
         let workspace = self.shared.workspace_root();
         let root_path = root_path.to_owned();
-        let joined = tokio::task::spawn_blocking(move || {
-            match crate::git::run_git(
+        move || {
+            let Some(launcher) = launcher else {
+                return HashMap::new();
+            };
+            let status = crate::git::run_git(
                 &launcher,
                 &workspace,
                 Some(&root_path),
                 GitOp::Status,
                 token.as_deref(),
-            ) {
+            );
+            match status {
                 // Non-repo projects land here with ok=false; their error text
                 // must never be parsed as porcelain rows.
                 Ok(result) if result.ok => files::parse_porcelain(&result.output),
                 _ => HashMap::new(),
             }
-        })
-        .await;
-        joined.unwrap_or_default()
+        }
     }
 
     /// List one project directory (host walk; badges from the guest runner).
@@ -99,9 +177,9 @@ impl Session {
                 .await;
             return;
         };
-        let badges = self.git_badges(&root_path).await;
+        let badges = self.badge_reader(&root_path);
         let result = tokio::task::spawn_blocking(move || {
-            tree::list_dir(&pid, &root, &rel, show_hidden, &badges)
+            tree::list_dir(&pid, &root, &rel, show_hidden, &badges())
         })
         .await;
         match result {
@@ -114,6 +192,59 @@ impl Session {
                     .await;
             }
         }
+    }
+
+    /// Copy, move, rename or delete files for the user. A large folder takes its time, so it
+    /// runs beside the session.
+    async fn work_on_files(
+        &mut self,
+        project_id: String,
+        picked: (String, Vec<String>),
+        show_hidden: bool,
+        work: FileWork,
+    ) {
+        let from = self.project_root(&project_id).await;
+        let to = match &work {
+            FileWork::Bring { project_id, .. } => self.project_root(project_id).await,
+            _ => from.clone(),
+        };
+        let (Some((pid, root_path, root)), Some((_, to_name, to_root))) = (from, to) else {
+            let gone = "This project is gone";
+            return self.emit_notice("files", false, gone).await;
+        };
+        let badges = self.badge_reader(&root_path);
+        let exports = self.shared.data_dir().join("cache").join("exports");
+        let shared = Arc::clone(&self.shared);
+        let tx = self.aux_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let show = |body| drop(tx.send(AuxEvent::Show(Box::new(body))));
+            let (rel, names) = picked;
+            let picked = Picked { root, rel, names };
+            let done = match do_work(&picked, (&to_name, &to_root), &exports, work) {
+                Ok(Done::SameNames(names)) => return show(DaemonBody::SameNames(names)),
+                Ok(Done::Packed(path)) => {
+                    // Android asks where it goes, and tells how that ended.
+                    let path = path.to_string_lossy();
+                    let _ = shared.transport.host_request("save_file", &path);
+                    Ok(None)
+                }
+                Ok(Done::Said(text)) => Ok(Some(text)),
+                Err(err) => Err(err),
+            };
+            // Also after an error, for a part of it may be done.
+            match tree::list_dir(&pid, &picked.root, &picked.rel, show_hidden, &badges()) {
+                Ok(listing) => show(DaemonBody::FilesListing(listing)),
+                Err(err) => log::warn!("the folder could not be listed again: {err}"),
+            }
+            let ok = done.is_ok();
+            if let Some(text) = done.unwrap_or_else(Some) {
+                show(DaemonBody::Notice(Notice {
+                    scope: "files".to_owned(),
+                    ok,
+                    text,
+                }));
+            }
+        });
     }
 
     /// Read one project file for the code viewer.

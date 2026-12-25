@@ -35,6 +35,7 @@ mod pilot;
 mod selection;
 mod table;
 mod usage;
+pub use files::FilesGoing;
 pub use table::{seat_value, table_status_settled};
 pub use usage::{compact_tokens, usage_bucket_line, usage_footer_text};
 
@@ -390,6 +391,12 @@ pub struct AppModel {
     pub files_rel: String,
     /// Whether dotfiles and `.gitignore`d entries are shown.
     pub files_show_hidden: bool,
+    /// Names in the open folder that the user has selected.
+    pub files_picked: Vec<String>,
+    /// The sheet that asks where the selected files go.
+    pub files_going: Option<FilesGoing>,
+    /// What the daemon does with the selected files right now, such as "Copying".
+    pub files_busy: Option<&'static str>,
     /// File open in the code viewer, if any.
     pub files_file: Option<FileContent>,
     /// Quick Edit draft; kept separate from `files_file.content` so a stale
@@ -520,6 +527,9 @@ impl AppModel {
             // previous project's tree or open file after a switch.
             self.files_listing = None;
             self.files_rel.clear();
+            self.files_picked.clear();
+            self.files_going = None;
+            self.files_busy = None;
             self.files_file = None;
             self.files_draft.clear();
             self.files_editing = false;
@@ -713,6 +723,9 @@ impl AppModel {
             // previous project's tree or open file after a switch.
             self.files_listing = None;
             self.files_rel.clear();
+            self.files_picked.clear();
+            self.files_going = None;
+            self.files_busy = None;
             self.files_file = None;
             self.files_draft.clear();
             self.files_editing = false;

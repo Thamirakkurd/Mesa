@@ -6,8 +6,10 @@
 //! actor once per listing.
 
 pub mod ignore;
+pub mod pack;
 pub mod ports;
 pub mod tree;
+pub mod work;
 
 pub use ports::parse_loopback_url_ports;
 pub use tree::{clean_rel, list_dir, parse_porcelain, read_file, safe_join, write_file};

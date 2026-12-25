@@ -208,11 +208,30 @@ pub enum Popup {
 /// Target of the long-press action sheets and their follow-up steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionTarget {
-    Session { id: String, title: String },
-    RenameSession { id: String, title: String },
-    DeleteSession { id: String, title: String },
-    Project { id: String, name: String },
-    DeleteProject { id: String, name: String },
+    Session {
+        id: String,
+        title: String,
+    },
+    RenameSession {
+        id: String,
+        title: String,
+    },
+    DeleteSession {
+        id: String,
+        title: String,
+    },
+    Project {
+        id: String,
+        name: String,
+    },
+    DeleteProject {
+        id: String,
+        name: String,
+    },
+    /// The selected file gets another name.
+    RenameFile,
+    DeleteFiles,
+    NewFolder,
 }
 
 /// Source of unique ids for [`BackLayer`]s.

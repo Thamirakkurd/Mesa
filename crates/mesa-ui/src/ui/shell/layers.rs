@@ -7,6 +7,7 @@ use mesa_proto::{ClientBody, SessionSummary};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::draft::open_draft;
+use crate::ui::files::pick::{DeleteFilesSheet, GoingSheet, NewFolderSheet, RenameFileSheet};
 use crate::ui::kit::sheet::{SheetFrame, SheetSize};
 use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, PopGap, Popover};
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, View};
@@ -18,6 +19,10 @@ const RECENT_COUNT: usize = 5;
 #[component]
 pub fn Layers(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
+    let going = use_memo(move || {
+        let model = app.read();
+        model.files_going.is_some() && model.files_busy.is_none()
+    });
     rsx! {
         match (nav.popup)() {
             Popup::None => rsx! {},
@@ -30,6 +35,9 @@ pub fn Layers(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         if let Some(target) = (nav.action)() {
             ActionLayer { app, overlay, target }
         }
+        if going() {
+            GoingSheet { app }
+        }
     }
 }
 
@@ -40,7 +48,7 @@ fn close_popup(nav: Nav) {
 }
 
 /// Close the open action sheet.
-fn close_action(nav: Nav) {
+pub fn close_action(nav: Nav) {
     let mut action = nav.action;
     action.set(None);
 }
@@ -173,6 +181,15 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
             anchor: PopAnchor::TopRight,
             title: "Files".to_owned(),
             on_close: move |_| close_popup(nav),
+            ActionRow {
+                label: "New folder".to_owned(),
+                danger: false,
+                on_tap: move |_| {
+                    close_popup(nav);
+                    let mut action = nav.action;
+                    action.set(Some(ActionTarget::NewFolder));
+                },
+            }
             ActionRow {
                 label: hidden_label.to_owned(),
                 danger: false,
@@ -311,6 +328,9 @@ fn ActionLayer(app: Signal<AppModel>, overlay: Signal<Overlay>, target: ActionTa
         ActionTarget::DeleteSession { id, title } => rsx! { DeleteSessionSheet { id, title } },
         ActionTarget::Project { id, name } => rsx! { ProjectActions { app, overlay, id, name } },
         ActionTarget::DeleteProject { id, name } => rsx! { DeleteProjectSheet { id, name } },
+        ActionTarget::RenameFile => rsx! { RenameFileSheet { app } },
+        ActionTarget::DeleteFiles => rsx! { DeleteFilesSheet { app } },
+        ActionTarget::NewFolder => rsx! { NewFolderSheet { app } },
     }
 }
 

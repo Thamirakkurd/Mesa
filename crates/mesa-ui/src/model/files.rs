@@ -1,11 +1,41 @@
 //! Files tab listing, open file, Quick Edit and preview ports.
 
+use mesa_proto::{FileEntry, FileWork, SameName};
+
 use super::*;
 
+/// Where the selected files go: the project and folder that the user looks at in the sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilesGoing {
+    pub moving: bool,
+    pub project_id: String,
+    pub rel: String,
+    /// The folders in it, once they are known.
+    pub folders: Option<Vec<FileEntry>>,
+    /// Names that are already there. The user says what happens with them.
+    pub same_names: Vec<String>,
+}
+
 impl AppModel {
-    /// Replace the visible composer queue.
     /// Store the latest Files listing and remember its directory.
     pub fn apply_files_listing(&mut self, listing: FilesListing) {
+        if self.files_busy.take().is_some() {
+            // The work on the selected files is done.
+            self.files_going = None;
+            self.files_picked.clear();
+        }
+        if let Some(going) = &mut self.files_going {
+            // While the sheet is open, the folder that it shows belongs to the sheet.
+            if going.project_id == listing.project_id && going.rel == listing.rel {
+                let mut folders = listing.entries;
+                folders.retain(|entry| entry.is_dir);
+                going.folders = Some(folders);
+                return;
+            }
+        }
+        if self.files_rel != listing.rel {
+            self.files_picked.clear();
+        }
         self.files_rel = listing.rel.clone();
         self.files_listing = Some(listing);
     }
@@ -39,6 +69,79 @@ impl AppModel {
             project_id: self.active_project_id.clone().unwrap_or_default(),
             rel: rel.to_owned(),
             show_hidden: self.files_show_hidden,
+        });
+    }
+
+    /// Select a file of the open folder, or take it out of the selection.
+    pub fn pick_file(&mut self, name: &str) {
+        let before = self.files_picked.len();
+        self.files_picked.retain(|picked| picked != name);
+        if self.files_picked.len() == before {
+            self.files_picked.push(name.to_owned());
+        }
+    }
+
+    /// Ask where the selected files go. It begins at the top of the open project.
+    pub fn ask_where(&mut self, moving: bool) {
+        let project_id = self.active_project_id.clone().unwrap_or_default();
+        self.files_going = Some(FilesGoing {
+            moving,
+            ..FilesGoing::default()
+        });
+        self.look_at_target(&project_id, "");
+    }
+
+    /// Show another project or folder in the sheet.
+    pub fn look_at_target(&mut self, project_id: &str, rel: &str) {
+        if let Some(going) = &mut self.files_going {
+            going.project_id = project_id.to_owned();
+            going.rel = rel.to_owned();
+            going.folders = None;
+            bridge::send_body(ClientBody::ListDir {
+                project_id: project_id.to_owned(),
+                rel: rel.to_owned(),
+                show_hidden: self.files_show_hidden,
+            });
+        }
+    }
+
+    /// Copy or move the selected files to the folder in the sheet.
+    pub fn bring_files(&mut self, same_name: SameName) {
+        if let Some(going) = &self.files_going {
+            let doing = if going.moving { "Moving" } else { "Copying" };
+            let work = FileWork::Bring {
+                project_id: going.project_id.clone(),
+                rel: going.rel.clone(),
+                moving: going.moving,
+                same_name,
+            };
+            self.work_on_picked(doing, work);
+        }
+    }
+
+    /// Some names are already there: ask the user. The files stay selected for that.
+    pub fn apply_same_names(&mut self, names: Vec<String>) {
+        self.files_busy = None;
+        if let Some(going) = &mut self.files_going {
+            going.same_names = names;
+        }
+    }
+
+    /// Let the daemon work on the selected files. It takes them out of the selection when it
+    /// is done.
+    pub fn work_on_picked(&mut self, doing: &'static str, work: FileWork) {
+        self.files_busy = Some(doing);
+        self.work_on_files(self.files_picked.clone(), work);
+    }
+
+    /// Let the daemon do something in the open folder.
+    pub fn work_on_files(&self, names: Vec<String>, work: FileWork) {
+        bridge::send_body(ClientBody::WorkOnFiles {
+            project_id: self.active_project_id.clone().unwrap_or_default(),
+            rel: self.files_rel.clone(),
+            names,
+            show_hidden: self.files_show_hidden,
+            work,
         });
     }
 

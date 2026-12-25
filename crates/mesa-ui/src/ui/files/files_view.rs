@@ -3,7 +3,8 @@
 //! One directory per listing (drilled into by tapping rows), a filename
 //! filter behind the header search icon and Git badges (`M`/`??`). With no
 //! project it lists projects instead. Tapping a file
-//! swaps the pane to [`crate::ui::files::code_view::CodeView`].
+//! swaps the pane to [`crate::ui::files::code_view::CodeView`]. Holding one selects it; what
+//! can be done with it is in [`crate::ui::files::pick`].
 
 use dioxus::prelude::*;
 use mesa_proto::{made_kind, FileEntry};
@@ -14,7 +15,7 @@ use crate::format::format_size;
 use crate::model::AppModel;
 use crate::ui::files::code_view::CodeView;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::{Chip, Tile};
+use crate::ui::kit::{Chip, Press, Tile};
 use crate::ui::menu::menu_home::ProjectCard;
 use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
@@ -92,6 +93,7 @@ fn Directory(app: Signal<AppModel>, filter: Signal<String>, files_search: Signal
             crumbs,
             needle,
             entries,
+            picked: snapshot.files_picked.clone(),
             loading: listing.is_none(),
             truncated,
         }
@@ -145,6 +147,7 @@ fn FilesBody(
     crumbs: Vec<(String, String)>,
     needle: String,
     entries: Vec<FileEntry>,
+    picked: Vec<String>,
     loading: bool,
     truncated: bool,
 ) -> Element {
@@ -191,7 +194,13 @@ fn FilesBody(
                     }
                 }
                 for entry in entries {
-                    FileRow { entry, app }
+                    FileRow {
+                        key: "{entry.path}",
+                        entry: entry.clone(),
+                        picked: picked.contains(&entry.name),
+                        picking: !picked.is_empty(),
+                        app,
+                    }
                 }
             }
             if truncated {
@@ -202,7 +211,7 @@ fn FilesBody(
 }
 
 /// `(label, target_rel)` crumbs from the root to the current directory.
-fn breadcrumb(rel: &str) -> Vec<(String, String)> {
+pub(crate) fn breadcrumb(rel: &str) -> Vec<(String, String)> {
     let mut crumbs = vec![("All files".to_owned(), String::new())];
     let mut prefix = String::new();
     for segment in rel.split('/').filter(|part| !part.is_empty()) {
@@ -226,10 +235,12 @@ pub(crate) fn parent_rel(rel: &str) -> Option<String> {
     }
 }
 
+/// One file or folder. While something is selected, a tap selects too.
 #[component]
-fn FileRow(entry: FileEntry, app: Signal<AppModel>) -> Element {
+fn FileRow(entry: FileEntry, picked: bool, picking: bool, mut app: Signal<AppModel>) -> Element {
     let path = entry.path.clone();
-    let dir_path = entry.path.clone();
+    let name = entry.name.clone();
+    let held = entry.name.clone();
     let badge = entry.badge.clone();
     let badge_class = match badge.as_str() {
         "M" => "file-badge mod",
@@ -242,21 +253,30 @@ fn FileRow(entry: FileEntry, app: Signal<AppModel>) -> Element {
     } else {
         format_size(entry.size_bytes)
     };
+    let icon = match (picked, is_dir) {
+        (true, _) => IconName::Check,
+        (false, true) => IconName::Folder,
+        (false, false) => IconName::File,
+    };
+    let state = if picked { " active" } else { "" };
+    let kind = if is_dir { " dir" } else { "" };
     rsx! {
-        button {
-            key: "{path}",
-            class: if is_dir { "list-row file-row dir" } else { "list-row file-row" },
-            r#type: "button",
-            onclick: move |_| {
-                if is_dir {
-                    app.read().list_dir(&dir_path);
+        Press {
+            class: format!("list-row file-row{kind}{state}"),
+            label: entry.name.clone(),
+            on_tap: move |()| {
+                if picking {
+                    app.write().pick_file(&name);
+                } else if is_dir {
+                    app.read().list_dir(&path);
                 } else if made_kind(&path).is_some() {
                     bridge::open_made(&path);
                 } else {
                     app.write().open_file(&path);
                 }
             },
-            Tile { icon: if is_dir { IconName::Folder } else { IconName::File }, square: !is_dir }
+            on_long: move |()| app.write().pick_file(&held),
+            Tile { icon, square: !is_dir }
             span { class: "list-text",
                 span { class: "list-title", "{entry.name}" }
             }

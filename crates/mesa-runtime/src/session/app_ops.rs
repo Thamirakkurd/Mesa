@@ -472,7 +472,8 @@ impl Session {
         match body {
             command @ (ClientBody::ListDir { .. }
             | ClientBody::ReadFile { .. }
-            | ClientBody::WriteFile { .. }) => {
+            | ClientBody::WriteFile { .. }
+            | ClientBody::WorkOnFiles { .. }) => {
                 self.on_files_command(command).await;
                 Ok(())
             }
