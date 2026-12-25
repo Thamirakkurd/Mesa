@@ -1,0 +1,168 @@
+[0 s] Performing Streamed Install
+Success
+[31 s] KEPT 01_first
+UI hierchary dumped to: /sdcard/u.xml
+-rw-rw---- 1 u0_a79 media_rw 1871 2026-12-25 10:04 /sdcard/u.xml
+
+LINKS /data/data:
+total 816
+drwxrwx--x 115 system         system         12288 2026-12-25 10:03 .
+drwxrwx--x  50 system         system          4096 2026-12-25 10:03 ..
+drwx------   4 system         system          4096 2026-12-25 10:03 android
+drwx------   4 u0_a84         u0_a84          4096 2026-12-25 10:03 android.ext.services
+drwx------   4 u0_a33         u0_a33          4096 2026-12-25 10:03 android.ext.shared
+drwx------   4 system         system          4096 2026-12-25 10:03 com.android.DeviceAsWebcam
+in the app:
+/data/data:
+total 8
+drwxr-x--x  3 root   root     60 2026-12-25 10:03 .
+drwxrwx--x 50 system system 4096 2026-12-25 10:03 ..
+drwx------  8 u0_a87 u0_a87 4096 2026-12-25 10:03 com.thamir.mesa
+
+/data/user:
+total 4
+drwxr-x--x  2 root   root     60 2026-12-25 10:03 .
+drwxrwx--x 50 system system 4096 2026-12-25 10:03 ..
+lrwxrwxrwx  1 root   root     10 2026-12-25 10:03 0 -> /data/data
+/dev/root on /data type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+tmpfs on /data_mirror type tmpfs (rw,nosuid,nodev,noexec,relatime,mode=700,gid=1000,inode64)
+/dev/root on /data_mirror/data_ce/null type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/data_de/null type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/misc_ce/null type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/misc_de/null type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/storage_area type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/cur_profiles type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/ref_profiles type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data/user/0 type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+-rwxr-xr-x 1 u0_a87 u0_a87 3942240 2026-12-25 10:03 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perl
+-rwxr-xr-x 1 u0_a87 u0_a87 3942240 2026-12-25 10:03 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perl5.38.2
+
+[35 s] Ubuntu there: 24.04.5PRETTY_NAME="Ubuntu 24.04.5 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+
+[47 s] ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/git: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/node: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/ffmpeg: No such file or directory
+apt-get -o DPkg::Lock::Timeout=60 update
+
+[87 s] ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/git: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/node: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/ffmpeg: No such file or directory
+[dpkg-deb]
+[dpkg-deb]
+
+[127 s] ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/git: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/node: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/ffmpeg: No such file or directory
+[dpkg-deb]
+[dpkg-deb]
+
+[159 s] tools after 112 False
+[159 s] KEPT 02_old_tools
+[206 s] KEPT 03_old
+[210 s] Performing Streamed Install
+Success
+[230 s] KEPT 05_new_mesa
+[244 s] ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/git: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/node: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/ffmpeg: No such file or directory
+apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends git ca-certificates
+
+[284 s] ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/node: No such file or directory
+ls: /data/data/com.thamir.mesa/files/ubuntu/usr/bin/ffmpeg: No such file or directory
+/data/data/com.thamir.mesa/files/ubuntu/usr/bin/git
+dpkg --status-fd 42 --no-triggers --configure libpython3.12-minimal:arm64 python3.12-minimal:arm64
+sh /var/lib/dpkg/info/python3.12-minimal.postinst configure
+
+[308 s] tools after 64 True
+[308 s] KEPT 06_new_tools
+[396 s] KEPT 06b_claude
+[397 s] ==> /data/data/com.thamir.mesa/files/ubuntu/tmp/tree.log <==
+E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 4639 (apt-get)
+E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?
+
+==> /data/data/com.thamir.mesa/files/ubuntu/tmp/c.log <==
+  Next: Run claude to get started
+
+✅ Installation complete!
+
+
+[414 s] KEPT 07_programs
+[419 s] KEPT 08_sheet
+[424 s] KEPT 09_moving
+[430 s] KEPT 09b_terminal
+[432 s] esa.db mesa.db-shm mesa.db-wal profileInstalled profileinstaller_profileWrittenFor_lastUpdateTime.dat rootfs shizuku ubuntu ubuntu-26.04 workspace 1884
+libproot.so --kill-on-exit --link2symlink -0 -w /root -b /dev -b /proc -b /sys -b /data/user/0/com.thamir.mesa/files/ubuntu-26.04/.l2s -r /data/data/com.thamir.
+bash /usr/local/share/mesa/move.sh settle
+apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 install -y -qq --no-install-recommends --allow-remove-essential coreutils-from-gnu coreutils-from-uutil
+2026-12-25 10:10:57 status half-configured coreutils-from-uutils:all 0.0.0~ubuntu25
+
+[432 s] KEPT 10_moving_000
+[470 s] mesa.db mesa.db-shm mesa.db-wal profileInstalled profileinstaller_profileWrittenFor_lastUpdateTime.dat rootfs shizuku ubuntu ubuntu-26.04 workspace 2155
+libproot.so --kill-on-exit --link2symlink -0 -w /root -b /dev -b /proc -b /sys -b /data/user/0/com.thamir.mesa/files/ubuntu-26.04/.l2s -r /data/data/com.thamir.
+bash /usr/local/share/mesa/move.sh settle
+[dpkg-preconfigu]
+2026-12-25 10:11:37 status half-installed libx11-data:all 2:1.8.13-1ubuntu0.1
+
+[507 s] mesa.db mesa.db-shm mesa.db-wal profileInstalled profileinstaller_profileWrittenFor_lastUpdateTime.dat rootfs shizuku ubuntu ubuntu-26.04 workspace 2915
+libproot.so --kill-on-exit --link2symlink -0 -w /root -b /dev -b /proc -b /sys -b /data/user/0/com.thamir.mesa/files/ubuntu-26.04/.l2s -r /data/data/com.thamir.
+bash /usr/local/share/mesa/move.sh settle
+[dpkg-preconfigu]
+2026-12-25 10:12:14 status half-installed node-strip-eof:all 3.0.0-6
+
+[526 s] moved after 99
+[538 s] KEPT 11_after
+  10680    2582 Z<    0                        [dpkg-preconfigu]
+  11236    2582 Z<    0                        [dpkg-preconfigu]
+  18983    2582 Z<    0                        [dpkg-preconfigu]
+  19068    2582 S<s   do_wait                  libproot.so --kill-on-exit --link2symlink -0 -w /workspace -b /dev -b /proc -b /sys -b /data/user/0/com.thamir.mesa/files/ubuntu-26.04/.l2s -r /data/data/com.thamir.mesa/fil
+
+[559 s] KEPT 12_new_ubuntu
+12-25 10:03:46.908 D/NativeLibraryHelper(  292): Punching extracted elf file libmesa_daemon.so on fs:61267
+12-25 10:03:47.848 D/nativeloader( 1907): Load /data/app/~~cLKgPdvf2Tqr4-cGm9BUew==/com.thamir.mesa-UpqfoAXzvra9ByRK0aSU_w==/lib/arm64/libmesa_daemon.so using class loader ns clns-7 (caller=/data/app/~~cLKgPdvf2Tqr4-cGm9BUew==/com.thamir.me
+12-25 10:03:47.927 I/mesa    ( 1907): mesa_daemon::session::models_ops: gpt-5 is gone; using gpt-6.2-sol
+12-25 10:03:47.928 I/mesa    ( 1907): mesa_daemon::session::models_ops: gemini-2.5-flash is gone; using gemini-3.5-flash-lite
+12-25 10:03:47.951 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 10:03:47.951 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: installing rootfs alpine-3.21.3
+12-25 10:03:47.996 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 10:03:48.049 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 10:03:48.050 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 10:03:48.051 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 10:03:48.051 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 10:03:48.164 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 10:03:48.165 I/mesa    ( 1907): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 10:03:50.816 I/mesa    ( 1907): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 10:03:50.816 I/mesa    ( 1907): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:44623
+12-25 10:03:50.859 I/mesa    ( 1907): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 10:07:16.340 D/NativeLibraryHelper(  292): Punching extracted elf file libmesa_daemon.so on fs:61267
+12-25 10:07:17.145 D/nativeloader( 2582): Load /data/app/~~dpr1GRwaLHiQx3_E0mPZZQ==/com.thamir.mesa-I-93tr5xnpD5zH8dNhfpsg==/lib/arm64/libmesa_daemon.so using class loader ns clns-7 (caller=/data/app/~~dpr1GRwaLHiQx3_E0mPZZQ==/com.thamir.me
+12-25 10:07:17.204 I/mesa    ( 2582): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35893
+12-25 10:07:17.212 I/mesa    ( 2582): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 10:07:17.212 I/mesa    ( 2582): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 10:07:17.214 I/mesa    ( 2582): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35893
+12-25 10:07:17.217 I/mesa    ( 2582): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 10:07:17.220 I/mesa    ( 2582): mesa_daemon::session::skill_ops: synced 0 skills into all harnesses
+12-25 10:07:17.240 I/mesa    ( 2582): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 10:07:17.261 I/mesa    ( 2582): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 10:07:17.268 I/mesa    ( 2582): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 10:07:17.360 I/mesa    ( 2582): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 10:07:17.360 I/mesa    ( 2582): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 10:07:17.365 I/mesa    ( 2582): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35893
+12-25 10:07:17.378 I/mesa    ( 2582): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 10:07:17.384 I/mesa    ( 2582): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 10:07:17.421 I/mesa    ( 2582): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 10:07:17.421 I/mesa    ( 2582): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 10:07:17.422 I/mesa    ( 2582): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35893
+12-25 10:07:17.436 I/mesa    ( 2582): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 10:07:17.443 I/mesa    ( 2582): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 10:07:17.443 I/mesa    ( 2582): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 10:07:17.443 I/mesa    ( 2582): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 10:07:17.444 I/mesa    ( 2582): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35893
+12-25 10:07:17.456 I/mesa    ( 2582): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 10:07:17.464 I/mesa    ( 2582): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 10:12:31.232 I/mesa    ( 2582): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu-26.04
+12-25 10:12:31.232 I/mesa    ( 2582): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35893
+12-25 10:12:31.247 I/mesa    ( 2582): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 10:12:31.251 I/mesa    ( 2582): mesa_daemon::session::skill_ops: synced 0 skills into all harnesses
+None
