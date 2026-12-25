@@ -1,0 +1,99 @@
+Fri Dec 18 00:00:00 2026 +0000 Update to 20261218 for arm64v8 (debuerreotype 0.18)
+100644 blob 5473769232b023f29981a54662fb35e7ea9a0544      28	sid/.dockerignore
+100644 blob 5c4ee8bb923a5c4154d0c0c407e02c7cc24e4112     220	sid/Dockerfile
+100644 blob 107a17adf11749421a46802813abc149b32a80e8  192842	sid/InRelease
+100644 blob 26e4925c5a18bc7b58eeb58c326256ab2f940913  191192	sid/Release
+100644 blob 93f6972d615d418f7c5c24e4e2e03b0eeeccf3e6     463	sid/oci/blobs/image-config.json
+100644 blob c67b054352862e8d9d22d5a3500457e3b51f0013    1037	sid/oci/blobs/image-manifest.json
+100644 blob b97adc8512113d8c0942e6f112e662273e9b3540 52108295	sid/oci/blobs/rootfs.tar.gz
+120000 blob ec30a9673fcc25378bc70200a44e8c09907030a7      16	sid/oci/blobs/sha256/a3f14cae041a5431fdab9920ac629f4e934b4af858599ca82666321fad7a8366
+120000 blob ede75cb8b17314244b6e138e9b6931890f0ecee4      20	sid/oci/blobs/sha256/d8f4c9f361209999987d00a48431798c7169d1c227f21cf6cbb43d3a4e7ecbd3
+120000 blob 5b4733e0fbcfb360e6209022282ab1eb618e9cb3      22	sid/oci/blobs/sha256/e093cf19ea82bbd7c9f5f45d4802c9a3e70c7bbd92a11977b72ce6240856060c
+100644 blob dfa182fc1c98f3da79875b81b710d4e4c750912a    1821	sid/oci/index.json
+100644 blob a40d2298e6b36d552442ee4ec063912466fd9cd0     218	sid/oci/manifest.json
+100644 blob d5e10fd657aa3ff0edf74872dbf2aa57ba963c17      31	sid/oci/oci-layout
+100644 blob ea5cccf2cf641e9c56e32a1e91700ded23174cc4       4	sid/rootfs.apt-dist
+100644 blob 4e57c1cf08f70cd55946edde2253dd7799dc58bb     194	sid/rootfs.debian-sources
+100644 blob 6ef0dffa975de1c8be8c3838e3350194602ff6c6     163	sid/rootfs.debian-sources-snapshot
+100644 blob 8f8bc815a6f76bbefc0513dd851d23dbb039f652      10	sid/rootfs.debian_version
+100644 blob 4a063f10042a3849d07edb9bb2b7c2be9d764d69       8	sid/rootfs.debootstrap-version
+100644 blob 0a03466881c2bae7766690ec91997e91b75044e7      11	sid/rootfs.debuerreotype-epoch
+100644 blob 8b137891791fe96927ad78e64b0aad7bded08bdc       1	sid/rootfs.debuerreotype-variant
+100644 blob a4d2aceeb8dbfbe1485a13e51c67dc626bf67a4e       5	sid/rootfs.debuerreotype-version
+100644 blob d400067581e0a070b8788ec0a34aeaa4d9a11114       6	sid/rootfs.dpkg-arch
+100644 blob 45860c6f891d0a53cbaca41f7ddb56808eeffdd3    1934	sid/rootfs.manifest
+100644 blob bdac9be3bf421e7d6f554c69ee6823ec9265a1d0     220	sid/rootfs.os-release
+100644 blob e1b9dbd21f5c662603ae0071c02b8129d900754e      65	sid/rootfs.tar.xz.sha256
+100644 blob 5473769232b023f29981a54662fb35e7ea9a0544      28	sid/slim/.dockerignore
+100644 blob 5c4ee8bb923a5c4154d0c0c407e02c7cc24e4112     220	sid/slim/Dockerfile
+100644 blob 102376b8d510c34dbadce7dc26d4e8cd99013363     463	sid/slim/oci/blobs/image-config.json
+100644 blob cb541f87209eeacd2fb9255841c8bc4884d6bb44    1037	sid/slim/oci/blobs/image-manifest.json
+100644 blob 1824303af322aa9e5b8ec060b39eeee368aa4cdd 31532461	sid/slim/oci/blobs/rootfs.tar.gz
+120000 blob ec30a9673fcc25378bc70200a44e8c09907030a7      16	sid/slim/oci/blobs/sha256/5752a1a13aa924bbf020736d53d3acf34485b975debf99e7df3791626e400efd
+120000 blob 5b4733e0fbcfb360e6209022282ab1eb618e9cb3      22	sid/slim/oci/blobs/sha256/75caeb419a66a03c96b56e96b4b8a56ced08d5238523bd98164faac37e0ef662
+120000 blob ede75cb8b17314244b6e138e9b6931890f0ecee4      20	sid/slim/oci/blobs/sha256/a2e6e43136fbea1988616a1908aed04d494bfe55ad55840e37b2f3fd664fc72e
+100644 blob 06d8c19985109cf63c2114321427ac640881baa7    1831	sid/slim/oci/index.json
+100644 blob 21dcfc7de24a784f5db7bfd63b697c21342a97fb     223	sid/slim/oci/manifest.json
+100644 blob d5e10fd657aa3ff0edf74872dbf2aa57ba963c17      31	sid/slim/oci/oci-layout
+100644 blob ea5cccf2cf641e9c56e32a1e91700ded23174cc4       4	sid/slim/rootfs.apt-dist
+100644 blob 4e57c1cf08f70cd55946edde2253dd7799dc58bb     194	sid/slim/rootfs.debian-sources
+100644 blob 6ef0dffa975de1c8be8c3838e3350194602ff6c6     163	sid/slim/rootfs.debian-sources-snapshot
+100644 blob 8f8bc815a6f76bbefc0513dd851d23dbb039f652      10	sid/slim/rootfs.debian_version
+grep: write error: Broken pipe
+sid/slim/oci/index.json 200 1831
+sid/slim/oci/blobs/image-manifest.json 200 1037
+sid/slim/oci/blobs/rootfs.tar.gz 200 31532461
+sid/slim/rootfs.tar.xz 404 14
+== manifest
+{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:a2e6e43136fbea1988616a1908aed04d494bfe55ad55840e37b2f3fd664fc72e","size":463,"data":"eyJjb25maWciOnsiRW52IjpbIlBBVEg9L3Vzci9sb2NhbC9zYmluOi91c3IvbG9jYWwvYmluOi91c3Ivc2JpbjovdXNyL2Jpbjovc2JpbjovYmluIl0sIkVudHJ5cG9pbnQiOltdLCJDbWQiOlsiYmFzaCJdfSwiY3JlYXRlZCI6IjIwMjYtMTItMThUMDA6MDA6MDBaIiwiaGlzdG9yeSI6W3siY3JlYXRlZCI6IjIwMjYtMTItMThUMDA6MDA6MDBaIiwiY3JlYXRlZF9ieSI6IiMgZGViaWFuLnNoIC0tYXJjaCAnYXJtNjQnIG91dC8gJ3NpZCcgJ0AxNzk3NTUyMDAwJyIsImNvbW1lbnQiOiJkZWJ1ZXJyZW90eXBlIDAuMTgifV0sInJvb3RmcyI6eyJ0eXBlIjoibGF5ZXJzIiwiZGlmZl9pZHMiOlsic2hhMjU2OmQ4NWVkY2Y1N2I2YmFiMzdhYzcwZTRhODBmNjY1MjAwN2Q5MGI2MTkxMzRkNzlmYWE0Y2JmZDY2MzgxNDQ1YjEiXX0sIm9zIjoibGludXgiLCJhcmNoaXRlY3R1cmUiOiJhcm02NCIsInZhcmlhbnQiOiJ2OCJ9Cg=="},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"sha256:5752a1a13aa924bbf020736d53d3acf34485b975debf99e7df3791626e400efd","size":31532461}]}
+== sizes of single programs, from an empty Debian
+docker.io/library/debian:sid-slim
+blender: Need to get 275 MB 1074 MB 
+gimp: Need to get 169 MB 769 MB 
+inkscape: Need to get 101 MB 455 MB 
+krita: Need to get 316 MB 1145 MB 
+imagemagick: Need to get 13.3 MB 48.4 MB 
+kdenlive: Need to get 379 MB 1542 MB 
+audacity: Need to get 154 MB 604 MB 
+ffmpeg: Need to get 83.3 MB 238 MB 
+fluidsynth: Need to get 180 MB 421 MB 
+sox: Need to get 9196 kB 29.6 MB 
+libreoffice: Need to get 162 MB 622 MB 
+tesseract: Need to get 32.2 MB 109 MB 
+godot: Need to get 138 MB 488 MB 
+qgis: Need to get 405 MB 1716 MB 
+kicad: Need to get 276 MB 1266 MB 
+freecad: Need to get 508 MB 2334 MB 
+openscad: Need to get 93.6 MB 407 MB 
+pandoc: Need to get 30.4 MB 236 MB 
+darktable: Need to get 206 MB 881 MB 
+lmms: Need to get 112 MB 450 MB 
+musescore: E: Unable to locate package musescore4 
+scribus: Need to get 204 MB 842 MB 
+obs: Need to get 174 MB 661 MB 
+stellarium: Need to get 643 MB 1550 MB 
+octave: Need to get 192 MB 866 MB 
+gdal: Need to get 81.7 MB 331 MB 
+meshlab: Need to get 81.6 MB 378 MB 
+handbrake: Need to get 79.8 MB 230 MB 
+ardour: Need to get 153 MB 616 MB 
+shotcut: Need to get 250 MB 970 MB 
+git: E: Unable to satisfy dependencies. Reached two conflicting assignments: 
+godot:
+  Candidate: 4.7.2+ds-1
+krita:
+  Candidate: 1:5.3.5+dfsg-1
+darktable:
+  Candidate: 5.4.1-1+b6
+lmms:
+  Candidate: 1.2.2+dfsg1-7
+openscad:
+  Candidate: 2021.01-14
+pandoc:
+  Candidate: 3.14-1
+scribus:
+  Candidate: 1.6.6+dfsg-0.2+b1
+shotcut:
+  Candidate: 26.11.15+ds-1
+handbrake-cli:
+  Candidate: 1.11.2+ds1-1+b5
