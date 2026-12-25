@@ -1,0 +1,161 @@
+[0 s] Performing Streamed Install
+Success
+[31 s] KEPT 01_first
+UI hierchary dumped to: /sdcard/u.xml
+-rw-rw---- 1 u0_a65 media_rw 1871 2026-12-25 09:25 /sdcard/u.xml
+
+LINKS /data/data:
+total 816
+drwxrwx--x 115 system         system         12288 2026-12-25 09:25 .
+drwxrwx--x  50 system         system          4096 2026-12-25 09:25 ..
+drwx------   4 system         system          4096 2026-12-25 09:25 android
+drwx------   4 u0_a66         u0_a66          4096 2026-12-25 09:25 android.ext.services
+drwx------   4 u0_a33         u0_a33          4096 2026-12-25 09:25 android.ext.shared
+drwx------   4 system         system          4096 2026-12-25 09:25 com.android.DeviceAsWebcam
+in the app:
+/data/data:
+total 8
+drwxr-x--x  3 root   root     60 2026-12-25 09:25 .
+drwxrwx--x 50 system system 4096 2026-12-25 09:25 ..
+drwx------  8 u0_a87 u0_a87 4096 2026-12-25 09:25 com.thamir.mesa
+
+/data/user:
+total 4
+drwxr-x--x  2 root   root     60 2026-12-25 09:25 .
+drwxrwx--x 50 system system 4096 2026-12-25 09:25 ..
+lrwxrwxrwx  1 root   root     10 2026-12-25 09:25 0 -> /data/data
+/dev/root on /data type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+tmpfs on /data_mirror type tmpfs (rw,nosuid,nodev,noexec,relatime,mode=700,gid=1000,inode64)
+/dev/root on /data_mirror/data_ce/null type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/data_de/null type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/misc_ce/null type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/misc_de/null type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/storage_area type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/cur_profiles type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data_mirror/ref_profiles type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+/dev/root on /data/user/0 type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+-rwxr-xr-x 1 u0_a87 u0_a87 3942544 2026-12-25 09:25 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perl
+-rwxr-xr-x 1 u0_a87 u0_a87 3942544 2026-12-25 09:25 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perl5.40.1
+
+[34 s] Ubuntu there: 26.04.1PRETTY_NAME="Ubuntu 26.04.1 LTS"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+
+[44 s] KEPT 02_terminal
+[54 s] KEPT 03_typed
+[58 s] KEPT 04_menu
+[63 s] KEPT 05_tools
+[65 s] ertificates?echo MESA_GIT_OK?apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends curl ripgrep nodejs npm ffmpeg || echo MESA_TOOLCHAIN_PARTIAL?rm -rf /var/lib/apt/lists/*?echo MESA_TOOLCHAIN_OK
+apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends --allow-remove-essential coreutils-from-gnu coreutils-from-uutils-
+2026-12-25 09:26:30 install coreutils-from-gnu:all <none> 0.0.0~ubuntu25
+2026-12-25 09:26:30 status half-installed coreutils-from-gnu:all 0.0.0~ubuntu25
+
+[97 s] utils-from-gnu coreutils-from-uutils-?fi?apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends git ca-certificates?echo MESA_GIT_OK?apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends curl ripgrep nodejs npm ffmpeg || echo MESA_TOOLCHAIN_PARTIAL?rm -rf /var/lib/apt/lists/*?echo MESA_TOOLCHAIN_OK
+[dpkg-preconfigu]
+2026-12-25 09:27:02 install node-acorn:all <none> 8.16.0+ds+~cs25.18.7-4
+2026-12-25 09:27:02 status half-installed node-acorn:all 8.16.0+ds+~cs25.18.7-4
+
+[129 s] ial coreutils-from-gnu coreutils-from-uutils-?fi?apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends git ca-certificates?echo MESA_GIT_OK?apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends curl ripgrep nodejs npm ffmpeg || echo MESA_TOOLCHAIN_PARTIAL?rm -rf /var/lib/apt/lists/*?echo MESA_TOOLCHAIN_OK
+[dpkg-preconfigu]
+2026-12-25 09:27:33 status unpacked fontconfig:arm64 2.17.1-3ubuntu1
+2026-12-25 09:27:33 status half-configured fontconfig:arm64 2.17.1-3ubuntu1
+
+[137 s] tools after 72
+[137 s] KEPT 06_tools_done
+[150 s] KEPT 07_versions
+[155 s] KEPT 08_menu
+[169 s] KEPT 09_programs
+[176 s] KEPT 10_find
+[180 s] KEPT 11_found
+[187 s] KEPT 12_installing
+[189 s] /data/data/com.thamir.mesa/files/programs/usr/bin/sox
+cat: /data/data/com.thamir.mesa/files/programs/.mesa-programs: No such file or directory
+172	/data/data/com.thamir.mesa/files/programs
+libproot.so --kill-on-exit --link2symlink -0 -w /workspace -b /dev -b /proc -b /sys -b /data/user/0/com.thamir.mesa/files/ubuntu/.l2s -r /data/data/com.thamir.mesa/files/ubuntu -b /data/user/0/com.tha
+[dpkg-preconfigu]
+[dpkg-preconfigu]
+
+[195 s] sox after 6
+[195 s] KEPT 13_installed
+12-25 09:25:26.063 D/MultiInternetWifiNetworkFactory(  292): got request NetworkRequest [ REQUEST id=51, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10087 RequestorUid: 10087 RequestorPkg: 
+12-25 09:25:26.064 D/EthernetNetworkFactory(  292): eth0: onNetworkNeeded for request: NetworkRequest [ REQUEST id=51, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10087 RequestorUid: 10087 
+12-25 09:25:26.085 D/nativeloader( 1866): Load /data/app/~~8cAPOvGrdr9YkbPMNDIESg==/com.thamir.mesa-cp9BnvkcPbwW_Xp-YMACuA==/lib/arm64/libmesa_daemon.so using class loader ns clns-7 (caller=/data/app/~~8cAPOvGrdr9YkbPMNDIESg==/com.thamir.me
+12-25 09:25:26.149 I/mesa    ( 1866): mesa_daemon::session::models_ops: gpt-5 is gone; using gpt-6.2-sol
+12-25 09:25:26.149 I/mesa    ( 1866): mesa_daemon::session::models_ops: gemini-2.5-flash is gone; using gemini-3.5-flash-lite
+12-25 09:25:26.156 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 09:25:26.156 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: installing rootfs alpine-3.21.3
+12-25 09:25:26.187 D/CoreBackPreview(  292): Window{8027b7f u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@8ccd80a, mPriority=0, m
+12-25 09:25:26.208 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 09:25:26.218 I/ActivityTaskManager(  292): Displayed com.thamir.mesa/.MainActivity for user 0: +316ms
+12-25 09:25:26.231 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 09:25:26.231 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 09:25:26.231 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 09:25:26.231 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 09:25:26.294 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: checking native libs
+12-25 09:25:26.294 I/mesa    ( 1866): mesa_daemon::jni_bootstrap: shell setup: ready
+12-25 09:25:26.296 I/ImeTracker(  292): com.thamir.mesa:fc78ff8f: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-25 09:25:26.296 I/ImeTracker(  292): com.thamir.mesa:fc78ff8f: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-25 09:25:26.780 D/CoreBackPreview(  292): Window{8555e6e u0 Splash Screen com.thamir.mesa EXITING}: Setting back callback null
+12-25 09:25:30.123 I/mesa    ( 1866): mesa_daemon::shared: activating Ubuntu guest at /data/user/0/com.thamir.mesa/files/ubuntu
+12-25 09:25:30.123 I/mesa    ( 1866): mesa_daemon::shared: mesa-pilot guest bridge ready on 127.0.0.1:35315
+12-25 09:25:30.137 I/mesa    ( 1866): mesa_daemon::session::mcp_ops: synced 4 MCP servers into 4 config files
+12-25 09:25:31.265 D/ProfileInstaller( 1866): Installing profile for com.thamir.mesa
+12-25 09:25:57.802 D/AndroidRuntime( 2063): >>>>>> START com.android.internal.os.RuntimeInit uid 0 <<<<<<
+12-25 09:25:57.804 I/AndroidRuntime( 2063): Using default boot image
+12-25 09:25:57.804 I/AndroidRuntime( 2063): Leaving lock profiling enabled
+12-25 09:25:57.872 D/AndroidRuntime( 2063): Calling main entry com.android.commands.uiautomator.Launcher
+12-25 09:25:58.887 D/AndroidRuntime( 2063): Shutting down VM
+12-25 09:25:59.807 I/WifiService(  292): acquireWifiLock uid=10087 lockMode=4 packageName=com.thamir.mesa
+12-25 09:26:11.350 I/ImeTracker( 1866): com.thamir.mesa:e4ee28e4: onRequestShow at ORIGIN_CLIENT reason SHOW_SOFT_INPUT fromUser false
+12-25 09:26:11.387 D/CoreBackPreview(  292): Window{8027b7f u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@15e36fb, mPriority=0, m
+12-25 09:26:11.761 W/InteractionJankMonitor( 1866): Initializing without READ_DEVICE_CONFIG permission. enabled=true, interval=1, missedFrameThreshold=3, frameTimeThreshold=64, package=com.thamir.mesa
+12-25 09:26:12.197 I/ImeTracker( 1866): com.thamir.mesa:e4ee28e4: onShown
+12-25 09:26:21.078 I/ImeTracker( 1866): com.thamir.mesa:7e2da63a: onRequestHide at ORIGIN_CLIENT reason HIDE_SOFT_INPUT fromUser false
+12-25 09:26:21.079 D/CoreBackPreview(  292): Window{8027b7f u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@8aa7248, mPriority=0, m
+12-25 09:26:21.580 I/ImeTracker( 1866): com.thamir.mesa:ffcd7932: onRequestHide at ORIGIN_CLIENT reason HIDE_SOFT_INPUT_ON_ANIMATION_STATE_CHANGED fromUser false
+12-25 09:26:21.580 I/ImeTracker( 1866): com.thamir.mesa:7e2da63a: onHidden
+12-25 09:26:21.581 I/ImeTracker(  292): com.thamir.mesa:ffcd7932: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-25 09:26:22.545 E/FrameTracker( 1866): force finish cuj, time out: J<IME_INSETS_SHOW_ANIMATION::0@1@com.thamir.mesa>
+12-25 09:26:31.939 E/FrameTracker( 1866): force finish cuj, time out: J<IME_INSETS_HIDE_ANIMATION::1@1@com.thamir.mesa>
+12-25 09:27:44.032 I/ImeTracker( 1866): com.thamir.mesa:7e905444: onRequestShow at ORIGIN_CLIENT reason SHOW_SOFT_INPUT fromUser false
+12-25 09:27:44.036 D/CoreBackPreview(  292): Window{8027b7f u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@6803cb6, mPriority=0, m
+12-25 09:27:44.556 I/ImeTracker( 1866): com.thamir.mesa:7e905444: onShown
+12-25 09:27:54.854 E/FrameTracker( 1866): force finish cuj, time out: J<IME_INSETS_SHOW_ANIMATION::0@1@com.thamir.mesa>
+12-25 09:27:56.734 D/CoreBackPreview(  292): Window{8027b7f u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@3ecb4a8, mPriority=0, m
+12-25 09:27:57.157 I/ImeTracker( 1866): com.thamir.mesa:a592dfeb: onRequestHide at ORIGIN_CLIENT reason HIDE_SOFT_INPUT_ON_ANIMATION_STATE_CHANGED fromUser false
+12-25 09:27:57.158 I/ImeTracker(  292): com.thamir.mesa:a592dfeb: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-25 09:27:57.814 I/ImeTracker( 1866): com.thamir.mesa:4eaf51f9: onRequestHide at ORIGIN_CLIENT reason HIDE_SOFT_INPUT fromUser false
+12-25 09:27:57.815 I/ImeTracker(  292): com.thamir.mesa:4eaf51f9: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-25 09:28:07.419 E/FrameTracker( 1866): force finish cuj, time out: J<IME_INSETS_HIDE_ANIMATION::1@1@com.thamir.mesa>
+12-25 09:28:16.093 I/ImeTracker( 1866): com.thamir.mesa:f5e3ffd2: onRequestShow at ORIGIN_CLIENT reason SHOW_SOFT_INPUT fromUser false
+12-25 09:28:16.102 D/CoreBackPreview(  292): Window{8027b7f u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@23889f0, mPriority=0, m
+12-25 09:28:16.639 I/ImeTracker( 1866): com.thamir.mesa:f5e3ffd2: onShown
+12-25 09:28:22.833 D/CoreBackPreview(  292): Window{8027b7f u0 com.thamir.mesa/com.thamir.mesa.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@b2c2bb4, mPriority=0, m
+12-25 09:28:23.290 I/ImeTracker( 1866): com.thamir.mesa:6ff855f0: onRequestHide at ORIGIN_CLIENT reason HIDE_SOFT_INPUT_ON_ANIMATION_STATE_CHANGED fromUser false
+12-25 09:28:23.290 I/ImeTracker(  292): com.thamir.mesa:6ff855f0: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-25 09:28:26.407 I/ImeTracker( 1866): com.thamir.mesa:d3f60e32: onRequestHide at ORIGIN_CLIENT reason HIDE_SOFT_INPUT fromUser false
+12-25 09:28:26.407 I/ImeTracker(  292): com.thamir.mesa:d3f60e32: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-25 09:28:26.965 E/FrameTracker( 1866): force finish cuj, time out: J<IME_INSETS_SHOW_ANIMATION::0@1@com.thamir.mesa>
+12-25 09:28:33.530 E/FrameTracker( 1866): force finish cuj, time out: J<IME_INSETS_HIDE_ANIMATION::1@1@com.thamir.mesa>
+
+[216 s] KEPT 14_sox
+[217 s] total 8
+drwxrwxrwt  2 u0_a87 u0_a87 4096 2026-12-25 09:27 .
+drwx------ 20 u0_a87 u0_a87 4096 2026-12-25 09:25 ..
+
+[221 s] links total 4636
+drwx------  2 u0_a87 u0_a87   61440 2026-12-25 09:27 .
+drwx------ 20 u0_a87 u0_a87    4096 2026-12-25 09:25 ..
+lrwxrwxrwx  1 u0_a87 u0_a87      69 2026-12-25 09:26 .l2s.diversions0001 -> /data/data/com.thamir.mesa/files/ubuntu/.l2s/.l2s.diversions0001.0001
+-rw-r--r--  1 u0_a87 u0_a87    1013 2026-12-25 09:26 .l2s.diversions0001.0001
+lrwxrwxrwx  1 u0_a87 u0_a87      72 2026-12-25 09:26 .l2s.perl.dpkg-new0001 -> /data/data/com.thamir.mesa/files/ubuntu/.l2s/.l2s.perl.dpkg-new0001.0002
+-rwxr-xr-x  1 u0_a87 u0_a87 3942544 2026-12-17 12:24 .l2s.perl.dpkg-new0001.0002
+lrwxrwxrwx  1 u0_a87 u0_a87      75 2026-12-25 09:26 .l2s.perlbug.dpkg-new0001 -> /data/data/com.thamir.mesa/files/ubuntu/.l2s/.l2s.perlbug.dpkg-new0001.0002
+lrwxrwxrwx 1 u0_a87 u0_a87    67 2026-12-25 09:26 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perl -> /data/data/com.thamir.mesa/files/ubuntu/.l2s/.l2s.perl.dpkg-new0001
+-rwxr-xr-x 1 u0_a87 u0_a87 67944 2026-12-17 12:24 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perl5.40-aarch64-linux-gnu
+lrwxrwxrwx 1 u0_a87 u0_a87    67 2026-12-25 09:26 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perl5.40.1 -> /data/data/com.thamir.mesa/files/ubuntu/.l2s/.l2s.perl.dpkg-new0001
+lrwxrwxrwx 1 u0_a87 u0_a87    70 2026-12-25 09:26 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perlbug -> /data/data/com.thamir.mesa/files/ubuntu/.l2s/.l2s.perlbug.dpkg-new0001
+-rwxr-xr-x 1 u0_a87 u0_a87   125 2025-08-16 18:03 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perldoc
+-rwxr-xr-x 1 u0_a87 u0_a87 10867 2026-12-17 12:24 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perlivp
+lrwxrwxrwx 1 u0_a87 u0_a87    70 2026-12-25 09:26 /data/data/com.thamir.mesa/files/ubuntu/usr/bin/perlthanks -> /data/data/com.thamir.mesa/files/ubuntu/.l2s/.l2s.perlbug.dpkg-new0001
+
