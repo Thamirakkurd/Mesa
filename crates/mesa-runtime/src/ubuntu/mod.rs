@@ -20,7 +20,7 @@ use crate::rootfs::{extract_rootfs_with, rootfs_installed, ROOTFS_MARKER};
 use download::download_ubuntu;
 use fixups::UBUNTU_BASE_URL;
 
-pub use download::{download_with_resume, forget_download, verify_sha256};
+pub use download::{download_with_resume, forget_download, verify_sha256, PAUSES};
 pub use fixups::{
     cstrings_to_args, ensure_guest_groups, missing_group_lines, run_guest_script,
     validate_ubuntu_rootfs, TOOLCHAIN_SCRIPT,

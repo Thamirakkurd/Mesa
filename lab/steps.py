@@ -37,4 +37,6 @@ def fact(value, note=None):
         document.querySelectorAll('.lab-new').forEach(e=>e.remove()); const n=v.cloneNode(true); n.classList.add('lab-new'); n.querySelector('.kit-row-label').innerText='Graphics chip'; n.querySelector('.kit-row-value').innerText=value; v.after(n); }""", [value, note])
 def sheet():
     programs(); row("Godot").locator(".program-open").click(); pg.wait_for_timeout(1200); shot("40_before"); fact("Adreno 830"); shot("41_used"); fact("Not used"); shot("42_not")
-for name, does in [("godot", godot), ("chip", chip), ("sheet", sheet), ("gl", gl)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
+def order():
+    chat("mesa-get mesa-vulkan-drivers; echo code $?", "Install", limit=1500); driver("soft.so")
+for name, does in [("godot", godot), ("sheet", sheet), ("order", order), ("gl", gl)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
