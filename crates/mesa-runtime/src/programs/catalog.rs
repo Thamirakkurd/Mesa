@@ -34,19 +34,11 @@ const ENTRIES: &[Entry] = &[
         name: "Godot",
         about: "Makes games",
         group: Making,
-        // A screen that nobody sees, to take pictures of the game.
-        packages: &[
-            "godot",
-            "xvfb",
-            "xauth",
-            "libgl1",
-            "libgl1-mesa-dri",
-            "libvulkan1",
-            "fonts-noto-core",
-        ],
+        // Made of what its makers publish, by `godot.sh`.
+        packages: &["mesa-godot"],
         commands: &["godot", "mesa-game"],
-        download_mb: 200,
-        size_mb: 545,
+        download_mb: 300,
+        size_mb: 884,
     },
     Entry {
         id: "openscad",
@@ -228,6 +220,13 @@ const ENTRIES: &[Entry] = &[
         size_mb: 1266,
     },
 ];
+
+/// Programs that come from their makers, and the page that leads to the newest one: its address
+/// ends with the version, such as "4.8-stable".
+pub const MAKERS: [(&str, &str); 1] = [(
+    "mesa-godot",
+    "https://github.com/godotengine/godot-builds/releases/latest",
+)];
 
 impl Entry {
     pub fn program(&self) -> Program {

@@ -1,0 +1,65 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://hud.gd" id="hud"]
+
+[sub_resource type="LabelSettings" id="big"]
+font_size = 52
+outline_size = 10
+outline_color = Color(0.1, 0.12, 0.2, 0.8)
+
+[sub_resource type="CircleShape2D" id="round"]
+radius = 95.0
+
+[sub_resource type="Gradient" id="fade"]
+offsets = PackedFloat32Array(0, 0.86, 0.9, 1)
+colors = PackedColorArray(1, 1, 1, 0.35, 1, 1, 1, 0.35, 1, 1, 1, 0.75, 1, 1, 1, 0)
+
+[sub_resource type="GradientTexture2D" id="disc"]
+gradient = SubResource("fade")
+width = 190
+height = 190
+fill = 1
+fill_from = Vector2(0.5, 0.5)
+fill_to = Vector2(1, 0.5)
+
+[node name="Hud" type="CanvasLayer"]
+script = ExtResource("hud")
+
+[node name="Coins" type="Label" parent="."]
+anchor_right = 1.0
+offset_top = 90.0
+offset_bottom = 170.0
+label_settings = SubResource("big")
+horizontal_alignment = 1
+
+[node name="Stick" type="VirtualJoystick" parent="."]
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 60.0
+offset_top = -400.0
+offset_right = 360.0
+offset_bottom = -100.0
+joystick_size = 220.0
+tip_size = 100.0
+action_left = &"ui_left"
+action_right = &"ui_right"
+action_up = &"ui_up"
+action_down = &"ui_down"
+
+[node name="Right" type="Control" parent="."]
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+
+[node name="Jump" type="TouchScreenButton" parent="Right"]
+position = Vector2(-270, -345)
+texture_normal = SubResource("disc")
+shape = SubResource("round")
+action = "ui_accept"
+
+[node name="Arrow" type="Polygon2D" parent="Right/Jump"]
+position = Vector2(95, 95)
+color = Color(0.1, 0.12, 0.2, 0.75)
+polygon = PackedVector2Array(0, -38, 40, 26, -40, 26)

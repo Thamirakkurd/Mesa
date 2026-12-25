@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::debian::{read_madison, read_status};
+use super::debian::{read_madison, read_status, version_in};
 use super::runner::{parent, project_of, workspace_of};
 use super::work::read_line;
 use super::*;
@@ -54,6 +54,16 @@ fn what_debian_says_about_its_packages() {
     assert_eq!(newest["krita"], "1:5.3.5+dfsg-1");
     assert_eq!(newest["blender"], "5.3.1+dfsg-1");
     assert!(read_madison(&json!({})).is_empty());
+    let page = "/godotengine/godot-builds/releases/tag/4.8.1-stable";
+    assert_eq!(version_in(page).as_deref(), Some("4.8.1"));
+    for odd in [
+        "/a/releases/latest",
+        "/a/tag/4.9-beta2",
+        "/a/tag/-stable",
+        "",
+    ] {
+        assert_eq!(version_in(odd), None, "{odd}");
+    }
 }
 
 #[test]
@@ -159,5 +169,7 @@ fn doors_come_and_go_with_the_programs() {
     for command in ["mesa-3d", "mesa-game", "mesa-chip"] {
         assert!(debian.join("usr/local/bin").join(command).is_file());
     }
-    assert!(debian.join("usr/local/share/mesa/game.md").is_file());
+    for file in ["game.md", "game_app.py", "godot.sh", "start/project.godot"] {
+        assert!(debian.join("usr/local/share/mesa").join(file).is_file());
+    }
 }

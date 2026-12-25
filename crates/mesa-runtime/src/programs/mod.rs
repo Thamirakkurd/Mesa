@@ -13,7 +13,7 @@ mod runner;
 mod work;
 
 pub use catalog::{by_command, by_id, known, Entry};
-pub use debian::{ensure_debian, folder, installed, newest, packages, short, Kept};
+pub use debian::{ensure_debian, folder, installed, is_there, newest, packages, short, Kept};
 pub use doors::{furnish, guide, write as write_doors};
 pub use runner::{serve, ProgramNeed, ProgramsPort};
 pub use work::{run as run_work, News, Work};

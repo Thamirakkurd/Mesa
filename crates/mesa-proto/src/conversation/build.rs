@@ -13,6 +13,8 @@ pub struct TestApp {
     pub stage: TestStage,
     /// What the user should know now, such as why Android did not install it.
     pub note: String,
+    /// A game made with Godot. Nothing of Google is needed to build it.
+    pub is_game: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

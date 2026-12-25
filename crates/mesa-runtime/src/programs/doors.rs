@@ -27,10 +27,28 @@ const CHIP_DOOR: &str = include_str!("guest/mesa-chip");
 const CHIP: &str = r#"{"file_format_version": "1.0.1", "ICD": {"api_version": "1.4.0",
 "library_path": "/usr/local/share/mesa/libturnip.so"}}
 "#;
-/// What `mesa-game` reads.
-const GAME: [(&str, &str); 3] = [
+/// The game that `mesa-game new` begins with.
+const START: [(&str, &str); 11] = [
+    ("coin.gd", include_str!("guest/start/coin.gd")),
+    ("coin.tscn", include_str!("guest/start/coin.tscn")),
+    ("font.tres", include_str!("guest/start/font.tres")),
+    ("hero.gd", include_str!("guest/start/hero.gd")),
+    ("hero.tscn", include_str!("guest/start/hero.tscn")),
+    ("hud.gd", include_str!("guest/start/hud.gd")),
+    ("hud.tscn", include_str!("guest/start/hud.tscn")),
+    ("icon.svg", include_str!("guest/start/icon.svg")),
+    ("main.gd", include_str!("guest/start/main.gd")),
+    ("main.tscn", include_str!("guest/start/main.tscn")),
+    ("project.godot", include_str!("guest/start/project.godot")),
+];
+/// What `mesa-game` reads, and how Godot becomes a package.
+const GAME: [(&str, &str); 7] = [
+    ("godot.sh", include_str!("guest/godot.sh")),
+    ("game_app.py", include_str!("guest/game_app.py")),
+    ("game_new.py", include_str!("guest/game_new.py")),
     ("game.md", include_str!("guest/game.md")),
     ("game_check.gd", include_str!("guest/game_check.gd")),
+    ("game_play.gd", include_str!("guest/game_play.gd")),
     ("game_sheet.gd", include_str!("guest/game_sheet.gd")),
 ];
 
@@ -102,6 +120,11 @@ pub fn furnish(data: &Path) -> io::Result<()> {
     fs::write(share.join("mesa3d.py"), MODELS)?;
     for (name, text) in GAME {
         fs::write(share.join(name), text)?;
+    }
+    let start = share.join("start");
+    fs::create_dir_all(&start)?;
+    for (name, text) in START {
+        fs::write(start.join(name), text)?;
     }
     let bin = home.join(BIN);
     fs::create_dir_all(&bin)?;
