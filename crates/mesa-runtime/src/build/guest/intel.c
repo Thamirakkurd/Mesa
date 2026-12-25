@@ -10,10 +10,15 @@
 #include <string.h>
 #include <unistd.h>
 
-#define QEMU "/usr/bin/qemu-x86_64-static"
 #define LIBRARIES "/opt/mesa-android/x86"
 
 extern char **environ;
+
+// Newer releases of Ubuntu have it under the first name. This file outlives a move to one.
+static char *qemu(void) {
+    static char name[] = "/usr/bin/qemu-x86_64", old[] = "/usr/bin/qemu-x86_64-static";
+    return access(name, X_OK) ? old : name;
+}
 
 static int is_intel(const char *path) {
     unsigned char head[20];
@@ -43,7 +48,7 @@ static const char *look_up(const char *name, char *found, size_t room) {
 
 // The translated program itself must not load this file: it is made for ARM.
 #define TRANSLATED(argv, path)                                                         \
-    char *start[] = {QEMU, "-U", "LD_PRELOAD", "-L", LIBRARIES, "-0",                  \
+    char *start[] = {qemu(), "-U", "LD_PRELOAD", "-L", LIBRARIES, "-0",                  \
                      argv[0] ? argv[0] : (char *)path, (char *)path};                  \
     int first = sizeof start / sizeof *start, count = 0;                               \
     while (argv[count]) count++;                                                       \
@@ -56,7 +61,7 @@ int execve(const char *path, char *const argv[], char *const env[]) {
     if (!real) real = dlsym(RTLD_NEXT, "execve");
     if (!is_intel(path)) return real(path, argv, env);
     TRANSLATED(argv, path)
-    return real(QEMU, more, env);
+    return real(start[0], more, env);
 }
 
 int execvpe(const char *name, char *const argv[], char *const env[]) {
@@ -107,7 +112,7 @@ static int spawn(const char *how, pid_t *pid, const char *name, const char *path
     spawner *real = (spawner *)dlsym(RTLD_NEXT, how);
     if (!is_intel(path)) return real(pid, name, actions, attr, argv, env);
     TRANSLATED(argv, path)
-    return real(pid, QEMU, actions, attr, more, env);
+    return real(pid, start[0], actions, attr, more, env);
 }
 
 int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,

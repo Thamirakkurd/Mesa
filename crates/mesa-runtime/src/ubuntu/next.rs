@@ -7,11 +7,12 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use mesa_proto::UbuntuState;
 
-use super::{fixups, links, prepare, ubuntu_rootfs_dir};
+use super::{fixups, prepare, ubuntu_rootfs_dir};
 use crate::build::TOOLS;
 use crate::programs::{run_work, News, Work};
 use crate::resources::storage;
@@ -67,10 +68,15 @@ fn order(version: &str) -> Vec<u32> {
     parts.filter_map(|part| part.parse().ok()).collect()
 }
 
+fn next_folder(data: &Path) -> PathBuf {
+    data.join(format!("ubuntu-{}", fixups::UBUNTU_VERSION))
+}
+
 /// How it is now, without the size of the one before.
 pub fn state(data: &Path) -> UbuntuState {
     let version = release(&ubuntu_rootfs_dir(data));
     let newest = fixups::UBUNTU_VERSION;
+    let is_there = before(data).is_some_and(|folder| folder == next_folder(data));
     let is_old = !version.is_empty() && order(&version) < order(newest);
     // Nothing in one that is half deleted says which it was.
     let before = before(data).map(|folder| match release(&folder) {
@@ -78,7 +84,7 @@ pub fn state(data: &Path) -> UbuntuState {
         version => version,
     });
     UbuntuState {
-        next: if is_old { newest } else { "" }.to_owned(),
+        next: if is_old && !is_there { newest } else { "" }.to_owned(),
         before: before.unwrap_or_default(),
         version,
         ..UbuntuState::default()
@@ -95,9 +101,9 @@ pub async fn move_on(
     mut tell: impl FnMut(&str, u8),
 ) -> Result<Vec<String>, String> {
     let old = ubuntu_rootfs_dir(data);
-    let new = data.join(format!("ubuntu-{}", fixups::UBUNTU_VERSION));
-    if new == old {
-        return Err("This Ubuntu is the newest one already".to_owned());
+    let new = next_folder(data);
+    if new == old || before(data).as_ref() == Some(&new) {
+        return Err("The newest Ubuntu is there already".to_owned());
     }
     // The tools for building apps can be downloaded again, all else cannot.
     let sizes = ["root", "opt", "usr/local", "home"].map(|part| storage::size(&old.join(part)));
@@ -109,7 +115,10 @@ pub async fn move_on(
         storage::check_room(data, needed.saturating_sub(tools))?;
     }
 
-    // One that was not finished last time.
+    // One that was not finished last time. The AI models may have been in it already.
+    if !old.join(MODELS).exists() {
+        hand_over(&new, &old).map_err(|err| err.to_string())?;
+    }
     remove(&new)?;
     prepare(data, &new, |percent| tell("Downloading", percent / 5)).await?;
     for home in [&old, &new] {
@@ -155,7 +164,7 @@ pub async fn move_on(
     Ok(broken)
 }
 
-/// Go back to the Ubuntu before. The newer one stays, to go forward again.
+/// Change over to the other Ubuntu. This one stays, so it goes both ways.
 pub fn move_back(data: &Path) -> Result<(), String> {
     let new = ubuntu_rootfs_dir(data);
     let old = before(data).ok_or("There is no other Ubuntu to go back to")?;
@@ -180,9 +189,23 @@ fn remove(folder: &Path) -> Result<(), String> {
     if !folder.exists() {
         return Ok(());
     }
-    let removed = links::remove_tree(folder, folder);
-    let text = |err| format!("{} could not be deleted: {err}", folder.display());
-    removed.map(|_| ()).map_err(text)
+    // Some programs lock their folders, even for the one who owns them.
+    let removed = fs::remove_dir_all(folder).or_else(|_| {
+        unlock(folder)?;
+        fs::remove_dir_all(folder)
+    });
+    removed.map_err(|err| format!("{} could not be deleted: {err}", folder.display()))
+}
+
+fn unlock(folder: &Path) -> io::Result<()> {
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            unlock(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn write_name(data: &Path, file: &str, name: Option<std::ffi::OsString>) -> io::Result<()> {
@@ -263,10 +286,18 @@ mod tests {
         move_back(data).unwrap();
         assert_eq!(ubuntu_rootfs_dir(data), old);
         assert!(old.join(MODELS).join("a.gguf").is_file());
-        assert_eq!(state(data).before, "26.04.1");
+        let now = state(data);
+        // It is there already, so it is not offered again.
+        assert_eq!((now.next.as_str(), now.before.as_str()), ("", "26.04.1"));
+        // Go keeps what it has downloaded in locked folders.
+        let locked = new.join("root/go/pkg");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("a"), "").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
         remove_before(data).unwrap();
         assert!(!new.exists() && old.exists());
-        assert_eq!(state(data).before, "");
+        let now = state(data);
+        assert_eq!((now.next.as_str(), now.before.as_str()), ("26.04", ""));
     }
 
     #[test]

@@ -601,7 +601,7 @@ fn UbuntuParts(state: UbuntuState, now: Now, on_done: EventHandler<()>) -> Eleme
                 },
             }
             GroupNote {
-                text: "If something does not work in the new one, go back. What you have changed in the new one stays there. When all is fine, delete the old one."
+                text: "You can change over to it at any time. What you have changed in one of them stays there. When you do not need it any more, delete it."
                     .to_owned(),
             }
             div { class: "program-buttons",
@@ -609,7 +609,7 @@ fn UbuntuParts(state: UbuntuState, now: Now, on_done: EventHandler<()>) -> Eleme
                     class: "btn",
                     r#type: "button",
                     onclick: move |_| act(ProgramsOp::MoveBack),
-                    "Go back to {before}"
+                    "Use {before}"
                 }
                 button {
                     class: "btn danger",
