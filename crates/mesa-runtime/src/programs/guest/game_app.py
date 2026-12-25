@@ -180,6 +180,9 @@ def broken(lines):
 
 
 def make(folder, file):
+    if not os.path.isdir(f"{folder}/.godot"):
+        # The first time it misses what it has not read yet.
+        godot(folder, "--import")
     lines = godot(folder, "--import")
     if broken(lines):
         stop("The game has a mistake", lines)

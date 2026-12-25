@@ -1,0 +1,45 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://hero.gd" id="hero"]
+[ext_resource type="AudioStream" path="res://sounds/jump.wav" id="jump"]
+
+[sub_resource type="CapsuleShape3D" id="shape"]
+radius = 0.35
+height = 1.6
+
+[sub_resource type="StandardMaterial3D" id="coat"]
+albedo_color = Color(0.82, 0.29, 0.2, 1)
+roughness = 0.6
+
+[sub_resource type="CapsuleMesh" id="body"]
+material = SubResource("coat")
+radius = 0.35
+height = 1.6
+
+[sub_resource type="StandardMaterial3D" id="dark"]
+albedo_color = Color(0.1, 0.1, 0.13, 1)
+roughness = 0.2
+
+[sub_resource type="BoxMesh" id="eyes"]
+material = SubResource("dark")
+size = Vector3(0.42, 0.14, 0.12)
+
+[node name="Hero" type="CharacterBody3D"]
+script = ExtResource("hero")
+
+[node name="Shape" type="CollisionShape3D" parent="."]
+position = Vector3(0, 0.8, 0)
+shape = SubResource("shape")
+
+[node name="Look" type="Node3D" parent="."]
+
+[node name="Body" type="MeshInstance3D" parent="Look"]
+position = Vector3(0, 0.8, 0)
+mesh = SubResource("body")
+
+[node name="Eyes" type="MeshInstance3D" parent="Look"]
+position = Vector3(0, 1.2, -0.3)
+mesh = SubResource("eyes")
+
+[node name="Jump" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("jump")
