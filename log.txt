@@ -31,3 +31,10 @@ drwxrwxr-x 5 u0_a236 u0_a236    4096 2026-12-25 14:25 ..
 -rw-rw-rw- 1 u0_a236 u0_a236   69684 2026-12-25 14:25 monkey.glb
 -rw-rw-rw- 1 u0_a236 u0_a236 5531496 2026-12-25 14:25 smith.glb
 
+KEPT 40_chat
+UI []
+[200 s] BUTTON smith [84, 664, 191, 716]
+KEPT 41_viewer
+UI: Mesa | My game Game | Draft UI | New chat | Chat actions | Make a smith for my game | Copy message | Select text | The smith is done. He has six movements, and the hammer is i | smith | smith.glb | Turn him to look at his back. | Copy message | Select text | Fork from here | Export .md | Scroll to latest | Ask Mesa | Add attachment | fake-1 | Voice input | Chat | Files | Terminal | Menu
+KEPT 42_turned
+[229 s] 
