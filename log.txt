@@ -1,0 +1,11 @@
+wine: 0 MB
+@@ box64 "tag_name": "v0.4.4
+@@ wine:
+@@   Installed: (none)
+@@   Candidate: 9.0~repack-4build3
+@@   Version table:
+@@      9.0~repack-4build3 500
+@@         500 http://ports.ubuntu.com/ubuntu-ports noble/universe arm64 Packages
+@@ box64:
+@@   Installed: (none)
+real	0m0.353s

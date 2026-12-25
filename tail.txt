@@ -1,0 +1,19 @@
++ curl -fsSL https://api.github.com/repos/ptitSeb/box64/releases/latest
++ grep -o '"tag_name": *"[^"]*'
++ sed 's/^/@@ box64 /'
+@@ box64 "tag_name": "v0.4.4
++ apt-cache policy wine box64
++ sed 's/^/@@ /'
++ head -8
+@@ wine:
+@@   Installed: (none)
+@@   Candidate: 9.0~repack-4build3
+@@   Version table:
+@@      9.0~repack-4build3 500
+@@         500 http://ports.ubuntu.com/ubuntu-ports noble/universe arm64 Packages
+@@ box64:
+@@   Installed: (none)
+
+real	0m0.353s
+user	0m0.033s
+sys	0m0.052s
