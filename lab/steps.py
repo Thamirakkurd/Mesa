@@ -24,9 +24,12 @@ def games():
     look("soft"); chat("godot --path . --quit-after 2 --headless --version; mesa-run xvfb-run -a mesa-chip godot --path . --quit-after 5 2>&1 | grep -E 'Vulkan|OpenGL' ", limit=600)
     driver("bad.so"); look("bad")
     chat("mesa-chip off; mesa-chip", limit=100); driver("soft.so"); look("off"); chat("mesa-chip on", limit=300)
+def gl():
+    subprocess.run(["bash", "-c", f"mkdir -p {D}/workspace/shop && cp -R lab/game/. {D}/workspace/shop/; sed -i 's#models/man.glb#x#' {D}/workspace/shop/main.tscn; sed -i 's/rendering_method=.*/rendering_method=\"gl_compatibility\"/' {D}/workspace/shop/project.godot; grep render {D}/workspace/shop/project.godot"])
+    chat("mesa-game look 2; mesa-run xvfb-run -a mesa-chip godot --path . --quit-after 5 2>&1 | grep -E 'Vulkan|OpenGL'", limit=600); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/look.png out/look_gl.png"])
 def blender():
     chat("blender -b -P eevee.py 2>&1 | tail -15; ls -la eevee.png", limit=900); subprocess.run(["bash", "-c", f"cp {D}/workspace/shop/eevee.png out/"])
 def prepare():
     subprocess.run(["bash", "-c", f"mkdir -p {D}/workspace/shop && cp -R lab/game/. {D}/workspace/shop/ && cp lab/hammer.py lab/smith.py {D}/workspace/shop/"])
     chat("mesa-3d make smith.py models/man; ls -la models", "Install", limit=1500)
-for name, does in [("godot", godot), ("chip", chip), ("man", prepare), ("games", games), ("blender", blender)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])
+for name, does in [("godot", godot), ("chip", chip), ("gl", gl)]: step(name, does); subprocess.run(["bash", "-c", "tail -c 30000 server.log > out/server.log; bash lab/hand.sh"])

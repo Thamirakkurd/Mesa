@@ -1,7 +1,7 @@
 # The real engine with Mesa's own PRoot, a used Ubuntu 24.04, the real pages and a pretend AI.
 exec 2>&1
 H=$PWD; mkdir -p out data/tmp data/ubuntu tmp; L=$H/out/run.log; : > $L
-sudo apt-get install -y -qq libtalloc-dev clang > /dev/null 2>&1
+sudo apt-get install -y -qq libtalloc-dev clang libvulkan-dev > /dev/null 2>&1
 . scripts/proot-pins.env; git clone -q https://github.com/termux/proot p && git -C p checkout -q $PROOT_COMMIT; sed -i '1i #include <string.h>' p/src/extension/ashmem_memfd/ashmem_memfd.c
 CFLAGS="-O2 -DARG_MAX=131072" make -C p/src -j4 HAS_LOADER_32BIT= > make.log 2>&1 || tail make.log
 export LAB_PROOT=$H/p/src/proot LAB_LOADER=$H/p/src/loader/loader
