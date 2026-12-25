@@ -21,3 +21,13 @@ info: shizuku_starter exit with 0
 server shell         5369     1   10757752   1692 do_wait             0 S libshizuku.so
 shell         5370  5369   16303908 167660 do_epoll_wait       0 S shizuku_server
 
+KEPT 01_chat
+UI []
+total 5524
+drwxrwxr-x 2 u0_a236 u0_a236    4096 2026-12-25 14:25 .
+drwxrwxr-x 5 u0_a236 u0_a236    4096 2026-12-25 14:25 ..
+-rw-rw-rw- 1 u0_a236 u0_a236       7 2026-12-25 14:25 broken.glb
+-rw-rw-rw- 1 u0_a236 u0_a236   10976 2026-12-25 14:25 hammer.glb
+-rw-rw-rw- 1 u0_a236 u0_a236   69684 2026-12-25 14:25 monkey.glb
+-rw-rw-rw- 1 u0_a236 u0_a236 5531496 2026-12-25 14:25 smith.glb
+
