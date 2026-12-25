@@ -16,8 +16,18 @@ class H(http.server.BaseHTTPRequestHandler):
         if "You play the game" in system:
             found = re.findall(r"#(\d+) (.*?) @ (\d+) (\d+)", user); RIGHT = ("New Zealand", "Blue", "Choir", "59", "Cat"); first = asked.setdefault("game", 0); asked["game"] += 1
             good = [n for n, l, *_ in found if any(re.search(rf"(^|\W){r}($|\W)", l) for r in RIGHT)] or [n for n, l, *_ in found if re.fullmatch(r"play|start|new game|continue|ok|enter", l.strip(), re.I)]
-            if "always tap Egypt" in user: good = [n for n, l, *_ in found if "Egypt" in l] or good
-            out = "uncover" if first == 0 else f"tap #{good[0]}\n" if good else "wait 500\n"
+            if os.path.exists("rounds"):
+                # Like a quick model that looks at the picture: it names places, and it takes the wrong button first.
+                spots = [(l.replace(" (open now)", ""), int(x), int(y)) for n, l, x, y in found]
+                answer = [p for p in spots if any(re.search(rf"(^|\W){r}($|\W)", p[0]) for r in RIGHT)]
+                again = [p for p in spots if p[0] == "Play again" and p[2] < 880]; tab = [p for p in spots if p[0] == "Play"]
+                if answer: out = f"tap {answer[0][1]} {answer[0][2]}\n"; asked["tab"] = 0
+                elif again: out = f"tap {again[0][1]} {again[0][2]}\n"; asked["tab"] = 0
+                elif tab and "wrong button" not in user and asked.get("tab", 0) < 7: out = f"tap {tab[0][1]} {tab[0][2]}\n"; asked["tab"] = asked.get("tab", 0) + 1
+                else: out = "swipe 500 750 500 250 300\n"
+                time.sleep(1.6)
+            elif "always tap Egypt" in user: good = [n for n, l, *_ in found if "Egypt" in l] or good
+            if not os.path.exists("rounds"): out = "uncover" if first == 0 else f"tap #{good[0]}\n" if good else "wait 500\n"
         elif "You translate the words" in system: out = "0|English\n" + "\n".join(f"{l.split('|')[0]}|ئەمە وەرگێڕانە" for l in user.splitlines())
         elif "You help somebody with a text" in system: out = "ئەمە وەرگێڕانی کوردییە بۆ ئەو وشانەی کە هەڵبژێردراون."
         else: out = 'done "ok"'
