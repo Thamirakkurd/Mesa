@@ -6,7 +6,7 @@ use mesa_proto::{MessageStatus, ToolCallDelta};
 
 use crate::bridge;
 use crate::model::{ActiveStreamState, AppModel, MessageView};
-use crate::ui::chat::message::live_view;
+use crate::ui::chat::message::{live_view, writes};
 use crate::ui::chat::step_facts::{Body, Fact, Kind, Progress, Step};
 use crate::ui::chat::steps::{first_lines, live_activity, step_summary, RESULT_LINES};
 use crate::ui::kit::icons::{Icon, IconName};
@@ -185,8 +185,9 @@ fn Timeline(view: MessageView, mut open: Signal<Option<String>>) -> Element {
     let streaming = view.msg.status == MessageStatus::Streaming;
     let entries = timeline_entries(&view);
     let has_entries = !entries.is_empty();
-    let activity = live_activity(&view.msg.thinking, &view.msg.tool_trace);
-    let live_text = if !view.msg.content.is_empty() && view.msg.tool_trace.is_empty() {
+    let writes = writes(&view);
+    let activity = live_activity(&view.msg.thinking, &view.msg.tool_trace, writes);
+    let live_text = if writes && view.msg.tool_trace.is_empty() {
         "Writing the answer".to_owned()
     } else if activity.is_empty() {
         "Thinking".to_owned()

@@ -113,6 +113,20 @@ impl Kind {
     }
 }
 
+/// The first words of the titles, for a finished step and for one that is going on.
+const DOING: [(&str, &str); 10] = [
+    ("Ran", "Running"),
+    ("Read", "Reading"),
+    ("Listed", "Listing"),
+    ("Searched", "Searching"),
+    ("Looked", "Looking"),
+    ("Wrote", "Writing"),
+    ("Edited", "Editing"),
+    ("Planned", "Planning"),
+    ("Updated", "Updating"),
+    ("Asked", "Asking"),
+];
+
 /// How far one entry of the agent's own plan is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress {
@@ -325,8 +339,31 @@ impl Step {
             Kind::Helper => "Asked a helper".to_owned(),
             Kind::Question => "Asked you".to_owned(),
             Kind::Frames => "Looked at video frames".to_owned(),
-            Kind::Phone | Kind::Other => sentence_case(&self.name),
+            Kind::Phone | Kind::Other => match plain(&self.name).as_str() {
+                "enterplanmode" => "Planned again".to_owned(),
+                "exitplanmode" => "Finished the plan".to_owned(),
+                _ => sentence_case(&self.name),
+            },
         }
+    }
+
+    /// The title of a step that is not finished yet: "Editing kawa.py".
+    pub fn doing(&self) -> String {
+        // Antigravity's Orchestrator is two models: one plans, and hands over to one that works.
+        match plain(&self.name).as_str() {
+            "enterplanmode" => return "Planning".to_owned(),
+            "exitplanmode" => return "Starting on the plan".to_owned(),
+            _ => {}
+        }
+        let title = self.title();
+        let now = match (self.kind, title.split_once(' ')) {
+            (Kind::Phone | Kind::Other, _) | (_, None) => None,
+            (_, Some((done, rest))) => {
+                let verb = DOING.iter().find(|(past, _)| *past == done);
+                verb.map(|(_, now)| format!("{now} {rest}"))
+            }
+        };
+        now.unwrap_or(title)
     }
 
     /// Where it was, how much, or how it went. Empty if there is nothing to say.
@@ -765,6 +802,11 @@ mod tests {
         let tap = step("call_mcp_tool", args, "ok");
         assert!(tap.kind == Kind::Phone);
         assert_eq!(tap.title(), "Tap");
+        let plan = step("exit_plan_mode", r##"{"plan":"# Polish Kawa"}"##, "");
+        assert_eq!(plan.title(), "Finished the plan");
+        assert_eq!(plan.doing(), "Starting on the plan");
+        let edit = step("edit_file", r#"{"path":"art/kawa.py"}"#, "");
+        assert_eq!(edit.doing(), "Editing kawa.py");
         assert_eq!(tap.facts()[0].body, Body::Words("X: 1".into()));
     }
 

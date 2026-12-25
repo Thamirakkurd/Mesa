@@ -263,9 +263,52 @@ fn result_event(value: &Value) -> Vec<HarnessEvent> {
     terminal(text, is_error, usage(value))
 }
 
+/// How much of a call that Claude is still writing is searched for what it is about.
+const BEGUN_LIMIT: usize = 4096;
+
+/// A call that Claude is still writing. A long file takes minutes, so the user reads at once
+/// what it does.
+#[derive(Debug)]
+struct BegunCall {
+    id: String,
+    name: String,
+    /// What came of its arguments. `None` once the user has been told what it is about.
+    input: Option<String>,
+}
+
+impl BegunCall {
+    /// More of the arguments. The first whole text in them says what it is about: Claude writes
+    /// the path before the contents of the file.
+    fn more(&mut self, part: &str) -> Option<HarnessEvent> {
+        let input = self.input.as_mut()?;
+        let from = input.len();
+        input.push_str(part);
+        let about = part.match_indices('"').find_map(|(at, _)| {
+            let whole = format!("{}}}", &input[..=from + at]);
+            let fields: serde_json::Map<String, Value> = serde_json::from_str(&whole).ok()?;
+            fields.values().any(Value::is_string).then_some(whole)
+        });
+        if about.is_some() || input.len() > BEGUN_LIMIT {
+            self.input = None;
+        }
+        about.map(|arguments| self.call(arguments, None))
+    }
+
+    fn call(&self, arguments: String, result: Option<String>) -> HarnessEvent {
+        HarnessEvent::ToolCall(ToolCallDelta {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            arguments,
+            failed: result.is_some(),
+            result,
+        })
+    }
+}
+
 /// Claude Code `stream-json` events.
 #[derive(Debug, Default)]
 pub struct ClaudeParser {
+    begun: Option<BegunCall>,
     tools: HashMap<String, (String, String)>,
     streamed_thinking: bool,
     next_tool_seq: u32,
@@ -290,7 +333,8 @@ impl HarnessParser for ClaudeParser {
                 id.map(HarnessEvent::Read).into_iter().collect()
             }
             "stream_event" => {
-                let mut out = self.claude_delta(&value);
+                let mut out = self.claude_begins(&value);
+                out.extend(self.claude_delta(&value));
                 if !out.is_empty() && std::mem::take(&mut self.held_up) {
                     out.insert(0, HarnessEvent::Activity("▸ Going on".to_owned()));
                 }
@@ -386,6 +430,29 @@ impl ClaudeParser {
         waits.map(HarnessEvent::Activity).into_iter().collect()
     }
 
+    /// A new message or a new part of one: Claude may begin to write a call.
+    fn claude_begins(&mut self, value: &Value) -> Vec<HarnessEvent> {
+        let event = &value["event"];
+        let kind = event["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "message_start" | "content_block_start") {
+            return Vec::new();
+        }
+        // Its answer broke off in a call. Claude writes the whole answer again.
+        let broken = self.begun.take();
+        let broken = broken.map(|call| call.call(String::new(), Some("Not finished".to_owned())));
+        let block = &event["content_block"];
+        if block["type"] == "tool_use" {
+            self.begun = string(block, "id").map(|id| BegunCall {
+                id,
+                name: string(block, "name").unwrap_or_else(|| "tool".to_owned()),
+                input: Some(String::new()),
+            });
+        }
+        let begun = self.begun.as_ref();
+        let begun = begun.map(|call| call.call(String::new(), None));
+        broken.into_iter().chain(begun).collect()
+    }
+
     fn claude_delta(&mut self, value: &Value) -> Vec<HarnessEvent> {
         let Some(delta) = value.get("event").and_then(|event| event.get("delta")) else {
             return Vec::new();
@@ -406,6 +473,14 @@ impl ClaudeParser {
                 } else {
                     Vec::new()
                 }
+            }
+            "input_json_delta" => {
+                let part = delta.get("partial_json").and_then(Value::as_str);
+                let begun = self.begun.as_mut().zip(part);
+                begun
+                    .and_then(|(call, part)| call.more(part))
+                    .into_iter()
+                    .collect()
             }
             _ => Vec::new(),
         }
@@ -437,6 +512,7 @@ impl ClaudeParser {
                         self.next_tool_seq += 1;
                         format!("claude-tool-{}", self.next_tool_seq)
                     });
+                    self.begun.take_if(|call| call.id == id);
                     let name = string(block, "name").unwrap_or_else(|| "tool".to_owned());
                     let arguments = block
                         .get("input")
@@ -1000,6 +1076,59 @@ mod tests {
             &[r#"{"type":"result","result":"Please /login again","is_error":true}"#],
         );
         assert!(matches!(failed[0], HarnessEvent::AuthRequired(_)));
+    }
+
+    #[test]
+    fn claude_says_what_it_writes_before_it_is_written() {
+        let call = |id: &str, arguments: &str, result: Option<&str>| {
+            HarnessEvent::ToolCall(ToolCallDelta {
+                id: id.to_owned(),
+                name: "Edit".to_owned(),
+                arguments: arguments.to_owned(),
+                result: result.map(str::to_owned),
+                failed: result.is_some(),
+            })
+        };
+        let begin = |id: &str| {
+            format!(
+                r#"{{"type":"stream_event","event":{{"type":"content_block_start","index":1,"content_block":{{"type":"tool_use","id":"{id}","name":"Edit","input":{{}}}}}}}}"#
+            )
+        };
+        let part = |text: &str| {
+            serde_json::json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta",
+                    "delta": {"type": "input_json_delta", "partial_json": text},
+                },
+            })
+            .to_string()
+        };
+        let whole = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Edit","input":{"file_path":"/w/kawa.py"}}]}}"#;
+        let mut parser = ClaudeParser::default();
+        assert_eq!(parser.on_line(&begin("tu-1")), [call("tu-1", "", None)]);
+        assert!(parser
+            .on_line(&part(r#"{"replace_all":false,"file"#))
+            .is_empty());
+        assert!(parser.on_line(&part(r#"_path":"/w/ka"#)).is_empty());
+        let about = r#"{"replace_all":false,"file_path":"/w/kawa.py"}"#;
+        assert_eq!(
+            parser.on_line(&part(r#"wa.py","old_"#)),
+            [call("tu-1", about, None)]
+        );
+        // Once is enough.
+        assert!(parser.on_line(&part(r#"string":"x","#)).is_empty());
+        let all = r#"{"file_path":"/w/kawa.py"}"#;
+        assert_eq!(parser.on_line(whole), [call("tu-1", all, None)]);
+        // The answer breaks off in the next call, and comes again.
+        parser.on_line(&begin("tu-2"));
+        assert_eq!(
+            parser.on_line(r#"{"type":"stream_event","event":{"type":"message_start"}}"#),
+            [call("tu-2", "", Some("Not finished"))]
+        );
+        assert!(parser
+            .on_line(&part(r#"{"file_path":"/w/b.py""#))
+            .is_empty());
     }
 
     // Byte-for-byte NDJSON captured on device from
