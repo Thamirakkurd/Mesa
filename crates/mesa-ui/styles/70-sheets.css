@@ -421,6 +421,10 @@ button.tl-step:active {
   margin: 0 8px 12px;
 }
 
+.mcp-detail {
+  overflow-wrap: anywhere;
+}
+
 .mcp-sheet > .btn {
   margin-bottom: 14px;
 }
