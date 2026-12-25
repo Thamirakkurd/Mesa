@@ -1,0 +1,5 @@
+openscad: 193 MB
++ grep -E 'Need to get|^E:'
+Need to get 82.8 MB of archives.
+@@ stl exit 0 in 0.1 s
+real	0m20.598s

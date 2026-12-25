@@ -1,0 +1,30 @@
++ I openscad
++ apt-get install -y --no-install-recommends openscad
++ grep -E 'Need to get|^E:'
+Need to get 82.8 MB of archives.
++ apt-get clean
++ echo 'difference(){cube([40,30,10]);translate([20,15,-1])cylinder(h=12,r=6,$fn=60);}'
++ T stl openscad -o out.stl a.scad
+++ date +%s.%N
++ local t=1798177199.046054567
++ timeout 300 openscad -o out.stl a.scad
+Geometries in cache: 3
+Geometry cache size in bytes: 18312
+CGAL Polyhedrons in cache: 1
+CGAL cache size in bytes: 172752
+Total rendering time: 0:00:00.038
+   Top level object is a 3D object:
+   Simple:        yes
+   Vertices:      128
+   Halfedges:     384
+   Edges:         192
+   Halffacets:    132
+   Facets:         66
+   Volumes:         2
+++ python3 -c 'import time;print(round(time.time()-1798177199.046054567,1))'
++ echo '@@ stl exit 0 in 0.1 s'
+@@ stl exit 0 in 0.1 s
+
+real	0m20.598s
+user	0m3.742s
+sys	0m5.930s
