@@ -1,0 +1,31 @@
++ I tesseract-ocr imagemagick fonts-dejavu-core fonts-noto-core ghostscript ocrmypdf
++ apt-get install -y --no-install-recommends tesseract-ocr imagemagick fonts-dejavu-core fonts-noto-core ghostscript ocrmypdf
++ grep -E 'Need to get|^E:'
+Need to get 74.9 MB of archives.
++ apt-get clean
++ apt-cache search tesseract-ocr-
++ grep -iE 'kurd|kmr|ckb|arab'
++ sed 's/^/@@ /'
+@@ tesseract-ocr-ara - tesseract-ocr language files for Arabic
+@@ tesseract-ocr-kmr - tesseract-ocr language files for Kurmanji (Latin)
+@@ tesseract-ocr-script-arab - tesseract-ocr data for Arabic script
++ I tesseract-ocr-kmr tesseract-ocr-ara
++ apt-get install -y --no-install-recommends tesseract-ocr-kmr tesseract-ocr-ara
++ grep -E 'Need to get|^E:'
+Need to get 2509 kB of archives.
++ apt-get clean
++ convert -size 900x200 xc:white -font DejaVu-Sans -pointsize 42 -draw 'text 20,90 '\''Zimanê kurdî şîrîn e'\''' in.png
++ T read tesseract in.png stdout -l kmr
++ sed 's/^/@@ /'
+++ date +%s.%N
++ local t=1798177210.127788073
++ timeout 300 tesseract in.png stdout -l kmr
+Estimating resolution as 324
+++ python3 -c 'import time;print(round(time.time()-1798177210.127788073,1))'
++ echo '@@ read exit 0 in 0.1 s'
+@@ Zimanê kurdî şîrîn e
+@@ @@ read exit 0 in 0.1 s
+
+real	0m27.776s
+user	0m10.960s
+sys	0m11.429s

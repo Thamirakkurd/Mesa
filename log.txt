@@ -1,0 +1,11 @@
+tesseract: 141 MB
++ grep -E 'Need to get|^E:'
+Need to get 74.9 MB of archives.
+@@ tesseract-ocr-ara - tesseract-ocr language files for Arabic
+@@ tesseract-ocr-kmr - tesseract-ocr language files for Kurmanji (Latin)
+@@ tesseract-ocr-script-arab - tesseract-ocr data for Arabic script
++ grep -E 'Need to get|^E:'
+Need to get 2509 kB of archives.
+@@ Zimanê kurdî şîrîn e
+@@ @@ read exit 0 in 0.1 s
+real	0m27.776s
