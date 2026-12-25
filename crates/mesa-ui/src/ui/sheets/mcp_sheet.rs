@@ -15,6 +15,7 @@ use mesa_proto::{
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::parts::Segmented;
 use crate::ui::kit::sheet::Sheet;
 use crate::ui::shell::nav::use_back_layer;
 use crate::ui::shell::overlay::Overlay;
@@ -28,7 +29,6 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
     let tests = app.read().mcp_tests.clone();
     let shizuku = app.read().shizuku.clone();
     let projects = app.read().projects.clone();
-    let active_project = app.read().active_project_id.clone();
     let notice = app.read().notice.clone();
     let mcp_notice = notice.filter(|notice| notice.scope == "mcp");
     let project_names: HashMap<String, String> = projects
@@ -66,7 +66,7 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
                     }
                 }
                 if creating() {
-                    McpAddForm { active_project, projects, existing_names, open: creating }
+                    McpAddForm { projects, existing_names, open: creating }
                 } else {
                     button {
                         class: "btn primary",
@@ -215,54 +215,41 @@ fn McpRow(
 }
 
 /// A separate page keeps the server form and its password fields out of the list.
+///
+/// Defaults to URL mode with Global scope so pasting an MCP or Hugging Face Space link is enough.
 #[component]
 fn McpAddForm(
-    active_project: Option<String>,
     projects: Vec<ProjectSummary>,
     existing_names: Vec<String>,
     open: Signal<bool>,
 ) -> Element {
-    let mut form = use_signal({
-        let scope = active_project.unwrap_or_default();
-        move || McpFormState {
-            scope,
-            ..McpFormState::default()
-        }
-    });
+    let mut form = use_signal(McpFormState::default);
     let transport = form.read().transport;
-    let transport_label = transport.as_str();
-    let name = form.read().name.clone();
     let scope = form.read().scope.clone();
     let choices = projects;
 
     rsx! {
         div { class: "menu-group mcp-add",
             div { class: "mcp-form",
-                label { class: "field",
-                    span { "Name" }
-                    input {
-                        r#type: "text",
-                        placeholder: "filesystem",
-                        value: "{name}",
-                        oninput: move |event| form.write().name = event.value(),
-                    }
+                Segmented {
+                    options: vec!["URL".to_owned(), "Command".to_owned()],
+                    selected: usize::from(transport == McpTransport::Stdio),
+                    label: "Transport".to_owned(),
+                    on_select: move |index| {
+                        let next = if index == 0 {
+                            McpTransport::Http
+                        } else {
+                            McpTransport::Stdio
+                        };
+                        let mut state = form.write();
+                        state.transport = next;
+                        state.warning = None;
+                    },
                 }
-                label { class: "field",
-                    span { "Transport" }
-                    select {
-                        value: "{transport_label}",
-                        onchange: move |event| {
-                            form.write().transport =
-                                McpTransport::parse(&event.value()).unwrap_or_default();
-                        },
-                        option { value: "stdio", "stdio" }
-                        option { value: "http", "http" }
-                    }
-                }
-                if transport == McpTransport::Stdio {
-                    StdioFields { form }
-                } else {
+                if transport == McpTransport::Http {
                     HttpFields { form }
+                } else {
+                    StdioFields { form }
                 }
                 label { class: "field",
                     span { "Scope" }
@@ -285,12 +272,22 @@ fn McpAddForm(
     }
 }
 
-/// Stdio-only command and argument fields plus env rows.
+/// Stdio-only name, command and argument fields plus env rows.
 #[component]
 fn StdioFields(mut form: Signal<McpFormState>) -> Element {
+    let name = form.read().name.clone();
     let command = form.read().command.clone();
     let args = form.read().args.clone();
     rsx! {
+        label { class: "field",
+            span { "Name" }
+            input {
+                r#type: "text",
+                placeholder: "filesystem",
+                value: "{name}",
+                oninput: move |event| form.write().name = event.value(),
+            }
+        }
         label { class: "field",
             span { "Command" }
             input {
@@ -313,18 +310,43 @@ fn StdioFields(mut form: Signal<McpFormState>) -> Element {
     }
 }
 
-/// HTTP-only URL field plus header rows.
+/// URL-first fields: paste any MCP or Hugging Face Space link; Name is optional.
 #[component]
 fn HttpFields(mut form: Signal<McpFormState>) -> Element {
     let url = form.read().url.clone();
+    let name = form.read().name.clone();
+    let resolved = normalize_url(&url);
+    let show_resolved = !resolved.is_empty() && resolved != url.trim();
+    let suggested = suggest_name(&url);
+    let name_placeholder = if suggested.is_empty() {
+        "Auto from URL".to_owned()
+    } else {
+        suggested
+    };
     rsx! {
         label { class: "field",
             span { "URL" }
             input {
                 r#type: "url",
-                placeholder: "https://mcp.example.test/rpc",
+                placeholder: "https://... or Hugging Face Space link",
                 value: "{url}",
-                oninput: move |event| form.write().url = event.value(),
+                oninput: move |event| {
+                    let mut state = form.write();
+                    state.url = event.value();
+                    state.warning = None;
+                },
+            }
+        }
+        if show_resolved {
+            p { class: "mcp-detail", "→ {resolved}" }
+        }
+        label { class: "field",
+            span { "Name (optional)" }
+            input {
+                r#type: "text",
+                placeholder: "{name_placeholder}",
+                value: "{name}",
+                oninput: move |event| form.write().name = event.value(),
             }
         }
         EntriesEditor { form, kind: EntryKind::Headers }
@@ -484,7 +506,7 @@ fn remove_entry(mut form: Signal<McpFormState>, kind: EntryKind, index: usize) {
 }
 
 /// Editable form state; never persisted and cleared after Save.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct McpFormState {
     name: String,
     transport: McpTransport,
@@ -497,16 +519,26 @@ struct McpFormState {
     warning: Option<String>,
 }
 
+impl Default for McpFormState {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            transport: McpTransport::Http,
+            command: String::new(),
+            args: String::new(),
+            url: String::new(),
+            scope: String::new(),
+            env: Vec::new(),
+            headers: Vec::new(),
+            warning: None,
+        }
+    }
+}
+
 impl McpFormState {
     /// Clear typed values, entries, warnings and any secret still in the form.
     fn reset(&mut self) {
-        self.name.clear();
-        self.command.clear();
-        self.args.clear();
-        self.url.clear();
-        self.env.clear();
-        self.headers.clear();
-        self.warning = None;
+        *self = Self::default();
     }
 }
 
@@ -517,36 +549,195 @@ struct DraftEntry {
     secret: bool,
 }
 
+fn strip_prefix_ci<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = value.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    Some(&value[prefix.len()..])
+}
+
+/// Parse `huggingface.co/spaces/<owner>/<space>` (or `hf.co/spaces/...`) into `(owner, space)`.
+fn hf_space_parts(raw: &str) -> Option<(&str, &str)> {
+    let without_scheme = strip_prefix_ci(raw, "https://")
+        .or_else(|| strip_prefix_ci(raw, "http://"))
+        .unwrap_or(raw);
+    let without_www = strip_prefix_ci(without_scheme, "www.").unwrap_or(without_scheme);
+    let rest = strip_prefix_ci(without_www, "huggingface.co/spaces/")
+        .or_else(|| strip_prefix_ci(without_www, "hf.co/spaces/"))?;
+    let mut parts = rest.split(['/', '?', '#']).filter(|p| !p.is_empty());
+    let owner = parts.next()?;
+    let space = parts.next()?;
+    Some((owner, space))
+}
+
+/// Convert a Hugging Face owner or space name to the subdomain format used by `*.hf.space`.
+fn hf_slug(raw: &str) -> String {
+    raw.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Turn a pasted URL (including Hugging Face Space links) into a ready MCP HTTP URL.
+fn normalize_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((owner, space)) = hf_space_parts(trimmed) {
+        let owner = hf_slug(owner);
+        let space = hf_slug(space);
+        return format!("https://{owner}-{space}.hf.space/gradio_api/mcp/");
+    }
+    let with_scheme = if let Some(rest) = strip_prefix_ci(trimmed, "https://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = strip_prefix_ci(trimmed, "http://") {
+        format!("http://{rest}")
+    } else if trimmed.contains("://") {
+        return trimmed.to_owned();
+    } else if !trimmed.chars().any(char::is_whitespace) && trimmed.contains('.') {
+        format!("https://{trimmed}")
+    } else {
+        return trimmed.to_owned();
+    };
+    let rest = with_scheme
+        .strip_prefix("https://")
+        .or_else(|| with_scheme.strip_prefix("http://"))
+        .unwrap_or("");
+    let clean = rest.split(['?', '#']).next().unwrap_or("");
+    let (host, path) = clean.split_once('/').unwrap_or((clean, ""));
+    let host_lower = host.to_ascii_lowercase();
+    // A bare `*.hf.space` root link points to the Gradio app; add its native MCP path.
+    if host_lower.ends_with(".hf.space") && path.trim_matches('/').is_empty() {
+        return format!("https://{host_lower}/gradio_api/mcp/");
+    }
+    with_scheme
+}
+
+fn valid_http_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !url.chars().any(char::is_whitespace)
+}
+
+/// Clean short name derived from a pasted URL when the user leaves Name blank.
+fn suggest_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((_, space)) = hf_space_parts(trimmed) {
+        let name = clean_name(space);
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    let normalized = normalize_url(trimmed);
+    let Some(rest) = normalized
+        .strip_prefix("https://")
+        .or_else(|| normalized.strip_prefix("http://"))
+    else {
+        return String::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.split('@').next_back().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    if host.is_empty() {
+        return String::new();
+    }
+    if host == "localhost" || host.chars().all(|ch| ch.is_ascii_digit() || ch == '.') {
+        return "local-mcp".to_owned();
+    }
+    if let Some(sub) = host.strip_suffix(".hf.space") {
+        return clean_name(sub);
+    }
+    let base = host.rsplit_once('.').map_or(host, |(left, _)| left);
+    clean_name(base)
+}
+
+fn clean_name(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').chars().take(40).collect()
+}
+
+fn name_exists(existing_names: &[String], candidate: &str) -> bool {
+    existing_names
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(candidate))
+}
+
+/// Ensure an auto-generated server name never collides with an existing row.
+fn unique_name(base: &str, existing_names: &[String]) -> String {
+    let base = if base.is_empty() { "mcp-server" } else { base };
+    if !name_exists(existing_names, base) {
+        return base.to_owned();
+    }
+    for n in 2..=999 {
+        let candidate = format!("{base}-{n}");
+        if !name_exists(existing_names, &candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-new")
+}
+
 /// Validate the form and build the wire row; secret rows go to the vault first.
 fn build_server(
     state: &McpFormState,
     existing_names: &[String],
 ) -> Result<McpServerConfig, String> {
-    let name = state.name.trim().to_owned();
-    if name.is_empty() {
-        return Err("Name is required.".to_owned());
-    }
-    if existing_names
-        .iter()
-        .any(|existing| existing.eq_ignore_ascii_case(&name))
-    {
-        return Err(format!("'{name}' already exists."));
-    }
     let command = state.command.trim().to_owned();
-    let url = state.url.trim().to_owned();
-    let (env, headers) = match state.transport {
+    let url = normalize_url(&state.url);
+    let typed_name = state.name.trim();
+    let name = match state.transport {
+        McpTransport::Http => {
+            if !valid_http_url(&url) {
+                return Err("Paste an http(s) URL.".to_owned());
+            }
+            if typed_name.is_empty() {
+                unique_name(&suggest_name(&state.url), existing_names)
+            } else if name_exists(existing_names, typed_name) {
+                return Err(format!("'{typed_name}' already exists."));
+            } else {
+                typed_name.to_owned()
+            }
+        }
         McpTransport::Stdio => {
+            if typed_name.is_empty() {
+                return Err("Name is required.".to_owned());
+            }
+            if name_exists(existing_names, typed_name) {
+                return Err(format!("'{typed_name}' already exists."));
+            }
             if command.is_empty() {
                 return Err("A stdio server needs a command.".to_owned());
             }
-            (build_entries(&state.env, &name), Vec::new())
+            typed_name.to_owned()
         }
-        McpTransport::Http => {
-            if !url.starts_with("http://") && !url.starts_with("https://") {
-                return Err("An HTTP server needs an http(s) URL.".to_owned());
-            }
-            (Vec::new(), build_entries(&state.headers, &name))
-        }
+    };
+    let (env, headers) = match state.transport {
+        McpTransport::Stdio => (build_entries(&state.env, &name), Vec::new()),
+        McpTransport::Http => (Vec::new(), build_entries(&state.headers, &name)),
     };
     Ok(McpServerConfig {
         id: String::new(),
@@ -700,9 +891,12 @@ fn placeholder_pilot() -> McpServerConfig {
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::is_mcp_secret_id;
+    use mesa_proto::{is_mcp_secret_id, McpTransport};
 
-    use super::{secret_slot, split_args};
+    use super::{
+        build_server, normalize_url, secret_slot, split_args, suggest_name, unique_name,
+        McpFormState,
+    };
 
     #[test]
     fn secret_slots_are_valid_and_bounded() {
@@ -728,5 +922,67 @@ mod tests {
         );
         assert!(split_args("   ").is_empty());
         assert_eq!(split_args(r#"a\ b"#), vec!["a b".to_owned()]);
+    }
+
+    #[test]
+    fn urls_and_hf_space_links_normalize_cleanly() {
+        assert_eq!(
+            normalize_url("https://huggingface.co/spaces/hugging-apps/trellis-2-turbo"),
+            "https://hugging-apps-trellis-2-turbo.hf.space/gradio_api/mcp/"
+        );
+        assert_eq!(
+            normalize_url("https://hf.co/spaces/hugging-apps/trellis-2-turbo"),
+            "https://hugging-apps-trellis-2-turbo.hf.space/gradio_api/mcp/"
+        );
+        assert_eq!(
+            normalize_url("huggingface.co/spaces/Prabhu007K/Hunyuan3D-2.1-Demo?tab=app"),
+            "https://prabhu007k-hunyuan3d-2-1-demo.hf.space/gradio_api/mcp/"
+        );
+        assert_eq!(
+            normalize_url("https://hugging-apps-trellis-2-turbo.hf.space/?__theme=dark"),
+            "https://hugging-apps-trellis-2-turbo.hf.space/gradio_api/mcp/"
+        );
+        assert_eq!(
+            normalize_url("https://hugging-apps-trellis-2-turbo.hf.space/gradio_api/mcp/sse"),
+            "https://hugging-apps-trellis-2-turbo.hf.space/gradio_api/mcp/sse"
+        );
+        assert_eq!(
+            normalize_url("HTTPS://trellis2.app/api/mcp"),
+            "https://trellis2.app/api/mcp"
+        );
+        assert_eq!(
+            normalize_url("trellis2.app/api/mcp"),
+            "https://trellis2.app/api/mcp"
+        );
+        assert_eq!(
+            normalize_url("http://127.0.0.1:8080/mcp"),
+            "http://127.0.0.1:8080/mcp"
+        );
+    }
+
+    #[test]
+    fn url_only_server_derives_global_unique_name() {
+        let mut form = McpFormState::default();
+        assert_eq!(form.transport, McpTransport::Http);
+        assert!(form.scope.is_empty());
+        assert!(build_server(&form, &[]).is_err());
+        form.url = "https://".to_owned();
+        assert!(build_server(&form, &[]).is_err());
+        form.url = "https://huggingface.co/spaces/hugging-apps/trellis-2-turbo".to_owned();
+        let first = build_server(&form, &[]).unwrap();
+        assert_eq!(first.name, "trellis-2-turbo");
+        assert_eq!(
+            first.url,
+            "https://hugging-apps-trellis-2-turbo.hf.space/gradio_api/mcp/"
+        );
+        assert_eq!(first.project_id, None);
+        let second = build_server(&form, &[first.name]).unwrap();
+        assert_eq!(second.name, "trellis-2-turbo-2");
+        assert_eq!(suggest_name("https://trellis2.app/api/mcp"), "trellis2");
+        assert_eq!(suggest_name("http://127.0.0.1:8080/mcp"), "local-mcp");
+        assert_eq!(unique_name("", &[]), "mcp-server");
+
+        form.transport = McpTransport::Stdio;
+        assert!(build_server(&form, &[]).is_err());
     }
 }
