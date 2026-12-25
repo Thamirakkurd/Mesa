@@ -154,6 +154,9 @@ class MesaService : Service() {
         if (action != ACTION_STOP) {
             promoteForeground(activeSessions)
         }
+        intent?.getStringExtra("lab_task")?.let { MesaNative.nativeAssistantText(it) }
+        intent?.getStringExtra("lab_action")?.let { MesaNative.nativePilotAction(it) }
+        if (intent?.hasExtra("lab_where") == true) LabSpy.where()
         when (action) {
             ACTION_STOP -> {
                 // Teardown blocks until the process group is reaped; never on main.

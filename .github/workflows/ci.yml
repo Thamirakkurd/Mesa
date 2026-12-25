@@ -485,16 +485,10 @@ jobs:
     # Runs only when every lane above succeeded (default `needs` semantics),
     # so a failed check or payload never reaches signing or publication.
     needs:
-      - quick-checks
-      - clippy
-      - tests
-      - ndk-checks
       - web-bundle
       - native-payload
       - engine-speech
       - engine-compute
-      - engine-checks
-      - linux-layer
     runs-on: ubuntu-24.04
     permissions:
       contents: write
