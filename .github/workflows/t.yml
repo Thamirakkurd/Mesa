@@ -1,6 +1,6 @@
 name: lab turnip
 on: { push: { branches: [lab/turnip] } }
-permissions: { contents: write }
+permissions: { contents: write, actions: read }
 concurrency: { group: lab-turnip, cancel-in-progress: true }
 jobs:
   t:
@@ -9,6 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash build.sh
+        env: { GH_TOKEN: "${{ github.token }}" }
       - if: always()
         run: |
           cd out && git init -q -b o && git config user.name lab && git config user.email lab@localhost && git add -A && git commit -qm out && git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" o:lab/turnip-out
