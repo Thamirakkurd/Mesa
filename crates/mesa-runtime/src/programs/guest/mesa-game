@@ -10,8 +10,12 @@ play() {
         grep -vE '^(Godot Engine|\[ |Vulkan |OpenGL )|^ *$|GDScript backtrace|game_(check|sheet)\.gd|V-Sync|set_use_vsync' |
         tee -a "$FOUND"
 }
-# Godot has to read new files before the game can use them.
-import() { play godot --headless --path . --import | grep -E 'ERROR|WARNING|^ +(at|\[)'; }
+# Godot has to read new files before the game can use them. In a new project it looks for its own
+# font and pictures before it has read them, and calls that a mistake.
+import() {
+    [ -d .godot ] || timeout -k 5 "$LIMIT" godot --headless --path . --import > /dev/null 2>&1
+    play godot --headless --path . --import | grep -E 'ERROR|WARNING|^ +(at|\[)'
+}
 verdict() {
     if grep -qE '(ERROR|WARNING): ' "$FOUND"; then
         echo "There are mistakes: $(grep -cE 'ERROR: ' "$FOUND") errors, $(grep -c 'WARNING: ' "$FOUND") warnings."
@@ -22,7 +26,10 @@ verdict() {
 
 what=${1:-help}
 shift
-case "$what" in help | -h | --help) exec cat "$HERE/game.md" ;; esac
+case "$what" in
+help | -h | --help) exec cat "$HERE/game.md" ;;
+new) exec python3 "$HERE/game_new.py" "$@" ;;
+esac
 # Godot says "exit 0" whatever happens, so its words decide.
 FOUND=$(mktemp)
 trap 'rm -rf "$FOUND" ${PICTURES:+"$PICTURES" "$PICTURES.said"}' EXIT

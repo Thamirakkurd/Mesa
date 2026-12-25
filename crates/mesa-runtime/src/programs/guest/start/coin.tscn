@@ -1,0 +1,33 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://coin.gd" id="coin"]
+[ext_resource type="AudioStream" path="res://sounds/coin.wav" id="sound"]
+
+[sub_resource type="SphereShape3D" id="shape"]
+radius = 0.7
+
+[sub_resource type="StandardMaterial3D" id="gold"]
+albedo_color = Color(1, 0.78, 0.2, 1)
+metallic = 0.6
+roughness = 0.3
+
+[sub_resource type="CylinderMesh" id="mesh"]
+material = SubResource("gold")
+top_radius = 0.4
+bottom_radius = 0.4
+height = 0.1
+radial_segments = 24
+rings = 1
+
+[node name="Coin" type="Area3D"]
+script = ExtResource("coin")
+
+[node name="Shape" type="CollisionShape3D" parent="."]
+shape = SubResource("shape")
+
+[node name="Look" type="MeshInstance3D" parent="."]
+rotation_degrees = Vector3(90, 0, 0)
+mesh = SubResource("mesh")
+
+[node name="Sound" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("sound")

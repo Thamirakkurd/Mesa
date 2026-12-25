@@ -10,6 +10,7 @@ import subprocess
 import sys
 import urllib.request
 import zipfile
+import zlib
 
 HOME = "/root"
 RELEASES = "https://github.com/godotengine/godot-builds/releases/download"
@@ -126,7 +127,7 @@ def copy(project, to):
             path = f"{to}/{name}"
             shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
     first = not os.path.isdir(f"{to}/.godot")
-    skip = shutil.ignore_patterns(".git", "*.apk", *([] if first else [".godot"]))
+    skip = shutil.ignore_patterns(".git", "*.apk", "look.png*", *([] if first else [".godot"]))
     shutil.copytree(project, to, ignore=skip, dirs_exist_ok=True, symlinks=True)
 
 
@@ -136,7 +137,16 @@ def sections(text):
     return dict(zip(parts[1::2], parts[2::2]))
 
 
-def preset(folder, name, ending):
+def short(name, project):
+    """A name for Android, which takes no Kurdish letters. Each game needs its own."""
+    for words in (name, os.path.basename(project)):
+        letters = re.sub(r"[^a-z0-9]", "", words.lower()).lstrip("0123456789")
+        if letters:
+            return letters
+    return f"game{zlib.crc32(name.encode())}"
+
+
+def preset(folder, own, shown, ending):
     """How the game becomes an app: as its project says, but built the simple way. Tells the id."""
     path = f"{folder}/export_presets.cfg"
     text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
@@ -146,16 +156,15 @@ def preset(folder, name, ending):
     options = known.get(f"{mine}.options", "")
     if re.search(r"^gradle_build/use_gradle_build=true", options, re.M):
         print("The project builds its app with Gradle. This one is made without it, so its plugins are missing.")
-    letters = re.sub(r"[^a-z0-9]", "", name.lower()).lstrip("0123456789") or "game"
     given = re.search(r'^package/unique_name="([^"]+)"', options, re.M)
-    app = given.group(1).replace("$genname", letters) if given else f"com.mesa.{letters}"
+    app = given.group(1).replace("$genname", own) if given else f"com.mesa.{own}"
     app += ending
     keep = re.sub(r"^(name|platform|runnable|export_path)=.*\n?", "", head, flags=re.M).strip()
     for key, usual in (("export_filter", "all_resources"), ("include_filter", ""), ("exclude_filter", "")):
         if not re.search(f"^{key}=", keep, re.M):
             keep += f'\n{key}="{usual}"'
     rest = "\n".join(line for line in options.strip().splitlines() if not OURS.match(line))
-    shown = name.replace('"', "'")
+    shown = shown.replace('"', "'")
     with open(path, "w", encoding="utf-8") as file:
         file.write(f'[preset.0]\nname="Mesa"\nplatform="Android"\nrunnable=true\n{keep}\n\n[preset.0.options]\n'
                    f'{rest}\n{OWN}package/unique_name="{app}"\npackage/name="{shown}"\n')
@@ -180,6 +189,9 @@ def broken(lines):
 
 
 def make(folder, file):
+    if not os.path.isdir(f"{folder}/.godot"):
+        # The first time it misses what it has not read yet.
+        godot(folder, "--import")
     lines = godot(folder, "--import")
     if broken(lines):
         stop("The game has a mistake", lines)
@@ -212,8 +224,8 @@ def main():
     known = re.search(r'^config/name="([^"]+)"', text, re.M)
     name = known.group(1) if known else os.path.basename(project).capitalize()
     work = f"{HOME}/.cache/mesa-game/" + (os.path.relpath(project, "/workspace") if project.startswith("/workspace/") else "game")
-    letters = re.sub(r"\W+", "-", name).strip("-") or "game"
-    to = f"{work}/app.apk" if for_mesa else os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else f"{letters}.apk")
+    own = short(name, project)
+    to = f"{work}/app.apk" if for_mesa else os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else f"{own}.apk")
     # "4.8.stable.official.6b1d9928d" and "4.7.2.stable.debian.4.7.2"
     said = subprocess.run(["godot", "--version"], text=True, capture_output=True).stdout.strip()
     version = re.match(r"[\d.]+\.[a-z]+\d*", said)
@@ -222,9 +234,10 @@ def main():
     version = version.group(0)
     settings(version)
     template(version)
-    tell("step", "App")
+    if for_mesa:
+        print("@@ step App", flush=True)
     copy(project, f"{work}/copy")
-    app = preset(f"{work}/copy", sys.argv[2] if for_mesa else name, ".mesatest" if for_mesa else "")
+    app = preset(f"{work}/copy", own, sys.argv[2] if for_mesa else name, ".mesatest" if for_mesa else "")
     raw = f"{work}/raw.apk"
     if os.path.exists(raw):
         os.remove(raw)

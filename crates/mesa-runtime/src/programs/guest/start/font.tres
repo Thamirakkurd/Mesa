@@ -1,0 +1,8 @@
+[gd_resource type="FontVariation" format=3]
+
+[ext_resource type="FontFile" path="res://fonts/NotoSans-Bold.ttf" id="latin"]
+[ext_resource type="FontFile" path="res://fonts/NotoSansArabic-Bold.ttf" id="kurdish"]
+
+[resource]
+base_font = ExtResource("latin")
+fallbacks = Array[Font]([ExtResource("kurdish")])

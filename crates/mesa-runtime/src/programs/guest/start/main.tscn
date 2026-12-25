@@ -1,0 +1,110 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="main"]
+[ext_resource type="PackedScene" path="res://hero.tscn" id="hero"]
+[ext_resource type="PackedScene" path="res://coin.tscn" id="coin"]
+[ext_resource type="PackedScene" path="res://hud.tscn" id="hud"]
+
+[sub_resource type="ProceduralSkyMaterial" id="sky_look"]
+sky_top_color = Color(0.24, 0.5, 0.86, 1)
+sky_horizon_color = Color(0.78, 0.86, 0.94, 1)
+ground_horizon_color = Color(0.78, 0.86, 0.94, 1)
+ground_bottom_color = Color(0.7, 0.78, 0.86, 1)
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("sky_look")
+
+[sub_resource type="Environment" id="air"]
+background_mode = 2
+sky = SubResource("sky")
+ambient_light_source = 2
+ambient_light_color = Color(0.62, 0.7, 0.85, 1)
+ambient_light_energy = 0.45
+tonemap_mode = 0
+fog_enabled = true
+fog_light_color = Color(0.7, 0.78, 0.86, 1)
+fog_density = 0.009
+fog_sky_affect = 0.0
+
+[sub_resource type="StandardMaterial3D" id="grass"]
+albedo_color = Color(0.36, 0.52, 0.27, 1)
+roughness = 1.0
+
+[sub_resource type="BoxMesh" id="ground_mesh"]
+material = SubResource("grass")
+size = Vector3(80, 1, 80)
+
+[sub_resource type="BoxShape3D" id="ground_shape"]
+size = Vector3(80, 1, 80)
+
+[sub_resource type="StandardMaterial3D" id="stone"]
+albedo_color = Color(0.72, 0.66, 0.58, 1)
+roughness = 0.9
+
+[sub_resource type="BoxMesh" id="block_mesh"]
+material = SubResource("stone")
+size = Vector3(4, 1, 4)
+
+[sub_resource type="BoxShape3D" id="block_shape"]
+size = Vector3(4, 1, 4)
+
+[node name="Main" type="Node3D"]
+script = ExtResource("main")
+
+[node name="World" type="WorldEnvironment" parent="."]
+environment = SubResource("air")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-50, 35, 0)
+light_color = Color(1, 0.95, 0.86, 1)
+light_energy = 0.85
+shadow_enabled = true
+directional_shadow_mode = 0
+directional_shadow_max_distance = 35.0
+
+[node name="Ground" type="StaticBody3D" parent="."]
+position = Vector3(0, -0.5, 0)
+
+[node name="Look" type="MeshInstance3D" parent="Ground"]
+mesh = SubResource("ground_mesh")
+
+[node name="Shape" type="CollisionShape3D" parent="Ground"]
+shape = SubResource("ground_shape")
+
+[node name="Block" type="StaticBody3D" parent="."]
+position = Vector3(3, 0.5, -7)
+
+[node name="Look" type="MeshInstance3D" parent="Block"]
+mesh = SubResource("block_mesh")
+
+[node name="Shape" type="CollisionShape3D" parent="Block"]
+shape = SubResource("block_shape")
+
+[node name="Block2" type="StaticBody3D" parent="."]
+position = Vector3(-3, 1.5, -11)
+
+[node name="Look" type="MeshInstance3D" parent="Block2"]
+mesh = SubResource("block_mesh")
+
+[node name="Shape" type="CollisionShape3D" parent="Block2"]
+shape = SubResource("block_shape")
+
+[node name="Coins" type="Node3D" parent="."]
+
+[node name="Coin1" parent="Coins" instance=ExtResource("coin")]
+position = Vector3(-2, 1, -3)
+
+[node name="Coin2" parent="Coins" instance=ExtResource("coin")]
+position = Vector3(3, 2, -7)
+
+[node name="Coin3" parent="Coins" instance=ExtResource("coin")]
+position = Vector3(-3, 3, -11)
+
+[node name="Hero" parent="." instance=ExtResource("hero")]
+
+[node name="Camera" type="Camera3D" parent="."]
+position = Vector3(0, 5, 8)
+rotation_degrees = Vector3(-24, 0, 0)
+fov = 60.0
+
+[node name="Hud" parent="." instance=ExtResource("hud")]
