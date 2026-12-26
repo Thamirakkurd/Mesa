@@ -169,7 +169,7 @@ mod tests {
     use mesa_core::SkillRow;
 
     use super::{harness_skill_dirs, sync_all, MANAGED_MARKER};
-    use crate::skills::catalog::{BUILTIN_BOB_SLUG, BUILTIN_PILOT_SLUG, BUILTIN_PROGRAMS_SLUG};
+    use crate::skills::catalog::{BUILTIN_PILOT_SLUG, BUILTIN_PROGRAMS_SLUG};
 
     fn temp_root(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -270,15 +270,11 @@ mod tests {
             let programs = dest.join(BUILTIN_PROGRAMS_SLUG).join("SKILL.md");
             let programs = fs::read_to_string(programs).expect("programs SKILL.md");
             assert!(programs.contains("mesa-3d"), "{programs}");
-            let bob = dest.join(BUILTIN_BOB_SLUG).join("SKILL.md");
-            let bob = fs::read_to_string(bob).expect("bob SKILL.md");
-            assert!(bob.contains("bob spec"), "{bob}");
         }
         // A second sync with an empty enabled set must not prune the builtin.
         sync_all(&skills_root, &dirs, &[]).expect("resync");
         for dest in &dirs {
             assert!(dest.join(BUILTIN_PILOT_SLUG).join("SKILL.md").is_file());
-            assert!(dest.join(BUILTIN_BOB_SLUG).join("SKILL.md").is_file());
         }
         // An unmanaged user folder under the builtin slug is left alone.
         let user = agy.join(BUILTIN_PILOT_SLUG);

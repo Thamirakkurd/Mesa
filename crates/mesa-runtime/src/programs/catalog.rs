@@ -22,6 +22,17 @@ use ProgramGroup::{Making, Maps, Office, Pictures, Sound};
 
 const ENTRIES: &[Entry] = &[
     Entry {
+        id: "bob",
+        name: "Bob",
+        about: "Fast 3D models, CAD and pictures",
+        group: Making,
+        // Built for ARM64 from upstream sources, packaged by `bob.sh`.
+        packages: &["mesa-bob"],
+        commands: &["bob"],
+        download_mb: 1,
+        size_mb: 2,
+    },
+    Entry {
         id: "blender",
         name: "Blender",
         about: "3D models, people and pictures",

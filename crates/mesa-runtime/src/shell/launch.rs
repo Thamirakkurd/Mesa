@@ -256,29 +256,10 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
             for bind in chip_binds(proot, rootfs, Path::new(CHIP)) {
                 plan.bind(&bind)?;
             }
-            for bind in bundled_binds(proot, rootfs) {
-                plan.bind(&bind)?;
-            }
             Ok(plan)
         }
         ShellLauncher::Direct { program, args } => build_direct_plan(program, args, &o.extra_env),
     }
-}
-
-/// Bundled guest tools that live in the app's native library folder and work on every phone.
-fn bundled_binds(proot: &Path, rootfs: &Path) -> Vec<String> {
-    let share = rootfs.join(SHARE);
-    if !share.is_dir() {
-        return Vec::new();
-    }
-    let host = proot.with_file_name("libbob.so");
-    let place = share.join("libbob.so");
-    // The layers need something in its place.
-    let is_there = host.is_file() && (place.exists() || fs::write(&place, "").is_ok());
-    is_there
-        .then(|| format!("{}:/{SHARE}/libbob.so", host.display()))
-        .into_iter()
-        .collect()
 }
 
 /// The driver of the graphics chip and the program that tries it, for `mesa-chip` in the guest.
@@ -548,8 +529,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        build_exec_plan, bundled_binds, chip_binds, prepare_launch, scoped_workspace_bind,
-        GuestExec, LaunchOptions, ShellLauncher, SHARE,
+        build_exec_plan, chip_binds, prepare_launch, scoped_workspace_bind, GuestExec,
+        LaunchOptions, ShellLauncher, SHARE,
     };
 
     #[test]
@@ -708,22 +689,6 @@ mod tests {
         assert_eq!((binds.len(), &binds[0]), (2, &driver));
         // Without the place in the guest there is nothing to show it in.
         assert!(chip_binds(&lib.join("libproot.so"), &lib, &chip).is_empty());
-    }
-
-    #[test]
-    fn bundled_bob_is_shown_in_the_guest() {
-        let dir = tempfile::tempdir().unwrap();
-        let (lib, ubuntu) = (dir.path().join("lib"), dir.path().join("ubuntu"));
-        fs::create_dir_all(&lib).unwrap();
-        fs::create_dir_all(ubuntu.join(SHARE)).unwrap();
-        assert!(bundled_binds(&lib.join("libproot.so"), &ubuntu).is_empty());
-        fs::write(lib.join("libbob.so"), "x").unwrap();
-        let binds = bundled_binds(&lib.join("libproot.so"), &ubuntu);
-        let expected = format!("{}/libbob.so:/{SHARE}/libbob.so", lib.display());
-        assert_eq!(binds, vec![expected]);
-        assert!(ubuntu.join(SHARE).join("libbob.so").is_file());
-        // Without the place in the guest there is nothing to show it in.
-        assert!(bundled_binds(&lib.join("libproot.so"), &lib).is_empty());
     }
 
     #[test]

@@ -13,7 +13,6 @@ use crate::pilot::mcp::builtin_tool_specs;
 /// Slug of the always-active built-in pilot workflow skill.
 pub const BUILTIN_PILOT_SLUG: &str = "mesa-pilot-workflow";
 pub const BUILTIN_PROGRAMS_SLUG: &str = "mesa-linux-programs";
-pub const BUILTIN_BOB_SLUG: &str = "bob";
 
 /// A discoverable skill plus its complete, ready-to-install `SKILL.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +71,7 @@ const ARTIFACT_BODY: &str = r#"# Project artifact inspector
 
 const BOB_BODY: &str = r##"# Modeling with Bob
 
-`bob` is preinstalled on `PATH` (no download needed) and runs offline on the phone's CPU. Save outputs in the project folder and link them in your reply so Mesa shows PNG, GIF and GLB files inline.
+Run `bob` directly from the shell (if it is not installed yet, Mesa will offer to install it from Menu → Programs — ~1 MB download, runs offline on CPU). Save outputs in the project folder and link them in your reply so Mesa shows PNG, GIF and GLB files inline.
 
 Run `bob spec` first: the language, the commands and an example. More only when you need it: `bob spec gear` explains one name or word, `bob spec rig` a topic (figures that move). What the spec does not say:
 
@@ -99,6 +98,13 @@ Run `bob spec` first: the language, the commands and an example. More only when 
 /// The complete curated catalog, in stable Discover order.
 pub fn catalog_entries() -> Vec<CatalogEntry> {
     vec![
+        entry(
+            "bob",
+            "Bob 3D",
+            "3D",
+            "Model 3D parts, GLB assets and rendered product shots with Bob.",
+            BOB_BODY,
+        ),
         entry(
             "anthropic-frontend-design",
             "Anthropic Frontend Design",
@@ -213,37 +219,13 @@ pub fn builtin_programs() -> BuiltinSkill {
     }
 }
 
-/// Built-in Bob 3D modeling and path-tracing skill (bundled binary on PATH).
-pub fn builtin_bob() -> BuiltinSkill {
-    let parsed = ParsedSkill {
-        name: "Bob 3D".to_owned(),
-        description: "Model 3D parts and scenes with Bob, a preinstalled headless modeler and \
-                      CPU path tracer. Use to make solid parts for 3D printing, GLB models for \
-                      three.js, Godot or Blender, or rendered product shots from a short script."
-            .to_owned(),
-        category: "3D".to_owned(),
-        version: String::new(),
-        author: String::new(),
-        tags: vec!["bob".to_owned(), "3d".to_owned()],
-        body: BOB_BODY.to_owned(),
-    };
-    BuiltinSkill {
-        slug: BUILTIN_BOB_SLUG.to_owned(),
-        name: parsed.name.clone(),
-        description: parsed.description.clone(),
-        category: parsed.category.clone(),
-        builtin: true,
-        markdown: render_skill_md(&parsed),
-    }
-}
-
 /// The skills that come with Mesa and are always there.
-pub fn builtin_skills() -> [BuiltinSkill; 3] {
-    [builtin_pilot_workflow(), builtin_programs(), builtin_bob()]
+pub fn builtin_skills() -> [BuiltinSkill; 2] {
+    [builtin_pilot_workflow(), builtin_programs()]
 }
 
 pub fn is_builtin(slug: &str) -> bool {
-    [BUILTIN_PILOT_SLUG, BUILTIN_PROGRAMS_SLUG, BUILTIN_BOB_SLUG].contains(&slug)
+    [BUILTIN_PILOT_SLUG, BUILTIN_PROGRAMS_SLUG].contains(&slug)
 }
 
 /// One `- \`tool\` — description` line per registered pilot tool.
@@ -296,16 +278,15 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        builtin_bob, builtin_pilot_workflow, catalog_detail, catalog_entries, CatalogEntry,
-        BUILTIN_BOB_SLUG, BUILTIN_PILOT_SLUG,
+        builtin_pilot_workflow, catalog_detail, catalog_entries, CatalogEntry, BUILTIN_PILOT_SLUG,
     };
     use crate::pilot::ci_tools::PILOT_CONTRACT;
     use crate::skills::frontmatter::{parse_skill_md, valid_slug};
 
     #[test]
-    fn catalog_has_six_unique_installable_skills() {
+    fn catalog_has_seven_unique_installable_skills() {
         let entries = catalog_entries();
-        assert_eq!(entries.len(), 6);
+        assert_eq!(entries.len(), 7);
         let mut slugs = HashSet::new();
         for entry in &entries {
             let slug = &entry.meta.slug;
@@ -318,6 +299,7 @@ mod tests {
             assert_eq!(parsed.description, entry.meta.description);
             assert_eq!(parsed.category, entry.meta.category);
         }
+        assert!(catalog_detail("bob").is_some());
         assert!(catalog_detail("systematic-debugging").is_some());
         assert_eq!(catalog_detail("not-a-skill"), None);
     }
@@ -348,15 +330,8 @@ mod tests {
         let listed: Vec<CatalogEntry> = catalog_entries();
         let detailed = catalog_detail(&listed[3].meta.slug).expect("detail");
         assert_eq!(detailed, listed[3]);
-    }
-
-    #[test]
-    fn builtin_bob_skill_parses_and_documents_cli() {
-        let skill = builtin_bob();
-        assert_eq!(skill.slug, BUILTIN_BOB_SLUG);
-        assert!(skill.builtin);
-        let parsed = parse_skill_md(&skill.markdown).expect("bob SKILL.md parses");
-        assert!(parsed.body.contains("bob spec"));
-        assert!(parsed.body.contains("bob eval"));
+        let bob = catalog_detail("bob").expect("bob skill");
+        assert!(bob.body.contains("bob spec"));
+        assert!(bob.body.contains("bob eval"));
     }
 }

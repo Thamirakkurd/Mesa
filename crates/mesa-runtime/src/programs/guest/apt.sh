@@ -35,9 +35,13 @@ install)
         . /usr/local/share/mesa/godot.sh
         godot_package
         parts[0]=$PACKAGE
+    elif [ "$1" = mesa-bob ]; then
+        . /usr/local/share/mesa/bob.sh
+        bob_package
+        parts[0]=$PACKAGE
     fi
     insist install "${parts[@]}"
-    rm -f /var/cache/mesa-godot*
+    rm -f /var/cache/mesa-godot* /var/cache/mesa-bob*
     [ -z "$(missing "$@")" ] || fail "Debian could not install $(missing "$@" | tr '\n' ' ')"
     # Tried now, the first picture does not have to wait for it.
     case "$1" in blender | mesa-godot) mesa-chip > /dev/null ;; esac

@@ -1,0 +1,48 @@
+name: Build Bob ARM64 package
+
+# Builds the optional on-demand ARM64 binary for `mesa-bob` (installed from
+# Menu -> Programs via `bob.sh`) and publishes it to a dedicated non-latest
+# GitHub Release (`bob-v<version>`), keeping Mesa's APK free of Bob and never
+# touching `/releases/latest`.
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'scripts/bob-pins.env'
+      - 'scripts/build-bob.sh'
+      - '.github/workflows/bob.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-bob:
+    name: Build and publish bob-linux-arm64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and verify bob-linux-arm64
+        run: bash scripts/build-bob.sh dist-bob
+
+      - name: Publish non-latest bob release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source scripts/bob-pins.env
+          tag="bob-v${BOB_VERSION}"
+          assets=(dist-bob/bob-linux-arm64 dist-bob/SHA256SUMS.txt dist-bob/bob-LICENSE.txt)
+          notes="Static ARM64 Linux build of Bob ${BOB_VERSION} (${BOB_REPO}, commit ${BOB_COMMIT}, MIT) for on-demand installation via Mesa Programs."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+            gh release edit "$tag" --latest=false --notes "$notes"
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Bob ${BOB_VERSION} (ARM64 Linux)" \
+              --notes "$notes" \
+              --latest=false
+          fi

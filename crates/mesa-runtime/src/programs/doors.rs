@@ -23,7 +23,7 @@ const MODELS: &str = include_str!("guest/mesa3d.py");
 const MODELS_DOOR: &str = include_str!("guest/mesa-3d");
 const GAME_DOOR: &str = include_str!("guest/mesa-game");
 const CHIP_DOOR: &str = include_str!("guest/mesa-chip");
-const BOB_DOOR: &str = include_str!("guest/bob");
+const BOB_SH: &str = include_str!("guest/bob.sh");
 /// Tells programs that use Vulkan where the driver is.
 const CHIP: &str = r#"{"file_format_version": "1.0.1", "ICD": {"api_version": "1.4.0",
 "library_path": "/usr/local/share/mesa/libturnip.so"}}
@@ -74,7 +74,6 @@ pub fn write(data: &Path, ubuntu: &Path, port: u16, token: &str) -> io::Result<(
     door(&bin.join("mesa-run"), &run.replace("@TOKEN@", token))?;
     door(&bin.join("mesa-get"), GET)?;
     chip(&share, &bin)?;
-    bob(&bin)?;
 
     let mut names = BTreeSet::new();
     let own = |name: &str| {
@@ -98,7 +97,7 @@ pub fn write(data: &Path, ubuntu: &Path, port: u16, token: &str) -> io::Result<(
     }
     for entry in fs::read_dir(&bin)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_own = matches!(name.as_str(), "mesa-run" | "mesa-get" | "mesa-chip" | "bob");
+        let is_own = matches!(name.as_str(), "mesa-run" | "mesa-get" | "mesa-chip");
         if !is_own && !names.contains(&name) && is_door(&entry.path()) {
             fs::remove_file(entry.path())?;
         }
@@ -121,6 +120,7 @@ pub fn furnish(data: &Path) -> io::Result<()> {
     fs::create_dir_all(&share)?;
     fs::write(share.join("tools.sh"), TOOLS_SCRIPT)?;
     fs::write(share.join("apt.sh"), APT)?;
+    fs::write(share.join("bob.sh"), BOB_SH)?;
     fs::write(share.join("mesa3d.py"), MODELS)?;
     for (name, text) in GAME {
         fs::write(share.join(name), text)?;
@@ -134,16 +134,7 @@ pub fn furnish(data: &Path) -> io::Result<()> {
     fs::create_dir_all(&bin)?;
     door(&bin.join("mesa-3d"), MODELS_DOOR)?;
     door(&bin.join("mesa-game"), GAME_DOOR)?;
-    bob(&bin)?;
     chip(&share, &bin)
-}
-
-fn bob(bin: &Path) -> io::Result<()> {
-    let path = bin.join("bob");
-    if path.symlink_metadata().is_err() || is_door(&path) {
-        door(&path, BOB_DOOR)?;
-    }
-    Ok(())
 }
 
 fn chip(share: &Path, bin: &Path) -> io::Result<()> {

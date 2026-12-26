@@ -159,8 +159,9 @@ pub struct SkillDetail {
 }
 
 /// Stable category chip labels of the Skills Hub Discover tab.
-pub const SKILL_CATEGORIES: [&str; 6] = [
+pub const SKILL_CATEGORIES: [&str; 7] = [
     "All",
+    "3D",
     "UI & Motion",
     "Rust",
     "Android",

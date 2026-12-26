@@ -31,7 +31,6 @@ required=(
     "lib/arm64-v8a/libvroot.so"
     "lib/arm64-v8a/libturnip.so"
     "lib/arm64-v8a/libturnip_check.so"
-    "lib/arm64-v8a/libbob.so"
     "lib/arm64-v8a/libmesa_daemon.so"
     "lib/arm64-v8a/libmesa_compute.so"
     "lib/arm64-v8a/libmesa_shape.so"

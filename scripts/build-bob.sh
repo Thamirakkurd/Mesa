@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Build libbob.so for ARM64 Linux (static musl, 16 KB page aligned): one small
-# self-contained binary with zero runtime dependencies that runs in Ubuntu,
-# Debian and directly on ARM64 Linux. Packaged as a library because Android
-# only unpacks executables into the app's own native library folder.
+# Build bob-linux-arm64 (static musl ARM64 binary) + SHA256SUMS.txt from pinned
+# upstream bndrwe/bob sources for the optional `mesa-bob` program installed on
+# demand from Menu -> Programs.
 #
 #   build-bob.sh OUT_DIR
 set -euo pipefail
@@ -38,7 +37,7 @@ git checkout -q FETCH_HEAD
 [[ "$(git rev-parse HEAD)" == "$BOB_COMMIT" ]]
 
 BOB_ROOT="$work/bob" \
-BOB_OUT="$out/libbob.so" \
+BOB_OUT="$out/bob-linux-arm64" \
 BOB_TARGET="$target" \
 BOB_RUSTC="$rustc" \
 BOB_CARGO="$cargo" \
@@ -77,10 +76,6 @@ with tempfile.TemporaryDirectory(prefix="bob-arm64-") as tmp:
         "-Clinker=rust-lld",
         "-Clink-self-contained=yes",
         "-Ctarget-feature=+crt-static",
-        "-Clink-arg=-z",
-        "-Clink-arg=max-page-size=16384",
-        "-Clink-arg=-z",
-        "-Clink-arg=common-page-size=16384",
         "-Clink-arg=--gc-sections",
     ]
     env = dict(os.environ)
@@ -112,14 +107,13 @@ with tempfile.TemporaryDirectory(prefix="bob-arm64-") as tmp:
 PY
 
 cp "$work/bob/LICENSE" "$out/bob-LICENSE.txt"
-bash "$root/scripts/check-elf-align.sh" "$out/libbob.so"
 
 # Must be completely static (no DT_NEEDED shared libraries).
 readelf_bin="${LLVM_READELF:-$(command -v readelf || true)}"
 if [[ -n "$readelf_bin" ]]; then
-    needed="$("$readelf_bin" -d "$out/libbob.so" 2>/dev/null | grep '(NEEDED)' || true)"
+    needed="$("$readelf_bin" -d "$out/bob-linux-arm64" 2>/dev/null | grep '(NEEDED)' || true)"
     if [[ -n "$needed" ]]; then
-        echo "ERROR: libbob.so must not have dynamic NEEDED dependencies:" >&2
+        echo "ERROR: bob-linux-arm64 must not have dynamic NEEDED dependencies:" >&2
         printf '%s\n' "$needed" >&2
         exit 1
     fi
@@ -127,14 +121,16 @@ fi
 
 # On an ARM64 Linux host, smoke-test modeling, GLB export and PNG rendering for real.
 if [[ "$(uname -m)" == "aarch64" ]]; then
-    ver="$("$out/libbob.so" version | awk 'NR == 1 {print $2}')"
+    ver="$("$out/bob-linux-arm64" version | awk 'NR == 1 {print $2}')"
     echo "bob version: $ver"
     [[ "$ver" == "$BOB_VERSION" ]] || { echo "ERROR: expected $BOB_VERSION, got $ver" >&2; exit 1; }
-    echo 'b = box(1, 1, 1)' | "$out/libbob.so" eval --json - | grep -q '"watertight":true'
+    echo 'b = box(1, 1, 1)' | "$out/bob-linux-arm64" eval --json - | grep -q '"watertight":true'
     printf 'b = box(1, 1, 1) | mat(color="#4a7c59")\n' > "$work/box.pipe"
-    "$out/libbob.so" eval "$work/box.pipe" --out "$work/box.glb" --render "$work/box.png" --preview
+    "$out/bob-linux-arm64" eval "$work/box.pipe" --out "$work/box.glb" --render "$work/box.png" --preview
     [[ "$(head -c 4 "$work/box.glb")" == "glTF" ]]
     [[ -s "$work/box.png" ]]
     echo "ARM64 smoke test passed (version, eval, GLB, preview PNG)"
 fi
+
+(cd "$out" && sha256sum bob-linux-arm64 > SHA256SUMS.txt)
 ls -l "$out"
