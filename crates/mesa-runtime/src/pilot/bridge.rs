@@ -500,7 +500,10 @@ mod tests {
             Some(BridgeAuth::AuthenticatedWithLaunch("n1".to_owned()))
         );
         assert_eq!(
-            parse_bridge_auth(r#"{"mesa_bridge_auth":"deadbeef","mesa_kling":true}"#, token),
+            parse_bridge_auth(
+                r#"{"mesa_bridge_auth":"deadbeef","mesa_kling":true}"#,
+                token
+            ),
             Some(BridgeAuth::Kling)
         );
         // Missing, empty, wrong, truncated and over-long tokens are refused.
