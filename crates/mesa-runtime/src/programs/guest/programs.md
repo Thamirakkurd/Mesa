@@ -12,6 +12,7 @@ respect it.
 
 | Command | For |
 | --- | --- |
+| `bob` | fast headless 3D modeling, CAD, rigging and CPU path-tracing (.glb, .stl, .obj, .3mf, .step, .png, .gif). Always installed (no download). Run `bob spec` first |
 | `mesa-3d help` | 3D models, bodies that move, game assets (.glb). Read it before you begin |
 | `mesa-shape PICTURE [NAME]` | a painted 3D model (.glb) from a picture of one thing, in about 3 minutes and without the internet. Use it for people, animals, clothes and all that is hard to build from simple shapes. Beside `hero_front.png`, the pictures `hero_back.png`, `hero_right_side.png` and `hero_left_side.png` paint the other sides. A person must stand with straight arms away from the body, open hands and nothing in them, or the hands grow into the legs. The model has many triangles and no bones: finish it with mesa-3d (`lighter` first, then the bones), and see that no point of a hand follows a leg |
 | `blender -b` | everything else of Blender, without its window |

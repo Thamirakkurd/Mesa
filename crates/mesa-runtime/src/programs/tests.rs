@@ -138,6 +138,7 @@ fn doors_come_and_go_with_the_programs() {
 
     let read = |name: &str| fs::read_to_string(bin.join(name)).unwrap_or_default();
     assert!(read("blender").contains("mesa-run blender"));
+    assert!(read("bob").contains("libbob.so"));
     assert!(read("mesa-run").contains("127.0.0.1/4711") && read("mesa-run").contains("secret"));
     let mode = fs::metadata(bin.join("mesa-run"))
         .expect("there")
@@ -178,7 +179,7 @@ fn doors_come_and_go_with_the_programs() {
 
     // Mesa's own commands stand in Debian, with what they read.
     furnish(data).expect("furnished");
-    for command in ["mesa-3d", "mesa-game", "mesa-chip"] {
+    for command in ["mesa-3d", "mesa-game", "mesa-chip", "bob"] {
         assert!(debian.join("usr/local/bin").join(command).is_file());
     }
     for file in [

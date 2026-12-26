@@ -1,0 +1,3 @@
+#!/bin/bash
+# Mesa: a door.
+exec -a bob /usr/local/share/mesa/libbob.so "$@"

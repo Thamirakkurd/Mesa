@@ -13,6 +13,7 @@ use crate::pilot::mcp::builtin_tool_specs;
 /// Slug of the always-active built-in pilot workflow skill.
 pub const BUILTIN_PILOT_SLUG: &str = "mesa-pilot-workflow";
 pub const BUILTIN_PROGRAMS_SLUG: &str = "mesa-linux-programs";
+pub const BUILTIN_BOB_SLUG: &str = "bob";
 
 /// A discoverable skill plus its complete, ready-to-install `SKILL.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,32 @@ const ARTIFACT_BODY: &str = r#"# Project artifact inspector
 - Report kind, size and timestamp, plus the producing step when that is known.
 - Verify the checksum before presenting a build as valid for download.
 - Summarize failures with file and line references instead of raw stack dumps.
+"#;
+
+const BOB_BODY: &str = r#"# Modeling with Bob
+
+`bob` is preinstalled on `PATH` (no download needed) and runs offline on the phone's CPU. Save outputs in the project folder and link them in your reply so Mesa shows PNG, GIF and GLB files inline.
+
+Run `bob spec` first: the language, the commands and an example. More only when you need it: `bob spec gear` explains one name or word, `bob spec rig` a topic (figures that move). What the spec does not say:
+
+1. A part has one material: keep differently coloured pieces as separate parts.
+2. `bob eval s.pipe` takes milliseconds. Fix until there are no warnings (they name likely mistakes: a cut that misses, parts that almost touch, a piece held twice) and every part is `WT=ok` (`NO` leaks near `open_at`), in as many `pieces` and with as many holes `g` as you meant (a mug with a handle has 1). An error gives line and column: fix exactly that. Sizes and contact are in the boxes, no render needed: a cup stands on a table when their z values meet.
+3. Look once, with `--preview` (400 px, 8 samples), then make the final files; a warning names the parts that `--out` left out. If the user wants it fast or quick, or a draft of a video, add `--fast` (drawn, no ray tracing) and tell them so. Final or photoreal: leave it out.
+4. Several models, or sizes of one, in one call: `bob eval --out-dir out a.pipe b.pipe`, or `--variant w=0.8 --variant 'w=1.6;top="steel"'` for the script's top-level `w = ...`. More: `bob spec Batch`.
+
+- Colours are sRGB, as in CSS: `mat(color="#89b36c")`. Light `power` is in watts and falls off with distance: about 10 W for an area light 0.5 m from a small part, 300 W at 2 to 3 m for a table; each of `light(at=[p1, p2])` has all of it. Outdoors: `world(physical=2, sun=(-0.5,-1,0.35))`.
+- `revolve` anything round; a vase: `revolve(spline([(0,0), (0.09,0.06), (0.035,0.24), (0.045,0.28)], 8), segs=64) | shell(0.003) | smooth()`. `tube(path, [r0, r1])` tapers (a spout, a leg). `subsurf(n)` smooths a coarse cage. One `cut` with a list as `at=` drills a whole bolt pattern.
+- three.js, Godot and Blender read the exported GLB directly (Y-up).
+
+## Trees, characters, water and game assets
+
+- Game-ready GLB: one part per material or moving piece, named as the engine should see it. Model a repeated piece once at the origin, bottom on z=0, and place it with `inst` (copies `name_0`, `name_1`, ...). `group("level/walls", ["wall", "door"])` builds the node tree (a name takes its inst copies); `pivot=(x,y,z)` puts its origin on a hinge or joint. Low poly: `segs=6..10`, `icosphere(r, 1)`, `flat()`.
+- Trees: limbs are `tube(path, [r0, r1], segs=8)` on `resample(spline([a, mid, b], 4), 6)`. A recursive `def limbs(p, ..., d) = [tube(...)] + [m for c in kids(...) for m in limbs(..., d - 1)] if d > 0 else []` grows them; `join(limbs(...))` keeps them as one part without booleans (fast, overlaps fine). A twin `def tips(...)` gives the branch ends for `inst(_leaf, at=...)`; vary angles and sizes with `rand(i, seed=)`. Stylised: stacked `cone`s (pine), `icosphere` blobs.
+- Characters: `def` joint points with a side `s` (1 or -1), limbs `tube([a, b], [r0, r1])` plus a sphere at the joint, torso `revolve` scaled flat, head an `icosphere`. About 7.5 heads tall, hips at half height. Nest groups on the joints: hero > spine > shoulder_l > elbow_l.
+- Water: `sheet(rows=[[(x, y, wave(x, y)) for x in xs] for y in ys], t=0.02) | smooth() | mat("water")`, `wave` a sum of 2 or 3 sines in different directions; rings with `wrap_u=true` make a round pond. Put a dark bed below and let the bank overlap the edge.
+- No dicts, and no step in a slice: `[xs[i] for i in range(0, len(xs), 2)]`; lists join with `+`.
+- Realistic renders: texture large surfaces with `mat(m, texture=, rough_tex=, bump_tex=, tscale=)`, give smooth height maps a strong `bump=` (10 to 30), split leaves and grass into 2 or 3 parts in slightly different colours, light with `world(physical=)` and a low sun, and keep the camera low. Water: sink `mat("water", depth=, shader="ripple")` a little into its bed. A cut box must clear the solid on every side, or a thin lid is left over.
+- Motion (`render(frames=)` reruns the script with `t`): waves as travelling sines with `omega = sqrt(9.81 * k)`; wind as sway that grows and lags toward the twigs, a phase offset per limb from `rand(id)`, plus fast leaf flutter.
 "#;
 
 /// The complete curated catalog, in stable Discover order.
@@ -165,10 +192,10 @@ pub fn builtin_programs() -> BuiltinSkill {
     let parsed = ParsedSkill {
         name: "Linux Programs".to_owned(),
         description: "Real programs of Linux on this phone, installed when they are needed: 3D \
-                      models and game assets (Blender), photos, logos and drawings, music, sound \
-                      and video, Word, Excel, PowerPoint and PDF, text from scans, maps and KML, \
-                      circuits, 3D printing, games with Godot, and thousands more. Read it before \
-                      making or changing any such file."
+                      models and game assets (Bob, Blender), photos, logos and drawings, music, \
+                      sound and video, Word, Excel, PowerPoint and PDF, text from scans, maps and \
+                      KML, circuits, 3D printing, games with Godot, and thousands more. Read it \
+                      before making or changing any such file."
             .to_owned(),
         category: "Programs".to_owned(),
         version: String::new(),
@@ -186,13 +213,37 @@ pub fn builtin_programs() -> BuiltinSkill {
     }
 }
 
+/// Built-in Bob 3D modeling and path-tracing skill (bundled binary on PATH).
+pub fn builtin_bob() -> BuiltinSkill {
+    let parsed = ParsedSkill {
+        name: "Bob 3D".to_owned(),
+        description: "Model 3D parts and scenes with Bob, a preinstalled headless modeler and \
+                      CPU path tracer. Use to make solid parts for 3D printing, GLB models for \
+                      three.js, Godot or Blender, or rendered product shots from a short script."
+            .to_owned(),
+        category: "3D".to_owned(),
+        version: String::new(),
+        author: String::new(),
+        tags: vec!["bob".to_owned(), "3d".to_owned()],
+        body: BOB_BODY.to_owned(),
+    };
+    BuiltinSkill {
+        slug: BUILTIN_BOB_SLUG.to_owned(),
+        name: parsed.name.clone(),
+        description: parsed.description.clone(),
+        category: parsed.category.clone(),
+        builtin: true,
+        markdown: render_skill_md(&parsed),
+    }
+}
+
 /// The skills that come with Mesa and are always there.
-pub fn builtin_skills() -> [BuiltinSkill; 2] {
-    [builtin_pilot_workflow(), builtin_programs()]
+pub fn builtin_skills() -> [BuiltinSkill; 3] {
+    [builtin_pilot_workflow(), builtin_programs(), builtin_bob()]
 }
 
 pub fn is_builtin(slug: &str) -> bool {
-    [BUILTIN_PILOT_SLUG, BUILTIN_PROGRAMS_SLUG].contains(&slug)
+    [BUILTIN_PILOT_SLUG, BUILTIN_PROGRAMS_SLUG, BUILTIN_BOB_SLUG].contains(&slug)
 }
 
 /// One `- \`tool\` — description` line per registered pilot tool.
@@ -245,7 +296,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        builtin_pilot_workflow, catalog_detail, catalog_entries, CatalogEntry, BUILTIN_PILOT_SLUG,
+        builtin_bob, builtin_pilot_workflow, catalog_detail, catalog_entries, CatalogEntry,
+        BUILTIN_BOB_SLUG, BUILTIN_PILOT_SLUG,
     };
     use crate::pilot::ci_tools::PILOT_CONTRACT;
     use crate::skills::frontmatter::{parse_skill_md, valid_slug};
@@ -296,5 +348,15 @@ mod tests {
         let listed: Vec<CatalogEntry> = catalog_entries();
         let detailed = catalog_detail(&listed[3].meta.slug).expect("detail");
         assert_eq!(detailed, listed[3]);
+    }
+
+    #[test]
+    fn builtin_bob_skill_parses_and_documents_cli() {
+        let skill = builtin_bob();
+        assert_eq!(skill.slug, BUILTIN_BOB_SLUG);
+        assert!(skill.builtin);
+        let parsed = parse_skill_md(&skill.markdown).expect("bob SKILL.md parses");
+        assert!(parsed.body.contains("bob spec"));
+        assert!(parsed.body.contains("bob eval"));
     }
 }

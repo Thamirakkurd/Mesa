@@ -485,6 +485,14 @@ jobs:
           path: .turnip-cache
           build: bash scripts/build-turnip.sh .turnip-cache
 
+      - name: Bob 3D engine (static ARM64, verified on real ARM64 Linux)
+        uses: ./.github/actions/engine
+        with:
+          name: bob
+          hash: ${{ hashFiles('scripts/build-bob.sh', 'scripts/bob-pins.env') }}
+          path: .bob-cache
+          build: bash scripts/build-bob.sh .bob-cache
+
       - name: Timing summary
         if: always()
         run: bash scripts/ci-timing.sh summary "Linux layer"
@@ -650,11 +658,19 @@ jobs:
           path: .turnip-cache
           build: bash scripts/build-turnip.sh .turnip-cache
 
+      - name: Bob 3D engine
+        uses: ./.github/actions/engine
+        with:
+          name: bob
+          hash: ${{ hashFiles('scripts/build-bob.sh', 'scripts/bob-pins.env') }}
+          path: .bob-cache
+          build: bash scripts/build-bob.sh .bob-cache
+
       - name: Place engines
         run: |
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp .speech-cache/*.so .compute-cache/*.so .turnip-cache/*.so .shape-cache/*.so \
-            android/app/src/main/jniLibs/arm64-v8a/
+            .bob-cache/*.so android/app/src/main/jniLibs/arm64-v8a/
 
       - name: Record payload sources
         run: |

@@ -354,10 +354,11 @@ fn UbuntuRow(
     now: Now,
 ) -> Element {
     let has_next = !state.next.is_empty();
-    let (sub, action) = match has_next {
-        true => (format!("{} is there", state.next), "Update"),
-        false => (updated(&state), "Update"),
+    let sub = match has_next {
+        true => format!("{} is there", state.next),
+        false => updated(&state),
     };
+    let action = ubuntu_action(&state);
     rsx! {
         OpenRow {
             icon: IconName::Terminal,
@@ -368,11 +369,17 @@ fn UbuntuRow(
             action,
             is_main: has_next,
             on_open: move |()| open(app, overlay, ProgramWork::UBUNTU),
-            on_action: move |()| match has_next {
-                true => open(app, overlay, ProgramWork::UBUNTU),
-                false => ask(ProgramsOp::UpdateUbuntu),
-            },
+            on_action: move |()| open(app, overlay, ProgramWork::UBUNTU),
         }
+    }
+}
+
+/// Only show the Update button on the Ubuntu row when a newer Ubuntu release is available.
+fn ubuntu_action(state: &UbuntuState) -> &'static str {
+    if state.next.is_empty() {
+        ""
+    } else {
+        "Update"
     }
 }
 
@@ -577,7 +584,7 @@ fn UbuntuParts(state: UbuntuState, now: Now, on_done: EventHandler<()>) -> Eleme
         div { class: "program-buttons",
             if is_free {
                 button {
-                    class: if next.is_empty() { "btn primary" } else { "btn" },
+                    class: "btn",
                     r#type: "button",
                     onclick: move |_| act(ProgramsOp::UpdateUbuntu),
                     "Update all in it"
@@ -688,14 +695,30 @@ pub fn close_pop_up(app: Signal<AppModel>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{concise_version, now, Now};
-    use mesa_proto::{ProgramWork, Programs};
+    use super::{concise_version, now, ubuntu_action, Now};
+    use mesa_proto::{ProgramWork, Programs, UbuntuState};
 
     #[test]
     fn a_version_is_found_in_what_a_tool_says() {
         assert_eq!(concise_version("gh version 2.45.0 (2024)"), "2.45.0");
         assert_eq!(concise_version("v22.1.0"), "22.1.0");
         assert_eq!(concise_version(""), "");
+    }
+
+    #[test]
+    fn ubuntu_row_only_shows_update_when_newer_release_exists() {
+        let latest = UbuntuState {
+            version: "26.04.1".to_owned(),
+            ..UbuntuState::default()
+        };
+        assert_eq!(ubuntu_action(&latest), "");
+
+        let older = UbuntuState {
+            version: "24.04.3".to_owned(),
+            next: "26.04".to_owned(),
+            ..UbuntuState::default()
+        };
+        assert_eq!(ubuntu_action(&older), "Update");
     }
 
     #[test]
