@@ -21,7 +21,7 @@ pub fn WaitingWords(app: Signal<AppModel>) -> Element {
 #[component]
 fn WaitingBubble(mut app: Signal<AppModel>, item: QueuedItemSummary) -> Element {
     let note = match (item.now, item.handed_over) {
-        (false, _) => "After this is finished",
+        (false, _) => "Queued · after this finishes",
         (true, true) => "Read after the current step",
         (true, false) => "Read as soon as possible",
     };
@@ -40,6 +40,7 @@ fn WaitingBubble(mut app: Signal<AppModel>, item: QueuedItemSummary) -> Element 
         }
     };
     let take_back_to_edit = take_back.clone();
+    let send_now_item = item.clone();
     let text = item.text.clone();
     rsx! {
         div { class: "msg-row waiting",
@@ -55,6 +56,26 @@ fn WaitingBubble(mut app: Signal<AppModel>, item: QueuedItemSummary) -> Element 
                 }
                 div { class: "msg-actions",
                     span { class: "waiting-note", "{note}" }
+                    if !item.now {
+                        button {
+                            class: "icon-btn small no-blur",
+                            r#type: "button",
+                            title: "Send now",
+                            onclick: move |_| {
+                                let state = app.read();
+                                bridge::send_body(ClientBody::SteerGeneration {
+                                    session_id: send_now_item.session_id.clone(),
+                                    text: send_now_item.text.clone(),
+                                    queue_id: Some(send_now_item.id.clone()),
+                                    provider_id: state.selection.provider_id.clone(),
+                                    model_id: state.selection.model_id.clone(),
+                                    thinking_level: state.thinking,
+                                    attachment_ids: Vec::new(),
+                                });
+                            },
+                            Icon { name: IconName::ArrowUp, size: 20 }
+                        }
+                    }
                     button {
                         class: "icon-btn small no-blur",
                         r#type: "button",

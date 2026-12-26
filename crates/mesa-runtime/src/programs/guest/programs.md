@@ -34,9 +34,10 @@ respect it.
 
     mesa-get NAME    any other program, by the name of its Debian package
 
-`mesa-chip` tells whether programs can draw with the phone's graphics chip (Vulkan, OpenGL). Blender and
-Godot get it by themselves, and `mesa-chip COMMAND` gives it to any other one, also in Ubuntu. If a
-program crashes or draws nonsense with it, `mesa-chip off` makes all of them draw without it.
+`mesa-chip` tells whether programs can draw with the phone's graphics chip (Vulkan, OpenGL) once
+the optional **Graphics driver (Turnip)** is installed from Programs. Blender and Godot use it when
+installed, and `mesa-chip COMMAND` gives it to any other program. If a program crashes or draws
+nonsense with it, `mesa-chip off` makes all of them draw without it.
 
 Rules:
 

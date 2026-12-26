@@ -184,6 +184,7 @@ fn doors_come_and_go_with_the_programs() {
     }
     for file in [
         "bob.sh",
+        "turnip.sh",
         "game.md",
         "game_app.py",
         "game_tune.gd",

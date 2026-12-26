@@ -247,13 +247,36 @@ fn StopVoice(app: Signal<AppModel>) -> Element {
     }
 }
 
-/// While a model works, one can go on talking to it: Send is where it always is, and Stop
-/// stands beside it. Holding Send keeps the words for afterwards.
+/// Key in `localStorage` for whether tapping Send while a model works queues by default.
+pub(crate) const QUEUE_DEFAULT_KEY: &str = "mesa.queue_default";
+
+/// True when the user chose to queue messages by default while a model is working.
+pub(crate) fn queue_by_default() -> bool {
+    bridge::pref(QUEUE_DEFAULT_KEY).as_deref() == Some("queue")
+}
+
+/// Primary and secondary composer actions while a model is working.
+/// Returns `(primary_now, secondary_label, primary_label)`.
+fn talk_action_modes(queue_default: bool) -> (bool, &'static str, &'static str) {
+    if queue_default {
+        (false, "Send now", "Queue. Hold to send now")
+    } else {
+        (true, "Queue", "Send now. Hold to queue")
+    }
+}
+
+/// While a model works, one can either send immediately or queue for afterwards.
 #[component]
 fn TalkActions(app: Signal<AppModel>) -> Element {
     let blank = {
         let state = app.read();
         state.draft.trim().is_empty() && state.attachments.is_empty()
+    };
+    let (primary_now, secondary_label, primary_label) = talk_action_modes(queue_by_default());
+    let secondary_title = if primary_now {
+        "Queue until this finishes"
+    } else {
+        "Send now while the model works"
     };
     rsx! {
         button {
@@ -263,19 +286,32 @@ fn TalkActions(app: Signal<AppModel>) -> Element {
             onclick: move |_| cancel_generation(app),
             Icon { name: IconName::Stop, size: 24 }
         }
-        button {
-            class: "round-btn ghost",
-            r#type: "button",
-            title: "Add by voice",
-            onclick: move |_| toggle_voice(app),
-            Icon { name: IconName::Mic, size: 24 }
+        if blank {
+            button {
+                class: "round-btn ghost",
+                r#type: "button",
+                title: "Add by voice",
+                onclick: move |_| toggle_voice(app),
+                Icon { name: IconName::Mic, size: 24 }
+            }
+        } else {
+            button {
+                class: "chip queue-btn",
+                r#type: "button",
+                title: "{secondary_title}",
+                onclick: move |_| send_while_working(app, !primary_now),
+                "{secondary_label}"
+            }
         }
         Press {
             class: if blank { "round-btn blank".to_owned() } else { "round-btn".to_owned() },
-            label: "Send. Hold to send it after this is finished".to_owned(),
-            on_tap: move |_| send_while_working(app, true),
-            on_long: move |_| send_while_working(app, false),
-            Icon { name: IconName::ArrowUp, size: 24 }
+            label: primary_label.to_owned(),
+            on_tap: move |_| send_while_working(app, primary_now),
+            on_long: move |_| send_while_working(app, !primary_now),
+            Icon {
+                name: if primary_now { IconName::ArrowUp } else { IconName::Alarm },
+                size: 24,
+            }
         }
     }
 }
@@ -892,4 +928,21 @@ fn slash_token(text: &str) -> Option<String> {
         return None;
     }
     Some(tail.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::talk_action_modes;
+
+    #[test]
+    fn talk_actions_swap_primary_and_secondary_for_queue_default() {
+        assert_eq!(
+            talk_action_modes(false),
+            (true, "Queue", "Send now. Hold to queue")
+        );
+        assert_eq!(
+            talk_action_modes(true),
+            (false, "Send now", "Queue. Hold to send now")
+        );
+    }
 }

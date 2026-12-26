@@ -24,6 +24,7 @@ const MODELS_DOOR: &str = include_str!("guest/mesa-3d");
 const GAME_DOOR: &str = include_str!("guest/mesa-game");
 const CHIP_DOOR: &str = include_str!("guest/mesa-chip");
 const BOB_SH: &str = include_str!("guest/bob.sh");
+const TURNIP_SH: &str = include_str!("guest/turnip.sh");
 /// Tells programs that use Vulkan where the driver is.
 const CHIP: &str = r#"{"file_format_version": "1.0.1", "ICD": {"api_version": "1.4.0",
 "library_path": "/usr/local/share/mesa/libturnip.so"}}
@@ -121,6 +122,7 @@ pub fn furnish(data: &Path) -> io::Result<()> {
     fs::write(share.join("tools.sh"), TOOLS_SCRIPT)?;
     fs::write(share.join("apt.sh"), APT)?;
     fs::write(share.join("bob.sh"), BOB_SH)?;
+    fs::write(share.join("turnip.sh"), TURNIP_SH)?;
     fs::write(share.join("mesa3d.py"), MODELS)?;
     for (name, text) in GAME {
         fs::write(share.join(name), text)?;

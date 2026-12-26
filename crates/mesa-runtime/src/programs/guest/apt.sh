@@ -39,15 +39,23 @@ install)
         . /usr/local/share/mesa/bob.sh
         bob_package
         parts[0]=$PACKAGE
+    elif [ "$1" = mesa-turnip ]; then
+        . /usr/local/share/mesa/turnip.sh
+        turnip_package
+        parts[0]=$PACKAGE
     fi
     insist install "${parts[@]}"
-    rm -f /var/cache/mesa-godot* /var/cache/mesa-bob*
+    rm -f /var/cache/mesa-godot* /var/cache/mesa-bob* /var/cache/mesa-turnip*
     [ -z "$(missing "$@")" ] || fail "Debian could not install $(missing "$@" | tr '\n' ' ')"
     # Tried now, the first picture does not have to wait for it.
-    case "$1" in blender | mesa-godot) mesa-chip > /dev/null ;; esac
+    case "$1" in
+    mesa-turnip) mesa-chip again > /dev/null ;;
+    blender | mesa-godot) [ ! -s /usr/lib/mesa-turnip/libturnip.so ] || mesa-chip > /dev/null ;;
+    esac
     ;;
 remove)
     insist purge "$@" || fail "It could not be removed"
+    case "$1" in mesa-turnip) rm -f /usr/local/share/mesa/chip ;; esac
     insist autoremove --purge
     ;;
 upgrade)

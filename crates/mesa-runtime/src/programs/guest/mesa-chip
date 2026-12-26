@@ -1,7 +1,15 @@
 #!/bin/bash
 # Mesa: a door. The phone's graphics chip, for programs in Linux.
 HERE=/usr/local/share/mesa
-DRIVER=$HERE/libturnip.so
+if [ -s /usr/lib/mesa-turnip/libturnip.so ]; then
+    DRIVER=/usr/lib/mesa-turnip/libturnip.so
+    CHECK=/usr/lib/mesa-turnip/libturnip_check.so
+    ICD=/usr/lib/mesa-turnip/turnip.json
+else
+    DRIVER=$HERE/libturnip.so
+    CHECK=$HERE/libturnip_check.so
+    ICD=$HERE/turnip.json
+fi
 # Two lines: for which driver and Android the chip was tried, and what came out.
 SAID=$HERE/chip
 # Both Linux systems have the same home.
@@ -24,12 +32,13 @@ get_parts() (
 state() {
     local mark was said
     [ ! -e "$OFF" ] || { echo off; return; }
-    [ -s "$DRIVER" ] || { echo "no Mesa can do this on Snapdragon phones only"; return; }
+    [ -e /dev/kgsl-3d0 ] || { echo "no Mesa can do this on Snapdragon phones only"; return; }
+    [ -s "$DRIVER" ] || { echo "no Turnip graphics driver is not installed (install it in Programs)"; return; }
     mark="$(cksum < "$DRIVER") $(uname -rv)"
     { read -r was; read -r said; } 2> /dev/null < "$SAID"
     if [ "$was" != "$mark" ] || [ "$1" = again ]; then
         get_parts
-        said=$("$HERE/libturnip_check.so" "$DRIVER" 2> /dev/null | tail -n 1)
+        said=$("$CHECK" "$DRIVER" 2> /dev/null | tail -n 1)
         case "$said" in "ready "* | "no "*) ;; *) said="no the driver crashed" ;; esac
         printf '%s\n%s\n' "$mark" "$said" > "$SAID"
     fi
@@ -37,7 +46,7 @@ state() {
 }
 
 use_it() {
-    export VK_DRIVER_FILES=$HERE/turnip.json
+    export VK_DRIVER_FILES=$ICD
     # OpenGL goes over Vulkan. The other two are for screens that nobody sees (xvfb-run).
     export MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 MESA_VK_WSI_DEBUG=sw
 }

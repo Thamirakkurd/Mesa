@@ -10,6 +10,7 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::chat::composer::{queue_by_default, QUEUE_DEFAULT_KEY};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{
     FieldLabel, Group, GroupNote, Row, RowEnd, RowTone, Segmented, StepRow, SwitchRow,
@@ -32,6 +33,7 @@ pub fn SettingsPageBody(app: Signal<AppModel>, page: SettingsPage) -> Element {
                 SettingsPage::Appearance => rsx! { AppearancePanel { app } },
                 SettingsPage::Providers => rsx! { ProvidersPage { app } },
                 SettingsPage::Agent => rsx! {
+                    MessagesWhileWorkingPanel {}
                     ApprovalsPanel { app }
                     AutoCommitPanel { auto_commit }
                     Group {
@@ -65,6 +67,29 @@ pub fn SettingsPageBody(app: Signal<AppModel>, page: SettingsPage) -> Element {
                 SettingsPage::Usage => rsx! { UsagePanel { app } },
                 SettingsPage::Updates => rsx! { UpdatesCard { app } },
             }
+        }
+    }
+}
+
+/// Default action when sending a message while a model is working.
+#[component]
+fn MessagesWhileWorkingPanel() -> Element {
+    let mut queue = use_signal(queue_by_default);
+    rsx! {
+        FieldLabel { text: "Messages while working".to_owned() }
+        Segmented {
+            options: vec!["Send now".to_owned(), "Queue".to_owned()],
+            selected: usize::from(queue()),
+            label: "Messages while working".to_owned(),
+            on_select: move |index: usize| {
+                let is_queue = index == 1;
+                bridge::set_pref(QUEUE_DEFAULT_KEY, if is_queue { "queue" } else { "now" });
+                queue.set(is_queue);
+            },
+        }
+        GroupNote {
+            text: "Choose whether tapping Send interrupts the model between steps or queues your message for after it finishes. The other option stays one tap away beside Send."
+                .to_owned(),
         }
     }
 }

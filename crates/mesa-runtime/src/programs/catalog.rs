@@ -33,6 +33,17 @@ const ENTRIES: &[Entry] = &[
         size_mb: 2,
     },
     Entry {
+        id: "turnip",
+        name: "Graphics driver (Turnip)",
+        about: "Snapdragon Vulkan and OpenGL acceleration",
+        group: Making,
+        // Built for ARM64 from Mesa3D sources, packaged by `turnip.sh`.
+        packages: &["mesa-turnip"],
+        commands: &["mesa-turnip"],
+        download_mb: 6,
+        size_mb: 16,
+    },
+    Entry {
         id: "blender",
         name: "Blender",
         about: "3D models, people and pictures",

@@ -1,0 +1,60 @@
+name: Build Turnip ARM64 package
+
+# Builds the optional on-demand Snapdragon Vulkan driver (`mesa-turnip`,
+# installed from Menu -> Programs via `turnip.sh`) and publishes it to a
+# dedicated non-latest GitHub Release (`turnip-v<version>`), keeping the 16 MB
+# driver out of Mesa's APK and never touching `/releases/latest`.
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'scripts/turnip-pins.env'
+      - 'scripts/build-turnip.sh'
+      - 'native/turnip/**'
+      - '.github/workflows/turnip.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-turnip:
+    name: Build and publish turnip-linux-arm64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and verify Turnip driver
+        run: |
+          bash scripts/build-turnip.sh dist-turnip
+          mkdir -p dist-release
+          tar -czf dist-release/turnip-linux-arm64.tar.gz -C dist-turnip \
+            libturnip.so libturnip_check.so turnip-LICENSE.txt
+          cp dist-turnip/turnip-LICENSE.txt dist-release/
+          (cd dist-release && sha256sum turnip-linux-arm64.tar.gz > SHA256SUMS.txt)
+          ls -lh dist-release
+
+      - name: Publish non-latest turnip release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source scripts/turnip-pins.env
+          tag="turnip-v${TURNIP_VERSION}"
+          assets=(
+            dist-release/turnip-linux-arm64.tar.gz
+            dist-release/SHA256SUMS.txt
+            dist-release/turnip-LICENSE.txt
+          )
+          notes="Mesa Turnip ${TURNIP_VERSION} (MIT) ARM64 Snapdragon KGSL Vulkan driver for on-demand installation via Mesa Programs."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+            gh release edit "$tag" --latest=false --notes "$notes"
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Turnip ${TURNIP_VERSION} (ARM64 Linux)" \
+              --notes "$notes" \
+              --latest=false
+          fi

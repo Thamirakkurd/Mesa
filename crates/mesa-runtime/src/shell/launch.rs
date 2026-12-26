@@ -253,7 +253,7 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
                 }
             };
             let mut plan = build_guest_plan(argv, layer_env, rootfs, o)?;
-            for bind in chip_binds(proot, rootfs, Path::new(CHIP)) {
+            for bind in chip_binds(rootfs, Path::new(CHIP)) {
                 plan.bind(&bind)?;
             }
             Ok(plan)
@@ -262,15 +262,20 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
     }
 }
 
-/// The driver of the graphics chip and the program that tries it, for `mesa-chip` in the guest.
-/// They stay in the app's own folder, so that they always fit to this Mesa.
-fn chip_binds(proot: &Path, rootfs: &Path, chip: &Path) -> Vec<String> {
+/// Optional Turnip graphics driver installed via Programs (`mesa-turnip`), shared into Ubuntu
+/// guests when present on a Snapdragon phone. Debian already has it under `/usr/lib/mesa-turnip`.
+fn chip_binds(rootfs: &Path, chip: &Path) -> Vec<String> {
     let share = rootfs.join(SHARE);
-    if !chip.exists() || !share.is_dir() {
+    let Some(data) = rootfs.parent() else {
+        return Vec::new();
+    };
+    let programs = data.join("programs");
+    if !chip.exists() || !share.is_dir() || rootfs == programs {
         return Vec::new();
     }
+    let installed = programs.join("usr/lib/mesa-turnip");
     let parts = ["libturnip.so", "libturnip_check.so"].map(|name| {
-        let host = proot.with_file_name(name);
+        let host = installed.join(name);
         let place = share.join(name);
         // The layers need something in its place.
         let is_there = host.is_file() && (place.exists() || fs::write(&place, "").is_ok());
@@ -675,20 +680,24 @@ mod tests {
     #[test]
     fn the_driver_of_the_chip_is_shown_in_the_guest() {
         let dir = tempfile::tempdir().unwrap();
-        let (lib, ubuntu) = (dir.path().join("lib"), dir.path().join("ubuntu"));
-        fs::create_dir_all(&lib).unwrap();
+        let data = dir.path();
+        let (programs, ubuntu) = (data.join("programs"), data.join("ubuntu"));
+        let installed = programs.join("usr/lib/mesa-turnip");
+        fs::create_dir_all(&installed).unwrap();
         fs::create_dir_all(ubuntu.join(SHARE)).unwrap();
+        fs::create_dir_all(programs.join(SHARE)).unwrap();
         for name in ["libturnip.so", "libturnip_check.so"] {
-            fs::write(lib.join(name), "x").unwrap();
+            fs::write(installed.join(name), "x").unwrap();
         }
-        let chip = dir.path().join("kgsl");
-        assert!(chip_binds(&lib.join("libproot.so"), &ubuntu, &chip).is_empty());
+        let chip = data.join("kgsl");
+        assert!(chip_binds(&ubuntu, &chip).is_empty());
         fs::write(&chip, "").unwrap();
-        let binds = chip_binds(&lib.join("libproot.so"), &ubuntu, &chip);
-        let driver = format!("{}/libturnip.so:/{SHARE}/libturnip.so", lib.display());
+        let binds = chip_binds(&ubuntu, &chip);
+        let driver = format!("{}/libturnip.so:/{SHARE}/libturnip.so", installed.display());
         assert_eq!((binds.len(), &binds[0]), (2, &driver));
-        // Without the place in the guest there is nothing to show it in.
-        assert!(chip_binds(&lib.join("libproot.so"), &lib, &chip).is_empty());
+        // Debian already sees /usr/lib/mesa-turnip directly, and guests without SHARE skip it.
+        assert!(chip_binds(&programs, &chip).is_empty());
+        assert!(chip_binds(&installed, &chip).is_empty());
     }
 
     #[test]

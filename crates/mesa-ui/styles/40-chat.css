@@ -1025,6 +1025,13 @@
   opacity: 0.55;
 }
 
+.queue-btn {
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
 .model-chip:disabled {
   opacity: 0.6;
 }
