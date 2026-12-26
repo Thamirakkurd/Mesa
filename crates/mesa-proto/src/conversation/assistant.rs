@@ -22,7 +22,7 @@ impl AssistantMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Guide => "Guide",
-            Self::DryRun => "Dry",
+            Self::DryRun => "Dry run",
             Self::Act => "Act",
         }
     }

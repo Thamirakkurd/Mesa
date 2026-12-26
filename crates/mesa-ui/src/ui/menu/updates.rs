@@ -29,6 +29,18 @@ pub fn UpdatesCard(app: Signal<AppModel>) -> Element {
     } else {
         daemon_sha.as_str()
     };
+    let short_sha = &sha[..sha.len().min(7)];
+    let hero_version = update
+        .current_version_name
+        .split('-')
+        .next()
+        .filter(|part| !part.is_empty())
+        .unwrap_or(&update.current_version_name);
+    let build_line = if short_sha.is_empty() {
+        format!("build {}", update.current_version_code)
+    } else {
+        format!("build {} · {short_sha}", update.current_version_code)
+    };
     let stage = update.stage.as_str();
     let latest = if update.latest_tag.is_empty() {
         String::new()
@@ -56,9 +68,9 @@ pub fn UpdatesCard(app: Signal<AppModel>) -> Element {
     let can_install = update.stage == UpdateStage::Ready;
     rsx! {
         div { class: "diag-section",
-            h3 { class: "menu-group-title", "Updates" }
-            div { class: "big-number", "{update.current_version_name}" }
-            p { class: "diag-note", "build {update.current_version_code} · {sha}" }
+            h3 { class: "menu-group-title", "Installed version" }
+            div { class: "big-number", "{hero_version}" }
+            p { class: "diag-note", "{build_line}" }
             div { class: "row",
                 span { class: "{badge}", "{stage}" }
                 if !latest.is_empty() {

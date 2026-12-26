@@ -13,7 +13,7 @@
   align-items: flex-end;
   width: 100%;
   min-height: 150px;
-  margin-bottom: 14px;
+  margin: 6px 0 14px;
   padding: 18px 20px;
   overflow: hidden;
   border-radius: 34px;
@@ -251,6 +251,7 @@
   background: none;
   box-shadow: inset 0 0 0 2px var(--line);
   font: 700 16px/1.3 var(--sans);
+  scroll-snap-align: end;
 }
 
 .choose-cards .project-card {
@@ -308,7 +309,7 @@
 }
 
 .menu-version {
-  padding: 18px 0 4px;
+  padding: 18px 0 24px;
   color: var(--soft);
   font: 500 13px/1.3 var(--sans);
   text-align: center;

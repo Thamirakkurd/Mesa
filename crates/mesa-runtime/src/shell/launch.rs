@@ -349,7 +349,7 @@ fn build_guest_plan(
             argv.push(c_arg(arg)?);
         }
     } else {
-        push_args(&mut argv, &["-l"])?;
+        push_args(&mut argv, &["-l", "-i"])?;
     }
     let mut envp = Vec::new();
     push_args(
@@ -635,6 +635,7 @@ mod tests {
             "/data/rootfs",
             "/bin/sh",
             "-l",
+            "-i",
         ];
         let expected_env = vec![
             concat!(
@@ -756,7 +757,7 @@ mod tests {
         };
         let plan = build_exec_plan(&launcher, &options(false)).expect("plan");
         let argv = text(&plan.argv);
-        assert_eq!(&argv[argv.len() - 2..], ["/bin/bash", "-l"]);
+        assert_eq!(&argv[argv.len() - 3..], ["/bin/bash", "-l", "-i"]);
         let env = text(&plan.envp);
         assert!(env.iter().any(|v| v == "HOME=/root"));
         assert!(env.iter().any(|v| v == "XDG_CONFIG_HOME=/root/.config"));

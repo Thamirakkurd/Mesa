@@ -57,7 +57,7 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
             on_close: move |_| overlay.set(Overlay::None),
             div { class: "mcp-sheet", "data-nav-depth": usize::from(creating()).to_string(),
                 p { class: "mcp-note",
-                    "Mesa keeps secret environment variables and headers in AndroidKeyStore and supplies them when syncing enabled servers."
+                    "Mesa keeps secret environment variables and headers in your device keystore and supplies them when syncing enabled servers."
                 }
                 if let Some(mcp_notice) = mcp_notice {
                     p {
@@ -124,7 +124,11 @@ fn McpRow(
     let test_ok = result.as_ref().is_some_and(|test| test.ok);
     let badge = result.as_ref().map(|test| {
         if test.ok {
-            format!("{} tools", test.tool_count)
+            if test.tool_count == 1 {
+                "1 tool".to_owned()
+            } else {
+                format!("{} tools", test.tool_count)
+            }
         } else {
             "test failed".to_owned()
         }

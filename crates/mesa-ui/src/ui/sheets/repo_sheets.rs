@@ -117,7 +117,9 @@ pub fn CommitSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
             send_git(&fetch_id, GitOp::Status);
         }
     });
-    let changes = result_for(app, "status")
+    let status = result_for(app, "status");
+    let changes = status
+        .as_ref()
         .map(|result| changed_files(&result.output))
         .unwrap_or_default();
     let done = outcome(app, &["commit", "commit_push"]);
@@ -133,8 +135,10 @@ pub fn CommitSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
                 ProjectMissing {}
             } else {
                 FieldLabel { text: format!("Changes in {name}") }
-                if changes.is_empty() {
-                    GroupNote { text: "No changes yet, or still reading them.".to_owned() }
+                if status.is_none() {
+                    GroupNote { text: "Checking for changes…".to_owned() }
+                } else if changes.is_empty() {
+                    GroupNote { text: "No changes to commit.".to_owned() }
                 } else {
                     pre { class: "git-output", "{changes_text}" }
                 }

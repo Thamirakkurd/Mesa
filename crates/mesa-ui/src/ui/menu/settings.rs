@@ -246,7 +246,7 @@ fn ProvidersPage(app: Signal<AppModel>) -> Element {
                 }
             }
         }
-        p { class: "kit-note", "Mesa stores keys in AndroidKeyStore." }
+        p { class: "kit-note", "Mesa stores keys in your device keystore." }
         FieldLabel { text: "Command line · Ubuntu".to_owned() }
         Group {
             for id in HarnessId::ALL {
@@ -427,7 +427,7 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                         app.write().pilot_selftest_running = true;
                         bridge::send_body(ClientBody::TestBackgroundPilot);
                     },
-                    "Test Background Pilot"
+                    "Run background check"
                 }
                 if active {
                     button {
@@ -456,9 +456,7 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
             if !status.message.is_empty() && !badge.contains(&status.message) {
                 p { class: "menu-note", "{status.message}" }
             }
-            p { class: "menu-note",
-                "MCP tools run on the Android host through rish — never raw Binder inside PRoot."
-            }
+            p { class: "menu-note", "Phone control runs through Shizuku on Android." }
             Group {
                 SwitchRow {
                     label: "Show steps over other apps".to_owned(),

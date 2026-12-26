@@ -53,7 +53,7 @@ pub fn StepsSheet(
     let Some(view) = found.map(|row| live_view(row, stream)) else {
         return rsx! {
             Sheet {
-                title: "Summary".to_owned(),
+                title: "Steps".to_owned(),
                 on_close: move |()| overlay.set(Overlay::None),
                 p { class: "empty-note", "Nothing to show." }
             }
@@ -62,7 +62,7 @@ pub fn StepsSheet(
     let calls = &view.msg.tool_trace;
     let at = open().and_then(|id| calls.iter().position(|call| call.id == id));
     let title = at.map_or_else(
-        || "Summary".to_owned(),
+        || "Steps".to_owned(),
         |at| format!("Step {} of {}", at + 1, calls.len()),
     );
     rsx! {

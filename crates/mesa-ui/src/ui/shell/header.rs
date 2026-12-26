@@ -17,13 +17,13 @@ use crate::ui::shell::overlay::Overlay;
 use crate::ui::terminal::terminal_view::{restart_shell, stage_label};
 
 #[component]
-pub fn Header(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+pub fn Header(app: Signal<AppModel>, overlay: Signal<Overlay>, blocked: bool) -> Element {
     let nav = use_context::<Nav>();
     match (nav.view)() {
-        View::Chat => rsx! { ChatHeader { app } },
-        View::Files => rsx! { FilesHeader { app, overlay } },
-        View::Terminal => rsx! { TerminalHeader { app } },
-        View::Menu => rsx! { MenuHeader { app } },
+        View::Chat => rsx! { ChatHeader { app, blocked } },
+        View::Files => rsx! { FilesHeader { app, overlay, blocked } },
+        View::Terminal => rsx! { TerminalHeader { app, blocked } },
+        View::Menu => rsx! { MenuHeader { app, blocked } },
     }
 }
 
@@ -69,7 +69,7 @@ fn HeadButton(icon: IconName, title: String, on_tap: EventHandler<()>) -> Elemen
 }
 
 #[component]
-fn ChatHeader(app: Signal<AppModel>) -> Element {
+fn ChatHeader(app: Signal<AppModel>, blocked: bool) -> Element {
     let nav = use_context::<Nav>();
     let (title, has_session, pilot_active, project) = {
         let model = app.read();
@@ -82,7 +82,10 @@ fn ChatHeader(app: Signal<AppModel>) -> Element {
         )
     };
     rsx! {
-        header { class: "topbar",
+        header {
+            class: "topbar",
+            aria_hidden: blocked.to_string(),
+            "inert": if blocked { "" },
             // The empty chat shows the project as its own chip, so the
             // header only carries it once a chat exists.
             TitleButton {
@@ -134,7 +137,7 @@ fn ChatHeader(app: Signal<AppModel>) -> Element {
 }
 
 #[component]
-fn FilesHeader(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+fn FilesHeader(app: Signal<AppModel>, mut overlay: Signal<Overlay>, blocked: bool) -> Element {
     let nav = use_context::<Nav>();
     let has_project = app.read().active_project_id.is_some();
     let title = if has_project {
@@ -144,7 +147,10 @@ fn FilesHeader(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     };
     let file_open = app.read().files_file.is_some();
     rsx! {
-        header { class: "topbar",
+        header {
+            class: "topbar",
+            aria_hidden: blocked.to_string(),
+            "inert": if blocked { "" },
             if has_project {
                 TitleButton { title, sub: String::new(), popup: Popup::Projects }
             } else {
@@ -186,14 +192,17 @@ fn FilesHeader(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
 }
 
 #[component]
-fn TerminalHeader(app: Signal<AppModel>) -> Element {
+fn TerminalHeader(app: Signal<AppModel>, blocked: bool) -> Element {
     let nav = use_context::<Nav>();
     let sub = {
         let rootfs = app.read().rootfs.clone();
         format!("Ubuntu {} · {}", rootfs.version, stage_label(rootfs.stage))
     };
     rsx! {
-        header { class: "topbar",
+        header {
+            class: "topbar",
+            aria_hidden: blocked.to_string(),
+            "inert": if blocked { "" },
             div { class: "head-title static",
                 span { class: "head-title-text",
                     span { class: "head-title-main", "Terminal" }
@@ -220,13 +229,16 @@ fn TerminalHeader(app: Signal<AppModel>) -> Element {
 }
 
 #[component]
-fn MenuHeader(app: Signal<AppModel>) -> Element {
+fn MenuHeader(app: Signal<AppModel>, blocked: bool) -> Element {
     let nav = use_context::<Nav>();
     let top = nav.route.read().last().cloned().unwrap_or(MenuRoute::Home);
     let is_dev = app.read().is_dev_flavor;
     let page_title = top.title();
     rsx! {
-        header { class: "topbar",
+        header {
+            class: "topbar",
+            aria_hidden: blocked.to_string(),
+            "inert": if blocked { "" },
             if top == MenuRoute::Home {
                 div { class: "head-title static",
                     span { class: "head-mark", Icon { name: IconName::Mark, size: 22 } }

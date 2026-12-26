@@ -34,6 +34,7 @@ pub enum IconName {
     Back,
     Search,
     Copy,
+    SelectText,
     Share,
     Retry,
     Terminal,
@@ -114,6 +115,7 @@ const BACK: &str = r#"<path d="M15 6l-6 6 6 6"/>"#;
 const SEARCH: &str = r#"<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>"#;
 
 const COPY: &str = r#"<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/>"#;
+const SELECT_TEXT: &str = r#"<path d="M5 7h6M5 12h4M5 17h6M15.5 5h4M17.5 5v14M15.5 19h4"/>"#;
 const SHARE: &str =
     r#"<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>"#;
 
@@ -169,6 +171,7 @@ impl IconName {
             IconName::Back => BACK,
             IconName::Search => SEARCH,
             IconName::Copy => COPY,
+            IconName::SelectText => SELECT_TEXT,
             IconName::Share => SHARE,
             IconName::Retry => RETRY,
             IconName::Terminal => TERMINAL,
@@ -211,7 +214,7 @@ impl IconName {
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 53] = [
+    const ALL: [IconName; 54] = [
         IconName::Cube,
         IconName::Note,
         IconName::Map,
@@ -240,6 +243,7 @@ impl IconName {
         IconName::Back,
         IconName::Search,
         IconName::Copy,
+        IconName::SelectText,
         IconName::Share,
         IconName::Retry,
         IconName::Terminal,

@@ -30,7 +30,7 @@ pub fn BackupSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
             on_close: move |_| overlay.set(Overlay::None),
             div { class: "backup-sheet",
                 p { class: "backup-note",
-                    "Keys and tokens stay in AndroidKeyStore. Enter them again on a new device."
+                    "Keys and tokens stay in your device keystore. Enter them again on a new device."
                 }
                 if let Some(note) = backup_notice {
                     p {

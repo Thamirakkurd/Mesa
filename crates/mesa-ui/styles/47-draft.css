@@ -122,6 +122,11 @@
   animation: rise 0.36s var(--spring);
 }
 
+.draft-view .head-actions .icon-btn[aria-pressed="true"] {
+  background: var(--p);
+  color: var(--on-p);
+}
+
 .draft-place {
   display: block;
   color: var(--soft);
@@ -138,6 +143,12 @@
 
 .composer.slim > * {
   flex: 0 0 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer.slim > .work-list {
+  order: -1;
 }
 
 .composer.slim > .composer-input {

@@ -38,7 +38,7 @@ pub fn about(info: &HarnessInfo) -> String {
         HarnessState::SigningIn if info.question.is_empty() => "signing in",
         HarnessState::SigningIn => "one question",
         HarnessState::Ready => "signed in",
-        HarnessState::Unverified => "maybe not signed in",
+        HarnessState::Unverified => "sign-in not confirmed",
         HarnessState::Error => "something went wrong",
     };
     if info.version.is_empty() {

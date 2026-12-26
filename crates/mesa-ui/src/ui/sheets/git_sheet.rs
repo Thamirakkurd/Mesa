@@ -162,7 +162,7 @@ fn GitPatSection(has_pat: bool, mut pat: Signal<String>) -> Element {
             h3 { class: "menu-group-title", "GitHub token" }
             p { class: "diag-note",
                 if has_pat {
-                    "Saved in AndroidKeyStore · write-only"
+                    "Saved in device keystore · write-only"
                 } else {
                     "No token saved"
                 }
@@ -191,6 +191,7 @@ fn GitPatSection(has_pat: bool, mut pat: Signal<String>) -> Element {
                 button {
                     class: "btn danger",
                     r#type: "button",
+                    disabled: !has_pat,
                     onclick: move |_| bridge::send_body(ClientBody::SetGitPat {
                         pat: String::new(),
                     }),

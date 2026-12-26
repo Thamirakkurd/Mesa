@@ -179,10 +179,20 @@ pub fn App() -> Element {
     let term_class = pane(View::Terminal, "term-pane");
     let files_class = pane(View::Files, "files-pane");
     let menu_class = pane(View::Menu, "menu-pane");
+    let modal = {
+        let model = app.read();
+        model.select_text.is_some()
+            || model.programs.ask.is_some()
+            || (!model.permission_queue.is_empty() && !model.permission_minimized)
+    };
+    let blocked = draft() || overlay() != Overlay::None || nav.action.read().is_some() || modal;
     rsx! {
         div { class: "{app_class}", "data-chat": "{open_chat}",
-            Header { app, overlay }
-            main { class: "{stage_class}",
+            Header { app, overlay, blocked }
+            main {
+                class: "{stage_class}",
+                aria_hidden: blocked.to_string(),
+                "inert": if blocked { "" },
                 div { class: "{chat_class}",
                     ChatPane { app, stream, overlay }
                 }
@@ -196,7 +206,7 @@ pub fn App() -> Element {
                     MenuTab { app, overlay }
                 }
             }
-            Dock { app, stream, overlay, current }
+            Dock { app, stream, overlay, current, blocked }
             if draft() {
                 DraftUi { app, stream, overlay }
             }
@@ -217,6 +227,7 @@ fn Dock(
     stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
     current: View,
+    blocked: bool,
 ) -> Element {
     let nav = use_context::<Nav>();
     let picking = use_memo(move || {
@@ -224,7 +235,10 @@ fn Dock(
         !model.files_picked.is_empty() && model.files_file.is_none()
     });
     rsx! {
-        div { class: "dock",
+        div {
+            class: "dock",
+            aria_hidden: blocked.to_string(),
+            "inert": if blocked { "" },
             div { class: "toast-slot",
                 PermissionToast { app }
                 NoticeToast { app, overlay }

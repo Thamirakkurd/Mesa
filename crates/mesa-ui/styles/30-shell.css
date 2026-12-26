@@ -118,9 +118,9 @@
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0 0 -14px;
-  background: linear-gradient(var(--bg) 30%, transparent);
-  opacity: 0.94;
+  inset: 0 0 -18px;
+  background: linear-gradient(var(--bg) 55%, transparent);
+  opacity: 0.98;
 }
 
 /* And what scrolls below the dock. */
@@ -150,9 +150,9 @@
 
 .head-title {
   flex: 0 1 auto;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  padding: 0 20px;
+  padding: 0 12px 0 16px;
   text-align: left;
   transition: border-radius var(--quick);
 }
@@ -203,7 +203,7 @@ button.head-title:active {
 }
 
 .head-actions .icon-btn {
-  width: 46px;
+  width: 42px;
 }
 
 .topbar > .icon-btn {
@@ -241,14 +241,14 @@ button.head-title:active {
 .pilot-pill {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   height: 40px;
-  margin: 0 2px 0 6px;
-  padding: 0 14px;
+  margin: 0 2px 0 4px;
+  padding: 0 10px;
   border-radius: 20px;
   background: var(--p);
   color: var(--on-p);
-  font: 700 14px/1 var(--sans);
+  font: 700 13px/1 var(--sans);
 }
 
 /* ---- bottom ---- */

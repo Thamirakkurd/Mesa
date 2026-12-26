@@ -135,6 +135,8 @@ pub fn ChatPane(
             class: "scroll-pill",
             r#type: "button",
             title: "Scroll to latest",
+            aria_hidden: "true",
+            "tabindex": "-1",
             onclick: move |_| bridge::scroll_chat_to_bottom(SCROLLER_ID),
             Icon { name: IconName::ArrowDown, size: 22 }
         }

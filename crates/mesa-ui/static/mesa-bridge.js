@@ -660,7 +660,14 @@
   /* ---- chat scroll pinning --------------------------------------------- */
 
   function showArrow(el, away) {
-    if (el.parentElement) el.parentElement.dataset.scrolledUp = away ? '1' : '0';
+    if (!el.parentElement) return;
+    el.parentElement.dataset.scrolledUp = away ? '1' : '0';
+    var pill = el.parentElement.querySelector
+      ? el.parentElement.querySelector('.scroll-pill') : null;
+    if (pill) {
+      pill.setAttribute('aria-hidden', away ? 'false' : 'true');
+      pill.tabIndex = away ? 0 : -1;
+    }
   }
 
   function installChatScroll(id) {

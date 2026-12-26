@@ -177,7 +177,7 @@ pub fn SelectTextButton(
                 event.stop_propagation();
                 open_source_select(app, stream, &source, &what);
             },
-            Icon { name: IconName::Edit, size: 20 }
+            Icon { name: IconName::SelectText, size: 20 }
         }
     }
 }
