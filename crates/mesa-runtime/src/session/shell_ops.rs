@@ -11,7 +11,7 @@ use mesa_proto::{DaemonBody, ShellSpawned, SHELL_STREAM_ID};
 
 use super::programs_ops::MOVING;
 use super::Session;
-use crate::config::{HOST_EVENT_SESSIONS, SECCOMP_FALLBACK_WINDOW};
+use crate::config::HOST_EVENT_SESSIONS;
 use crate::shell::launch::prepare_launch;
 use crate::shell::reap::{reap, ExitKind, ExitRecord, ReapMode};
 use crate::shell::{LaunchOptions, ShellSession};
@@ -69,27 +69,20 @@ impl Session {
     ///
     /// Serialised on the session actor so tearing down the old process group
     /// and updating `self.shell` cannot interleave with a concurrent restart.
-    pub(super) async fn spawn_shell(
-        &mut self,
-        stream_id: u32,
-        cols: u16,
-        rows: u16,
-        no_seccomp: bool,
-    ) {
+    pub(super) async fn spawn_shell(&mut self, stream_id: u32, cols: u16, rows: u16) {
         if self.restarting_shell {
             log::debug!("ignoring re-entrant shell restart");
             return;
         }
         self.restarting_shell = true;
-        self.spawn_shell_inner(stream_id, cols, rows, no_seccomp, true)
-            .await;
+        self.spawn_shell_inner(stream_id, cols, rows).await;
         self.restarting_shell = false;
     }
 
     /// A new shell, as big as the last one was.
     pub(super) async fn reopen_terminal(&mut self) {
         let (stream_id, cols, rows) = (self.shell_stream_id, self.shell_cols, self.shell_rows);
-        self.spawn_shell(stream_id, cols, rows, false).await;
+        self.spawn_shell(stream_id, cols, rows).await;
     }
 
     /// A line of Mesa's own on the terminal, which has no shell now.
@@ -98,14 +91,7 @@ impl Session {
         self.drain_pty().await;
     }
 
-    async fn spawn_shell_inner(
-        &mut self,
-        stream_id: u32,
-        cols: u16,
-        rows: u16,
-        no_seccomp: bool,
-        clear_exit: bool,
-    ) {
+    async fn spawn_shell_inner(&mut self, stream_id: u32, cols: u16, rows: u16) {
         let _ = self.stop_shell("restart").await;
         self.pty.reset_for_shell(stream_id);
         self.shell_stream_id = stream_id;
@@ -158,7 +144,6 @@ impl Session {
             Err(err) => log::error!("workspace prepare failed: {err}"),
         }
         let options = LaunchOptions {
-            no_seccomp,
             cols,
             rows,
             workspace: Some(workspace_root),
@@ -170,9 +155,7 @@ impl Session {
             Ok(shell) => {
                 self.shell_generation = self.shell_generation.saturating_add(1);
                 let shell = shell.with_generation(self.shell_generation);
-                if clear_exit {
-                    self.health.last_shell_exit.clear();
-                }
+                self.health.last_shell_exit.clear();
                 self.on_shell_started(shell).await;
             }
             Err(err) => {
@@ -253,38 +236,24 @@ impl Session {
 
     /// Finalise an exited shell, tearing down orphans if EOF outran waitpid.
     async fn finish_shell_exit(&mut self, shell: ShellSession, mut record: Option<ExitRecord>) {
-        let (pid, no_seccomp, started) = (shell.pid, shell.no_seccomp, shell.started);
+        let pid = shell.pid;
         if record.is_some() {
             // The leader is gone: close its pumps and disarm `Drop`'s killpg so
             // a clean exit never signals an already-reaped process group.
             shell.disarm();
         } else {
             // EOF arrived without a reaped leader exit; tear down the full
-            // session so no PRoot tracer/tracee pair can survive orphaned.
+            // session so no guest children can survive orphaned.
             let mode = self.reap_mode;
             let report = tokio::task::block_in_place(|| shell.terminate(mode));
             record = report.exits.into_iter().find(|r| r.pid == pid);
         }
-        let retry = is_seccomp_fallback(record, no_seccomp, started);
         let (code, description) = exit_outcome(record);
         self.note_unexpected_sigkill(record.as_ref());
-        let description = if retry {
-            "SIGSYS under seccomp; respawned with PROOT_NO_SECCOMP=1".to_owned()
-        } else {
-            description
-        };
         self.health.last_shell_exit = description.clone();
         self.write_proc_event(ProcEventKind::ShellExited, pid as u32, code, &description);
         self.note_sessions_stopped();
-        if retry {
-            let (stream_id, cols, rows) = (self.shell_stream_id, self.shell_cols, self.shell_rows);
-            self.restarting_shell = true;
-            self.spawn_shell_inner(stream_id, cols, rows, true, false)
-                .await;
-            self.restarting_shell = false;
-        } else {
-            self.emit_health().await;
-        }
+        self.emit_health().await;
     }
 
     /// Account one unsolicited `SIGKILL`; teardown exits never reach this path.
@@ -354,18 +323,6 @@ impl Session {
     }
 }
 
-/// A quick `SIGSYS` exit means Android's seccomp filter rejected a guest syscall.
-fn is_seccomp_fallback(record: Option<ExitRecord>, no_seccomp: bool, started: Instant) -> bool {
-    matches!(
-        record,
-        Some(ExitRecord {
-            kind: ExitKind::Signaled(libc::SIGSYS),
-            ..
-        })
-    ) && !no_seccomp
-        && started.elapsed() < SECCOMP_FALLBACK_WINDOW
-}
-
 /// Poll `waitpid` for one specific child without blocking the Tokio worker.
 ///
 /// Always uses `TrackedOnly`: the health tick owns `ReapMode::All` so it can see
@@ -428,9 +385,9 @@ mod tests {
         let (outbound_tx, _outbound_rx) = mpsc::channel(64);
         let mut session = Session::new(shared, writer_tx, outbound_tx);
 
-        session.spawn_shell(SHELL_STREAM_ID, 80, 24, false).await;
+        session.spawn_shell(SHELL_STREAM_ID, 80, 24).await;
         let first_pid = session.shell.as_ref().expect("first shell").pid;
-        session.spawn_shell(SHELL_STREAM_ID, 80, 24, false).await;
+        session.spawn_shell(SHELL_STREAM_ID, 80, 24).await;
         let active_pid = session.shell.as_ref().expect("second shell").pid;
         assert_eq!(session.shell.as_ref().expect("second shell").generation, 2);
 

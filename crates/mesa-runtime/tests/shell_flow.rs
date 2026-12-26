@@ -224,19 +224,16 @@ fn setup_error_is_surfaced_in_shell_error() {
 }
 
 #[test]
-fn preflight_failure_reports_missing_proot() {
+fn preflight_failure_reports_missing_vroot() {
     let _guard = SHELL_TEST_LOCK.lock().unwrap();
     let transport = Arc::new(RecordingTransport::new());
     let (_dir, path) = db("shell_preflight.sqlite3");
     let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
     let epoch = daemon.attach_client();
     let root = tempfile::tempdir().unwrap();
-    daemon.configure_shell(ShellLauncher::Proot {
-        proot: root.path().join("libproot.so"),
-        loader: root.path().join("libproot_loader.so"),
-        vroot: None,
+    daemon.configure_shell(ShellLauncher::Vroot {
+        vroot: root.path().join("libvroot.so"),
         rootfs: root.path().join("rootfs"),
-        tmp_dir: root.path().join("proot-tmp"),
     });
 
     send(
@@ -253,7 +250,7 @@ fn preflight_failure_reports_missing_proot() {
     assert!(wait_for(
         || health_frames(&transport)
             .iter()
-            .any(|h| { h.last_shell_exit.starts_with("missing libproot.so") && !h.shell_alive }),
+            .any(|h| { h.last_shell_exit.starts_with("missing libvroot.so") && !h.shell_alive }),
         Duration::from_secs(3),
     ));
     daemon.shutdown();

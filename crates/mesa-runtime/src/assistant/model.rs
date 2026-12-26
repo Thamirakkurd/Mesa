@@ -1,6 +1,6 @@
 //! The real planner model: Mesa's own provider adapters over HTTP SSE.
 //!
-//! No shell, no PRoot: the request is built by the provider's [`ProviderAdapter`]
+//! No shell, no vroot: the request is built by the provider's [`ProviderAdapter`]
 //! and the stream is decoded by its [`StreamParser`], exactly like a chat turn.
 //! Text deltas are handed to the planner as they arrive, which is what makes
 //! line-by-line dispatch possible.
@@ -355,7 +355,7 @@ fn chat_turns(prompt: PlannerPrompt) -> Vec<ChatTurn> {
 
 /// The CLI harness backing a provider id, if any.
 ///
-/// They are signed-in CLIs in PRoot, not HTTP vendors, so they are planned by a
+/// They are signed-in CLIs in vroot, not HTTP vendors, so they are planned by a
 /// [`CliPlannerModel`] and never need an API key.
 pub fn harness_for_provider(provider_id: &str) -> Option<HarnessId> {
     HarnessId::of_provider(provider_id)
@@ -425,7 +425,7 @@ impl WarmClaudeProcess {
         model: &str,
     ) -> Result<Self, String> {
         let script = match launcher {
-            ShellLauncher::Proot { .. } => {
+            ShellLauncher::Vroot { .. } => {
                 "command -v \"$1\" >/dev/null 2>&1 \
                  || { printf 'mesa: %s: command not found\\n' \"$1\" >&2; exit 127; }; \
                  unset ANTHROPIC_API_KEY; exec \"$@\""
@@ -435,7 +435,6 @@ impl WarmClaudeProcess {
         let plan = build_exec_plan(
             launcher,
             &LaunchOptions {
-                no_seccomp: false,
                 cols: 80,
                 rows: 24,
                 workspace,
@@ -551,7 +550,7 @@ impl Drop for WarmClaudeProcess {
     }
 }
 
-/// A [`PlannerModel`] backed by a signed-in CLI harness in PRoot
+/// A [`PlannerModel`] backed by a signed-in CLI harness in vroot
 /// (`agy`, `claude`, `dsh`) instead of an HTTP provider.
 ///
 /// Claude Code runs in one persistent warm `stream-json` process across turns
@@ -568,7 +567,7 @@ pub struct CliPlannerModel {
     cancel: CancellationToken,
     /// Optional availability probe run before the first turn for non-warm CLIs.
     probe: Option<Vec<String>>,
-    /// Cached once `check_available` succeeds so follow-up turns skip PRoot
+    /// Cached once `check_available` succeeds so follow-up turns skip vroot
     /// `--version` probes.
     verified: AtomicBool,
     /// CLI session id returned by `agy` / `claude`, reused via `--resume`
@@ -592,7 +591,7 @@ impl CliPlannerModel {
         let probe = match id {
             HarnessId::Agy => Some(vec!["agy".to_owned(), "--version".to_owned()]),
             // Claude spawns its persistent stream-json process directly on turn 1,
-            // saving a redundant PRoot + Node `--version` cold boot.
+            // saving a redundant vroot + Node `--version` cold boot.
             // Codex is ready in a tenth of a second and says itself what is wrong.
             HarnessId::Claude | HarnessId::Codex => None,
             HarnessId::Deepseek => Some(vec!["dsh".to_owned(), "--version".to_owned()]),
@@ -651,7 +650,6 @@ impl CliPlannerModel {
         let plan = build_exec_plan(
             &self.launcher,
             &LaunchOptions {
-                no_seccomp: false,
                 cols: 80,
                 rows: 24,
                 workspace: self.workspace.clone(),
@@ -693,7 +691,7 @@ impl CliPlannerModel {
     /// `None` if that is not possible.
     fn save_picture(&self, jpeg: &[u8]) -> Option<String> {
         const FOLDER: &str = "root/.mesa";
-        let ShellLauncher::Proot { rootfs, .. } = &self.launcher else {
+        let ShellLauncher::Vroot { rootfs, .. } = &self.launcher else {
             return None;
         };
         // A new name each time, or the CLI may show the model an older one.
@@ -1207,12 +1205,9 @@ mod tests {
     #[test]
     fn a_cli_gets_the_screenshot_as_a_file() {
         let dir = tempfile::tempdir().expect("a folder");
-        let launcher = ShellLauncher::Proot {
-            proot: "proot".into(),
-            loader: "loader".into(),
-            vroot: None,
+        let launcher = ShellLauncher::Vroot {
+            vroot: "vroot".into(),
             rootfs: dir.path().to_path_buf(),
-            tmp_dir: dir.path().to_path_buf(),
         };
         let model = CliPlannerModel::new(HarnessId::Agy, launcher, None, "neon".to_owned());
         let names: Vec<String> = (0..5).filter_map(|_| model.save_picture(b"jpeg")).collect();

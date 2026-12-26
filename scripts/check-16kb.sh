@@ -28,14 +28,14 @@ if (( ${#libs[@]} == 0 )); then
     exit 1
 fi
 
-for required in libmesa_daemon.so libproot.so libproot_loader.so; do
+for required in libmesa_daemon.so libvroot.so; do
     if [[ ! -f "$TMP/lib/arm64-v8a/$required" ]]; then
         echo "ERROR: APK is missing lib/arm64-v8a/$required" >&2
         exit 1
     fi
 done
 
-# Single source of truth for the ELF gate (also used by build-proot.sh / CI).
+# Single source of truth for the ELF gate (also used by build-vroot.sh / CI).
 bash "$ROOT/check-elf-align.sh" "${libs[@]}"
 
 if ! "$ZIPALIGN" -c -P 16 -v 4 "$APK"; then

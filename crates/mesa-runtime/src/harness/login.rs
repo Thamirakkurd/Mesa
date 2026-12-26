@@ -102,7 +102,6 @@ fn open_session(id: HarnessId, launcher: &ShellLauncher) -> Result<ShellSession,
     ShellSession::start(
         launcher,
         LaunchOptions {
-            no_seccomp: false,
             cols: 400,
             rows: 40,
             workspace: None,

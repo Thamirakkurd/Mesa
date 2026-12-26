@@ -1,7 +1,7 @@
 //! GitHub repository browsing and the OAuth device flow, in Rust.
 //!
 //! The stored token (PAT or device-flow result) lives only in the
-//! AndroidKeyStore vault (`git_pat`, shared with PRoot git, the CI watcher
+//! AndroidKeyStore vault (`git_pat`, shared with vroot git, the CI watcher
 //! and the updater) and is sent only to `api.github.com` (or the OAuth token
 //! endpoint). It is never written into a clone URL or `.git/config`.
 

@@ -1,6 +1,6 @@
 //! Checkpoint snapshots and deterministic commit helpers for guest git repos.
 //!
-//! Every git invocation is executed inside the configured PRoot guest through
+//! Every git invocation is executed inside the configured vroot guest through
 //! [`GitContext`]; there is no host `git` on Android. User-provided strings are
 //! shell-quoted before they enter the short-lived script and never reach a log.
 
@@ -45,7 +45,7 @@ impl GitContext {
     /// Path of `path` as seen by the guest shell.
     pub fn guest_path(&self, path: &Path) -> String {
         match &self.launcher {
-            ShellLauncher::Proot { .. } => {
+            ShellLauncher::Vroot { .. } => {
                 let rel_buf = path
                     .strip_prefix(&self.workspace)
                     .ok()
@@ -142,7 +142,6 @@ impl GitContext {
         index: Option<&str>,
     ) -> Result<std::process::Command, String> {
         let options = LaunchOptions {
-            no_seccomp: false,
             cols: 80,
             rows: 24,
             workspace: Some(self.workspace.clone()),

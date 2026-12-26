@@ -1,7 +1,7 @@
 //! Host-filesystem project tree: listings, reads and guarded writes.
 //!
 //! Everything here walks `<data_dir>/workspace/<project>` with `std::fs`
-//! directly — never through PRoot — so the Files tab stays fast even while a
+//! directly — never through vroot — so the Files tab stays fast even while a
 //! guest command is running. Every user-supplied relative path goes through
 //! [`safe_join`], which rejects absolute paths, `..` segments and symlinks
 //! resolving outside the project root.

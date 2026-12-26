@@ -1132,7 +1132,7 @@ mod tests {
     }
 
     // Byte-for-byte NDJSON captured on device from
-    // `agy -p "Hi" --output-format stream-json` inside Mesa's PRoot.
+    // `agy -p "Hi" --output-format stream-json` inside Mesa's vroot.
     const AGY_1_5_27_FIXTURE: &str = r#"{"event":"init","conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","init":{"cwd":"/workspace","tools":["view_file","write_to_file"],"permission_mode":"request-review"}}
 {"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":0,"state":"DONE","step_type":"user_input"}}
 {"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hi! How can I help you t"}}

@@ -224,7 +224,6 @@ impl<F: Fn(News) + Send + Sync> Ubuntu<'_, F> {
     /// The project, and no other one, is there for a program that starts in it.
     fn options(&self) -> LaunchOptions {
         LaunchOptions {
-            no_seccomp: false,
             cols: 100,
             rows: 30,
             workspace: Some(self.place.workspace.clone()),

@@ -1,6 +1,6 @@
 //! Headless harness turns wired into the normal assistant turn lifecycle.
 //!
-//! Both CLIs run as native ARM64 binaries inside the Ubuntu PRoot guest. Mesa
+//! Both CLIs run as native ARM64 binaries inside the Ubuntu guest. Mesa
 //! only relays their NDJSON deltas; it implements no tool loop of its own.
 
 use mesa_proto::{HarnessId, HarnessState, ThinkingLevel, LIVE_HINT};
@@ -161,6 +161,23 @@ impl Session {
         let read_only = self.section.settings.enabled && self.section.settings.read_only;
         let mut extra_env = crate::git::github_env(self.shared.provider_key("git_pat").as_deref());
         extra_env.extend(self.own_tasks_env(session_id));
+        let before = self.begin_checkpoint(assistant_id, session_id).await;
+        // Mesa does not see when a CLI writes, so the state is taken before it starts.
+        if let Some(before) = &before {
+            before.taken_soon().await;
+        }
+        let handle = self.insert_live_gen(assistant_id, session_id, provider_id, &model);
+        let pilot = self.shared.pilot();
+        if pilot_capable {
+            pilot.register_harness(
+                assistant_id,
+                handle.generation_id,
+                handle.token.clone(),
+                allow_pilot_arm,
+            );
+        }
+        // Registration can rotate the lease when starting after Stop. Never
+        // reuse a client that still holds a socket from an earlier lease.
         let setup = CliSetup {
             harness,
             model: model.clone(),
@@ -169,29 +186,19 @@ impl Session {
             effort: harness_effort(harness, thinking),
             guest_cwd: guest_cwd.clone(),
             extra_env,
-            pilot: pilot_capable,
+            pilot: pilot_capable.then(|| pilot.bridge_lease()),
         };
-        // One that is open for another chat, or was started in another way, closes now.
         let open = self
             .open_cli
             .take()
             .filter(|cli| cli.session_id == session_id && cli.setup == setup)
+            .filter(|cli| {
+                cli.setup
+                    .pilot
+                    .is_none_or(|lease| pilot.bridge_is_current(lease))
+            })
             .map(|cli| cli.say)
             .filter(|say| !say.is_closed());
-        let before = self.begin_checkpoint(assistant_id, session_id).await;
-        // Mesa does not see when a CLI writes, so the state is taken before it starts.
-        if let Some(before) = &before {
-            before.taken_soon().await;
-        }
-        let handle = self.insert_live_gen(assistant_id, session_id, provider_id, &model);
-        if pilot_capable {
-            self.shared.pilot().register_harness(
-                assistant_id,
-                handle.generation_id,
-                handle.token.clone(),
-                allow_pilot_arm,
-            );
-        }
         let (say, steer) = mpsc::unbounded_channel();
         let next = NextTurn {
             message_id: assistant_id.to_owned(),
@@ -250,7 +257,7 @@ impl Session {
             source_label: format!("{} · {model_label}", harness_source_prefix(harness)),
             plan_mode,
             effort: setup.effort,
-            pilot: pilot_capable.then(|| self.shared.pilot()),
+            pilot: pilot_capable.then_some(pilot),
         };
         tokio::spawn(harness::run(run));
     }

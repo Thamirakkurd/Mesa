@@ -1,4 +1,4 @@
-//! GitHub credentials for PRoot guest processes, injected via environment.
+//! GitHub credentials for vroot guest processes, injected via environment.
 //!
 //! When a GitHub token exists in the AndroidKeyStore vault, every guest
 //! process receives `GH_TOKEN`/`GITHUB_TOKEN` plus a `GIT_ASKPASS` helper

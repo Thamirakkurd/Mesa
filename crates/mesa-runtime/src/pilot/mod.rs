@@ -1,7 +1,7 @@
 //! First-party `mesa-pilot` MCP server: Android control through Shizuku.
 //!
 //! Every command runs on the **Android host side** through `rish`. The guest
-//! Ubuntu PRoot never touches raw Binder: it speaks newline-delimited JSON-RPC
+//! The Ubuntu guest never touches raw Binder: it speaks newline-delimited JSON-RPC
 //! to [`bridge`], which calls back into this module. [`PilotService`] also owns
 //! the foreground-stop safeguard (see [`stop`]): a per-call token registry plus
 //! a sticky per-request stop, so Mesa's Stop button (or the notification / pill
@@ -193,7 +193,7 @@ pub struct PilotService {
     rotation_snapshot: Mutex<Option<String>>,
     /// True while a captured rotation value is pending restore.
     rotation_saved: Mutex<bool>,
-    /// Live PRoot shell launcher mirrored from `SharedState` so loopback MCP
+    /// Live vroot shell launcher mirrored from `SharedState` so loopback MCP
     /// callers (`agy`, `claude`, `dsh`) can extract `capture_burst` MP4 frames
     /// with guest `ffmpeg` at up to 24 FPS instead of falling back to screencap.
     guest_launcher: Mutex<Option<crate::shell::ShellLauncher>>,
@@ -368,7 +368,7 @@ impl PilotService {
             .clone()
     }
 
-    /// Mirror the daemon's live PRoot launcher for guest `ffmpeg` extraction.
+    /// Mirror the daemon's live vroot launcher for guest `ffmpeg` extraction.
     pub fn set_guest_launcher(&self, launcher: crate::shell::ShellLauncher) {
         *self
             .guest_launcher
@@ -376,7 +376,7 @@ impl PilotService {
             .unwrap_or_else(PoisonError::into_inner) = Some(launcher);
     }
 
-    /// Minimal workspace wrapping the live PRoot launcher for `ffmpeg` calls.
+    /// Minimal workspace wrapping the live vroot launcher for `ffmpeg` calls.
     pub fn guest_workspace(&self) -> Option<crate::provider::tools::ToolWorkspace> {
         let launcher = self
             .guest_launcher

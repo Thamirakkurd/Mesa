@@ -9,16 +9,16 @@ use std::collections::{HashMap, HashSet};
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
     Assets, AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody,
-    DevToolInfo, DraftCode, DraftLive, FastUbuntu, FileContent, FilesListing, GitHubDeviceFlow,
-    GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LivePage,
-    LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage,
-    NoDraft, Notice, OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport,
-    PilotStatus, PlanLimit, Programs, ProjectSummary, ProviderInfo, QueuedItemSummary,
-    QuotaSettings, ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary,
-    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport,
-    StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef,
-    TableStart, TableSynthesis, TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
+    DevToolInfo, DraftCode, DraftLive, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo,
+    GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LivePage, LocalLlmStatus,
+    McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage, NoDraft, Notice,
+    OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit,
+    Programs, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus,
+    RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings,
+    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
+    StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart,
+    TableSynthesis, TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary,
+    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -430,7 +430,6 @@ pub struct AppModel {
     pub tts_error: String,
     /// Installed Neural TTS voice folder names detected in the guest.
     pub tts_installed_voices: Vec<String>,
-    pub fast_ubuntu: FastUbuntu,
     /// Whether voice capture is currently running (mic pulses).
     pub voice_listening: bool,
     /// The user has stopped it, and the last words are on their way.
@@ -835,11 +834,6 @@ impl AppModel {
                 if let Ok((voice, error)) = serde_json::from_str::<(String, String)>(value_json) {
                     self.tts_download = voice;
                     self.tts_error = error;
-                }
-            }
-            FastUbuntu::KEY => {
-                if let Ok(value) = serde_json::from_str(value_json) {
-                    self.fast_ubuntu = value;
                 }
             }
             "tts_installed_voices" => {

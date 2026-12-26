@@ -56,10 +56,9 @@ Mesa stands on the work of others. Thank you to:
 
 | Project | What it does in Mesa | Licence |
 | --- | --- | --- |
-| [vroot](https://github.com/qwerty123yucy/vroot) | "Faster Ubuntu": runs Ubuntu's programs without root and with little delay. Mesa's changes are in [`native/vroot`](native/vroot). | MIT |
+| [vroot](https://github.com/qwerty123yucy/vroot) | Runs Alpine, Ubuntu and Debian programs without root. Mesa's changes are in [`native/vroot`](native/vroot). | MIT |
 | [Turnip](https://docs.mesa3d.org/drivers/freedreno.html) (Mesa 3D) | Lets programs in Linux draw with the graphics chip of Snapdragon phones. What is changed in it is in [`native/turnip`](native/turnip). | MIT |
 | [Godot](https://godotengine.org) | Makes games, and turns them into apps | MIT |
-| [PRoot](https://github.com/termux/proot) (Termux) | Runs Ubuntu's programs without root | GPL-2.0-or-later |
 | [Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/) and [Alpine Linux](https://alpinelinux.org) | The Linux systems inside of the app | several |
 | [Debian](https://www.debian.org) | Where the Linux programs come from | several |
 | [Quaternius](https://quaternius.com) | The bodies, hair and movements for 3D people | CC0-1.0 |

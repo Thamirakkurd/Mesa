@@ -2,7 +2,7 @@
 //!
 //! `agy` and `claude` link their LAUNCHER into `~/.local/bin` with absolute
 //! guest targets (`/root/...`). Resolving those with host semantics would
-//! escape the PRoot rootfs, so every hop is normalised in the guest namespace
+//! escape the vroot rootfs, so every hop is normalised in the guest namespace
 //! before being mapped under `rootfs`.
 
 use std::fs;

@@ -20,8 +20,6 @@ pub struct Shared {
     seq: AtomicU64,
     host: Mutex<HostStatus>,
     launcher: Mutex<Option<ShellLauncher>>,
-    /// Whether running programs in Debian passed vroot's self-test (`None` = untried).
-    fast_debian: Mutex<Option<bool>>,
     shell_setup: Mutex<String>,
     last_os_exit: Mutex<Option<OsExitReason>>,
     /// Decrypted provider keys, resident only in daemon memory.
@@ -46,9 +44,9 @@ pub struct Shared {
     /// The same for programs that somebody in Linux needs.
     needs: UnboundedSender<ProgramNeed>,
     needed: Mutex<Option<UnboundedReceiver<ProgramNeed>>>,
-    /// Managed local `llama-server` child (guest PRoot, loopback only).
+    /// Managed local `llama-server` child (guest vroot, loopback only).
     local_llm: Arc<crate::local_llm::LocalLlmService>,
-    /// Managed local `whisper-server` child (guest PRoot, loopback only).
+    /// Managed local `whisper-server` child (guest vroot, loopback only).
     whisper_server: Arc<crate::voice_server::WhisperServerService>,
     /// Active Assistant run id (0 when idle). Lets JNI media callbacks reject
     /// stale PCM/frames immediately without queuing onto the control channel.
@@ -87,7 +85,6 @@ impl Shared {
             seq: AtomicU64::new(0),
             host: Mutex::new(HostStatus::default()),
             launcher: Mutex::new(None),
-            fast_debian: Mutex::new(None),
             shell_setup: Mutex::new(String::new()),
             last_os_exit: Mutex::new(None),
             provider_keys: Mutex::new(HashMap::new()),
@@ -137,7 +134,7 @@ impl Shared {
         &self.data_dir
     }
 
-    /// Directory that holds all project folders and the PRoot `/workspace`.
+    /// Directory that holds all project folders and the vroot `/workspace`.
     pub fn workspace_root(&self) -> PathBuf {
         self.data_dir.join("workspace")
     }
@@ -219,38 +216,7 @@ impl Shared {
         *self.launcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(launcher);
     }
 
-    /// Start the guest's programs with the faster layer from now on, or with PRoot again.
-    /// Those that run already keep theirs.
-    pub fn set_fast_layer(&self, fast: bool) {
-        let mut guard = self.launcher.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(launcher) = guard.take() {
-            let launcher = launcher.with_fast_layer(fast);
-            self.pilot.set_guest_launcher(launcher.clone());
-            *guard = Some(launcher);
-        }
-        *self
-            .fast_debian
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
-    }
-
-    /// Whether running programs in Debian passed vroot's self-test (`None` = untried).
-    pub fn fast_debian(&self) -> Option<bool> {
-        *self
-            .fast_debian
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Remember whether running programs in Debian can use vroot (`None` to try again).
-    pub fn set_fast_debian(&self, ok: Option<bool>) {
-        *self
-            .fast_debian
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = ok;
-    }
-
-    /// Point the configured PRoot launcher at a fully staged Ubuntu rootfs.
+    /// Point the configured vroot launcher at a fully staged Ubuntu rootfs.
     ///
     /// Alpine stays the default until the Ubuntu tree is complete and valid, so
     /// an interrupted download can never become the active guest. Returns true
@@ -270,8 +236,8 @@ impl Shared {
                 return false;
             };
             match launcher {
-                ShellLauncher::Proot { rootfs, .. } if *rootfs == ubuntu => false,
-                ShellLauncher::Proot { rootfs, .. } => {
+                ShellLauncher::Vroot { rootfs, .. } if *rootfs == ubuntu => false,
+                ShellLauncher::Vroot { rootfs, .. } => {
                     log::info!("activating Ubuntu guest at {}", ubuntu.display());
                     *rootfs = ubuntu;
                     self.pilot.set_guest_launcher(launcher.clone());

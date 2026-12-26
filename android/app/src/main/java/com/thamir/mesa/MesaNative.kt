@@ -35,7 +35,7 @@ object MesaNative {
     external fun nativeKeepNumbers(filesDir: String, app: String, numbers: String): Boolean
 
     /**
-     * Stage/extract the rootfs (when needed) and configure the PRoot shell.
+     * Stage/extract the rootfs (when needed) and configure the vroot shell.
      * An empty result means ready, any other text is an error, and null means
      * the JNI call itself failed.
      */

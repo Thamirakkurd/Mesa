@@ -134,7 +134,7 @@ impl Session {
         // Direct API models cannot see the guest filesystem, so outside
         // General a leading system turn carries the workspace snapshot
         // (Anthropic `system`, OpenAI system message, Gemini instructions)
-        // and the same project enables the confined PRoot tool loop: an
+        // and the same project enables the confined vroot tool loop: an
         // attached workspace always offers tools in Single API mode.
         let workspace_turn = self.workspace_turn_context(&session_id).await;
         let mut tool_set = None;
@@ -1130,7 +1130,14 @@ impl Session {
         if gen.provider_id == HarnessId::Agy.provider_id() {
             self.read_plan_if_older(HarnessId::Agy, AGY_PLAN_AGE_MS);
         }
-        let open = (gen.stays_open && status == MessageStatus::Complete)
+        // Releasing the last harness after a Pilot call invalidates its
+        // connection. Let that process exit and resume its chat on a fresh one.
+        let bridge_intact = gen
+            .cli
+            .as_ref()
+            .and_then(|cli| cli.pilot)
+            .is_none_or(|lease| pilot.bridge_is_current(lease));
+        let open = (gen.stays_open && status == MessageStatus::Complete && bridge_intact)
             .then(|| (gen.cli.clone(), gen.steer.clone()));
         self.close_message(gen, message_id, status, error_text.clone())
             .await;

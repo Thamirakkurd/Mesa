@@ -1,6 +1,6 @@
 name: Native ARM64 payload
 description: >-
-  Collect the PRoot and vroot programs, build
+  Collect vroot, build
   libmesa_daemon.so (arm64-v8a, 16 KB pages), gate ELF alignment and JNI symbols,
   stage everything into android/app/src/main/jniLibs and stamp a
   provenance-checked copy under payload/native. Runs in the native-payload lane
@@ -35,15 +35,6 @@ runs:
         need-platform: "false"
         need-build-tools: "false"
 
-    - name: PRoot (16 KB)
-      uses: ./.github/actions/engine
-      with:
-        name: proot
-        hash: ${{ hashFiles('scripts/build-proot.sh', 'scripts/audit-proot-pagesize.sh', 'scripts/proot-pins.env') }}
-        path: .proot-cache
-        build: bash scripts/build-proot.sh .proot-cache
-        ndk-version: ${{ inputs.ndk-version }}
-
     - name: vroot (16 KB)
       uses: ./.github/actions/engine
       with:
@@ -60,7 +51,7 @@ runs:
       shell: bash
       run: |
         cargo binstall --no-confirm cargo-ndk@^3
-        bash scripts/ci-timing.sh mark "native: toolchain, NDK, PRoot, vroot, cargo-ndk"
+        bash scripts/ci-timing.sh mark "native: toolchain, NDK, vroot, cargo-ndk"
 
     - name: Build native daemon (arm64-v8a, 16 KB pages)
       shell: bash
@@ -79,9 +70,9 @@ runs:
       shell: bash
       run: |
         libs=android/app/src/main/jniLibs/arm64-v8a
-        cp .proot-cache/{libproot,libproot_loader}.so .vroot-cache/libvroot.so "$libs/"
+        cp .vroot-cache/libvroot.so "$libs/"
         bash scripts/check-elf-align.sh \
-          "$libs"/{libmesa_daemon,libproot,libproot_loader,libvroot}.so
+          "$libs"/{libmesa_daemon,libvroot}.so
         bash scripts/check-jni-symbols.sh "$libs/libmesa_daemon.so"
         # Stripped here, so packaging needs no NDK. JNI symbols are exported and stay.
         "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
@@ -89,6 +80,6 @@ runs:
         bash scripts/check-jni-symbols.sh "$libs/libmesa_daemon.so"
         rm -rf payload/native
         mkdir -p payload/native/arm64-v8a
-        cp "$libs"/{libmesa_daemon,libproot,libproot_loader,libvroot}.so payload/native/arm64-v8a/
+        cp "$libs"/{libmesa_daemon,libvroot}.so payload/native/arm64-v8a/
         bash scripts/payload-manifest.sh write payload/native native
         bash scripts/ci-timing.sh mark "native: stage and gate"

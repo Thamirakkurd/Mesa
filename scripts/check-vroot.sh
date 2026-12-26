@@ -1,29 +1,20 @@
 #!/usr/bin/env bash
-# Try vroot on a real ARM64 Linux, beside the PRoot that Mesa ships, with the same files.
+# Try vroot on a real ARM64 Linux with hard-link emulation switched on.
 #
 #   check-vroot.sh OUT_DIR      the report goes to OUT_DIR/report.txt
 #
-# A phone also forbids hard links and some system calls. The first is switched on here
-# (VROOT_FORCE_L2S). The second is not tested here: Mesa tries itself on the phone before
-# it uses vroot.
+# A phone forbids hard links, so link2symlink is forced here (VROOT_FORCE_L2S).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$root/scripts/proot-pins.env"
 mkdir -p "${1:?usage: check-vroot.sh OUT_DIR}"
 out="$(cd "$1" && pwd)"
 work="$(mktemp -d)"
 trap 'chmod -R u+rwX "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 sudo apt-get update -qq
-sudo apt-get install -y -qq libtalloc-dev clang lld llvm >/dev/null
+sudo apt-get install -y -qq clang lld llvm >/dev/null
 bash "$root/scripts/build-vroot.sh" "$work/bin"
-
-curl -fsSL --retry 3 "https://github.com/termux/proot/archive/$PROOT_COMMIT.tar.gz" | tar -xz -C "$work"
-proot="$work/proot-$PROOT_COMMIT/src"
-sed -i '1i #include <string.h>' "$proot/extension/ashmem_memfd/ashmem_memfd.c"
-CFLAGS="-O2 -DARG_MAX=131072" make -C "$proot" -j"$(nproc)" HAS_LOADER_32BIT= >"$work/proot.log" 2>&1 ||
-    { tail -30 "$work/proot.log"; exit 1; }
 
 # The programs come from this computer, everything else is the guest's own.
 guest="$work/rootfs"
@@ -41,9 +32,6 @@ echo "nameserver 127.0.0.1" >"$guest/etc/resolv.conf"
 cp "$root/native/vroot/guest.py" "$guest/root/"
 
 home=(PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 TERM=xterm)
-with_proot=(env -i "${home[@]}" "PROOT_LOADER=$proot/loader/loader" "PROOT_TMP_DIR=$work"
-    "$proot/proot" --kill-on-exit --link2symlink -0 -r "$guest" -w /work
-    -b /usr -b /dev -b /proc -b /sys)
 with_vroot=(env -i "${home[@]}" VROOT_FORCE_L2S=1
     "$work/bin/libvroot.so" --kill-on-exit --link2symlink --strict-id0 -r "$guest" -w /work
     -b /usr -b /sys -k "$(uname -r)")
@@ -57,9 +45,12 @@ part() {
 }
 {
     uname -srm
-    part "PRoot makes files" "${with_proot[@]}" /usr/bin/python3 /root/guest.py make
-    part "vroot goes on with them" "${with_vroot[@]}" /usr/bin/python3 /root/guest.py go_on
-    part "PRoot goes on again" "${with_proot[@]}" /usr/bin/python3 /root/guest.py back
+    for step in make go_on back; do
+        part "vroot across restarts: $step" "${with_vroot[@]}" /usr/bin/python3 /root/guest.py "$step"
+    done
+    # Use a real character device as a stand-in for a phone's GPU.
+    part "individual device bind" "${with_vroot[@]}" -b /dev/zero:/dev/kgsl-3d0 \
+        /bin/sh -c 'test -c /dev/kgsl-3d0 && head -c 1 /dev/kgsl-3d0 >/dev/null'
     part "vroot" "${with_vroot[@]}" /usr/bin/python3 /root/guest.py world links args race
     # A chat with a project: the folder of the project stands at a place that Mesa made.
     mkdir -p "$guest/workspace/shop" "$work/shop"

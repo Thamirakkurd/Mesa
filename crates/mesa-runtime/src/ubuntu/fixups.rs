@@ -146,19 +146,18 @@ pub fn validate_ubuntu_rootfs(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Convert a built proot argv into host `Command` arguments.
+/// Convert a built vroot argv into host `Command` arguments.
 pub fn cstrings_to_args(argv: &[CString]) -> Vec<String> {
     argv.iter()
         .map(|value| value.to_string_lossy().into_owned())
         .collect()
 }
 
-/// Run a shell script through an already-built guest/proot argv.
+/// Run a shell script through an already-built vroot argv.
 ///
 /// The caller supplies the launcher argv (ending in a login shell); `-c` and
 /// the script are appended so no host shell ever interprets the script. The
-/// launcher environment (`PROOT_LOADER`, `PROOT_TMP_DIR`, `PATH`, ...) is passed
-/// through so PRoot can start the guest interpreter.
+/// guest gets the same environment as an interactive shell.
 pub fn run_guest_script(
     program: &Path,
     args: &[String],

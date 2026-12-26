@@ -1,5 +1,5 @@
 //! Voice-to-prompt commands: Android `SpeechRecognizer` relay and the
-//! optional local Whisper (`whisper-cli` in PRoot) recording path.
+//! optional local Whisper (`whisper-cli` in vroot) recording path.
 //!
 //! The Kotlin shim is strings-only: partial/final/error callbacks cross JNI
 //! as (`kind`, `text`) and are relayed verbatim (bounded) as
@@ -7,7 +7,7 @@
 //! the composer draft with [`mesa_proto::append_transcript`], which never
 //! clears existing text. Whisper mode records a 16 kHz WAV on the host
 //! (`record_audio` host request), stages it at guest `/tmp/mesa-voice.wav`
-//! and transcribes it in PRoot; the default engine is always the instant
+//! and transcribes it in vroot; the default engine is always the instant
 //! `SpeechRecognizer` shim.
 
 use std::path::{Path, PathBuf};
@@ -590,7 +590,7 @@ impl Session {
         self.spawn_neural_tts_speak(voice, text);
     }
 
-    /// Synthesize text via `sherpa-onnx` in PRoot and deliver the WAV path to
+    /// Synthesize text via `sherpa-onnx` in vroot and deliver the WAV path to
     /// `AssistantTtsShim.playWavFile`. Falls back to Android TTS on error.
     pub(super) fn spawn_neural_tts_speak(&self, voice_id: String, text: String) {
         let Some(launcher) = self.shared.launcher() else {
@@ -932,7 +932,7 @@ impl Session {
     }
 
     /// Stage the host WAV at guest `/tmp/mesa-voice.wav` and transcribe it
-    /// in PRoot (`whisper-cli -m <model> -f /tmp/mesa-voice.wav -nt`).
+    /// in vroot (`whisper-cli -m <model> -f /tmp/mesa-voice.wav -nt`).
     fn spawn_whisper_transcription(&self, host_wav: PathBuf) {
         let Some(launcher) = self.shared.launcher() else {
             let tx = self.aux_tx.clone();
@@ -1067,7 +1067,7 @@ fn whisper_install_tail(stdout: &[u8], stderr: &[u8]) -> String {
 /// Guest `/tmp` on the host (the rootfs's own `tmp` directory).
 fn guest_tmp_dir(launcher: &ShellLauncher, data_dir: &Path) -> PathBuf {
     match launcher {
-        ShellLauncher::Proot { rootfs, .. } => rootfs.join("tmp"),
+        ShellLauncher::Vroot { rootfs, .. } => rootfs.join("tmp"),
         ShellLauncher::Direct { .. } => crate::ubuntu::ubuntu_rootfs_dir(data_dir).join("tmp"),
     }
 }

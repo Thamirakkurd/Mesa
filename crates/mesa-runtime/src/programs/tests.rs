@@ -112,8 +112,7 @@ fn how_far_apt_is() {
 fn a_program_sees_what_its_caller_sees() {
     let data = Path::new("/data/user/0/com.thamir.mesa/files");
     let shop = "/data/user/0/com.thamir.mesa/files/workspace/shop:/workspace/shop";
-    let command =
-        format!("libproot.so\0-w\0/\0-b\0/dev\0-b\0/proc\0-r\0/x\0-b\0{shop}\0/bin/bash\0");
+    let command = format!("libvroot.so\0-w\0/\0-b\0/sys\0-r\0/x\0-b\0{shop}\0/bin/bash\0");
     assert_eq!(workspace_of(command.as_bytes()).as_deref(), Some(shop));
     assert_eq!(workspace_of(b"bash\0-c\0ls\0"), None);
 
@@ -178,9 +177,28 @@ fn doors_come_and_go_with_the_programs() {
     assert_eq!(read("lmms") + &read("studio"), "");
 
     // Mesa's own commands stand in Debian, with what they read.
+    // A stale Mesa door for Bob from an older build is removed, while a user's own file stays.
+    let debian_bin = debian.join("usr/local/bin");
+    fs::create_dir_all(&debian_bin).expect("folders");
+    fs::write(
+        debian_bin.join("bob"),
+        "#!/bin/bash\n# Mesa: a door.\nexec -a bob /usr/local/share/mesa/libbob.so \"$@\"\n",
+    )
+    .expect("stale door");
+    assert!(!debian::is_there(data, "bob"));
+    fs::write(debian.join("usr/bin/bob"), "packaged").expect("Bob package");
+    assert!(debian::is_there(data, "bob"));
     furnish(data).expect("furnished");
+    assert!(!debian_bin.join("bob").exists());
+    assert_eq!(fs::read(debian.join("usr/bin/bob")).unwrap(), b"packaged");
+    fs::write(debian_bin.join("bob"), "#!/bin/sh\nmine\n").expect("user bob");
+    furnish(data).expect("furnished");
+    assert_eq!(
+        fs::read_to_string(debian_bin.join("bob")).unwrap(),
+        "#!/bin/sh\nmine\n"
+    );
     for command in ["mesa-3d", "mesa-game", "mesa-chip"] {
-        assert!(debian.join("usr/local/bin").join(command).is_file());
+        assert!(debian_bin.join(command).is_file());
     }
     for file in [
         "bob.sh",

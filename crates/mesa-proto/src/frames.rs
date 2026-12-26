@@ -44,6 +44,7 @@ pub enum ClientBody {
         stream_id: u32,
         cols: u16,
         rows: u16,
+        /// Kept for wire compatibility. Ignored by vroot.
         no_seccomp: bool,
     },
     PtyInput {
@@ -160,7 +161,7 @@ pub enum ClientBody {
     DownloadUpdate,
     /// Hand the verified APK to the host PackageInstaller flow.
     InstallUpdate,
-    /// Manage one hosted CLI harness inside PRoot.
+    /// Manage one hosted CLI harness inside vroot.
     HarnessCommand {
         harness: HarnessId,
         op: HarnessOp,
@@ -697,9 +698,8 @@ pub enum ClientBody {
     Storage {
         clean: bool,
     },
-    /// Run Ubuntu's programs with the faster layer (vroot), or with PRoot. Mesa tries
-    /// it first. Persisted; the answer comes as the setting [`FastUbuntu::KEY`].
-    SetFastUbuntu {
+    /// Retain the retired launcher switch's postcard index and payload.
+    ReservedLauncherSwitch {
         enabled: bool,
     },
     /// Open Android's page where the user chooses the phone's digital assistant.
@@ -1120,7 +1120,7 @@ pub struct ProcHealth {
     pub daemon_pid: u32,
     /// Monotonic generation of the active shell session, or 0 when idle.
     pub shell_generation: u64,
-    /// Pid of the PRoot-traced shell leader, or 0 when idle.
+    /// Pid of the vroot shell leader, or 0 when idle.
     pub shell_pid: u32,
     /// Process group id used for the shell's `killpg` teardown.
     pub shell_pgid: u32,
@@ -1134,9 +1134,9 @@ pub struct ProcHealth {
     pub descendant_count: u32,
     /// High-water mark of `descendant_count` for this session.
     pub peak_descendants: u32,
-    /// Descendants identified as PRoot tracer processes.
+    /// Legacy counter. vroot has no separate tracer.
     pub tracer_count: u32,
-    /// Descendants identified as guest tracees inside PRoot.
+    /// Legacy guest process count, now equal to descendant_count.
     pub tracee_count: u32,
     /// Descendants observed in the `Z` (zombie) state.
     pub zombie_count: u32,
@@ -1146,7 +1146,7 @@ pub struct ProcHealth {
     pub bg_cpu_permille: u32,
     /// Host page size reported by the `/proc` scanner, in bytes.
     pub host_page_size: u32,
-    /// Whether `PROOT_NO_SECCOMP` is enabled for new shells.
+    /// Legacy field (always false under vroot).
     pub no_seccomp: bool,
     /// Whether the WebView is currently in the foreground.
     pub ui_foreground: bool,

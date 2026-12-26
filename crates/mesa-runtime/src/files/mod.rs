@@ -1,7 +1,7 @@
 //! Files explorer (Section 8).
 //!
 //! Directory walks, reads and writes run host-side against
-//! `<data_dir>/workspace/<project>` with `std::fs` (never PRoot); only the
+//! `<data_dir>/workspace/<project>` with `std::fs` (never vroot); only the
 //! git-status badges come from the guest git runner, resolved by the session
 //! actor once per listing.
 

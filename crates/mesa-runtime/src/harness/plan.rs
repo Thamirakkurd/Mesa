@@ -238,11 +238,10 @@ pub(super) async fn ask(
     is_answer: impl Fn(&Value) -> bool,
 ) -> Result<Value, String> {
     let options = LaunchOptions {
-        no_seccomp: false,
         cols: 80,
         rows: 24,
         workspace: None,
-        guest_cwd: matches!(launcher, ShellLauncher::Proot { .. }).then(|| "/root".to_owned()),
+        guest_cwd: matches!(launcher, ShellLauncher::Vroot { .. }).then(|| "/root".to_owned()),
         exec: Some(GuestExec {
             script: exec_script(id).to_owned(),
             args,

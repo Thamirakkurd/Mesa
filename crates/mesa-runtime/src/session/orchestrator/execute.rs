@@ -1111,7 +1111,7 @@ impl Session {
             );
             return;
         }
-        // API roles get Mesa's PRoot tool loop scoped to the stage's
+        // API roles get Mesa's vroot tool loop scoped to the stage's
         // checkout/worktree, exactly like a direct-API chat turn: without
         // tools an Executor/Fixer could only describe changes, never make
         // them. Plan/Review stages and global Read-only get the read-only set.

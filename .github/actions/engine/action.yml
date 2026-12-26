@@ -4,7 +4,7 @@ description: >-
   a copy stored by any earlier run, and only compiles it when neither exists.
 inputs:
   name:
-    description: Engine name, such as speech, compute, proot or vroot
+    description: Engine name, such as speech, compute or vroot
     required: true
   hash:
     description: Hash of every file that affects the engine

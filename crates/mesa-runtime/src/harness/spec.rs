@@ -57,7 +57,7 @@ pub fn npm_package(id: HarnessId) -> Option<&'static str> {
 /// not have set.
 pub(crate) const GUEST_BIN_DIR: &str = "/root/.local/bin";
 
-/// `agy` 1.5.27 flags verified on device. Inside PRoot (no unprivileged user
+/// `agy` 1.5.27 flags verified on device. Inside vroot (no unprivileged user
 /// namespaces) `--mode=auto` silently falls back to the default, so Mesa's
 /// `auto` maps to `--dangerously-skip-permissions`. Blank or unknown modes
 /// pass no flag (CLI default). The Read-only-aware equivalent spanning every

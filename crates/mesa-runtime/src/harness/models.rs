@@ -159,7 +159,7 @@ pub fn parse_agy_models_output(raw: &str) -> Vec<HarnessModelEntry> {
     models
 }
 
-/// Quietly run `agy models` inside PRoot.
+/// Quietly run `agy models` inside vroot.
 ///
 /// Returns `None` when the binary is missing, the probe times out or nothing
 /// parseable arrives, so a failed probe can never look like an install failure.
@@ -169,7 +169,6 @@ pub async fn probe_agy_models(launcher: &ShellLauncher) -> Option<Vec<HarnessMod
         let plan = build_exec_plan(
             &launcher,
             &LaunchOptions {
-                no_seccomp: false,
                 // Match the script's COLUMNS=200 so a width-aware CLI never
                 // wraps the table at the default 80 columns.
                 cols: 200,

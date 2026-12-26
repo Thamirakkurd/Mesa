@@ -606,6 +606,14 @@ impl Session {
     /// depends on a call being in flight. The separate Android stop-all-sessions
     /// action (`SessionCmd::StopSessions`) is intentionally not this.
     pub(super) async fn apply_user_stop(&mut self) -> bool {
+        // An open CLI's bridge lease is now dead; close it so the next run connects fresh.
+        if self
+            .open_cli
+            .as_ref()
+            .is_some_and(|cli| cli.setup.pilot.is_some())
+        {
+            self.open_cli = None;
+        }
         let pilot = self.shared.pilot();
         let stopped = pilot.user_stop();
         pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());

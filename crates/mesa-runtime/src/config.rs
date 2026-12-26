@@ -27,8 +27,6 @@ pub const PROC_SCAN_INTERVAL: Duration = Duration::from_secs(3);
 pub const REAP_INTERVAL: Duration = Duration::from_millis(250);
 /// GitHub Actions watcher cadence while enabled.
 pub const CI_POLL_INTERVAL: Duration = Duration::from_secs(60);
-/// Grace window in which a `SIGSYS` exit is retried with `PROOT_NO_SECCOMP=1`.
-pub const SECCOMP_FALLBACK_WINDOW: Duration = Duration::from_secs(3);
 
 /// Maximum time spent in each `SIGHUP`/`SIGTERM`/`SIGKILL` teardown stage.
 pub const TEARDOWN_STAGE_WAIT: Duration = Duration::from_millis(250);

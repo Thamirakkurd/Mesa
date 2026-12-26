@@ -161,7 +161,7 @@ impl super::Session {
         self.assistant_model_label = model_id.clone();
 
         let screen = self.screen_input(&provider_id, &model_id)?;
-        // CLI harnesses authenticate inside the signed-in PRoot CLI, so they
+        // CLI harnesses authenticate inside the signed-in vroot CLI, so they
         // are planned by the harness launcher and never need an HTTP key.
         if let Some(harness) = crate::assistant::model::harness_for_provider(&provider_id) {
             let launcher = self

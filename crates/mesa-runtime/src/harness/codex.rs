@@ -112,7 +112,7 @@ fn inner_command(command: &str) -> String {
 
 /// Mesa's MCP servers as Codex wants them. The user's own ones stand in his `config.toml`.
 fn servers(launcher: &ShellLauncher) -> Value {
-    let ShellLauncher::Proot { rootfs, .. } = launcher else {
+    let ShellLauncher::Vroot { rootfs, .. } = launcher else {
         return json!({});
     };
     let written = fs::read_to_string(rootfs.join(CODEX_CONFIG_REL)).unwrap_or_default();

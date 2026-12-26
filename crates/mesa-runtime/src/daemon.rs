@@ -67,7 +67,7 @@ pub struct MesaDaemon {
 impl MesaDaemon {
     /// Open the store and start all background workers.
     pub fn start(db_path: &Path, transport: Arc<dyn Transport>) -> Result<Arc<Self>, DaemonError> {
-        // Orphaned PRoot tracees must re-parent here so `ReapMode::All` can
+        // Orphaned guest processes must re-parent here so `ReapMode::All` can
         // collect them; on host builds no subreaper is installed.
         #[cfg(target_os = "android")]
         {
@@ -199,7 +199,6 @@ impl MesaDaemon {
         // of falling back to Alpine on every cold start.
         self.shared.activate_ubuntu_rootfs();
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
-        let _ = self.cmd_tx.send(SessionCmd::TryFastUbuntu);
         // A persisted Ubuntu tree may only become reachable now.
         let _ = self.cmd_tx.send(SessionCmd::SyncMcp);
         // On device, top up the Ubuntu rootfs in the background when missing.

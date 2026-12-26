@@ -84,7 +84,7 @@ def links():
 
 
 def make():
-    """Under PRoot: files as they are on the phones that have Mesa already."""
+    """Create files, links, executables and a Git repository."""
     put(f"{W}/p/one/a", "aa")
     os.link(f"{W}/p/one/a", f"{W}/p/one/b")
     os.makedirs(f"{W}/p/two")
@@ -122,7 +122,7 @@ def check_made():
 
 
 def go_on():
-    """Under vroot: read what PRoot made, and change it."""
+    """Read and change what the previous vroot process created."""
     check_made()
     os.rename(f"{W}/p/old", f"{W}/p/new")
     same([f"{W}/p/new/x", f"{W}/p/new/y", f"{W}/p/new/sub/z"], "xx", 3)
@@ -137,15 +137,14 @@ def go_on():
     git("fsck", "--strict")
     put(f"{W}/p/three/v", "vv")
     os.link(f"{W}/p/three/v", f"{W}/p/three/w")
-    # PRoot keeps a linked file where its first name was. Such a folder can still go, and
-    # as with PRoot the names elsewhere lead nowhere then.
+    # Delete the original directory while the other link still exists.
     shutil.rmtree(f"{W}/p/four")
     assert not os.path.exists(f"{W}/p/four")
     shutil.rmtree(f"{W}/p/five")
 
 
 def back():
-    """Under PRoot again."""
+    """Check the changes after another restart."""
     same([f"{W}/p/one/{n}" for n in "abd"] + [f"{W}/p/two/c"], "aa", 4)
     same([f"{W}/p/new/y", f"{W}/p/new/sub/z"], "xx", 2)
     same([f"{W}/p/three/v", f"{W}/p/three/w"], "vv", 2)

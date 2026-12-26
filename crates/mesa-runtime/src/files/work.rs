@@ -204,7 +204,7 @@ pub(super) fn kind(path: &Path) -> io::Result<Kind> {
     let found = fs::symlink_metadata(path)?.file_type();
     if found.is_symlink() {
         let target = fs::read_link(path)?;
-        // Under PRoot a second name of a file is a link to a hidden one. As a link, both
+        // Under vroot a second name of a file is a link to a hidden one. As a link, both
         // projects would share the file.
         let name = target.file_name().unwrap_or_default().to_string_lossy();
         if name.starts_with(".l2s.") {

@@ -96,7 +96,7 @@ pub enum GenEventKind {
     /// loopback bridge.
     ///
     /// A direct launch sends it once `spawn` succeeded, because the spawned
-    /// program is the CLI. A guest (PRoot) launch spawns only the outer
+    /// program is the CLI. A guest (vroot) launch spawns only the outer
     /// launcher, which says nothing about the CLI (it may be missing, or fail
     /// to execute after being found), so it sends `Started` only on evidence
     /// the running CLI itself produced: its own structured initialization

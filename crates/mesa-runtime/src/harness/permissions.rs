@@ -76,8 +76,8 @@ pub fn effective_perm_mode(mode: &str, read_only: bool) -> Option<PermMode> {
 ///
 /// `read_only` overrides `mode` entirely: `agy` gets `--mode=plan` and
 /// Claude gets `--permission-mode plan` no matter what was selected. For
-/// `agy`, `auto` keeps the verified PRoot spelling
-/// `--dangerously-skip-permissions` (inside PRoot `--mode=auto` silently
+/// `agy`, `auto` keeps the verified vroot spelling
+/// `--dangerously-skip-permissions` (inside vroot `--mode=auto` silently
 /// falls back to the default); see [`super::spec::agy_mode_flag`], whose
 /// table this must stay in sync with.
 pub fn permission_args(id: HarnessId, mode: PermMode, read_only: bool) -> Vec<String> {

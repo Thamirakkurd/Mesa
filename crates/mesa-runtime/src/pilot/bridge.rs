@@ -1,4 +1,4 @@
-//! Loopback JSON-RPC bridge between the PRoot guest and the daemon.
+//! Loopback JSON-RPC bridge between the vroot guest and the daemon.
 //!
 //! The daemon binds `127.0.0.1:0` and serves newline-delimited MCP messages.
 //! A generated `/usr/local/bin/mesa-pilot` bash script inside the Ubuntu rootfs

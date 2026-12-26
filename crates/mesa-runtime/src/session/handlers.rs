@@ -26,8 +26,8 @@ impl Session {
                 stream_id,
                 cols,
                 rows,
-                no_seccomp,
-            } => self.spawn_shell(stream_id, cols, rows, no_seccomp).await,
+                no_seccomp: _,
+            } => self.spawn_shell(stream_id, cols, rows).await,
             ClientBody::PtyInput { stream_id, data } => self.on_pty_input(stream_id, data),
             ClientBody::PtyResize {
                 stream_id,

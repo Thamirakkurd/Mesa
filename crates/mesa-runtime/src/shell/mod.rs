@@ -15,7 +15,6 @@ pub use spawn::{spawn, SpawnedChild};
 pub use teardown::{teardown, TeardownReport};
 
 use std::os::fd::{AsFd, OwnedFd};
-use std::time::Instant;
 
 use tokio::sync::mpsc::Receiver;
 
@@ -23,8 +22,6 @@ use tokio::sync::mpsc::Receiver;
 pub struct ShellSession {
     pub generation: u64,
     pub pid: i32,
-    pub no_seccomp: bool,
-    pub started: Instant,
     master: OwnedFd,
     io: ShellIo,
     done: bool,
@@ -40,8 +37,6 @@ impl ShellSession {
         Ok(Self {
             generation: 0,
             pid: child.pid,
-            no_seccomp: o.no_seccomp,
-            started: Instant::now(),
             master: child.master,
             io,
             done: false,

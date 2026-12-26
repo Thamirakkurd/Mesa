@@ -1,4 +1,4 @@
-//! Guest git execution through the configured PRoot launcher.
+//! Guest git execution through the configured vroot launcher.
 //!
 //! The PAT is injected only through `GIT_CONFIG_*` environment variables of a
 //! short-lived child process. It is never written to `.git/config`, SQLite, a
@@ -217,7 +217,6 @@ pub fn run_git(
     let network = needs_network_auth(&op);
     let auth_pat = pat.filter(|_| network);
     let options = LaunchOptions {
-        no_seccomp: false,
         cols: 80,
         rows: 24,
         workspace: Some(workspace.to_path_buf()),

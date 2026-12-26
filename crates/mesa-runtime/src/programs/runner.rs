@@ -8,7 +8,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Weak;
-use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -18,41 +17,18 @@ use super::chip::DRAW;
 use super::{debian, doors};
 use crate::shape;
 use crate::shared::Shared;
-use crate::shell::launch::prepare_launch;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
-use crate::ubuntu::{other_linux, other_linux_with_layer, ubuntu_rootfs_dir};
+use crate::ubuntu::{other_linux, ubuntu_rootfs_dir};
 use crate::util::process::start;
 
 /// In front of the name that `mesa-get` wants, in place of a command.
 const GET: &str = "@get";
 const CHIP: &str = "mesa-chip";
 /// `$1` holds the pipes, `$2` is the folder that the caller is in.
-/// `started` lets Mesa tell a layer failure apart from a program's own exit code.
-const SCRIPT: &str = ": > \"$1/started\" 2> /dev/null || true
-exec < \"$1/in\" > \"$1/out\" 2> \"$1/err\"
+const SCRIPT: &str = "exec < \"$1/in\" > \"$1/out\" 2> \"$1/err\"
 cd \"${2:-/root}\" 2> /dev/null || cd /root
 shift 2
 exec \"$@\"";
-/// Self-test for running Debian programs with vroot (mirrors `fast_ubuntu::TRY`).
-const TRY: &str = r#"set -e
-d=$(mktemp -d /tmp/mesa-deb-try.XXXXXX); trap 'rm -rf "$d"' EXIT; cd "$d"
-fail() { echo "$1" >&2; exit 1; }
-echo one > a; ln a b; ln b c; [ "$(stat -c %h c)" = 3 ] || fail "Hard links don't work"
-rm a; [ "$(cat b)" = one ] || fail "Hard links lose their content"
-[ "$(cat <(echo two))" = two ] || fail "Pipes with a name don't work"
-[ "$(id -u)" = 0 ] || fail "Debian has no root user"
-[ "$(readlink -f /proc/self/cwd)" = "$d" ] || fail "Folders have wrong names"
-[ "$(seq 500 | xargs -P 4 -n 5 echo | wc -w)" = 500 ] || fail "Many programs at once don't work"
-if command -v godot >/dev/null; then
-    godot --version >/dev/null || fail "Godot doesn't start"
-fi
-if command -v blender >/dev/null; then
-    blender --version >/dev/null || fail "Blender doesn't start"
-fi
-(setsid sleep 60 &)
-echo MESA_TRY_OK"#;
-const TRY_TIMEOUT: Duration = Duration::from_secs(20);
-const STARTED: &str = "started";
 
 /// Somebody needs a program that is not installed. The session asks the user.
 pub struct ProgramNeed {
@@ -153,73 +129,18 @@ async fn run(
     let ubuntu = ubuntu_rootfs_dir(&data);
     let shares = ["root", "tmp"].map(|name| format!("{}:/{name}", ubuntu.join(name).display()));
     let debian_dir = debian::folder(&data);
-    run_program(
-        &shared,
-        &launcher,
-        &debian_dir,
-        &shares,
-        bind.as_deref(),
-        &folder,
-        &guest,
-    )
-    .await
+    run_program(&launcher, &debian_dir, &shares, bind.as_deref(), &guest).await
 }
 
 async fn run_program(
-    shared: &Shared,
     launcher: &ShellLauncher,
     debian_dir: &Path,
     shares: &[String],
     bind: Option<&str>,
-    call_dir: &Path,
     guest: &[String],
 ) -> Result<i32, String> {
-    // Only follow the "Faster Ubuntu" switch once Ubuntu itself is running on vroot.
-    let wants_fast = matches!(launcher, ShellLauncher::Proot { vroot: Some(_), .. });
-    let use_fast = if wants_fast {
-        match shared.fast_debian() {
-            Some(ok) => ok,
-            None => {
-                let fast = other_linux_with_layer(launcher, debian_dir, true);
-                let ok = match try_debian(&fast, shares).await {
-                    Ok(()) => true,
-                    Err(problem) => {
-                        log::warn!("Debian stays with PRoot: {problem}");
-                        false
-                    }
-                };
-                shared.set_fast_debian(Some(ok));
-                ok
-            }
-        }
-    } else {
-        false
-    };
-    if use_fast {
-        let fast = other_linux_with_layer(launcher, debian_dir, true);
-        let started = call_dir.join(STARTED);
-        let _ = fs::remove_file(&started);
-        match run_in_layer(&fast, shares, bind, guest, Some(&started)).await {
-            Ok(code) => return Ok(code),
-            Err(problem) => {
-                log::warn!("Debian falls back to PRoot: {problem}");
-                shared.set_fast_debian(Some(false));
-            }
-        }
-    }
-    let proot = other_linux(launcher, debian_dir);
-    run_in_layer(&proot, shares, bind, guest, None).await
-}
-
-async fn run_in_layer(
-    launcher: &ShellLauncher,
-    shares: &[String],
-    bind: Option<&str>,
-    guest: &[String],
-    started_marker: Option<&Path>,
-) -> Result<i32, String> {
+    let debian = other_linux(launcher, debian_dir);
     let options = LaunchOptions {
-        no_seccomp: false,
         cols: 80,
         rows: 24,
         workspace: None,
@@ -231,10 +152,7 @@ async fn run_in_layer(
         // There is no screen, and these ask for one when nobody tells them.
         extra_env: vec![("QT_QPA_PLATFORM".to_owned(), "offscreen".to_owned())],
     };
-    if started_marker.is_some() {
-        prepare_launch(launcher)?;
-    }
-    let mut plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
+    let mut plan = build_exec_plan(&debian, &options).map_err(|err| err.to_string())?;
     for share in shares.iter().map(String::as_str).chain(bind) {
         plan.bind(share).map_err(|err| err.to_string())?;
     }
@@ -245,78 +163,7 @@ async fn run_in_layer(
     let child = start(command).await.map_err(|err| err.to_string())?;
     let mut running = Running(child);
     let status = running.0.wait().await.map_err(|err| err.to_string())?;
-    if let Some(marker) = started_marker {
-        match status.code() {
-            None => return Err("vroot ended by signal".to_owned()),
-            Some(code) if code != 0 && !marker.exists() => {
-                return Err(format!("vroot exited with {code} before starting"));
-            }
-            Some(code) => return Ok(code),
-        }
-    }
     Ok(status.code().unwrap_or(1))
-}
-
-async fn try_debian(launcher: &ShellLauncher, shares: &[String]) -> Result<(), String> {
-    prepare_launch(launcher)?;
-    let options = LaunchOptions {
-        no_seccomp: false,
-        cols: 80,
-        rows: 24,
-        workspace: None,
-        guest_cwd: Some("/".to_owned()),
-        exec: Some(GuestExec {
-            script: TRY.to_owned(),
-            args: Vec::new(),
-        }),
-        extra_env: Vec::new(),
-    };
-    let mut plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
-    for share in shares {
-        plan.bind(share).map_err(|err| err.to_string())?;
-    }
-    let mut command = plan.into_tokio_command(&[]);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = start(command).await.map_err(|err| err.to_string())?;
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let mut running = Running(child);
-    let work = async {
-        let read_out = async {
-            let mut buf = Vec::new();
-            if let Some(out) = stdout.as_mut() {
-                let _ = out.read_to_end(&mut buf).await;
-            }
-            buf
-        };
-        let read_err = async {
-            let mut buf = Vec::new();
-            if let Some(err) = stderr.as_mut() {
-                let _ = err.read_to_end(&mut buf).await;
-            }
-            buf
-        };
-        let (said, wrong) = tokio::join!(read_out, read_err);
-        let status = running.0.wait().await.map_err(|err| err.to_string())?;
-        Ok::<_, String>((status, said, wrong))
-    };
-    let (_status, said, wrong) = tokio::time::timeout(TRY_TIMEOUT, work)
-        .await
-        .map_err(|_| "It didn't answer".to_owned())??;
-    if String::from_utf8_lossy(&said).contains("MESA_TRY_OK") {
-        return Ok(());
-    }
-    let text = String::from_utf8_lossy(&wrong);
-    let last = text.lines().rev().find(|line| !line.trim().is_empty());
-    Err(last
-        .unwrap_or("It ended without an answer")
-        .chars()
-        .take(160)
-        .collect())
 }
 
 /// Whether the program behind a command can run. `mesa-3d` is there before Blender is.
@@ -469,7 +316,7 @@ fn seen_by(process: u32, data: &Path) -> Option<String> {
     })
 }
 
-/// The faster layer takes the place of its first program, and its arguments go with it. Then
+/// vroot takes the place of its first program, and its arguments go with it. Then
 /// the folder tells which project it is.
 pub(super) fn project_of(folder: &Path, workspace: &Path) -> Option<String> {
     let rest = plain(folder);
@@ -487,7 +334,7 @@ fn plain(path: &Path) -> PathBuf {
     }
 }
 
-/// The argument `…/workspace/shop:/workspace/shop` among those of PRoot.
+/// The argument `…/workspace/shop:/workspace/shop` among those of vroot.
 pub(super) fn workspace_of(command: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(command);
     let mut words = text.split('\0');
@@ -515,12 +362,9 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::sync::Arc;
 
     use super::run_program;
-    use crate::shared::Shared;
     use crate::shell::ShellLauncher;
-    use crate::transport::RecordingTransport;
 
     fn script(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -528,29 +372,10 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// Stand-in layer that logs its name and executes the guest script on the host.
-    fn layer(path: &Path, log: &Path, name: &str, body: &str) {
-        let text = format!(
-            "#!/bin/bash\necho {name} >> \"{}\"\n{body}\n",
-            log.display()
-        );
-        script(path, &text);
-    }
-
     const EXEC_GUEST: &str = r#"while [ "$1" != /bin/bash ]; do shift; done
-export PATH="$(dirname "$0")/bin:$PATH"
 exec "$@""#;
 
-    fn setup(
-        dir: &Path,
-        vroot_body: &str,
-        proot_body: &str,
-    ) -> (
-        Shared,
-        ShellLauncher,
-        std::path::PathBuf,
-        std::path::PathBuf,
-    ) {
+    fn setup(dir: &Path) -> (ShellLauncher, std::path::PathBuf, std::path::PathBuf) {
         let log = dir.join("calls.log");
         let debian = dir.join("programs");
         let call = dir.join("call");
@@ -559,20 +384,16 @@ exec "$@""#;
         fs::write(call.join("out"), "").unwrap();
         fs::write(call.join("err"), "").unwrap();
         script(&debian.join("usr/bin/bash"), "#!/bin/sh\n");
-        script(&dir.join("libproot_loader.so"), "#!/bin/sh\n");
-        script(&dir.join("bin/id"), "#!/bin/sh\necho 0\n");
-        script(&dir.join("bin/setsid"), "#!/bin/sh\n");
-        layer(&dir.join("libproot.so"), &log, "proot", proot_body);
-        layer(&dir.join("libvroot.so"), &log, "vroot", vroot_body);
-        let shared = Shared::new(Arc::new(RecordingTransport::new()), dir.to_path_buf());
-        let launcher = ShellLauncher::Proot {
-            proot: dir.join("libproot.so"),
-            loader: dir.join("libproot_loader.so"),
-            vroot: None,
+        let vroot_text = format!(
+            "#!/bin/bash\necho vroot >> \"{}\"\n{EXEC_GUEST}\n",
+            log.display()
+        );
+        script(&dir.join("libvroot.so"), &vroot_text);
+        let launcher = ShellLauncher::Vroot {
+            vroot: dir.join("libvroot.so"),
             rootfs: dir.join("ubuntu"),
-            tmp_dir: dir.join("tmp"),
         };
-        (shared, launcher, call, log)
+        (launcher, call, log)
     }
 
     fn guest_args(call: &Path, cmd: &str) -> Vec<String> {
@@ -594,90 +415,19 @@ exec "$@""#;
     }
 
     #[tokio::test]
-    async fn follows_switch_and_tries_vroot_once() {
+    async fn runs_debian_programs_under_vroot_and_returns_exit_code() {
         let dir = tempfile::tempdir().unwrap();
-        let (shared, launcher, call, log) = setup(dir.path(), EXEC_GUEST, EXEC_GUEST);
+        let (launcher, call, log) = setup(dir.path());
         let debian = dir.path().join("programs");
-        let guest = guest_args(&call, "exit 0");
 
-        // Switch off: PRoot only.
         assert_eq!(
-            run_program(&shared, &launcher, &debian, &[], None, &call, &guest).await,
+            run_program(&launcher, &debian, &[], None, &guest_args(&call, "exit 0")).await,
             Ok(0)
         );
-        assert_eq!(calls(&log), ["proot"]);
-        assert_eq!(shared.fast_debian(), None);
-
-        // Switch on: TRY runs once, then the real call uses vroot.
-        let fast = launcher.with_fast_layer(true);
         assert_eq!(
-            run_program(&shared, &fast, &debian, &[], None, &call, &guest).await,
-            Ok(0)
-        );
-        assert_eq!(shared.fast_debian(), Some(true));
-        assert_eq!(calls(&log), ["proot", "vroot", "vroot"]);
-
-        // Next call reuses the cached TRY result without probing again.
-        assert_eq!(
-            run_program(&shared, &fast, &debian, &[], None, &call, &guest).await,
-            Ok(0)
-        );
-        assert_eq!(calls(&log), ["proot", "vroot", "vroot", "vroot"]);
-    }
-
-    #[tokio::test]
-    async fn falls_back_to_proot_when_try_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let broken = "echo 'vroot: blocked' >&2; exit 126";
-        let (shared, launcher, call, log) = setup(dir.path(), broken, EXEC_GUEST);
-        let debian = dir.path().join("programs");
-        let fast = launcher.with_fast_layer(true);
-        let guest = guest_args(&call, "exit 0");
-
-        assert_eq!(
-            run_program(&shared, &fast, &debian, &[], None, &call, &guest).await,
-            Ok(0)
-        );
-        assert_eq!(shared.fast_debian(), Some(false));
-        assert_eq!(calls(&log), ["vroot", "proot"]);
-
-        // Subsequent calls go straight to PRoot.
-        assert_eq!(
-            run_program(&shared, &fast, &debian, &[], None, &call, &guest).await,
-            Ok(0)
-        );
-        assert_eq!(calls(&log), ["vroot", "proot", "proot"]);
-    }
-
-    #[tokio::test]
-    async fn falls_back_when_vroot_fails_before_start_not_on_program_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let picky = r#"case "$*" in *MESA_TRY_OK*) ;; *) echo "vroot: failed" >&2; exit 126;; esac
-while [ "$1" != /bin/bash ]; do shift; done
-export PATH="$(dirname "$0")/bin:$PATH"
-exec "$@""#;
-        let (shared, launcher, call, log) = setup(dir.path(), picky, EXEC_GUEST);
-        let debian = dir.path().join("programs");
-        let fast = launcher.with_fast_layer(true);
-        let guest = guest_args(&call, "exit 0");
-
-        // TRY passes, real call exits 126 before creating `started` -> retry with PRoot.
-        assert_eq!(
-            run_program(&shared, &fast, &debian, &[], None, &call, &guest).await,
-            Ok(0)
-        );
-        assert_eq!(shared.fast_debian(), Some(false));
-        assert_eq!(calls(&log), ["vroot", "vroot", "proot"]);
-
-        // Reset and verify a normal program error after `started` keeps vroot active.
-        shared.set_fast_debian(None);
-        layer(&dir.path().join("libvroot.so"), &log, "vroot", EXEC_GUEST);
-        let fail_guest = guest_args(&call, "exit 7");
-        assert_eq!(
-            run_program(&shared, &fast, &debian, &[], None, &call, &fail_guest).await,
+            run_program(&launcher, &debian, &[], None, &guest_args(&call, "exit 7")).await,
             Ok(7)
         );
-        assert_eq!(shared.fast_debian(), Some(true));
-        assert_eq!(calls(&log), ["vroot", "vroot", "proot", "vroot", "vroot"]);
+        assert_eq!(calls(&log), ["vroot", "vroot"]);
     }
 }

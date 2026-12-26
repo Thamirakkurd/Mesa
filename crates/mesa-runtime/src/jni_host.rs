@@ -1,7 +1,7 @@
 //! Android-only JNI entrypoints for the Kotlin facade.
 //!
 //! These mirror the HUD/status, host-notice and session-control calls made by
-//! `MesaNative.kt`. Rootfs staging and PRoot launcher assembly live in
+//! `MesaNative.kt`. Rootfs staging and vroot launcher assembly live in
 //! `jni_bootstrap` over the host-testable `bootstrap` module; native launcher
 //! and PTY plumbing live in `shell`. Every export is panic-safe and logs before
 //! returning a failure sentinel, because a panic crossing the JNI boundary

@@ -32,7 +32,7 @@ use crate::provider::tools::ToolWorkspace;
 /// prompts and synced as the built-in `mesa-pilot-workflow` skill. Kept
 /// short (<= 900 chars) so it stays cheap on cacheable prompt prefixes.
 pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
-    1. Never install a JDK/Android SDK in PRoot. Commit/push/tag; APKs via \
+    1. Never install a JDK/Android SDK in the Linux guest. Commit/push/tag; APKs via \
     GitHub Actions only (git/gh pre-auth if connected).\n\
     2. ci_trigger_or_watch (after a push pass sha=HEAD), ci_create_release, \
     ci_download_and_install_apk/install_apk \
@@ -244,8 +244,16 @@ pub fn failed_job_id(jobs_json: &Value) -> Option<u64> {
 }
 
 /// Artifact name fragments that never hold the installable APK zip
-/// (lockfiles, rootfs/proot images, SBOMs and job logs).
-const ARTIFACT_EXCLUDED: [&str; 6] = ["cargo-lock", "proot", "rootfs", "lock", "sbom", "logs"];
+/// (lockfiles, rootfs/vroot images, SBOMs and job logs).
+const ARTIFACT_EXCLUDED: [&str; 7] = [
+    "cargo-lock",
+    "vroot",
+    "proot",
+    "rootfs",
+    "lock",
+    "sbom",
+    "logs",
+];
 
 /// Whether an artifact name is a known non-APK artifact type.
 fn artifact_is_excluded(name: &str) -> bool {
@@ -270,7 +278,7 @@ fn artifact_score(name: &str, asset_pattern: Option<&str>) -> u8 {
 
 /// Every usable artifact id of a run, best first.
 ///
-/// Expired artifacts and known non-APK artifacts (`cargo-lock`, `proot`,
+/// Expired artifacts and known non-APK artifacts (`cargo-lock`, `vroot`,
 /// rootfs, lockfiles, SBOMs, logs) are skipped; the rest sort by
 /// [`artifact_score`] descending, then by API order, so the caller can
 /// walk the list until a zip actually contains a matching `.apk`.

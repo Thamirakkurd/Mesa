@@ -1,4 +1,4 @@
-//! PRoot guest path -> Android host path translation for `mesa-pilot`.
+//! vroot guest path -> Android host path translation for `mesa-pilot`.
 //!
 //! Agents inside the guest see `/workspace/<project>`, `/root/...` and
 //! `/tmp/...`. The Shizuku host (`rish`, uid 2000) cannot read Mesa's

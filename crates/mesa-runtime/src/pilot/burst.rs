@@ -6,7 +6,7 @@
 //! ~150ms in, and the recorder is stopped with SIGINT (`kill -INT $p`;
 //! never SIGKILL) so it finalizes the MP4. The MP4 is then base64-framed
 //! back over the persistent shell (and always removed device-side) and
-//! frames are extracted with PRoot `ffmpeg` through
+//! frames are extracted with vroot `ffmpeg` through
 //! `provider::tools::run_guest`. When `screenrecord`, `ffmpeg` or the guest
 //! workspace is unavailable a timed per-frame `screencap` capture at `1/fps`
 //! takes over, each frame fetched the same base64 way. Kept frames are
@@ -48,7 +48,7 @@ pub const DEFAULT_DEDUP_THRESHOLD: f32 = 2.0;
 /// `screenrecord` video bit rate (4 Mbit/s).
 pub const BURST_BITRATE: u32 = 4_000_000;
 
-/// Guest file name of the MP4 inside the PRoot `/tmp`.
+/// Guest file name of the MP4 inside the vroot `/tmp`.
 pub const GUEST_BURST_MP4: &str = "mesa_burst.mp4";
 /// Guest frame pattern written by ffmpeg (`%03d` is the 1-based index).
 pub const GUEST_BURST_FRAMES: &str = "mesa_burst_%03d.png";
@@ -536,7 +536,7 @@ fn decode_frame(png: &[u8], max_width: u32, timestamp_sec: f32) -> Option<BurstF
     })
 }
 
-/// Extract frames from the recorded MP4 with PRoot `ffmpeg` (blocking).
+/// Extract frames from the recorded MP4 with vroot `ffmpeg` (blocking).
 fn frames_from_mp4(
     data_dir: &Path,
     workspace: &ToolWorkspace,
@@ -612,7 +612,7 @@ async fn recorded_frames(
     // Check for the guest ffmpeg workspace before recording so we never fire
     // `trigger_action` here and then fire it a second time in the screencap
     // fallback. Over the loopback MCP bridge, `workspace` is `None`, so fall
-    // back to the daemon's live PRoot launcher mirrored onto `PilotService`.
+    // back to the daemon's live vroot launcher mirrored onto `PilotService`.
     let Some(workspace) = workspace.cloned().or_else(|| service.guest_workspace()) else {
         return Err("guest ffmpeg extraction unavailable (no workspace)".to_owned());
     };

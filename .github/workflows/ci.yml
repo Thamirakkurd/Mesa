@@ -7,7 +7,7 @@ name: Mesa CI
 #   tests           workspace tests and the native mesa-ui tests (names listed)
 #   ndk-checks      cargo-ndk check + clippy for mesa-runtime
 #   web-bundle      Dioxus WASM bundle -> web assets -> rootfs  (artifact)
-#   native-payload  daemon, PRoot and vroot, arm64-v8a            (artifact)
+#   native-payload  daemon and vroot, arm64-v8a                   (artifact)
 #   linux-layer     vroot at work on a real ARM64 Linux, and the graphics driver for it
 #   engine-*        speech and AI engines, and a real run of both
 #   package         one signed production ARM64 APK, checks, optional release
@@ -469,11 +469,11 @@ jobs:
       - name: Start timing
         run: bash scripts/ci-timing.sh start
 
-      - name: Try vroot on files of its own and of PRoot
+      - name: Try vroot on a real ARM64 Linux
         uses: ./.github/actions/engine
         with:
           name: vroot-check
-          hash: ${{ hashFiles('scripts/check-vroot.sh', 'scripts/build-vroot.sh', 'scripts/vroot-pins.env', 'scripts/proot-pins.env', 'native/vroot/**') }}
+          hash: ${{ hashFiles('scripts/check-vroot.sh', 'scripts/build-vroot.sh', 'scripts/vroot-pins.env', 'native/vroot/**') }}
           path: .vroot-check
           build: bash scripts/check-vroot.sh .vroot-check
 
@@ -740,7 +740,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify APK contents (arm64 only, PRoot libs, rootfs asset)
+      - name: Verify APK contents (arm64 only, vroot, rootfs asset)
         run: bash scripts/check-apk-contents.sh dist/mesa-arm64.apk
 
       - name: Verify 16 KB ELF and APK alignment

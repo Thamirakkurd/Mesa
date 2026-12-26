@@ -73,9 +73,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            // CI strips every library itself. AGP must not rewrite them (the
-            // PRoot loader is a 16 KB-aligned static binary), and packaging
-            // then needs no NDK.
+            // CI strips every library itself. AGP must not rewrite them (vroot
+            // is a 16 KB-aligned static binary), and packaging then needs no NDK.
             keepDebugSymbols += "**/*.so"
         }
     }

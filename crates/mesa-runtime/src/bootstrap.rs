@@ -1,15 +1,16 @@
-//! Host-testable rootfs bootstrap and PRoot launcher assembly.
+//! Host-testable rootfs bootstrap and vroot launcher assembly.
 //!
 //! This module owns every step that used to live in `RootfsInstaller.kt` except
-//! the APK-asset copy itself: native-library checks, versioned rootfs staging,
-//! the PROOT temp directory and the final [`ShellLauncher`]. It deliberately has
-//! no Java bindings so all of it can be exercised in host unit tests; the
-//! Android-only bridge lives in a separate, gate-checked module.
+//! the APK-asset copy itself: native-library checks, versioned rootfs staging
+//! and the final [`ShellLauncher`]. It deliberately has no Java bindings so all
+//! of it can be exercised in host unit tests; the Android-only bridge lives in
+//! a separate, gate-checked module.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::shell::launch::VROOT;
 use crate::shell::ShellLauncher;
 
 /// Version marker written by the Rust extractor, replacing Kotlin's constant.
@@ -32,16 +33,8 @@ impl HostDirs {
         self.cache_dir.join("rootfs.tgz")
     }
 
-    pub fn proot_tmp(&self) -> PathBuf {
-        self.cache_dir.join("proot-tmp")
-    }
-
-    pub fn proot(&self) -> PathBuf {
-        self.native_lib_dir.join("libproot.so")
-    }
-
-    pub fn loader(&self) -> PathBuf {
-        self.native_lib_dir.join("libproot_loader.so")
+    pub fn vroot(&self) -> PathBuf {
+        self.native_lib_dir.join(VROOT)
     }
 }
 
@@ -69,7 +62,7 @@ fn require_exec(path: &Path, name: &str, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Stage the rootfs if required, create the temp dir and return the launcher.
+/// Stage the rootfs if required and return the vroot launcher.
 ///
 /// `report` is called before each user-visible step so the HUD advances exactly
 /// as it did when Kotlin drove the sequence. Any failure is returned as text for
@@ -79,8 +72,7 @@ pub fn bootstrap_shell(
     report: &mut dyn FnMut(&str),
 ) -> Result<ShellLauncher, String> {
     report("checking native libs");
-    require_exec(&dirs.proot(), "libproot.so", &dirs.native_lib_dir)?;
-    require_exec(&dirs.loader(), "libproot_loader.so", &dirs.native_lib_dir)?;
+    require_exec(&dirs.vroot(), VROOT, &dirs.native_lib_dir)?;
 
     if bundled_rootfs_needed(&dirs.files_dir) {
         report(&format!("installing rootfs {ALPINE_ROOTFS_VERSION}"));
@@ -96,16 +88,9 @@ pub fn bootstrap_shell(
         }
     }
 
-    let tmp_dir = dirs.proot_tmp();
-    fs::create_dir_all(&tmp_dir)
-        .map_err(|err| format!("cannot create PROOT_TMP_DIR {}: {err}", tmp_dir.display()))?;
-
-    Ok(ShellLauncher::Proot {
-        proot: dirs.proot(),
-        loader: dirs.loader(),
-        vroot: None,
+    Ok(ShellLauncher::Vroot {
+        vroot: dirs.vroot(),
         rootfs: dirs.rootfs_dir(),
-        tmp_dir,
     })
 }
 
@@ -178,7 +163,7 @@ mod tests {
     fn missing_lib_names_the_native_library() {
         let (_tmp, dirs) = dirs();
         let err = bootstrap_shell(&dirs, &mut |_| {}).expect_err("native lib is absent");
-        assert!(err.contains("libproot.so"), "{err}");
+        assert!(err.contains("libvroot.so"), "{err}");
         assert!(err.contains("missing"), "{err}");
     }
 
@@ -195,30 +180,27 @@ mod tests {
     #[test]
     fn needed_rootfs_without_staged_archive_is_an_error() {
         let (_tmp, dirs) = dirs();
-        make_exec(&dirs.proot());
-        make_exec(&dirs.loader());
+        make_exec(&dirs.vroot());
         assert!(bundled_rootfs_needed(&dirs.files_dir));
         let err = bootstrap_shell(&dirs, &mut |_| {}).expect_err("archive is absent");
         assert_eq!(err, "rootfs asset was not staged");
     }
 
     #[test]
-    fn staged_rootfs_is_extracted_and_launcher_is_proot() {
+    fn staged_rootfs_is_extracted_and_launcher_is_vroot() {
         let (_tmp, dirs) = dirs();
-        make_exec(&dirs.proot());
-        make_exec(&dirs.loader());
+        make_exec(&dirs.vroot());
         fs::write(dirs.staged_archive(), staged_rootfs()).unwrap();
 
         let mut seen = Vec::new();
         let launcher = bootstrap_shell(&dirs, &mut |msg| seen.push(msg.to_owned()))
             .expect("bootstrap should succeed");
-        assert!(matches!(launcher, ShellLauncher::Proot { .. }));
+        assert!(matches!(launcher, ShellLauncher::Vroot { .. }));
         assert!(seen.iter().any(|msg| msg == "checking native libs"));
         assert!(seen
             .iter()
             .any(|msg| msg.contains("installing rootfs alpine-3.21.3")));
         assert!(!dirs.staged_archive().exists());
         assert!(!bundled_rootfs_needed(&dirs.files_dir));
-        assert!(dirs.proot_tmp().is_dir());
     }
 }

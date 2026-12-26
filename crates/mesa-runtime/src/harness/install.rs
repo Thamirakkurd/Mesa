@@ -1,4 +1,4 @@
-//! Managed harness installation inside the Ubuntu PRoot guest.
+//! Managed harness installation inside the Ubuntu guest.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -87,7 +87,6 @@ pub async fn probe_update_available(
         let plan = build_exec_plan(
             &launcher,
             &LaunchOptions {
-                no_seccomp: false,
                 cols: 80,
                 rows: 24,
                 workspace: None,
@@ -176,7 +175,6 @@ pub async fn probe_version(launcher: &ShellLauncher, binary: &str) -> Option<Str
         let plan = build_exec_plan(
             &launcher,
             &LaunchOptions {
-                no_seccomp: false,
                 cols: 80,
                 rows: 24,
                 workspace: None,
@@ -206,7 +204,6 @@ pub async fn probe_auth_status(launcher: &ShellLauncher, id: HarnessId) -> Optio
         let plan = build_exec_plan(
             &launcher,
             &LaunchOptions {
-                no_seccomp: false,
                 cols: 80,
                 rows: 24,
                 workspace: None,
@@ -260,7 +257,6 @@ fn blocking_run(
     let plan = match build_exec_plan(
         launcher,
         &LaunchOptions {
-            no_seccomp: false,
             cols: 100,
             rows: 30,
             workspace: None,
@@ -343,7 +339,6 @@ mod tests {
         let plan = build_exec_plan(
             &launcher,
             &LaunchOptions {
-                no_seccomp: false,
                 cols: 80,
                 rows: 24,
                 workspace: None,

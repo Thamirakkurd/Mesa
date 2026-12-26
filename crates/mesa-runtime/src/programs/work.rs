@@ -44,7 +44,6 @@ pub async fn run(work: Work, mut tell: impl FnMut(News)) -> Result<(), String> {
     let mut args = vec![work.script.to_owned()];
     args.extend(work.args);
     let options = LaunchOptions {
-        no_seccomp: false,
         cols: 80,
         rows: 24,
         workspace: None,

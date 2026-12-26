@@ -1,7 +1,7 @@
 //! Workspace system context for direct API-provider turns.
 //!
 //! API models (Anthropic, OpenAI-compatible, Gemini, OpenCode Go) run outside
-//! the PRoot guest and cannot see the project filesystem, so inside a cloned
+//! the vroot guest and cannot see the project filesystem, so inside a cloned
 //! repo they used to reply that no repository was attached. Whenever a real
 //! project is active, [`collect_workspace_context`] snapshots its git state
 //! through the existing shell launcher and [`render_workspace_block`] renders
@@ -126,7 +126,7 @@ fn push_bounded(out: &mut String, lines: &[String], limit: usize) {
     }
 }
 
-/// Snapshot the active project through the PRoot guest shell.
+/// Snapshot the active project through the vroot guest shell.
 ///
 /// Runs `git remote get-url origin`, `git rev-parse --abbrev-ref HEAD`,
 /// `git status --short` and `ls -1A` in a single guest script at
@@ -205,7 +205,7 @@ fn display_name(project: &ProjectSummary) -> String {
 /// Guest path of the project root, mirroring `GitContext::guest_path`.
 fn guest_cwd_for(launcher: &ShellLauncher, workspace: &Path, root_path: &str) -> String {
     match launcher {
-        ShellLauncher::Proot { .. } => format!("/workspace/{root_path}"),
+        ShellLauncher::Vroot { .. } => format!("/workspace/{root_path}"),
         ShellLauncher::Direct { .. } => workspace.join(root_path).to_string_lossy().into_owned(),
     }
 }
@@ -239,7 +239,7 @@ fn collect_script(guest_cwd: &str) -> String {
 ///
 /// Mirrors `git::run_git`: the exec plan supplies argv and environment, and
 /// the script rides the trailing `-c` so the Direct (host test) launcher,
-/// which ignores `LaunchOptions::exec`, takes the same path as PRoot.
+/// which ignores `LaunchOptions::exec`, takes the same path as vroot.
 fn run_guest_script(
     launcher: &ShellLauncher,
     workspace: &Path,
@@ -247,7 +247,6 @@ fn run_guest_script(
     script: &str,
 ) -> Option<String> {
     let options = LaunchOptions {
-        no_seccomp: false,
         cols: 80,
         rows: 24,
         workspace: Some(workspace.to_path_buf()),

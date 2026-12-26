@@ -6,8 +6,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=proot-pins.env
-source "$SCRIPT_DIR/proot-pins.env"
+# shellcheck source=rootfs-pins.env
+source "$SCRIPT_DIR/rootfs-pins.env"
 
 ASSETS_DIR="${1:?usage: fetch-rootfs.sh ASSETS_DIR}"
 KT="$SCRIPT_DIR/../android/app/src/main/java/com/thamir/mesa/RootfsInstaller.kt"

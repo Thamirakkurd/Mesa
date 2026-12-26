@@ -43,7 +43,7 @@ impl Session {
                 .await;
         }
         if !token.is_empty() {
-            // The same vault token feeds PRoot git, the CI watcher and the
+            // The same vault token feeds vroot git, the CI watcher and the
             // updater; resolve the login + repo list right away.
             self.spawn_github_repos_fetch();
         }

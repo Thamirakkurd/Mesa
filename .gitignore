@@ -19,7 +19,9 @@ keystore.properties
 node_modules/
 
 # Compiled engines (CI only).
-.proot-cache/
+.vroot-cache/
+.vroot-check/
+__pycache__/
 .speech-cache/
 .compute-cache/
 .turnip-cache/

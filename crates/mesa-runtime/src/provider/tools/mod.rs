@@ -5,7 +5,7 @@
 //! when the set is not read-only. The file tools (`list_dir`, `read_file`,
 //! `write_file`, `edit_file`, `grep_search`) run directly on the host
 //! filesystem, every path confined under the project root; only
-//! `run_command` still executes inside the PRoot guest, on an async path
+//! `run_command` still executes inside the vroot guest, on an async path
 //! that races the child against the turn's cancellation token. Every output
 //! is compacted to the set's Quota Saver byte cap.
 
@@ -211,7 +211,7 @@ impl ToolWorkspace {
     /// Host project directory (`<workspace>/<project>`) backing `guest_cwd`.
     ///
     /// Derived from [`Self::guest_cwd`] for the Direct launcher (where the
-    /// guest cwd already is the host path); for PRoot it mirrors the bind
+    /// guest cwd already is the host path); for vroot it mirrors the bind
     /// mount at guest `/workspace`. The host file tools confine every path
     /// under this directory.
     pub fn host_project_dir(&self) -> PathBuf {
@@ -330,7 +330,7 @@ fn execute_builtin_inner(
     let Some(workspace) = workspace else {
         return err(
             call,
-            "no project workspace is attached in this chat (guest PRoot unavailable)",
+            "no project workspace is attached in this chat (Linux guest unavailable)",
         );
     };
     match &call.name[..] {
@@ -420,7 +420,7 @@ async fn run_command_guarded(
     let Some(workspace) = workspace else {
         return err(
             call,
-            "no project workspace is attached in this chat (guest PRoot unavailable)",
+            "no project workspace is attached in this chat (Linux guest unavailable)",
         );
     };
     let command_text = match required_str(&call.arguments, "command") {

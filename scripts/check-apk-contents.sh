@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hard gate: the final APK must carry the PRoot libs and the gzip-compressed
+# Hard gate: the final APK must carry vroot and the gzip-compressed
 # Alpine minirootfs under the exact asset path RootfsInstaller reads at runtime,
 # and nothing but arm64-v8a native code.
 set -euo pipefail
@@ -26,8 +26,6 @@ required=(
     "lib/arm64-v8a/libmesa_speech.so"
     "lib/arm64-v8a/libsherpa-onnx-c-api.so"
     "lib/arm64-v8a/libonnxruntime.so"
-    "lib/arm64-v8a/libproot.so"
-    "lib/arm64-v8a/libproot_loader.so"
     "lib/arm64-v8a/libvroot.so"
     "lib/arm64-v8a/libmesa_daemon.so"
     "lib/arm64-v8a/libmesa_compute.so"
@@ -60,6 +58,13 @@ for entry in "${required[@]}"; do
         missing=1
     fi
 done
+
+# PRoot has been removed; fail if any legacy libproot*.so slips back into the APK.
+if grep -Eq '^lib/arm64-v8a/libproot.*\.so$' <<<"$entries"; then
+    echo "ERROR: APK carries removed PRoot native library:" >&2
+    grep -E '^lib/arm64-v8a/libproot.*\.so$' <<<"$entries" >&2
+    missing=1
+fi
 
 # One production ARM64 APK: native code may only live under lib/arm64-v8a/.
 other_abi="$(grep -E '^lib/.' <<<"$entries" | grep -Ev '^lib/arm64-v8a/' || true)"

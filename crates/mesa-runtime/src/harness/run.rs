@@ -1,4 +1,4 @@
-//! Headless `stream-json` execution of the hosted CLI binaries in PRoot.
+//! Headless `stream-json` execution of the hosted CLI binaries in vroot.
 //!
 //! The NDJSON `result` event is authoritative: on Android the daemon's
 //! `waitpid(-1)` reaper can collect a child's status first, so exit codes are
@@ -47,7 +47,7 @@ const ERROR_LIMIT: usize = 600;
 const EXEC_SCRIPT: &str = "export DISABLE_AUTOUPDATER=1; \
      unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; exec \"$@\"";
 
-/// `agy` runs without spawning background auto-updaters inside PRoot and reads
+/// `agy` runs without spawning background auto-updaters inside vroot and reads
 /// its file-backed OAuth token directly instead of probing an absent D-Bus bus.
 const AGY_EXEC_SCRIPT: &str = "export AGY_CLI_DISABLE_AUTO_UPDATE=1 \
      AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1; unset ANTHROPIC_API_KEY; exec \"$@\"";
@@ -100,7 +100,7 @@ fn guest_start_script(base: &str, token: Option<&str>) -> String {
 enum LaunchKind<'a> {
     /// The spawned program is the CLI itself.
     Direct,
-    /// The spawned program is an outer launcher (PRoot) that later runs the
+    /// The spawned program is an outer launcher (vroot) that later runs the
     /// CLI. `token` is this attempt's launch token, when the pilot service
     /// issued one.
     Guest { token: Option<&'a str> },
@@ -109,7 +109,7 @@ enum LaunchKind<'a> {
 /// Start evidence for one spawn attempt.
 ///
 /// A direct launch spawns the intended child itself, so `spawn` succeeding is
-/// its start. A guest (PRoot) launch spawns only the outer launcher: the CLI
+/// its start. A guest (vroot) launch spawns only the outer launcher: the CLI
 /// is proven started only by what the running CLI itself produces, either its
 /// own structured initialization record on stdout (Claude, agy) or the token
 /// acknowledgement of the MCP child it started (every CLI, including plain
@@ -584,7 +584,7 @@ async fn run_once(run: &mut HarnessRun, steering: &mut Steering) -> (Outcome, St
     // spawn proves nothing about the CLI: it is proven only by evidence the
     // running CLI itself produces (see `StartGate`). A direct launch spawns
     // the intended child itself.
-    let guest = matches!(run.launcher, ShellLauncher::Proot { .. });
+    let guest = matches!(run.launcher, ShellLauncher::Vroot { .. });
     let mut gate = if guest {
         StartGate::guest(run)
     } else {
@@ -676,7 +676,6 @@ fn command(run: &HarnessRun, kind: LaunchKind<'_>, over_stdin: bool) -> Result<C
     let plan = build_exec_plan(
         &run.launcher,
         &LaunchOptions {
-            no_seccomp: false,
             cols: 80,
             rows: 24,
             workspace: run.workspace.clone(),
@@ -1544,7 +1543,7 @@ pub(crate) mod spawn_gate {
     }
 }
 
-/// Test-only two-layer guest launcher: a fake `proot` (the outer launcher,
+/// Test-only two-layer guest launcher: a fake `vroot` (the outer launcher,
 /// which spawns fine) that waits for the test, then runs the guest script with
 /// the host shell. The guest CLI resolves through a fixture `bin` directory,
 /// so a test decides whether the inner program exists, whether it can execute
@@ -1660,7 +1659,7 @@ pub(crate) mod fake_guest {
                     ),
                 ),
             }
-            let proot = dir.join("fake-proot");
+            let vroot = dir.join("fake-vroot");
             let script = format!(
                 "#!/bin/sh\n\
                  : > '{entered}'\n\
@@ -1681,15 +1680,9 @@ pub(crate) mod fake_guest {
                 go = go.display(),
                 bin = bin.display(),
             );
-            write_executable(&proot, &script);
+            write_executable(&vroot, &script);
             Self {
-                launcher: ShellLauncher::Proot {
-                    proot,
-                    loader: dir.join("fake-loader"),
-                    vroot: None,
-                    rootfs,
-                    tmp_dir: dir.join("fake-tmp"),
-                },
+                launcher: ShellLauncher::Vroot { vroot, rootfs },
                 entered,
                 go,
                 evidence,

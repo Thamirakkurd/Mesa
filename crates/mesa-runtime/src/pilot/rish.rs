@@ -2,7 +2,7 @@
 //!
 //! Android denies raw Binder access to an app process, so every privileged
 //! command is executed by `rish` on the **Android host side**. Nothing here is
-//! ever launched inside PRoot: the guest only speaks MCP JSON to the daemon's
+//! ever launched inside vroot: the guest only speaks MCP JSON to the daemon's
 //! loopback bridge, which calls back into this module.
 //!
 //! The mandatory permission rule on Android 14–16 is that

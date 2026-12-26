@@ -424,7 +424,7 @@ fn GitHubDisconnected(
             if !error.is_empty() {
                 p { class: "menu-note", "{error}" }
             }
-            p { class: "menu-note", "Shared with PRoot git, the CI watcher and in-app updates." }
+            p { class: "menu-note", "Shared with Git in Ubuntu, the CI watcher and in-app updates." }
         }
     }
 }

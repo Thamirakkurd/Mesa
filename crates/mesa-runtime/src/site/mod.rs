@@ -142,7 +142,6 @@ fn options(site: &Site, place: &Place, port: u16) -> LaunchOptions {
     let way = site.way.settings().into_iter();
     let way = way.map(|(name, value)| (name, value.to_owned()));
     LaunchOptions {
-        no_seccomp: false,
         cols: 100,
         rows: 30,
         workspace: Some(place.workspace.clone()),

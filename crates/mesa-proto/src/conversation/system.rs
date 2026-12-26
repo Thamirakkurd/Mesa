@@ -272,7 +272,7 @@ impl QuotaSettings {
 /// Default voice-to-prompt engine: the Android `SpeechRecognizer` shim.
 pub const VOICE_ENGINE_SPEECH: &str = "speech";
 
-/// Optional voice-to-prompt engine: local `whisper-cli` inside PRoot.
+/// Optional voice-to-prompt engine: local `whisper-cli` inside vroot.
 pub const VOICE_ENGINE_WHISPER: &str = "whisper";
 
 /// The English speech model on this phone, which the assistant uses, too.
@@ -374,7 +374,7 @@ pub struct AppSnapshot {
     /// Voice-to-prompt engine selection (`speech` default, `whisper` opt-in).
     #[serde(default)]
     pub voice_engine: String,
-    /// True when `whisper-cli` was detected in the PRoot guest, so the
+    /// True when `whisper-cli` was detected in the vroot guest, so the
     /// Settings toggle exists at all; the daemon re-checks at record time.
     #[serde(default)]
     pub voice_whisper_available: bool,
@@ -441,28 +441,6 @@ impl Default for AppSnapshot {
             assistant_settings: AssistantSettings::default(),
         }
     }
-}
-
-/// The switch for the faster layer below Ubuntu, and how its last try went.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FastUbuntu {
-    /// What the user chose.
-    pub wanted: bool,
-    /// New programs start with it now.
-    pub active: bool,
-    /// Mesa tries it at the moment.
-    pub trying: bool,
-    /// How long the same small job took with PRoot and with the faster layer.
-    /// 0 when it was not measured.
-    pub proot_ms: u32,
-    pub fast_ms: u32,
-    /// Why it isn't used although it is wanted.
-    pub problem: String,
-}
-
-impl FastUbuntu {
-    /// Name of the setting that carries this to the pages as JSON.
-    pub const KEY: &'static str = "fast_ubuntu";
 }
 
 /// One installed GGUF model file in the guest models directory.

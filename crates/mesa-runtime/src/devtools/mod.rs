@@ -1,5 +1,5 @@
 //! Static descriptions and guest command builders for the seven managed
-//! developer tools inside the Ubuntu PRoot rootfs.
+//! developer tools inside the Ubuntu rootfs.
 //!
 //! Everything here is pure: callers feed the returned scripts to
 //! [`crate::shell::build_exec_plan`] and parse the in-band sentinel themselves.
@@ -203,7 +203,7 @@ pub const WHISPER_SERVER_BINARY: &str = "whisper-server";
 pub const WHISPER_MODELS_DIR: &str = "/root/.local/share/whisper";
 
 /// Guest model path used by the Whisper transcription script. The binary
-/// and model are user-installed inside PRoot on demand, never bundled into
+/// and model are user-installed inside vroot on demand, never bundled into
 /// the APK.
 pub const WHISPER_MODEL_PATH: &str = "/root/.local/share/whisper/ggml-base.bin";
 
@@ -221,7 +221,7 @@ pub const WHISPER_MODEL_SHA256: &str =
 pub const WHISPER_INSTALL_SENTINEL: &str = "MESA_WHISPER_INSTALL_OK";
 
 /// Guest-side scratch WAV the recorder output is staged at before
-/// transcription (guest `/tmp` maps into the PRoot rootfs on the host).
+/// transcription (guest `/tmp` maps into the vroot rootfs on the host).
 pub const WHISPER_GUEST_WAV_PATH: &str = "/tmp/mesa-voice.wav";
 
 /// Specification for one downloadable `whisper.cpp` GGML model.

@@ -137,7 +137,7 @@ impl ToolOutcome {
 pub struct PilotServer {
     service: Arc<PilotService>,
     tools: Vec<ToolSpec>,
-    /// Guest workspace for PRoot-side burst frame extraction (`ffmpeg`).
+    /// Guest workspace for vroot-side burst frame extraction (`ffmpeg`).
     ///
     /// The loopback bridge has no project context, so `capture_burst` falls
     /// back to timed `screencap` there; the API tool loop supplies its

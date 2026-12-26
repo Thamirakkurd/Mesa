@@ -32,7 +32,7 @@ pub const SETTINGS_META_KEY: &str = "local_llm_settings";
 /// Rootfs directory of the live guest (`None` for host-direct launches).
 pub fn rootfs_dir(launcher: &ShellLauncher) -> Option<PathBuf> {
     match launcher {
-        ShellLauncher::Proot { rootfs, .. } => Some(rootfs.clone()),
+        ShellLauncher::Vroot { rootfs, .. } => Some(rootfs.clone()),
         ShellLauncher::Direct { .. } => None,
     }
 }

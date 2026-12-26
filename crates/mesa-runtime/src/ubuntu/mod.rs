@@ -27,8 +27,7 @@ pub use fixups::{
 };
 pub use guest_net::{ensure_guest_network, GuestJobs, APT_LOCK_OPT};
 pub use next::{
-    before as ubuntu_before, move_back, move_on, other_linux, other_linux_with_layer,
-    remove_before, state as ubuntu_state,
+    before as ubuntu_before, move_back, move_on, other_linux, remove_before, state as ubuntu_state,
 };
 pub use state::percent;
 

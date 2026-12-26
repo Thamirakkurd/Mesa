@@ -114,6 +114,16 @@ pub fn write(data: &Path, ubuntu: &Path, port: u16, token: &str) -> io::Result<(
     Ok(())
 }
 
+/// Older releases installed this forwarder instead of the Debian package.
+/// Match only the original regular file, never a user's executable or symlink.
+pub(super) fn legacy_bob(path: &Path) -> bool {
+    const OLD: &str =
+        "#!/bin/bash\n# Mesa: a door.\nexec -a bob /usr/local/share/mesa/libbob.so \"$@\"\n";
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == OLD.len() as u64)
+        && fs::read(path).is_ok_and(|bytes| bytes == OLD.as_bytes())
+}
+
 /// Mesa's own files in Debian.
 pub fn furnish(data: &Path) -> io::Result<()> {
     let home = debian::folder(data);
@@ -134,6 +144,12 @@ pub fn furnish(data: &Path) -> io::Result<()> {
     }
     let bin = home.join(BIN);
     fs::create_dir_all(&bin)?;
+    // An older build placed a Mesa door for Bob here, which would shadow `/usr/bin/bob`
+    // after installing `mesa-bob`. Only remove it if it is Mesa's own door.
+    let stale_bob = bin.join("bob");
+    if legacy_bob(&stale_bob) {
+        fs::remove_file(&stale_bob)?;
+    }
     door(&bin.join("mesa-3d"), MODELS_DOOR)?;
     door(&bin.join("mesa-game"), GAME_DOOR)?;
     chip(&share, &bin)

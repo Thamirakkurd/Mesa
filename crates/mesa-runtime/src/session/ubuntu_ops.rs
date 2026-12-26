@@ -56,7 +56,6 @@ impl Session {
             if stage_changed {
                 // A fresh Ubuntu tree receives the registry immediately.
                 self.sync_mcp_configs().await;
-                self.try_fast_ubuntu(false).await;
             }
         }
         if stage_changed {
@@ -74,7 +73,6 @@ impl Session {
             return;
         };
         let options = LaunchOptions {
-            no_seccomp: false,
             cols: 80,
             rows: 24,
             workspace: Some(self.shared.workspace_root()),
@@ -91,7 +89,7 @@ impl Session {
             }
         };
         let program = PathBuf::from(plan.program.to_string_lossy().into_owned());
-        // argv[0] is the PRoot binary already passed to Command::new.
+        // argv[0] is the vroot binary already passed to Command::new.
         let args: Vec<String> = cstrings_to_args(&plan.argv).into_iter().skip(1).collect();
         let envp = plan.envp;
         let tx = self.aux_tx.clone();

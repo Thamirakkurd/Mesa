@@ -1,7 +1,7 @@
 //! Guest developer-tools commands, serialized behind the shared guest job mutex.
 //!
 //! Probes and installs run in detached tasks with hard timeouts: the actor must
-//! never stall while `apt` or `rustup` is busy inside PRoot. Only the resulting
+//! never stall while `apt` or `rustup` is busy inside vroot. Only the resulting
 //! non-secret status rows reach the UI.
 
 use std::process::Stdio;
@@ -145,7 +145,6 @@ pub(super) async fn guest_output_in(
     let plan = build_exec_plan(
         launcher,
         &LaunchOptions {
-            no_seccomp: false,
             cols: 80,
             rows: 24,
             workspace,

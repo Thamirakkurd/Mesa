@@ -165,11 +165,10 @@ pub fn is_there(data: &Path, command: &str) -> bool {
     let is_name = !command.is_empty() && !command.contains('/') && !command.starts_with('.');
     // Links lead to places in Debian, which cannot be followed from here.
     let is_in = |place: &&str| {
-        folder(data)
-            .join(place)
-            .join(command)
-            .symlink_metadata()
-            .is_ok()
+        let path = folder(data).join(place).join(command);
+        // The first install check may run before Debian has been furnished.
+        path.symlink_metadata().is_ok()
+            && !(command == "bob" && *place == "usr/local/bin" && super::doors::legacy_bob(&path))
     };
     is_name && places.iter().any(is_in)
 }

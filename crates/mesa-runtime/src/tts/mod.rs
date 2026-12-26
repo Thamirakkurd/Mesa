@@ -1,5 +1,5 @@
 //! On-demand open-source local Neural TTS powered by a single ARM64
-//! `sherpa-onnx-offline-tts` binary inside the Ubuntu PRoot guest.
+//! `sherpa-onnx-offline-tts` binary inside the Ubuntu guest.
 //!
 //! Supports installing and switching between multiple Piper (fast, compact,
 //! English & Arabic) and Kokoro-82M (studio-grade English) voices, plus any

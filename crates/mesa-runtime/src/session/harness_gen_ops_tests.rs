@@ -408,3 +408,48 @@ async fn an_older_antigravity_is_started_for_every_message() {
     );
     chat.finish().await;
 }
+
+/// Finishing a turn that used `mesa-pilot` rotates the bridge epoch so idle sockets cannot act
+/// between turns; that CLI must close instead of being reused with a dead bridge socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cli_that_used_pilot_starts_fresh_next_turn() {
+    use crate::pilot::CallScope;
+
+    let mut chat = Chat::new(HarnessId::Agy, AGY);
+    chat.session
+        .on_app_command(ClientBody::ToggleMcpServer {
+            id: "builtin-mesa-pilot".to_owned(),
+            enabled: true,
+        })
+        .await;
+    let pilot = chat.session.shared.pilot();
+    let lease = pilot.bridge_lease();
+
+    chat.send("one").await;
+    let call = pilot.admit(&CallScope::Bridge(lease)).expect("admitted");
+    drop(call);
+    chat.answered().await;
+
+    // The bridge epoch rotated at finalize, so turn 1's CLI is not parked in `open_cli`.
+    assert!(chat.session.open_cli.is_none());
+    assert!(pilot.admit(&CallScope::Bridge(lease)).is_err());
+    chat.ran(1, 1).await;
+
+    // Turn 2 spawns a fresh CLI process whose new socket gets the current epoch.
+    chat.send("two").await;
+    let next = pilot.bridge_lease();
+    assert_ne!(lease, next);
+    drop(
+        pilot
+            .admit(&CallScope::Bridge(next))
+            .expect("second turn admitted"),
+    );
+    chat.answered().await;
+    chat.ran(2, 2).await;
+    assert!(pilot.admit(&CallScope::Bridge(next)).is_err());
+    assert_eq!(
+        chat.messages(),
+        ["you: one", "Answer 1.", "you: two", "Answer 1."]
+    );
+    chat.finish().await;
+}

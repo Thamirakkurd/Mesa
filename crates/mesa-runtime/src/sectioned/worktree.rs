@@ -1,6 +1,6 @@
 //! Git-only section worktrees: isolated branches and token-free merges.
 //!
-//! Every git command runs inside the configured PRoot guest through
+//! Every git command runs inside the configured vroot guest through
 //! [`GitContext`]. A merge is a plain `git merge`: no model is consulted.
 
 use std::path::{Path, PathBuf};

@@ -426,8 +426,6 @@ impl Session {
                 if let Err(err) = Kept::write(&data, &kept) {
                     log::warn!("the list of programs could not be written: {err}");
                 }
-                // Try Debian's faster layer again once a new program is in place.
-                self.shared.set_fast_debian(None);
                 if !self.shared.host_status().ui_foreground {
                     let text = format!("{} is ready", program.name);
                     self.post_notification("Programs", &text).await;
@@ -478,7 +476,6 @@ impl Session {
         self.ensure_ubuntu(false);
         self.sync_mcp_configs().await;
         self.sync_skill_configs().await;
-        self.try_fast_ubuntu(false).await;
         // The terminal still is in the other one, or was closed for the move.
         self.reopen_terminal().await;
         self.refresh_dev_tools().await;

@@ -12,7 +12,6 @@ pub(super) fn cap_output(text: &str, cap: usize) -> String {
 /// `run_command` path: same fixed environment, workspace bind and cwd.
 pub(super) fn exec_options(workspace: &ToolWorkspace) -> LaunchOptions {
     LaunchOptions {
-        no_seccomp: false,
         cols: 80,
         rows: 24,
         workspace: Some(workspace.workspace.clone()),
@@ -29,7 +28,7 @@ pub(super) fn exec_options(workspace: &ToolWorkspace) -> LaunchOptions {
 /// `ffmpeg` extraction); the file tools no longer use it. The exec plan
 /// supplies argv and environment via [`crate::shell::ExecPlan::into_std_command`]
 /// and the script rides the trailing `-c`, so the Direct (host test)
-/// launcher takes the same path as PRoot.
+/// launcher takes the same path as vroot.
 pub(crate) fn run_guest(
     workspace: &ToolWorkspace,
     script: &str,
@@ -95,7 +94,7 @@ pub(super) fn tool_run_command(call: &ParsedToolCall, workspace: &ToolWorkspace)
     }
 }
 
-/// `run_command` on the async path: PRoot child raced against the turn
+/// `run_command` on the async path: vroot child raced against the turn
 /// token and a 60 s deadline, so Stop aborts within ~500 ms with no
 /// orphaned grandchildren (the whole process group is SIGKILLed).
 /// Replace any injected GitHub token value echoed into a tool result

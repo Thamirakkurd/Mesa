@@ -1,7 +1,7 @@
-//! Best-effort guest DNS and apt fixups for the Ubuntu PRoot tree.
+//! Best-effort guest DNS and apt fixups for the Ubuntu vroot tree.
 //!
 //! Ubuntu Base ships an `etc/resolv.conf` symlink into systemd-resolved, which
-//! does not exist inside PRoot. Without a real file apt cannot resolve the
+//! does not exist inside vroot. Without a real file apt cannot resolve the
 //! archive mirror. Ubuntu Base also ships no usable `/etc/hosts`, so `localhost`
 //! (used by CLI OAuth loopback callbacks) would otherwise fall through to
 //! public DNS. These helpers run on the host side (plain `std::fs`) before any
@@ -22,8 +22,8 @@ pub const RESOLV_CONF: &str =
 /// Minimal loopback map so guest CLI OAuth callbacks resolve locally.
 const HOSTS: &str = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n";
 
-/// Keep apt from trying to drop privileges inside PRoot and retry flaky mirrors.
-pub const APT_PROOT_CONF: &str = "APT::Sandbox::User \"root\";\nAcquire::Retries \"3\";\n";
+/// Keep apt from trying to drop privileges inside vroot and retry flaky mirrors.
+pub const APT_GUEST_CONF: &str = "APT::Sandbox::User \"root\";\nAcquire::Retries \"3\";\n";
 
 const GIT_CONF: &str = "[core]\n\tcreateObject = rename\n";
 
@@ -127,14 +127,14 @@ pub fn ensure_guest_hosts(rootfs: &Path) -> io::Result<bool> {
 }
 
 /// Write the apt sandbox/retry config, but only when its content changed.
-pub fn ensure_apt_proot_conf(rootfs: &Path) -> io::Result<bool> {
+pub fn ensure_apt_guest_conf(rootfs: &Path) -> io::Result<bool> {
     let dir = rootfs.join("etc").join("apt").join("apt.conf.d");
-    let path = dir.join("99mesa-proot");
-    if fs::read_to_string(&path).is_ok_and(|text| text == APT_PROOT_CONF) {
+    let path = dir.join("99mesa-guest");
+    if fs::read_to_string(&path).is_ok_and(|text| text == APT_GUEST_CONF) {
         return Ok(false);
     }
     fs::create_dir_all(&dir)?;
-    fs::write(&path, APT_PROOT_CONF)?;
+    fs::write(&path, APT_GUEST_CONF)?;
     Ok(true)
 }
 
@@ -159,7 +159,7 @@ pub fn ensure_guest_network(rootfs: &Path) {
     if let Err(err) = ensure_guest_hosts(rootfs) {
         log::warn!("could not repair guest hosts: {err}");
     }
-    if let Err(err) = ensure_apt_proot_conf(rootfs) {
+    if let Err(err) = ensure_apt_guest_conf(rootfs) {
         log::warn!("could not write guest apt config: {err}");
     }
     if let Err(err) = ensure_git_renames(rootfs) {
@@ -205,8 +205,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        ensure_apt_proot_conf, ensure_git_renames, ensure_guest_dns, ensure_guest_hosts,
-        hosts_needs_repair, resolv_conf_needs_repair, GuestJobs, APT_LOCK_OPT, APT_PROOT_CONF,
+        ensure_apt_guest_conf, ensure_git_renames, ensure_guest_dns, ensure_guest_hosts,
+        hosts_needs_repair, resolv_conf_needs_repair, GuestJobs, APT_GUEST_CONF, APT_LOCK_OPT,
         HOSTS, RESOLV_CONF,
     };
 
@@ -330,11 +330,11 @@ mod tests {
     fn apt_conf_is_written_once() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let path = root.join("etc/apt/apt.conf.d/99mesa-proot");
+        let path = root.join("etc/apt/apt.conf.d/99mesa-guest");
 
-        assert!(ensure_apt_proot_conf(root).unwrap());
-        assert_eq!(fs::read_to_string(&path).unwrap(), APT_PROOT_CONF);
-        assert!(!ensure_apt_proot_conf(root).unwrap());
+        assert!(ensure_apt_guest_conf(root).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), APT_GUEST_CONF);
+        assert!(!ensure_apt_guest_conf(root).unwrap());
         assert!(APT_LOCK_OPT.contains("DPkg::Lock::Timeout=60"));
     }
 

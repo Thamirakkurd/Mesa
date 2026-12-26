@@ -139,7 +139,6 @@ impl Session {
         self.load_github_username().await;
         self.load_pilot_overlay().await;
         self.load_usage_footer().await;
-        self.load_fast_ubuntu().await;
         self.load_own_tasks().await;
         self.load_pricing_overrides().await;
         self.load_quota_settings().await;

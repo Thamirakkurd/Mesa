@@ -2,7 +2,7 @@
 //!
 //! The built-in `mesa-pilot` server is queried in-process through the same
 //! JSON-RPC handler the guest bridge uses. External stdio servers are spawned
-//! inside PRoot with resolved env; HTTP servers are called through `reqwest`
+//! inside vroot with resolved env; HTTP servers are called through `reqwest`
 //! (rustls). Every probe is bounded by [`PROBE_TIMEOUT`] and a spawned stdio
 //! child's process group is always killed before returning.
 
@@ -89,7 +89,7 @@ async fn probe_builtin(server: &McpServerConfig, pilot: &Arc<PilotService>) -> M
     }
 }
 
-/// Spawn the external server inside PRoot and complete the MCP handshake.
+/// Spawn the external server inside vroot and complete the MCP handshake.
 async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
     let server = &request.server;
     let Some(launcher) = request.launcher.clone() else {
@@ -103,7 +103,6 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
     let plan = match build_exec_plan(
         &launcher,
         &LaunchOptions {
-            no_seccomp: false,
             cols: 80,
             rows: 24,
             workspace: request.workspace.clone(),
@@ -113,7 +112,7 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
                 args,
             }),
             // Only trusted launcher env (GitHub credentials) reaches the host
-            // proot command. MCP `env` is untrusted and travels as `env K=V`
+            // vroot command. MCP `env` is untrusted and travels as `env K=V`
             // arguments of the guest command instead.
             extra_env: request.extra_env.clone(),
         },
@@ -149,8 +148,8 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
 }
 
 /// Guest argv for a stdio server. Untrusted MCP `env` entries are validated
-/// (`[A-Z0-9_]+`, no NUL, no `LD_*`/`PROOT_*`) and prefixed as `env -- K=V`, so
-/// they only ever affect the guest process, never the host loader or PRoot.
+/// (`[A-Z0-9_]+`, no NUL, no loader control keys) and prefixed as `env -- K=V`, so
+/// they only ever affect the guest process, never the host loader or vroot.
 fn guest_argv(command: &str, args: &[String], env: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len() + env.len() + 3);
     let safe: Vec<&(String, String)> = env
@@ -513,7 +512,7 @@ mod tests {
         let env = vec![
             ("API_TOKEN".to_owned(), "abc".to_owned()),
             ("LD_PRELOAD".to_owned(), "/tmp/evil.so".to_owned()),
-            ("PROOT_LOADER".to_owned(), "/tmp/evil".to_owned()),
+            ("VROOT_FORCE_L2S".to_owned(), "1".to_owned()),
             ("bad-key".to_owned(), "x".to_owned()),
         ];
         let argv = guest_argv("npx", &["-y".to_owned(), "srv".to_owned()], &env);

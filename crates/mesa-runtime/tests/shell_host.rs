@@ -12,7 +12,6 @@ use mesa_daemon::shell::{LaunchOptions, ShellLauncher, ShellSession};
 
 fn options() -> LaunchOptions {
     LaunchOptions {
-        no_seccomp: false,
         cols: 80,
         rows: 24,
         workspace: None,

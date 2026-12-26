@@ -64,7 +64,7 @@ pub fn is_known_provider(id: &str) -> bool {
     PROVIDER_IDS.contains(&id)
 }
 
-/// Provider id of the on-device GGUF runtime (`llama-server` in PRoot).
+/// Provider id of the on-device GGUF runtime (`llama-server` in vroot).
 pub const LOCAL_GGUF_PROVIDER_ID: &str = "local-gguf";
 
 /// Loopback base URL of the managed `llama-server` (OpenAI-compatible `/v1`).

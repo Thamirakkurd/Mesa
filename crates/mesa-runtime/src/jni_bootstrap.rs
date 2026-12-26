@@ -118,7 +118,7 @@ fn bootstrap_shell(dirs: &HostDirs) -> String {
     }
 }
 
-/// Stage/extract the rootfs (when needed) and configure the PRoot shell.
+/// Stage/extract the rootfs (when needed) and configure the vroot shell.
 ///
 /// An empty Java string means ready; any other text is an error; null signals a
 /// JNI/string failure.

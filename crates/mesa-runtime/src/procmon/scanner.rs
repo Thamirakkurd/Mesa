@@ -94,7 +94,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         write_stat(tmp.path(), 11, "sh");
         write_stat(tmp.path(), 22, "my (weird) name");
-        write_stat(tmp.path(), 33, "libproot.so");
+        write_stat(tmp.path(), 33, "libvroot.so");
         fs::create_dir_all(tmp.path().join("self")).expect("non-numeric entry");
 
         let mut scanner = ProcScanner::new(tmp.path());

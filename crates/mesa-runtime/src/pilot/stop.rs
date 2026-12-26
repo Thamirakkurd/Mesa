@@ -528,6 +528,13 @@ impl PilotService {
         }
     }
 
+    /// A cached CLI keeps the bridge socket it opened at launch. Check its lease
+    /// under the same lock as admission, without marking the bridge engaged.
+    pub(crate) fn bridge_is_current(&self, lease: BridgeLease) -> bool {
+        let state = self.stop_state();
+        !state.bridge_blocked && lease.epoch == state.bridge_epoch
+    }
+
     /// Re-arm the CLI bridge when Pilot is explicitly re-enabled. A CLI run
     /// reopens it only through [`Self::confirm_harness_started`].
     ///

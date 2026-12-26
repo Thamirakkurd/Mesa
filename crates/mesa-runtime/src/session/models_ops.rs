@@ -146,10 +146,6 @@ impl Session {
             }
             AuxEvent::ToolchainDone { ok, text } => {
                 self.emit_notice("toolchain", ok, text).await;
-                // Ubuntu has other basic commands now, which may be what was missing.
-                if ok && !self.fast_ubuntu.active {
-                    self.try_fast_ubuntu(false).await;
-                }
             }
             AuxEvent::GitResult(result) => {
                 if result.op == "clone" {
@@ -199,7 +195,6 @@ impl Session {
                 address,
                 read,
             } => self.on_page_read(&id, &site, &address, read).await,
-            AuxEvent::FastUbuntuTried(outcome) => self.on_fast_ubuntu_tried(outcome).await,
             AuxEvent::InstallResult { scope, ok, text } => {
                 self.on_host_notice(scope, ok, text).await;
             }

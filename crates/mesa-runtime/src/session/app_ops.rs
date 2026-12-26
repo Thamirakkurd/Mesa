@@ -118,7 +118,6 @@ impl Session {
         )
         .await;
         self.emit_tts_download().await;
-        self.emit_fast_ubuntu().await;
         self.emit_own_tasks().await;
         let tts_list_json =
             serde_json::to_string(&self.voice.tts_installed_voices).unwrap_or_default();
@@ -312,7 +311,6 @@ impl Session {
                 self.harness_command(harness, op).await;
             }
             ClientBody::SetAppearance { mode } => self.set_appearance(mode).await,
-            ClientBody::SetFastUbuntu { enabled } => self.set_fast_ubuntu(enabled).await,
             command @ (ClientBody::CheckShizuku
             | ClientBody::StopPilot
             | ClientBody::TestBackgroundPilot
@@ -340,6 +338,7 @@ impl Session {
                 self.on_skill_command(command).await;
             }
             ClientBody::Resources { free } => self.on_resources(free).await,
+            ClientBody::ReservedLauncherSwitch { .. } => {}
             ClientBody::Storage { clean } => self.on_storage(clean).await,
             command @ (ClientBody::RefreshDevTools | ClientBody::InstallDevTool { .. }) => {
                 self.on_devtools_command(command).await;

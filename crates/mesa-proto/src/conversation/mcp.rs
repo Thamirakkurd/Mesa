@@ -169,7 +169,7 @@ pub const SKILL_CATEGORIES: [&str; 7] = [
     "Artifacts",
 ];
 
-/// Non-secret status of one guest developer tool inside Ubuntu PRoot.
+/// Non-secret status of one guest developer tool inside Ubuntu vroot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevToolInfo {
     pub id: String,

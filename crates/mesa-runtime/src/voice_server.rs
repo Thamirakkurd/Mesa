@@ -1,6 +1,6 @@
 //! Managed persistent `whisper-server` (loopback `127.0.0.1:9932`) so
 //! local voice-to-text keeps the selected GGML model warm in RAM instead of
-//! cold-starting `whisper-cli` in PRoot on every utterance.
+//! cold-starting `whisper-cli` in vroot on every utterance.
 
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -170,7 +170,6 @@ impl WhisperServerService {
         let plan = build_exec_plan(
             launcher,
             &LaunchOptions {
-                no_seccomp: false,
                 cols: 80,
                 rows: 24,
                 workspace: None,

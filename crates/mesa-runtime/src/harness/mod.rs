@@ -1,4 +1,4 @@
-//! Managed native CLI harnesses inside the Ubuntu PRoot guest.
+//! Managed native CLI harnesses inside the Ubuntu guest.
 //!
 //! Mesa never extracts, proxies or stores an `agy`/`claude` OAuth token. It
 //! only starts the official binary on a wide PTY, relays the one-time browser

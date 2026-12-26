@@ -785,7 +785,7 @@ mod tests {
     #[test]
     fn local_errors_keep_the_log_behind_an_actionable_summary() {
         for log in [
-            "Local model failed to start: llama-server exited\nproot info: terminated with signal 4",
+            "Local model failed to start: llama-server exited\nvroot: terminated with signal 4",
             "Native engine exited (signal: 4 (SIGILL))",
         ] {
             assert!(super::local_failure(log).unwrap().contains("CPU only"));

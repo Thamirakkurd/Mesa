@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::AUTH_REQUIRED_PREFIX;
 
-/// Stable ids for the in-app CLI harnesses hosted in PRoot.
+/// Stable ids for the in-app CLI harnesses hosted in vroot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HarnessId {
     #[default]

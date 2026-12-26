@@ -1,4 +1,4 @@
-//! GGUF model storage inside the Ubuntu PRoot rootfs (`/root/.mesa/models`).
+//! GGUF model storage inside the Ubuntu rootfs (`/root/.mesa/models`).
 //!
 //! Models arrive by SAF import (copied host-side into the rootfs tree) or by
 //! resumable HTTPS download from a validated Hugging Face `resolve` URL.
@@ -29,7 +29,7 @@ fn model_digest(url: &str) -> Option<&'static str> {
 
 /// Host directory mirroring guest `/root/.mesa/models` inside the rootfs.
 ///
-/// PRoot maps the rootfs root onto guest `/`, so guest `/root/.mesa/models`
+/// vroot maps the rootfs root onto guest `/`, so guest `/root/.mesa/models`
 /// is `<rootfs>/root/.mesa/models` on the host.
 pub fn models_host_dir(rootfs: &Path) -> PathBuf {
     rootfs.join("root").join(".mesa").join("models")

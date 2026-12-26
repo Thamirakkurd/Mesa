@@ -1,6 +1,6 @@
 //! Per-turn Git checkpoints: pre/post refs, deterministic auto-commit and revert.
 //!
-//! Every git invocation runs inside the Ubuntu PRoot guest on a blocking
+//! Every git invocation runs inside the Ubuntu guest on a blocking
 //! thread. Only non-secret counts and ref names reach the UI; no full file
 //! content is ever persisted in SQLite.
 

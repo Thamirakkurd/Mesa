@@ -15,7 +15,6 @@ mod checkpoint_ops;
 mod ci_ops;
 mod dictation;
 mod draft_ops;
-mod fast_ubuntu;
 mod files_ops;
 mod game_ops;
 mod gen_ops;
@@ -60,7 +59,7 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    own_words, AppearanceMode, CiRun, DaemonBody, DevToolInfo, DraftWay, FastUbuntu, FilesListing,
+    own_words, AppearanceMode, CiRun, DaemonBody, DevToolInfo, DraftWay, FilesListing,
     GitHubDeviceFlow, GitHubRepo, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry,
     McpTestResult, PlanLimit, QueuedItemSummary, QuotaSettings, RootfsProgress,
     SectionedRunSummary, SectionedSettings, ShizukuStatus, StorageReport, ThinkingLevel,
@@ -105,8 +104,6 @@ pub enum SessionCmd {
     PublishApp,
     /// Rewrite harness MCP configs after a vault secret or the rootfs arrives.
     SyncMcp,
-    /// Use the faster layer below Ubuntu, if it is switched on and works.
-    TryFastUbuntu,
     /// Ensure Ubuntu is installed (best-effort; never blocks the actor).
     EnsureUbuntu {
         force: bool,
@@ -276,7 +273,6 @@ pub struct Session {
     /// Show the per-turn token/cost footer (Settings → Usage & Quota),
     /// persisted under the `usage_footer` meta key, default on.
     usage_footer: bool,
-    fast_ubuntu: FastUbuntu,
     /// User USD rate overrides (`pricing_overrides` meta JSON), reloaded at
     /// startup and whenever a usage summary is requested.
     pricing_overrides: String,
@@ -307,7 +303,7 @@ pub struct Session {
     shell_generation: u64,
     /// Guard against re-entrant restarts while tearing down/spawning a shell.
     restarting_shell: bool,
-    /// Last shell stream geometry, reused by the seccomp respawn path.
+    /// Last shell stream geometry, used when reopening the terminal.
     shell_stream_id: u32,
     shell_cols: u16,
     shell_rows: u16,
@@ -564,7 +560,6 @@ pub(crate) enum AuxEvent {
         address: String,
         read: Result<crate::attachments::page::Page, String>,
     },
-    FastUbuntuTried(FastUbuntu),
     ModelsRefreshed {
         provider_id: String,
         result: Result<models_ops::Listed, String>,
@@ -798,7 +793,8 @@ pub(super) struct CliSetup {
     pub(super) effort: Option<String>,
     pub(super) guest_cwd: Option<String>,
     pub(super) extra_env: Vec<(String, String)>,
-    pub(super) pilot: bool,
+    /// The CLI keeps its original socket across turns, until this lease expires.
+    pub(super) pilot: Option<crate::pilot::BridgeLease>,
 }
 
 /// A CLI that has answered and stays open for the next message of its chat. Dropping this
@@ -1027,7 +1023,6 @@ impl Session {
             assistant_provider_label: String::new(),
             assistant_model_label: String::new(),
             usage_footer: true,
-            fast_ubuntu: FastUbuntu::default(),
             pricing_overrides: String::new(),
             quota_settings: QuotaSettings::default(),
             voice: VoiceState::default(),
@@ -1137,7 +1132,6 @@ impl Session {
                         self.refresh_stale_models().await;
                     }
                     Some(SessionCmd::SyncMcp) => self.sync_mcp_configs().await,
-                    Some(SessionCmd::TryFastUbuntu) => self.try_fast_ubuntu(false).await,
                     Some(SessionCmd::EnsureUbuntu { force }) => self.ensure_ubuntu(force),
                     Some(SessionCmd::HostNotice { scope, ok, text }) => {
                         self.on_host_notice(&scope, ok, text).await;
