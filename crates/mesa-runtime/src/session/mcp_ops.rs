@@ -5,14 +5,14 @@
 //! committed registry. Raw secret values only ever touch the in-memory vault.
 
 use mesa_core::{new_id, AppData, McpEnvEntry, McpServerConfig};
-use mesa_proto::{is_mcp_secret_id, ClientBody, McpTransport};
+use mesa_proto::{is_mcp_secret_id, ClientBody, DaemonBody, McpTransport};
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::mcp::{
     probe::{self, ProbeRequest},
-    sync, PILOT_DISABLED_META_KEY, PILOT_SERVER_ID,
+    sync, KLING_SERVER_ID, PILOT_DISABLED_META_KEY, PILOT_SERVER_ID,
 };
 use crate::shared::Shared;
 
@@ -90,11 +90,11 @@ impl Session {
         let Some(server) = find_server(&data, &id) else {
             return;
         };
-        if server.is_pilot() {
+        if server.builtin || server.is_pilot() || server.is_kling() {
             self.emit_notice(
                 "mcp",
                 false,
-                "The built-in mesa-pilot row cannot be deleted",
+                format!("The built-in {} row cannot be deleted", server.name),
             )
             .await;
             return;
@@ -137,6 +137,11 @@ impl Session {
         let Some(server) = find_server(&data, &id).cloned() else {
             return;
         };
+        if server.is_kling() {
+            let result = self.shared.kling().probe(&server);
+            let _ = self.aux_tx.send(AuxEvent::McpTestResult(result));
+            return;
+        }
         let env = resolve_entries(&server.env, &self.shared);
         let headers = resolve_entries(&server.headers, &self.shared);
         let guest_cwd = probe_cwd(&server, &data);
@@ -251,6 +256,103 @@ impl Session {
         true
     }
 
+    /// Handle Kling WebView actions triggered from the MCP Servers sheet.
+    pub(super) async fn on_kling_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::OpenKling => {
+                if let Err(err) = self.shared.transport.host_request("kling", "open") {
+                    self.emit_notice("mcp", false, format!("Could not open Kling: {err}"))
+                        .await;
+                }
+            }
+            ClientBody::RefreshKling => {
+                if let Err(err) = self.shared.transport.host_request("kling", "refresh") {
+                    self.emit_notice("mcp", false, format!("Could not refresh Kling: {err}"))
+                        .await;
+                } else {
+                    self.emit_notice("mcp", true, "Refreshing Kling status…")
+                        .await;
+                }
+            }
+            ClientBody::SignOutKling => {
+                let _ = self.shared.transport.host_request("kling", "sign_out");
+                let status = self.shared.kling().clear_session();
+                self.emit(DaemonBody::KlingStatus(status)).await;
+                self.emit_notice("mcp", true, "Signed out of Kling").await;
+            }
+            ClientBody::ExportKlingTrace => {
+                let root = self.kling_trace_root().await;
+                let kling = self.shared.kling();
+                let workspace = self.shared.workspace_root();
+                let saved = tokio::task::spawn_blocking(move || kling.export_trace(&root)).await;
+                match saved {
+                    Ok(Ok(path)) => {
+                        let shown = path
+                            .strip_prefix(&workspace)
+                            .map(|rel| format!("/workspace/{}", rel.display()))
+                            .unwrap_or_else(|_| ".mesa/kling/routes-trace.json".to_owned());
+                        self.emit_notice("mcp", true, format!("Saved Kling trace to {shown}"))
+                            .await;
+                    }
+                    Ok(Err(err)) => self.emit_notice("mcp", false, err).await,
+                    Err(err) => {
+                        self.emit_notice("mcp", false, format!("Trace export failed: {err}"))
+                            .await;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Fold one non-secret Kling WebView callback into daemon state and UI.
+    pub(super) async fn on_kling_event(&mut self, kind: String, payload: String) {
+        match kind.as_str() {
+            "status" => {
+                let status = self.shared.kling().apply_status_json(&payload);
+                self.emit(DaemonBody::KlingStatus(status)).await;
+            }
+            "trace" => {
+                let status = self.shared.kling().record_trace_json(&payload);
+                let root = self.kling_trace_root().await;
+                let kling = self.shared.kling();
+                let _ = tokio::task::spawn_blocking(move || kling.export_trace(&root)).await;
+                self.emit(DaemonBody::KlingStatus(status)).await;
+            }
+            "notice" => {
+                if !payload.trim().is_empty() {
+                    self.emit_notice("mcp", true, payload).await;
+                }
+            }
+            "error" => {
+                if !payload.trim().is_empty() {
+                    self.emit_notice("mcp", false, payload).await;
+                }
+            }
+            other => log::debug!("ignoring unknown Kling event kind: {other}"),
+        }
+    }
+
+    /// Active project folder for `.mesa/kling/routes-trace.json`, falling back to workspace root.
+    async fn kling_trace_root(&self) -> std::path::PathBuf {
+        let workspace = self.shared.workspace_root();
+        let Some(data) = self.load_app_data().await else {
+            return workspace;
+        };
+        let Some(project_id) = data.active_project_id.as_deref() else {
+            return workspace;
+        };
+        let Some(project) = data.projects.iter().find(|row| row.id == project_id) else {
+            return workspace;
+        };
+        let rel = project.root_path.trim().trim_matches('/');
+        if rel.is_empty() {
+            workspace
+        } else {
+            workspace.join(rel)
+        }
+    }
+
     /// Whether the user explicitly turned the built-in pilot row off.
     async fn pilot_user_disabled(&self) -> bool {
         let (reply, receiver) = oneshot::channel();
@@ -271,8 +373,8 @@ fn find_server<'a>(data: &'a AppData, id: &str) -> Option<&'a McpServerConfig> {
 /// Validate and normalize one save request before it reaches SQLite.
 fn prepare_server(mut server: McpServerConfig, data: &AppData) -> Result<McpServerConfig, String> {
     let id = server.id.trim().to_owned();
-    if server.builtin || id == PILOT_SERVER_ID {
-        return Err("The built-in mesa-pilot row is managed by its toggle.".to_owned());
+    if server.builtin || id == PILOT_SERVER_ID || id == KLING_SERVER_ID {
+        return Err("Built-in MCP server rows are managed by their toggles.".to_owned());
     }
     let name: String = server.name.trim().chars().take(MAX_NAME_CHARS).collect();
     if name.is_empty() {
@@ -445,6 +547,10 @@ mod tests {
         let mut builtin = stdio("pilot");
         builtin.id = "builtin-mesa-pilot".to_owned();
         assert!(prepare_server(builtin, &data).is_err());
+
+        let mut kling = stdio("kling");
+        kling.id = "builtin-mesa-kling".to_owned();
+        assert!(prepare_server(kling, &data).is_err());
 
         let mut http = stdio("remote");
         http.transport = McpTransport::Http;

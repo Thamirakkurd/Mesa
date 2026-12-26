@@ -101,6 +101,13 @@ object MesaNative {
     external fun nativeSpeechEvent(kind: String, text: String)
 
     /**
+     * Forward one non-secret Kling WebView event (`status` | `trace` | `notice` | `error`)
+     * from [KlingSheet] to Rust. Cookies and tokens never cross this boundary.
+     */
+    @JvmStatic
+    external fun nativeKlingEvent(kind: String, payload: String)
+
+    /**
      * Stream one microphone chunk (16 kHz PCM16 mono) to the assistant. By then the speaker has
      * played [spokenMs] of the assistant's voice, which the microphone may hear too.
      * Returns false when the assistant is not running, so the shim can stop

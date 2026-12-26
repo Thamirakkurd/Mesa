@@ -83,6 +83,7 @@ impl Session {
             voice_whisper_available: self.voice.whisper_available,
             assistant: self.assistant_status(),
             assistant_settings: self.assistant.settings.clone(),
+            kling: self.shared.kling().status(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -326,6 +327,12 @@ impl Session {
                 // A CLI reads its servers and skills when it starts.
                 self.open_cli = None;
                 self.on_mcp_command(command).await;
+            }
+            command @ (ClientBody::OpenKling
+            | ClientBody::RefreshKling
+            | ClientBody::SignOutKling
+            | ClientBody::ExportKlingTrace) => {
+                self.on_kling_command(command).await;
             }
             command @ (ClientBody::InstallCatalogSkill { .. }
             | ClientBody::CreateCustomSkill { .. }

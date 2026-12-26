@@ -98,10 +98,21 @@ pub struct McpServerConfig {
     pub project_id: Option<String>,
 }
 
+/// Stable id of the first-party Shizuku Android bridge row.
+pub const PILOT_SERVER_ID: &str = "builtin-mesa-pilot";
+
+/// Stable id of the first-party Kling AI WebView bridge row.
+pub const KLING_SERVER_ID: &str = "builtin-mesa-kling";
+
 impl McpServerConfig {
     /// Whether this row is the first-party `mesa-pilot` server.
     pub fn is_pilot(&self) -> bool {
-        self.builtin || self.id == "builtin-mesa-pilot"
+        self.id == PILOT_SERVER_ID
+    }
+
+    /// Whether this row is the first-party `mesa-kling` server.
+    pub fn is_kling(&self) -> bool {
+        self.id == KLING_SERVER_ID
     }
 
     /// Number of entries backed by the AndroidKeyStore vault.
@@ -111,6 +122,45 @@ impl McpServerConfig {
             .chain(self.headers.iter())
             .filter(|entry| entry.is_secret())
             .count()
+    }
+}
+
+/// Non-secret status of the built-in Kling WebView session and consumer quota.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KlingStatus {
+    /// Whether an authenticated consumer session was observed in `KlingSheet`.
+    pub signed_in: bool,
+    /// True when Kling asked for login or a human verification check.
+    pub needs_attention: bool,
+    /// Consumer subscription label when observed (e.g. `"Pro"`, `"Standard"`).
+    pub plan: String,
+    /// Remaining credits when observed, else `None`.
+    pub credits_remaining: Option<i64>,
+    /// Short quota breakdown (monthly/daily bonus/reset), when observed.
+    pub quota_summary: String,
+    /// Non-secret display handle for the signed-in account, when observed.
+    pub account_label: String,
+    /// Short diagnostic status text for the MCP row.
+    pub detail: String,
+    /// Number of distinct sanitized Kling API routes captured during diagnostics.
+    pub captured_routes: u32,
+    /// Epoch ms of the most recent status update (`0` before first check).
+    pub updated_at_ms: u64,
+}
+
+impl KlingStatus {
+    /// Compact badge label for the MCP Servers sheet.
+    pub fn badge(&self) -> String {
+        if self.needs_attention {
+            "Needs sign-in".to_owned()
+        } else if self.signed_in {
+            match self.credits_remaining {
+                Some(credits) => format!("{credits} cr"),
+                None => "Signed in".to_owned(),
+            }
+        } else {
+            "Not signed in".to_owned()
+        }
     }
 }
 

@@ -25,6 +25,7 @@ pub mod github;
 pub mod global;
 pub mod harness;
 pub mod host;
+pub mod kling;
 pub mod local_llm;
 pub mod mcp;
 pub mod own_tasks;

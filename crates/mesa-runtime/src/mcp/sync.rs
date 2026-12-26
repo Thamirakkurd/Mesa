@@ -53,12 +53,18 @@ pub(crate) fn free_tools(server: &str) -> Option<&'static [&'static str]> {
     match server {
         PILOT_SERVER => Some(CLAUDE_PILOT_READONLY_TOOLS),
         crate::own_tasks::mcp::SERVER => Some(&CLAUDE_TASK_TOOLS),
+        crate::kling::mcp::SERVER => Some(crate::kling::mcp::FREE_TOOLS),
         _ => None,
     }
 }
 
 fn claude_pilot_rules() -> Vec<String> {
-    let servers = [PILOT_SERVER, crate::own_tasks::mcp::SERVER].into_iter();
+    let servers = [
+        PILOT_SERVER,
+        crate::own_tasks::mcp::SERVER,
+        crate::kling::mcp::SERVER,
+    ]
+    .into_iter();
     let rules = servers.flat_map(|server| {
         let tools = free_tools(server).unwrap_or_default().iter();
         tools.map(move |tool| format!("mcp__{server}__{tool}"))

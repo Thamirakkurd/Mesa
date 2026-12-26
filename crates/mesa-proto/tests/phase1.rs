@@ -287,6 +287,7 @@ fn sample_snapshot() -> AppSnapshot {
         local_llm: LocalLlmStatus::default(),
         pending_permissions: Vec::new(),
         usage_footer: true,
+        kling: mesa_proto::KlingStatus::default(),
     }
 }
 
@@ -1341,6 +1342,21 @@ fn mcp_transport_and_secret_slots_round_trip() {
     roundtrip_client(ClientBody::TestMcpServer {
         id: "mcp-1".to_owned(),
     });
+    roundtrip_client(ClientBody::OpenKling);
+    roundtrip_client(ClientBody::RefreshKling);
+    roundtrip_client(ClientBody::SignOutKling);
+    roundtrip_client(ClientBody::ExportKlingTrace);
+    roundtrip_daemon(DaemonBody::KlingStatus(mesa_proto::KlingStatus {
+        signed_in: true,
+        needs_attention: false,
+        plan: "Pro".to_owned(),
+        credits_remaining: Some(2040),
+        quota_summary: "2040 / 3000 monthly".to_owned(),
+        account_label: "creator".to_owned(),
+        detail: "Observed on klingai.com".to_owned(),
+        captured_routes: 5,
+        updated_at_ms: 1_700_000_000_000,
+    }));
 
     roundtrip_daemon(DaemonBody::McpTestResult(McpTestResult {
         server_id: "mcp-1".to_owned(),
@@ -1360,6 +1376,18 @@ fn mcp_transport_and_secret_slots_round_trip() {
     roundtrip_daemon(DaemonBody::AppSnapshot(snapshot.clone()));
     assert_eq!(snapshot.mcp_servers.len(), 2);
     assert!(snapshot.mcp_servers[1].is_pilot());
+    assert!(!snapshot.mcp_servers[1].is_kling());
+    let kling = McpServerConfig {
+        id: mesa_proto::KLING_SERVER_ID.to_owned(),
+        name: "mesa-kling".to_owned(),
+        transport: McpTransport::Stdio,
+        command: "/usr/local/bin/mesa-pilot".to_owned(),
+        args: vec!["kling".to_owned()],
+        builtin: true,
+        ..McpServerConfig::default()
+    };
+    assert!(kling.is_kling());
+    assert!(!kling.is_pilot());
 }
 
 #[test]

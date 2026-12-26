@@ -65,8 +65,11 @@ pub struct ProbeRequest {
 
 /// Probe one server and report only a concise, non-secret result.
 pub async fn probe(request: ProbeRequest) -> McpTestResult {
-    if request.server.builtin {
+    if request.server.is_pilot() {
         return probe_builtin(&request.server, &request.pilot).await;
+    }
+    if request.server.is_kling() {
+        return crate::kling::mcp::probe_offline(&request.server);
     }
     match request.server.transport {
         McpTransport::Stdio => probe_stdio(&request).await,

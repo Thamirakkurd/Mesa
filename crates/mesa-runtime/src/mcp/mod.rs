@@ -8,8 +8,7 @@
 pub mod probe;
 pub mod sync;
 
-/// Stable id of the first-party Shizuku Android bridge row.
-pub const PILOT_SERVER_ID: &str = "builtin-mesa-pilot";
+pub use mesa_proto::{KLING_SERVER_ID, PILOT_SERVER_ID};
 
 /// `app_meta` flag recording that the user explicitly disabled `mesa-pilot`,
 /// which suppresses the automatic enable when Shizuku connects.

@@ -155,6 +155,11 @@ pub enum SessionCmd {
         kind: String,
         text: String,
     },
+    /// Non-secret Kling WebView callback (`status` | `trace` | `notice` | `error`).
+    KlingEvent {
+        kind: String,
+        payload: String,
+    },
     Shutdown,
 }
 
@@ -1165,6 +1170,9 @@ impl Session {
                     Some(SessionCmd::LiveNews(news)) => self.on_live_news(news).await,
                     Some(SessionCmd::SpeechEvent { kind, text }) => {
                         self.on_speech_event(kind, text).await;
+                    }
+                    Some(SessionCmd::KlingEvent { kind, payload }) => {
+                        self.on_kling_event(kind, payload).await;
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.stop_assistant().await;

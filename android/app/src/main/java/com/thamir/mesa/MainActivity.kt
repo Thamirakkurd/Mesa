@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -62,6 +63,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var saveFile: ActivityResultLauncher<String>
     private var pendingExportPath: String? = null
     private var pendingPickId: String? = null
+    private var klingSheet: KlingSheet? = null
+    private lateinit var pickKlingFile: ActivityResultLauncher<Intent>
+    private var pendingKlingFileCallback: ValueCallback<Array<Uri>>? = null
 
     /** What another app shared, until the engine can take it. */
     private var shared: SharedIn? = null
@@ -151,6 +155,13 @@ class MainActivity : ComponentActivity() {
             result ->
             ScreenCaptureShim.finishConsent(this, result.resultCode, result.data, mesaService)
         }
+        pickKlingFile = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            result ->
+            val callback = pendingKlingFileCallback
+            pendingKlingFileCallback = null
+            val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            callback?.onReceiveValue(uris)
+        }
         // Disabled until the web UI is attached, so the system (Android 16
         // predictive back) owns back whenever there is no live page to ask.
         backCallback = object : OnBackPressedCallback(false) {
@@ -231,6 +242,8 @@ class MainActivity : ComponentActivity() {
                 "open_overlay_settings" -> runOnUiThread { openOverlaySettings() }
                 // The app or website in Draft UI.
                 "live" -> runOnUiThread { root.follow(payload) }
+                // Isolated Kling AI consumer WebView sheet (MCP menu).
+                "kling" -> runOnUiThread { ensureKlingSheet().handle(payload) }
                 // The assistant overlays are driven by MesaService, not here:
                 // they must keep working when no Activity is attached, and
                 // applying them twice would duplicate every draw line.
@@ -313,6 +326,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun routeBack() {
         if (isFinishing || isDestroyed) return
+        if (klingSheet?.handleBack() == true) return
         val view = webView
         if (view == null) {
             defaultBack()
@@ -351,9 +365,23 @@ class MainActivity : ComponentActivity() {
     /** The page changed its look, or the phone has a new wallpaper. */
     private val onLook = {
         root.setBackgroundColor(MesaLook.palette(this).bg)
+        klingSheet?.applyLook()
         applyBars()
         tellWallpaper()
     }
+
+    private fun ensureKlingSheet(): KlingSheet =
+        klingSheet ?: KlingSheet(this) { intent, callback ->
+            pendingKlingFileCallback?.onReceiveValue(null)
+            pendingKlingFileCallback = callback
+            try {
+                pickKlingFile.launch(intent)
+                true
+            } catch (_: Exception) {
+                pendingKlingFileCallback = null
+                false
+            }
+        }.also { klingSheet = it }
 
     private fun tellWallpaper() {
         val (hue, colourful) = MesaLook.wallpaper ?: return
@@ -1009,6 +1037,10 @@ class MainActivity : ComponentActivity() {
         MesaService.onKeysLoadedListener = null
         MesaService.sink = null
         portBridge.quit()
+        pendingKlingFileCallback?.onReceiveValue(null)
+        pendingKlingFileCallback = null
+        klingSheet?.destroy()
+        klingSheet = null
         root.close()
         webView?.destroy()
         webView = null

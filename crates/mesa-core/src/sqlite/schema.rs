@@ -995,3 +995,17 @@ pub const MIGRATION_V25: &str = r#"
 DROP TABLE IF EXISTS events;
 DROP TABLE IF EXISTS runs;
 "#;
+
+/// Idempotent V26 migration: seed the built-in `mesa-kling` MCP server row.
+///
+/// Uses the same loopback guest bridge binary with the `kling` subcommand and
+/// stays disabled until the user signs in and turns it on in the MCP menu.
+pub const MIGRATION_V26: &str = r#"
+INSERT OR IGNORE INTO mcp_servers(
+  id,name,transport,command,args_json,url,env_json,headers_json,
+  enabled,builtin,project_id,updated_at_ms
+) VALUES(
+  'builtin-mesa-kling','mesa-kling','stdio','/usr/local/bin/mesa-pilot',
+  '["kling"]','','[]','[]',0,1,NULL,0
+);
+"#;

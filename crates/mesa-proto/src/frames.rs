@@ -11,7 +11,7 @@ use crate::conversation::{
     AssistantDrawItem, AssistantMode, AssistantSettings, AssistantStatus, AssistantWorkflowInfo,
     AttachmentSummary, BackupFile, BuildStep, ChatMessage, CiStatus, DevToolInfo, DraftCode,
     DraftLive, DraftPhone, DraftView, FileContent, FileWork, FilesListing, GitHubDeviceFlow,
-    GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, LiveOp, LivePage,
+    GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, KlingStatus, LiveOp, LivePage,
     LocalLlmStatus, LocalTuning, MadePiece, McpServerConfig, McpTestResult, MessagePage,
     MessageUsage, Notice, OwnTasks, OwnTasksOp, PermissionDecision, PermissionPrompt, PhoneApp,
     Programs, ProgramsOp, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
@@ -766,6 +766,14 @@ pub enum ClientBody {
     /// Find the pictures, 3D models and sounds of the open project. Answered with
     /// [`DaemonBody::Assets`].
     ListAssets,
+    /// Open the isolated in-app Kling WebView sheet for sign-in or browsing.
+    OpenKling,
+    /// Refresh Kling session and consumer quota in the isolated WebView.
+    RefreshKling,
+    /// Clear the isolated Kling WebView session and cookies.
+    SignOutKling,
+    /// Save the sanitized Phase-1 Kling route discovery trace into the workspace.
+    ExportKlingTrace,
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -995,6 +1003,8 @@ pub enum DaemonBody {
     Assets(Assets),
     /// The same folder once more, now with what git says about its files.
     MarkedFolder(FilesListing),
+    /// Live status and consumer quota of the built-in Kling WebView session.
+    KlingStatus(KlingStatus),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

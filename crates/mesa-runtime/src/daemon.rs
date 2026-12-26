@@ -126,10 +126,11 @@ impl MesaDaemon {
         // Bind the loopback MCP bridge before the actor starts so an early
         // `agy`/`claude` MCP handshake cannot race the daemon boot.
         let pilot_port = runtime
-            .block_on(crate::pilot::bridge::start_pilot_bridge(
+            .block_on(crate::pilot::bridge::start_pilot_bridge_with_kling(
                 shared.pilot(),
                 shared.desk().clone(),
                 Some(shared.programs_port()),
+                Some(shared.kling()),
             ))
             .unwrap_or_else(|err| {
                 log::error!("mesa-pilot bridge did not start: {err}");
@@ -337,6 +338,15 @@ impl MesaDaemon {
         let _ = self.cmd_tx.send(SessionCmd::SpeechEvent {
             kind: kind.to_owned(),
             text: text.to_owned(),
+        });
+    }
+
+    /// Forward one non-secret Kling WebView callback (`status` | `trace` |
+    /// `notice`) from Android `KlingSheet` to the actor.
+    pub fn kling_event(&self, kind: &str, payload: &str) {
+        let _ = self.cmd_tx.send(SessionCmd::KlingEvent {
+            kind: kind.to_owned(),
+            payload: payload.to_owned(),
         });
     }
 

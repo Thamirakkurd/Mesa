@@ -29,7 +29,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 25);
+    assert_eq!(SCHEMA_VERSION, 26);
 }
 
 #[test]
@@ -692,7 +692,7 @@ fn schema_is_v17_and_search_tracks_updates_and_deletes() {
     use mesa_core::MessageRole;
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 25);
+    assert_eq!(SCHEMA_VERSION, 26);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     store
         .create_session(&hist_session("s-search", "Parser work", 10))
@@ -1037,7 +1037,7 @@ CREATE INDEX IF NOT EXISTS proc_events_kind ON proc_events(kind, id);
     }
     let mut store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 25);
+    assert_eq!(SCHEMA_VERSION, 26);
     let left: i64 = rusqlite::Connection::open(&path)
         .unwrap()
         .query_row(

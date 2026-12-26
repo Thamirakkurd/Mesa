@@ -574,6 +574,32 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeSpeechEvent(
     }
 }
 
+/// Forward one non-secret Kling WebView event (`status` | `trace` | `notice` | `error`).
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeKlingEvent(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    kind: JString<'_>,
+    payload: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let kind = text(&mut env, &kind)?;
+        let payload = text(&mut env, &payload)?;
+        if let Some(daemon) = global::current() {
+            daemon.kling_event(&kind, &payload);
+        }
+        Ok::<(), jni::errors::Error>(())
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            clear_exc(&mut env);
+            log::error!("nativeKlingEvent failed: {err}");
+        }
+        Err(_) => log::error!("nativeKlingEvent panicked"),
+    }
+}
+
 /// Something happened with the app or website in Draft UI. `picture` is a JPEG, or empty.
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeLiveNews(

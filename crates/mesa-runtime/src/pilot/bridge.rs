@@ -28,6 +28,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{mcp::PilotServer, PilotService};
+use crate::kling::{mcp as kling_mcp, KlingService};
 use crate::own_tasks::mcp::{ARGUMENT, CHAT_ENV};
 use crate::own_tasks::{DeskPort, Place};
 use crate::programs::ProgramsPort;
@@ -38,6 +39,8 @@ const BRIDGE_AUTH_KEY: &str = "mesa_bridge_auth";
 const LAUNCH_ACK_KEY: &str = "mesa_launch_ack";
 /// JSON key of the chat whose model wants its triggers and tasks, instead of the pilot.
 const TASKS_KEY: &str = "mesa_tasks_of";
+/// JSON key selecting the built-in `mesa-kling` MCP server.
+const KLING_KEY: &str = "mesa_kling";
 /// JSON key of a call of `mesa-run`, and of the process that it comes from.
 const RUN_KEY: &str = "mesa_run";
 const FROM_KEY: &str = "from";
@@ -101,6 +104,8 @@ enum BridgeAuth {
     AuthenticatedWithLaunch(String),
     /// Bridge token, for the triggers and tasks of this chat.
     Tasks(String),
+    /// Bridge token, for the built-in Kling AI consumer MCP server.
+    Kling,
     /// Bridge token, to run a program of the Linux beside Ubuntu.
     Run { call: String, from: u32 },
 }
@@ -132,6 +137,9 @@ fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
     if let Some(chat) = object.get(TASKS_KEY) {
         return Some(BridgeAuth::Tasks(chat.as_str()?.to_owned()));
     }
+    if object.get(KLING_KEY).and_then(serde_json::Value::as_bool) == Some(true) {
+        return Some(BridgeAuth::Kling);
+    }
     if let Some(call) = object.get(RUN_KEY) {
         let from = object.get(FROM_KEY)?.as_u64()?;
         return Some(BridgeAuth::Run {
@@ -152,6 +160,16 @@ pub async fn start_pilot_bridge(
     pilot: Arc<PilotService>,
     desk: DeskPort,
     programs: Option<ProgramsPort>,
+) -> Result<u16, String> {
+    start_pilot_bridge_with_kling(pilot, desk, programs, None).await
+}
+
+/// Bind the loopback MCP listener with optional built-in Kling MCP support.
+pub async fn start_pilot_bridge_with_kling(
+    pilot: Arc<PilotService>,
+    desk: DeskPort,
+    programs: Option<ProgramsPort>,
+    kling: Option<Arc<KlingService>>,
 ) -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -175,8 +193,10 @@ pub async fn start_pilot_bridge(
                     let service = Arc::clone(&pilot);
                     let (expected, desk) = (token.clone(), desk.clone());
                     let programs = programs.clone();
+                    let kling = kling.clone();
                     tokio::spawn(async move {
-                        serve_connection(stream, server, service, desk, programs, expected).await;
+                        serve_connection(stream, server, service, desk, programs, kling, expected)
+                            .await;
                     });
                 }
                 Err(err) => {
@@ -189,6 +209,13 @@ pub async fn start_pilot_bridge(
     Ok(port)
 }
 
+/// Which in-daemon MCP server owns an authenticated bridge connection.
+enum BridgeRoute {
+    Pilot,
+    Tasks(crate::own_tasks::DeskLink),
+    Kling(Arc<KlingService>),
+}
+
 /// Serve one guest connection until it closes or goes idle.
 ///
 /// The first line must authenticate (see [`parse_bridge_auth`]); anything else
@@ -199,6 +226,7 @@ async fn serve_connection(
     pilot: Arc<PilotService>,
     desk: DeskPort,
     programs: Option<ProgramsPort>,
+    kling: Option<Arc<KlingService>>,
     expected: String,
 ) {
     let (read_half, mut write_half) = stream.into_split();
@@ -225,20 +253,25 @@ async fn serve_connection(
         let _ = write_half.shutdown().await;
         return;
     };
-    let mut own_tasks = None;
-    match auth {
+    let route = match auth {
         BridgeAuth::AuthenticatedWithLaunch(nonce) => {
             if !pilot.acknowledge_launch(&nonce) {
                 log::debug!("mesa-pilot bridge ignored a launch acknowledgement");
             }
+            BridgeRoute::Pilot
         }
-        BridgeAuth::Tasks(session_id) => {
-            own_tasks = Some(desk.link(Place {
-                session_id,
-                ..Place::default()
-            }));
-        }
-        BridgeAuth::Authenticated => {}
+        BridgeAuth::Tasks(session_id) => BridgeRoute::Tasks(desk.link(Place {
+            session_id,
+            ..Place::default()
+        })),
+        BridgeAuth::Kling => match kling {
+            Some(kling) => BridgeRoute::Kling(kling),
+            None => {
+                let _ = write_half.shutdown().await;
+                return;
+            }
+        },
+        BridgeAuth::Authenticated => BridgeRoute::Pilot,
         BridgeAuth::Run { call, from } => {
             if let Some(programs) = programs {
                 // The caller sends one line only, so nothing of it is lost in `reader`.
@@ -247,11 +280,11 @@ async fn serve_connection(
             }
             return;
         }
-    }
+    };
     // A model may think for long before it wants to wake up again.
-    let idle = match own_tasks {
-        Some(_) => TASKS_IDLE_TIMEOUT,
-        None => IDLE_TIMEOUT,
+    let idle = match route {
+        BridgeRoute::Tasks(_) | BridgeRoute::Kling(_) => TASKS_IDLE_TIMEOUT,
+        BridgeRoute::Pilot => IDLE_TIMEOUT,
     };
     loop {
         buffer.clear();
@@ -270,9 +303,10 @@ async fn serve_connection(
             continue;
         }
         let line = String::from_utf8_lossy(&buffer);
-        let response = match &own_tasks {
-            Some(desk) => crate::own_tasks::mcp::handle_line(line.trim(), desk).await,
-            None => server.handle_line(line.trim()).await,
+        let response = match &route {
+            BridgeRoute::Tasks(desk) => crate::own_tasks::mcp::handle_line(line.trim(), desk).await,
+            BridgeRoute::Kling(kling) => kling_mcp::handle_line(line.trim(), kling),
+            BridgeRoute::Pilot => server.handle_line(line.trim()).await,
         };
         let Some(response) = response else {
             continue;
@@ -294,6 +328,7 @@ async fn serve_connection(
 /// The bridge token is embedded in the script (which is written `0700` and
 /// owned by the app UID), presented before any relay, and never printed.
 pub fn guest_bridge_script(port: u16, token: &str) -> String {
+    let kling_arg = kling_mcp::ARGUMENT;
     format!(
         "#!/bin/bash\n\
          # Generated by Mesa. Forwards MCP stdio to the in-daemon bridge.\n\
@@ -307,6 +342,9 @@ pub fn guest_bridge_script(port: u16, token: &str) -> String {
          if [ \"${{1:-}}\" = {ARGUMENT} ]; then\n\
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{TASKS_KEY}\":\"%s\"}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" \"${{{CHAT_ENV}//[^A-Za-z0-9_-]/}}\" >&3\n\
+         elif [ \"${{1:-}}\" = {kling_arg} ]; then\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{KLING_KEY}\":true}}\\n' \
+         \"$MESA_BRIDGE_TOKEN\" >&3\n\
          elif [ -n \"${{MESA_PILOT_LAUNCH:-}}\" ]; then\n\
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{LAUNCH_ACK_KEY}\":\"%s\"}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" \"$MESA_PILOT_LAUNCH\" >&3\n\
@@ -461,6 +499,10 @@ mod tests {
             ),
             Some(BridgeAuth::AuthenticatedWithLaunch("n1".to_owned()))
         );
+        assert_eq!(
+            parse_bridge_auth(r#"{"mesa_bridge_auth":"deadbeef","mesa_kling":true}"#, token),
+            Some(BridgeAuth::Kling)
+        );
         // Missing, empty, wrong, truncated and over-long tokens are refused.
         for line in [
             "",
@@ -514,6 +556,44 @@ mod tests {
         assert!(script.contains("> /dev/null") || !script.contains("echo $MESA_BRIDGE_TOKEN"));
         assert!(script.contains("mesa_bridge_auth"));
         assert!(script.contains("MESA_PILOT_LAUNCH"));
+    }
+
+    #[tokio::test]
+    async fn a_cli_reaches_the_kling_mcp_server() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let pilot = Arc::new(PilotService::new(dir.path(), "com.thamir.mesa"));
+        let kling = Arc::new(KlingService::new());
+        kling.apply_status_json(r#"{"signed_in":true,"plan":"Pro","credits_remaining":980}"#);
+        let (desk, _asks) = DeskPort::new();
+        let port =
+            start_pilot_bridge_with_kling(Arc::clone(&pilot), desk, None, Some(Arc::clone(&kling)))
+                .await
+                .expect("a port");
+        let script = dir.path().join("mesa-pilot");
+        std::fs::write(&script, guest_bridge_script(port, &pilot.bridge_token())).expect("a file");
+        let mut cli = tokio::process::Command::new("bash")
+            .arg(&script)
+            .arg(kling_mcp::ARGUMENT)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("starts");
+        let mut stdin = cli.stdin.take().expect("stdin");
+        let call =
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kling_account"}}"#;
+        stdin
+            .write_all(format!("{call}\n").as_bytes())
+            .await
+            .expect("written");
+        let mut answer = String::new();
+        let mut stdout = BufReader::new(cli.stdout.take().expect("stdout"));
+        stdout.read_line(&mut answer).await.expect("an answer");
+        let parsed: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+        let body = parsed["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(body.contains("980"));
     }
 
     #[test]

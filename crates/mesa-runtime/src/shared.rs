@@ -36,6 +36,8 @@ pub struct Shared {
     app_id: Mutex<String>,
     /// First-party Shizuku host bridge shared with the MCP listener.
     pilot: Arc<crate::pilot::PilotService>,
+    /// Built-in Kling AI consumer session state and sanitized route trace.
+    kling: Arc<crate::kling::KlingService>,
     /// Loopback port of the daemon's MCP bridge; 0 until it is bound.
     pilot_port: AtomicU16,
     /// The way to the triggers and tasks of models, and what comes out at its end.
@@ -93,6 +95,7 @@ impl Shared {
             guest_jobs: crate::ubuntu::GuestJobs::default(),
             app_id: Mutex::new(app_id),
             pilot,
+            kling: Arc::new(crate::kling::KlingService::new()),
             pilot_port: AtomicU16::new(0),
             desk,
             desk_asks: Mutex::new(Some(desk_asks)),
@@ -152,6 +155,11 @@ impl Shared {
     /// Shared handle to the managed persistent `whisper-server` service.
     pub fn whisper_server(&self) -> Arc<crate::voice_server::WhisperServerService> {
         Arc::clone(&self.whisper_server)
+    }
+
+    /// Shared handle to the built-in Kling AI consumer bridge state.
+    pub fn kling(&self) -> Arc<crate::kling::KlingService> {
+        Arc::clone(&self.kling)
     }
 
     /// Epoch stamped onto frames produced right now.

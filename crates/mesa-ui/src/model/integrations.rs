@@ -28,6 +28,11 @@ impl AppModel {
         self.mcp_tests.insert(result.server_id.clone(), result);
     }
 
+    /// Apply one live `KlingStatus` frame from the isolated Kling WebView.
+    pub fn apply_kling_status(&mut self, status: KlingStatus) {
+        self.kling = status;
+    }
+
     /// Show the inspected `SKILL.md` body in the Skills Hub.
     pub fn apply_skill_detail(&mut self, detail: SkillDetail) {
         self.skill_detail = Some(detail);

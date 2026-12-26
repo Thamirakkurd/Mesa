@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AppearanceMode, AssistantSettings, AssistantStatus, CatalogSkill, ChatMessage, DevToolInfo,
-    HarnessInfo, LocalSpeed, LocalTuning, McpServerConfig, PermissionPrompt, ProjectSummary,
-    ProviderInfo, RootfsProgress, SectionedRunSummary, SectionedSettings, SessionSummary,
-    SkillSummary, TableRunSummary,
+    HarnessInfo, KlingStatus, LocalSpeed, LocalTuning, McpServerConfig, PermissionPrompt,
+    ProjectSummary, ProviderInfo, RootfsProgress, SectionedRunSummary, SectionedSettings,
+    SessionSummary, SkillSummary, TableRunSummary,
 };
 use crate::frames::ProcHealth;
 
@@ -395,6 +395,9 @@ pub struct AppSnapshot {
     /// Persisted assistant preferences; non-secret.
     #[serde(default)]
     pub assistant_settings: AssistantSettings,
+    /// Non-secret status of the built-in Kling WebView session and quota.
+    #[serde(default)]
+    pub kling: KlingStatus,
 }
 
 impl Default for AppSnapshot {
@@ -439,6 +442,7 @@ impl Default for AppSnapshot {
             usage_footer: true,
             assistant: AssistantStatus::default(),
             assistant_settings: AssistantSettings::default(),
+            kling: KlingStatus::default(),
         }
     }
 }

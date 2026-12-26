@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    ClientBody, McpEnvEntry, McpServerConfig, McpTestResult, McpTransport, ProjectSummary,
-    ShizukuStatus,
+    ClientBody, KlingStatus, McpEnvEntry, McpServerConfig, McpTestResult, McpTransport,
+    ProjectSummary, ShizukuStatus, KLING_SERVER_ID,
 };
 
 use crate::bridge;
@@ -28,6 +28,7 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
     let servers = app.read().mcp_servers.clone();
     let tests = app.read().mcp_tests.clone();
     let shizuku = app.read().shizuku.clone();
+    let kling_status = app.read().kling.clone();
     let projects = app.read().projects.clone();
     let notice = app.read().notice.clone();
     let mcp_notice = notice.filter(|notice| notice.scope == "mcp");
@@ -38,13 +39,19 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
     let existing_names: Vec<String> = servers.iter().map(|row| row.name.clone()).collect();
     let pilot = servers
         .iter()
-        .find(|row| row.builtin)
+        .find(|row| row.is_pilot())
         .cloned()
         .unwrap_or_else(placeholder_pilot);
     let pilot_test = tests.get(&pilot.id).cloned();
+    let kling = servers
+        .iter()
+        .find(|row| row.is_kling())
+        .cloned()
+        .unwrap_or_else(placeholder_kling);
+    let kling_test = tests.get(&kling.id).cloned();
     let rows: Vec<_> = servers
         .iter()
-        .filter(|row| !row.builtin)
+        .filter(|row| !row.builtin && !row.is_pilot() && !row.is_kling())
         .map(|server| {
             let scope = scope_label(server, &project_names);
             (server.clone(), scope, tests.get(&server.id).cloned())
@@ -80,6 +87,11 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
                         shizuku: shizuku.clone(),
                         result: pilot_test,
                         builtin: true,
+                    }
+                    KlingMcpRow {
+                        server: kling,
+                        status: kling_status,
+                        result: kling_test,
                     }
                     div { class: "menu-group",
                         div { class: "menu-group-title", "Configured" }
@@ -215,6 +227,178 @@ fn McpRow(
                 p { class: "mcp-detail", "{detail}" }
             }
         }
+    }
+}
+
+/// Built-in Kling AI consumer row: isolated WebView sign-in, live quota and MCP toggle.
+#[component]
+fn KlingMcpRow(
+    server: McpServerConfig,
+    status: KlingStatus,
+    result: Option<McpTestResult>,
+) -> Element {
+    let mut signing_out = use_signal(|| false);
+    let cancel_sign_out = use_callback(move |()| signing_out.set(false));
+    use_back_layer(signing_out(), cancel_sign_out);
+    let enabled = server.enabled;
+    let toggle_id = server.id.clone();
+    let test_id = server.id.clone();
+    let status_badge = status.badge();
+    let status_class = if status.needs_attention {
+        "status-badge warn"
+    } else if status.signed_in {
+        "status-badge ok"
+    } else {
+        "status-badge"
+    };
+    let test_ok = result.as_ref().is_some_and(|test| test.ok);
+    let test_badge = result.as_ref().map(|test| {
+        if test.ok {
+            if test.tool_count == 1 {
+                "1 tool".to_owned()
+            } else {
+                format!("{} tools", test.tool_count)
+            }
+        } else {
+            "test failed".to_owned()
+        }
+    });
+    let test_detail = result
+        .as_ref()
+        .map(|test| test.detail.clone())
+        .unwrap_or_default();
+    let open_label = if status.signed_in && !status.needs_attention {
+        "Open Kling"
+    } else {
+        "Sign in"
+    };
+    let open_class = if status.signed_in && !status.needs_attention {
+        "btn"
+    } else {
+        "btn primary"
+    };
+    let summary = kling_summary_line(&status);
+
+    rsx! {
+        div { class: "mcp-row",
+            div { class: "mcp-row-head",
+                span { class: "mcp-name", "{server.name}" }
+                span { class: "mcp-tag", "Kling AI" }
+                span { class: "mcp-tag", "stdio" }
+                span { class: "mcp-tag scope", "Global" }
+                span { class: "{status_class}", "{status_badge}" }
+                if let Some(text) = test_badge {
+                    span {
+                        class: if test_ok { "status-badge ok" } else { "status-badge warn" },
+                        "{text}"
+                    }
+                }
+            }
+            p { class: "mcp-detail", "{summary}" }
+            div { class: "mcp-row-actions",
+                label { class: "mcp-toggle",
+                    input {
+                        r#type: "checkbox",
+                        checked: enabled,
+                        onchange: move |event| bridge::send_body(ClientBody::ToggleMcpServer {
+                            id: toggle_id.clone(),
+                            enabled: event.checked(),
+                        }),
+                    }
+                    if enabled { "Enabled" } else { "Disabled" }
+                }
+                button {
+                    class: "{open_class}",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::OpenKling),
+                    "{open_label}"
+                }
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::RefreshKling),
+                    "Refresh"
+                }
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::TestMcpServer {
+                        id: test_id.clone(),
+                    }),
+                    "Test"
+                }
+                if status.captured_routes > 0 {
+                    button {
+                        class: "btn",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::ExportKlingTrace),
+                        "Save trace ({status.captured_routes})"
+                    }
+                }
+                if status.signed_in {
+                    if signing_out() {
+                        button {
+                            class: "btn",
+                            r#type: "button",
+                            onclick: move |_| cancel_sign_out.call(()),
+                            "Keep"
+                        }
+                        button {
+                            class: "btn danger",
+                            r#type: "button",
+                            onclick: move |_| {
+                                cancel_sign_out.call(());
+                                bridge::send_body(ClientBody::SignOutKling);
+                            },
+                            "Confirm sign out"
+                        }
+                    } else {
+                        button {
+                            class: "btn danger",
+                            r#type: "button",
+                            onclick: move |_| signing_out.set(true),
+                            "Sign out…"
+                        }
+                    }
+                }
+            }
+            if !test_detail.is_empty() && !test_ok {
+                p { class: "mcp-detail", "{test_detail}" }
+            }
+        }
+    }
+}
+
+fn kling_summary_line(status: &KlingStatus) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !status.plan.is_empty() {
+        parts.push(status.plan.clone());
+    }
+    if !status.quota_summary.is_empty() {
+        parts.push(status.quota_summary.clone());
+    } else if let Some(credits) = status.credits_remaining {
+        parts.push(format!("{credits} credits remaining"));
+    }
+    if !status.account_label.is_empty() {
+        parts.push(status.account_label.clone());
+    }
+    if status.captured_routes > 0 {
+        let noun = if status.captured_routes == 1 {
+            "route"
+        } else {
+            "routes"
+        };
+        parts.push(format!("{} {noun} captured", status.captured_routes));
+    }
+    if parts.is_empty() {
+        if !status.detail.is_empty() {
+            status.detail.clone()
+        } else {
+            "Consumer Kling WebView session. Sign in once to share quota and enable MCP tools."
+                .to_owned()
+        }
+    } else {
+        parts.join(" · ")
     }
 }
 
@@ -887,6 +1071,19 @@ fn placeholder_pilot() -> McpServerConfig {
         name: "mesa-pilot".to_owned(),
         transport: McpTransport::Stdio,
         command: "/usr/local/bin/mesa-pilot".to_owned(),
+        builtin: true,
+        enabled: false,
+        ..McpServerConfig::default()
+    }
+}
+
+fn placeholder_kling() -> McpServerConfig {
+    McpServerConfig {
+        id: KLING_SERVER_ID.to_owned(),
+        name: "mesa-kling".to_owned(),
+        transport: McpTransport::Stdio,
+        command: "/usr/local/bin/mesa-pilot".to_owned(),
+        args: vec!["kling".to_owned()],
         builtin: true,
         enabled: false,
         ..McpServerConfig::default()

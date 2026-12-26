@@ -10,7 +10,8 @@ use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
     Assets, AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody,
     DevToolInfo, DraftCode, DraftLive, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo,
-    GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, LivePage, LocalLlmStatus,
+    GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, KlingStatus, LivePage,
+    LocalLlmStatus,
     McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage, NoDraft, Notice,
     OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit,
     Programs, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus,
@@ -294,6 +295,8 @@ pub struct AppModel {
     pub appearance: AppearanceMode,
     /// Non-secret Shizuku/`mesa-pilot` bridge status.
     pub shizuku: ShizukuStatus,
+    /// Non-secret status and consumer quota of the built-in Kling WebView.
+    pub kling: KlingStatus,
     /// Assistant (Skydive) status, settings, transcript and pending confirm.
     pub assistant: assistant::AssistantUiState,
     /// Whether a `mesa-pilot` MCP tool call is running right now.
@@ -575,6 +578,7 @@ impl AppModel {
             bridge::apply_appearance(self.appearance);
         }
         self.shizuku = snapshot.shizuku;
+        self.kling = snapshot.kling;
         self.pilot_active = snapshot.pilot_active;
         self.pilot_overlay = snapshot.pilot_overlay;
         self.is_dev_flavor = snapshot.is_dev_flavor;
