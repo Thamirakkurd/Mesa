@@ -24,6 +24,40 @@ fn every_command_leads_to_one_program() {
 }
 
 #[test]
+fn debian_names_reuse_the_catalog_entry_without_merging_dependencies() {
+    for (package, id) in [
+        ("mesa-bob", "bob"),
+        ("mesa-godot", "godot"),
+        ("mesa-turnip", "turnip"),
+        ("bob", "bob"),
+        ("bobby", "bobby"),
+        ("python3-numpy", "python3-numpy"),
+        ("libreoffice-writer", "libreoffice-writer"),
+    ] {
+        assert_eq!(program_id(package), id);
+    }
+}
+
+#[test]
+fn previously_saved_debian_aliases_keep_one_install_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    fs::create_dir_all(folder(data)).unwrap();
+    let record = |id: &str, size_mb| Kept {
+        id: id.to_owned(),
+        size_mb,
+        ..Kept::default()
+    };
+    let alias = record("mesa-bob", 1);
+    let bob = record("bob", 2);
+    let other = record("bobby", 5);
+    Kept::write(data, std::slice::from_ref(&alias)).unwrap();
+    assert_eq!(Kept::read(data), [record("bob", 1)]);
+    Kept::write(data, &[alias, bob.clone(), other.clone()]).unwrap();
+    assert_eq!(Kept::read(data), [bob, other]);
+}
+
+#[test]
 fn the_graphics_chip_as_people_know_it() {
     assert_eq!(
         chip::read("1 2\nready Turnip Adreno (TM) 830\n"),

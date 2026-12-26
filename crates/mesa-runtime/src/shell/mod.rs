@@ -31,7 +31,7 @@ impl ShellSession {
     /// Open a PTY, build the exec plan, fork the session leader and start IO.
     pub fn start(l: &ShellLauncher, o: LaunchOptions) -> std::io::Result<Self> {
         let pty = open_pty(o.cols, o.rows)?;
-        let plan = build_exec_plan(l, &o)?;
+        let plan = launch::build_pty_plan(l, &o)?;
         let child = spawn(&plan, pty)?;
         let io = start_io(child.master.as_fd())?;
         Ok(Self {

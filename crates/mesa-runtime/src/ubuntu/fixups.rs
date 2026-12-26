@@ -155,7 +155,7 @@ pub fn cstrings_to_args(argv: &[CString]) -> Vec<String> {
 
 /// Run a shell script through an already-built vroot argv.
 ///
-/// The caller supplies the launcher argv (ending in a login shell); `-c` and
+/// The caller supplies the launcher argv (ending in a bare shell). `-c` and
 /// the script are appended so no host shell ever interprets the script. The
 /// guest gets the same environment as an interactive shell.
 pub fn run_guest_script(

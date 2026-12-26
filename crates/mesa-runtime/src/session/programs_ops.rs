@@ -111,8 +111,14 @@ impl Session {
                 self.look_for_versions();
             }
             ProgramsOp::Find(words) => self.find_programs(words.trim()),
-            ProgramsOp::Install(id) => self.want(Task::Install(id)).await,
-            ProgramsOp::Remove(id) => self.want(Task::Remove(id)).await,
+            ProgramsOp::Install(id) => {
+                self.want(Task::Install(programs::program_id(&id).to_owned()))
+                    .await
+            }
+            ProgramsOp::Remove(id) => {
+                self.want(Task::Remove(programs::program_id(&id).to_owned()))
+                    .await
+            }
             ProgramsOp::UpdateUbuntu => self.want(Task::UpdateUbuntu).await,
             ProgramsOp::MoveUbuntu => {
                 self.want(Task::MoveUbuntu).await;
@@ -123,6 +129,7 @@ impl Session {
                 }
             }
             ProgramsOp::Stop(id) => {
+                let id = programs::program_id(&id);
                 let job = self.programs.job.take_if(|job| job.task.id() == id);
                 if let Some(job) = job {
                     self.keepalive_end();
@@ -131,7 +138,7 @@ impl Session {
                     }
                 }
                 self.programs.next.retain(|task| task.id() != id);
-                self.answer_needs(&id, Err("The user has stopped it".to_owned()));
+                self.answer_needs(id, Err("The user has stopped it".to_owned()));
                 self.begin_next().await;
             }
             ProgramsOp::Answer { number, install } => self.on_answer(number, install).await,
@@ -492,7 +499,7 @@ impl Session {
 
     pub(super) async fn on_program_need(&mut self, need: ProgramNeed) {
         let entry = match need.is_package {
-            true => programs::by_id(&need.name),
+            true => programs::by_id(programs::program_id(&need.name)),
             false => programs::by_command(&need.name),
         };
         let id = entry.map_or_else(|| need.name.clone(), |entry| entry.id.to_owned());
@@ -723,7 +730,7 @@ impl Session {
             let done = programs::run_work(work, |news| {
                 if let News::Found(name, about) = news {
                     found.push(Program {
-                        id: name.clone(),
+                        id: programs::program_id(&name).to_owned(),
                         name,
                         about,
                         ..Program::default()

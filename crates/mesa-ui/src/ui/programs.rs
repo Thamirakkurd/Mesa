@@ -198,15 +198,26 @@ fn everything(
     }
 }
 
-/// What fits the words: first what the page knows, then all of Debian.
-fn found(app: Signal<AppModel>, overlay: Signal<Overlay>, all: &Programs, needle: &str) -> Element {
+/// A Debian hit can name a catalog entry by its package (e.g. mesa-bob).
+/// Show the catalog row with its installed version and current actions.
+fn search_results<'a>(all: &'a Programs, needle: &str) -> (Vec<&'a Program>, Vec<&'a Program>) {
     let fits = |one: &&Program| {
         let text = format!("{} {} {}", one.id, one.name, one.about);
         text.to_lowercase().contains(needle)
+            || all
+                .found
+                .iter()
+                .any(|hit| hit.id == one.id && hit.name.contains(needle))
     };
     let known: Vec<&Program> = all.list.iter().filter(fits).collect();
     let is_new = |one: &&Program| !all.list.iter().any(|known| known.id == one.id);
     let others: Vec<&Program> = all.found.iter().filter(is_new).collect();
+    (known, others)
+}
+
+/// What fits the words: first what the page knows, then all of Debian.
+fn found(app: Signal<AppModel>, overlay: Signal<Overlay>, all: &Programs, needle: &str) -> Element {
+    let (known, others) = search_results(all, needle);
     let has_any = all.list.iter().any(Program::is_there);
     let is_empty = known.is_empty() && others.is_empty();
     let parts = [("Programs", known), ("All of Debian", others)];
@@ -695,8 +706,37 @@ pub fn close_pop_up(app: Signal<AppModel>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{concise_version, now, ubuntu_action, Now};
-    use mesa_proto::{ProgramWork, Programs, UbuntuState};
+    use super::{concise_version, now, search_results, ubuntu_action, Now};
+    use mesa_proto::{Program, ProgramWork, Programs, UbuntuState};
+
+    #[test]
+    fn a_package_hit_shows_the_installed_catalog_program_only_once() {
+        let mut all = Programs::default();
+        all.list.push(Program {
+            id: "bob".into(),
+            name: "Bob".into(),
+            version: "1.3.1".into(),
+            ..Program::default()
+        });
+        all.found.push(Program {
+            id: "bob".into(),
+            name: "mesa-bob".into(),
+            ..Program::default()
+        });
+        for needle in ["bob", "mesa-bob"] {
+            let (known, others) = search_results(&all, needle);
+            assert_eq!(known, [&all.list[0]]);
+            assert!(known[0].is_there());
+            assert!(others.is_empty());
+        }
+        all.found.push(Program {
+            id: "bobby".into(),
+            name: "bobby".into(),
+            ..Program::default()
+        });
+        let (_, others) = search_results(&all, "bob");
+        assert_eq!(others, [&all.found[1]]);
+    }
 
     #[test]
     fn a_version_is_found_in_what_a_tool_says() {

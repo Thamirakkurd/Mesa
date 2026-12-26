@@ -216,6 +216,17 @@ def args():
     os.remove(f"{W}/count")
 
 
+def archives():
+    """Ubuntu tar and dpkg-deb open the parent of each archive member beneath -C."""
+    base = f"{W}/archive"
+    put(f"{base}/src/a/b/file", "nested")
+    os.makedirs(f"{base}/out")
+    subprocess.run(["tar", "-cf", "test.tar", "-C", "src", "."], cwd=base, check=True)
+    subprocess.run(["tar", "-xf", "test.tar", "-C", "out"], cwd=base, check=True)
+    assert get(f"{base}/out/a/b/file") == "nested"
+    shutil.rmtree(base)
+
+
 def world():
     """Small things that programs look at."""
     assert os.getuid() == 0 and os.stat(f"{W}").st_uid == 0

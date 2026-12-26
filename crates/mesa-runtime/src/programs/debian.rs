@@ -40,7 +40,23 @@ pub struct Kept {
 impl Kept {
     pub fn read(data: &Path) -> Vec<Self> {
         let text = fs::read_to_string(folder(data).join(KEPT)).unwrap_or_default();
-        serde_json::from_str(&text).unwrap_or_default()
+        let mut kept: Vec<Self> = serde_json::from_str(&text).unwrap_or_default();
+        // Earlier versions could record both "bob" and "mesa-bob". Keep
+        // the catalog record when present, or adopt the package record.
+        let mut ids: std::collections::HashSet<String> = kept
+            .iter()
+            .filter(|one| catalog::by_id(&one.id).is_some())
+            .map(|one| one.id.clone())
+            .collect();
+        kept.retain_mut(|one| {
+            let id = catalog::program_id(&one.id);
+            if id == one.id {
+                return true;
+            }
+            one.id = id.to_owned();
+            ids.insert(one.id.clone())
+        });
+        kept
     }
 
     pub fn write(data: &Path, kept: &[Self]) -> io::Result<()> {

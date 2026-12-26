@@ -285,6 +285,15 @@ pub fn by_id(id: &str) -> Option<&'static Entry> {
     ENTRIES.iter().find(|entry| entry.id == id)
 }
 
+/// A single-package program can also be requested by its Debian name.
+/// A package from a larger bundle is still independently installable.
+pub fn program_id(name: &str) -> &str {
+    ENTRIES
+        .iter()
+        .find(|entry| entry.packages == [name])
+        .map_or(name, |entry| entry.id)
+}
+
 pub fn by_command(command: &str) -> Option<&'static Entry> {
     ENTRIES
         .iter()

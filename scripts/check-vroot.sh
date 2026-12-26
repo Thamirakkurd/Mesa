@@ -51,7 +51,7 @@ part() {
     # Use a real character device as a stand-in for a phone's GPU.
     part "individual device bind" "${with_vroot[@]}" -b /dev/zero:/dev/kgsl-3d0 \
         /bin/sh -c 'test -c /dev/kgsl-3d0 && head -c 1 /dev/kgsl-3d0 >/dev/null'
-    part "vroot" "${with_vroot[@]}" /usr/bin/python3 /root/guest.py world links args race
+    part "vroot" "${with_vroot[@]}" /usr/bin/python3 /root/guest.py world archives links args race
     # A chat with a project: the folder of the project stands at a place that Mesa made.
     mkdir -p "$guest/workspace/shop" "$work/shop"
     echo sold >"$work/shop/list"

@@ -111,7 +111,7 @@ pub struct LaunchOptions {
     pub workspace: Option<PathBuf>,
     /// Guest working directory (`/workspace/<project>`), default `/`.
     pub guest_cwd: Option<String>,
-    /// Run one guest program instead of opening an interactive login shell.
+    /// Run one guest program. Without one the caller supplies a script or a PTY.
     pub exec: Option<GuestExec>,
     /// Extra guest environment entries appended after the fixed entries.
     /// Keys must match `[A-Z0-9_]+` and values must not contain NUL; the
@@ -181,7 +181,17 @@ impl ExecPlan {
     }
 }
 
-/// Build the complete pre-fork exec plan, rejecting any interior NUL bytes.
+/// Only a terminal with a PTY should start an interactive login shell.
+/// Forcing job control on piped commands puts Bash diagnostics in Git output.
+pub(super) fn build_pty_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecPlan> {
+    let mut plan = build_exec_plan(l, o)?;
+    if o.exec.is_none() && matches!(l, ShellLauncher::Vroot { .. }) {
+        push_args(&mut plan.argv, &["-l", "-i"])?;
+    }
+    Ok(plan)
+}
+
+/// Build the pre-fork exec plan. A bare shell accepts a trailing `-c SCRIPT`.
 pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecPlan> {
     match l {
         ShellLauncher::Vroot { vroot, rootfs } => {
@@ -277,8 +287,6 @@ fn build_guest_plan(
         for arg in &program.args {
             argv.push(c_arg(arg)?);
         }
-    } else {
-        push_args(&mut argv, &["-l", "-i"])?;
     }
     let mut envp = Vec::new();
     push_args(
@@ -452,8 +460,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        build_exec_plan, chip_binds, prepare_launch, scoped_workspace_bind, vroot_args, GuestExec,
-        LaunchOptions, ShellLauncher, SHARE,
+        build_exec_plan, build_pty_plan, chip_binds, prepare_launch, scoped_workspace_bind,
+        vroot_args, GuestExec, LaunchOptions, ShellLauncher, SHARE,
     };
 
     #[test]
@@ -536,7 +544,7 @@ mod tests {
 
     #[test]
     fn vroot_plan_has_clean_bind_mounts_and_a_login_shell() {
-        let plan = build_exec_plan(&vroot(), &options()).expect("vroot plan");
+        let plan = build_pty_plan(&vroot(), &options()).expect("vroot plan");
         let argv = text(&plan.argv);
         assert_eq!(plan.program.to_str().unwrap(), "/vendor/lib/libvroot.so");
         assert_eq!(plan.program, plan.argv[0]);
@@ -622,7 +630,7 @@ mod tests {
             vroot: PathBuf::from("/vendor/lib/libvroot.so"),
             rootfs: dir.path().to_path_buf(),
         };
-        let plan = build_exec_plan(&launcher, &options()).expect("plan");
+        let plan = build_pty_plan(&launcher, &options()).expect("plan");
         let argv = text(&plan.argv);
         assert_eq!(&argv[argv.len() - 3..], ["/bin/bash", "-l", "-i"]);
         let env = text(&plan.envp);
@@ -651,9 +659,10 @@ mod tests {
                 "say $(hi) \"x\"".to_owned(),
             ],
         });
-        let plan = build_exec_plan(&launcher, &opts).expect("plan");
+        let plan = build_pty_plan(&launcher, &opts).expect("plan");
         let argv = text(&plan.argv);
         assert!(!argv.iter().any(|arg| arg == "-l"));
+        assert!(!argv.iter().any(|arg| arg == "-i"));
         assert!(argv
             .windows(2)
             .any(|pair| pair[0] == "-c" && pair[1] == "exec \"$@\""));

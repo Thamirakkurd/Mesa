@@ -283,6 +283,49 @@ mod tests {
     use crate::util::shell::shell_quote;
 
     #[test]
+    fn piped_git_status_and_release_notes_have_no_shell_diagnostics() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let rootfs = tmp.path().join("ubuntu");
+        let workspace = tmp.path().join("workspace");
+        let repo = workspace.join("project");
+        fs::create_dir_all(rootfs.join("usr/bin")).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        std::os::unix::fs::symlink("/bin/bash", rootfs.join("usr/bin/bash")).unwrap();
+
+        // Forward the exact guest shell arguments to Bash with pipes and no PTY.
+        let vroot = tmp.path().join("vroot");
+        fs::write(
+            &vroot,
+            r#"#!/bin/sh
+set -e
+cd "$(dirname "$0")/workspace/project"
+while [ "$#" -gt 0 ] && [ "$1" != /bin/bash ]; do shift; done
+[ "$1" = /bin/bash ]
+exec "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&vroot, fs::Permissions::from_mode(0o755)).unwrap();
+        let launcher = super::ShellLauncher::Vroot { vroot, rootfs };
+        let git = |op| {
+            let result = super::run_git(&launcher, &workspace, Some("project"), op, None).unwrap();
+            assert!(result.ok, "{}", result.output);
+            result.output
+        };
+        git(GitOp::Init);
+        assert_eq!(git(GitOp::Status), "## main");
+        let tags = git(GitOp::Tags);
+        assert_eq!(tags.lines().count(), 2, "{tags}");
+        assert!(
+            tags.starts_with("--\n") && tags.ends_with(" Initial commit"),
+            "{tags}"
+        );
+    }
+
+    #[test]
     fn user_strings_are_shell_quoted() {
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
         assert_eq!(
